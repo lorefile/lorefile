@@ -827,8 +827,8 @@ function renderSpacePicker(){
   const state = (s) => s.empty ? 'empty' : plural(s.types || 0, 'entity', 'entities') + (s.ok === false ? ' · ' + (s.errors ? plural(s.errors, 'error') : 'has errors') : '');
   const opt = (s) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${esc(s.name)} · ${esc(state(s))}</option>`;
   const grp = (label, list) => list.length ? `<optgroup label="${label}">${list.map(opt).join('')}</optgroup>` : '';
-  const mine = SPACES.spaces.filter(s => !s.builtin), ex = SPACES.spaces.filter(s => s.group === 'example'), packs = SPACES.spaces.filter(s => s.group === 'pack');
-  sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + grp('Your spaces', mine) + grp('Examples that ship with it', ex) + grp('Packs for common MCPs', packs) + (!SPACES.single ? `<option value="__new">＋ New space…</option>` : '');
+  const mine = SPACES.spaces.filter(s => !s.builtin), ex = SPACES.spaces.filter(s => s.group === 'example' && !s.downloaded), fetched = SPACES.spaces.filter(s => s.downloaded), packs = SPACES.spaces.filter(s => s.group === 'pack');
+  sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + grp('Your spaces', mine) + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single ? `<option value="__new">＋ New space…</option>` : '');
 }
 function switchSpace(v){
   if (v === '__new') { $('h-space').value = SPACE || ''; go('new-space'); return; }
@@ -855,7 +855,7 @@ async function loadSummary(){
   LOADED_AT = Date.now(); PEOPLE_AT = 0; loadPeople();
   const f = facts(); const s = O.stats;
   $('h-sp-name').textContent = (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = O.manifest.name + (O.manifest.version ? ' v' + O.manifest.version : '');
-  const modeLong = O.editable ? (historyUnknown(O.history) ? 'edit mode · history unknown right now' : O.commit_edits ? 'edit mode · history on' : (nested() ? 'edit mode · changes stay uncommitted' : 'edit mode · history off')) : (O.space && O.space.builtin ? 'shipped ' + O.space.group + ' · read-only' : 'read-only');
+  const modeLong = O.editable ? (historyUnknown(O.history) ? 'edit mode · history unknown right now' : O.commit_edits ? 'edit mode · history on' : (nested() ? 'edit mode · changes stay uncommitted' : 'edit mode · history off')) : (O.space && O.space.builtin ? (O.space.downloaded ? 'downloaded ' : 'shipped ') + O.space.group + ' · read-only' : 'read-only');
   setMode(modeLong, O.editable ? 'edit' : 'read-only');
   renderNav(); renderFooter();
 }
@@ -900,8 +900,10 @@ const UNKNOWN_WHY = 'git did not answer within 5 seconds. Lorefile asks again in
 // what the `history` word means, in a sentence for a toast
 const historyWords = (h) => h === 'on' ? 'history on: every change is saved and can be undone' : h === 'off (git not found)' ? 'history off: git was not found on this computer' : h === 'off (inside another repository)' ? 'history kept by the git repository around it' : historyUnknown(h) ? 'history unknown right now: git did not answer' : 'history ' + (h || 'off');
 const shipped = () => !!(O.space && O.space.builtin);
+// a large example someone added with `lorefile examples add` is read-only too, but did not ship inside the binary
+const shippedWords = () => O.space && O.space.downloaded ? 'was downloaded on request' : 'ships with Lorefile';
 const roBanner = () => !ro() ? '' : shipped()
-  ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ships with Lorefile and stays read-only: browse it to see how things are done. ${SPACES && SPACES.editable && !SPACES.single ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
+  ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and stays read-only: browse it to see how things are done. ${SPACES && SPACES.editable && !SPACES.single ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
   : `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to change things from this page. Everything is still editable as YAML files in <code>${esc(O.dir)}</code>.</div>`;
 const canCopySpace = () => !!(SPACES && SPACES.editable && !SPACES.single);
 // read-only never hides a file: where Edit YAML would be greyed out, View YAML opens the same file to read and copy
@@ -1310,7 +1312,7 @@ function nextSteps(){
   if (tc.changed) nudges.push([`${plural(tc.changed, 'definition')} changed since a person graded ${tc.changed === 1 ? 'it' : 'them'}`, 'Edited outside Lorefile (by hand, a merge, another tool), so the grade no longer counts.', 'Review', "go('agents')"]);
   if (ungraded > 0 && !shipped()) nudges.push([`${plural(ungraded, 'definition')} ${ungraded === 1 ? 'is' : 'are'} ungraded`, 'Metrics, source choices, also-called words and guardrails nobody has stood behind yet. If you know them, vouch for them.', ro() ? '' : 'Vouch for all', ro() ? '' : 'vouchAll()']);
   if (!f.types.length) nudges.push(['No entities yet', 'Start with the nouns of the business: Customer, Order, Campaign. Each becomes a small YAML file that agents read.', 'Add the first entity', "go('entities')"]);
-  if (shipped()) nudges.push([`A shipped ${O.space.group}, read-only`, 'Browse it to see how things are described, linked and guarded. Copy it to make it yours.', 'Copy into a new space', `ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')`]);
+  if (shipped()) nudges.push([`A ${O.space.downloaded ? 'downloaded' : 'shipped'} ${O.space.group}, read-only`, 'Browse it to see how things are described, linked and guarded. Copy it to make it yours.', 'Copy into a new space', `ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')`]);
   if (f.pending) nudges.push([`${plural(f.pending, 'change')} proposed by agents`, 'Something an agent learned while answering your team. Review it so the next person gets the same answer.', 'Review', "go('agents')"]);
   if (f.metricsNoOwner.length) nudges.push([`${plural(f.metricsNoOwner.length, 'metric')} ${f.metricsNoOwner.length === 1 ? 'has' : 'have'} no owner`, f.metricsNoOwner.slice(0, 4).map(m => labelOf(m.name)).join(', ') + (f.metricsNoOwner.length > 4 ? '…' : '') + ': nobody is named to decide what ' + (f.metricsNoOwner.length === 1 ? 'it means' : 'they mean') + '.', ro() ? '' : 'Name an owner', `ui.focusOwner=true;go('logic')`]);
   if (f.gapTypes.length) nudges.push([`${plural(f.gapTypes.length, 'entity', 'entities')} ${f.gapTypes.length === 1 ? 'has' : 'have'} fields without plain words`, f.gapTypes.slice(0, 4).map(t => `${t.name} (${t.fields - t.described})`).join(', ') + (f.gapTypes.length > 4 ? '…' : ''), 'Add words', `ui.typeTab='fields';go('entities',${jq(f.gapTypes[0].name)})`]);
@@ -2871,8 +2873,32 @@ function newSpaceHtml(first){
   if (SPACES.single) return intro + `<div class="banner">This server was started on one ontology folder (<code>${esc(SPACES.root)}</code>), so it holds just that space. To keep several brands side by side, start it on a folder that contains them:</div><code class="block">lorefile serve --dir ./spaces --allow-edit</code><div class="desc">Each brand is a sub-folder there. The shipped examples stay in the picker to look at.</div>`;
   if (!SPACES.editable) return intro + `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to create spaces from this page, or make a sub-folder with an <code>ontology.yaml</code> under <code>${esc(SPACES.root)}</code> and press Reload.</div>`;
   const opts = [['blank', 'Blank', 'Just a name and one empty domain. You add entities, links and guardrails yourself.'], ['starter', 'Starter', 'A tiny Customer example with one guardrail and one action, to edit into shape.']]
-    .concat(SPACES.spaces.map(s => [s.id, `Copy of ${s.name}${s.builtin ? ` (shipped ${s.group})` : ''}`, `${(s.description || '').trim().replace(/\s+/g, ' ').slice(0, 150)} · ${s.types} entities, ${s.rules} guardrails`]));
-  return intro + `<div class="form"><label>Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label class="self-start pt-2">Start from</label><div class="col">${opts.map(([k, t, d]) => `<label class="card ${ns.from===k?'sel':''} pointer"><div class="row"><input type="radio" name="ns-from" value="${esc(k)}" ${ns.from===k?'checked':''} onchange="ui.ns.from=${jq(k)};${first ? 'renderNoSpace()' : 'render()'}"><b>${esc(t)}</b></div><div class="hint indent">${esc(d)}</div></label>`).join('')}</div><span></span><div class="row"><button class="primary" onclick="createSpace()">Create space</button>${SPACE ? `<button onclick="go('map')">Cancel</button>` : ''}</div></div>`;
+    .concat(SPACES.spaces.map(s => [s.id, `Copy of ${s.name}${s.builtin ? ` (${s.downloaded ? 'downloaded' : 'shipped'} ${s.group})` : ''}`, `${(s.description || '').trim().replace(/\s+/g, ' ').slice(0, 150)} · ${s.types} entities, ${s.rules} guardrails`]));
+  return intro + `<div class="form"><label>Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label class="self-start pt-2">Start from</label><div class="col">${opts.map(([k, t, d]) => `<label class="card ${ns.from===k?'sel':''} pointer"><div class="row"><input type="radio" name="ns-from" value="${esc(k)}" ${ns.from===k?'checked':''} onchange="ui.ns.from=${jq(k)};${first ? 'renderNoSpace()' : 'render()'}"><b>${esc(t)}</b></div><div class="hint indent">${esc(d)}</div></label>`).join('')}${toDownloadHtml(first)}</div><span></span><div class="row"><button class="primary" onclick="createSpace()">Create space</button>${SPACE ? `<button onclick="go('map')">Cancel</button>` : ''}</div></div>`;
+}
+// the large examples this Lorefile can fetch (examples.lock, built into the binary): a row each until it is downloaded, then a normal choice above
+function toDownloadHtml(first){
+  const dl = ui.dl || {};
+  return (SPACES.examples || []).filter(e => e.state === 'available').map(e => {
+    const st = dl[e.id] || {};
+    const counts = [plural(e.entities, 'entity', 'entities'), e.guardrails != null ? plural(e.guardrails, 'guardrail') : '', e.areas != null ? plural(e.areas, 'area') : ''].filter(Boolean).join(', ');
+    const act = st.busy ? loadingHtml(`Downloading ${e.file} (${e.size}) and checking it against the checksum built into Lorefile…`)
+      : st.error ? `<div class="failed" role="alert"><span>${esc(st.error)}</span><button class="small" onclick="downloadExample(${jq(e.id)}, ${first})">Retry</button></div>${st.offline ? `<div class="hint">With no network on this server, get ${esc(e.file)} another way and add it in a terminal:</div><code class="block">${esc(st.command)}</code>` : ''}`
+      : `<div class="row"><button class="small" onclick="downloadExample(${jq(e.id)}, ${first})">Download · ${esc(e.size)}</button><span class="hint">only when you ask; checked against the SHA-256 built into Lorefile</span></div>`;
+    return `<div class="card" id="ns-dl-${esc(e.id)}"><div class="row"><input type="radio" name="ns-from" value="${esc(e.space)}" disabled aria-label="Copy of ${esc(e.id)}: download it first"><b>Copy of ${esc(e.id)}</b><span class="hint">download it first</span></div><div class="hint indent">${esc(e.title)} · ${esc((e.description || '').trim())} · ${esc(counts)}</div><div class="indent">${act}</div></div>`;
+  }).join('');
+}
+async function downloadExample(id, first){
+  ui.dl = ui.dl || {}; ui.dl[id] = { busy: true };
+  // drawn again in place: the row being downloaded, then the choice it became, stays in view
+  const again = (sel) => { if (first) renderNoSpace(); else render(); const el = sel ? document.querySelector(sel) : null; if (el) el.scrollIntoView({ block: 'center' }); };
+  again('#ns-dl-' + CSS.escape(id));
+  let r = null;
+  try { r = await post(B + '/api/examples/add', { id }); } catch (e) { r = null; }
+  if (r && r.spaces) { SPACES = r.spaces; renderSpacePicker(); }
+  if (r && r.space) { delete ui.dl[id]; ui.ns.from = r.space.id; again('.card.sel'); return; }
+  ui.dl[id] = { error: (r && r.error) || 'The server did not answer.', offline: !!(r && r.offline), command: (r && r.command) || '' };
+  again('#ns-dl-' + CSS.escape(id));
 }
 async function createSpace(){
   const ns = ui.ns; const name = ($('ns-name') ? $('ns-name').value : ns.name).trim();
@@ -3326,7 +3352,7 @@ function uncommittedBox(g, intro){
 }
 // Settings › History and sharing: on, off and why, or kept by the repository around this space
 function historyCard(g){
-  if (g.builtin) return `<div class="card"><b>History</b><div class="muted">A shipped ${O.space.group === 'pack' ? 'pack' : 'example'} has no history of its own. Copy it into a space of your own and that space starts one.</div></div>`;
+  if (g.builtin) return `<div class="card"><b>History</b><div class="muted">A ${O.space.downloaded ? 'downloaded' : 'shipped'} ${O.space.group === 'pack' ? 'pack' : 'example'} has no history of its own. Copy it into a space of your own and that space starts one.</div></div>`;
   const h = g.history || '';
   if (historyUnknown(h)) return `<div class="card need" id="vc"><b>History: unknown right now</b><div>${esc(UNKNOWN_WHY)}</div></div>`;
   if (h === 'off (git not found)') return `<div class="card need" id="vc"><b>History is off</b><div>git was not found on this computer, so changes are saved as files but nothing records who changed what. Install git (most developer machines have it already) and restart the server; a new space then starts its history by itself.</div></div>`;
@@ -3386,7 +3412,7 @@ async function renderHistory(v){
   const L = await api(B + '/api/git/log?limit=100');
   ui.hist = L.commits || []; ui.histDiff = ui.histDiff || {};
   const head = useHead('History', 'Every change to this space, newest first: who made it (an agent or a person), when, and what it did. Show lists it line by line; Undo puts those files back as they were before it, checked like any save, as a new change you can undo too.');
-  if (L.builtin) { v.innerHTML = main(head + `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ships with Lorefile and has no history of its own. ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space</a> and that space starts one.` : 'Copy it into a space and that space starts one.'}</div>`); return; }
+  if (L.builtin) { v.innerHTML = main(head + `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and has no history of its own. ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space</a> and that space starts one.` : 'Copy it into a space and that space starts one.'}</div>`); return; }
   const h = L.history || '';
   let state = '';
   if (historyUnknown(h)) state = `<div class="card need"><b>History: unknown right now</b><div>${esc(UNKNOWN_WHY)}</div></div>`;
@@ -3776,7 +3802,7 @@ function editorHtml(){
 function viewerHtml(e){
   const what = O.space && O.space.group === 'pack' ? 'pack' : 'example';
   const why = shipped()
-    ? `This ${what} ships with Lorefile and stays read-only. ${canCopySpace() ? 'Copy it into a space of your own to change it.' : (SPACES && !SPACES.editable ? 'Start the server with <code>--allow-edit</code> to copy it into a space of your own and change it there.' : 'You can read and copy it here.')}`
+    ? `This ${what} ${shippedWords()} and stays read-only. ${canCopySpace() ? 'Copy it into a space of your own to change it.' : (SPACES && !SPACES.editable ? 'Start the server with <code>--allow-edit</code> to copy it into a space of your own and change it there.' : 'You can read and copy it here.')}`
     : `Read-only: this server was started without edit mode. Start it with <code>--allow-edit</code> to change it, or edit <code>${esc(O.dir)}/${esc(e.file)}</code> on disk.`;
   return `<div class="row"><h1>${esc(e.name)}<small>viewing ${esc(e.file)}</small></h1></div><div class="banner">${why}</div><textarea id="ed-text" class="autogrow yaml" spellcheck="false" readonly>${esc(e.text)}</textarea><div class="row"><button class="primary" onclick="copyYaml()">Copy YAML</button>${route.screen === 'files' ? '' : `<button onclick="ui.file=ui.editor.file;go('files')">Open in Files</button>`}${shipped() && canCopySpace() ? `<button onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy this ${what} into a space</button>` : ''}<button onclick="cancelEdit()">Back</button></div>`;
 }
