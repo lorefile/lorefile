@@ -277,10 +277,13 @@ fn a_request_held_for_five_seconds_holds_up_nobody_but_the_next_writer() {
     std::thread::sleep(Duration::from_millis(200));
     let (status, hits, secs) = http(port, "GET", "/api/search?q=supplier", None);
     assert_eq!(status, 200, "{}", hits);
-    assert!(secs < 0.1, "a search on the same space while a save is held: {:.3} s", secs);
+    // The save holds the space for 5 s. A search that answers well inside that did not wait
+    // for it: 1 s proves it on a busy machine too (debug build, high load gave 0.1-0.3 s).
+    // How fast a search is stays guarded by the scale suite's 0.1 s budget, in release.
+    assert!(secs < 1.0, "a search on the same space while a save is held: {:.3} s", secs);
     let (text, error, secs) = tool(port, "/mcp", "search", json!({ "query": "supplier" }));
     assert!(!error && text.contains("Supplier"), "{}", text);
-    assert!(secs < 0.1, "an agent's search meanwhile: {:.3} s", secs);
+    assert!(secs < 1.0, "an agent's search meanwhile: {:.3} s", secs);
     let (status, summary, secs) = http(port, "GET", "/api/summary", None);
     assert!(status == 200 && secs < 1.0, "the page's summary meanwhile: {} after {:.3} s", status, secs);
     assert_eq!(summary["history"], "on");
