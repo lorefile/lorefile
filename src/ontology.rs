@@ -298,7 +298,7 @@ fn value_misfit(p: &Property, v: &Yaml) -> Option<&'static str> {
     }
 }
 
-fn truncate(s: &str, n: usize) -> String {
+pub(crate) fn truncate(s: &str, n: usize) -> String {
     let s = s.trim().replace('\n', " ");
     if s.chars().count() <= n {
         s
@@ -1191,6 +1191,13 @@ impl Ontology {
     // ---------- search ----------
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
+        let mut hits = self.search_all(query, false);
+        hits.truncate(limit.max(1));
+        hits
+    }
+
+    /// Every hit for a query, scored, in no order (`search_all` sorts them).
+    fn search_hits(&self, query: &str) -> Vec<Hit> {
         let q = query.trim().to_lowercase();
         if q.is_empty() {
             return vec![];
@@ -1292,8 +1299,6 @@ impl Ontology {
                 hits.push(Hit { kind: Kind::Source, name: s.connection.clone(), snippet: format!("{} source", s.kind), score: sc, file: s.file.clone() });
             }
         }
-        hits.sort_by(|a, b| b.score.cmp(&a.score).then(a.name.cmp(&b.name)));
-        hits.truncate(limit.max(1));
         hits
     }
 
@@ -1650,23 +1655,85 @@ impl Ontology {
 
     /// Compact Markdown of the whole ontology, meant for a system prompt.
     pub fn summary_markdown(&self) -> String {
+        self.summary_of(None, &WHOLE).0
+    }
+
+    /// The summary of the whole space (no scope: the text above, unchanged) or of one area
+    /// (`summary(area=…)`), and how many bytes and items each part came to, so an area that
+    /// does not fit can be narrowed part by part.
+    fn summary_of(&self, scope: Option<&Scope>, caps: &Caps) -> (String, Parts) {
         let st = self.stats();
+        let mut parts: Parts = [(0, 0); 8];
         let mut md = String::new();
-        md.push_str(&format!("# {} — ontology summary\n\n", self.manifest.name));
-        if !self.manifest.description.is_empty() {
-            md.push_str(&format!("{}\n\n", self.manifest.description.trim()));
+        let inside = |t: &str| scope.map(|s| s.entities.contains(t)).unwrap_or(true);
+        // what is in scope: everything, or what touches one of the area's entities
+        let types: Vec<&TypeDef> = self.types.values().filter(|t| inside(&t.name)).collect();
+        let guards: Vec<&Constraint> = match scope {
+            None => self.constraints.values().collect(),
+            Some(s) => self.constraints.values().filter(|c| self.guard_entities(c).iter().any(|e| s.entities.contains(e))).collect(),
+        };
+        let actions: Vec<&ActionDef> = match scope {
+            None => self.actions.values().collect(),
+            Some(_) => self.actions.values().filter(|a| a.inputs.values().any(|t| inside(t))).collect(),
+        };
+        let metrics: Vec<&MetricDef> = match scope {
+            None => self.metrics.values().collect(),
+            Some(_) => self.metrics.values().filter(|m| crate::plane::metric_entities(m, self).iter().any(|e| inside(e))).collect(),
+        };
+        let functions: Vec<&FunctionDef> = match scope {
+            None => self.functions.values().collect(),
+            Some(_) => self.functions.values().filter(|f| f.inputs.values().chain(f.outputs.values()).any(|t| inside(t)) || f.writes_back.as_ref().map(|w| inside(&w.entity)).unwrap_or(false)).collect(),
+        };
+        let words: Vec<&GlossaryTerm> = match scope {
+            None => self.glossary.iter().collect(),
+            Some(_) => self.glossary.iter().filter(|g| self.type_(&g.means).map(|t| inside(&t.name)).unwrap_or(false)).collect(),
+        };
+        let fed_by = |s: &SourceDef| -> Vec<String> {
+            let mut used: Vec<String> = types.iter().filter(|t| t.source.as_ref().map(|x| x.connection == s.connection).unwrap_or(false)).map(|t| t.name.clone()).collect();
+            used.extend(metrics.iter().filter(|m| m.source.as_ref().map(|x| x.connection == s.connection).unwrap_or(false) || m.variants.iter().any(|v| v.source.connection == s.connection)).map(|m| format!("metric {}", m.name)));
+            used.extend(functions.iter().filter(|f| f.runs.as_ref().map(|r| r.kind == "mcp" && (r.server == s.connection || Some(r.server.as_str()) == s.server.as_deref())).unwrap_or(false)).map(|f| format!("function {}", f.name)));
+            used
+        };
+        let sources: Vec<&SourceDef> = match scope {
+            None => self.sources.values().collect(),
+            Some(_) => self.sources.values().filter(|s| !fed_by(s).is_empty()).collect(),
+        };
+        // in an area's summary, where the rest of a part is: the whole summary says what it always said
+        let rest = |kind: &str, extra: &str, offset: usize| -> String {
+            let area = scope.map(|s| s.area.as_str()).unwrap_or("");
+            format!("list(kind=\"{}\", area={}{}, offset={})", kind, json!(area), extra, offset)
+        };
+
+        match scope {
+            None => {
+                md.push_str(&format!("# {} — ontology summary\n\n", self.manifest.name));
+                if !self.manifest.description.is_empty() {
+                    md.push_str(&format!("{}\n\n", self.manifest.description.trim()));
+                }
+                md.push_str(&format!(
+                    "{} types · {} relationships · {} rules · {} actions · {} data sources\n\n",
+                    st.types, st.relationships, st.constraints, st.actions, st.sources
+                ));
+            }
+            Some(s) => {
+                md.push_str(&format!("# {} — {}\n\n", self.manifest.name, s.area));
+                if let Some(d) = self.manifest.domains.iter().find(|d| d.name.eq_ignore_ascii_case(&s.area)).filter(|d| !d.description.trim().is_empty()) {
+                    md.push_str(&format!("{}\n\n", d.description.trim()));
+                }
+                md.push_str(&format!("One area of the ontology: {} of its {} entities. `summary` with no area gives the map of every area.\n\n", types.len(), st.types));
+                let links = types.iter().map(|t| self.idx.from.get(&t.name).map(|v| v.len()).unwrap_or(0)).sum::<usize>();
+                md.push_str(&format!("{} types · {} relationships · {} rules · {} actions · {} data sources\n\n", types.len(), links, guards.len(), actions.len(), sources.len()));
+            }
         }
-        md.push_str(&format!(
-            "{} types · {} relationships · {} rules · {} actions · {} data sources\n\n",
-            st.types, st.relationships, st.constraints, st.actions, st.sources
-        ));
         md.push_str("Use `describe(name)` for full detail, `constraints_for(name)` for rules, `validate(action, inputs)` before acting, `where_is(type)` to find the data.\n\n");
         md.push_str(&format!("IRIs: each name below is `{}<Name>` unless an IRI follows it.\n\n", self.iris.namespace));
         if self.graded.has_file {
             md.push_str(&format!("{}\n\n", self.graded.line()));
         }
-        if let Some(line) = crate::people::owners_line(self) {
-            md.push_str(&format!("{}\n\n", line));
+        if scope.is_none() {
+            if let Some(line) = crate::people::owners_line(self) {
+                md.push_str(&format!("{}\n\n", line));
+            }
         }
         let mark = |k: TKind, n: &str| -> Option<String> { if self.graded.has_file { self.grade_of(k, n).mark() } else { None } };
 
@@ -1675,22 +1742,30 @@ impl Ontology {
         for d in &self.manifest.domains {
             by_domain.entry(d.name.clone()).or_default();
         }
-        for t in self.types.values() {
+        for t in &types {
             let d = self.domain_of(&t.name).unwrap_or_else(|| "Other".into());
             by_domain.entry(d).or_default().push(t);
         }
         md.push_str("## Types\n\n");
-        if self.types.values().any(|t| t.parent.is_some()) {
+        if types.iter().any(|t| t.parent.is_some()) {
             md.push_str("A kind's numbers are part of, or beside, its parent's: never add a parent's number and a kind's number. Ask the user when a total seems to need both.\n\n");
         }
-        for (domain, types) in &by_domain {
-            if types.is_empty() {
+        let headed = match scope {
+            None => by_domain.len() > 1,
+            Some(_) => by_domain.values().filter(|v| !v.is_empty()).count() > 1,
+        };
+        let (start, mut shown) = (md.len(), 0);
+        for (domain, list) in &by_domain {
+            if list.is_empty() {
                 continue;
             }
-            if by_domain.len() > 1 {
+            if shown >= caps[TYPES] {
+                break;
+            }
+            if headed {
                 md.push_str(&format!("### {}\n", domain));
             }
-            for t in types {
+            for t in list.iter().take(caps[TYPES] - shown) {
                 let rels: Vec<String> = self.idx.from.get(&t.name).into_iter().flatten().map(|&i| &self.relationships[i]).map(|r| format!("─{}→ {}", r.name, r.to)).collect();
                 let kind = t.parent.as_ref().map(|p| format!(" — a kind of {}; {} own field{}; {}", p, t.own_properties().count(), if t.own_properties().count() == 1 { "" } else { "s" }, self.kind_how(t))).unwrap_or_default();
                 let own = if self.iris.declared.contains_key(&Key::Entity(t.name.clone())) { format!(" ({})", self.iris.compact(&self.iri_type(&t.name))) } else { String::new() };
@@ -1708,33 +1783,48 @@ impl Ontology {
                     truncate(&t.description, 160),
                     if rels.is_empty() { String::new() } else { format!(" [{}]", rels.join(", ")) }
                 ));
+                shown += 1;
             }
             md.push('\n');
         }
+        if shown < types.len() {
+            md.push_str(&format!("- … {} more entities: {}\n\n", types.len() - shown, rest("entity", "", shown)));
+        }
+        parts[TYPES] = (md.len() - start, shown);
 
         md.push_str("## Rules\n\n");
-        let mut blocks: Vec<&Constraint> = self.constraints.values().filter(|c| c.severity == Severity::Block).collect();
-        let warns = self.constraints.values().filter(|c| c.severity == Severity::Warn).count();
-        let infos = self.constraints.values().filter(|c| c.severity == Severity::Info).count();
+        let mut blocks: Vec<&Constraint> = guards.iter().copied().filter(|c| c.severity == Severity::Block).collect();
+        let warns = guards.iter().filter(|c| c.severity == Severity::Warn).count();
+        let infos = guards.iter().filter(|c| c.severity == Severity::Info).count();
         md.push_str(&format!("{} blocking · {} warnings · {} informational\n\n", blocks.len(), warns, infos));
         blocks.sort_by(|a, b| a.id.cmp(&b.id));
-        for c in blocks.iter().take(40) {
+        let start = md.len();
+        for c in blocks.iter().take(caps[BLOCKS]) {
             let m = mark(TKind::Guardrail, &c.id).map(|m| format!(" [{}]", if m.starts_with("UNVERIFIED") { "UNVERIFIED".to_string() } else { m })).unwrap_or_default();
             md.push_str(&format!("- **{}** ({}){}: {} — `{}`\n", c.id, c.applies_to, m, c.name, c.rule));
         }
+        parts[BLOCKS] = (md.len() - start, blocks.len().min(caps[BLOCKS]));
         // a rule an agent wrote that is not blocking is still named, so it is never read as policy
-        let unverified: Vec<&String> = if self.graded.has_file { self.constraints.values().filter(|c| c.severity != Severity::Block && self.grade_of(TKind::Guardrail, &c.id).grade == Some(Grade::Proposed)).map(|c| &c.id).collect() } else { vec![] };
+        let unverified: Vec<&String> = if self.graded.has_file { guards.iter().filter(|c| c.severity != Severity::Block && self.grade_of(TKind::Guardrail, &c.id).grade == Some(Grade::Proposed)).map(|c| &c.id).collect() } else { vec![] };
         if !unverified.is_empty() {
-            md.push_str(&format!("- UNVERIFIED warnings and notes (an agent proposed them, nobody has reviewed them): {}\n", unverified.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+            let start = md.len();
+            let named = unverified.len().min(caps[UNVERIFIED]);
+            let tail = if named < unverified.len() { format!(" … {} in all: list(kind=\"guardrail\", area={}, grade=\"proposed\")", unverified.len(), json!(scope.map(|s| s.area.as_str()).unwrap_or(""))) } else { String::new() };
+            md.push_str(&format!("- UNVERIFIED warnings and notes (an agent proposed them, nobody has reviewed them): {}{}\n", unverified[..named].iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), tail));
+            parts[UNVERIFIED] = (md.len() - start, named);
         }
-        if blocks.len() > 40 {
-            md.push_str(&format!("- … {} more blocking rules; use `constraints_for`\n", blocks.len() - 40));
+        if blocks.len() > caps[BLOCKS] {
+            match scope {
+                None => md.push_str(&format!("- … {} more blocking rules; use `constraints_for`\n", blocks.len() - caps[BLOCKS])),
+                Some(_) => md.push_str(&format!("- … {} more blocking rules: {}\n", blocks.len() - caps[BLOCKS], rest("guardrail", ", severity=\"block\"", caps[BLOCKS]))),
+            }
         }
         md.push('\n');
 
-        if !self.actions.is_empty() {
+        if !actions.is_empty() {
             md.push_str("## Actions (what agents may do)\n\n");
-            for a in self.actions.values() {
+            let start = md.len();
+            for a in actions.iter().take(caps[ACTIONS]) {
                 let inputs: Vec<String> = a.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect();
                 md.push_str(&format!(
                     "- **{}**({}): {}{}\n",
@@ -1744,28 +1834,36 @@ impl Ontology {
                     if a.requires_approval_from.is_empty() { String::new() } else { format!(" Approval: {}.", a.requires_approval_from) }
                 ));
             }
-            md.push('\n');
-        }
-
-        if !self.sources.is_empty() {
-            md.push_str("## Data sources\n\n");
-            for s in self.sources.values() {
-                let mut used: Vec<String> = self
-                    .types
-                    .values()
-                    .filter(|t| t.source.as_ref().map(|x| x.connection == s.connection).unwrap_or(false))
-                    .map(|t| t.name.clone())
-                    .collect();
-                used.extend(self.metrics.values().filter(|m| m.source.as_ref().map(|x| x.connection == s.connection).unwrap_or(false) || m.variants.iter().any(|v| v.source.connection == s.connection)).map(|m| format!("metric {}", m.name)));
-                used.extend(self.functions.values().filter(|f| f.runs.as_ref().map(|r| r.kind == "mcp" && (r.server == s.connection || Some(r.server.as_str()) == s.server.as_deref())).unwrap_or(false)).map(|f| format!("function {}", f.name)));
-                md.push_str(&format!("- **{}** ({}): {}\n", s.connection, s.kind, if used.is_empty() { truncate(&s.description, 100) } else { used.join(", ") }));
+            parts[ACTIONS] = (md.len() - start, actions.len().min(caps[ACTIONS]));
+            if actions.len() > caps[ACTIONS] {
+                md.push_str(&format!("- … {} more actions: {}\n", actions.len() - caps[ACTIONS], rest("action", "", caps[ACTIONS])));
             }
             md.push('\n');
         }
 
-        if !self.metrics.is_empty() {
+        if !sources.is_empty() {
+            md.push_str("## Data sources\n\n");
+            let start = md.len();
+            for s in sources.iter().take(caps[SOURCES]) {
+                let mut used = fed_by(s);
+                if scope.is_some() && used.len() > 12 {
+                    let more = used.len() - 12;
+                    used.truncate(12);
+                    used.push(format!("and {} more", more));
+                }
+                md.push_str(&format!("- **{}** ({}): {}\n", s.connection, s.kind, if used.is_empty() { truncate(&s.description, 100) } else { used.join(", ") }));
+            }
+            parts[SOURCES] = (md.len() - start, sources.len().min(caps[SOURCES]));
+            if sources.len() > caps[SOURCES] {
+                md.push_str(&format!("- … {} more data sources: {}\n", sources.len() - caps[SOURCES], rest("source", "", caps[SOURCES])));
+            }
+            md.push('\n');
+        }
+
+        if !metrics.is_empty() {
             md.push_str("## Metrics (what counts, and where it comes from)\n\n");
-            for m in self.metrics.values().take(40) {
+            let start = md.len();
+            for m in metrics.iter().take(caps[METRICS]) {
                 let tags: Vec<String> = Self::basis_words(m).into_iter().chain(mark(TKind::Metric, &m.name)).collect();
                 md.push_str(&format!(
                     "- **{}**{}{}: {} — {}{}\n",
@@ -1777,26 +1875,934 @@ impl Ontology {
                     if m.owner.is_empty() { String::new() } else { format!(" · owner {}", m.owner) }
                 ));
             }
+            parts[METRICS] = (md.len() - start, metrics.len().min(caps[METRICS]));
+            if scope.is_some() && metrics.len() > caps[METRICS] {
+                md.push_str(&format!("- … {} more metrics: {}\n", metrics.len() - caps[METRICS], rest("metric", "", caps[METRICS])));
+            }
             md.push('\n');
         }
 
-        if !self.functions.is_empty() {
+        if !functions.is_empty() {
             md.push_str("## Functions (what agents can run, and where)\n\n");
-            for f in self.functions.values().take(40) {
+            let start = md.len();
+            for f in functions.iter().take(caps[FUNCTIONS]) {
                 let io = |m: &IndexMap<String, String>| m.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ");
                 md.push_str(&format!("- **{}**({}) → {}: {} — {}\n", f.name, io(&f.inputs), io(&f.outputs), truncate(&f.description, 110), function_runs_brief(f)));
             }
-            md.push('\n');
-        }
-
-        if !self.glossary.is_empty() {
-            md.push_str("## Glossary\n\n");
-            for g in self.glossary.iter().take(60) {
-                let m = mark(TKind::Term, &g.term).map(|_| " [UNVERIFIED]".to_string()).unwrap_or_default();
-                md.push_str(&format!("- \"{}\" means **{}**{}\n", g.term, g.means, m));
+            parts[FUNCTIONS] = (md.len() - start, functions.len().min(caps[FUNCTIONS]));
+            if scope.is_some() && functions.len() > caps[FUNCTIONS] {
+                md.push_str(&format!("- … {} more functions: {}\n", functions.len() - caps[FUNCTIONS], rest("function", "", caps[FUNCTIONS])));
             }
             md.push('\n');
         }
-        md
+
+        if !words.is_empty() {
+            md.push_str("## Glossary\n\n");
+            let start = md.len();
+            for g in words.iter().take(caps[WORDS]) {
+                let m = mark(TKind::Term, &g.term).map(|_| " [UNVERIFIED]".to_string()).unwrap_or_default();
+                md.push_str(&format!("- \"{}\" means **{}**{}\n", g.term, g.means, m));
+            }
+            parts[WORDS] = (md.len() - start, words.len().min(caps[WORDS]));
+            if scope.is_some() && words.len() > caps[WORDS] {
+                md.push_str(&format!("- … {} more words: {}\n", words.len() - caps[WORDS], rest("word", "", caps[WORDS])));
+            }
+            md.push('\n');
+        }
+        (md, parts)
+    }
+
+    // ---------- size (readiness spec, Part 4) ----------
+
+    /// A space with more than `LARGE` entities: `summary` is a map, `search` breaks ties by importance.
+    pub fn is_large(&self) -> bool {
+        self.types.len() > LARGE
+    }
+
+    /// How many links start or end at this entity: its own, not its parents'. What "most
+    /// linked" and "importance" mean in the map, `search`, `describe` and `neighbors`.
+    pub fn link_count(&self, name: &str) -> usize {
+        self.idx.from.get(name).map(|v| v.len()).unwrap_or(0) + self.idx.to.get(name).map(|v| v.len()).unwrap_or(0)
+    }
+
+    /// The area an entity is in, "Other" when it has none (as `summary` groups them).
+    pub fn area_word(&self, entity: &str) -> String {
+        self.domain_of(entity).unwrap_or_else(|| "Other".into())
+    }
+
+    /// Every area with its entities, in the order ontology.yaml lists them, then any an entity
+    /// names that ontology.yaml does not, then "Other". Areas with no entities are left out.
+    pub fn area_groups(&self) -> IndexMap<String, Vec<&TypeDef>> {
+        let mut by: IndexMap<String, Vec<&TypeDef>> = IndexMap::new();
+        for d in &self.manifest.domains {
+            by.entry(d.name.clone()).or_default();
+        }
+        for t in self.types.values() {
+            by.entry(self.area_word(&t.name)).or_default().push(t);
+        }
+        by.retain(|_, v| !v.is_empty());
+        by
+    }
+
+    /// An area's name as the space writes it, from what an agent typed: an area, or the top of
+    /// sub-areas written `Top / Sub` ("Airside" holds "Airside / Stands"). Else the nearest names.
+    pub fn find_area(&self, wanted: &str) -> Result<String, String> {
+        let wanted = wanted.trim();
+        let mut names: Vec<String> = self.manifest.domains.iter().map(|d| d.name.clone()).collect();
+        for a in self.area_groups().keys() {
+            if !names.contains(a) {
+                names.push(a.clone());
+            }
+        }
+        if let Some(n) = names.iter().find(|n| n.eq_ignore_ascii_case(wanted)) {
+            return Ok(n.clone());
+        }
+        if let Some(n) = names.iter().find(|n| in_area(n, wanted)) {
+            return Ok(n.split(" / ").next().unwrap_or(n).to_string());
+        }
+        let tops: Vec<String> = names.iter().map(|n| n.split(" / ").next().unwrap_or(n).to_string()).collect();
+        let near = nearest(wanted, names.iter().chain(tops.iter()).map(|s| s.as_str()), 8);
+        Err(format!("No area named '{}'. Nearest: {}. `list(kind=\"area\")` lists every area.", wanted, near.join(", ")))
+    }
+
+    /// The entities a guardrail is about: what it applies to, the entity a link it applies to
+    /// starts at, or the entities an action it applies to takes.
+    pub fn guard_entities(&self, c: &Constraint) -> Vec<String> {
+        if let Some(t) = self.type_(&c.applies_to) {
+            return vec![t.name.clone()];
+        }
+        let mut out: Vec<String> = Vec::new();
+        for r in self.relationship(&c.applies_to) {
+            if !out.contains(&r.from) {
+                out.push(r.from.clone());
+            }
+        }
+        if out.is_empty() {
+            if let Some(a) = self.action(&c.applies_to) {
+                for t in a.inputs.values().filter(|t| self.types.contains_key(*t)) {
+                    if !out.contains(t) {
+                        out.push(t.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The entities a thing is about, for its area: an entity itself, the start of a link, what a
+    /// guardrail applies to, an action's inputs, what a metric counts, a function's inputs and
+    /// outputs, what a source holds, what a word means.
+    fn entities_of(&self, kind: Listed, name: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut add = |t: &str| {
+            if self.types.contains_key(t) && !out.iter().any(|o| o == t) {
+                out.push(t.to_string());
+            }
+        };
+        match kind {
+            Listed::Entity => add(name),
+            Listed::Link => self.relationship(name).iter().for_each(|r| add(&r.from)),
+            Listed::Guardrail => {
+                if let Some(c) = self.constraint(name) {
+                    self.guard_entities(c).iter().for_each(|t| add(t));
+                }
+            }
+            Listed::Action => {
+                if let Some(a) = self.action(name) {
+                    a.inputs.values().for_each(|t| add(t));
+                }
+            }
+            Listed::Metric => {
+                if let Some(m) = self.metrics.get(name) {
+                    crate::plane::metric_entities(m, self).iter().for_each(|t| add(t));
+                }
+            }
+            Listed::Function => {
+                if let Some(f) = self.functions.get(name) {
+                    f.inputs.values().chain(f.outputs.values()).for_each(|t| add(t));
+                    if let Some(w) = &f.writes_back {
+                        add(&w.entity);
+                    }
+                }
+            }
+            Listed::Source => {
+                for t in self.types.values().filter(|t| t.source.as_ref().map(|s| s.connection == name).unwrap_or(false)) {
+                    add(&t.name);
+                }
+            }
+            Listed::Word => {
+                if let Some(t) = self.glossary.iter().find(|g| g.term.eq_ignore_ascii_case(name)).and_then(|g| self.type_(&g.means)) {
+                    add(&t.name);
+                }
+            }
+            Listed::Area => {}
+        }
+        out
+    }
+
+    /// The areas a thing is in (see `entities_of`); an area is in itself.
+    pub fn areas_of(&self, kind: Listed, name: &str) -> Vec<String> {
+        if kind == Listed::Area {
+            return vec![name.to_string()];
+        }
+        let mut out: Vec<String> = Vec::new();
+        for t in self.entities_of(kind, name) {
+            let a = self.area_word(&t);
+            if !out.contains(&a) {
+                out.push(a);
+            }
+        }
+        out
+    }
+
+    /// Per area: how many entities, guardrails and actions it holds (a guardrail or action about
+    /// entities in two areas counts in both).
+    fn area_counts(&self) -> HashMap<String, [usize; 3]> {
+        let mut out: HashMap<String, [usize; 3]> = HashMap::new();
+        for t in self.types.values() {
+            out.entry(self.area_word(&t.name)).or_default()[0] += 1;
+        }
+        let mut each = |list: Vec<String>, i: usize| {
+            let mut areas: Vec<String> = list.iter().map(|t| self.area_word(t)).collect();
+            areas.sort();
+            areas.dedup();
+            for a in areas {
+                out.entry(a).or_default()[i] += 1;
+            }
+        };
+        for c in self.constraints.values() {
+            each(self.guard_entities(c), 1);
+        }
+        for a in self.actions.values() {
+            each(a.inputs.values().filter(|t| self.types.contains_key(*t)).cloned().collect(), 2);
+        }
+        out
+    }
+
+    /// The `n` most linked entities among these, most first (ties: by name).
+    fn most_linked<'t>(&self, list: &[&'t TypeDef], n: usize) -> Vec<&'t TypeDef> {
+        let mut v: Vec<&TypeDef> = list.to_vec();
+        v.sort_by(|a, b| self.link_count(&b.name).cmp(&self.link_count(&a.name)).then(a.name.cmp(&b.name)));
+        v.truncate(n);
+        v
+    }
+
+    /// `summary` in a large space (decision 4): a map of at most `budget` bytes. Counts, the
+    /// areas with their most linked entities, where to start, and the calls that go deeper.
+    pub fn summary_map(&self, budget: usize) -> String {
+        let groups = self.area_groups();
+        let counts = self.area_counts();
+        let st = self.stats();
+        // areas written `Top / Sub` are shown under their top area
+        let mut tops: IndexMap<String, Vec<String>> = IndexMap::new();
+        for a in groups.keys() {
+            tops.entry(a.split(" / ").next().unwrap_or(a).to_string()).or_default().push(a.clone());
+        }
+        let subs: usize = tops.values().filter(|v| v.len() > 1 || v.iter().any(|a| a.contains(" / "))).map(|v| v.len()).sum();
+        let mut head = format!("# {} — ontology map\n\n", self.manifest.name);
+        if !self.manifest.description.trim().is_empty() {
+            head.push_str(&format!("{}\n\n", truncate(&self.manifest.description, 300)));
+        }
+        head.push_str(&format!(
+            "{} · {} · {} · {} · {} · {} · {} · {}\n\n",
+            plural(st.types, "entity"),
+            plural(st.relationships, "link"),
+            plural(st.constraints, "guardrail"),
+            plural(st.actions, "action"),
+            plural(st.metrics, "metric"),
+            plural(st.functions, "function"),
+            plural(st.sources, "data source"),
+            plural(st.glossary_terms, "word")
+        ));
+        if self.graded.has_file {
+            head.push_str(&format!("{}\n\n", self.graded.line()));
+        }
+        head.push_str(&format!("This space has {}, too many to list in one answer, so `summary` is a map. Follow its pointers: each is a call.\n\n", plural(st.types, "entity")));
+        let area_head = if subs > 0 { format!("## Areas ({}, with {} sub-areas)\n", grouped(tops.len()), grouped(subs)) } else { format!("## Areas ({})\n", grouped(tops.len())) };
+
+        let mut tail = String::from("\n## Start here\n");
+        let all: Vec<&TypeDef> = self.types.values().collect();
+        let top: Vec<String> = self.most_linked(&all, 20).iter().map(|t| format!("{} ({})", t.name, plural(self.link_count(&t.name), "link"))).collect();
+        tail.push_str(&format!("- The {} most linked entities: {}\n", top.len(), top.join(", ")));
+        let block = self.constraints.values().filter(|c| c.severity == Severity::Block).count();
+        let warn = self.constraints.values().filter(|c| c.severity == Severity::Warn).count();
+        tail.push_str(&format!("- Guardrails: {} blocking · {} · {} informational. The blocking ones in one area: list(kind=\"guardrail\", severity=\"block\", area=\"…\")\n", grouped(block), plural(warn, "warning"), grouped(st.constraints - block - warn)));
+        if self.graded.has_file {
+            let proposed = self.constraints.keys().filter(|id| self.grade_of(TKind::Guardrail, id).grade == Some(Grade::Proposed)).count();
+            if proposed > 0 {
+                tail.push_str(&format!("- Not yet reviewed by a person: {} an agent proposed (say \"unverified\" when you rely on one): list(kind=\"guardrail\", grade=\"proposed\", area=\"…\")\n", plural(proposed, "guardrail")));
+            }
+        }
+        let kinds = self.types.values().filter(|t| t.parent.is_some()).count();
+        if kinds > 0 {
+            tail.push_str(&format!("- {} are kinds of another (`extends`): a kind's numbers are part of, or beside, its parent's; never add a parent's number and a kind's number.\n", plural(kinds, "entity")));
+        }
+        tail.push_str("\n## How to go deeper\n");
+        tail.push_str("- summary(area=\"…\"): one area in full, as a small space's summary reads; a top area with many sub-areas lists them.\n");
+        tail.push_str("- search(query, kind?, area?, offset?): find by words; kind is entity, link, guardrail, action, metric, function, source or word.\n");
+        tail.push_str("- list(kind, area?, owner?, grade?, severity?, about?, q?, offset?): every item of one kind, 50 a page; `about` names an entity.\n");
+        tail.push_str("- describe(name, offset?) · neighbors(name, depth?, area?, link?, offset?) · constraints_for(name) · validate(action, inputs) before acting · where_is(type) for the rows.\n");
+        tail.push_str("- No answer is longer than about 6,000 tokens. One that stops early ends with \"Next:\" and the exact call for the rest.\n");
+
+        let line = |top: &str, areas: &[String], names: usize| -> String {
+            let (mut e, mut g) = (0, 0);
+            for a in areas {
+                let c = counts.get(a).copied().unwrap_or_default();
+                e += c[0];
+                g += c[1];
+            }
+            let members: Vec<&TypeDef> = areas.iter().flat_map(|a| groups.get(a).into_iter().flatten().copied()).collect();
+            let sub = if areas.len() > 1 || areas.iter().any(|a| a.contains(" / ")) { format!(" in {} sub-areas", areas.len()) } else { String::new() };
+            let mut l = format!("- **{}** ({}{}, {})", top, plural(e, "entity"), sub, plural(g, "guardrail"));
+            if names > 0 {
+                let best: Vec<&str> = self.most_linked(&members, names).iter().map(|t| t.name.as_str()).collect();
+                l.push_str(&format!(": {}{}", best.join(", "), if members.len() > best.len() { ", …" } else { "" }));
+            }
+            l.push_str(&format!(" → summary(area={})\n", json!(top)));
+            l
+        };
+        let room = budget.saturating_sub(head.len() + area_head.len() + tail.len());
+        // as many of each area's most linked entities as fit, the same number for every area
+        for names in [6, 5, 4, 3, 2, 1, 0] {
+            let body: String = tops.iter().map(|(t, a)| line(t, a, names)).collect();
+            if body.len() <= room {
+                return format!("{}{}{}{}", head, area_head, body, tail);
+            }
+        }
+        // still too many areas: the first ones, and where the rest are
+        let mut body = String::new();
+        let mut shown = 0;
+        for (t, a) in &tops {
+            let l = line(t, a, 0);
+            if body.len() + l.len() + 80 > room {
+                break;
+            }
+            body.push_str(&l);
+            shown += 1;
+        }
+        body.push_str(&format!("- … {} more areas: list(kind=\"area\", offset={})\n", grouped(tops.len() - shown), shown));
+        format!("{}{}{}{}", head, area_head, body, tail)
+    }
+
+    /// `summary(area=…)`: the summary of one area, in at most `budget` bytes. A top area with
+    /// sub-areas that does not fit becomes a map of its sub-areas; any other is narrowed part by
+    /// part, each part saying where the rest is.
+    pub fn summary_area(&self, area: &str, budget: usize) -> Result<String, String> {
+        let area = self.find_area(area)?;
+        let groups = self.area_groups();
+        let members: Vec<&String> = groups.keys().filter(|a| in_area(a, &area)).collect();
+        let entities: HashSet<String> = members.iter().flat_map(|a| groups[*a].iter().map(|t| t.name.clone())).collect();
+        let scope = Scope { area: area.clone(), entities };
+        let mut caps = WHOLE;
+        caps[ACTIONS] = 60;
+        caps[SOURCES] = 40;
+        caps[UNVERIFIED] = 40;
+        let (md, parts) = self.summary_of(Some(&scope), &caps);
+        if md.len() <= budget {
+            return Ok(md);
+        }
+        if members.len() > 1 {
+            return Ok(self.sub_area_map(&area, &members, budget));
+        }
+        let (mut md, mut parts) = (md, parts);
+        for _ in 0..40 {
+            // narrow the biggest part that still shows more than one item; the entities count at a
+            // third of their size, so the other parts give way first
+            let Some(i) = (0..parts.len()).filter(|&i| parts[i].1 > 1).max_by_key(|&i| if i == TYPES { parts[i].0 / 3 } else { parts[i].0 }) else { break };
+            let (bytes, shown) = parts[i];
+            // about as many items as the excess takes, and never more than half at once
+            let drop = (md.len() - budget) / (bytes / shown).max(1) + 2;
+            caps[i] = shown.saturating_sub(drop).max(shown / 2).max(1);
+            (md, parts) = self.summary_of(Some(&scope), &caps);
+            if md.len() <= budget {
+                return Ok(md);
+            }
+        }
+        Ok(cut_lines(&md, budget, &format!("list(kind=\"entity\", area={})", json!(area))))
+    }
+
+    /// A top area too big for one answer: its sub-areas, each with its most linked entities.
+    fn sub_area_map(&self, area: &str, members: &[&String], budget: usize) -> String {
+        let groups = self.area_groups();
+        let counts = self.area_counts();
+        let all: Vec<&TypeDef> = members.iter().flat_map(|a| groups[*a].iter().copied()).collect();
+        let (mut g, mut a) = (0, 0);
+        for m in members {
+            let c = counts.get(*m).copied().unwrap_or_default();
+            g += c[1];
+            a += c[2];
+        }
+        let mut head = format!("# {} — {} (an area with {} sub-areas)\n\n", self.manifest.name, area, members.len());
+        if let Some(d) = self.manifest.domains.iter().find(|d| d.name.eq_ignore_ascii_case(area)).filter(|d| !d.description.trim().is_empty()) {
+            head.push_str(&format!("{}\n\n", d.description.trim()));
+        }
+        head.push_str(&format!("{} · {} · {} in this area. In full it is longer than one answer, so here are its sub-areas.\n\n## Sub-areas\n", plural(all.len(), "entity"), plural(g, "guardrail"), plural(a, "action")));
+        let best: Vec<String> = self.most_linked(&all, 10).iter().map(|t| format!("{} ({})", t.name, plural(self.link_count(&t.name), "link"))).collect();
+        let tail = format!(
+            "\n## Start here\n- The most linked entities here: {}\n- Blocking guardrails here: list(kind=\"guardrail\", severity=\"block\", area={})\n- Every entity here, 50 a page: list(kind=\"entity\", area={})\n",
+            best.join(", "),
+            json!(area),
+            json!(area)
+        );
+        let room = budget.saturating_sub(head.len() + tail.len());
+        let line = |sub: &String, names: usize| -> String {
+            let c = counts.get(sub).copied().unwrap_or_default();
+            let list: Vec<&TypeDef> = groups[sub].to_vec();
+            let mut l = format!("- **{}** ({}, {})", sub, plural(c[0], "entity"), plural(c[1], "guardrail"));
+            if names > 0 {
+                let best: Vec<&str> = self.most_linked(&list, names).iter().map(|t| t.name.as_str()).collect();
+                l.push_str(&format!(": {}{}", best.join(", "), if list.len() > best.len() { ", …" } else { "" }));
+            }
+            l.push_str(&format!(" → summary(area={})\n", json!(sub)));
+            l
+        };
+        for names in [8, 6, 4, 3, 2, 1, 0] {
+            let body: String = members.iter().map(|s| line(s, names)).collect();
+            if body.len() <= room {
+                return format!("{}{}{}", head, body, tail);
+            }
+        }
+        cut_lines(&format!("{}{}{}", head, members.iter().map(|s| line(s, 0)).collect::<String>(), tail), budget, &format!("list(kind=\"area\", area={})", json!(area)))
+    }
+
+    // ---------- list (readiness spec, Part 4) ----------
+
+    /// The names of every `kind` the filter lets through, in the order of the files (areas: as
+    /// `area_groups`). What `list` pages through, and what a page's lists can narrow the same way.
+    /// A filter that cannot apply to the kind (a grade on links) is an error that says what it applies to.
+    pub fn select(&self, kind: Listed, f: &Filter) -> Result<Vec<String>, String> {
+        let m = self.matcher(f)?;
+        m.applies_to(kind)?;
+        // what `about` reaches: the entity and its parents' neighbours, links, guardrails and actions
+        let near: Option<HashSet<String>> = match &m.about {
+            None => None,
+            Some(_) if kind == Listed::Area => return Err("about applies to every kind but areas".into()),
+            Some(e) => {
+                let chain = self.self_and_ancestors(e);
+                Some(match kind {
+                    Listed::Entity => self.links_touching(&chain).iter().map(|r| if chain.contains(&r.from) { r.to.clone() } else { r.from.clone() }).filter(|o| o != e).collect(),
+                    Listed::Link => self.links_touching(&chain).iter().map(|r| r.qualified()).collect(),
+                    Listed::Guardrail => self.constraints_for(e).iter().map(|c| c.id.clone()).collect(),
+                    Listed::Action => self.actions_involving(e).iter().map(|a| a.name.clone()).collect(),
+                    _ => self.names_of(kind).into_iter().filter(|n| self.entities_of(kind, n).contains(e)).collect(),
+                })
+            }
+        };
+        Ok(self.names_of(kind).into_iter().filter(|n| near.as_ref().map(|s| s.contains(n)).unwrap_or(true) && self.passes(&m, kind, n)).collect())
+    }
+
+    /// Every name of one kind, in the order of the files (links as `From.name`, areas as `area_groups`).
+    fn names_of(&self, kind: Listed) -> Vec<String> {
+        match kind {
+            Listed::Entity => self.types.keys().cloned().collect(),
+            Listed::Link => self.relationships.iter().map(|r| r.qualified()).collect(),
+            Listed::Guardrail => self.constraints.keys().cloned().collect(),
+            Listed::Action => self.actions.keys().cloned().collect(),
+            Listed::Metric => self.metrics.keys().cloned().collect(),
+            Listed::Function => self.functions.keys().cloned().collect(),
+            Listed::Source => self.sources.keys().cloned().collect(),
+            Listed::Word => self.glossary.iter().map(|g| g.term.clone()).collect(),
+            Listed::Area => self.area_groups().keys().cloned().collect(),
+        }
+    }
+
+    /// A filter checked once: the area and the entity resolved to their names, the words read.
+    pub fn matcher(&self, f: &Filter) -> Result<Matcher, String> {
+        let some = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        let area = match some(&f.area) {
+            Some(a) => Some(self.find_area(&a)?),
+            None => None,
+        };
+        let about = match some(&f.about) {
+            Some(a) => match self.type_(&a) {
+                Some(t) => Some(t.name.clone()),
+                None => return Err(format!("No entity named '{}'. Nearest: {}", a, nearest(&a, self.types.keys().map(|k| k.as_str()), 8).join(", "))),
+            },
+            None => None,
+        };
+        let grade = match some(&f.grade).map(|g| g.to_ascii_lowercase()) {
+            Some(g) if g == "unverified" => Some("proposed".to_string()),
+            Some(g) if ["accepted", "proposed", "checked", "ungraded"].contains(&g.as_str()) => Some(g),
+            Some(g) => return Err(format!("grade is one of accepted, proposed (or unverified), checked, ungraded; not '{}'", g)),
+            None => None,
+        };
+        let severity = match some(&f.severity).map(|s| s.to_ascii_lowercase()) {
+            Some(s) if ["block", "warn", "info"].contains(&s.as_str()) => Some(s),
+            Some(s) => return Err(format!("severity is block, warn or info; not '{}'", s)),
+            None => None,
+        };
+        Ok(Matcher { area, about, grade, severity, owner: some(&f.owner).map(|o| o.to_lowercase()), q: some(&f.q).map(|q| q.to_lowercase()) })
+    }
+
+    /// Whether one thing passes a filter's area, owner, grade, severity and words (not `about`,
+    /// which `select` works out for a whole kind at once). A filter a kind cannot have (a
+    /// severity on an entity) lets nothing of that kind through.
+    pub fn passes(&self, m: &Matcher, kind: Listed, name: &str) -> bool {
+        if let Some(a) = &m.area {
+            if !self.areas_of(kind, name).iter().any(|x| in_area(x, a)) {
+                return false;
+            }
+        }
+        if let Some(g) = &m.grade {
+            match grade_kind(kind) {
+                Some(k) if self.grade_of(k, name).word() == g => {}
+                _ => return false,
+            }
+        }
+        if let Some(s) = &m.severity {
+            match self.constraint(name).filter(|_| kind == Listed::Guardrail) {
+                Some(c) if c.severity.to_string() == *s => {}
+                _ => return false,
+            }
+        }
+        if let Some(o) = &m.owner {
+            let owner = match kind {
+                Listed::Entity => self.types.get(name).map(|t| t.owner.as_str()),
+                Listed::Guardrail => self.constraint(name).map(|c| c.owner.as_str()),
+                Listed::Metric => self.metrics.get(name).map(|x| x.owner.as_str()),
+                Listed::Function => self.functions.get(name).map(|x| x.owner.as_str()),
+                _ => None,
+            };
+            if !owner.map(|w| w.to_lowercase().contains(o.as_str())).unwrap_or(false) {
+                return false;
+            }
+        }
+        if let Some(q) = &m.q {
+            let text = match kind {
+                Listed::Entity => self.types.get(name).map(|t| format!("{} {}", t.name, t.description)),
+                Listed::Link => self.relationship(name).first().map(|r| format!("{} {} {}", r.qualified(), r.to, r.description)),
+                Listed::Guardrail => self.constraint(name).map(|c| format!("{} {} {} {} {}", c.id, c.name, c.applies_to, c.description, c.rule)),
+                Listed::Action => self.action(name).map(|a| format!("{} {}", a.name, a.description)),
+                Listed::Metric => self.metrics.get(name).map(|x| format!("{} {}", x.name, x.description)),
+                Listed::Function => self.functions.get(name).map(|x| format!("{} {}", x.name, x.description)),
+                Listed::Source => self.sources.get(name).map(|s| format!("{} {} {}", s.connection, s.kind, s.description)),
+                Listed::Word => self.glossary.iter().find(|g| g.term == name).map(|g| format!("{} {} {}", g.term, g.means, g.description)),
+                Listed::Area => Some(format!("{} {}", name, self.manifest.domains.iter().find(|d| d.name == name).map(|d| d.description.as_str()).unwrap_or(""))),
+            };
+            if !text.map(|t| t.to_lowercase().contains(q.as_str())).unwrap_or(false) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// One line per name for `list`: what it is, in a few words.
+    pub fn list_lines(&self, kind: Listed, names: &[String]) -> Vec<String> {
+        let counts = if kind == Listed::Area { self.area_counts() } else { HashMap::new() };
+        let mark = |k: TKind, n: &str| -> String {
+            if !self.graded.has_file {
+                return String::new();
+            }
+            let s = self.grade_of(k, n);
+            match s.grade {
+                Some(Grade::Proposed) => " [UNVERIFIED]".into(),
+                Some(g) => format!(" [{}]", g.word()),
+                None => String::new(),
+            }
+        };
+        names
+            .iter()
+            .map(|n| match kind {
+                Listed::Entity => match self.types.get(n) {
+                    Some(t) => format!(
+                        "- {} ({}; {}{}){}: {}",
+                        t.name,
+                        self.area_word(&t.name),
+                        plural(self.link_count(&t.name), "link"),
+                        t.parent.as_ref().map(|p| format!("; a kind of {}", p)).unwrap_or_default(),
+                        mark(TKind::Binding, &t.name),
+                        truncate(&t.description, 100)
+                    ),
+                    None => format!("- {}", n),
+                },
+                Listed::Link => match self.relationship(n).first() {
+                    Some(r) => format!("- {} → {} ({}): {}", r.qualified(), r.to, r.cardinality, truncate(&r.description, 80)),
+                    None => format!("- {}", n),
+                },
+                Listed::Guardrail => match self.constraint(n) {
+                    Some(c) => format!("- {} [{}] on {}{}: {}{}", c.id, c.severity, c.applies_to, mark(TKind::Guardrail, &c.id), truncate(&c.name, 80), if c.owner.is_empty() { String::new() } else { format!(" · owner {}", c.owner) }),
+                    None => format!("- {}", n),
+                },
+                Listed::Action => match self.action(n) {
+                    Some(a) => format!(
+                        "- {}({}): {}{}",
+                        a.name,
+                        a.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", "),
+                        truncate(&a.description, 100),
+                        if a.requires_approval_from.is_empty() { String::new() } else { format!(" Approval: {}.", a.requires_approval_from) }
+                    ),
+                    None => format!("- {}", n),
+                },
+                Listed::Metric => match self.metrics.get(n) {
+                    Some(m) => format!("- {}{}{}: {}", m.name, Self::basis_words(m).map(|b| format!(" [{}]", b)).unwrap_or_default(), mark(TKind::Metric, &m.name), truncate(&m.description, 100)),
+                    None => format!("- {}", n),
+                },
+                Listed::Function => match self.functions.get(n) {
+                    Some(f) => format!("- {}: {} — {}", f.name, truncate(&f.description, 100), function_runs_brief(f)),
+                    None => format!("- {}", n),
+                },
+                Listed::Source => match self.sources.get(n) {
+                    Some(s) => format!("- {} ({}): {}", s.connection, s.kind, truncate(&s.description, 100)),
+                    None => format!("- {}", n),
+                },
+                Listed::Word => match self.glossary.iter().find(|g| &g.term == n) {
+                    Some(g) => format!("- \"{}\" means {}{}{}", g.term, g.means, mark(TKind::Term, &g.term), if g.description.is_empty() { String::new() } else { format!(": {}", truncate(&g.description, 80)) }),
+                    None => format!("- {}", n),
+                },
+                Listed::Area => {
+                    let c = counts.get(n).copied().unwrap_or_default();
+                    let d = self.manifest.domains.iter().find(|d| &d.name == n).map(|d| truncate(&d.description, 80)).filter(|d| !d.is_empty()).map(|d| format!(": {}", d)).unwrap_or_default();
+                    format!("- {} ({}, {}, {}){} → summary(area={})", n, plural(c[0], "entity"), plural(c[1], "guardrail"), plural(c[2], "action"), d, json!(n))
+                }
+            })
+            .collect()
+    }
+
+    // ---------- the graph, ring by ring ----------
+
+    /// The entities within `depth` links of this one, ring by ring: ring 0 is the entity itself.
+    /// Links are followed both ways, from an entity and its parents, as `neighbors` follows them.
+    /// Each ring is in order of importance (most linked first, ties by name).
+    pub fn rings(&self, name: &str, depth: usize) -> Option<Vec<Vec<String>>> {
+        let root = self.type_(name)?.name.clone();
+        let depth = depth.clamp(1, 6);
+        let mut seen: HashSet<String> = HashSet::from([root.clone()]);
+        let mut rings: Vec<Vec<String>> = vec![vec![root]];
+        for _ in 0..depth {
+            let mut next: Vec<String> = Vec::new();
+            for node in rings.last().into_iter().flatten() {
+                let chain = self.self_and_ancestors(node);
+                for r in self.links_touching(&chain) {
+                    let other = if chain.contains(&r.from) { &r.to } else { &r.from };
+                    if seen.insert(other.clone()) {
+                        next.push(other.clone());
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            next.sort_by(|a, b| self.link_count(b).cmp(&self.link_count(a)).then(a.cmp(b)));
+            rings.push(next);
+        }
+        Some(rings)
+    }
+
+    // ---------- search, with filters ----------
+
+    /// Every hit for a query, best first. Ties go to the more linked entity when `by_importance`
+    /// (a large space: "gate" puts a hub before a leaf of the same score), then to the name.
+    pub fn search_all(&self, query: &str, by_importance: bool) -> Vec<Hit> {
+        let mut hits = self.search_hits(query);
+        let weight = |h: &Hit| if by_importance && h.kind == Kind::Type { self.link_count(&h.name) } else { 0 };
+        hits.sort_by(|a, b| b.score.cmp(&a.score).then(weight(b).cmp(&weight(a))).then(a.name.cmp(&b.name)));
+        hits
+    }
+}
+
+/// Above this many entities a space is large (readiness spec, decision 4).
+pub const LARGE: usize = 150;
+
+/// The parts of a summary that can be narrowed, in order, and how much each shows at most.
+type Caps = [usize; 8];
+/// How many bytes each part took, and how many items it showed.
+type Parts = [(usize, usize); 8];
+const TYPES: usize = 0;
+const BLOCKS: usize = 1;
+const UNVERIFIED: usize = 2;
+const ACTIONS: usize = 3;
+const SOURCES: usize = 4;
+const METRICS: usize = 5;
+const FUNCTIONS: usize = 6;
+const WORDS: usize = 7;
+/// The whole summary's limits, as they always were.
+const WHOLE: Caps = [usize::MAX, 40, usize::MAX, usize::MAX, usize::MAX, 40, 40, 60];
+
+/// One area, for `summary(area=…)`: its name as the space writes it, and its entities.
+struct Scope {
+    area: String,
+    entities: HashSet<String>,
+}
+
+/// An entity's area is the wanted one, or a sub-area of it (`Airside / Stands` is in `Airside`).
+pub fn in_area(area: &str, wanted: &str) -> bool {
+    if area.eq_ignore_ascii_case(wanted) {
+        return true;
+    }
+    match (area.get(..wanted.len()), area.get(wanted.len()..)) {
+        (Some(head), Some(rest)) => head.eq_ignore_ascii_case(wanted) && rest.starts_with(" / "),
+        _ => false,
+    }
+}
+
+/// "2,000", with a comma between thousands.
+pub fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// "1 link", "212 links", "3 entities", "1,512 entities".
+fn plural(n: usize, word: &str) -> String {
+    let many = if n == 1 {
+        word.to_string()
+    } else if let Some(stem) = word.strip_suffix('y') {
+        format!("{}ies", stem)
+    } else {
+        format!("{}s", word)
+    };
+    format!("{} {}", grouped(n), many)
+}
+
+/// Whole lines of `text` that fit in `budget` bytes, then a line saying how many were left out
+/// and the call for the rest. The last resort when nothing else made an answer fit.
+pub fn cut_lines(text: &str, budget: usize, next: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let room = budget.saturating_sub(200 + next.len());
+    let (mut len, mut k) = (0, 0);
+    for l in &lines {
+        if len + l.len() + 1 > room {
+            break;
+        }
+        len += l.len() + 1;
+        k += 1;
+    }
+    let mut out = if k == 0 {
+        // one line longer than the whole answer: cut it at a character
+        let mut end = room.min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].to_string()
+    } else {
+        lines[..k].join("\n")
+    };
+    out.push_str(&format!("\n… {} more lines not shown. Next: {}\n", lines.len().saturating_sub(k.max(1)), next));
+    out
+}
+
+/// The `n` names spelled most like `wanted`: those that hold it first, then by how few letters
+/// differ. What an error offers instead of every name in the space.
+pub fn nearest<'a>(wanted: &str, names: impl IntoIterator<Item = &'a str>, n: usize) -> Vec<String> {
+    let w = wanted.trim().to_lowercase();
+    let mut scored: Vec<(u8, usize, &str)> = names
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let l = s.to_lowercase();
+            let holds = !w.is_empty() && l.contains(&w);
+            (if holds { 0 } else { 1 }, edit_distance(&w, &l), s)
+        })
+        .collect();
+    scored.sort();
+    scored.dedup_by(|a, b| a.2 == b.2);
+    scored.into_iter().take(n).map(|(_, _, s)| s.to_string()).collect()
+}
+
+/// Levenshtein distance over characters.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j] + usize::from(ca != *cb)).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// The kinds of thing `list` names and `search` narrows to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listed {
+    Entity,
+    Link,
+    Guardrail,
+    Action,
+    Metric,
+    Function,
+    Source,
+    Word,
+    Area,
+}
+
+impl Listed {
+    pub const WORDS: &'static str = "entity, link, guardrail, action, metric, function, source, word or area";
+
+    /// What an agent may write: `entity` or `type`, `link` or `relationship`, `guardrail`, `rule`
+    /// or `constraint`, `word`, `term` or `glossary`; plural or not.
+    pub fn parse(s: &str) -> Option<Listed> {
+        let s = s.trim().to_ascii_lowercase();
+        let s = s.strip_suffix("ies").map(|x| format!("{}y", x)).or_else(|| s.strip_suffix('s').map(str::to_string)).unwrap_or(s);
+        Some(match s.as_str() {
+            "entity" | "type" => Listed::Entity,
+            "link" | "relationship" => Listed::Link,
+            "guardrail" | "rule" | "constraint" => Listed::Guardrail,
+            "action" => Listed::Action,
+            "metric" => Listed::Metric,
+            "function" => Listed::Function,
+            "source" | "data source" => Listed::Source,
+            "word" | "term" | "glossary" => Listed::Word,
+            "area" | "domain" => Listed::Area,
+            _ => return None,
+        })
+    }
+
+    pub fn of(k: Kind) -> Listed {
+        match k {
+            Kind::Type => Listed::Entity,
+            Kind::Relationship => Listed::Link,
+            Kind::Constraint => Listed::Guardrail,
+            Kind::Action => Listed::Action,
+            Kind::Source => Listed::Source,
+            Kind::Term => Listed::Word,
+            Kind::Metric => Listed::Metric,
+            Kind::Function => Listed::Function,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Listed::Entity => "entity",
+            Listed::Link => "link",
+            Listed::Guardrail => "guardrail",
+            Listed::Action => "action",
+            Listed::Metric => "metric",
+            Listed::Function => "function",
+            Listed::Source => "source",
+            Listed::Word => "word",
+            Listed::Area => "area",
+        }
+    }
+
+    pub fn plural(self) -> &'static str {
+        match self {
+            Listed::Entity => "entities",
+            Listed::Link => "links",
+            Listed::Guardrail => "guardrails",
+            Listed::Action => "actions",
+            Listed::Metric => "metrics",
+            Listed::Function => "functions",
+            Listed::Source => "sources",
+            Listed::Word => "words",
+            Listed::Area => "areas",
+        }
+    }
+}
+
+/// What `list` narrows by, besides the kind (readiness spec, Part 4). Empty fields let everything through.
+#[derive(Debug, Default, Clone)]
+pub struct Filter {
+    /// An area, or a top area and its sub-areas.
+    pub area: Option<String>,
+    /// Part of an owner's name, any case.
+    pub owner: Option<String>,
+    /// accepted, proposed (or unverified), checked, ungraded.
+    pub grade: Option<String>,
+    /// block, warn, info: guardrails only.
+    pub severity: Option<String>,
+    /// An entity: its neighbours, links, guardrails, actions, metrics, functions, sources, words.
+    pub about: Option<String>,
+    /// Words in the name or description.
+    pub q: Option<String>,
+}
+
+/// A `Filter` checked against the space once (`Ontology::matcher`): names resolved, words read.
+#[derive(Debug, Default, Clone)]
+pub struct Matcher {
+    pub area: Option<String>,
+    pub about: Option<String>,
+    pub grade: Option<String>,
+    pub severity: Option<String>,
+    pub owner: Option<String>,
+    pub q: Option<String>,
+}
+
+impl Matcher {
+    /// A filter that cannot apply to a kind (a grade on links) is an error that says what it applies to.
+    pub fn applies_to(&self, kind: Listed) -> Result<(), String> {
+        if self.grade.is_some() && grade_kind(kind).is_none() {
+            return Err(format!("grade applies to guardrails, metrics, words and entities (their data binding), not to {}", kind.plural()));
+        }
+        if self.severity.is_some() && kind != Listed::Guardrail {
+            return Err(format!("severity applies to guardrails, not to {}", kind.plural()));
+        }
+        if self.owner.is_some() && !matches!(kind, Listed::Entity | Listed::Guardrail | Listed::Metric | Listed::Function) {
+            return Err(format!("owner applies to entities, guardrails, metrics and functions, not to {}", kind.plural()));
+        }
+        Ok(())
+    }
+}
+
+/// The grade a kind of thing carries: an entity's is its data binding's.
+fn grade_kind(kind: Listed) -> Option<TKind> {
+    match kind {
+        Listed::Entity => Some(TKind::Binding),
+        Listed::Guardrail => Some(TKind::Guardrail),
+        Listed::Metric => Some(TKind::Metric),
+        Listed::Word => Some(TKind::Term),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_names_are_those_holding_the_word_then_the_fewest_letters_apart() {
+        let names = ["reassign_gate", "reassign_stand", "open_gate", "close_belt", "gate"];
+        assert_eq!(nearest("reasign_gate", names, 1), vec!["reassign_gate"], "a typo: the fewest letters apart");
+        assert_eq!(nearest("gate", names, 3), vec!["gate", "open_gate", "reassign_gate"], "those holding the word first");
+        assert!(nearest("x", Vec::<&str>::new(), 3).is_empty());
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+    }
+
+    #[test]
+    fn a_top_area_holds_its_sub_areas() {
+        assert!(in_area("Airside / Stands", "Airside"));
+        assert!(in_area("airside / stands", "AIRSIDE"));
+        assert!(in_area("Airside", "airside"));
+        assert!(!in_area("Airside 2", "Airside"), "a name that only starts the same is another area");
+        assert!(!in_area("Air", "Airside"));
+    }
+
+    #[test]
+    fn counts_read_with_commas_and_plurals() {
+        assert_eq!(grouped(7), "7");
+        assert_eq!(grouped(1512), "1,512");
+        assert_eq!(grouped(1_000_000), "1,000,000");
+        assert_eq!(plural(1, "entity"), "1 entity");
+        assert_eq!(plural(2000, "entity"), "2,000 entities");
+        assert_eq!(plural(3, "link"), "3 links");
+    }
+
+    #[test]
+    fn kinds_are_read_the_way_agents_write_them() {
+        assert_eq!(Listed::parse("Guardrails"), Some(Listed::Guardrail));
+        assert_eq!(Listed::parse("rule"), Some(Listed::Guardrail));
+        assert_eq!(Listed::parse("entities"), Some(Listed::Entity));
+        assert_eq!(Listed::parse("relationships"), Some(Listed::Link));
+        assert_eq!(Listed::parse("glossary"), Some(Listed::Word));
+        assert_eq!(Listed::parse("areas"), Some(Listed::Area));
+        assert_eq!(Listed::parse("frog"), None);
+    }
+
+    #[test]
+    fn a_cut_keeps_whole_lines_and_names_the_call_for_the_rest() {
+        let text: String = (0..1000).map(|i| format!("- line {}\n", i)).collect();
+        let cut = cut_lines(&text, 2000, "list(kind=\"word\", offset=0)");
+        assert!(cut.len() <= 2000, "{}", cut.len());
+        assert!(cut.starts_with("- line 0\n- line 1\n"));
+        assert!(cut.trim_end().ends_with("more lines not shown. Next: list(kind=\"word\", offset=0)"), "{}", cut);
+        let one: String = "x".repeat(5000);
+        assert!(cut_lines(&one, 1000, "describe(name=\"X\")").len() <= 1000, "one long line is cut too");
     }
 }

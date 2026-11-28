@@ -6,7 +6,7 @@
 use crate::data::DataLayer;
 use crate::edit::{self, Change, EditConfig, Note, Outcome};
 use crate::learn;
-use crate::ontology::Ontology;
+use crate::ontology::{cut_lines, grouped, in_area, nearest, truncate, Filter, Hit, Listed, Ontology, Relationship};
 use crate::patch;
 use crate::proposals::{self, Proposal, ProposedFile};
 use crate::rules;
@@ -17,12 +17,20 @@ use anyhow::Result;
 use indexmap::IndexMap;
 use serde_json::{json, Value as Json};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use regex::Regex;
 
 const PROTOCOL: &str = "2025-06-18";
+
+/// No answer is longer than this: about 6,000 tokens (readiness spec, decision 5). Past it an
+/// answer is cut at a whole item and ends with what was left out and the exact call for the rest.
+pub const CEILING: usize = 24 * 1024;
+
+/// How agents drill down in a large space, in the text every agent gets at `initialize`.
+const LARGE_SPACE: &str = "In a large space `summary` is a map: follow its pointers (`summary(area=…)`, `list(kind, area, …)`, `search` with `kind` and `area`, then `describe`). No answer is longer than about 6,000 tokens; one that stops early ends with \"Next:\" and the exact call for the rest.";
 
 /// The recipe for a file from the user, in the text every agent gets at `initialize`.
 /// The rule of three, as agents are told it (sub-kinds spec, decision 22).
@@ -134,7 +142,7 @@ pub fn annotations_for(name: &str) -> Json {
 }
 
 /// The tools that only read. A new tool is a write until it is added here.
-const READ_TOOLS: [&str; 14] = ["spaces", "search", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "check"];
+const READ_TOOLS: [&str; 15] = ["spaces", "search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "check"];
 
 pub fn tool_definitions() -> Json {
     let mut tools = tool_list();
@@ -151,25 +159,52 @@ fn tool_list() -> Json {
     json!([
         {
             "name": "search",
-            "description": "Find entities (types), relationships, rules, actions, metrics, functions, glossary terms and data sources by plain-text query. Start here when you don't know the exact name.",
+            "description": "Find entities (types), relationships, rules, actions, metrics, functions, glossary terms and data sources by plain-text query. Start here when you don't know the exact name. In a large space, narrow it with `kind`, `area` and the other filters `list` has; a long answer ends with the call for the next page.",
             "inputSchema": { "type": "object", "properties": {
                 "query": { "type": "string", "description": "Words to look for, e.g. 'lead time' or 'vendor'" },
-                "limit": { "type": "integer", "default": 15 }
+                "limit": { "type": "integer", "default": 15 },
+                "kind": { "type": "string", "enum": ["entity", "link", "guardrail", "action", "metric", "function", "source", "word"], "description": "Only this kind of thing" },
+                "area": { "type": "string", "description": "Only things in this area (a top area includes its sub-areas)" },
+                "owner": { "type": "string", "description": "Only what this person or team owns (part of the name is enough)" },
+                "grade": { "type": "string", "enum": ["accepted", "proposed", "checked", "ungraded"], "description": "Only guardrails, metrics, words and entities' data bindings with this trust grade" },
+                "severity": { "type": "string", "enum": ["block", "warn", "info"], "description": "Only guardrails of this severity" },
+                "offset": { "type": "integer", "default": 0, "description": "Skip this many hits: the next page" }
             }, "required": ["query"] }
+        },
+        {
+            "name": "list",
+            "description": "Every item of one kind, one line each, 50 a page, narrowed by area, owner, trust grade, severity, the entity it is about, or words. How to answer \"which guardrails in Baggage has nobody accepted\": list(kind=\"guardrail\", area=\"Baggage\", grade=\"proposed\"). A long list ends with the call for the next page.",
+            "inputSchema": { "type": "object", "properties": {
+                "kind": { "type": "string", "enum": ["entity", "link", "guardrail", "action", "metric", "function", "source", "word", "area"] },
+                "area": { "type": "string", "description": "Only in this area; a top area includes its sub-areas" },
+                "owner": { "type": "string", "description": "Only what this person or team owns (part of the name is enough)" },
+                "grade": { "type": "string", "enum": ["accepted", "proposed", "checked", "ungraded"], "description": "Guardrails, metrics, words and entities' data bindings with this trust grade; proposed means unverified" },
+                "severity": { "type": "string", "enum": ["block", "warn", "info"], "description": "Guardrails only" },
+                "about": { "type": "string", "description": "An entity: only what is about it (its links, guardrails, actions, metrics, words; for entities, its neighbours)" },
+                "q": { "type": "string", "description": "Only those whose name or description has these words" },
+                "offset": { "type": "integer", "default": 0 },
+                "limit": { "type": "integer", "default": 50, "maximum": 200 }
+            }, "required": ["kind"] }
         },
         {
             "name": "describe",
             "description": "Full detail of one item: an entity (fields, links, guardrails, source, actions), a link, an action (inputs, effects, checks, approval), a guardrail, a metric (what counts and the recipe for where the number comes from), a function (what an agent can run: inputs, outputs, which tool), or a source. Accepts also-called words like 'vendor'.",
             "inputSchema": { "type": "object", "properties": {
-                "name": { "type": "string", "description": "Exact name, e.g. 'Supplier', 'supplies', 'switch_supplier', 'SC-041'" }
+                "name": { "type": "string", "description": "Exact name, e.g. 'Supplier', 'supplies', 'switch_supplier', 'SC-041'" },
+                "offset": { "type": "integer", "description": "An entity with many links shows 30, most linked first: skip this many for the next page" },
+                "limit": { "type": "integer", "description": "How many links a page shows (30)" }
             }, "required": ["name"] }
         },
         {
             "name": "neighbors",
-            "description": "The subgraph around a type: which types it connects to within N hops and through which relationships.",
+            "description": "The subgraph around a type: which types it connects to within N hops and through which relationships. Around a hub it comes in pages: the nearest ring, most linked first, and counts per area for the rings beyond.",
             "inputSchema": { "type": "object", "properties": {
                 "name": { "type": "string" },
-                "depth": { "type": "integer", "default": 1, "minimum": 1, "maximum": 6 }
+                "depth": { "type": "integer", "default": 1, "minimum": 1, "maximum": 6 },
+                "limit": { "type": "integer", "default": 50, "description": "At most this many neighbours in a page" },
+                "offset": { "type": "integer", "default": 0, "description": "Skip this many neighbours: the next page" },
+                "area": { "type": "string", "description": "Only neighbours in this area" },
+                "link": { "type": "string", "description": "Only neighbours through links of this name" }
             }, "required": ["name"] }
         },
         {
@@ -183,7 +218,9 @@ fn tool_list() -> Json {
             "name": "constraints_for",
             "description": "Every guardrail that applies to an entity type, relationship, or action, sorted by severity (block > warn > info). Call this before telling a user an action is possible; `validate` then checks them against real rows.",
             "inputSchema": { "type": "object", "properties": {
-                "name": { "type": "string" }
+                "name": { "type": "string" },
+                "offset": { "type": "integer", "description": "Skip this many guardrails: the next page of a long answer" },
+                "limit": { "type": "integer", "description": "At most this many in a page (50)" }
             }, "required": ["name"] }
         },
         {
@@ -208,20 +245,24 @@ fn tool_list() -> Json {
             "inputSchema": { "type": "object", "properties": {
                 "type": { "type": "string" },
                 "key": { "type": "string", "description": "Return just the row with this key" },
-                "limit": { "type": "integer", "default": 25 }
+                "limit": { "type": "integer", "default": 25 },
+                "offset": { "type": "integer", "default": 0, "description": "Skip this many rows: the next page" }
             }, "required": ["type"] }
         },
         {
             "name": "summary",
-            "description": "Compact Markdown overview of the whole ontology: entities by domain, blocking rules, actions, metrics (what counts and where it comes from), functions (what can be run and where), data sources, glossary. Under ~4k tokens. Load this first.",
-            "inputSchema": { "type": "object", "properties": {} }
+            "description": "Compact Markdown overview of the whole ontology: entities by domain, blocking rules, actions, metrics (what counts and where it comes from), functions (what can be run and where), data sources, glossary. Under ~4k tokens. Load this first. In a large space (over 150 entities) it is a map of the areas with the calls that go deeper; `area` gives one area in full.",
+            "inputSchema": { "type": "object", "properties": {
+                "area": { "type": "string", "description": "One area (or a top area and its sub-areas) in full, instead of the whole space" }
+            } }
         },
         {
             "name": "query",
             "description": "Run ONE read-only SQL statement (SELECT or WITH; DuckDB dialect) and get rows back as JSON objects, at most 500. The ontology is exposed as tables: nodes (types), properties, edges (relationships), constraints (rules), actions, sources. Every type or relationship whose data is readable here is a view named after it (e.g. Supplier, Part, supplies), so one statement joins rules to rows: select s.name, c.id from Supplier s join constraints c on c.applies_to = 'Supplier' where s.tier = 1. Discover columns with select * from information_schema.columns where table_name = 'Supplier'. Use `tables` to list what is queryable.",
             "inputSchema": { "type": "object", "properties": {
                 "sql": { "type": "string", "description": "A single SELECT or WITH statement" },
-                "limit": { "type": "integer", "default": 500, "minimum": 1, "maximum": 500 }
+                "limit": { "type": "integer", "default": 500, "minimum": 1, "maximum": 500 },
+                "offset": { "type": "integer", "default": 0, "description": "Skip this many of the (at most 500) rows: the next page of a long answer" }
             }, "required": ["sql"] }
         },
         {
@@ -279,12 +320,19 @@ pub struct Server<'a> {
     pub guest: bool,
     /// The page's Agents screen for this space, when the server knows its address (HTTP only).
     pub link: Option<String>,
+    /// The space the caller named, so every "Next:" call names it too.
+    pub asked: Option<String>,
 }
 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, link: None }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, link: None, asked: None }
+    }
+
+    pub fn with_asked(mut self, asked: Option<String>) -> Self {
+        self.asked = asked;
+        self
     }
 
     pub fn with_link(mut self, link: Option<String>) -> Self {
@@ -523,6 +571,367 @@ impl<'a> Server<'a> {
         None
     }
 
+    /// The argument is there and not null.
+    fn given(args: &Json, key: &str) -> bool {
+        args.get(key).map(|v| !v.is_null()).unwrap_or(false)
+    }
+
+    /// A whole number argument, sent as a number or as text.
+    fn arg_usize(args: &Json, key: &str) -> Option<usize> {
+        let v = args.get(key)?;
+        v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).map(|n| n as usize)
+    }
+
+    /// The exact call for the next part of an answer: the tool, the arguments it was given (and
+    /// the space, when the caller named one), with `offset` moved on.
+    fn next_call(&self, tool: &str, args: &Json, offset: usize) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(s) = &self.asked {
+            parts.push(format!("space={}", json!(s)));
+        }
+        if let Some(o) = args.as_object() {
+            for (k, v) in o.iter().filter(|(k, v)| *k != "offset" && *k != "space" && !v.is_null()) {
+                parts.push(format!("{}={}", k, v));
+            }
+        }
+        parts.push(format!("offset={}", offset));
+        format!("{}({})", tool, parts.join(", "))
+    }
+
+    /// `summary` with no area: the whole text, or the map when the space is large or the text
+    /// would pass the ceiling (decision 4). A small space answers exactly as it always did.
+    fn summary_text(ont: &Ontology, budget: usize) -> String {
+        if !ont.is_large() {
+            let md = ont.summary_markdown();
+            if md.len() <= budget {
+                return md;
+            }
+        }
+        ont.summary_map(budget)
+    }
+
+    /// Names in the space spelled most like `wanted`: entities, actions, guardrails, metrics, functions, sources.
+    fn nearest_names(&self, wanted: &str, n: usize) -> Vec<String> {
+        let o = self.ont;
+        let names = o.types.keys().chain(o.actions.keys()).chain(o.constraints.keys()).chain(o.metrics.keys()).chain(o.functions.keys()).chain(o.sources.keys());
+        nearest(wanted, names.map(|s| s.as_str()), n)
+    }
+
+    /// ". Nearest: A, B, C" for a name that is no entity, or nothing when the space has none.
+    fn nearest_entities(&self, wanted: &str) -> String {
+        let near = nearest(wanted, self.ont.types.keys().map(|s| s.as_str()), 8);
+        if near.is_empty() { String::new() } else { format!(". Nearest: {}", near.join(", ")) }
+    }
+
+    /// `search` in a large space, or narrowed by `kind` or `area`, or paged with `offset`: the
+    /// hits as an object that says how many there are and the call for the next page.
+    fn search_page(&self, args: &Json, q: &str, limit: usize) -> Json {
+        let ont = self.ont;
+        let kind = match Self::arg_str(args, &["kind"]).filter(|k| !k.trim().is_empty()) {
+            None => None,
+            Some(k) => match Listed::parse(&k) {
+                Some(Listed::Area) => return Self::text("search finds entities, links, guardrails, actions, metrics, functions, sources and words; for areas use list(kind=\"area\", q=\"…\")", true),
+                Some(l) => Some(l),
+                None => return Self::text(format!("kind is one of entity, link, guardrail, action, metric, function, source, word; not '{}'", k), true),
+            },
+        };
+        // the filters `list` has, but `about`; a filter only some kinds have keeps to those kinds
+        let get = |k: &str| Self::arg_str(args, &[k]).filter(|v| !v.trim().is_empty());
+        let filter = Filter { area: get("area"), owner: get("owner"), grade: get("grade"), severity: get("severity"), about: None, q: None };
+        let m = match ont.matcher(&filter).and_then(|m| match kind {
+            Some(k) => m.applies_to(k).map(|_| m),
+            None => Ok(m),
+        }) {
+            Ok(m) => m,
+            Err(e) => return Self::text(e, true),
+        };
+        let offset = Self::arg_usize(args, "offset").unwrap_or(0);
+        let hits: Vec<Hit> = ont
+            .search_all(q, ont.is_large())
+            .into_iter()
+            .filter(|h| kind.map(|k| Listed::of(h.kind) == k).unwrap_or(true))
+            .filter(|h| ont.passes(&m, Listed::of(h.kind), &h.name))
+            .collect();
+        if hits.is_empty() {
+            let narrowed = [kind.map(|k| format!("kind {}", k.word())), m.area.as_ref().map(|a| format!("area {}", a)), m.owner.as_ref().map(|o| format!("owner {}", o)), m.grade.as_ref().map(|g| format!("grade {}", g)), m.severity.as_ref().map(|s| format!("severity {}", s))].into_iter().flatten().collect::<Vec<_>>().join(", ");
+            return Self::text(format!("No matches for '{}'{}. Try `summary` to see what exists.", q, if narrowed.is_empty() { String::new() } else { format!(" ({})", narrowed) }), false);
+        }
+        let total = hits.len();
+        let page: Vec<Hit> = hits.into_iter().skip(offset).take(limit.max(1)).collect();
+        let shown = page.len();
+        let mut j = json!({ "query": q, "total": total, "offset": offset, "shown": shown, "hits": page });
+        if offset + shown < total {
+            j["more"] = json!(format!("… {} more hits not shown. Next: {}", total - offset - shown, self.next_call("search", args, offset + shown)));
+        } else if shown == 0 {
+            j["more"] = json!(format!("offset {} is past the last of the {} hits", offset, total));
+        }
+        Self::text(Self::pretty(&j), false)
+    }
+
+    /// `list`: every item of one kind the filters let through, one line each, 50 a page.
+    fn list_page(&self, args: &Json) -> Json {
+        let ont = self.ont;
+        let kind_word = Self::arg_str(args, &["kind"]).unwrap_or_default();
+        let Some(kind) = Listed::parse(&kind_word) else {
+            return Self::text(format!("kind is one of {}; not '{}'", Listed::WORDS, kind_word), true);
+        };
+        let get = |k: &str| Self::arg_str(args, &[k]).filter(|v| !v.trim().is_empty());
+        let filter = Filter { area: get("area"), owner: get("owner"), grade: get("grade"), severity: get("severity"), about: get("about"), q: get("q") };
+        let names = match ont.select(kind, &filter) {
+            Ok(n) => n,
+            Err(e) => return Self::text(e, true),
+        };
+        let said: Vec<String> = [("area", &filter.area), ("owner", &filter.owner), ("grade", &filter.grade), ("severity", &filter.severity), ("about", &filter.about), ("words", &filter.q)]
+            .into_iter()
+            .filter_map(|(k, v)| v.as_ref().map(|v| format!("{} {}", k, v)))
+            .collect();
+        let what = format!("{}{}", kind.plural(), if said.is_empty() { String::new() } else { format!(" · {}", said.join(" · ")) });
+        if names.is_empty() {
+            return Self::text(format!("No {}.", what), false);
+        }
+        let offset = Self::arg_usize(args, "offset").unwrap_or(0);
+        let limit = Self::arg_usize(args, "limit").unwrap_or(50).clamp(1, 200);
+        let page: Vec<String> = names.iter().skip(offset).take(limit).cloned().collect();
+        if page.is_empty() {
+            return Self::text(format!("{}: {} in all; offset {} is past the last one.", what, names.len(), offset), false);
+        }
+        let lines = ont.list_lines(kind, &page);
+        let head = format!("{}: {} in all, {}–{} shown\n\n", what, grouped(names.len()), offset + 1, offset + page.len());
+        // whole lines up to the ceiling, then the call for the rest
+        let mut out = head;
+        let mut shown = 0;
+        for l in &lines {
+            if out.len() + l.len() + 300 > CEILING {
+                break;
+            }
+            out.push_str(l);
+            out.push('\n');
+            shown += 1;
+        }
+        if shown < page.len() {
+            out = out.replacen(&format!("{}–{} shown", offset + 1, offset + page.len()), &format!("{}–{} shown", offset + 1, offset + shown), 1);
+        }
+        if offset + shown < names.len() {
+            out.push_str(&format!("\n… {} more not shown. Next: {}\n", names.len() - offset - shown, self.next_call("list", args, offset + shown)));
+        }
+        Self::text(out, false)
+    }
+
+    /// `describe` of an entity whose answer would pass the ceiling, or that was asked for a page:
+    /// its fields in full, then a page of its links (30 unless `limit` says), most linked first,
+    /// with counts by area; at most 30 guardrails and actions. A later page has the links only.
+    fn describe_page(&self, j: &Json, args: &Json, limit: usize) -> Json {
+        let ont = self.ont;
+        let offset = Self::arg_usize(args, "offset").unwrap_or(0);
+        let name = j["name"].as_str().unwrap_or("").to_string();
+        let other = |out: bool, r: &Json| -> String { r[if out { "to" } else { "from" }].as_str().unwrap_or("").to_string() };
+        let mut all: Vec<(bool, Json)> = j["relationships"].as_array().cloned().unwrap_or_default().into_iter().map(|r| (true, r)).chain(j["incoming"].as_array().cloned().unwrap_or_default().into_iter().map(|r| (false, r))).collect();
+        // most linked first; a stable sort keeps the entity's own links first among equals
+        all.sort_by_key(|(out, r)| std::cmp::Reverse(ont.link_count(&other(*out, r))));
+        let total = all.len();
+        let outgoing = all.iter().filter(|(o, _)| *o).count();
+        let by_area = Self::count_areas(all.iter().map(|(o, r)| ont.area_word(&other(*o, r))), 20);
+        let page: Vec<(bool, Json)> = all.into_iter().skip(offset).take(limit).collect();
+        let shown = page.len();
+        let (outs, ins): (Vec<_>, Vec<_>) = page.into_iter().partition(|(o, _)| *o);
+        let outs: Vec<Json> = outs.into_iter().map(|(_, r)| r).collect();
+        let ins: Vec<Json> = ins.into_iter().map(|(_, r)| r).collect();
+        let links = json!({ "total": total, "outgoing": outgoing, "incoming": total - outgoing, "offset": offset, "shown": shown, "by_area": by_area });
+        let mut more: Vec<String> = Vec::new();
+        if offset + shown < total {
+            more.push(format!("… {} more links not shown. Next: {}", total - offset - shown, self.next_call("describe", &Self::with_limit(args, limit, 30), offset + shown)));
+        }
+        let mut out = serde_json::Map::new();
+        if offset > 0 {
+            for k in ["kind", "name", "iri", "domain"] {
+                out.insert(k.into(), j[k].clone());
+            }
+            out.insert("links".into(), links);
+            out.insert("relationships".into(), json!(outs));
+            out.insert("incoming".into(), json!(ins));
+        } else if let Some(o) = j.as_object() {
+            let named = json!({ "name": name });
+            for (k, v) in o {
+                match k.as_str() {
+                    "relationships" => {
+                        out.insert(k.clone(), json!(outs));
+                    }
+                    "incoming" => {
+                        out.insert(k.clone(), json!(ins));
+                        out.insert("links".into(), links.clone());
+                    }
+                    "constraints" | "actions" if v.as_array().map(|a| a.len() > 30).unwrap_or(false) => {
+                        let a = v.as_array().cloned().unwrap_or_default();
+                        out.insert(k.clone(), json!(a[..30]));
+                        out.insert(format!("{}_total", k), json!(a.len()));
+                        more.push(if k == "constraints" {
+                            format!("… {} more guardrails: {}", a.len() - 30, self.next_call("constraints_for", &named, 30))
+                        } else {
+                            format!("… {} more actions: {}", a.len() - 30, self.next_call("list", &json!({ "kind": "action", "about": name }), 30))
+                        });
+                    }
+                    _ => {
+                        out.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        if !more.is_empty() {
+            out.insert("more".into(), json!(more.join(" ")));
+        }
+        Json::Object(out)
+    }
+
+    /// Counts per area, most first; past `top` areas the rest are one "other areas" count.
+    fn count_areas(areas: impl Iterator<Item = String>, top: usize) -> Json {
+        let mut by: IndexMap<String, usize> = IndexMap::new();
+        for a in areas {
+            *by.entry(a).or_default() += 1;
+        }
+        let mut v: Vec<(String, usize)> = by.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut out = serde_json::Map::new();
+        let rest: usize = v.iter().skip(top).map(|(_, n)| n).sum();
+        for (a, n) in v.into_iter().take(top) {
+            out.insert(a, json!(n));
+        }
+        if rest > 0 {
+            out.insert("other areas".into(), json!(rest));
+        }
+        Json::Object(out)
+    }
+
+    /// `neighbors` around a hub, or asked for a page: the first ring, most linked first, narrowed
+    /// by `area` and `link`, `limit` at a time; for the rings beyond, counts per area.
+    fn neighbors_page(&self, args: &Json, name: &str, depth: usize, limit: usize) -> Result<Json, String> {
+        let ont = self.ont;
+        let offset = Self::arg_usize(args, "offset").unwrap_or(0);
+        let area = match Self::arg_str(args, &["area"]).filter(|a| !a.trim().is_empty()) {
+            None => None,
+            Some(a) => Some(ont.find_area(&a)?),
+        };
+        let link = Self::arg_str(args, &["link"]).filter(|l| !l.trim().is_empty());
+        let Some(rings) = ont.rings(name, depth) else {
+            return Err(format!("Unknown type '{}'{}", name, self.nearest_entities(name)));
+        };
+        let root = rings[0][0].clone();
+        let chain = ont.self_and_ancestors(&root);
+        let through = |r: &Relationship| link.as_ref().map(|l| r.name.eq_ignore_ascii_case(l) || r.qualified().eq_ignore_ascii_case(l)).unwrap_or(true);
+        // the links to each neighbour, through the named link only
+        let mut via: HashMap<String, Vec<&Relationship>> = HashMap::new();
+        let touching = ont.links_touching(&chain);
+        for r in touching.iter().copied().filter(|r| through(r)) {
+            let other = if chain.contains(&r.from) { &r.to } else { &r.from };
+            via.entry(other.clone()).or_default().push(r);
+        }
+        if let (Some(l), true) = (&link, via.is_empty()) {
+            let names: Vec<String> = touching.iter().map(|r| r.name.clone()).collect();
+            return Err(format!("No link named '{}' touches {}. Nearest: {}", l, root, nearest(l, names.iter().map(|s| s.as_str()), 8).join(", ")));
+        }
+        let ring: Vec<&String> = rings.get(1).map(|r| r.iter().filter(|n| via.contains_key(*n)).collect()).unwrap_or_default();
+        let by_area = Self::count_areas(ring.iter().map(|n| ont.area_word(n)), 20);
+        let matching: Vec<&String> = ring.into_iter().filter(|n| area.as_ref().map(|a| in_area(&ont.area_word(n), a)).unwrap_or(true)).collect();
+        let total = matching.len();
+        let page: Vec<&String> = matching.into_iter().skip(offset).take(limit).collect();
+        let shown = page.len();
+        let node = |n: &str, d: usize| json!({ "name": n, "description": ont.types.get(n).map(|t| truncate(&t.description, 140)).unwrap_or_default(), "depth": d, "links": ont.link_count(n) });
+        let mut nodes = vec![node(&root, 0)];
+        let mut edges: Vec<Json> = Vec::new();
+        let edge = |r: &Relationship| json!({ "relationship": r.name, "from": r.from, "to": r.to, "cardinality": r.cardinality });
+        if offset == 0 {
+            // links from the entity to itself
+            edges.extend(via.get(&root).into_iter().flatten().map(|r| edge(r)));
+        }
+        for n in &page {
+            nodes.push(node(n, 1));
+            edges.extend(via.get(*n).into_iter().flatten().map(|r| edge(r)));
+        }
+        let mut j = json!({ "root": root, "depth": rings.len().saturating_sub(1).max(1), "total": total, "offset": offset, "shown": shown, "by_area": by_area, "nodes": nodes, "edges": edges });
+        let further: Vec<Json> = rings.iter().enumerate().skip(2).map(|(d, r)| json!({ "depth": d, "entities": r.len(), "by_area": Self::count_areas(r.iter().map(|n| ont.area_word(n)), 12) })).collect();
+        let mut more: Vec<String> = Vec::new();
+        if offset + shown < total {
+            more.push(format!("… {} more neighbours not shown. Next: {}", total - offset - shown, self.next_call("neighbors", &Self::with_limit(args, limit, 50), offset + shown)));
+        }
+        if !further.is_empty() {
+            j["further"] = json!(further);
+            more.push("Entities two or more links away are counted by area, not listed: call neighbors on one of the entities above, or list(kind=\"entity\", area=\"…\").".to_string());
+        }
+        if !more.is_empty() {
+            j["more"] = json!(more.join(" "));
+        }
+        Ok(j)
+    }
+
+    /// The arguments with `limit` set to what a page actually used, when that is not the default.
+    fn with_limit(args: &Json, limit: usize, default: usize) -> Json {
+        let mut a = args.clone();
+        if limit != default || Self::given(args, "limit") {
+            if let Some(o) = a.as_object_mut() {
+                o.insert("limit".into(), json!(limit));
+            }
+        }
+        a
+    }
+
+    /// The ceiling (decision 5) on any answer a tool did not page itself: the longest list in it
+    /// is cut at a whole item, and the answer ends with what was left out and the call for the
+    /// rest. Text that is not JSON is cut at a whole line. Never a silent cut.
+    fn fit(&self, tool: &str, args: &Json, mut out: Json) -> Json {
+        let Some(text) = out["content"][0]["text"].as_str() else { return out };
+        if text.len() <= CEILING {
+            return out;
+        }
+        let fitted = match serde_json::from_str::<Json>(text) {
+            Ok(j @ (Json::Object(_) | Json::Array(_))) => self.fit_json(tool, args, j),
+            _ => None,
+        };
+        let fitted = fitted.unwrap_or_else(|| cut_lines(text, CEILING, &format!("{} with a narrower question", tool)));
+        out["content"][0]["text"] = json!(fitted);
+        out
+    }
+
+    fn fit_json(&self, tool: &str, args: &Json, j: Json) -> Option<String> {
+        // a bare list becomes { "items": [...] }, so the answer can say what was left out
+        let j = match j {
+            Json::Array(a) => json!({ "items": a }),
+            o => o,
+        };
+        let path = longest_list(&j, &mut Vec::new())?;
+        let items = path.iter().fold(&j, |v, k| &v[k.as_str()]).as_array()?.clone();
+        let key = path.last().cloned().unwrap_or_default();
+        let base = Self::arg_usize(args, "offset").unwrap_or(0);
+        // the lists a tool pages through with `offset`; any other is cut and says how to ask for less
+        let pages = matches!((tool, key.as_str()), ("search", "hits" | "items") | ("instances", "rows") | ("query" | "sql", "rows") | ("constraints_for", "constraints"));
+        let render = |k: usize| -> String {
+            let mut c = j.clone();
+            let mut slot = &mut c;
+            for p in &path {
+                slot = &mut slot[p.as_str()];
+            }
+            *slot = json!(items[..k]);
+            let left = items.len() - k;
+            c["more"] = json!(if pages {
+                format!("… {} more {} not shown. Next: {}", left, key, self.next_call(tool, args, base + k))
+            } else {
+                format!("… {} more {} not shown: an answer stops at about 6,000 tokens. Ask for less, e.g. a narrower question or a smaller limit.", left, key)
+            });
+            Self::pretty(&c)
+        };
+        if render(0).len() > CEILING {
+            return None;
+        }
+        let (mut lo, mut hi) = (0, items.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if render(mid).len() <= CEILING {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        Some(render(lo))
+    }
+
     /// Run one tool. Returns an MCP `tools/call` result object.
     /// Runs a tool. For a guest (an OAuth connection) the reply never names a folder on this
     /// machine: a path under the space comes back relative to it, one under the home folder as
@@ -535,7 +944,8 @@ impl<'a> Server<'a> {
             }
         }
         let out = self.call_tool_inner(name, args);
-        if self.guest { hide_machine_paths(out, &self.machine_folders()) } else { out }
+        let out = if self.guest { hide_machine_paths(out, &self.machine_folders()) } else { out };
+        self.fit(name, args, out)
     }
 
     /// The folders a guest is never told: the space, the folder that holds the spaces, and home.
@@ -559,18 +969,42 @@ impl<'a> Server<'a> {
             "search" => {
                 let q = Self::arg_str(args, &["query", "q"]).unwrap_or_default();
                 let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15) as usize;
-                let hits = ont.search(&q, limit);
-                if hits.is_empty() {
-                    return Self::text(format!("No matches for '{}'. Try `summary` to see what exists.", q), false);
+                // a small space, asked the old way, answers as it always did
+                let narrowed = ["kind", "area", "owner", "grade", "severity", "offset"].iter().any(|k| Self::given(args, k));
+                if !narrowed && !ont.is_large() {
+                    let hits = ont.search(&q, limit);
+                    if hits.is_empty() {
+                        return Self::text(format!("No matches for '{}'. Try `summary` to see what exists.", q), false);
+                    }
+                    return Self::text(Self::pretty(&json!(hits)), false);
                 }
-                Self::text(Self::pretty(&json!(hits)), false)
+                self.search_page(args, &q, limit)
             }
+            "list" => self.list_page(args),
             "describe" => {
                 let n = Self::arg_str(args, &["name", "type"]).unwrap_or_default();
+                let paged = Self::given(args, "offset") || Self::given(args, "limit");
                 match ont.describe(&n) {
-                    Some(j) => Self::text(Self::pretty(&j), false),
+                    Some(j) => {
+                        let text = Self::pretty(&j);
+                        if j["kind"] == "type" && (paged || text.len() > CEILING) {
+                            // a page of links that fits: fewer links when long names or descriptions take the room
+                            let mut limit = Self::arg_usize(args, "limit").unwrap_or(30).max(1);
+                            loop {
+                                let page = Self::pretty(&self.describe_page(&j, args, limit));
+                                if page.len() <= CEILING || limit == 1 {
+                                    return Self::text(page, false);
+                                }
+                                limit = (limit * CEILING / page.len()).clamp(1, limit - 1);
+                            }
+                        }
+                        Self::text(text, false)
+                    }
                     None => {
-                        let hints: Vec<String> = ont.search(&n, 5).into_iter().map(|h| h.name).collect();
+                        let mut hints: Vec<String> = ont.search(&n, 5).into_iter().map(|h| h.name).collect();
+                        if hints.is_empty() {
+                            hints = self.nearest_names(&n, 5);
+                        }
                         Self::text(format!("Nothing named '{}'. Closest: {}", n, hints.join(", ")), true)
                     }
                 }
@@ -578,9 +1012,27 @@ impl<'a> Server<'a> {
             "neighbors" => {
                 let n = Self::arg_str(args, &["name", "type"]).unwrap_or_default();
                 let depth = args.get("depth").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+                let paged = ["limit", "offset", "area", "link"].iter().any(|k| Self::given(args, k));
                 match ont.neighbors(&n, depth) {
-                    Some(sg) => Self::text(Self::pretty(&json!(sg)), false),
-                    None => Self::text(format!("Unknown type '{}'", n), true),
+                    Some(sg) => {
+                        let text = Self::pretty(&json!(sg));
+                        if paged || text.len() > CEILING {
+                            // a page of neighbours that fits: fewer when long names or descriptions take the room
+                            let mut limit = Self::arg_usize(args, "limit").unwrap_or(50).max(1);
+                            loop {
+                                let page = match self.neighbors_page(args, &n, depth, limit) {
+                                    Ok(j) => Self::pretty(&j),
+                                    Err(e) => return Self::text(e, true),
+                                };
+                                if page.len() <= CEILING || limit == 1 {
+                                    return Self::text(page, false);
+                                }
+                                limit = (limit * CEILING / page.len()).clamp(1, limit - 1);
+                            }
+                        }
+                        Self::text(text, false)
+                    }
+                    None => Self::text(format!("Unknown type '{}'{}", n, self.nearest_entities(&n)), true),
                 }
             }
             "path" => {
@@ -588,19 +1040,42 @@ impl<'a> Server<'a> {
                 let t = Self::arg_str(args, &["to"]).unwrap_or_default();
                 match ont.path(&f, &t) {
                     Some(p) => Self::text(Self::pretty(&json!({ "from": f, "to": t, "hops": p.len(), "path": p })), false),
-                    None => Self::text(format!("No path between '{}' and '{}' (or one is not a type)", f, t), true),
+                    None => {
+                        let unknown: Vec<&String> = [&f, &t].into_iter().filter(|n| ont.type_(n).is_none()).collect();
+                        let near = unknown.iter().map(|n| format!(" '{}' is not a type{}.", n, self.nearest_entities(n))).collect::<String>();
+                        Self::text(format!("No path between '{}' and '{}' (or one is not a type){}", f, t, near), true)
+                    }
                 }
             }
             "constraints_for" => {
                 let n = Self::arg_str(args, &["name", "type", "action"]).unwrap_or_default();
                 if ont.kind_of(&n).is_none() {
-                    return Self::text(format!("Nothing named '{}'", n), true);
+                    let near = self.nearest_names(&n, 8);
+                    return Self::text(format!("Nothing named '{}'{}", n, if near.is_empty() { String::new() } else { format!(". Nearest: {}", near.join(", ")) }), true);
                 }
                 let cs = ont.constraints_for(&n);
-                Self::text(Self::pretty(&json!({ "name": n, "count": cs.len(), "constraints": cs })), false)
+                let paged = Self::given(args, "offset") || Self::given(args, "limit");
+                let whole = json!({ "name": n, "count": cs.len(), "constraints": cs });
+                let text = Self::pretty(&whole);
+                if !paged && text.len() <= CEILING {
+                    return Self::text(text, false);
+                }
+                let offset = Self::arg_usize(args, "offset").unwrap_or(0);
+                let limit = Self::arg_usize(args, "limit").unwrap_or(50).max(1);
+                let page: Vec<_> = cs.iter().skip(offset).take(limit).collect();
+                let mut j = json!({ "name": n, "count": cs.len(), "offset": offset, "shown": page.len(), "constraints": page });
+                if offset + page.len() < cs.len() {
+                    j["more"] = json!(format!("… {} more guardrails not shown. Next: {}", cs.len() - offset - page.len(), self.next_call("constraints_for", args, offset + page.len())));
+                }
+                Self::text(Self::pretty(&j), false)
             }
             "validate" | "check" => {
                 let action = Self::arg_str(args, &["action"]).unwrap_or_default();
+                // a wrong name in a space of many actions: the nearest names, not all of them
+                if ont.action(&action).is_none() && ont.actions.len() > 8 {
+                    let near = nearest(&action, ont.actions.keys().map(|k| k.as_str()), 8);
+                    return Self::text(format!("unknown action `{}`. Nearest of the {} actions: {}. list(kind=\"action\", q=\"…\") finds others.", action, ont.actions.len(), near.join(", ")), true);
+                }
                 let inputs: IndexMap<String, Json> = match args.get("inputs") {
                     Some(Json::Object(o)) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
                     _ => IndexMap::new(),
@@ -624,6 +1099,7 @@ impl<'a> Server<'a> {
             "instances" => {
                 let n = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
                 let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(25) as usize;
+                let offset = Self::arg_usize(args, "offset");
                 // rows that arrive as a person's file are never here: say where they are instead of "0 rows"
                 if let Some(h) = self.data.user_file_hint(&n) {
                     return Self::text(Self::pretty(&json!({ "name": n, "readable_here": false, "hint": h })), false);
@@ -639,29 +1115,61 @@ impl<'a> Server<'a> {
                 match rows {
                     Ok(rows) => {
                         let total = rows.len();
-                        let shown: Vec<_> = rows.into_iter().take(limit).collect();
-                        Self::text(Self::pretty(&json!({ "name": n, "total": total, "shown": shown.len(), "rows": shown })), false)
+                        let from = offset.unwrap_or(0);
+                        let shown: Vec<_> = rows.into_iter().skip(from).take(limit).collect();
+                        let n_shown = shown.len();
+                        let mut j = json!({ "name": n, "total": total, "shown": n_shown, "rows": shown });
+                        // asked for a page: say where the next one is
+                        if offset.is_some() {
+                            j["offset"] = json!(from);
+                            if from + n_shown < total {
+                                j["more"] = json!(format!("… {} more rows not shown. Next: {}", total - from - n_shown, self.next_call("instances", args, from + n_shown)));
+                            }
+                        }
+                        Self::text(Self::pretty(&j), false)
                     }
                     Err(e) => Self::text(e.to_string(), true),
                 }
             }
             "summary" => {
-                let mut md = ont.summary_markdown();
-                if let Some(sr) = &self.history_root {
-                    let mut line = edit::history_line(&ont.root, sr);
-                    if self.guest && line.starts_with("History: kept by the repository at ") {
-                        // an OAuth connection is not told where things are on this machine
-                        line = "History: kept by a repository outside the ontology; accepted changes stay uncommitted unless the server runs with --commit-edits.".to_string();
+                let history = match &self.history_root {
+                    Some(sr) => {
+                        let mut line = edit::history_line(&ont.root, sr);
+                        if self.guest && line.starts_with("History: kept by the repository at ") {
+                            // an OAuth connection is not told where things are on this machine
+                            line = "History: kept by a repository outside the ontology; accepted changes stay uncommitted unless the server runs with --commit-edits.".to_string();
+                        }
+                        format!("\n\n{}\n", line)
                     }
-                    md.push_str(&format!("\n\n{}\n", line));
-                }
+                    None => String::new(),
+                };
+                let budget = CEILING.saturating_sub(history.len());
+                let mut md = match Self::arg_str(args, &["area"]).filter(|a| !a.trim().is_empty()) {
+                    Some(area) => match ont.summary_area(&area, budget) {
+                        Ok(md) => md,
+                        Err(e) => return Self::text(e, true),
+                    },
+                    None => Self::summary_text(ont, budget),
+                };
+                md.push_str(&history);
                 Self::text(md, false)
             }
             "query" | "sql" => {
                 let sql = Self::arg_str(args, &["sql", "query"]).unwrap_or_default();
                 let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(crate::data::MAX_QUERY_ROWS as u64) as usize;
-                match self.data.query(&sql, limit) {
-                    Ok(res) => Self::text(Self::pretty(&json!(res)), false),
+                let offset = Self::arg_usize(args, "offset").unwrap_or(0);
+                // a later page runs the statement for every row it may give (500) and skips the first
+                match self.data.query(&sql, if offset > 0 { crate::data::MAX_QUERY_ROWS } else { limit }) {
+                    Ok(mut res) => {
+                        if offset > 0 {
+                            res.rows = res.rows.into_iter().skip(offset).take(limit.max(1)).collect();
+                        }
+                        let mut j = json!(res);
+                        if offset > 0 {
+                            j["offset"] = json!(offset);
+                        }
+                        Self::text(Self::pretty(&j), false)
+                    }
                     Err(e) => Self::text(e.to_string(), true),
                 }
             }
@@ -931,33 +1439,43 @@ impl<'a> Server<'a> {
         Self::text(Self::pretty(&j), false)
     }
 
+    /// Every resource of the space: the summary, the glossary, each entity and each action.
+    /// `resources/list` pages through them with MCP's `cursor`.
     pub fn resources(&self) -> Json {
         let mut list = vec![
             json!({ "uri": "ontology://summary", "name": "Ontology summary", "description": "Compact Markdown of the whole ontology for a system prompt", "mimeType": "text/markdown" }),
             json!({ "uri": "ontology://glossary", "name": "Glossary", "description": "Business words → canonical names", "mimeType": "text/markdown" }),
         ];
-        for t in self.ont.types.values().take(200) {
+        for t in self.ont.types.values() {
             list.push(json!({ "uri": format!("ontology://types/{}", t.name), "name": t.name, "description": t.description, "mimeType": "text/markdown" }));
         }
-        for a in self.ont.actions.values().take(100) {
+        for a in self.ont.actions.values() {
             list.push(json!({ "uri": format!("ontology://actions/{}", a.name), "name": a.name, "description": a.description, "mimeType": "application/json" }));
         }
         json!(list)
     }
 
+    /// A resource's text, under the same ceiling as a tool's answer: the summary is the map in a
+    /// large space, and a long glossary or entity is cut at a whole line with the call for the rest.
     pub fn read_resource(&self, uri: &str) -> Option<(String, String)> {
         if uri == "ontology://summary" {
-            return Some(("text/markdown".into(), self.ont.summary_markdown()));
+            return Some(("text/markdown".into(), Self::summary_text(self.ont, CEILING)));
         }
         if uri == "ontology://glossary" {
             let mut md = String::from("# Glossary\n\n");
             for g in &self.ont.glossary {
                 md.push_str(&format!("- **{}** → {}{}\n", g.term, g.means, if g.description.is_empty() { String::new() } else { format!(": {}", g.description) }));
             }
+            if md.len() > CEILING {
+                md = cut_lines(&md, CEILING, "the list tool, list(kind=\"word\"), 50 words a page");
+            }
             return Some(("text/markdown".into(), md));
         }
         if let Some(name) = uri.strip_prefix("ontology://types/") {
-            return self.ont.describe_markdown(name).map(|m| ("text/markdown".to_string(), m));
+            return self.ont.describe_markdown(name).map(|m| {
+                let m = if m.len() > CEILING { cut_lines(&m, CEILING, &format!("the describe tool, describe(name={}, offset=30), pages the links", json!(name))) } else { m };
+                ("text/markdown".to_string(), m)
+            });
         }
         if let Some(name) = uri.strip_prefix("ontology://actions/") {
             return self.ont.describe(name).map(|j| ("application/json".to_string(), Self::pretty(&j)));
@@ -1068,13 +1586,14 @@ impl Hub<'_> {
         drop(r);
         if !self.can_propose {
             return format!(
-                "{} Call `summary` first to learn the vocabulary. Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental) are shown side by side, never added. {}",
-                scope, FILE_RECIPE_READ, KINDS_RULE
+                "{} Call `summary` first to learn the vocabulary. {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental) are shown side by side, never added. {}",
+                scope, LARGE_SPACE, FILE_RECIPE_READ, KINDS_RULE
             );
         }
         format!(
-            "{} Call `summary` first to learn the vocabulary. Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. To change an ontology, use `propose_patch` for one small fact (a description, a link, a guardrail, a glossary term, a metric, a data binding) or `propose_change` with the full new text of one YAML file; both are compiled and checked first{}. {} When the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), offer to save it with `propose_patch`, so the next question runs the same way for everyone. Shipped examples cannot be changed. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. You cannot set a grade: a person accepts or checks in the web page{}. Numbers with a different `basis` (transactional, attributed, modelled, experimental) are shown side by side, never added. {}",
+            "{} Call `summary` first to learn the vocabulary. {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. To change an ontology, use `propose_patch` for one small fact (a description, a link, a guardrail, a glossary term, a metric, a data binding) or `propose_change` with the full new text of one YAML file; both are compiled and checked first{}. {} When the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), offer to save it with `propose_patch`, so the next question runs the same way for everyone. Shipped examples cannot be changed. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. You cannot set a grade: a person accepts or checks in the web page{}. Numbers with a different `basis` (transactional, attributed, modelled, experimental) are shown side by side, never added. {}",
             scope,
+            LARGE_SPACE,
             if self.edit.allow { ", then written" } else { ", and queued for a person to accept in the web page" },
             FILE_RECIPE,
             if self.edit.allow { ", and a change to something a person accepted or checked is queued for them instead of written" } else { "" },
@@ -1101,7 +1620,7 @@ impl Hub<'_> {
     /// Run `f` on a `Server` built on one space. A tool that may write (`write`) takes the space
     /// for writing, one writer per space at a time, and leaves the saved state for the requests
     /// after; any other reads the space as it is with no lock held.
-    fn with_space<T>(&mut self, id: &str, write: bool, f: impl FnOnce(&Server<'_>) -> T) -> Result<T, String> {
+    fn with_space<T>(&mut self, id: &str, write: bool, asked: Option<String>, f: impl FnOnce(&Server<'_>) -> T) -> Result<T, String> {
         let edit = self.edit_for(id);
         let (history, slot) = {
             let mut r = self.reg();
@@ -1112,13 +1631,13 @@ impl Hub<'_> {
             (history, r.slot(id).map_err(|e| format!("{:#}", e))?)
         };
         let link = self.link_base.as_ref().map(|b| format!("{}/s/{}/", b.trim_end_matches('/'), id));
-        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, link: Option<String>) -> Server<'l> {
-            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_link(link)
+        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, link: Option<String>, asked: Option<String>) -> Server<'l> {
+            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_link(link).with_asked(asked)
         }
         if write {
             let mut w = slot.write().map_err(|e| format!("{:#}", e))?;
             let (out, reload, saved) = {
-                let srv = build(&w, edit, history, &self.via, self.guest, link);
+                let srv = build(&w, edit, history, &self.via, self.guest, link, asked);
                 let out = f(&srv);
                 (out, srv.reload_needed.get(), srv.saved.take())
             };
@@ -1133,7 +1652,7 @@ impl Hub<'_> {
         if reread {
             self.reg().touched(id);
         }
-        let srv = build(&l, edit, history, &self.via, self.guest, link);
+        let srv = build(&l, edit, history, &self.via, self.guest, link, asked);
         Ok(f(&srv))
     }
 
@@ -1201,7 +1720,7 @@ impl Hub<'_> {
                 if PROPOSE_TOOLS.contains(&name) && self.reg().info(&space).map(|s| s.builtin).unwrap_or(false) {
                     return ok(Server::text(format!("{} is a shipped example and stays read-only. Create a space of your own (or copy the example) and propose the change there.", space), true));
                 }
-                match self.with_space(&space, PROPOSE_TOOLS.contains(&name), |srv| srv.call_tool(name, &args)) {
+                match self.with_space(&space, PROPOSE_TOOLS.contains(&name), want.clone(), |srv| srv.call_tool(name, &args)) {
                     Ok(mut r) => {
                         // a miss in the implied space: say where we looked and where else to look
                         let reg = self.reg();
@@ -1218,6 +1737,14 @@ impl Hub<'_> {
                 }
             }
             "resources/list" => {
+                // where the last page stopped (MCP's `cursor`): the position of the next resource
+                let start = match params.get("cursor").filter(|c| !c.is_null()) {
+                    None => 0,
+                    Some(c) => match c.as_str().and_then(|c| c.parse::<usize>().ok()) {
+                        Some(n) => n,
+                        None => return err(-32602, format!("invalid cursor: {}", c)),
+                    },
+                };
                 // the user's spaces, or the shipped ones when there are none of theirs
                 let mut ids: Vec<String> = self.reg().user_spaces().iter().map(|s| s.id.clone()).collect();
                 if let Some(o) = &self.only {
@@ -1228,7 +1755,7 @@ impl Hub<'_> {
                 let prefix = ids.len() > 1;
                 let mut all = Vec::new();
                 for sid in ids {
-                    if let Ok(list) = self.with_space(&sid, false, |srv| srv.resources()) {
+                    if let Ok(list) = self.with_space(&sid, false, None, |srv| srv.resources()) {
                         for mut r in list.as_array().cloned().unwrap_or_default() {
                             if prefix {
                                 let uri = r["uri"].as_str().unwrap_or("").replace("ontology://", &format!("ontology://{}/", sid));
@@ -1239,7 +1766,22 @@ impl Hub<'_> {
                         }
                     }
                 }
-                ok(json!({ "resources": all }))
+                // a page under the ceiling, and where the next one starts
+                let mut page = Vec::new();
+                let mut size = 0;
+                for r in all.iter().skip(start) {
+                    let n = r.to_string().len() + 1;
+                    if !page.is_empty() && size + n > CEILING - 200 {
+                        break;
+                    }
+                    size += n;
+                    page.push(r.clone());
+                }
+                let mut result = json!({ "resources": page });
+                if start + page.len() < all.len() {
+                    result["nextCursor"] = json!((start + page.len()).to_string());
+                }
+                ok(result)
             }
             "resources/templates/list" => ok(json!({ "resourceTemplates": [
                 { "uriTemplate": "ontology://{space}/types/{name}", "name": "Type", "mimeType": "text/markdown" },
@@ -1249,7 +1791,7 @@ impl Hub<'_> {
             "resources/read" => {
                 let uri = params.get("uri").and_then(|u| u.as_str()).unwrap_or("");
                 let Some((space, inner)) = self.split_uri(uri) else { return err(-32002, format!("resource not found: {}", uri)) };
-                match self.with_space(&space, false, |srv| srv.read_resource(&inner)) {
+                match self.with_space(&space, false, None, |srv| srv.read_resource(&inner)) {
                     Ok(Some((mime, text))) => ok(json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })),
                     Ok(None) => err(-32002, format!("resource not found: {}", uri)),
                     Err(e) => err(-32002, e),
@@ -1348,4 +1890,27 @@ fn hide_machine_paths(j: Json, folders: &[String]) -> Json {
         }
     }
     walk(j, &folders, home.as_deref())
+}
+
+/// The path to the longest list in an answer (by its size as text), if any list has two or more items.
+fn longest_list(j: &Json, at: &mut Vec<String>) -> Option<Vec<String>> {
+    let mut best: Option<(usize, Vec<String>)> = None;
+    fn walk(j: &Json, at: &mut Vec<String>, best: &mut Option<(usize, Vec<String>)>) {
+        if let Json::Object(o) = j {
+            for (k, v) in o {
+                at.push(k.clone());
+                if let Json::Array(a) = v {
+                    let size = v.to_string().len();
+                    if a.len() > 1 && best.as_ref().map(|(b, _)| size > *b).unwrap_or(true) {
+                        *best = Some((size, at.clone()));
+                    }
+                } else {
+                    walk(v, at, best);
+                }
+                at.pop();
+            }
+        }
+    }
+    walk(j, at, &mut best);
+    best.map(|(_, p)| p)
 }

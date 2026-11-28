@@ -7,6 +7,10 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[path = "support/synth.rs"]
+mod synth;
 
 fn copy_dir(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();
@@ -25,8 +29,11 @@ fn copy_dir(src: &Path, dst: &Path) {
     }
 }
 
+/// A copy of a shipped example in a folder of its own: two tests copying the same example at
+/// once each get theirs, so one never deletes the other's.
 fn scratch_copy(example: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("lorefile-e2e-{}-{}", example, std::process::id()));
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("lorefile-e2e-{}-{}-{}", example, std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
     let _ = fs::remove_dir_all(&dir);
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(example), &dir);
     dir
@@ -559,4 +566,55 @@ fn example_values_never_land_anywhere() {
         }
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+// ---------------------------------------------------------------------------
+// A large space (specs/2026-11-28-readiness-build-spec.md, Part 4, work package 4)
+// ---------------------------------------------------------------------------
+
+/// In a 2,000-entity space an agent walks from the map to one area, a list in it and one entity,
+/// each step a call the answer before named, in under 15,000 tokens (bytes ÷ 4). Today's full
+/// summary alone was 181,000.
+#[test]
+fn an_agent_walks_a_large_space_from_the_map_to_one_entity_in_few_tokens() {
+    let made = synth::readiness(2000, 7);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
+        .args(["mcp", "--no-examples", "--dir", made.dir.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |id: u64, name: &str, args: serde_json::Value| -> String {
+        use std::io::BufRead;
+        writeln!(stdin, "{}", call(id, name, args.clone())).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert!(!reply["result"]["isError"].as_bool().unwrap_or(false), "{}({}) failed: {}", name, args, text(&reply));
+        text(&reply)
+    };
+    let map = ask(1, "summary", serde_json::json!({}));
+    assert!(map.contains("— ontology map") && map.contains("2,000 entities"), "{}", &map[..400.min(map.len())]);
+    // the first area the map points at
+    let area: String = map.lines().find_map(|l| l.split("→ summary(area=").nth(1)).map(|a| serde_json::from_str(a.trim_end_matches(')')).unwrap()).expect("the map points at its areas");
+    let one_area = ask(2, "summary", serde_json::json!({ "area": area }));
+    assert!(one_area.starts_with(&format!("# airport-synth-2000 — {}\n", area)) && one_area.contains("## Types"), "{}", &one_area[..400]);
+    let listed = ask(3, "list", serde_json::json!({ "kind": "entity", "area": area }));
+    let entity = listed.lines().find_map(|l| l.strip_prefix("- ")).and_then(|l| l.split(' ').next()).expect("the list names entities").to_string();
+    let described = ask(4, "describe", serde_json::json!({ "name": entity }));
+    assert!(described.contains(&format!("\"domain\": \"{}\"", area)), "{}", described);
+    let sizes = [map.len(), one_area.len(), listed.len(), described.len()];
+    for s in sizes {
+        assert!(s <= 24 * 1024, "every answer under the ceiling: {:?}", sizes);
+    }
+    let tokens: usize = sizes.iter().sum::<usize>() / 4;
+    eprintln!("summary → area → list → describe on a2000: {:?} bytes, about {} tokens", sizes, tokens);
+    assert!(tokens < 15_000, "the walk took about {} tokens: {:?} bytes", tokens, sizes);
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
 }
