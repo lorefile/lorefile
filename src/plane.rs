@@ -1031,8 +1031,276 @@ pub fn git_changed(dir: &std::path::Path) -> Option<HashMap<String, String>> {
     Some(out)
 }
 
+// ---------------------------------------------------------------------------
+// The plane by area (readiness spec, work package 5)
+// ---------------------------------------------------------------------------
+
+/// Over this many entities the first plane carries each area's first entities only; the rest
+/// come by name or by area as the drawing needs them.
+pub const FAR_ABOVE: usize = crate::ontology::LARGE;
+
+/// The entities' names, in importance order, and each one's area, from a whole plane.
+fn names_and_areas(full: &Json) -> (Vec<&str>, Vec<&str>) {
+    let ents = full["entities"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
+    (ents.iter().map(|e| e["name"].as_str().unwrap_or("")).collect(), ents.iter().map(|e| e["area"].as_str().unwrap_or("Other")).collect())
+}
+
+/// Where each entity sits in its area, as the page lays an area out: the most important first,
+/// then always the best-placed neighbour of what is already placed, a parent's kinds right
+/// after it. The page's `planeLayout` does the same for a space it has whole; for a large one
+/// the server does it, so the drawing knows every entity's cell before it has the entity.
+/// Areas in the plane's order; areas with no entities are left out.
+pub fn placement(full: &Json) -> Vec<(String, Vec<String>)> {
+    let (names, areas) = names_and_areas(full);
+    let mut by_area: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, a) in areas.iter().enumerate() {
+        by_area.entry(a).or_default().push(i);
+    }
+    // neighbours by name, in the order of the links, both ways
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for l in full["links"].as_array().into_iter().flatten() {
+        let Some(from) = l[0].as_u64().and_then(|i| names.get(i as usize).copied()) else { continue };
+        let to = match &l[1] {
+            Json::Number(n) => n.as_u64().and_then(|i| names.get(i as usize).copied()).unwrap_or(""),
+            Json::String(s) => s.as_str(),
+            _ => "",
+        };
+        adj.entry(from).or_default().push(to);
+        adj.entry(to).or_default().push(from);
+    }
+    let mut kinds_of: HashMap<&str, Vec<&str>> = HashMap::new();
+    for k in full["kind_links"].as_array().into_iter().flatten() {
+        if let (Some(kind), Some(of)) = (k["kind"].as_str(), k["of"].as_str()) {
+            kinds_of.entry(of).or_default().push(kind);
+        }
+    }
+    for v in kinds_of.values_mut() {
+        v.sort();
+    }
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for a in full["areas"].as_array().into_iter().flatten() {
+        let Some(area) = a["name"].as_str() else { continue };
+        let Some(list) = by_area.get(area) else { continue };
+        let rank: HashMap<&str, usize> = list.iter().enumerate().map(|(r, &i)| (names[i], r)).collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut order: Vec<String> = Vec::with_capacity(list.len());
+        fn place<'a>(x: &'a str, kinds_of: &HashMap<&'a str, Vec<&'a str>>, rank: &HashMap<&'a str, usize>, seen: &mut HashSet<&'a str>, order: &mut Vec<String>) {
+            for &k in kinds_of.get(x).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if rank.contains_key(k) && seen.insert(k) {
+                    order.push(k.to_string());
+                    place(k, kinds_of, rank, seen, order);
+                }
+            }
+        }
+        for &start in list {
+            let s0 = names[start];
+            if !seen.insert(s0) {
+                continue;
+            }
+            // the frontier, best rank first: the page sorts it by rank before each step
+            let mut frontier: std::collections::BinaryHeap<std::cmp::Reverse<usize>> = std::collections::BinaryHeap::new();
+            frontier.push(std::cmp::Reverse(rank[s0]));
+            while let Some(std::cmp::Reverse(r)) = frontier.pop() {
+                let n = names[list[r]];
+                order.push(n.to_string());
+                place(n, &kinds_of, &rank, &mut seen, &mut order);
+                for &m in adj.get(n).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    if let Some(&rm) = rank.get(m) {
+                        if seen.insert(m) {
+                            frontier.push(std::cmp::Reverse(rm));
+                        }
+                    }
+                }
+            }
+        }
+        out.push((area.to_string(), order));
+    }
+    out
+}
+
+/// How many of an area's entities the first plane carries: the page's opening view shows
+/// about 120 in all, at least 3 an area and at most 72.
+fn shown_of(in_area: usize, total: usize) -> usize {
+    ((120.0 * in_area as f64 / total.max(1) as f64).round() as usize).clamp(3, 72)
+}
+
+/// The first plane of a large space: everything the whole plane has, but entities only for each
+/// area's first places (what the opening view draws), links only between those, and `order`:
+/// every area's entities in their places, so the page can lay out what it does not have yet.
+pub fn far(full: &Json) -> Json {
+    let order = placement(full);
+    let (names, _) = names_and_areas(full);
+    let total = names.len();
+    let keep: HashSet<&str> = order.iter().flat_map(|(_, o)| o.iter().take(shown_of(o.len(), total)).map(|s| s.as_str())).collect();
+    let ents = full["entities"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
+    let mut at: HashMap<usize, usize> = HashMap::new();
+    let mut kept: Vec<Json> = Vec::new();
+    for (i, e) in ents.iter().enumerate() {
+        if keep.contains(names[i]) {
+            at.insert(i, kept.len());
+            kept.push(e.clone());
+        }
+    }
+    let mut links: Vec<Json> = full["links"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            let from = *at.get(&(l[0].as_u64()? as usize))?;
+            let to = match &l[1] {
+                Json::Number(n) => json!(*at.get(&(n.as_u64()? as usize))?),
+                other => other.clone(),
+            };
+            let mut row = l.as_array()?.clone();
+            row[0] = json!(from);
+            row[1] = to;
+            Some(Json::Array(row))
+        })
+        .collect();
+    let mut out = serde_json::Map::new();
+    for (k, v) in full.as_object().into_iter().flatten() {
+        match k.as_str() {
+            "entities" => {
+                out.insert(k.clone(), Json::Array(std::mem::take(&mut kept)));
+            }
+            "links" => {
+                out.insert(k.clone(), Json::Array(std::mem::take(&mut links)));
+            }
+            _ => {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    out.insert("partial".into(), json!(true));
+    out.insert("order".into(), Json::Object(order.into_iter().map(|(a, o)| (a, json!(o))).collect()));
+    out.insert("area_links".into(), json!(area_links(full)));
+    if let Some(c) = out.get_mut("counts") {
+        c["links"] = json!(full["links"].as_array().map(|v| v.len()).unwrap_or(0));
+    }
+    Json::Object(out)
+}
+
+/// The links between two areas, counted each way and added up, the most first: the far view
+/// draws one line per pair of areas instead of a line per link (decision 12). `[a, b, n]`, with
+/// `a` before `b` in the plane's order of areas.
+pub fn area_links(full: &Json) -> Vec<Json> {
+    let (_, areas) = names_and_areas(full);
+    let place: HashMap<&str, usize> = full["areas"].as_array().into_iter().flatten().enumerate().filter_map(|(i, a)| Some((a["name"].as_str()?, i))).collect();
+    let mut n: HashMap<(&str, &str), usize> = HashMap::new();
+    for l in full["links"].as_array().into_iter().flatten() {
+        let (Some(a), Some(b)) = (l[0].as_u64().and_then(|i| areas.get(i as usize).copied()), l[1].as_u64().and_then(|i| areas.get(i as usize).copied())) else { continue };
+        if a == b {
+            continue;
+        }
+        let pair = if place.get(a).unwrap_or(&usize::MAX) <= place.get(b).unwrap_or(&usize::MAX) { (a, b) } else { (b, a) };
+        *n.entry(pair).or_insert(0) += 1;
+    }
+    let mut v: Vec<((&str, &str), usize)> = n.into_iter().collect();
+    v.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+    v.into_iter().map(|((a, b), c)| json!([a, b, c])).collect()
+}
+
+/// Some entities of a whole plane, by name, with every link that touches one of them (links as
+/// objects by name: the page merges them into what it has).
+pub fn slice(full: &Json, wanted: &HashSet<String>) -> Json {
+    let (names, _) = names_and_areas(full);
+    let ents = full["entities"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
+    let entities: Vec<Json> = ents.iter().enumerate().filter(|(i, _)| wanted.contains(names[*i])).map(|(_, e)| e.clone()).collect();
+    let links: Vec<Json> = full["links"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            let from = names.get(l[0].as_u64()? as usize).copied()?;
+            let (to, missing) = match &l[1] {
+                Json::Number(n) => (names.get(n.as_u64()? as usize).copied()?, false),
+                Json::String(s) => (s.as_str(), true),
+                _ => return None,
+            };
+            (wanted.contains(from) || wanted.contains(to)).then(|| json!({ "from": from, "to": to, "missing": missing, "name": l[2], "cardinality": l[3], "described": l[4].as_bool().unwrap_or(false) }))
+        })
+        .collect();
+    json!({ "version": full["version"], "entities": entities, "links": links })
+}
+
+/// The List view's rows from a whole plane: entities, metrics, sources and agents with their
+/// lights and the reasons, filtered by light and words and sorted here (`sort`: light, name,
+/// kind or area), one page at a time.
+pub fn list_rows(full: &Json, light: Option<&str>, q: Option<&str>, sort: &str, offset: usize, limit: usize) -> Json {
+    let ents = full["entities"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
+    let area_of: HashMap<&str, &str> = ents.iter().filter_map(|e| Some((e["name"].as_str()?, e["area"].as_str().unwrap_or("")))).collect();
+    let mut rows: Vec<Json> = Vec::new();
+    let space = &full["space"];
+    for r in space["reasons"].as_array().into_iter().flatten().rev() {
+        rows.push(json!({ "key": "", "name": format!("{} (the space)", space["name"].as_str().unwrap_or("")), "kind": "space", "area": "", "light": r["light"], "reasons": [r] }));
+    }
+    for e in ents {
+        let label = e["label"].as_str().unwrap_or("");
+        let name = if e["same_label"].as_bool().unwrap_or(false) { format!("{} ({})", label, e["name"].as_str().unwrap_or("")) } else { label.to_string() };
+        let mut j = json!({ "key": format!("e:{}", e["name"].as_str().unwrap_or("")), "name": name, "kind": "entity", "area": e["area"], "light": e["light"], "reasons": e.get("reasons").cloned().unwrap_or(json!([])) });
+        if let Some(w) = e.get("waiting") {
+            j["waiting"] = w.clone();
+        }
+        rows.push(j);
+    }
+    for m in full["metrics"].as_array().into_iter().flatten() {
+        let area = m["entities"].as_array().into_iter().flatten().filter_map(|n| area_of.get(n.as_str().unwrap_or("")).copied()).next().unwrap_or("");
+        rows.push(json!({ "key": format!("m:{}", m["name"].as_str().unwrap_or("")), "name": m["label"], "kind": "metric", "area": area, "light": m["light"], "reasons": m.get("reasons").cloned().unwrap_or(json!([])) }));
+    }
+    for s in full["sources"].as_array().into_iter().flatten() {
+        rows.push(json!({ "key": format!("s:{}", s["name"].as_str().unwrap_or("")), "name": s["name"], "kind": "source", "area": "", "light": s["light"], "reasons": s.get("reasons").cloned().unwrap_or(json!([])) }));
+    }
+    for a in full["agents"].as_array().into_iter().flatten() {
+        let w = a["waiting"].as_u64().unwrap_or(0);
+        let name = format!("{}{}", a["name"].as_str().unwrap_or(""), if a["seen"] == "connection" { " (connection)" } else { "" });
+        let reasons = if w > 0 { json!([{ "text": review::plural(w as usize, "proposal") + " waiting" }]) } else { json!([]) };
+        rows.push(json!({ "key": format!("a:{}", a["id"].as_str().map(|s| s.to_string()).unwrap_or_else(|| a["id"].to_string())), "name": name, "kind": "agent", "area": "", "light": a["light"], "reasons": reasons }));
+    }
+    let q = q.map(|q| q.to_lowercase());
+    rows.retain(|r| light.map(|l| r["light"] == l).unwrap_or(true) && q.as_ref().map(|q| r["name"].as_str().unwrap_or("").to_lowercase().contains(q)).unwrap_or(true));
+    let rank = |l: &Json| match l.as_str() {
+        Some("red") => 0,
+        Some("amber") => 1,
+        Some("green") => 2,
+        _ => 3,
+    };
+    let s = |r: &Json, k: &str| crate::page::collate(r[k].as_str().unwrap_or(""));
+    match sort {
+        "name" => rows.sort_by_cached_key(|r| s(r, "name")),
+        "kind" => rows.sort_by_cached_key(|r| (s(r, "kind"), s(r, "name"))),
+        "area" => rows.sort_by_cached_key(|r| (s(r, "area"), s(r, "name"))),
+        _ => rows.sort_by_cached_key(|r| (rank(&r["light"]), s(r, "name"))),
+    }
+    let total = rows.len();
+    let page: Vec<Json> = rows.into_iter().skip(offset).take(limit).collect();
+    json!({ "version": full["version"], "total": total, "offset": offset, "rows": page })
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn each_area_is_placed_from_its_most_important_entity_out_along_its_links() {
+        // A (most important) links to C; B is alone; K is a kind of A; D is in another area
+        let full = json!({
+            "areas": [{ "name": "One" }, { "name": "Two" }],
+            "entities": [
+                { "name": "A", "area": "One" }, { "name": "B", "area": "One" }, { "name": "C", "area": "One" },
+                { "name": "K", "area": "One" }, { "name": "D", "area": "Two" },
+            ],
+            "links": [[0, 2, "to_c", "many-to-one", true], [2, 4, "to_d", "many-to-one", true], [1, "Gone", "x", "many-to-one", false]],
+            "kind_links": [{ "kind": "K", "of": "A" }],
+        });
+        let p = placement(&full);
+        assert_eq!(p, vec![("One".to_string(), vec!["A".into(), "K".into(), "C".into(), "B".into()]), ("Two".to_string(), vec!["D".into()])]);
+        let far = far(&full);
+        assert_eq!(far["partial"], true);
+        assert_eq!(far["area_links"], json!([["One", "Two", 1]]));
+        assert_eq!(far["entities"].as_array().unwrap().len(), 5, "small areas are sent whole (at least 3 a place)");
+        let s = slice(&full, &HashSet::from(["C".to_string()]));
+        assert_eq!(s["links"].as_array().unwrap().len(), 2, "both links touching C");
+    }
+
     use super::*;
 
     #[test]
