@@ -622,6 +622,19 @@ pub fn listing(repo: &Repo, proposals: &[crate::proposals::Proposal], me: Option
                 }
             }
             Kind::Draft | Kind::Import => {
+                // an import queued as a proposal (`crate::bundle`) reads its state from the proposal:
+                // set aside shows as such, and one that was decided is history, not a branch
+                if b.kind == Kind::Import {
+                    if let Some(p) = proposals.iter().find(|p| p.id == b.id) {
+                        match p.status.as_str() {
+                            "pending" => {}
+                            "set_aside" => j["set_aside"] = json!(true),
+                            _ => continue,
+                        }
+                        j["via"] = json!(p.via);
+                        j["headline"] = json!(if p.summary.trim().is_empty() { format!("{} files", p.parts().len()) } else { p.summary.clone() });
+                    }
+                }
                 let base = repo.git(&["merge-base", &head, &b.tip])?.trim().to_string();
                 let files = repo.changed(&base, &b.tip)?.len();
                 let log = repo.git(&["log", "--no-merges", "--format=%aI", &format!("{}..{}", base, b.tip)])?;
@@ -631,7 +644,11 @@ pub fn listing(repo: &Repo, proposals: &[crate::proposals::Proposal], me: Option
                 j["since"] = json!(dates.last().copied().unwrap_or(""));
                 j["behind"] = json!(base != head);
                 j["who"] = json!(who_words(&b.author));
-                j["state"] = json!("open");
+                let aside = j.get("set_aside").and_then(|v| v.as_bool()).unwrap_or(false);
+                j["state"] = json!(if aside { "set aside" } else { "open" });
+                if let Some(o) = j.as_object_mut() {
+                    o.remove("set_aside");
+                }
                 if b.kind == Kind::Draft {
                     j["mine"] = json!(mine.as_deref() == Some(b.id.as_str()));
                 }

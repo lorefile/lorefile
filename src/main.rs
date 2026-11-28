@@ -2,6 +2,7 @@
 //! YAML folder in → compiled graph → CLI, MCP server, web UI out.
 
 mod branch;
+mod bundle;
 mod data;
 #[cfg(feature = "duckdb")]
 mod duck;
@@ -25,6 +26,7 @@ mod rdf;
 mod rules;
 mod schema;
 mod serve;
+mod sheets;
 mod spaces;
 mod trust;
 mod validate;
@@ -59,6 +61,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // the command line, parsed once
 enum Cmd {
     /// Compile the folder (every space, on a folder of spaces) and report errors and warnings.
     Validate {
@@ -206,15 +209,45 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Create or extend a space from Apache Ossie documents or an RDF file (OWL, RDFS, SKOS, SHACL).
-    /// Nothing is written unless the result compiles.
+    /// Create or extend a space from sheets (a folder of CSV files or an .xlsx workbook), a
+    /// database's column list, Apache Ossie documents or an RDF file (OWL, RDFS, SKOS, SHACL).
+    /// Nothing is written unless the result compiles. Onto a space that already has content, a
+    /// sheets or schema import is one proposal on its own imports/<id> branch, for a person to accept.
     Import {
         /// The Ossie semantic model (YAML or JSON).
-        #[arg(long, value_name = "SEMANTIC_MODEL", required_unless_present = "from_rdf", conflicts_with = "from_rdf")]
+        #[arg(long, value_name = "SEMANTIC_MODEL", required_unless_present_any = ["from_rdf", "from_sheets", "from_schema", "template"], conflicts_with_all = ["from_rdf", "from_sheets", "from_schema", "template"])]
         from_ossie: Option<PathBuf>,
         /// An RDF file: Turtle, N-Triples, RDF/XML or JSON-LD (OWL classes become entities, SHACL shapes guardrails).
-        #[arg(long, value_name = "FILE")]
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["from_sheets", "from_schema", "template"])]
         from_rdf: Option<PathBuf>,
+        /// Sheets: a folder of CSV files (entities.csv, fields.csv, links.csv, guardrails.csv,
+        /// actions.csv, words.csv, metrics.csv, functions.csv, sources.csv, field_sets.csv,
+        /// areas.csv …), or one sub-folder of them per area, or an .xlsx workbook with one tab per sheet.
+        #[arg(long, value_name = "FOLDER_OR_XLSX", conflicts_with_all = ["from_schema", "template"])]
+        from_sheets: Option<PathBuf>,
+        /// A database's column list as a CSV (table, column, type, is_key, comment), as
+        /// information_schema.columns exports it: one entity per table, bound to it. Lorefile never
+        /// connects to the database.
+        #[arg(long, value_name = "CSV", conflicts_with = "template")]
+        from_schema: Option<PathBuf>,
+        /// Write the empty sheets, one example row each: `--template sheets` (into ./sheets, or --into).
+        #[arg(long, value_name = "WHAT")]
+        template: Option<String>,
+        /// With --from-schema: the source's connection name (default: the file's name).
+        #[arg(long, requires = "from_schema")]
+        connection: Option<String>,
+        /// With --from-schema: the database kind, e.g. postgres, snowflake, bigquery (default: postgres).
+        #[arg(long, requires = "from_schema")]
+        kind: Option<String>,
+        /// With --from-schema: the area every entity goes in.
+        #[arg(long, requires = "from_schema")]
+        area: Option<String>,
+        /// With --from-sheets or --from-schema: who made it, shown on the proposal, the branch and the grades.
+        #[arg(long)]
+        by: Option<String>,
+        /// With --from-sheets or --from-schema: one sentence for the person who reviews it.
+        #[arg(long)]
+        reason: Option<String>,
         /// Ossie: the ontology document (concepts become entities, relationships links).
         #[arg(long, requires = "from_ossie")]
         ontology: Option<PathBuf>,
@@ -459,7 +492,19 @@ fn main() -> Result<()> {
     if let Cmd::Examples { op } = &cli.cmd {
         return examples_cmd(op.as_ref().unwrap_or(&ExamplesCmd::List), &resolve_dir(cli.dir.clone()), cli.json);
     }
-    if let Cmd::Import { from_ossie, from_rdf, ontology, mapping, into, only, depth, report, keep_grades, no_parents } = &cli.cmd {
+    if let Cmd::Import { from_ossie, from_rdf, from_sheets, from_schema, template, connection, kind, area, by, reason, ontology, mapping, into, only, depth, report, keep_grades, no_parents } = &cli.cmd {
+        if let Some(what) = template {
+            return import_template(what, into.as_deref(), cli.json);
+        }
+        if from_sheets.is_some() || from_schema.is_some() {
+            let Some(into) = into else { bail!("--into <folder> says which space to create or extend") };
+            let source = match (from_sheets, from_schema) {
+                (Some(p), _) => SheetsSource::Sheets(p.clone()),
+                (None, Some(p)) => SheetsSource::Schema(p.clone(), sheets::SchemaOptions { connection: connection.clone(), kind: kind.clone(), area: area.clone() }),
+                _ => unreachable!(),
+            };
+            return import_sheets(source, into, by.as_deref(), reason.as_deref(), cli.dir.as_deref(), *report, cli.json);
+        }
         if let Some(file) = from_rdf {
             return import_rdf(file, into.as_deref(), only, *depth, *report, *keep_grades, *no_parents, cli.json);
         }
@@ -908,6 +953,85 @@ fn import_rdf(file: &Path, into: Option<&Path>, only: &[String], depth: usize, r
 #[allow(clippy::too_many_arguments)]
 fn import_rdf(_: &Path, _: Option<&Path>, _: &[String], _: usize, _: bool, _: bool, _: bool, _: bool) -> Result<()> {
     bail!("this lorefile was built without RDF support (the `rdf` feature); use a full or slim release build, or `cargo build --features rdf`")
+}
+
+/// What a sheets import reads.
+enum SheetsSource {
+    Sheets(PathBuf),
+    Schema(PathBuf, sheets::SchemaOptions),
+}
+
+/// `lorefile import --template sheets`: the empty sheets, one example row each.
+fn import_template(what: &str, into: Option<&Path>, as_json: bool) -> Result<()> {
+    if !what.eq_ignore_ascii_case("sheets") {
+        bail!("the only template is `sheets`: lorefile import --template sheets [--into <folder>]");
+    }
+    let dir = into.map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("sheets"));
+    let written = sheets::write_template(&dir)?;
+    if as_json {
+        print_json(&json!({ "into": dir, "files": written }));
+        return Ok(());
+    }
+    for p in &written {
+        eprintln!("wrote {}", p.display());
+    }
+    eprintln!("✓ {} sheets, one example row each. Fill them in (or one folder of them per area), then:", written.len());
+    eprintln!("Next: lorefile import --from-sheets {} --into <space> --report", dir.display());
+    Ok(())
+}
+
+/// `lorefile import --from-sheets` and `--from-schema`: read, build the Part 6 layout, compile;
+/// write a new space directly, or queue one proposal on imports/<id> onto a space with content.
+fn import_sheets(source: SheetsSource, into: &Path, by: Option<&str>, reason: Option<&str>, spaces_root: Option<&Path>, report: bool, as_json: bool) -> Result<()> {
+    let (book, from, label) = match &source {
+        SheetsSource::Sheets(p) => (sheets::read(p)?, "sheets".to_string(), p.display().to_string()),
+        SheetsSource::Schema(p, o) => (sheets::schema_book(p, o)?, "a schema export".to_string(), p.display().to_string()),
+    };
+    let by = trust::by_words(by, "CLI");
+    let reason = reason.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).unwrap_or_else(|| format!("Imported from {} ({}).", from, label));
+    let opts = sheets::Options { by, reason, spaces_root: spaces_root.map(|p| p.to_path_buf()), from };
+    let done = sheets::import(&book, into, &opts)?;
+    let st = &done.stats;
+    if as_json {
+        let landed = match &done.landed {
+            sheets::Landed::Written { files, graded } => json!({ "written": true, "files": files, "graded_proposed": graded }),
+            sheets::Landed::Queued { id, branch, files } => json!({ "written": false, "queued": if id.is_empty() { Json::Null } else { json!(id) }, "branch": branch, "files": files }),
+        };
+        print_json(&json!({ "into": done.dir, "landed": landed, "counts": done.counts, "unchanged": done.unchanged, "stats": st, "warnings": done.warnings, "notes": done.notes.to_json() }));
+        return Ok(());
+    }
+    let what = format!("{} types · {} relationships · {} rules · {} actions · {} sources", st.types, st.relationships, st.constraints, st.actions, st.sources);
+    match &done.landed {
+        sheets::Landed::Written { files, graded } => {
+            eprintln!("wrote {} files into {}", files.len(), done.dir.display());
+            eprintln!("✓ imported into {}: {} · 0 errors · {} warnings", done.dir.display(), what, done.warnings);
+            eprintln!("{} definitions are graded \"proposed\": a person accepts them in the page (or `lorefile trust accept`).", graded);
+        }
+        sheets::Landed::Queued { id, .. } if id.is_empty() => {
+            eprintln!("Nothing to propose: the space already has everything the sheets say ({} unchanged).", done.unchanged);
+        }
+        sheets::Landed::Queued { id, branch, files } => {
+            eprintln!("✓ checked as one with {}: {} · 0 new errors · {} new warnings", done.dir.display(), what, done.warnings);
+            match branch {
+                Some(b) => eprintln!("Queued as one proposal, {} ({} files), on its own branch {}. main and the folder are untouched until a person accepts it in the page (Agents › To review, or History › Branches); Accept merges it.", id, files, b),
+                None => eprintln!("Queued as one proposal, {} ({} files). Nothing was written; a person accepts it in the page (Agents › To review). (No branch: the space's history is not its own repository.)", id, files),
+            }
+            if done.unchanged > 0 {
+                eprintln!("{} things the space already has exactly as the sheets say were left alone.", done.unchanged);
+            }
+        }
+    }
+    if report {
+        for l in done.notes.lines() {
+            eprintln!("{}", l);
+        }
+    } else if !done.notes.is_empty() {
+        eprintln!("{} notes on what was guessed, dropped or left for a person; add --report to list them", done.notes.len());
+    }
+    if matches!(done.landed, sheets::Landed::Written { .. }) {
+        eprintln!("Next: lorefile validate --dir {} --layout", done.dir.display());
+    }
+    Ok(())
 }
 
 /// `lorefile import --from-ossie`: build the files, compile, write only if clean.

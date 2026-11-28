@@ -601,7 +601,7 @@ const SAY_WHO: &str = "Say who you are first: type your name, so every change sa
 
 /// Requests that read, sent as POST: they change nothing, so they need no name.
 fn reads_by_post(path: &str, body: &Json) -> bool {
-    matches!(path, "/api/query" | "/api/check" | "/api/reload" | "/api/login" | "/api/logout" | "/mcp") || (path == "/api/tool" && !matches!(str_field(body, "name"), "propose_change" | "propose_patch" | "learn_file"))
+    matches!(path, "/api/query" | "/api/check" | "/api/reload" | "/api/login" | "/api/logout" | "/mcp") || (path == "/api/tool" && !matches!(str_field(body, "name"), "propose_change" | "propose_patch" | "learn_file" | "propose_bundle"))
 }
 
 /// No `Origin` (a client that is not a browser), or one that names the `Host`.
@@ -622,6 +622,9 @@ const WRITE_REFUSED: &str = "writes need the `X-Lorefile: write` header the page
 
 /// Bodies larger than this are refused before they are read.
 const MAX_BODY: usize = 4 * 1024 * 1024;
+/// An MCP request may carry a bundle (`propose_bundle`: up to 5 MB of text, which JSON escaping
+/// can nearly double), so `/mcp` takes more.
+const MAX_MCP_BODY: usize = 12 * 1024 * 1024;
 
 /// The write endpoints. Takes the write lock, applies the change, reloads.
 #[allow(clippy::too_many_arguments)] // one call site per transport; a struct would only rename the arguments
@@ -1286,9 +1289,11 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
         _ => None,
     };
     let accept_line = format!("Accept: {}", headline);
+    // `lorefile import` makes the owners teams in people.yaml, Lorefile's own file; an agent's bundle never carries it
+    let owners_as_teams = p.kind == crate::bundle::IMPORT;
     let note = match (&branch_tip, &p.branch) {
-        (Some(tip), Some(b)) => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), merge: Some((b.as_str(), tip.as_str())), ..Default::default() },
-        _ => Note { via, summary: &headline, reason: &message_body, accepted_by: Some(by), ..Default::default() },
+        (Some(tip), Some(b)) => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), merge: Some((b.as_str(), tip.as_str())), people: owners_as_teams, ..Default::default() },
+        _ => Note { via, summary: &headline, reason: &message_body, accepted_by: Some(by), people: owners_as_teams, ..Default::default() },
     };
     let label = if files.len() == 1 && !p.kind.is_empty() && p.kind != "batch" { Some((p.kind.as_str(), p.name.as_str())) } else { None };
     let out = edit::apply_many(&st.dir, edit, &st.report, &files, &note, label);
@@ -1821,13 +1826,14 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     let has_body = method == Method::Post || method == Method::Delete || method == Method::Put;
     let mut body_text = String::new();
     if has_body {
-        if req.body_length().map(|n| n > MAX_BODY).unwrap_or(false) {
-            let _ = req.respond(json_response(413, &json!({ "error": "the request body is larger than 4 MB" })));
+        let (cap, words) = if path == "/mcp" { (MAX_MCP_BODY, "12 MB") } else { (MAX_BODY, "4 MB") };
+        if req.body_length().map(|n| n > cap).unwrap_or(false) {
+            let _ = req.respond(json_response(413, &json!({ "error": format!("the request body is larger than {}", words) })));
             return;
         }
-        let _ = req.as_reader().take(MAX_BODY as u64 + 1).read_to_string(&mut body_text);
-        if body_text.len() > MAX_BODY {
-            let _ = req.respond(json_response(413, &json!({ "error": "the request body is larger than 4 MB" })));
+        let _ = req.as_reader().take(cap as u64 + 1).read_to_string(&mut body_text);
+        if body_text.len() > cap {
+            let _ = req.respond(json_response(413, &json!({ "error": format!("the request body is larger than {}", words) })));
             return;
         }
     }
@@ -2105,7 +2111,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
 
     // writes: edit, create, delete, and propose_change through /api/tool. One writer per space at
     // a time; requests that only read go on with the space as it was until the write lands.
-    let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file");
+    let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file" | "propose_bundle");
     let is_write = as_tool
         || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people"))
         || (method == Method::Delete && path == "/api/file");

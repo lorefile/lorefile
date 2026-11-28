@@ -187,8 +187,9 @@ fn without_the_token_there_is_no_mcp_and_the_transport_answers_by_the_rules() {
     let (status, _, body) = http(srv.port, "POST", "/mcp", &[auth, ("Content-Type", "application/json")], "{not json");
     assert_eq!(status, 400);
     assert!(body.contains("-32700"), "a JSON-RPC parse error: {}", body);
-    let big = format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{{\"x\":\"{}\"}}}}", "x".repeat(5 * 1024 * 1024));
-    assert_eq!(http(srv.port, "POST", "/mcp", &[auth, ("Content-Type", "application/json")], &big).0, 413, "the 4 MB cap holds here too");
+    // /mcp takes up to 12 MB, room for a 5 MB propose_bundle once JSON has escaped it; past that, refused
+    let big = format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{{\"x\":\"{}\"}}}}", "x".repeat(13 * 1024 * 1024));
+    assert_eq!(http(srv.port, "POST", "/mcp", &[auth, ("Content-Type", "application/json")], &big).0, 413, "the 12 MB cap holds here too");
 }
 
 #[test]

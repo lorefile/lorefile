@@ -1219,6 +1219,96 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             let (rel, text) = edit::plan_create(&ont.root, "constraint", &id, &content, Some(&file))?;
             Ok(Patch { file: rel, text, kind: "constraint".into(), name: id.clone(), summary: format!("added guardrail {}: {}", id, name) })
         }
+        "add_action" => {
+            // something an agent may do: its inputs, the links it makes or removes, the guardrails in front of it
+            let name = { let n = field(body, "action"); if n.is_empty() { field(body, "name") } else { n } }.to_string();
+            if name.is_empty() || !name.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false) || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || name.len() > 80 {
+                return Err("an action needs a name of letters, digits and underscores, starting with a letter, like `close_gate`".into());
+            }
+            if ont.actions.contains_key(&name) {
+                return Err(format!("an action named `{}` already exists", name));
+            }
+            if ont.type_(&name).is_some() || ont.metrics.contains_key(&name) || ont.functions.contains_key(&name) {
+                return Err(format!("`{}` already names something else here; give the action its own name", name));
+            }
+            let mut inputs = Mapping::new();
+            if let Some(v) = body.get("inputs").filter(|v| !v.is_null()) {
+                let o = v.as_object().ok_or("`inputs` maps each input to its entity: {\"gate\": \"Gate\"}")?;
+                for (n, t) in o {
+                    let t = t.as_str().map(str::trim).unwrap_or("");
+                    if !n.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false) || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                        return Err(format!("the input name `{}` must start with a letter and use only letters, digits and `_`", n));
+                    }
+                    // an action's inputs are things in the space: the rows its guardrails are checked against
+                    let Some(t) = ont.type_(t).map(|x| x.name.clone()) else {
+                        return Err(format!("the input `{}` needs an entity of this space, not `{}`", n, t));
+                    };
+                    inputs.insert(key(n), Yaml::String(t));
+                }
+            }
+            let mut effects: Vec<Yaml> = Vec::new();
+            if let Some(v) = body.get("effects").filter(|v| !v.is_null()) {
+                let list = v.as_array().ok_or("`effects` is a list: [{\"create\": {\"relationship\": \"assigned_to\", \"from\": \"flight\", \"to\": \"gate\"}}]")?;
+                for e in list {
+                    let eff: crate::schema::Effect = serde_json::from_value(e.clone()).map_err(|err| format!("an effect is {{create: {{relationship, from, to}}}} or {{remove: …}}: {}", err))?;
+                    let edge = match (&eff.create, &eff.remove) {
+                        (Some(c), None) => c,
+                        (None, Some(r)) => r,
+                        _ => return Err("each effect either creates or removes one link".into()),
+                    };
+                    if !ont.relationships.iter().any(|r| r.name == edge.relationship || r.qualified() == edge.relationship) {
+                        return Err(format!("the effect names the link `{}`, which doesn't exist", edge.relationship));
+                    }
+                    for end in [&edge.from, &edge.to] {
+                        if !inputs.contains_key(key(end)) {
+                            return Err(format!("the effect's `{}` is not one of the action's inputs", end));
+                        }
+                    }
+                    effects.push(serde_yaml::to_value(&eff).map_err(|err| err.to_string())?);
+                }
+            }
+            let mut checks: Vec<Yaml> = Vec::new();
+            if let Some(v) = body.get("checks").filter(|v| !v.is_null()) {
+                let list = v.as_array().ok_or("`checks` is a list of guardrail ids: [\"OPS-001\"]")?;
+                for c in list {
+                    let id = c.as_str().map(str::trim).unwrap_or("");
+                    let g = ont.constraint(id).ok_or_else(|| format!("`checks` names the guardrail `{}`, which doesn't exist", id))?;
+                    checks.push(Yaml::String(g.id.clone()));
+                }
+            }
+            let n_checks = checks.len();
+            let mut m = Mapping::new();
+            m.insert(key("action"), Yaml::String(name.clone()));
+            m.insert(key("description"), Yaml::String(field(body, "description").to_string()));
+            if !inputs.is_empty() {
+                m.insert(key("inputs"), Yaml::Mapping(inputs));
+            }
+            if !effects.is_empty() {
+                m.insert(key("effects"), Yaml::Sequence(effects));
+            }
+            if !checks.is_empty() {
+                m.insert(key("checks"), Yaml::Sequence(checks));
+            }
+            let approver = { let a = field(body, "requires_approval_from"); if a.is_empty() { field(body, "approval") } else { a } };
+            if !approver.is_empty() {
+                m.insert(key("requires_approval_from"), Yaml::String(approver.to_string()));
+            }
+            let side = field(body, "side_effects");
+            if !side.is_empty() {
+                m.insert(key("side_effects"), Yaml::String(side.to_string()));
+            }
+            if let Some(tags) = body.get("tags").and_then(|v| v.as_array()) {
+                let t: Vec<Yaml> = tags.iter().filter_map(|x| x.as_str()).map(|x| Yaml::String(x.trim().to_string())).filter(|x| x.as_str() != Some("")).collect();
+                if !t.is_empty() {
+                    m.insert(key("tags"), Yaml::Sequence(t));
+                }
+            }
+            let content = serde_yaml::to_string(&Yaml::Mapping(m)).map_err(|e| e.to_string())?;
+            let explicit = field(body, "file");
+            let (rel, text) = edit::plan_create_over(&ont.root, ws.pending, "action", &name, &content, if explicit.is_empty() { None } else { Some(explicit) })?;
+            let gate = match n_checks { 0 => String::new(), 1 => ", checked by 1 guardrail".to_string(), n => format!(", checked by {} guardrails", n) };
+            Ok(Patch { file: rel, text, kind: "action".into(), name: name.clone(), summary: format!("added the action {}{}", name, gate) })
+        }
         "set_source" => {
             let t = field(body, "type").to_string();
             let connection = field(body, "connection").to_string();

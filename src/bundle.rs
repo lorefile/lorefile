@@ -1,0 +1,245 @@
+//! Many files as one proposal (specs/2026-11-28-readiness-build-spec.md, Part 7 "A bundle", and
+//! Part 8: an import is a branch).
+//!
+//! Two things make one: the MCP tool `propose_bundle` (a list of files with their full text, up to
+//! 500 files and 5 MB, plus a reason) and `lorefile import` onto a space that already has content.
+//! Either way the whole set is compiled and checked as one first, then queued as **one** proposal,
+//! committed on its own `imports/<id>` branch from `main`'s tip where the space's history is its
+//! own (`crate::branch`). `main` and the folder stay as they are until a person accepts it in the
+//! page; Accept merges the branch, as it does a proposal's.
+
+use crate::edit::{self, Outcome};
+use crate::loader::Overrides;
+use crate::ontology::Ontology;
+use crate::proposals::{self, Proposal, ProposedFile};
+use crate::validate::{self, Level, Report};
+use serde_json::{json, Value as Json};
+use std::collections::HashSet;
+use std::path::{Component, Path};
+
+/// The most files one bundle holds.
+pub const MAX_FILES: usize = 500;
+/// The most text one bundle holds, all files together.
+pub const MAX_BYTES: usize = 5 * 1024 * 1024;
+
+/// A proposal made by `lorefile import`: it may carry `people.yaml` (the owners as teams).
+pub const IMPORT: &str = "import";
+/// A proposal made by `propose_bundle`.
+pub const BUNDLE: &str = "bundle";
+
+/// What queueing made.
+pub struct Queued {
+    pub proposal: Proposal,
+    pub files: usize,
+    pub warnings: usize,
+    pub stats: crate::ontology::Stats,
+    /// The one-line summary: what the bundle adds.
+    pub summary: String,
+}
+
+/// The size limits, in words, before anything is read further.
+pub fn check_size(files: &[(String, String)]) -> Result<(), String> {
+    if files.is_empty() {
+        return Err("the bundle has no files".into());
+    }
+    if files.len() > MAX_FILES {
+        return Err(format!("the bundle has {} files; one bundle holds at most {}. Split it into bundles of {} or fewer (by area works well), each its own proposal; nothing was queued", files.len(), MAX_FILES, MAX_FILES));
+    }
+    let bytes: usize = files.iter().map(|(_, t)| t.len()).sum();
+    if bytes > MAX_BYTES {
+        return Err(format!("the bundle's files hold {:.1} MB of text together; one bundle holds at most {} MB. Split it into smaller bundles; nothing was queued", bytes as f64 / (1024.0 * 1024.0), MAX_BYTES / (1024 * 1024)));
+    }
+    Ok(())
+}
+
+/// Each path relative to the space and inside it: no `..`, no absolute path, no `.git` or other
+/// hidden part, no symbolic link on the way, only the YAML files a space holds, and never
+/// `trust.yaml` (and `people.yaml` only for an import, which writes the owners as teams).
+pub fn check_paths(root: &Path, files: &[(String, String)], people_ok: bool) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let root_c = root.canonicalize().map_err(|e| format!("the space's folder {}: {}", root.display(), e))?;
+    for (path, text) in files {
+        let raw = path.trim();
+        if Path::new(raw).is_absolute() || raw.starts_with('/') || raw.starts_with('~') {
+            return Err(format!("`{}`: paths are relative to the space, like types/gate.yaml", raw));
+        }
+        if Path::new(raw).components().any(|c| matches!(c, Component::ParentDir)) || raw.split(['/', '\\']).any(|p| p == "..") {
+            return Err(format!("`{}`: a path may not contain `..`; it must stay inside the space", raw));
+        }
+        if raw.split(['/', '\\']).any(|p| p.eq_ignore_ascii_case(".git")) {
+            return Err(format!("`{}`: nothing in a bundle goes into .git", raw));
+        }
+        let rel = edit::safe_rel_path(raw).map_err(|e| format!("`{}`: {}", raw, e))?;
+        if edit::is_trust_file(&rel) {
+            return Err(format!("`{}`: the grades file is written by Lorefile only; a person grades in the page", rel));
+        }
+        if edit::is_people_file(&rel) && !people_ok {
+            return Err(format!("`{}`: people.yaml is written by Lorefile only (the People screen)", rel));
+        }
+        // no symbolic link anywhere on the way, even one that points back inside
+        let mut probe = root_c.clone();
+        for part in rel.split('/') {
+            probe = probe.join(part);
+            if std::fs::symlink_metadata(&probe).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+                return Err(format!("`{}`: {} is a symbolic link; a bundle never writes through one", rel, probe.strip_prefix(&root_c).map(|p| p.display().to_string()).unwrap_or_default()));
+            }
+        }
+        edit::resolve_in_root(root, &rel).map_err(|e| format!("`{}`: {}", rel, e))?;
+        if text.trim().is_empty() {
+            return Err(format!("`{}`: the file's text is empty", rel));
+        }
+        if !seen.insert(rel.clone()) {
+            return Err(format!("`{}` is in the bundle twice", rel));
+        }
+        out.push((rel, text.clone()));
+    }
+    Ok(out)
+}
+
+/// "+12 entities · +40 links · −1 guardrail": what the bundle changes, counted.
+fn change_words(before: &crate::ontology::Stats, after: &crate::ontology::Stats) -> String {
+    let pairs = [
+        ("entities", before.types, after.types),
+        ("links", before.relationships, after.relationships),
+        ("guardrails", before.constraints, after.constraints),
+        ("actions", before.actions, after.actions),
+        ("metrics", before.metrics, after.metrics),
+        ("functions", before.functions, after.functions),
+        ("words", before.glossary_terms, after.glossary_terms),
+        ("sources", before.sources, after.sources),
+    ];
+    let parts: Vec<String> = pairs
+        .iter()
+        .filter(|(_, b, a)| a != b)
+        .map(|(w, b, a)| if a > b { format!("+{} {}", a - b, w) } else { format!("−{} {}", b - a, w) })
+        .collect();
+    parts.join(" · ")
+}
+
+/// Compile the space with these files laid over it, check it as a whole, and queue it as one
+/// proposal (kind `IMPORT` or `BUNDLE`), on an `imports/<id>` branch from `main`'s tip when
+/// `branch` and the space's history is its own. Refused, with nothing queued, when the files
+/// bring new errors.
+#[allow(clippy::too_many_arguments)] // the space, the files, and who and why; a struct would only rename them
+pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(String, String)], reason: &str, via: &str, summary: &str, kind: &str, branch: bool) -> Result<Queued, String> {
+    let root = ont.root.as_path();
+    check_size(files)?;
+    let files = check_paths(root, files, kind == IMPORT)?;
+    // ontology.yaml with the format these files need, so the branch holds exactly what Accept writes
+    let set: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+    let files: Vec<(String, String)> = edit::with_format_2(root, &set).into_iter().filter_map(|(f, t)| t.map(|t| (f, t))).collect();
+    let ov: Overrides = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+    let (after_ont, after) = edit::check_many(root, &ov).map_err(|e| format!("{:#}", e))?;
+    let had = |d: &validate::Diag| before.diags.iter().any(|b| b.level == Level::Error && b.code == d.code && b.message == d.message);
+    let new_errors: Vec<&validate::Diag> = after.errors().into_iter().filter(|d| !had(d)).collect();
+    if !new_errors.is_empty() {
+        let lines = crate::sheets::error_lines(&new_errors, &files);
+        let more = if new_errors.len() > lines.len() { format!("\n… and {} more", new_errors.len() - lines.len()) } else { String::new() };
+        return Err(format!("the space with these {} files does not compile, so nothing was queued ({} new error{}):\n{}{}", files.len(), new_errors.len(), if new_errors.len() == 1 { "" } else { "s" }, lines.join("\n"), more));
+    }
+    let rels: Vec<String> = files.iter().map(|(f, _)| f.clone()).collect();
+    let existed = |d: &validate::Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message && b.file == d.file);
+    let diagnostics: Vec<validate::Diag> = after.diags.iter().filter(|d| !existed(d)).cloned().collect();
+    let warnings = diagnostics.iter().filter(|d| d.level == Level::Warning).count();
+    let counted = change_words(&ont.stats(), &after_ont.stats());
+    let summary = if summary.trim().is_empty() {
+        if counted.is_empty() { format!("a bundle of {} files", files.len()) } else { format!("a bundle of {} files: {}", files.len(), counted) }
+    } else {
+        summary.to_string()
+    };
+    let out = Outcome { file: rels[0].clone(), files: rels.clone(), kind: kind.to_string(), name: format!("{} files", rels.len()), ok: true, diagnostics, ..Default::default() };
+    let parts: Vec<ProposedFile> = files.iter().map(|(f, t)| ProposedFile { file: f.clone(), content: t.clone(), before: std::fs::read_to_string(root.join(f)).unwrap_or_default(), summary: String::new() }).collect();
+    let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary)?;
+    p.kind = kind.to_string();
+    p.name = format!("{} files", rels.len());
+    proposals::save(root, &p)?;
+    if branch {
+        proposals::open_branch_kind(root, spaces_root, &mut p, crate::branch::Kind::Import);
+    }
+    let why = if reason.trim().is_empty() { String::new() } else { format!(": {}", reason.trim()) };
+    proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &rels[0]);
+    Ok(Queued { proposal: p, files: rels.len(), warnings, stats: after_ont.stats(), summary })
+}
+
+/// `propose_bundle`'s answer: what was queued, where, and what a person does next.
+pub fn answer(q: &Queued, review: Option<String>) -> Json {
+    let p = &q.proposal;
+    let note = match &p.branch {
+        Some(b) => format!("queued for review as one proposal, {}, on its own branch {}: nothing was written to main, which is what agents read. A person accepts it in the web page (Agents › To review, or History › Branches); Accept merges it", p.id, b),
+        None => format!("queued for review as one proposal, {}: nothing was written. A person accepts it in the web page (Agents › To review)", p.id),
+    };
+    let mut j = json!({
+        "ok": true,
+        "written": false,
+        "queued": p.id,
+        "branch": p.branch,
+        "files": q.files,
+        "summary": q.summary,
+        "warnings": q.warnings,
+        "note": note,
+    });
+    if let Some(r) = review {
+        j["review_at"] = json!(r);
+    }
+    j
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn space(tag: &str) -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("lorefile-bundle-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::spaces::write_starter(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn paths_stay_inside_the_space_and_are_yaml() {
+        let dir = space("paths");
+        let ok = |p: &str| check_paths(&dir, &[(p.to_string(), "type: X\n".to_string())], false);
+        assert!(ok("types/x.yaml").is_ok());
+        for bad in ["../x.yaml", "/etc/x.yaml", "types/../../x.yaml", ".git/config.yaml", "types/.git/x.yaml", "types/x.txt", "data/x.yaml", "trust.yaml", "people.yaml", "~/x.yaml", ".hidden/x.yaml", "types\\x.yaml"] {
+            assert!(ok(bad).is_err(), "{} must be refused", bad);
+        }
+        assert!(check_paths(&dir, &[("people.yaml".into(), "people: []\n".into())], true).is_ok(), "an import may write the owners as teams");
+        assert!(check_paths(&dir, &[("types/x.yaml".into(), "a".into()), ("types/x.yaml".into(), "b".into())], false).is_err(), "twice");
+        #[cfg(unix)]
+        {
+            let outside = dir.with_extension("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+            let e = ok("linked/x.yaml").unwrap_err();
+            assert!(e.contains("symbolic link"), "{}", e);
+            std::os::unix::fs::symlink(dir.join("types"), dir.join("inside")).unwrap();
+            assert!(ok("inside/x.yaml").unwrap_err().contains("symbolic link"), "not even one that points back inside");
+            let _ = std::fs::remove_dir_all(&outside);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_limits_are_said_in_words() {
+        let many: Vec<(String, String)> = (0..501).map(|i| (format!("types/t{}.yaml", i), format!("type: T{}\n", i))).collect();
+        let e = check_size(&many).unwrap_err();
+        assert!(e.contains("501 files") && e.contains("at most 500"), "{}", e);
+        let big = vec![("types/a.yaml".to_string(), "x".repeat(MAX_BYTES + 1))];
+        let e = check_size(&big).unwrap_err();
+        assert!(e.contains("at most 5 MB"), "{}", e);
+        assert!(check_size(&[]).is_err());
+    }
+
+    #[test]
+    fn a_bundle_with_errors_is_never_queued() {
+        let dir = space("errors");
+        let (ont, rep) = crate::load_ontology(&dir).unwrap();
+        let files = vec![("types/x.yaml".to_string(), "type: X\nrelationships:\n  to_nowhere: { to: Nowhere }\n".to_string())];
+        let e = queue(&ont, &rep, &dir, &files, "", "agent via MCP", "", BUNDLE, false).err().unwrap();
+        assert!(e.contains("does not compile") && e.contains("Nowhere"), "{}", e);
+        assert!(proposals::list(&dir).is_empty(), "nothing queued");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
