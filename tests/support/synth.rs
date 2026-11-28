@@ -450,8 +450,21 @@ fn capital(s: &str) -> String {
     }
 }
 
-/// The airport example's planned shape; about 1,100 entities at scale 1.0.
+/// The airport example's planned shape; about 1,100 entities at scale 1.0. Areas are flat
+/// "Top / Sub" names, as format 2 has to write them.
 pub fn airport(scale: f64, seed: u64) -> Made {
+    airport_with(scale, seed, false)
+}
+
+/// The same shape in format 3: 13 areas with their sub-areas nested in ontology.yaml, three field
+/// sets (audit, validity, planned_actual) included by about a third of the entities (some with a
+/// prefix), and metrics and functions in one file per area. The flat shape's random numbers are
+/// untouched: the extra draws happen only here.
+pub fn airport3(scale: f64, seed: u64) -> Made {
+    airport_with(scale, seed, true)
+}
+
+fn airport_with(scale: f64, seed: u64, format3: bool) -> Made {
     let mut rnd = Rng::new(seed);
     let tree: Vec<(&str, Vec<(&str, usize)>)> = vec![
         ("Airfield", vec![("Runways and taxiways", 20), ("Aprons and stands", 22), ("Lighting and navigation aids", 13), ("Works, closures and inspections", 22), ("Winter operations and wildlife", 18)]),
@@ -575,17 +588,38 @@ pub fn airport(scale: f64, seed: u64) -> Made {
     }
     prune_inherited(&mut ents);
 
-    let label = format!("ap{}", n);
+    let label = if format3 { format!("ap{}f3", n) } else { format!("ap{}", n) };
     let mut w = Writer::new(&label);
-    let mut man = format!("name: airport-shape-{}\nversion: 0.1.0\nformat: 2\ndescription: >\n  A generated space with the planned airport example's shape ({} entities), for timing only.\ndomains:\n", n, n);
+    let mut man = format!("name: airport-shape-{}\nversion: 0.1.0\nformat: {}\ndescription: >\n  A generated space with the planned airport example's shape ({} entities), for timing only.\ndomains:\n", n, if format3 { 3 } else { 2 }, n);
     let mut areas_in_order: Vec<String> = Vec::new();
     for e in &ents {
         if !areas_in_order.contains(&e.area) {
             areas_in_order.push(e.area.clone());
         }
     }
-    for a in &areas_in_order {
-        man.push_str(&format!("  - name: \"{}\"\n    description: Everything about {}.\n", a, a.to_lowercase()));
+    if format3 {
+        // each top area once, its sub-areas nested under it
+        let mut tops: Vec<&str> = Vec::new();
+        for a in &areas_in_order {
+            let t = a.split(" / ").next().unwrap_or(a);
+            if !tops.contains(&t) {
+                tops.push(t);
+            }
+        }
+        for t in tops {
+            man.push_str(&format!("  - name: \"{}\"\n    description: Everything about {}.\n    areas:\n", t, t.to_lowercase()));
+            for a in areas_in_order.iter().filter(|a| a.split(" / ").next() == Some(t)) {
+                let sub = a.split(" / ").nth(1).unwrap_or("");
+                man.push_str(&format!("      - name: \"{}\"\n        description: Everything about {}.\n", sub, sub.to_lowercase()));
+            }
+        }
+        w.write("fields/audit.yaml", "field_set: audit\ndescription: Who recorded a record and when.\nproperties:\n  recorded_at: { type: datetime, description: \"When it was first written\" }\n  recorded_by: { type: string, description: \"The person or system that wrote it\" }\n  changed_at: { type: datetime, description: \"When it last changed\" }\n  changed_by: { type: string, description: \"Who changed it last\" }\n");
+        w.write("fields/validity.yaml", "field_set: validity\ndescription: When a record applies.\nproperties:\n  valid_from: { type: datetime, description: \"First moment it applies\" }\n  valid_to: { type: datetime, description: \"Last moment it applies; empty means still valid\" }\n");
+        w.write("fields/planned_actual.yaml", "field_set: planned_actual\ndescription: A moment planned, estimated and done.\nproperties:\n  scheduled_at: { type: datetime, description: \"When it was planned\" }\n  estimated_at: { type: datetime, description: \"The latest estimate\" }\n  actual_at: { type: datetime, description: \"When it happened\" }\n");
+    } else {
+        for a in &areas_in_order {
+            man.push_str(&format!("  - name: \"{}\"\n    description: Everything about {}.\n", a, a.to_lowercase()));
+        }
     }
     w.write("ontology.yaml", &man);
     for (c, k) in &sources {
@@ -622,6 +656,22 @@ pub fn airport(scale: f64, seed: u64) -> Made {
             props.push_str(&format!("  {}_{}: {{ type: {}, description: \"The {} of this {}\" }}\n", sn, f, field_type(f), words_of(f), words_of(&sn)));
         }
         y.push_str(&if props.is_empty() { "properties: {}\n".to_string() } else { format!("properties:\n{}", props) });
+        if format3 && e.parent.is_none() {
+            let mut inc: Vec<String> = Vec::new();
+            if rnd.f64() < 0.27 {
+                inc.push("audit".into());
+            }
+            if rnd.f64() < 0.10 {
+                inc.push("validity".into());
+            }
+            if rnd.f64() < 0.04 {
+                inc.push("{ set: planned_actual, prefix: start }".into());
+                inc.push("{ set: planned_actual, prefix: end }".into());
+            }
+            if !inc.is_empty() {
+                y.push_str(&format!("includes: [{}]\n", inc.join(", ")));
+            }
+        }
         if !e.rels.is_empty() {
             y.push_str("relationships:\n");
             for (rn, to) in &e.rels {
@@ -679,11 +729,28 @@ pub fn airport(scale: f64, seed: u64) -> Made {
             fns.entry(e.top.clone()).or_default().push_str(&format!("  - function: look_up_{}\n    description: Fetch one {} from its system.\n    inputs: {{ id: string }}\n    outputs: {{ row: json }}\n    runs: {{ kind: manual }}\n    owner: {}\n", sn, words_of(&sn), e.owner));
         }
     }
-    for (a, items) in &mets {
-        w.write(&format!("logic/{}-metrics.yaml", slug(a)), &format!("metrics:\n{}", items));
-    }
-    for (a, items) in &fns {
-        w.write(&format!("logic/{}-functions.yaml", slug(a)), &format!("functions:\n{}", items));
+    if format3 {
+        // one logic file per area, with both metrics and functions
+        let mut tops: Vec<&String> = mets.keys().chain(fns.keys()).collect();
+        tops.sort();
+        tops.dedup();
+        for a in tops {
+            let mut text = String::new();
+            if let Some(m) = mets.get(a) {
+                text.push_str(&format!("metrics:\n{}", m));
+            }
+            if let Some(f) = fns.get(a) {
+                text.push_str(&format!("functions:\n{}", f));
+            }
+            w.write(&format!("logic/{}.yaml", slug(a)), &text);
+        }
+    } else {
+        for (a, items) in &mets {
+            w.write(&format!("logic/{}-metrics.yaml", slug(a)), &format!("metrics:\n{}", items));
+        }
+        for (a, items) in &fns {
+            w.write(&format!("logic/{}-functions.yaml", slug(a)), &format!("functions:\n{}", items));
+        }
     }
     let mut nt = 0;
     let mut terms: BTreeMap<String, String> = BTreeMap::new();

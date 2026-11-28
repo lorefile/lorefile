@@ -1,0 +1,15 @@
+type: Bag
+description: One piece of hold baggage on one journey through the airport.
+domain: Baggage / Bags
+owner: Baggage operations manager
+properties:
+  bag_id: { type: string, key: true, description: "The bag's identifier" }
+  origin_type: { type: enum, values: [local, transfer], description: "Checked in here, or arrived to connect" }
+  gauge: { type: enum, values: [standard, out_of_gauge], description: "Out of gauge travels by the oversize route" }
+  weight_kg: { type: number, unit: kg, description: "Weight at acceptance" }
+  recorded_by: { type: string, required: true, description: "Who scanned it in first" }
+includes: [audit]
+relationships:
+  parked_near: { to: Stand, cardinality: many-to-one, description: "The stand its flight is on" }
+source: { connection: brs, table: ops.bags, key: bag_id }
+sample: { connection: sample_day, table: bags, key: bag_id }

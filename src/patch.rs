@@ -10,7 +10,7 @@
 use crate::edit;
 use crate::loader::Overrides;
 use crate::ontology::{snake, Ontology};
-use crate::schema::Domain;
+use crate::schema::{Domain, SubArea};
 use serde_json::{json, Value as Json};
 use serde_yaml::{Mapping, Value as Yaml};
 use std::collections::HashMap;
@@ -630,10 +630,44 @@ fn area_name_ok(name: &str) -> Result<String, String> {
     Ok(n)
 }
 
+/// An area or a sub-area, as an op names it: `Airside`, or `Airside / Stands` (two levels, no
+/// more). Each part is checked as an area's name.
+fn area_path_ok(name: &str) -> Result<(String, Option<String>), String> {
+    let n = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let parts: Vec<&str> = n.split(crate::schema::AREA_SEP).collect();
+    match parts.as_slice() {
+        [top] => Ok((area_name_ok(top)?, None)),
+        [top, sub] => Ok((area_name_ok(top)?, Some(area_name_ok(sub)?))),
+        _ => Err(format!("`{}`: an area has two levels at most (`Area / Sub-area`)", n)),
+    }
+}
+
 /// The area a name means, by its exact name or, failing that, ignoring capitals.
 fn find_area(domains: &[Domain], name: &str) -> Option<usize> {
     let n = name.trim();
     domains.iter().position(|d| d.name == n).or_else(|| domains.iter().position(|d| d.name.eq_ignore_ascii_case(n)))
+}
+
+/// An area or sub-area by path: the top's place, and the sub-area's within it. A flat area whose
+/// own name holds ` / ` (written before sub-areas) is found by its whole name first.
+fn find_path(domains: &[Domain], name: &str) -> Option<(usize, Option<usize>)> {
+    let n = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(i) = find_area(domains, &n) {
+        return Some((i, None));
+    }
+    let (top, sub) = n.split_once(crate::schema::AREA_SEP)?;
+    let i = find_area(domains, top)?;
+    let subs = &domains[i].areas;
+    let j = subs.iter().position(|a| a.name == sub.trim()).or_else(|| subs.iter().position(|a| a.name.eq_ignore_ascii_case(sub.trim())))?;
+    Some((i, Some(j)))
+}
+
+/// The path an area op's place stands for: `Airside`, or `Airside / Stands`.
+fn path_of(domains: &[Domain], at: (usize, Option<usize>)) -> String {
+    match at.1 {
+        None => domains[at.0].name.clone(),
+        Some(j) => crate::ontology::area_path(&domains[at.0].name, &domains[at.0].areas[j].name),
+    }
 }
 
 /// A new or renamed area's name may not be taken, be "Other", or give an existing area's IRI.
@@ -699,9 +733,21 @@ fn with_domains(text: &str, domains: &[Domain]) -> String {
             if !d.description.trim().is_empty() {
                 block.push(format!("{}  description: {}", p, crate::people::yaml_scalar(d.description.trim())));
             }
-            block.push(format!("{}  types: {}", p, flow_names(&d.types)));
+            // an area with sub-areas names its entities in their own `domain:`; one without keeps its list
+            if !d.types.is_empty() || d.areas.is_empty() {
+                block.push(format!("{}  types: {}", p, flow_names(&d.types)));
+            }
             if let Some(c) = &d.color {
                 block.push(format!("{}  color: {}", p, c));
+            }
+            if !d.areas.is_empty() {
+                block.push(format!("{}  areas:", p));
+                for a in &d.areas {
+                    block.push(format!("{}    - name: {}", p, crate::people::yaml_scalar(&a.name)));
+                    if !a.description.trim().is_empty() {
+                        block.push(format!("{}      description: {}", p, crate::people::yaml_scalar(a.description.trim())));
+                    }
+                }
             }
         }
     }
@@ -784,61 +830,126 @@ fn set_domain(ws: &Workspace, t: &crate::schema::TypeDef, area: Option<&str>) ->
     }
 }
 
-/// Plan one area op as the files it writes, in order (`ontology.yaml` first).
+/// Plan one area op as the files it writes, in order (`ontology.yaml` first). Every op takes an
+/// area or a sub-area by its path (`Airside / Stands`, format 3).
 pub fn plan_area(ws: &Workspace, body: &Json) -> Result<Vec<Patch>, String> {
     let ont = ws.ont;
     let op = field(body, "op");
     let (text, mut domains) = domains_now(ws)?;
+    let missing = |what: &str| format!("there is no area called {}", what);
     match op {
         "add_area" => {
-            let name = area_name_ok(field(body, "name"))?;
-            area_name_free(&domains, &name, None)?;
+            let (top, sub) = area_path_ok(field(body, "name"))?;
             let description = field(body, "description").to_string();
-            domains.push(Domain { name: name.clone(), description, types: vec![], color: None });
-            Ok(vec![manifest_patch(&text, &domains, format!("added the area {}", name), &name)])
+            match sub {
+                None => {
+                    area_name_free(&domains, &top, None)?;
+                    domains.push(Domain { name: top.clone(), description, ..Domain::default() });
+                    Ok(vec![manifest_patch(&text, &domains, format!("added the area {}", top), &top)])
+                }
+                Some(sub) => {
+                    if sub.eq_ignore_ascii_case("other") {
+                        return Err("Other is where entities with no area show; pick another name".into());
+                    }
+                    // the area it sits in is made too when there is none yet
+                    let i = match find_area(&domains, &top) {
+                        Some(i) => i,
+                        None => {
+                            area_name_free(&domains, &top, None)?;
+                            domains.push(Domain { name: top.clone(), ..Domain::default() });
+                            domains.len() - 1
+                        }
+                    };
+                    let top = domains[i].name.clone();
+                    if let Some(a) = domains[i].areas.iter().find(|a| a.name.eq_ignore_ascii_case(&sub)) {
+                        return Err(format!("{} already has a sub-area called {}", top, a.name));
+                    }
+                    domains[i].areas.push(SubArea { name: sub.clone(), description });
+                    let path = crate::ontology::area_path(&top, &sub);
+                    Ok(vec![manifest_patch(&text, &domains, format!("added the sub-area {}", path), &path)])
+                }
+            }
         }
         "describe_area" => {
-            let i = find_area(&domains, field(body, "area")).ok_or_else(|| format!("there is no area called {}", field(body, "area")))?;
+            let at = find_path(&domains, field(body, "area")).ok_or_else(|| missing(field(body, "area")))?;
             let t = body.get("text").or_else(|| body.get("description")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
             if t.chars().count() > 600 {
                 return Err("an area's description is at most 600 characters".into());
             }
-            domains[i].description = t;
-            let name = domains[i].name.clone();
+            let name = path_of(&domains, at);
+            match at.1 {
+                None => domains[at.0].description = t,
+                Some(j) => domains[at.0].areas[j].description = t,
+            }
             Ok(vec![manifest_patch(&text, &domains, format!("described the area {}", name), &name)])
         }
         "rename_area" => {
-            let i = find_area(&domains, field(body, "area")).ok_or_else(|| format!("there is no area called {}", field(body, "area")))?;
-            let old = domains[i].name.clone();
-            let to = area_name_ok(field(body, "to"))?;
-            if to == old {
-                return Err(format!("{} is already called that", old));
-            }
-            area_name_free(&domains, &to, Some(i))?;
-            domains[i].name = to.clone();
-            let mut out = vec![manifest_patch(&text, &domains, format!("renamed the area {} to {}", old, to), &to)];
-            // every entity file that says `domain: <old>`
-            for t in ont.types.values() {
-                if file_domain(ws, t)?.as_deref() == Some(old.as_str()) {
-                    let pending: HashMap<String, String> = ws.pending.iter().map(|(k, v)| (k.clone(), v.clone())).chain(out.iter().map(|p| (p.file.clone(), p.text.clone()))).collect();
-                    let w2 = Workspace { ont, pending: &pending };
-                    let (file, new) = set_domain(&w2, t, Some(&to))?;
-                    match out.iter_mut().find(|p| p.file == file) {
-                        Some(p) => p.text = new,
-                        None => out.push(Patch { file: file.clone(), text: new, kind: "type".into(), name: t.name.clone(), summary: String::new() }),
+            let at = find_path(&domains, field(body, "area")).ok_or_else(|| missing(field(body, "area")))?;
+            let old = path_of(&domains, at);
+            let new_path = match at.1 {
+                None => {
+                    let to = area_name_ok(field(body, "to"))?;
+                    if to == old {
+                        return Err(format!("{} is already called that", old));
                     }
+                    if !domains[at.0].areas.is_empty() && to.contains(crate::schema::AREA_SEP) {
+                        return Err(format!("{} has sub-areas, so its name can't hold ` / `", old));
+                    }
+                    area_name_free(&domains, &to, Some(at.0))?;
+                    domains[at.0].name = to.clone();
+                    to
+                }
+                Some(j) => {
+                    // a sub-area keeps its area: `to` is its new name, or the same area's path
+                    let top = domains[at.0].name.clone();
+                    let (t2, s2) = area_path_ok(field(body, "to"))?;
+                    let sub = match s2 {
+                        Some(s2) if t2.eq_ignore_ascii_case(&top) => s2,
+                        Some(_) => return Err(format!("a sub-area stays in its area: rename {} within {}", old, top)),
+                        None => t2,
+                    };
+                    if domains[at.0].areas.iter().enumerate().any(|(k, a)| k != j && a.name.eq_ignore_ascii_case(&sub)) {
+                        return Err(format!("{} already has a sub-area called {}", top, sub));
+                    }
+                    let to = crate::ontology::area_path(&top, &sub);
+                    if to == old {
+                        return Err(format!("{} is already called that", old));
+                    }
+                    domains[at.0].areas[j].name = sub;
+                    to
+                }
+            };
+            let mut out = vec![manifest_patch(&text, &domains, format!("renamed the area {} to {}", old, new_path), &new_path)];
+            // every entity file that says `domain: <old>`, or a sub-area of it
+            for t in ont.types.values() {
+                let Some(says) = file_domain(ws, t)? else { continue };
+                let moved = if says == old {
+                    new_path.clone()
+                } else if at.1.is_none() && crate::ontology::in_area(&says, &old) && says.starts_with(&old) {
+                    format!("{}{}", new_path, &says[old.len()..])
+                } else {
+                    continue;
+                };
+                let pending: HashMap<String, String> = ws.pending.iter().map(|(k, v)| (k.clone(), v.clone())).chain(out.iter().map(|p| (p.file.clone(), p.text.clone()))).collect();
+                let w2 = Workspace { ont, pending: &pending };
+                let (file, new) = set_domain(&w2, t, Some(&moved))?;
+                match out.iter_mut().find(|p| p.file == file) {
+                    Some(p) => p.text = new,
+                    None => out.push(Patch { file: file.clone(), text: new, kind: "type".into(), name: t.name.clone(), summary: String::new() }),
                 }
             }
             Ok(out)
         }
         "move_to_area" => {
             let t = ont.type_(field(body, "type")).ok_or_else(|| format!("there is no entity called {}", field(body, "type")))?.clone();
-            let i = find_area(&domains, field(body, "area")).ok_or_else(|| format!("there is no area called {}", field(body, "area")))?;
-            let to = domains[i].name.clone();
+            let at = find_path(&domains, field(body, "area")).ok_or_else(|| missing(field(body, "area")))?;
+            let i = at.0;
+            let to = path_of(&domains, at);
             let from = ont.domain_of(&t.name);
             let says = file_domain(ws, &t)?;
             let listed: Vec<usize> = domains.iter().enumerate().filter(|(_, d)| d.types.iter().any(|x| x == &t.name)).map(|(j, _)| j).collect();
-            if from.as_deref() == Some(to.as_str()) && says.as_deref().map(|s| s == to).unwrap_or(true) && listed.iter().all(|j| *j == i) {
+            let into_sub = at.1.is_some();
+            if from.as_deref() == Some(to.as_str()) && says.as_deref().map(|s| s == to).unwrap_or(true) && listed.iter().all(|j| *j == i && !into_sub) {
                 return Err(format!("{} is already in {}", t.name, to));
             }
             let mut out: Vec<Patch> = Vec::new();
@@ -847,7 +958,10 @@ pub fn plan_area(ws: &Workspace, body: &Json) -> Result<Vec<Patch>, String> {
                 for j in &listed {
                     domains[*j].types.retain(|x| x != &t.name);
                 }
-                domains[i].types.push(t.name.clone());
+                // a sub-area has no list: the entity says where it is in its own `domain:`
+                if !into_sub {
+                    domains[i].types.push(t.name.clone());
+                }
             }
             let mut summary = format!("moved {} from {} to {}", t.name, from.clone().unwrap_or_else(|| "Other".into()), to);
             // kinds that follow it go too; a kind moved on its own stops following
@@ -862,7 +976,7 @@ pub fn plan_area(ws: &Workspace, body: &Json) -> Result<Vec<Patch>, String> {
                 out.push(manifest_patch(&text, &domains, summary.clone(), &to));
             }
             // the file's own `domain:` line: changed where it says one, added where nothing said where it is
-            if says.is_some() || !was_listed {
+            if says.is_some() || !was_listed || into_sub {
                 let (file, new) = set_domain(ws, &t, Some(&to))?;
                 out.push(Patch { file, text: new, kind: "type".into(), name: t.name.clone(), summary: if out.is_empty() { summary } else { String::new() } });
             }
@@ -870,27 +984,54 @@ pub fn plan_area(ws: &Workspace, body: &Json) -> Result<Vec<Patch>, String> {
         }
         "order_areas" => {
             let order: Vec<String> = body.get("order").and_then(|o| o.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).collect()).unwrap_or_default();
+            // the sub-areas of one area, by their paths: that area's `areas:` in this order
+            let subs: Vec<(usize, Option<usize>)> = order.iter().filter_map(|n| find_path(&domains, n)).collect();
+            if !order.is_empty() && subs.len() == order.len() && subs.iter().all(|(i, j)| j.is_some() && *i == subs[0].0) {
+                let i = subs[0].0;
+                let mut next: Vec<SubArea> = Vec::new();
+                for (_, j) in &subs {
+                    let a = domains[i].areas[j.unwrap_or(0)].clone();
+                    if next.iter().any(|x| x.name == a.name) {
+                        return Err(format!("{} is named twice", a.name));
+                    }
+                    next.push(a);
+                }
+                if let Some(m) = domains[i].areas.iter().find(|a| !next.iter().any(|x| x.name == a.name)) {
+                    return Err(format!("say where {} goes: `order` names every sub-area of {} once", crate::ontology::area_path(&domains[i].name, &m.name), domains[i].name));
+                }
+                let top = domains[i].name.clone();
+                domains[i].areas = next;
+                return Ok(vec![manifest_patch(&text, &domains, format!("reordered the sub-areas of {}", top), &top)]);
+            }
             let mut next: Vec<Domain> = Vec::new();
             for n in &order {
-                let i = find_area(&domains, n).ok_or_else(|| format!("there is no area called {}", n))?;
+                let i = find_area(&domains, n).ok_or_else(|| missing(n))?;
                 if next.iter().any(|d| d.name == domains[i].name) {
                     return Err(format!("{} is named twice", domains[i].name));
                 }
                 next.push(domains[i].clone());
             }
-            if let Some(missing) = domains.iter().find(|d| !next.iter().any(|x| x.name == d.name)) {
-                return Err(format!("say where {} goes: `order` names every area once", missing.name));
+            if let Some(m) = domains.iter().find(|d| !next.iter().any(|x| x.name == d.name)) {
+                return Err(format!("say where {} goes: `order` names every area once (or every sub-area of one area, by path)", m.name));
             }
             let before: Vec<(String, usize)> = domains.iter().enumerate().map(|(i, d)| (d.name.clone(), i)).collect();
             keep_colours(&mut next, &before);
             Ok(vec![manifest_patch(&text, &next, "reordered the areas".into(), "")])
         }
         "delete_area" => {
-            let i = find_area(&domains, field(body, "area")).ok_or_else(|| format!("there is no area called {}", field(body, "area")))?;
-            let name = domains[i].name.clone();
-            let mut held: Vec<String> = domains[i].types.clone();
+            let at = find_path(&domains, field(body, "area")).ok_or_else(|| missing(field(body, "area")))?;
+            let name = path_of(&domains, at);
+            let i = at.0;
+            let mut held: Vec<String> = if at.1.is_none() { domains[i].types.clone() } else { vec![] };
             for t in ont.types.values() {
-                if ont.domain_of(&t.name).as_deref() == Some(name.as_str()) && !held.contains(&t.name) {
+                let d = ont.domain_of(&t.name);
+                // an area holds what its sub-areas hold; a sub-area only its own
+                let inside = match (&d, at.1) {
+                    (Some(d), None) => crate::ontology::in_area(d, &name),
+                    (Some(d), Some(_)) => d == &name,
+                    _ => false,
+                };
+                if inside && !held.contains(&t.name) {
                     held.push(t.name.clone());
                 }
             }
@@ -898,6 +1039,10 @@ pub fn plan_area(ws: &Workspace, body: &Json) -> Result<Vec<Patch>, String> {
                 let shown: Vec<&str> = held.iter().take(2).map(|s| s.as_str()).collect();
                 let more = held.len().saturating_sub(2);
                 return Err(format!("{} still holds {}{}; move them to another area first", name, shown.join(", "), if more > 0 { format!(" and {} more", more) } else { String::new() }));
+            }
+            if let Some(j) = at.1 {
+                domains[i].areas.remove(j);
+                return Ok(vec![manifest_patch(&text, &domains, format!("deleted the empty sub-area {}", name), &name)]);
             }
             let before: Vec<(String, usize)> = domains.iter().enumerate().map(|(i, d)| (d.name.clone(), i)).collect();
             domains.remove(i);
@@ -1293,6 +1438,59 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             let out = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
             let what: Vec<String> = set.iter().map(|(k, v)| if *k == "owner" { format!("owner {}", v) } else { (*k).to_string() }).collect();
             Ok(Patch { file, text: out, kind: "metric".into(), name: name.clone(), summary: format!("set the {} of metric {}", what.join(", "), name) })
+        }
+        "add_field_set" => {
+            // a named group of fields entities include (format 3): fields only, never the key
+            let name = field(body, "name").to_string();
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                return Err("a field set's name is lower-case letters, digits and _: `validity`, `planned_actual`".into());
+            }
+            if ont.field_set(&name).is_some() {
+                return Err(format!("there is already a field set called {}", name));
+            }
+            let given = match body.get("properties") {
+                Some(Json::Object(o)) if !o.is_empty() => o.clone(),
+                _ => return Err("`properties` maps each field to its type, e.g. {\"valid_from\": {\"type\": \"datetime\", \"description\": \"…\"}}".into()),
+            };
+            let mut props = Mapping::new();
+            for (pname, spec) in &given {
+                prop_name_ok(pname)?;
+                let y = property_yaml(pname, spec)?;
+                if y.get("key").and_then(|k| k.as_bool()).unwrap_or(false) {
+                    return Err(format!("`{}` can't be the key: a field set's fields are shared, so the key stays the entity's own", pname));
+                }
+                props.insert(key(pname), y);
+            }
+            let mut m = Mapping::new();
+            m.insert(key("field_set"), Yaml::String(name.clone()));
+            m.insert(key("description"), Yaml::String(field(body, "description").to_string()));
+            m.insert(key("properties"), Yaml::Mapping(props));
+            let content = serde_yaml::to_string(&Yaml::Mapping(m)).map_err(|e| e.to_string())?;
+            let (rel, text) = edit::plan_create(&ont.root, "field_set", &name, &content, None)?;
+            Ok(Patch { file: rel, text, kind: "field_set".into(), name: name.clone(), summary: format!("created the field set {}", name) })
+        }
+        "include_field_set" => {
+            // an entity takes a field set's fields, optionally under a prefix (`off_block_` …)
+            let t = field(body, "type").to_string();
+            let ty = ont.type_(&t).ok_or_else(|| format!("no type named `{}`", t))?.clone();
+            let set = ont.field_set(field(body, "set")).ok_or_else(|| format!("there is no field set called {}", field(body, "set")))?.name.clone();
+            let prefix = field(body, "prefix").trim().to_string();
+            if !prefix.is_empty() && !prefix.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                return Err("a prefix is lower-case letters, digits and _".into());
+            }
+            let item = if prefix.is_empty() { crate::schema::Include::Set(set.clone()) } else { crate::schema::Include::Prefixed(crate::schema::PrefixedInclude { set: set.clone(), prefix: prefix.clone() }) };
+            if ty.includes.iter().any(|i| i.set() == set && i.prefix().unwrap_or("") == prefix) {
+                return Err(format!("{} already includes {}{}", ty.name, set, if prefix.is_empty() { String::new() } else { format!(" with the prefix {}", prefix) }));
+            }
+            let item_yaml = serde_yaml::to_value(&item).map_err(|e| e.to_string())?;
+            let (file, out) = edit_type_file(ws, &ty.name, |m| {
+                match m.get_mut(key("includes")) {
+                    Some(Yaml::Sequence(list)) => list.push(item_yaml.clone()),
+                    _ => insert_after(m, "properties", "includes", Yaml::Sequence(vec![item_yaml.clone()])),
+                }
+                Ok(())
+            })?;
+            Ok(Patch { file, text: out, kind: "type".into(), name: ty.name.clone(), summary: format!("{} now includes the field set {}{}", ty.name, set, if prefix.is_empty() { String::new() } else { format!(" (prefix {})", prefix) }) })
         }
         "add_type" => {
             let name = field(body, "name").to_string();

@@ -248,10 +248,25 @@ impl<'a> DataLayer<'a> {
         t.properties.iter().map(|(k, v)| (k.clone(), v.normalize())).collect()
     }
 
-    /// The source a type is bound to, if the binding resolves.
+    /// The binding a type's rows are read through, if it resolves: its `sample:` when it has one
+    /// (format 3), else its source.
     fn binding_of<'b>(&'b self, t: &'b TypeDef) -> Option<(&'b SourceDef, &'b TypeSource)> {
-        let b = t.source.as_ref()?;
+        let b = t.rows_binding()?;
         self.ont.sources.get(&b.connection).map(move |s| (s, b))
+    }
+
+    /// When a type's rows here are sample rows (its own `sample:`, or its parent's for a kind that
+    /// picks the parent's rows), the sentence that says so: "Sample rows (sample_day.bags), not
+    /// the real ones: those are in brs." `None` when the rows are the real ones.
+    pub fn sample_note(&self, type_name: &str) -> Option<String> {
+        let t = self.ont.type_(type_name)?;
+        let base = if t.is_where_kind() { t.rows_of.as_ref().and_then(|b| self.ont.types.get(b))? } else { t };
+        let s = base.sample.as_ref()?;
+        let at = if s.table.is_empty() { s.tool.as_str() } else { s.table.as_str() };
+        Some(match &base.source {
+            Some(real) => format!("From the sample rows ({}.{}), not from {}: the real {} rows are there, read them with your own connector.", s.connection, at, real.connection, base.name),
+            None => format!("From the sample rows ({}.{}): {} names no real source yet.", s.connection, at, base.name),
+        })
     }
 
     /// Does a row match a kind's `where` (every field one of its values, after the usual coercion)?
@@ -497,10 +512,13 @@ impl<'a> DataLayer<'a> {
             j["kind_of"] = json!(t.parent);
             j["rows_of"] = json!(base);
             j["where"] = json!(t.where_all);
-            for k in ["connection", "kind", "table", "readable_here", "path"] {
+            for k in ["connection", "kind", "table", "readable_here", "path", "sample"] {
                 if let Some(v) = parent.get(k) {
                     j[k] = v.clone();
                 }
+            }
+            if parent["sample"]["readable_here"] == true {
+                j["sample"]["row_count"] = json!(self.instances(&t.name)?.len());
             }
             if self.ont.graded.has_file {
                 j["trust"] = self.ont.grade_of(crate::trust::Kind::Binding, &t.name).to_json(crate::trust::Kind::Binding);
@@ -515,6 +533,45 @@ impl<'a> DataLayer<'a> {
             if let Some(o) = parent.as_object_mut() {
                 o.clear();
             }
+            return Ok(j);
+        }
+        // a sample beside the source (format 3): the answer is the real system; the sample is what
+        // `instances` and `validate` read here, and they say so
+        if let Some(sm) = &t.sample {
+            if let Some(b) = &t.source {
+                let src = self.ont.sources.get(&b.connection);
+                j["connection"] = json!(b.connection);
+                j["kind"] = json!(src.map(|s| s.kind.clone()).unwrap_or_else(|| "unknown".into()));
+                j["table"] = json!(b.table);
+                j["key_column"] = json!(b.key);
+                j["columns"] = json!(b.columns);
+                if !b.tool.is_empty() {
+                    j["tool"] = json!(b.tool);
+                    j["params"] = json!(b.params);
+                    if let Some(server) = src.and_then(|s| s.server.clone()) {
+                        j["server"] = json!(server);
+                    }
+                }
+                if self.ont.graded.has_file {
+                    j["trust"] = self.ont.grade_of(crate::trust::Kind::Binding, &t.name).to_json(crate::trust::Kind::Binding);
+                }
+            } else {
+                j["connection"] = Json::Null;
+            }
+            j["readable_here"] = json!(false);
+            let ssrc = self.ont.sources.get(&sm.connection);
+            let mut sj = json!({ "connection": sm.connection, "kind": ssrc.map(|s| s.kind.clone()).unwrap_or_else(|| "unknown".into()), "table": sm.table });
+            let readable = ssrc.map(|s| s.kind.eq_ignore_ascii_case("csv") || duck_kind(&s.kind)).unwrap_or(false);
+            sj["readable_here"] = json!(readable);
+            if let Some(s) = ssrc.filter(|s| s.kind.eq_ignore_ascii_case("csv")) {
+                sj["path"] = json!(self.file_path(s, &sm.table).display().to_string());
+            }
+            if readable {
+                sj["row_count"] = json!(self.instances(&t.name).map(|r| r.len()).unwrap_or(0));
+            }
+            j["sample"] = sj;
+            let real = t.source.as_ref().map(|b| format!("The real rows are in {} ({}): query them with your own connector.", b.connection, if b.table.is_empty() { b.tool.as_str() } else { b.table.as_str() })).unwrap_or_else(|| "No real source is named yet.".to_string());
+            j["hint"] = json!(format!("{} `instances` and `validate` read the sample rows in {}.{} instead, and say so: use them to try a rule, never as the truth.", real, sm.connection, if sm.table.is_empty() { sm.tool.as_str() } else { sm.table.as_str() }));
             return Ok(j);
         }
         match &t.source {

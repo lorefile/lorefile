@@ -1,0 +1,14 @@
+type: TurnaroundTask
+description: One task done to an aircraft on the ground, with a start and an end.
+domain: Turnaround
+owner: Ground handling lead
+properties:
+  task_id: { type: string, key: true, description: "The task's identifier" }
+  task_type: { type: string, description: "Fuelling, cleaning, catering …" }
+includes:
+  - audit
+  - { set: planned_actual, prefix: start }
+  - { set: planned_actual, prefix: end }
+relationships:
+  at_stand: { to: Stand, cardinality: many-to-one, description: "Where the task is done" }
+source: { connection: aodb, table: turnaround_tasks, key: task_id }

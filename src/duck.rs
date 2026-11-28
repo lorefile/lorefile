@@ -325,7 +325,8 @@ impl<'c> Builder<'c> {
             self.views.insert(t.name.clone(), ViewInfo { view, source: parent_view.1, columns });
             return Ok(());
         }
-        if let Some(b) = &t.source {
+        // rows are read through the sample when there is one (format 3), else the source
+        if let Some(b) = t.rows_binding() {
             let src = ont.sources.get(&b.connection).ok_or_else(|| anyhow!("unknown connection `{}`", b.connection))?;
             if !is_duck_kind(&src.kind) {
                 self.unreadable.insert(t.name.clone(), src.kind.clone());

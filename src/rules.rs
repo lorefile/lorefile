@@ -255,7 +255,7 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
                 match data.find(&t.name, &key)? {
                     Some(rec) => {
                         let reads = if t.is_where_kind() { t.rows_of.clone().unwrap_or(t.name.clone()) } else { t.name.clone() };
-                        if ont.types.get(&reads).map(|x| x.source.is_some()).unwrap_or(false) && !read.contains(&reads) {
+                        if ont.types.get(&reads).map(|x| x.source.is_some() || x.sample.is_some()).unwrap_or(false) && !read.contains(&reads) {
                             read.push(reads);
                         }
                         let checked_as = checked_kinds(ont, &declared.name, said.as_deref(), &rec, input, notes);
@@ -543,6 +543,19 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
         _ => format!("{} is blocked by {}{}{}.", action.name, blocks.join(", "), tail("warning(s)", &warns), tail("note(s)", &infos)),
     };
     let summary = if unverified.is_empty() { summary } else { format!("{} Not reviewed by a person: {}.", summary, unverified.join("; ")) };
+    // rows read from a sample (format 3): said in the answer, so nobody takes a verdict on sample
+    // rows for one on the real ones
+    let mut samples: Vec<String> = Vec::new();
+    for t in &read {
+        if let Some(n) = data.sample_note(t) {
+            let line = format!("{}: {}", t, n);
+            if !samples.contains(&line) {
+                samples.push(line);
+            }
+        }
+    }
+    notes.extend(samples.iter().cloned());
+    let summary = if samples.is_empty() { summary } else { format!("{} Read from sample rows, not the real ones: {}.", summary, samples.iter().map(|x| x.trim_end_matches('.')).collect::<Vec<_>>().join("; ")) };
 
     Ok(CheckReport {
         action: action.name.clone(),

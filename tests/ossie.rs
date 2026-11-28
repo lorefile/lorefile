@@ -180,6 +180,54 @@ fn a_format_2_space_survives_export_then_import() {
 }
 
 #[test]
+fn a_format_3_space_survives_export_then_import() {
+    // sub-areas, field sets (one with a prefix, twice), a sample beside a source, kinds on two
+    // axes, metrics and functions in one file: the same summary, counts and descriptions after the
+    // round trip, the same export again, and the files written as the space wrote them
+    let space = root().join("tests/fixtures/format3");
+    let work = scratch("rt-format3");
+    let stem = export(&space, &work.join("exp"));
+    // a field set exports as its fields on each entity: Ossie has no field sets
+    let sm = fs::read_to_string(with_suffix(&stem, ".semantic_model.yaml")).unwrap();
+    for f in ["start_scheduled_at", "end_actual_at", "recorded_at"] {
+        assert!(sm.contains(&format!("name: {}", f)), "{} is a field of its dataset:\n{}", f, sm);
+    }
+    let onto = fs::read_to_string(with_suffix(&stem, ".ontology.yaml")).unwrap();
+    assert!(onto.contains("name: end_estimated_at"), "the concept lists the set's fields too:\n{}", onto);
+    let imp = work.join("imp");
+    ok(import(&[&with_suffix(&stem, ".semantic_model.yaml"), &with_suffix(&stem, ".ontology.yaml"), &with_suffix(&stem, ".mapping.yaml")], &imp), "import of format3");
+    let before = json(&["export", "--ossie"], &space);
+    let after = json(&["export", "--ossie"], &imp);
+    let (a, b) = (compiled(&space, &before), compiled(&imp, &before));
+    assert_eq!(a["summary"], b["summary"], "format3: the summary changed");
+    assert_eq!(a["stats"], b["stats"], "format3: the counts changed");
+    for (n, d) in a["entities"].as_object().unwrap() {
+        assert_eq!(d, &b["entities"][n], "format3: entity {} changed", n);
+    }
+    for (n, d) in a["metrics"].as_object().unwrap() {
+        assert_eq!(d, &b["metrics"][n], "format3: metric {} changed", n);
+    }
+    for n in ["audit", "planned_actual", "forecast_bags"] {
+        assert_eq!(json(&["describe", n], &space), json(&["describe", n], &imp), "format3: {} changed", n);
+    }
+    for doc in ["semantic_model", "ontology", "mapping"] {
+        assert_eq!(before[doc], after[doc], "format3: exporting the imported space gave a different {}", doc);
+    }
+    let bag = fs::read_to_string(imp.join("types/baggage/bags/bag.yaml")).unwrap();
+    assert!(bag.contains("includes:") && bag.contains("audit") && bag.contains("sample:"), "{}", bag);
+    assert!(!bag.contains("recorded_at"), "the set's field stays in the set:\n{}", bag);
+    assert!(bag.contains("recorded_by"), "the field Bag narrows (required) stays on Bag:\n{}", bag);
+    let task = fs::read_to_string(imp.join("types/turnaround/turnaround_task.yaml")).unwrap();
+    assert!(task.contains("prefix: start") && !task.contains("start_scheduled_at"), "{}", task);
+    assert!(imp.join("fields/audit.yaml").exists() && imp.join("fields/planned_actual.yaml").exists());
+    let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
+    assert!(manifest.contains("format: 3") && manifest.contains("areas:") && manifest.contains("Stands"), "{}", manifest);
+    let logic = fs::read_to_string(imp.join("logic/baggage.yaml")).unwrap();
+    assert!(logic.contains("metrics:") && logic.contains("functions:"), "metrics and functions stay in one file:\n{}", logic);
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
 fn every_shipped_folder_survives_export_then_import() {
     let spaces: Vec<PathBuf> = ["examples", "packs"]
         .iter()

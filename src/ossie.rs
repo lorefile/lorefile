@@ -175,6 +175,17 @@ fn to_json<T: serde::Serialize>(v: &T) -> Result<Json> {
     serde_json::to_value(v).map_err(|e| anyhow!("could not convert to JSON: {}", e))
 }
 
+/// An entity as its file says it: a kind that follows its parent's area says no area of its own.
+fn type_json(t: &TypeDef) -> Result<Json> {
+    let mut j = to_json(t)?;
+    if t.domain_follows {
+        if let Some(o) = j.as_object_mut() {
+            o.shift_remove("domain");
+        }
+    }
+    Ok(j)
+}
+
 fn s(v: &Json) -> &str {
     v.as_str().unwrap_or("")
 }
@@ -791,7 +802,7 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
         }
         ds.insert("fields".into(), json!(fields));
         let portable = Json::Object(ds.clone());
-        let d = diff(&to_json(t)?, &type_from_dataset(&portable, None), &["properties"]);
+        let d = diff(&type_json(t)?, &type_from_dataset(&portable, None), &["properties"]);
         if !d.is_empty() {
             ds.insert("nonportable_extensions".into(), ext_list(d));
         }
@@ -928,7 +939,7 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
     insert_if(&mut manifest, "prefixes", to_json(&ont.manifest.prefixes)?);
     insert_if(&mut root_ext, "manifest", Json::Object(manifest));
     insert_if(&mut root_ext, "sources", Json::Array(ont.sources.values().map(to_json).collect::<Result<_>>()?));
-    insert_if(&mut root_ext, "entities", Json::Array(ont.types.values().filter(|t| !dataset_names.contains(&t.name)).map(to_json).collect::<Result<_>>()?));
+    insert_if(&mut root_ext, "entities", Json::Array(ont.types.values().filter(|t| !dataset_names.contains(&t.name)).map(type_json).collect::<Result<_>>()?));
     let standalone: Vec<Json> = ont
         .relationships
         .iter()
@@ -947,6 +958,9 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
     insert_if(&mut root_ext, "functions", Json::Array(ont.functions.values().map(to_json).collect::<Result<_>>()?));
     insert_if(&mut root_ext, "metrics", Json::Array(ext_metrics));
     insert_if(&mut root_ext, "glossary", to_json(&ont.glossary)?);
+    // field sets (format 3): each entity's dataset and concept list the set's fields as its own;
+    // the sets themselves travel here, so Lorefile reads `includes:` back instead of copies
+    insert_if(&mut root_ext, "field_sets", Json::Array(ont.field_sets.values().map(to_json).collect::<Result<_>>()?));
     // who stands behind what: the whole trust.yaml, read back exactly by Lorefile
     if let Some(book) = ont.trust.as_ref().filter(|b| !crate::trust::is_empty(b)) {
         root_ext.insert("trust".into(), to_json(book)?);
@@ -1237,6 +1251,14 @@ enum FileKind {
     Metrics,
     Functions,
     Glossary,
+    FieldSets,
+    /// Metrics and functions in one file (format 3).
+    Logic,
+}
+
+/// Metrics and functions may share a file (format 3): either kind fits where the other is.
+fn logic_kinds(a: FileKind, b: FileKind) -> bool {
+    matches!(a, FileKind::Metrics | FileKind::Functions | FileKind::Logic) && matches!(b, FileKind::Metrics | FileKind::Functions | FileKind::Logic)
 }
 
 /// Objects grouped into files, the way the original space had them when the
@@ -1277,14 +1299,20 @@ fn safe_rel(p: &str) -> Option<String> {
 
 impl Layout {
     fn add(&mut self, kind: FileKind, wanted: Option<&str>, default: &str, obj: Json) {
-        let fits = |l: &Layout, p: &str| l.files.get(p).map(|(k, _)| *k == Some(kind)).unwrap_or(true);
+        let same = |a: Option<FileKind>| a == Some(kind) || a.map(|a| logic_kinds(a, kind)).unwrap_or(false);
+        let fits = |l: &Layout, p: &str| l.files.get(p).map(|(k, _)| same(*k)).unwrap_or(true);
+        // a metric only joins a functions file where the space had them together, never by default
+        let fits_default = |l: &Layout, p: &str| l.files.get(p).map(|(k, _)| *k == Some(kind)).unwrap_or(true);
         let mut path = wanted.and_then(safe_rel).filter(|p| fits(self, p)).unwrap_or_else(|| default.to_string());
         let mut n = 2;
-        while !fits(self, &path) {
+        while !(if wanted.and_then(safe_rel).as_deref() == Some(path.as_str()) { fits(self, &path) } else { fits_default(self, &path) }) {
             path = format!("{}-{}.yaml", default.trim_end_matches(".yaml"), n);
             n += 1;
         }
         let e = self.files.entry(path).or_insert((Some(kind), Vec::new()));
+        if e.0 != Some(kind) {
+            e.0 = Some(FileKind::Logic);
+        }
         e.1.push(obj);
     }
 }
@@ -1347,6 +1375,14 @@ fn tidy(kind: FileKind, mut v: Json) -> Json {
         FileKind::Functions => prune(&mut v, &["description", "inputs", "outputs"]),
         FileKind::Glossary => prune(&mut v, &["description"]),
         FileKind::Manifest => prune(&mut v, &["version", "description", "domains", "namespace", "prefixes"]),
+        FileKind::FieldSets => {
+            prune_properties(&mut v["properties"]);
+            prune(&mut v, &["description"]);
+        }
+        FileKind::Logic => {
+            let k = if v.get("metric").is_some() { FileKind::Metrics } else { FileKind::Functions };
+            return tidy(k, v);
+        }
     }
     v
 }
@@ -1368,6 +1404,12 @@ fn render(kind: FileKind, objs: Vec<Json>, header: &str) -> String {
         FileKind::Metrics => json!({ "metrics": objs }),
         FileKind::Functions => json!({ "functions": objs }),
         FileKind::Glossary => json!({ "terms": objs }),
+        FileKind::FieldSets if single => objs.into_iter().next().unwrap(),
+        FileKind::FieldSets => json!({ "field_sets": objs }),
+        FileKind::Logic => {
+            let (ms, fs): (Vec<Json>, Vec<Json>) = objs.into_iter().partition(|o| o.get("metric").is_some());
+            json!({ "metrics": ms, "functions": fs })
+        }
     };
     format!("{}{}", header, to_yaml(&doc))
 }
@@ -1951,7 +1993,13 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
         if let Some(m) = root.get("manifest").and_then(|m| m.as_object()) {
             overlay(&mut manifest, m);
         }
-        if entities.values().any(|e| e.json.get("extends").is_some()) {
+        let three = root.get("field_sets").and_then(|f| f.as_array()).map(|f| !f.is_empty()).unwrap_or(false)
+            || entities.values().any(|e| e.json.get("includes").is_some() || e.json.get("sample").is_some())
+            || manifest["domains"].as_array().map(|ds| ds.iter().any(|d| d["areas"].as_array().map(|a| !a.is_empty()).unwrap_or(false))).unwrap_or(false)
+            || logic_shared(&root);
+        if three {
+            manifest["format"] = json!(3);
+        } else if entities.values().any(|e| e.json.get("extends").is_some()) {
             manifest["format"] = json!(2);
         }
         layout.add(FileKind::Manifest, None, "ontology.yaml", manifest);
@@ -1966,6 +2014,18 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
         if let Some(mine) = e.json.get_mut("properties").and_then(|p| p.as_object_mut()) {
             mine.retain(|k, v| theirs.get(k) != Some(v));
         }
+    }
+
+    // an entity that includes field sets lists their fields as its own in Ossie; the YAML keeps
+    // `includes:` and only what the entity says itself (a narrowed field stays, as it differs)
+    let sets: Vec<Json> = root.get("field_sets").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+    for e in entities.values_mut() {
+        strip_set_fields(&mut e.json, &sets);
+    }
+    for fs in &sets {
+        let name = s(&fs["field_set"]).to_string();
+        let f = fs["file"].as_str().map(String::from);
+        layout.add(FileKind::FieldSets, f.as_deref(), &format!("fields/{}.yaml", slug(&name).replace('-', "_")), fs.clone());
     }
 
     // ---- lay the files out
@@ -2021,6 +2081,45 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
     let files = layout.files.into_iter().filter_map(|(path, (kind, objs))| kind.map(|k| (path, render(k, objs, &header)))).collect();
     let trust: Option<TrustBook> = root.get("trust").map(|t| crate::trust::claims_from_json(t, &mut notes));
     Ok(Imported { files, trust, notes, entities: n_entities, links: n_links, metrics: n_metrics, terms: n_terms })
+}
+
+/// A property as JSON, said one way: the spec read as a field (`datetime` or `{type: datetime}`)
+/// with every default written, so two that mean the same compare equal.
+fn prop_said(v: &Json) -> Option<Json> {
+    let spec: crate::schema::PropertySpec = serde_json::from_value(v.clone()).ok()?;
+    let mut p = spec.normalize();
+    p.key = false;
+    serde_json::to_value(&p).ok()
+}
+
+/// Takes off an entity's `properties` the fields its `includes:` give it unchanged (format 3).
+/// Shared by the Ossie and the RDF import: both write a field set's fields on each entity.
+pub(crate) fn strip_set_fields(e: &mut Json, sets: &[Json]) {
+    let includes: Vec<crate::schema::Include> = match e.get("includes").cloned().map(serde_json::from_value) {
+        Some(Ok(v)) => v,
+        _ => return,
+    };
+    let mut given: HashMap<String, Json> = HashMap::new();
+    for inc in &includes {
+        let Some(fs) = sets.iter().find(|f| f["field_set"].as_str() == Some(inc.set())) else { continue };
+        for (f, spec) in fs["properties"].as_object().into_iter().flatten() {
+            if let Some(p) = prop_said(spec) {
+                given.insert(inc.field_name(f), p);
+            }
+        }
+    }
+    if let Some(props) = e.get_mut("properties").and_then(|p| p.as_object_mut()) {
+        props.retain(|k, v| match (given.get(k), prop_said(v)) {
+            (Some(a), Some(b)) => *a != b,
+            _ => true,
+        });
+    }
+}
+
+/// Did the space keep metrics and functions in one file? (The extension carries each one's file.)
+fn logic_shared(root: &Map<String, Json>) -> bool {
+    let files = |k: &str| -> HashSet<String> { root.get(k).and_then(|x| x.as_array()).into_iter().flatten().filter_map(|o| o["file"].as_str().map(String::from)).filter(|f| !f.is_empty()).collect() };
+    !files("metrics").is_disjoint(&files("functions"))
 }
 
 /// The line of `text` an error is most likely about: the last `name` it quotes

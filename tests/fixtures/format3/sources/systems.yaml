@@ -1,0 +1,13 @@
+sources:
+  - connection: brs
+    kind: postgres
+    description: The baggage reconciliation system, where every bag really lives. Not readable here.
+    database: brs
+  - connection: aodb
+    kind: postgres
+    description: The airport operational database.
+    database: aodb
+  - connection: sample_day
+    kind: csv
+    path: data/sample
+    description: A few invented rows from one invented day, for trying a rule. Never the history.

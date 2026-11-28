@@ -1,0 +1,13 @@
+metrics:
+  - metric: bags_accepted
+    description: Bags accepted in a day.
+    source: { connection: brs, table: ops.bags, measure: count distinct bag_id }
+    grain: day
+    owner: Baggage operations manager
+functions:
+  - function: forecast_bags
+    description: Departing bags expected per hour for the next day.
+    inputs: { day: date }
+    outputs: { bags: integer }
+    runs: { kind: manual }
+    owner: Baggage planning lead

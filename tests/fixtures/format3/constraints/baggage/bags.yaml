@@ -1,0 +1,8 @@
+constraints:
+  - id: BAG-001
+    name: A bag says who recorded it
+    applies_to: Bag
+    rule: recorded_by != ""
+    severity: block
+    rationale: Without a name nobody can ask who scanned it.
+    owner: Baggage operations manager

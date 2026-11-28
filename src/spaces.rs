@@ -865,7 +865,7 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
 }
 
 /// Validate every space of yours; the exit code of `validate` on a spaces folder.
-pub fn validate_all(reg: &mut Registry, all: bool) -> Result<bool> {
+pub fn validate_all(reg: &mut Registry, all: bool, layout: bool) -> Result<bool> {
     let ids: Vec<String> = reg.user_spaces().iter().map(|s| s.id.clone()).collect();
     if ids.is_empty() {
         bail!("{} holds no space yet. Create one in the web page, or validate a shipped example with --space @supply-chain", reg.root.display());
@@ -874,7 +874,7 @@ pub fn validate_all(reg: &mut Registry, all: bool) -> Result<bool> {
     for id in ids {
         let l = reg.get(&id)?;
         eprintln!("── {} ({})", id, l.dir.display());
-        crate::print_report(&l.ont, &l.report, all);
+        crate::print_report(&l.ont, &crate::with_layout(&l.ont, &l.report, layout), all);
         all_ok &= l.report.ok();
     }
     Ok(all_ok)

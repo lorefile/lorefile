@@ -84,7 +84,8 @@ struct Areas {
 
 impl Areas {
     fn of(ont: &Ontology) -> Areas {
-        let mut names: Vec<String> = ont.manifest.domains.iter().map(|d| d.name.clone()).collect();
+        // each area, its sub-areas right after it (`Airside / Stands`)
+        let mut names: Vec<String> = ont.area_names();
         let at: HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
         let rest = names.len();
         let mut of = HashMap::new();
@@ -214,14 +215,13 @@ pub fn first_answer(st: &Loaded, pending: usize) -> Json {
             *c += 1;
         }
     }
-    let mut domains: Vec<Json> = ont
-        .manifest
-        .domains
+    let declared = ont.area_names();
+    let mut domains: Vec<Json> = declared
         .iter()
         .enumerate()
-        .map(|(i, d)| json!({ "name": d.name, "description": d.description, "types": [], "color": d.color, "count": counts.get(i).copied().unwrap_or(0) }))
+        .map(|(i, name)| area_json(ont, name, counts.get(i).copied().unwrap_or(0)))
         .collect();
-    if areas.names.len() > ont.manifest.domains.len() {
+    if areas.names.len() > declared.len() {
         domains.push(json!({ "name": areas.names.last(), "description": "", "types": [], "count": counts.last().copied().unwrap_or(0) }));
     }
     // ontology.yaml's lists of entities per area are long and the page reads none of them
@@ -502,9 +502,21 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
         Listed::Area => {
             let c = area_counts.get(name).copied().unwrap_or_default();
             let d = ont.manifest.domains.iter().find(|d| d.name == name);
-            json!({ "name": name, "description": d.map(|d| d.description.clone()).unwrap_or_default(), "color": d.and_then(|d| d.color.clone()), "entities": c[0], "guardrails": c[1], "actions": c[2] })
+            let mut j = json!({ "name": name, "description": ont.area_description(name).unwrap_or("").to_string(), "color": d.and_then(|d| d.color.clone()), "entities": c[0], "guardrails": c[1], "actions": c[2] });
+            if d.is_none() && name.contains(crate::schema::AREA_SEP) {
+                j["top"] = json!(crate::ontology::area_top(name));
+            }
+            j
         }
     })
+}
+
+/// One area as the first answer lists it: a top area with its colour, or a sub-area with `top`.
+fn area_json(ont: &Ontology, name: &str, count: usize) -> Json {
+    match ont.manifest.domains.iter().find(|d| d.name == name) {
+        Some(d) => json!({ "name": d.name, "description": d.description, "types": [], "color": d.color, "count": count }),
+        None => json!({ "name": name, "description": ont.area_description(name).unwrap_or(""), "types": [], "count": count, "top": crate::ontology::area_top(name) }),
+    }
 }
 
 /// What one entity's page and its Graph need besides `describe`, once the space's lists are

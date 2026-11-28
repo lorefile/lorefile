@@ -1,0 +1,5 @@
+type: TransferBag
+description: A bag that arrives on one flight and leaves on another.
+extends: Bag
+where: { origin_type: transfer }
+domain: Baggage / Transfer

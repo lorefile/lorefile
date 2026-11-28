@@ -105,6 +105,10 @@ pub struct Ontology {
     pub glossary: Vec<GlossaryTerm>,
     pub metrics: IndexMap<String, MetricDef>,
     pub functions: IndexMap<String, FunctionDef>,
+    /// Field sets by name (format 3): groups of fields entities include.
+    pub field_sets: IndexMap<String, FieldSet>,
+    /// Files that hold both metrics and functions (format 3).
+    pub logic_files: Vec<String>,
     pub files: Vec<String>,
     /// Problems the loader hit (bad YAML etc). Surfaced by the validator.
     pub load_problems: Vec<String>,
@@ -120,6 +124,8 @@ pub struct Ontology {
     pub graded: trust::Graded,
     /// What `resolve_kinds` found wrong with `extends` and `where` (E020–E024), for the validator.
     pub kind_problems: Vec<KindProblem>,
+    /// What `resolve_sets` and `resolve_kinds` found wrong with field sets (E026, E027).
+    pub set_problems: Vec<KindProblem>,
     /// The space's file format is newer than this binary reads (E019).
     pub newer_format: Option<u32>,
     /// `format:` as ontology.yaml says (absent is 1).
@@ -324,8 +330,16 @@ impl Ontology {
             newer_format: raw.newer_format,
             format: raw.format.unwrap_or(1),
             failed_files: raw.failed,
+            logic_files: raw.logic_files,
             ..Default::default()
         };
+        for fs in raw.field_sets {
+            if let Some(prev) = ont.field_sets.get(&fs.name) {
+                ont.set_problems.push(KindProblem { code: "E026", file: fs.file.clone(), entity: String::new(), message: format!("field set `{}` is written twice ({} and {})", fs.name, prev.file, fs.file) });
+                continue;
+            }
+            ont.field_sets.insert(fs.name.clone(), fs);
+        }
         // each entity's area as ontology.yaml lists it: the first area that names it
         for d in &ont.manifest.domains {
             for t in &d.types {
@@ -415,6 +429,8 @@ impl Ontology {
             }
             ont.functions.insert(f.name.clone(), f);
         }
+        let mut set_problems = ont.resolve_sets();
+        ont.set_problems.append(&mut set_problems);
         ont.kind_problems = ont.resolve_kinds();
         let mut idx = std::mem::take(&mut ont.idx);
         for t in ont.types.values() {
@@ -438,6 +454,86 @@ impl Ontology {
         ont.iris = ont.resolve_iris();
         ont.graded = trust::resolve(&ont);
         ont
+    }
+
+    // ---------- field sets (`includes`, format 3) ----------
+
+    /// Copies each included field set's fields into the entity, after its own, each marked with
+    /// the set it came from (as a kind's fields are marked with their parent). A field may come
+    /// from one place only: two sets giving one name, or a set and the entity's own field that
+    /// changes more than the words, is E027. An unknown set or a set used twice under one prefix
+    /// is E026. A set's field is never the key: the key is the entity's own.
+    fn resolve_sets(&mut self) -> Vec<KindProblem> {
+        let mut out: Vec<KindProblem> = Vec::new();
+        for fs in self.field_sets.values() {
+            for (f, spec) in &fs.properties {
+                if spec.normalize().key {
+                    out.push(KindProblem { code: "E026", file: fs.file.clone(), entity: String::new(), message: format!("field set {}: `{}` is marked as the key; a set's fields are shared, so the key stays the entity's own", fs.name, f) });
+                }
+            }
+            if fs.properties.is_empty() {
+                out.push(KindProblem { code: "E026", file: fs.file.clone(), entity: String::new(), message: format!("field set {} has no fields", fs.name) });
+            }
+        }
+        let names: Vec<String> = self.types.keys().cloned().collect();
+        for n in names {
+            if self.types[&n].includes.is_empty() {
+                continue;
+            }
+            let mut t = self.types[&n].clone();
+            let own = t.properties.clone();
+            let mut added: IndexMap<String, PropertySpec> = IndexMap::new();
+            let mut from: IndexMap<String, String> = IndexMap::new();
+            let mut used: Vec<(String, Option<String>)> = Vec::new();
+            for inc in &t.includes {
+                let want = inc.set().trim();
+                let Some(fs) = self.field_sets.get(want).or_else(|| self.field_sets.values().find(|x| x.name.eq_ignore_ascii_case(want))) else {
+                    let near = nearest(want, self.field_sets.keys().map(|k| k.as_str()), 4);
+                    out.push(KindProblem { code: "E026", file: t.file.clone(), entity: t.name.clone(), message: format!("{} includes the field set `{}`, which doesn't exist{}", t.name, want, if near.is_empty() { " (fields/<name>.yaml with `field_set: <name>` makes one)".to_string() } else { format!("; nearest: {}", near.join(", ")) }) });
+                    continue;
+                };
+                if let Some(p) = inc.prefix() {
+                    if p.trim().is_empty() || !p.trim().chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                        out.push(KindProblem { code: "E026", file: t.file.clone(), entity: t.name.clone(), message: format!("{} includes {} with the prefix `{}`; a prefix is lower-case letters, digits and _", t.name, fs.name, p) });
+                        continue;
+                    }
+                }
+                let key = (fs.name.clone(), inc.prefix().map(|p| p.trim().to_string()));
+                if used.contains(&key) {
+                    out.push(KindProblem { code: "E026", file: t.file.clone(), entity: t.name.clone(), message: format!("{} includes {} twice{}: give each a different prefix", t.name, fs.name, inc.prefix().map(|p| format!(" with the prefix {}", p)).unwrap_or_default()) });
+                    continue;
+                }
+                used.push(key);
+                for (f, spec) in &fs.properties {
+                    let name = inc.field_name(f);
+                    let mut sp = spec.normalize();
+                    sp.key = false;
+                    if let Some(other) = from.get(&name) {
+                        out.push(KindProblem { code: "E027", file: t.file.clone(), entity: t.name.clone(), message: format!("{}.{} comes from the field sets {} and {}; a field comes from one place", t.name, name, other, fs.name) });
+                        continue;
+                    }
+                    match own.get(&name).map(|x| x.normalize()) {
+                        // its own field of the same name may only add words or narrow, as a kind may
+                        Some(mine) => match narrowing(&sp, &mine) {
+                            Ok(merged) => {
+                                t.properties.insert(name.clone(), PropertySpec::Full(merged));
+                            }
+                            Err(why) => out.push(KindProblem { code: "E027", file: t.file.clone(), entity: t.name.clone(), message: format!("{}.{} {} in the field set {}; {} can't {}", t.name, name, field_words(&sp), fs.name, t.name, why) }),
+                        },
+                        None => {
+                            added.insert(name.clone(), PropertySpec::Full(sp));
+                            from.insert(name, fs.name.clone());
+                        }
+                    }
+                }
+            }
+            for (f, spec) in added {
+                t.properties.insert(f, spec);
+            }
+            t.from_set = from;
+            self.types.insert(n, t);
+        }
+        out
     }
 
     // ---------- kinds (`extends`) ----------
@@ -545,6 +641,14 @@ impl Ontology {
             for (f, spec) in &pt.properties {
                 let from = pt.inherited.get(f).cloned().unwrap_or_else(|| p.clone());
                 let base = spec.normalize();
+                if let Some(set) = t.from_set.get(f).cloned() {
+                    // a field from a field set and from the parent: the parent's stays
+                    self.set_problems.push(KindProblem { code: "E027", file: t.file.clone(), entity: t.name.clone(), message: format!("{}.{} comes from the field set {} and from {}; a field comes from one place", t.name, f, set, p) });
+                    t.from_set.shift_remove(f);
+                    props.insert(f.clone(), spec.clone());
+                    inherited.insert(f.clone(), from);
+                    continue;
+                }
                 match own.get(f).map(|x| x.normalize()) {
                     None => {
                         props.insert(f.clone(), spec.clone());
@@ -797,6 +901,29 @@ impl Ontology {
             ));
         }
         Some(format!("none of its own: {} is a kind of {} for its words and rules.", t.name, p))
+    }
+
+    /// What this space uses that format 3 brought (sub-areas, field sets, `sample:`, a file of both
+    /// metrics and functions), in words; empty when nothing. Lorefile 0.2.0 reads none of it.
+    pub fn format_3_uses(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.manifest.domains.iter().any(|d| !d.areas.is_empty()) {
+            out.push("sub-areas");
+        }
+        if !self.field_sets.is_empty() || self.types.values().any(|t| !t.includes.is_empty()) {
+            out.push("field sets");
+        }
+        if self.types.values().any(|t| t.sample.is_some()) {
+            out.push("`sample:`");
+        }
+        if !self.logic_files.is_empty() {
+            out.push("metrics and functions in one file");
+        }
+        out
+    }
+
+    pub fn uses_format_3(&self) -> bool {
+        !self.format_3_uses().is_empty()
     }
 
     /// Does the space use kinds at all (`extends`, `where`, or `distinct:` in trust.yaml)?
@@ -1394,6 +1521,7 @@ impl Ontology {
                     let p = p.normalize();
                     let mut j = json!({ "name": n, "type": p.kind, "description": p.description, "iri": self.iri_field(&t.name, n) });
                     if let Some(from) = t.inherited.get(n) { j["from"] = json!(from); }
+                    if let Some(set) = t.from_set.get(n) { j["field_set"] = json!(set); j["from_words"] = json!(format!("from the field set {}", set)); }
                     if p.key { j["key"] = json!(true); }
                     if p.required { j["required"] = json!(true); }
                     if !p.values.is_empty() { j["values"] = serde_json::to_value(&p.values).unwrap_or(Json::Null); }
@@ -1455,6 +1583,9 @@ impl Ontology {
             if let Some(w) = &t.where_ {
                 j["where"] = serde_json::to_value(w).unwrap_or(Json::Null);
             }
+            if !t.includes.is_empty() {
+                j["includes"] = serde_json::to_value(&t.includes).unwrap_or(Json::Null);
+            }
             let kinds = self.kinds_of(&t.name);
             if !kinds.is_empty() {
                 j["kinds"] = json!(kinds.iter().map(|k| json!({ "name": k, "how": self.types.get(k).map(|x| self.kind_how(x)).unwrap_or_default() })).collect::<Vec<_>>());
@@ -1474,6 +1605,12 @@ impl Ontology {
                 if self.graded.has_file {
                     j["source"]["trust"] = self.grade_of(TKind::Binding, &t.name).to_json(TKind::Binding);
                 }
+            }
+            if let Some(s) = &t.sample {
+                let kind = self.sources.get(&s.connection).map(|x| x.kind.clone()).unwrap_or_else(|| "unknown".into());
+                let real = t.source.as_ref().map(|r| r.connection.clone());
+                j["sample"] = json!({ "connection": s.connection, "kind": kind, "table": s.table, "key": s.key, "columns": s.columns, "tool": s.tool, "params": s.params,
+                    "note": match &real { Some(r) => format!("Sample rows only: instances and validate read these, not {}, where the real rows are.", r), None => "Sample rows only: instances and validate read these.".to_string() } });
             }
             // asked by a glossary word: say what the word means and how well that is backed
             if !t.name.eq_ignore_ascii_case(name) {
@@ -1561,7 +1698,37 @@ impl Ontology {
             j["file"] = json!(s.file);
             return Some(j);
         }
+        if let Some(fs) = self.field_set(name) {
+            return Some(self.describe_field_set(fs));
+        }
         None
+    }
+
+    /// A field set by name, any case.
+    pub fn field_set(&self, name: &str) -> Option<&FieldSet> {
+        self.field_sets.get(name).or_else(|| self.field_sets.values().find(|f| f.name.eq_ignore_ascii_case(name)))
+    }
+
+    /// The entities that include a field set, in file order.
+    pub fn includers_of(&self, set: &str) -> Vec<String> {
+        self.types.values().filter(|t| t.includes.iter().any(|i| i.set().eq_ignore_ascii_case(set))).map(|t| t.name.clone()).collect()
+    }
+
+    /// `describe` of a field set: its fields and who includes it.
+    pub fn describe_field_set(&self, fs: &FieldSet) -> Json {
+        let props: Vec<Json> = fs.properties.iter().map(|(n, p)| {
+            let p = p.normalize();
+            let mut j = json!({ "name": n, "type": p.kind, "description": p.description });
+            if p.required { j["required"] = json!(true); }
+            if !p.values.is_empty() { j["values"] = serde_json::to_value(&p.values).unwrap_or(Json::Null); }
+            if let Some(u) = &p.unit { j["unit"] = json!(u); }
+            j
+        }).collect();
+        json!({
+            "kind": "field_set", "name": fs.name, "description": fs.description, "properties": props,
+            "included_by": self.includers_of(&fs.name), "file": fs.file,
+            "how": "An entity includes it with `includes: [name]` or `includes: [{ set: name, prefix: … }]`; its fields are copied onto the entity. A field set has no rows, links or guardrails of its own.",
+        })
     }
 
     pub fn describe_markdown(&self, name: &str) -> Option<String> {
@@ -1621,6 +1788,7 @@ impl Ontology {
                     if p["key"].as_bool().unwrap_or(false) { t.push_str(" (key)"); }
                     if let Some(v) = p["values"].as_array() { t.push_str(&format!(" {}", serde_json::to_string(v).unwrap_or_default())); }
                     if let Some(f) = p["from"].as_str() { t.push_str(&format!(" (from {})", f)); }
+                    if let Some(f) = p["field_set"].as_str() { t.push_str(&format!(" (from the field set {})", f)); }
                     md.push_str(&format!("| {} | {} | {} |\n", p["name"].as_str().unwrap_or(""), t, p["description"].as_str().unwrap_or("")));
                 }
                 md.push_str("\n## Relationships\n\n");
@@ -1642,6 +1810,9 @@ impl Ontology {
                 if j.get("source").is_some() && !j["source"].is_null() {
                     let s = &j["source"];
                     md.push_str(&format!("\n## Data\n\nconnection `{}` ({}) · table `{}` · key `{}`\n", s["connection"].as_str().unwrap_or(""), s["kind"].as_str().unwrap_or(""), s["table"].as_str().unwrap_or(""), s["key"].as_str().unwrap_or("")));
+                }
+                if let Some(s) = j.get("sample").filter(|s| !s.is_null()) {
+                    md.push_str(&format!("\nSample rows: connection `{}` ({}) · table `{}`. {}\n", s["connection"].as_str().unwrap_or(""), s["kind"].as_str().unwrap_or(""), s["table"].as_str().unwrap_or(""), s["note"].as_str().unwrap_or("")));
                 }
             }
             _ => {
@@ -1739,8 +1910,9 @@ impl Ontology {
 
         // types grouped by domain
         let mut by_domain: IndexMap<String, Vec<&TypeDef>> = IndexMap::new();
-        for d in &self.manifest.domains {
-            by_domain.entry(d.name.clone()).or_default();
+        // each area, its sub-areas right after it (with none, exactly the `domains:` names)
+        for a in self.area_names() {
+            by_domain.entry(a).or_default();
         }
         for t in &types {
             let d = self.domain_of(&t.name).unwrap_or_else(|| "Other".into());
@@ -1934,8 +2106,8 @@ impl Ontology {
     /// names that ontology.yaml does not, then "Other". Areas with no entities are left out.
     pub fn area_groups(&self) -> IndexMap<String, Vec<&TypeDef>> {
         let mut by: IndexMap<String, Vec<&TypeDef>> = IndexMap::new();
-        for d in &self.manifest.domains {
-            by.entry(d.name.clone()).or_default();
+        for a in self.area_names() {
+            by.entry(a).or_default();
         }
         for t in self.types.values() {
             by.entry(self.area_word(&t.name)).or_default().push(t);
@@ -1948,7 +2120,7 @@ impl Ontology {
     /// sub-areas written `Top / Sub` ("Airside" holds "Airside / Stands"). Else the nearest names.
     pub fn find_area(&self, wanted: &str) -> Result<String, String> {
         let wanted = wanted.trim();
-        let mut names: Vec<String> = self.manifest.domains.iter().map(|d| d.name.clone()).collect();
+        let mut names: Vec<String> = self.area_names();
         for a in self.area_groups().keys() {
             if !names.contains(a) {
                 names.push(a.clone());
@@ -1963,6 +2135,29 @@ impl Ontology {
         let tops: Vec<String> = names.iter().map(|n| n.split(" / ").next().unwrap_or(n).to_string()).collect();
         let near = nearest(wanted, names.iter().chain(tops.iter()).map(|s| s.as_str()), 8);
         Err(format!("No area named '{}'. Nearest: {}. `list(kind=\"area\")` lists every area.", wanted, near.join(", ")))
+    }
+
+    /// Every area ontology.yaml names, in its order, each top area followed by its sub-areas as
+    /// `Top / Sub` paths. With no sub-areas, exactly the `domains:` names.
+    pub fn area_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for d in &self.manifest.domains {
+            out.push(d.name.clone());
+            for a in &d.areas {
+                out.push(area_path(&d.name, &a.name));
+            }
+        }
+        out
+    }
+
+    /// The words ontology.yaml has for an area or a sub-area (by its path).
+    pub fn area_description(&self, area: &str) -> Option<&str> {
+        let (top, sub) = split_area(area);
+        let d = self.manifest.domains.iter().find(|d| d.name == top)?;
+        match sub {
+            None => Some(d.description.as_str()),
+            Some(sub) => d.areas.iter().find(|a| a.name == sub).map(|a| a.description.as_str()),
+        }
     }
 
     /// The entities a guardrail is about: what it applies to, the entity a link it applies to
@@ -2409,7 +2604,7 @@ impl Ontology {
                 Listed::Function => self.functions.get(name).map(|x| format!("{} {}", x.name, x.description)),
                 Listed::Source => self.sources.get(name).map(|s| format!("{} {} {}", s.connection, s.kind, s.description)),
                 Listed::Word => self.glossary.iter().find(|g| g.term == name).map(|g| format!("{} {} {}", g.term, g.means, g.description)),
-                Listed::Area => Some(format!("{} {}", name, self.manifest.domains.iter().find(|d| d.name == name).map(|d| d.description.as_str()).unwrap_or(""))),
+                Listed::Area => Some(format!("{} {}", name, self.area_description(name).unwrap_or(""))),
             };
             if !text.map(|t| t.to_lowercase().contains(q.as_str())).unwrap_or(false) {
                 return false;
@@ -2483,7 +2678,7 @@ impl Ontology {
                 },
                 Listed::Area => {
                     let c = counts.get(n).copied().unwrap_or_default();
-                    let d = self.manifest.domains.iter().find(|d| &d.name == n).map(|d| truncate(&d.description, 80)).filter(|d| !d.is_empty()).map(|d| format!(": {}", d)).unwrap_or_default();
+                    let d = self.area_description(n).map(|d| truncate(d, 80)).filter(|d| !d.is_empty()).map(|d| format!(": {}", d)).unwrap_or_default();
                     format!("- {} ({}, {}, {}){} → summary(area={})", n, plural(c[0], "entity"), plural(c[1], "guardrail"), plural(c[2], "action"), d, json!(n))
                 }
             })
@@ -2554,6 +2749,24 @@ const WHOLE: Caps = [usize::MAX, 40, usize::MAX, usize::MAX, usize::MAX, 40, 40,
 struct Scope {
     area: String,
     entities: HashSet<String>,
+}
+
+/// `Airside / Stands`: an area's path from its top area and its sub-area.
+pub fn area_path(top: &str, sub: &str) -> String {
+    format!("{}{}{}", top, AREA_SEP, sub)
+}
+
+/// An area's top and, for a sub-area, its own name: `Airside / Stands` → (`Airside`, `Stands`).
+pub fn split_area(area: &str) -> (&str, Option<&str>) {
+    match area.split_once(AREA_SEP) {
+        Some((t, s)) => (t, Some(s)),
+        None => (area, None),
+    }
+}
+
+/// The top area of an area: itself, or the part before ` / `.
+pub fn area_top(area: &str) -> &str {
+    split_area(area).0
 }
 
 /// An entity's area is the wanted one, or a sub-area of it (`Airside / Stands` is in `Airside`).

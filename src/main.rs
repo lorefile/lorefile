@@ -66,6 +66,11 @@ enum Cmd {
         /// errors that follow from a file that did not load are counted under it, unless this is set.
         #[arg(long)]
         all: bool,
+        /// Also warn (W124) where the files stray from the layout for a large space: one entity per
+        /// file under types/<area>/<sub-area>/, field sets under fields/, at most 50 guardrails a
+        /// file, areas in each entity's `domain:` rather than lists in ontology.yaml. Never an error.
+        #[arg(long)]
+        layout: bool,
     },
     /// Print the compact Markdown summary agents load into their context.
     Summary,
@@ -317,6 +322,15 @@ fn print_json<T: serde::Serialize>(v: &T) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
+/// The report as `validate` shows it: with `--layout`, the layout warnings (W124) after the rest.
+pub(crate) fn with_layout(ont: &Ontology, report: &validate::Report, layout: bool) -> validate::Report {
+    let mut diags = report.diags.clone();
+    if layout {
+        diags.extend(validate::layout(ont));
+    }
+    validate::Report { diags }
+}
+
 pub(crate) fn print_report(ont: &Ontology, report: &validate::Report, all: bool) {
     let st = ont.stats();
     for line in report_lines(ont, report, all) {
@@ -499,8 +513,8 @@ fn main() -> Result<()> {
     }
 
     // `validate` on a folder of spaces checks each of them
-    if let (Cmd::Validate { all }, None, false) = (&cli.cmd, &cli.space, reg.single) {
-        let all = *all;
+    if let (Cmd::Validate { all, layout }, None, false) = (&cli.cmd, &cli.space, reg.single) {
+        let (all, layout) = (*all, *layout);
         let ok = if cli.json {
             let ids: Vec<String> = reg.user_spaces().iter().map(|s| s.id.clone()).collect();
             let mut all = Vec::new();
@@ -508,12 +522,13 @@ fn main() -> Result<()> {
             for id in ids {
                 let l = reg.get(&id)?;
                 ok &= l.report.ok();
-                all.push(json!({ "space": id, "ok": l.report.ok(), "stats": l.ont.stats(), "diagnostics": l.report.diags }));
+                let diags = with_layout(&l.ont, &l.report, layout).diags;
+                all.push(json!({ "space": id, "ok": l.report.ok(), "stats": l.ont.stats(), "diagnostics": diags }));
             }
             print_json(&all);
             ok
         } else {
-            spaces::validate_all(&mut reg, all)?
+            spaces::validate_all(&mut reg, all, layout)?
         };
         if !ok {
             std::process::exit(1);
@@ -532,11 +547,12 @@ fn main() -> Result<()> {
     let (ont, report) = (&loaded.ont, &loaded.report);
 
     match cli.cmd {
-        Cmd::Validate { all } => {
+        Cmd::Validate { all, layout } => {
+            let shown = with_layout(ont, report, layout);
             if cli.json {
-                print_json(&json!({ "ok": report.ok(), "space": space_id, "stats": ont.stats(), "diagnostics": report.diags }));
+                print_json(&json!({ "ok": report.ok(), "space": space_id, "stats": ont.stats(), "diagnostics": shown.diags }));
             } else {
-                print_report(ont, report, all);
+                print_report(ont, &shown, all);
             }
             if !report.ok() {
                 std::process::exit(1);
@@ -601,9 +617,17 @@ fn main() -> Result<()> {
             let rows = if ont.type_(&name).is_none() && !ont.relationship(&name).is_empty() { data.edges(&name)? } else { data.instances(&name)? };
             let total = rows.len();
             let shown: Vec<_> = rows.into_iter().take(limit).collect();
+            let sample = data.sample_note(&name);
             if cli.json {
-                print_json(&json!({ "type": name, "total": total, "rows": shown }))
+                let mut j = json!({ "type": name, "total": total, "rows": shown });
+                if let Some(n) = &sample {
+                    j["from_sample"] = json!(n);
+                }
+                print_json(&j)
             } else {
+                if let Some(n) = &sample {
+                    eprintln!("{}", n);
+                }
                 for r in &shown {
                     println!("{}", serde_json::to_string(r).unwrap_or_default());
                 }

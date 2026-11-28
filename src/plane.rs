@@ -843,7 +843,9 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
     entity_json.sort_by(|a, b| b["importance"].as_i64().cmp(&a["importance"].as_i64()).then(a["name"].as_str().cmp(&b["name"].as_str())));
 
     // --- areas, in the manifest's order, then Other ---
-    let mut area_names: Vec<String> = ont.manifest.domains.iter().map(|d| d.name.clone()).collect();
+    // each area with its sub-areas right after it (`Airside / Stands`, format 3)
+    let mut area_names: Vec<String> = ont.area_names();
+    let declared: HashSet<String> = area_names.iter().cloned().collect();
     let mut named: HashSet<String> = area_names.iter().cloned().collect();
     for (a, _) in &area_of {
         if named.insert(a.clone()) {
@@ -860,7 +862,7 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
             let ls: Vec<Light> = lights_in.get(a.as_str()).cloned().unwrap_or_default();
             let listed = ont.manifest.domains.iter().position(|d| &d.name == a);
             // an area ontology.yaml lists is drawn even when it is empty (decision 28): "+ New area" shows
-            if ls.is_empty() && listed.is_none() {
+            if ls.is_empty() && !declared.contains(a) {
                 return None;
             }
             let mut counts = serde_json::Map::new();
@@ -871,7 +873,14 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
             let d = listed.map(|i| &ont.manifest.domains[i]);
             // its own colour when it names one of the eight, else the colour of its position
             let color = d.and_then(|d| d.color.clone()).filter(|c| crate::schema::AREA_COLORS.iter().any(|(n, _)| n == c));
-            Some(json!({ "name": a, "entities": ls.len(), "light": ls.iter().max().unwrap_or(&Light::None).word(), "lights": counts, "color": color, "description": d.map(|d| d.description.clone()).unwrap_or_default(), "listed": listed.is_some() }))
+            let mut j = json!({ "name": a, "entities": ls.len(), "light": ls.iter().max().unwrap_or(&Light::None).word(), "lights": counts, "color": color, "description": d.map(|d| d.description.clone()).unwrap_or_default(), "listed": listed.is_some() });
+            // a sub-area: its area's colour, its own words, and which area it sits in
+            if listed.is_none() && a.contains(crate::schema::AREA_SEP) {
+                j["top"] = json!(crate::ontology::area_top(a));
+                j["listed"] = json!(declared.contains(a));
+                j["description"] = json!(ont.area_description(a).unwrap_or(""));
+            }
+            Some(j)
         })
         .collect();
 

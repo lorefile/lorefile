@@ -1,0 +1,5 @@
+field_set: audit
+description: Who recorded a record and when. The one way this space says "who did it".
+properties:
+  recorded_at: { type: datetime, description: "When the record was first written" }
+  recorded_by: { type: string, description: "The person or system that wrote it" }
