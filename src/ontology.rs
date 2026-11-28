@@ -2057,7 +2057,7 @@ impl Ontology {
 
     /// Per area: how many entities, guardrails and actions it holds (a guardrail or action about
     /// entities in two areas counts in both).
-    fn area_counts(&self) -> HashMap<String, [usize; 3]> {
+    pub fn area_counts(&self) -> HashMap<String, [usize; 3]> {
         let mut out: HashMap<String, [usize; 3]> = HashMap::new();
         for t in self.types.values() {
             out.entry(self.area_word(&t.name)).or_default()[0] += 1;
@@ -2371,7 +2371,7 @@ impl Ontology {
             let text = match kind {
                 Listed::Entity => self.types.get(name).map(|t| format!("{} {}", t.name, t.description)),
                 Listed::Link => self.relationship(name).first().map(|r| format!("{} {} {}", r.qualified(), r.to, r.description)),
-                Listed::Guardrail => self.constraint(name).map(|c| format!("{} {} {} {} {}", c.id, c.name, c.applies_to, c.description, c.rule)),
+                Listed::Guardrail => self.constraint(name).map(|c| format!("{} {} {} {} {} {}", c.id, c.name, c.applies_to, c.description, c.rule, c.rationale)),
                 Listed::Action => self.action(name).map(|a| format!("{} {}", a.name, a.description)),
                 Listed::Metric => self.metrics.get(name).map(|x| format!("{} {}", x.name, x.description)),
                 Listed::Function => self.functions.get(name).map(|x| format!("{} {}", x.name, x.description)),

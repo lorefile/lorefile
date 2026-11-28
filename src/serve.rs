@@ -377,6 +377,35 @@ fn text_response(status: u16, mime: &str, body: String) -> Response<std::io::Cur
         .with_header(header("Cache-Control", "no-store"))
 }
 
+/// Gzip for a client that asks for it (`Accept-Encoding: gzip`), on answers worth it: the page
+/// itself, a large space's plane and its lists shrink about tenfold (readiness WP 5).
+fn send(req: Request, resp: Response<std::io::Cursor<Vec<u8>>>) {
+    let wants = header_value(&req, "Accept-Encoding").map(|v| v.split(',').any(|e| e.split(';').next().map(|x| x.trim().eq_ignore_ascii_case("gzip")).unwrap_or(false))).unwrap_or(false);
+    let _ = req.respond(if wants { gzipped(resp) } else { resp });
+}
+
+fn gzipped(resp: Response<std::io::Cursor<Vec<u8>>>) -> Response<std::io::Cursor<Vec<u8>>> {
+    use std::io::Write;
+    if resp.data_length().map(|n| n < 1400).unwrap_or(true) || resp.headers().iter().any(|h| h.field.equiv("Content-Encoding")) {
+        return resp;
+    }
+    let (status, headers) = (resp.status_code(), resp.headers().to_vec());
+    let body = resp.into_reader().into_inner();
+    let mut gz = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 6), flate2::Compression::fast());
+    let (data, packed) = match gz.write_all(&body).ok().and_then(|_| gz.finish().ok()) {
+        Some(p) => (p, true),
+        None => (body, false),
+    };
+    let mut out = Response::from_data(data).with_status_code(status);
+    for h in headers {
+        out.add_header(h);
+    }
+    if packed {
+        out = out.with_header(header("Content-Encoding", "gzip"));
+    }
+    out.with_header(header("Vary", "Accept-Encoding"))
+}
+
 fn header_value(req: &Request, name: &'static str) -> Option<String> {
     req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string())
 }
@@ -387,6 +416,30 @@ fn str_field<'a>(body: &'a Json, key: &str) -> &'a str {
 
 fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConfig) -> Json {
     let ont = &st.ont;
+    // a large space: a small first answer, and every list in pages from /api/list (readiness WP 5)
+    if crate::page::paged(ont) {
+        let pending = proposals::list(&st.dir).into_iter().filter(|p| p.status == "pending").count();
+        let mut j = crate::page::first_answer(st, pending);
+        for (k, v) in [
+            ("version", json!(env!("CARGO_PKG_VERSION"))),
+            ("namespace", json!(ont.iris.namespace)),
+            ("rdf", json!(cfg!(feature = "rdf"))),
+            ("ok", json!(st.report.ok())),
+            ("dir", json!(st.dir.display().to_string())),
+            ("root", json!(root)),
+            ("single", json!(single)),
+            ("space", json!({ "id": space.id, "name": space.name, "builtin": space.builtin, "group": space.group })),
+            ("editable", json!(edit.allow)),
+            ("commit_edits", json!(edit.commit)),
+            ("git", json!(edit::git_status(&st.dir))),
+        ] {
+            j[k] = v;
+        }
+        if space.downloaded {
+            j["space"]["downloaded"] = json!(true);
+        }
+        return j;
+    }
     // each entity under its area, worked out once (not once per area)
     let mut in_area: HashMap<String, Vec<&crate::schema::TypeDef>> = HashMap::new();
     for t in ont.types.values() {
@@ -414,24 +467,7 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
     let mut constraint_files: Vec<&str> = ont.constraints.values().map(|c| c.file.as_str()).collect();
     constraint_files.sort();
     constraint_files.dedup();
-    let types: Vec<Json> = ont
-        .types
-        .values()
-        .map(|t| {
-            let fields = t.properties.len();
-            // a field a kind gets from its parent is the parent's to describe
-            let described = fields - t.own_properties().filter(|(_, p)| p.normalize().description.trim().is_empty()).count();
-            json!({
-                "name": t.name, "domain": ont.domain_of(&t.name), "description": t.description, "file": t.file, "key": t.key_property(),
-                "fields": fields, "described": described, "has_source": t.source.is_some() || !t.instances.is_empty() || t.rows_of.as_ref().and_then(|b| ont.types.get(b)).map(|b| b.source.is_some() || !b.instances.is_empty()).unwrap_or(false),
-                "source_kind": t.source.as_ref().and_then(|s| ont.sources.get(&s.connection)).map(|s| s.kind.clone()),
-                "source_connection": t.source.as_ref().map(|s| s.connection.clone()),
-                "source_table": t.source.as_ref().map(|s| s.table.clone()),
-                "owner": t.owner, "tags": t.tags, "iri": ont.iri_type(&t.name),
-                "extends": t.parent, "kinds": ont.kinds_of(&t.name), "where": t.is_where_kind().then(|| crate::ontology::Ontology::where_words(&t.where_all)),
-            })
-        })
-        .collect();
+    let types: Vec<Json> = ont.types.values().map(|t| crate::page::type_row(ont, t)).collect();
     let pending = proposals::list(&st.dir).into_iter().filter(|p| p.status == "pending").count();
     let trust = trust_json(ont);
     let mut j = json!({
@@ -1545,7 +1581,7 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
     let root_s = std::fs::canonicalize(&reg.root).unwrap_or_else(|_| reg.root.clone()).display().to_string();
     let single = reg.single;
 
-    let ctx = Arc::new(Ctx { edit, root_s, single, token: login.token, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()) });
+    let ctx = Arc::new(Ctx { edit, root_s, single, token: login.token, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     for req in server.incoming_requests() {
         let (reg, ctx) = (Arc::clone(&reg), Arc::clone(&ctx));
@@ -1575,6 +1611,9 @@ struct Ctx {
     drafts: Mutex<Drafts>,
     /// MCP sessions over HTTP (`Mcp-Session-Id`) and the name each agent gave in `initialize`.
     mcp_clients: Mutex<std::collections::VecDeque<(String, String)>>,
+    /// Each space's whole plane, kept with the version it was worked out for: a large space's
+    /// first plane, its areas and entities by name, and the List's pages are all cut from it.
+    planes: Mutex<HashMap<String, (String, Arc<Json>)>>,
 }
 
 /// Who is calling `/mcp`: the owner (the login token, Claude Code's header), or a
@@ -1831,7 +1870,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
 
     // the page itself, for any space
     if is_page {
-        let _ = req.respond(text_response(200, "text/html; charset=utf-8", INDEX_HTML.to_string()));
+        send(req, text_response(200, "text/html; charset=utf-8", INDEX_HTML.to_string()));
         return;
     }
 
@@ -2117,6 +2156,11 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             json_response(200, &j)
         }
         (Method::Get, "/api/summary.md") => text_response(200, "text/markdown; charset=utf-8", ont.summary_markdown()),
+        // one page of a list, filtered and sorted here (readiness WP 5)
+        (Method::Get, "/api/list") => match crate::page::list(&st, &params) {
+            Ok(j) => json_response(200, &j),
+            Err(e) => json_response(400, &json!({ "error": e })),
+        },
         (Method::Get, "/api/describe") => {
             let name = params.get("name").cloned().unwrap_or_default();
             match ont.describe(&name) {
@@ -2268,39 +2312,68 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         (Method::Get, "/api/plane") => {
             let conns: Vec<Json> = ctx.oauth.as_ref().map(|o| o.connections_json()["connections"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
             let version = crate::plane::version(&st.dir, &st.fp, &conns);
-            if params.get("version").map(|v| *v == version).unwrap_or(false) {
+            // a large space's plane in parts (readiness WP 5): entities by name or by area, the List's rows
+            let wanted: Option<Vec<String>> = params.get("names").or_else(|| params.get("area")).map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect());
+            let listing = params.contains_key("list");
+            if wanted.is_none() && !listing && params.get("version").map(|v| *v == version).unwrap_or(false) {
                 json_response(200, &json!({ "same": true, "version": version }))
             } else {
-                let history_on = !space.builtin && space_edit().commit;
-                let git = if history_on { crate::plane::git_changed(&st.dir) } else { None };
-                let props = proposals::list(&st.dir);
-                let activity = proposals::activity(&st.dir, 500);
-                let fp = format!("{:?}", st.fp);
-                let pending: Vec<String> = props.iter().filter(|p| p.status == "pending").map(|p| format!("{}|{}|", space_id, p.id)).collect();
-                // a proposal that left pending, or another version of the files: dropped. The cache
-                // is held only to look up and to keep; a ghost is worked out without it, so planes of
-                // two spaces never wait for each other
-                ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !k.starts_with(&format!("{}|", space_id)) || pending.iter().any(|p| k.starts_with(p) && k.ends_with(&fp)));
-                let inp = crate::plane::Input {
-                    ont,
-                    report: &st.report,
-                    space: crate::plane::SpaceInfo { id: &space_id, name: &space.name, builtin: space.builtin, editable: space_edit().allow && !space.builtin },
-                    proposals: &props,
-                    activity: &activity,
-                    connections: &conns,
-                    git_changed: git.as_ref(),
-                    today: chrono::Local::now().date_naive(),
-                    version,
-                };
-                let mut ghost = |p: &proposals::Proposal| {
-                    let key = format!("{}|{}|{}", space_id, p.id, fp);
-                    if let Some(g) = ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-                        return g.clone();
+                let kept = ctx.planes.lock().unwrap_or_else(|e| e.into_inner()).get(&space_id).filter(|(v, _)| *v == version).map(|(_, p)| p.clone());
+                let full = match kept {
+                    Some(p) => p,
+                    None => {
+                        let history_on = !space.builtin && space_edit().commit;
+                        let git = if history_on { crate::plane::git_changed(&st.dir) } else { None };
+                        let props = proposals::list(&st.dir);
+                        let activity = proposals::activity(&st.dir, 500);
+                        let fp = format!("{:?}", st.fp);
+                        let pending: Vec<String> = props.iter().filter(|p| p.status == "pending").map(|p| format!("{}|{}|", space_id, p.id)).collect();
+                        // a proposal that left pending, or another version of the files: dropped. The cache
+                        // is held only to look up and to keep; a ghost is worked out without it, so planes of
+                        // two spaces never wait for each other
+                        ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !k.starts_with(&format!("{}|", space_id)) || pending.iter().any(|p| k.starts_with(p) && k.ends_with(&fp)));
+                        let inp = crate::plane::Input {
+                            ont,
+                            report: &st.report,
+                            space: crate::plane::SpaceInfo { id: &space_id, name: &space.name, builtin: space.builtin, editable: space_edit().allow && !space.builtin },
+                            proposals: &props,
+                            activity: &activity,
+                            connections: &conns,
+                            git_changed: git.as_ref(),
+                            today: chrono::Local::now().date_naive(),
+                            version: version.clone(),
+                        };
+                        let mut ghost = |p: &proposals::Proposal| {
+                            let key = format!("{}|{}|{}", space_id, p.id, fp);
+                            if let Some(g) = ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+                                return g.clone();
+                            }
+                            let g = crate::plane::ghost(ont, &st.report, p);
+                            ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(g).clone()
+                        };
+                        let p = Arc::new(crate::plane::plane(&inp, &mut ghost));
+                        ctx.planes.lock().unwrap_or_else(|e| e.into_inner()).insert(space_id.clone(), (version.clone(), p.clone()));
+                        p
                     }
-                    let g = crate::plane::ghost(ont, &st.report, p);
-                    ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(g).clone()
                 };
-                json_response(200, &crate::plane::plane(&inp, &mut ghost))
+                if listing {
+                    let n = |k: &str, d: usize| params.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d);
+                    let light = params.get("light").map(|s| s.as_str()).filter(|s| !s.is_empty());
+                    let q = params.get("q").map(|s| s.as_str()).filter(|s| !s.trim().is_empty());
+                    json_response(200, &crate::plane::list_rows(&full, light, q, params.get("sort").map(|s| s.as_str()).unwrap_or("light"), n("offset", 0), n("limit", crate::page::PAGE).clamp(1, crate::page::MOST)))
+                } else if let Some(w) = wanted {
+                    let by_area = params.contains_key("area") && !params.contains_key("names");
+                    let set: HashSet<String> = if by_area {
+                        full["entities"].as_array().into_iter().flatten().filter(|e| w.iter().any(|a| e["area"].as_str() == Some(a.as_str()))).filter_map(|e| e["name"].as_str().map(str::to_string)).collect()
+                    } else {
+                        w.into_iter().collect()
+                    };
+                    json_response(200, &crate::plane::slice(&full, &set))
+                } else if ont.types.len() > crate::plane::FAR_ABOVE {
+                    json_response(200, &crate::plane::far(&full))
+                } else {
+                    json_response(200, &full)
+                }
             }
         }
         (Method::Get, "/api/graph") => match params.get("proposal").and_then(|id| proposals::get(&st.dir, id)) {
@@ -2329,7 +2402,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         }
         _ => json_response(404, &json!({ "error": "not found" })),
     };
-    let _ = req.respond(resp);
+    send(req, resp);
 }
 
 /// `127.0.0.1:7171` → `127.0.0.1`; `[::1]:7171` → `::1`.
