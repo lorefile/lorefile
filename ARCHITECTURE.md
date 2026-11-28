@@ -1,6 +1,6 @@
 # Lorefile — Architecture Options
 
-> Status: **approved 2026-11-25 — Option A core + DuckDB as the data door, in Rust.** Phases 1 and 2 are built; see [README.md](README.md) to run it. Phase 3 (any MCP as a source, the capture loop, logic, hosted) is designed in [§17](#17-phase-3-design-any-mcp-is-a-source-the-ontology-keeps-what-matters); its first steps are built. Sections below are the design as approved. Since 2026-11-26 the project is released as **Lorefile**, open source only; the hosted parts of this design are parked in [BACKLOG.md](BACKLOG.md) under "Hosted version, later".
+> Status: **approved 2026-11-25 — Option A core + DuckDB as the data door, in Rust.** Phases 1 and 2 are built; see [README.md](README.md) to run it. Phase 3 (any MCP as a source, the capture loop, logic, hosted) is designed in [§17](#17-phase-3-design-any-mcp-is-a-source-the-ontology-keeps-what-matters); its first steps are built. Sections below are the design as approved. Since 0.2.0 the product has been made ready for a space of thousands of entities, measured before and after: [§23](#23-ready-for-a-large-space). Since 2026-11-26 the project is released as **Lorefile**, open source only; the hosted parts of this design are parked in [BACKLOG.md](BACKLOG.md) under "Hosted version, later".
 
 ---
 
@@ -353,7 +353,7 @@ Rust. The file format is the real product and is language-neutral, so Python and
 - **The compiler is the maintainer.** Every referenced type and property must exist. No duplicate IDs. Flags contradictions it can detect (two `block` rules that can never both pass).
 - **Nobody reads the whole list.** UI shows rules per type. Agents call `constraints_for`.
 - **Semantic search** over descriptions (local embeddings) once a repo passes a few hundred rules, so `search("lead time")` finds `SC-042` even if the word isn't in the title.
-- **Performance:** compiling 10,000 YAML objects takes under a second in Rust. Lookups are microseconds. This is never the bottleneck.
+- **Performance:** compiling 10,000 YAML objects takes under a second in Rust. Lookups are microseconds. This is never the bottleneck. (Measured in Nov 2026, it was: two quadratic checks made `validate` take 14 s at 2,000 entities and the Overview 85 s at 500. Fixed; the numbers are in [§23](#23-ready-for-a-large-space). Rules per file: at most 50, by area and sub-area, checked by `validate --layout`.)
 
 ---
 
@@ -407,7 +407,7 @@ Tools we are deliberately not becoming: Neo4j (instance graph DB, heavy JVM), an
 | **1 · Core** | 1–3 | File format, Rust compiler with validation, in-memory graph, CLI (`validate`, `serve`, `describe`), MCP server with `search / describe / neighbors / constraints_for / where_is / validate`. Supply-chain example. Read-only. |
 | **2 · Doors** | 4–8 | **Built:** web UI; DuckDB inside the binary (cargo feature `duckdb`, on by default) reading Parquet, CSV, `.duckdb` files, Postgres and S3/HTTP Parquet, with the ontology as SQL tables; `query(sql)` as MCP tool, CLI command, `/api/query` and a SQL box in the UI; `examples/supply-chain-parquet`; edit mode in the UI (`--allow-edit`, `--commit-edits`) and `propose_change` in MCP, both validated by the compiler before a file is written. **Open:** MySQL, `init --from <db>`, a `marketing-measurement` ontology in production use. |
 | **3 · Any MCP is a source** | 9–16 | Designed in §17: agents offer to save what they settle during their work (`propose_patch`), a `logic/` folder (derived fields, metrics, functions as recipes), `does` and `mutable: false` checked by `validate`, the table browser and `init --from`. Built: `propose_patch`, metrics and functions, MCP over HTTP with a login token. A hosted copy (GitHub App sync, SSO, roles, audit) is parked in BACKLOG.md. The ontology never executes and never holds credentials. |
-| **4 · Ecosystem** | ongoing | Open-source launch as Lorefile. **Built:** `npx`, Docker and `cargo install` ready for the first tag; Apache Ossie and OWL / SKOS / SHACL import and export with IRIs (§18). Kinds of entities (`extends`, `where`) for 0.2.0. History on by default, drafts and proposals as branches, agents reading `main` only, every page write named (work package 9). **Open:** starter packs, Python/TS SDKs, LinkML, dbt/LookML import, GraphQL. |
+| **4 · Ecosystem** | ongoing | Open-source launch as Lorefile. **Built:** `npx`, Docker and `cargo install` ready for the first tag; Apache Ossie and OWL / SKOS / SHACL import and export with IRIs (§18). Kinds of entities (`extends`, `where`) for 0.2.0. History on by default, drafts and proposals as branches, agents reading `main` only, every page write named (work package 9). Ready for a large space (§23): linear validation and plane, no request waiting on another, answers sized for agents, the page in pages, Layers, format 3, sheets import and bundles, examples on request. **Open:** starter packs, Python/TS SDKs, LinkML, dbt/LookML import, GraphQL. |
 
 ---
 
@@ -694,3 +694,151 @@ Accept runs in a fixed order under a per-space decision lock (`.lorefile/decide.
 Lights come from diagnostics, so every diagnostic that names one item carries it as `subject` (`validate::Diag`), and `review::questions` reads the subject instead of parsing messages.
 
 The page draws Home and Map with the same code (`// ---------- plane ----------` in `index.html`): one SVG, a deterministic layout (best-first walk from the most important entity, on a square spiral per area), two projections (isometric and flat) and one camera transform for pan and zoom. Map's dragged cells and pins live in the browser's `localStorage`, never in the space. The plane carries names, words and grades only, never a row value or a metric's value.
+
+## 23. Ready for a large space
+
+Built 2026-11-28 and 29 from `specs/2026-11-28-readiness-build-spec.md`, work packages 1 to 9 and 11; work package 10 (reviewing a big import by area, History's big commits) is being built. The one idea: make Lorefile honest at 2,000 entities before anyone writes 2,000 entities. Before, it was built and tested for spaces of about ten: at 500 entities the Overview took 85 seconds to arrive, and at 2,000 an agent's `summary` was 181,000 tokens. The README's [Modelling a large space](README.md#modelling-a-large-space) is the user's side of this; what follows is what a contributor needs.
+
+### 23.1 Measured, before and after
+
+**How.** The three synthetic spaces of the spec's Part 1, with an airport's shape: each entity has 6 to 19 fields, a key, an owner, an area and a source; about 20% are kinds of another, up to 4 levels; about 3.3 links each, 70% inside the area, plus 5 hubs that 15% of all entities point at; about 1.5 guardrails each, an action for 30%, a metric for 15%, a word for half. a500 is 500 entities, 765 guardrails, 712 files; a2000 is 2,000 entities, 6,635 links, 2,988 guardrails, 2,797 files; a5000 is 5,000 entities, 16,580 links, 7,522 guardrails, 6,930 files. They were made by the spec's seeded Python generator; `tests/support/synth.rs` is the same shape in Rust, used by the tests.
+
+**Where.** Apple M2 Max, 12 cores, 32 GB, macOS 26.3, release builds, `--no-examples`, `--no-auth`, 127.0.0.1, one run each, not averaged. *Before*: `main` at `643eb56` (0.2.0), 28 Nov 2026; the page numbers from the Ledger build of that day, and g2000 (a2000 with one guardrail) because the a2000 plane did not answer. *After*: `f72454d` (work packages 1 to 9 and 11), 29 Nov 2026, 50.3 MB. The machine is shared; the one-minute load average was 2.3 to 3.7 during every *after* run (the spec's line for a fair run is about 8). Scripts: the spec's `bench.py` (with one change: a large space's `/api/summary` is paged now, so the hub is named and the typical entity is the middle row of `/api/list`), a small save script like the spec's `mcpw.py`, and `scripts/page-check.py`. A cell reads *before → after*.
+
+**Server and CLI**
+
+| What | a500 | a2000 | a5000 |
+|---|---|---|---|
+| `lorefile validate` | 0.85 s → 0.13 s | 14.2 s → 0.46 s | 96.5 s → 1.20 s |
+| Server start until it listens | 0.07 s → 0.07 s | 0.02 s → 0.04 s | 0.02 s → 0.04 s |
+| `GET /api/spaces` (first; the picker loads the space) | 0.9 s → 0.10 s | 14.6 s → 0.41 s | 94.6 s → 1.11 s |
+| `GET /api/summary` (first after the picker) | 1.9 s → 0.045 s | 17.6 s → 0.057 s | 105 s → 0.086 s |
+| `GET /api/summary` (warm): what the page loads first | 0.45 s · 1.2 MB → 0.029 s · 16 KB | 1.33 s · 4.9 MB → 0.043 s · 28 KB | 4.6 s · 12.7 MB → 0.072 s · 51 KB |
+| `GET /api/summary.md` (the full Markdown, by design) | 0.65 s → 0.006 s · 181 KB | 7.5 s → 0.021 s · 734 KB | 47.7 s → 0.058 s · 1.95 MB |
+| `GET /api/plane` (the Overview; after: the far plane of a large space) | 85–91 s · 418 KB → 0.032 s · 135 KB (16 KB gzipped) | about 1.5 hours, not run → 0.14 s · 368 KB (45 KB gzipped) | not run → 0.37 s · 1.0 MB (112 KB gzipped) |
+| `GET /api/plane`, nothing changed | 7 ms → 3 ms | 11 ms (g2000) → 12 ms | not run → 33 ms |
+| A search sent while the first plane is worked out | waited for it | → 0.029 s, the plane 0.15 s | → 0.071 s, the plane 0.39 s |
+| `GET /api/search?q=gate` | 7 ms → 7 ms | 30 ms → 27 ms | 77 ms → 72 ms |
+| `GET /api/describe` of a hub (the page's API, not capped) | 4 ms · 19 KB → 4 ms · 19 KB | 17 ms · 62 KB → 14 ms · 62 KB | 41 ms · 151 KB → 37 ms · 151 KB |
+| `GET /api/neighbors` depth 1 / 2 (not capped) | 21 / 115 KB, unchanged | 80 / 548 KB, unchanged | 205 KB / 1.3 MB, unchanged |
+| Server memory after these | 41 MB → 40 MB | 130 MB → 101 MB | 111 MB → 226 MB (the whole plane is now kept per space and version; before, the a5000 plane was never worked out) |
+
+**MCP over stdio** (tokens are bytes ÷ 4, an estimate)
+
+| Tool | a500 | a2000 | a5000 |
+|---|---|---|---|
+| First call of a session (loads the space) | 1.8 s → 0.14 s | 16–25 s → 0.45 s | 100–148 s → 1.21 s |
+| `summary` | 174 KB ≈ 45,000 tokens → 3.9 KB ≈ 1,000 | 707 KB ≈ 181,000 tokens → 10.9 KB ≈ 2,800 | 1.9 MB ≈ 483,000 tokens → 21.6 KB ≈ 5,500 |
+| `search` (15 hits) | 3 KB → 3.7 KB | 4 KB → 4.2 KB | 4 KB → 4.4 KB |
+| `describe` a typical entity | 8 KB → 6.0 KB | 8 KB → 6.4 KB | 4 KB → 7.5 KB |
+| `describe` a hub (297 links at a2000, 735 at a5000) | 24 KB → 23.6 KB (whole: it fits) | 77 KB → 13.5 KB | 188 KB → 13.4 KB |
+| `neighbors` depth 1 | 27 KB → 18.5 KB | 102 KB → 19.1 KB | 260 KB → 19.3 KB |
+| `neighbors` depth 2 | 148 KB → 19.0 KB | 704 KB ≈ 180,000 tokens → 19.7 KB | 1.6 MB → 19.9 KB |
+| `constraints_for` a hub | 1 KB → 1.1 KB | 1 KB → 0.7 KB | 1 KB → 1.1 KB |
+| `validate` with a wrong action name | not run → 0.2 KB | 16.5 KB (all 626 actions) → 0.2 KB (the 8 nearest) | not run → 0.2 KB |
+| `list(kind="guardrail")`, new | → 4.2 KB | → 4.1 KB | → 4.4 KB |
+| `resources/list` | 60 KB → 24 KB | 62 KB → 24 KB | 65 KB → 24 KB |
+| One small save, `propose_patch` with `--allow-edit` (add a word; describe an entity) | not run | 59 s; 57 s → 1.10 s; 0.94 s (1.16 s; 0.99 s when each is also a commit) | not run → 2.77 s; 2.31 s |
+
+**The page** (headless Chrome, 1440 × 900, from a cold server; *before* is a500 and g2000, *after* a500, a2000 with all its guardrails, and a5000; a screen's time is from the click until it is drawn, with the elements it put in the page)
+
+| What | a500 | a2000 (before: g2000) | a5000 |
+|---|---|---|---|
+| First open until the Overview is drawn | 85 s → 0.94 s | 6.5 s → 1.40 s | not run → 2.39 s |
+| The same page opened again | → 0.17 s | → 0.25 s | → 0.37 s |
+| What the page loads first | 1.2 MB → 16 KB | 3.8 MB → 28 KB | 12.7 MB → 51 KB |
+| Overview | 53 ms · 2,256 SVG nodes → 58 ms · 279 | 61 ms · 2,521 → 76 ms · 770 | → 107 ms · 1,670 |
+| Graph | 56 ms → 66 ms | 69 ms → 81 ms | → 106 ms |
+| List | 71 ms · 5,379 elements → 96 ms · 1,251 | 187 ms · 21,119 → 201 ms · 1,498 | → 310 ms · 2,068 (over the 2,000 a list may draw) |
+| Entities screen | 36 ms → 58 ms | 214 ms → 103 ms | → 207 ms |
+| Links screen | 125 ms · 19,215 → 64 ms · 1,186 | 592 ms · 76,995 → 63 ms · 1,180 | → 114 ms · 1,182 |
+| Guardrails screen | 40 ms → 113 ms | (one guardrail) → 225 ms | → 810 ms |
+| Browser memory (JS heap) | 10 MB → 7 MB | 19 MB → 8 MB | → 28 MB |
+| A Layers view opened from its link (Guardrails only · Airside · not yet accepted) | | → 0.25 s to the Overview; List 62 ms; Graph 82 ms; the same 140 guardrails on all three | |
+
+**What changed the numbers.** Validation and the plane were quadratic and cubic; they are linear now (§23.3 has the list). The picker and the first request load a space once and keep it. A save keeps the state its own check compiled instead of loading the space four times. Requests no longer queue behind each other (§23.4). Agents and the page get answers in pages (§23.6). What is still large, on purpose: `lorefile summary` and `/api/summary.md` (the full Markdown, for people and scripts), and the page's own `/api/describe` and `/api/neighbors`, which the page asks for one entity at a time.
+
+**Found by these runs, not yet fixed:** at a5000 the List view draws 2,068 elements, just over the 2,000 it may, and the Guardrails screen takes 0.8 s.
+
+### 23.2 The budgets
+
+The spec's Part 2, on the machine above. Each is an ignored test in `tests/scale.rs` for a500, a2000, a5000 and the airport shape (`ap1100`): `cargo test --release --test scale -- --ignored --test-threads=1`. `LOREFILE_BIN` measures another build, `LOREFILE_BUDGET_FACTOR` scales the time budgets for a slower machine, and each size's numbers land in `target/tmp/scale-<size>.json`. CI does not run them yet: the budgets are this machine's.
+
+| What | Before, at 2,000 | Budget at 2,000 | Budget at 5,000 | After, 2,000 · 5,000 (§23.1) |
+|---|---|---|---|---|
+| `lorefile validate` | 14.2 s | 1.5 s | 5 s | 0.46 s · 1.20 s |
+| First request after start | 14.6 s, then 17.6 s again | 2 s, once | 6 s | 0.41 s · 1.11 s, once |
+| `/api/plane` | about 1.5 hours | 0.5 s | 1.5 s | 0.14 s · 0.37 s |
+| What the page loads first | 1.33 s · 4.9 MB | 0.2 s · 300 KB | 0.4 s | 0.043 s · 28 KB; 0.072 s · 51 KB |
+| MCP `summary` | 707 KB | 24 KB at any size | 24 KB | 10.9 KB · 21.6 KB |
+| Any MCP answer | up to 704 KB | 24 KB, then "more" | 24 KB | at most 23.6 KB measured |
+| One small save | 57 s | 3 s | 8 s | 0.94–1.10 s · 2.3–2.8 s |
+| First open until the Overview is drawn | does not arrive | 2 s | 4 s | 1.40 s · 2.39 s |
+| A request while another is slow | waits for it | does not wait | does not wait | 0.029 s · 0.071 s, during the plane |
+
+`tests/mcp_size.rs` keeps every MCP answer under the ceiling on a500 and follows each "Next:" to the end; `tests/mcp_loop.rs` walks summary → area → list → describe on a2000 in about 12,600 tokens (budget 15,000); `tests/freeze.rs` holds a save for 5 s and checks a search does not wait for it; `scripts/page-check.py` is the browser check, run by hand.
+
+### 23.3 Linear: what was quadratic
+
+- `validate::said_twice` (W115 to W117) groups recipes, tables, `where` parents, field names and words instead of comparing every pair, and visits the pairs it does compare in the old order, so the same warnings come out in the same order. Each rule is compiled once.
+- `Ontology::from_raw` indexes links by `from`, by `to` and by name, each entity's area, kinds by parent, names and words by lower case, and bindings by table and tool. `outgoing`, `incoming`, `neighbors`, `path`, `constraints_for`, `summary_markdown` and `domain_of` use them.
+- `plane::plane` finds guardrails through what they apply to (it was entities × guardrails × links), and gathers actions, words and area lights once.
+- `Registry::summaries` keeps the space it loads for the picker. DuckDB opens on the first question about rows, not on every load. A written save hands back the space its check compiled, and the server and MCP keep it.
+- `validate`'s text groups a flood: a code said more than 20 times shows its first 5 and "W101 × 412 · first 5 shown · --all for the rest". `--json` is unchanged.
+
+Not done, on purpose: re-parsing only the files that changed (the budgets hold without it), and `spaces::fingerprint` still reads every file's date on each request (inside the search times above).
+
+### 23.4 How a request avoids the registry lock
+
+Before, every page request and every `POST /mcp` held the one registry lock until it had answered, git included: one slow plane or one hung `git`, and the whole server waited. Now the lock is held only to find a space.
+
+- `spaces::Slot` holds each space's state as an `Arc<Loaded>` plus a one-writer lock. A request takes the `Arc` (`Slot::read`) and works with no lock held. A save takes the slot for writing (`Slot::write`, a `Writer` that reads like the `Loaded`): one writer per space at a time, while readers go on with the space as it was until the save publishes the new state, never a half-written folder. Other spaces never wait.
+- `Loaded` is shared across threads (DuckDB in a `OnceLock`); its picker line and owner names are worked out once per state. The fingerprint is taken before the files are read, so a change made during a read is seen next time.
+- `serve::handle` finds the space under the lock, then reads or writes through the slot. `/api/spaces` and the owner picker load spaces with the lock let go. The MCP `Hub` (stdio and HTTP) locks the registry per lookup; a propose tool takes the space for writing, the others read.
+- `edit` lets one git write happen at a time per repository, so two commits never meet at `index.lock`.
+
+### 23.5 Git: a time limit and a back-off
+
+Option B of the git-freeze notes. Every read-only git question runs through `edit::run_limited` with a 5-second limit and `GIT_OPTIONAL_LOCKS=0` (so `git status` never takes the lock a commit needs); a child still running is killed and reaped on its own thread. After a time-out Lorefile does not ask about that folder (or one it lies in, or one inside it) for 30 seconds, then asks once more. `LOREFILE_GIT_WAIT` and `LOREFILE_GIT_RETRY` (seconds) shorten both for tests.
+
+`edit::git_root` says three things: a repository, none, or no answer, and no answer is never "no repository" (`Home::Unknown`, shown as "History: unknown right now"). While git is silent, a save that would commit is refused up front ("git did not answer within 5 seconds, so nothing was changed"), `--no-commit-edits` saves still go through, and nothing starts a second repository. Git steps that change things (add, commit, init) keep no time limit; the branch plumbing below goes through the same time-limited runner (`edit::plumb`).
+
+### 23.6 Paged answers and the MCP ceiling
+
+- **The size rule.** A space is large above 150 entities (`ontology::LARGE`). The MCP ceiling is 24 KB (`mcp::CEILING`) on every tool answer and resource. Small spaces, and every shipped example, answer byte for byte as before.
+- **`summary`** in a large space (or a small one whose full text would pass the ceiling) is a map of fixed size: counts, the trust line, the areas (sub-areas under their top) with their entities, guardrails and most linked entities, the 20 most linked entities, and the calls that go deeper. It shrinks names per area, then areas, until it fits. `summary(area=…)` is the old text for one area; a top area too big for one answer lists its sub-areas. `Ontology::summary_markdown` (the CLI, `/api/summary.md`) is unchanged.
+- **Pages.** `describe` of an entity too long for one answer gives the fields in full, 30 links a page by importance, counts by area and the next call; `neighbors` takes `limit` (50), `offset`, `area` and `link`, and around a hub gives the first ring and counts per area for the rings beyond; `constraints_for`, `instances` and `query` take `offset`; `resources/list` pages with MCP's cursor. Any other answer still too long has its longest list cut at a whole item. A cut is never silent: it ends with how many were left out and "Next:" with the exact call.
+- **One question, three users.** `Ontology::select(kind, filter)` chooses for MCP `list` (and `search`'s filters), the page's `/api/list` and `/api/layers`. That is why a Layers choice and `list(kind="guardrail", area="Baggage", grade="not_accepted")` give the same names (`tests/layers.rs`).
+- **The page loads in pages** (`src/page.rs`). Over 150 entities `/api/summary` keeps its keys but leaves the long lists empty and adds `paged` (counts, facts, samples). `/api/list` gives one page of one kind (100 rows, at most 500; `offset`, `sort`, `count=1`, the filters). `/api/plane` of a large space is the far plane: each area's first places, links between those, every entity's place (`order`) and the links between areas; `?area=` and `?names=` give entities with their links, `?list=1` the List view's rows. The whole plane is kept per space and version and the parts are cut from it. Answers over 1.4 KB go gzipped to a client that asks.
+
+### 23.7 Branches without switching the folder
+
+`src/branch.rs`. The space's folder always has `main` checked out, and agents (MCP over stdio and HTTP) read `main` only. Branches are made with git's plumbing and a temporary index (`GIT_INDEX_FILE`): `hash-object`, `update-index`, `write-tree`, `commit-tree`, then `update-ref` with the old value checked, the ref moved last. Every step goes through `edit::plumb`, so a git that stops answering leaves objects nobody points at, never a branch half made.
+
+- `drafts/<name>`: a person's page edits (`X-Lorefile: page` with a name, where the space's history is its own), planned on `main` with the draft laid over it and saved by `edit::apply_draft`. That person's requests (`X-Lorefile-Me`) get the draft laid over `main`, compiled once per draft tip and state of `main`; everyone else gets `main`. `/api/draft`: Publish (the save gate, then one merge commit "Publish N changes" by the person), Discard, Update my draft (a merge of `main` into the draft; a file both changed is merged line by line, else key by key, else refused naming it). `trust.yaml` is lined up entry by entry (`trust::merge_draft`).
+- `proposals/<id>`: each queued agent proposal, from `main`'s tip, by the agent. `imports/<id>`: an import onto a space with content, and `propose_bundle` (`proposals::open_branch_kind` with `branch::Kind::Import`).
+- Accept and Publish write the files to the folder through the save gate and commit a merge whose second parent is the branch's tip (`branch::merge_into_head`); the branch then goes. Take it back undoes the merge and opens the branch again.
+- `GET /api/git/branches` and `/api/git/branch` feed History › Branches; History's list is `main`'s own line (`--first-parent`). Push and Pull still move `main` only.
+- Names: the page sends its name on every request and a page write without one is refused (400, "Say who you are first"); scripts sending `X-Lorefile: write` keep writing to `main`. An agent on the login token is named from `initialize`'s `clientInfo.name` ("agent via MCP (Claude Code)"). Names are typed, not checked.
+- `serve` and `mcp` with `--allow-edit` start history (`git init -b main`, "Start history") for each space of the user's with no repository; `--no-history` leaves it. A space inside another project's repository is never given one.
+
+### 23.8 Format 3 in the loader
+
+- **Sub-areas.** `schema::Domain` gains `areas: Vec<SubArea>`; an entity's `domain:` may be `Top / Sub`. `ontology::area_names`, `area_path`, `split_area` and `area_top` are the only places that parse a path; area lists put each area's sub-areas right after it, and asking for a top area includes them. A sub-area takes its area's colour; there are 14 (`schema::AREA_COLORS`).
+- **Field sets.** The loader classifies a file with `field_set:` as a set (`Ontology::field_sets`). `from_raw` copies a set's fields into each entity that `includes:` it, after the entity's own, each marked with its set (`TypeDef::from_set`, `field_set` in `describe`); a prefix renames them (`start_` + `scheduled_at`). `own_properties` leaves them out, so W116 and the rule of three never count them. Problems are E026 and E027, collected like the kinds' (E020 to E024).
+- **`sample:`** beside `source:` names readable rows for a binding whose real rows are elsewhere. `where_is` answers with the real source and the sample beside it; `instances` and the action check read the sample and say so in every answer. A kind that picks its parent's rows reads the parent's sample.
+- **One logic file** may hold `metrics:` and `functions:`.
+- **The number.** `Ontology::format_3_uses` lists what needs format 3; `validate` warns W118 when `format: 3` is missing, and `edit::format_needed` writes it in the save that brings the first use in. An older binary refuses the space with E019 before anything else. A space that uses none of these stays format 1 or 2.
+- **`validate --layout`** (`validate::layout`, W124) checks the file layout for a large space; it never runs by default and never errors, because files are classified by content.
+- Exports: Ossie and RDF write a set's fields on each entity and the sets in Lorefile's extension; the imports keep `includes:`.
+
+### 23.9 The importer and bundles
+
+- `src/sheets.rs` reads sheets (a folder of CSV files, one sub-folder per area, or an `.xlsx` through `calamine` behind the `xlsx` feature; a workbook over 50 MB, or whose parts say they unpack to more than 200 MB or 200 times over, is refused before `calamine` opens it) into one book, then builds the Part 6 layout from it. Every file it writes is parsed back and must read as meant. Names with a path separator, `..` or a leading `.` are refused. Credentials (by column name or by the look of the value) stop the import. Guardrail ids are assigned from the prefixes already in use; an id in the space is never reused. Owners become `people.yaml` teams. Everything is graded "proposed" by `--by`.
+- Nothing is written unless the result compiles over the target folder. Into a new or empty folder, the files are written (`Landed::Written`). Onto a space with content, things it already has exactly are left alone, a changed thing replaces a file that holds only it (else it is left for a person), new list items go in new files, and the rest becomes one proposal of kind "import" on `imports/<id>` (`Landed::Queued`, through `bundle::queue`).
+- `--from-schema` turns a column list into the same book (`sheets::schema_book`): one entity per table, bound to it, database types read as field types.
+- `src/bundle.rs` is `propose_bundle`: up to 500 files and 5 MB (`bundle::MAX_FILES`, `MAX_BYTES`), YAML only, relative paths inside the space, nothing under `.git` or `data/`, no symbolic link on the way, never `trust.yaml` or `people.yaml`. Compiled and checked as a whole; new errors refuse it. Then one proposal of kind "bundle" on one `imports/<id>` branch, never written straight away. `/mcp` takes bodies up to 12 MB so a 5 MB bundle fits once JSON escapes it.
+
+### 23.10 Examples on request
+
+The binary carries the list of large examples, not the examples: `examples.lock`, compiled in with `include_str!`, gives each one's address and SHA-256 (it is empty: the examples repository does not exist yet). `src/examples.rs` fetches one only when a person names it, with `curl` and fixed arguments (no shell, https only, time and size limits), checks the SHA-256 before a byte is unpacked, unpacks only plain files and folders inside the example's own folder into a new folder, compiles it, and renames it into place only when it loads. The small examples and packs stay inside the binary, so a first run works offline.
