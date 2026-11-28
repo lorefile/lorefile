@@ -95,6 +95,8 @@ curl -fsSL https://raw.githubusercontent.com/lorefile/lorefile/main/scripts/inst
 
 **Full or slim.** Each release has two builds per platform. The full one (about 70 MB) includes DuckDB, so the `query` tool and the Data & SQL page can run SQL over local CSV, Parquet and DuckDB files. The slim one (`-slim`, about 10 MB) leaves DuckDB out; everything else works the same, Ossie and RDF export and import included. `npx` uses the full build. From source: `cargo install lorefile --locked --no-default-features --features rdf` builds the slim one in a minute or two.
 
+**Nothing on the network unless you ask.** Lorefile calls nothing on the network by itself. The small examples and packs (369 KB) are inside the binary, so a first run works offline. Large examples, such as the airport one to come, live in their own repository (`lorefile/examples`) and are fetched only when a person asks for one by name: `lorefile examples add <name>`, the first-run question, or Download on the New space screen. Then Lorefile runs `curl` once for that one file, checks its SHA-256 against the list compiled into the binary ([`examples.lock`](examples.lock)), and only then unpacks it. With no network, `lorefile examples add ./file.tar.gz` adds a file someone gave you, checked the same way. None are published yet.
+
 The rest of this page writes `lorefile`; from a checkout, read it as `./target/release/lorefile`.
 
 ## End to end, in eleven steps
@@ -102,6 +104,26 @@ The rest of this page writes `lorefile`; from a checkout, read it as `./target/r
 Everything below was run on a laptop.
 
 ### 1. Open the page
+
+In an empty folder, on a terminal, `lorefile` with nothing after it asks one question and then serves:
+
+```
+$ lorefile
+No space here yet. Start with:
+  1  A blank space
+  2  The starter (one small example entity with a guardrail and an action)
+  3  An example to look at:
+       b2b-sales                 11 entities   built in
+       ecommerce                 12 entities   built in
+       …
+Type 1, 2, or 3 and an example's name (3 ecommerce).
+> 3 ecommerce
+Next time: lorefile serve --dir spaces --allow-edit
+Lorefile 0.2.0 · 0 spaces of yours in spaces, plus 8 shipped examples · edit mode on
+Open    http://127.0.0.1:7070/s/%40ecommerce/?token=k3f9…   (first run: token saved to spaces/.lorefile/auth.toml)
+```
+
+Blank and starter make `spaces/<this folder's name>`; an example opens read-only. Anywhere else (a folder that already has a space, a script, an agent, a pipe) `lorefile` prints the help, as it always did. The long way, which the rest of this walk-through uses:
 
 ```bash
 lorefile serve --dir ./spaces --port 7070 --allow-edit
@@ -142,7 +164,7 @@ Name it after the brand and start blank, from the starter, or as a copy of an ex
 
 ### 3. Look at an example to see how it is done
 
-Pick `ecommerce` in the picker. It is read-only, which the banner says, and a nudge on the map offers to copy it into a space of your own. The rail on the left is the order of work: Sources, Entities, Links, Logic, Guardrails, Actions. Each step shows what is still missing, in words.
+Pick `ecommerce` in the picker. It is read-only, which the banner says, and a nudge on the map offers to copy it into a space of your own. `lorefile examples` lists the examples: the ones inside the binary, the large ones added to this folder, and the large ones you can download (none yet). The rail on the left is the order of work: Sources, Entities, Links, Logic, Guardrails, Actions. Each step shows what is still missing, in words.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -835,6 +857,16 @@ lorefile describe Campaign --dir ./spaces --space brand-two
 
 The examples and packs ship inside the binary and are listed as read-only spaces whose ids start with `@` (`@ecommerce`, `@supply-chain-parquet`, `@meta-ads`), so you can open one to see how it is done and copy it. They are written out under `<dir>/.lorefile/examples/` at start (that folder hides itself from git); `--no-examples` leaves them out.
 
+**Large examples, on request.** The list of large examples is compiled into the binary from [`examples.lock`](examples.lock): each one's name, counts, address and SHA-256 (none are published yet). `lorefile examples add <name>` runs `curl` with fixed arguments (`--fail`, https only, a 60-second limit, a size cap, no config file, no shell) to fetch that one file into `~/.cache/lorefile/<version>/examples/` (`$XDG_CACHE_HOME` if set), checks its SHA-256, and unpacks it into `<dir>/.lorefile/examples/<name>/` as the read-only `@<name>`; one download serves every spaces folder. The New space screen lists the same examples, each with a Download button until it is here; the page sends only the name, never an address. A file that does not match the list is deleted and nothing is written. Unpacking writes only folders and plain files inside the example's own folder: an absolute path, `..`, a symlink, a hard link or a device refuses the whole file; the number of files (20,000) and the size (256 MB) are capped; nothing in it is made executable or run; it unpacks into a new folder that is renamed into place only when it loads, never over an existing folder. `LOREFILE_DOWNLOAD_URL` points at a mirror holding the same files (https, or plain http on 127.0.0.1 only); the checksum still decides.
+
+```bash
+lorefile examples                                  # built in, added here, available to download
+lorefile examples add airport                      # download, check, unpack as the read-only @airport
+lorefile examples add ./lorefile-example-airport-0.3.0.tar.gz   # the same from a file, no network
+lorefile examples add airport --copy-to spaces/my-airport       # a space of your own, to change
+lorefile examples remove airport                   # out of this folder; the download stays in the cache
+```
+
 Over MCP, agents name the space in each call. With exactly one space of yours it is implied; with several, every tool takes `space:` (the tool list names them) and a `spaces` tool describes each one. `mcp --space brand-two` dedicates a server to one space. Resource URIs carry the space too: `ontology://brand-two/summary`.
 
 ## CLI
@@ -858,6 +890,8 @@ lorefile serve --port 7070 [--allow-edit] [--commit-edits | --no-commit-edits] [
                                web page, JSON API and MCP over HTTP at /mcp, behind the login token;
                                OAuth for ChatGPT's and Claude's connectors on any HTTPS address
 lorefile init [path]           starter ontology, with its own git history when it is not inside a repository
+lorefile                       on a terminal in a folder with no space: one question (blank, starter or an example), then the page
+lorefile examples [add <name>|<file.tar.gz> [--copy-to F] | remove <name>]   the examples; large ones are fetched only by name, checked against the SHA-256 built in
 lorefile trust                 every metric, data binding, word and guardrail, grouped by grade
 lorefile trust accept <name> [--all] [--by NAME]                   a person stands behind it (--all: every ungraded one)
 lorefile trust check <name> --against <source> --note "…" [--by NAME]   you ran it against real rows and it was right
@@ -871,7 +905,7 @@ lorefile import --from-rdf <file> [--into <folder>] [--only A,B] [--depth N] [--
 
 ## Tests
 
-`cargo test` runs 174 tests in these layers: unit tests inside the modules (paths that cannot escape the folder, the save gate, the DuckDB fence, spaces, patch operations, history, IRI resolution, CEL to SHACL, grades: proposed, accepted and checked through the gate, a hand edit giving W113, Undo taking a grade back, two saves at once both landing their grade, and learning a file: names, types, the key, quoted values left out, same, changed and new, and the saved recipe run in DuckDB against the two promo-sales files), `tests/mcp_loop.rs` (the real binary over stdio: an agent lists tools, reads the summary, saves a metric with `propose_patch`, and the save is queued in words, or written and committed when edits are allowed; a file matched and learned as one proposal, recognised while it waits, replaced instead of piling up, and an example value found in no file and no commit), `tests/mcp_http.rs` (the same over HTTP with the token, and 401 without it; `server/discover` answered as method not found; every tool's `readOnlyHint`), `tests/oauth_http.rs` (OAuth through the real binary with tunnel-style headers and no network: the address rule, register, approve, token, `tools/list`, refresh, revoke, the refusals, one-space tokens that stay in their space, read-only scopes, confidential clients, concurrent refreshes, `offline_access`, a file learned over a connection and accepted on the page, no token next to a forged name, restarts and a changed login token, and plain `http://127.0.0.1` unchanged; unit tests in `src/oauth.rs` cover PKCE, return addresses, resources, the keyed login fingerprint, the store, the flood limits, code replay and the lifetimes on a fake clock), `tests/http.rs` (the server: the login, write headers, a stale proposal, read-only examples, and History, Undo, Share, Push and Pull against a bare repository, no network), `tests/review.rs` (reviewing proposals: the review answer by meaning, Accept fresh, replayed on today's files and refused in words, the fingerprint, the fixes, two Accepts at once, Not now with a why that `match_file` reports, Look again, Take it back with history off and on, a read-only server, errors not queued, `learn_file` asking first, the map, and a review link kept through sign-in; unit tests in `src/review.rs` cover the comparison, renames, removals, metric sentences and warnings), `tests/cli.rs` (every example and pack compiles with no errors and no warnings, and the documented commands answer), `tests/ossie.rs` (every example and pack through Ossie and back, unchanged; Ossie's own example files import) and `tests/rdf.rs` (every example and pack through Turtle and back, unchanged; JSON-LD, N-Triples and RDF/XML carry the same graph; a slice of schema.org imports; a SHACL shape becomes a guardrail that `check` enforces; one IRI on two things is an error), and for grades: an agent can neither write `trust.yaml` nor overwrite an accepted binding, a reported check waits for a person's click, and grades travel in Turtle (as PROV-O) and Ossie and come back only with `--keep-grades`. `.github/workflows/ci.yml` runs the same on every push, then `cargo clippy -- -D warnings`. A `.mcp.json` in the repository gives any Claude Code session opened here the ontology MCP server, pointed at `spaces/`.
+`cargo test` runs 174 tests in these layers: unit tests inside the modules (paths that cannot escape the folder, the save gate, the DuckDB fence, spaces, patch operations, history, IRI resolution, CEL to SHACL, grades: proposed, accepted and checked through the gate, a hand edit giving W113, Undo taking a grade back, two saves at once both landing their grade, and learning a file: names, types, the key, quoted values left out, same, changed and new, and the saved recipe run in DuckDB against the two promo-sales files), `tests/mcp_loop.rs` (the real binary over stdio: an agent lists tools, reads the summary, saves a metric with `propose_patch`, and the save is queued in words, or written and committed when edits are allowed; a file matched and learned as one proposal, recognised while it waits, replaced instead of piling up, and an example value found in no file and no commit), `tests/mcp_http.rs` (the same over HTTP with the token, and 401 without it; `server/discover` answered as method not found; every tool's `readOnlyHint`), `tests/oauth_http.rs` (OAuth through the real binary with tunnel-style headers and no network: the address rule, register, approve, token, `tools/list`, refresh, revoke, the refusals, one-space tokens that stay in their space, read-only scopes, confidential clients, concurrent refreshes, `offline_access`, a file learned over a connection and accepted on the page, no token next to a forged name, restarts and a changed login token, and plain `http://127.0.0.1` unchanged; unit tests in `src/oauth.rs` cover PKCE, return addresses, resources, the keyed login fingerprint, the store, the flood limits, code replay and the lifetimes on a fake clock), `tests/http.rs` (the server: the login, write headers, a stale proposal, read-only examples, and History, Undo, Share, Push and Pull against a bare repository, no network), `tests/review.rs` (reviewing proposals: the review answer by meaning, Accept fresh, replayed on today's files and refused in words, the fingerprint, the fixes, two Accepts at once, Not now with a why that `match_file` reports, Look again, Take it back with history off and on, a read-only server, errors not queued, `learn_file` asking first, the map, and a review link kept through sign-in; unit tests in `src/review.rs` cover the comparison, renames, removals, metric sentences and warnings), `tests/cli.rs` (every example and pack compiles with no errors and no warnings, and the documented commands answer), `tests/examples.rs` (examples on request through the real binary and a file server on this machine: added by name from a mirror, from a file with no network, a changed file and a mirror sending other bytes refused with nothing written, archives with `..` or a symlink refused even with a matching checksum, never over an existing folder, bare `lorefile` off a terminal printing the help, and the page's list and Download sending only a name; unit tests in `src/examples.rs` cover the list's rules, curl's fixed arguments, every kind of hostile archive entry and the caps), `tests/ossie.rs` (every example and pack through Ossie and back, unchanged; Ossie's own example files import) and `tests/rdf.rs` (every example and pack through Turtle and back, unchanged; JSON-LD, N-Triples and RDF/XML carry the same graph; a slice of schema.org imports; a SHACL shape becomes a guardrail that `check` enforces; one IRI on two things is an error), and for grades: an agent can neither write `trust.yaml` nor overwrite an accepted binding, a reported check waits for a person's click, and grades travel in Turtle (as PROV-O) and Ossie and come back only with `--keep-grades`. `.github/workflows/ci.yml` runs the same on every push, then `cargo clippy -- -D warnings`. A `.mcp.json` in the repository gives any Claude Code session opened here the ontology MCP server, pointed at `spaces/`.
 
 ## Validation codes
 

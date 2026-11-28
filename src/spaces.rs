@@ -8,6 +8,8 @@
 //!   ids start with `@` (`@supply-chain`, `@meta-ads`), they are read-only, and
 //!   they are written out under `<root>/.lorefile/examples/` at start-up so the
 //!   loader and DuckDB can read them like any folder.
+//! * Large examples a person added (`lorefile examples add`, `crate::examples`) sit beside them in
+//!   `<root>/.lorefile/examples/<id>/` and are listed the same way, read-only, as `@<id>`.
 
 use crate::data::DataLayer;
 #[cfg(feature = "duckdb")]
@@ -49,6 +51,9 @@ pub struct Space {
     pub builtin: bool,
     /// `space` (yours), `example` or `pack`.
     pub group: String,
+    /// A large example downloaded on request (`lorefile examples add`), not inside the binary.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub downloaded: bool,
     /// The picker's line when the space does not load (title, the error), kept until it changes
     /// or the server looks again. A space that loads has its line on its `Loaded`.
     #[serde(flatten)]
@@ -351,8 +356,58 @@ fn extract_builtin(dest: &Path) -> Result<Vec<Space>> {
     }
     Ok(seen
         .into_iter()
-        .map(|(name, group)| Space { id: format!("@{}", name), name: name.clone(), dir: dest.join(&name), builtin: true, group, stats: None, history: None })
+        .map(|(name, group)| Space { id: format!("@{}", name), name: name.clone(), dir: dest.join(&name), builtin: true, group, downloaded: false, stats: None, history: None })
         .collect())
+}
+
+/// The examples and packs inside the binary: (name, group), in order.
+pub fn builtin_names() -> Vec<(String, String)> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for (group, rel, _) in builtin::FILES {
+        let name = rel.split('/').next().unwrap_or("");
+        if !seen.iter().any(|(n, _)| n == name) {
+            seen.push((name.to_string(), group.to_string()));
+        }
+    }
+    seen
+}
+
+/// The examples inside the binary (not the packs) with their entity counts, for `lorefile examples`
+/// and the first-run question. They are written to this user's cache (`~/.cache/lorefile/<version>/
+/// built-in`, never a shared temporary folder) and compiled there, so the folder the command runs
+/// in is not touched.
+pub fn builtin_examples() -> Vec<(String, Option<usize>)> {
+    let dest = crate::examples::cache_dir().with_file_name("built-in");
+    let written = extract_builtin(&dest).is_ok();
+    builtin_names()
+        .into_iter()
+        .filter(|(_, g)| g == "example")
+        .map(|(n, _)| {
+            let count = if written { load_ontology(&dest.join(&n)).ok().map(|(o, _)| o.stats().types) } else { None };
+            (n, count)
+        })
+        .collect()
+}
+
+/// Write one example or pack from inside the binary into `target`, a folder that must not exist:
+/// `lorefile examples add ecommerce --copy-to …`.
+pub fn write_builtin(name: &str, target: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(target).is_ok() {
+        bail!("{} already exists; nothing was changed. Pick a new folder.", target.display());
+    }
+    let head = format!("{}/", name);
+    let files: Vec<_> = builtin::FILES.iter().filter(|(_, rel, _)| rel.starts_with(&head)).collect();
+    if files.is_empty() {
+        bail!("no example called {} is inside this binary", name);
+    }
+    for (_, rel, bytes) in files {
+        let p = target.join(&rel[head.len()..]);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        std::fs::write(&p, bytes).with_context(|| format!("writing {}", p.display()))?;
+    }
+    Ok(())
 }
 
 impl Registry {
@@ -382,8 +437,24 @@ impl Registry {
                 }
                 Err(e) => eprintln!("warn  shipped examples are unavailable: {:#}", e),
             }
+            reg.list_downloaded();
         }
         Ok(reg)
+    }
+
+    /// List the large examples a person added to this folder (`lorefile examples add`), read-only,
+    /// after the ones inside the binary. Their picker line is the one worked out when each was
+    /// added, so the picker does not load a big space just to count it. Reads only; creates nothing.
+    pub fn list_downloaded(&mut self) {
+        let lock = crate::examples::catalogue();
+        for (e, dir, stats) in crate::examples::downloaded(lock, &crate::examples::examples_dir(&self.root)) {
+            let id = format!("@{}", e.id);
+            if self.spaces.contains_key(&id) {
+                continue;
+            }
+            let space = Space { id: id.clone(), name: e.id.clone(), dir, builtin: true, group: "example".into(), downloaded: true, stats, history: None };
+            self.spaces.insert(id, space);
+        }
     }
 
     /// Re-read the user spaces: picks up folders added or removed outside the server.
@@ -394,6 +465,10 @@ impl Registry {
         for b in builtins {
             self.spaces.entry(b.id.clone()).or_insert(b);
         }
+        if self.examples_dir.is_some() {
+            // an example added from the command line while the server runs
+            self.list_downloaded();
+        }
         self.loaded.retain(|id, _| self.spaces.contains_key(id));
     }
 
@@ -402,7 +477,7 @@ impl Registry {
         if self.single {
             let name = self.root.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_else(|| "ontology".into());
             let id = { let s = slug(&name); if s.is_empty() { "ontology".to_string() } else { s } };
-            found.push(Space { id, name, dir: self.root.clone(), builtin: false, group: "space".into(), stats: None, history: None });
+            found.push(Space { id, name, dir: self.root.clone(), builtin: false, group: "space".into(), downloaded: false, stats: None, history: None });
         } else if let Ok(rd) = std::fs::read_dir(&self.root) {
             let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
             dirs.sort();
@@ -411,7 +486,7 @@ impl Registry {
                 if name.starts_with('.') || !has_manifest(&d) {
                     continue;
                 }
-                found.push(Space { id: name.clone(), name, dir: d, builtin: false, group: "space".into(), stats: None, history: None });
+                found.push(Space { id: name.clone(), name, dir: d, builtin: false, group: "space".into(), downloaded: false, stats: None, history: None });
             }
         }
         // user spaces first, shipped ones after
@@ -615,7 +690,7 @@ impl NewSpace {
         }
         // history starts with the space: its own git repository and a first commit
         let history = crate::edit::init_space(&dir, &root, crate::edit::PAGE);
-        Ok(Space { id: id.clone(), name: id, dir, builtin: false, group: "space".into(), stats: None, history: Some(history) })
+        Ok(Space { id: id.clone(), name: id, dir, builtin: false, group: "space".into(), downloaded: false, stats: None, history: Some(history) })
     }
 }
 
@@ -639,6 +714,9 @@ fn picker_lines(todo: Vec<(Space, Option<Arc<Slot>>)>) -> (Vec<Json>, Vec<(Strin
             (None, None) => Json::Null,
         };
         let mut j = json!({ "id": s.id, "name": s.name, "dir": s.dir.display().to_string(), "builtin": s.builtin, "group": s.group });
+        if s.downloaded {
+            j["downloaded"] = json!(true);
+        }
         if let Json::Object(st) = &stats {
             for (k, v) in st {
                 j[k] = v.clone();
@@ -699,7 +777,7 @@ fn owner_names(o: &crate::ontology::Ontology) -> Vec<String> {
     crate::people::derive(o, &[]).people.into_iter().map(|p| p.name).collect()
 }
 
-fn stats_json(ont: &Ontology, report: &Report) -> Json {
+pub(crate) fn stats_json(ont: &Ontology, report: &Report) -> Json {
     let st = ont.stats();
     json!({
         "title": ont.manifest.name,
@@ -734,7 +812,7 @@ pub fn write_starter(dir: &Path) -> Result<()> {
 }
 
 /// Point the copied manifest's `name:` at the new space, leaving the rest of the file as it was.
-fn rename_manifest(dir: &Path, id: &str, title: &str) -> Result<()> {
+pub(crate) fn rename_manifest(dir: &Path, id: &str, title: &str) -> Result<()> {
     let p = if dir.join("ontology.yaml").exists() { dir.join("ontology.yaml") } else { dir.join("ontology.yml") };
     let text = std::fs::read_to_string(&p)?;
     let mut out = String::new();

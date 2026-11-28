@@ -5,6 +5,7 @@ mod data;
 #[cfg(feature = "duckdb")]
 mod duck;
 mod edit;
+mod examples;
 mod iri;
 mod learn;
 mod review;
@@ -169,6 +170,11 @@ enum Cmd {
     },
     /// Write a small starter ontology into a folder.
     Init { path: Option<PathBuf> },
+    /// The examples: built in, added here, and the large ones fetched only when you ask by name.
+    Examples {
+        #[command(subcommand)]
+        op: Option<ExamplesCmd>,
+    },
     /// Write the space for other tools: `--ossie` (Apache Ossie) or `--rdf` (OWL, SKOS and SHACL).
     Export {
         /// Apache Ossie (draft 0.3.0.dev0), the format dbt, Snowflake, Cube and NVIDIA's Auto Ontology read.
@@ -220,6 +226,23 @@ enum Cmd {
         #[arg(long)]
         no_parents: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum ExamplesCmd {
+    /// The list: built in, added to this folder, and available to download (the default).
+    List,
+    /// Add an example as a read-only space `@<id>`: by name (downloaded with curl, checked against
+    /// the SHA-256 built into this binary), or from a .tar.gz someone gave you (no network; still checked).
+    Add {
+        /// An example's name from `lorefile examples`, or the path of its .tar.gz file.
+        what: String,
+        /// Unpack it as a space of your own at this new folder instead, to change it.
+        #[arg(long, value_name = "FOLDER")]
+        copy_to: Option<PathBuf>,
+    },
+    /// Take an added example out of this folder (the download stays in the cache).
+    Remove { id: String },
 }
 
 #[derive(Subcommand)]
@@ -398,11 +421,19 @@ fn parse_inputs(pairs: &[String]) -> Result<IndexMap<String, Json>> {
 }
 
 fn main() -> Result<()> {
+    // `lorefile` with nothing after it: on a terminal, in a folder with no space, one question and
+    // then the page. Anywhere else (an agent, a script, a pipe) clap prints today's help.
+    if std::env::args_os().len() == 1 && interactive() && !space_here() {
+        return first_run();
+    }
     let cli = Cli::parse();
 
     if let Cmd::Init { path } = &cli.cmd {
         let target = path.clone().unwrap_or_else(|| PathBuf::from("ontology"));
         return init(&target);
+    }
+    if let Cmd::Examples { op } = &cli.cmd {
+        return examples_cmd(op.as_ref().unwrap_or(&ExamplesCmd::List), &resolve_dir(cli.dir.clone()), cli.json);
     }
     if let Cmd::Import { from_ossie, from_rdf, ontology, mapping, into, only, depth, report, keep_grades, no_parents } = &cli.cmd {
         if let Some(file) = from_rdf {
@@ -430,6 +461,10 @@ fn main() -> Result<()> {
     }
     // only the servers write out the shipped examples; a read command touches nothing
     let mut reg = Registry::discover(&dir, is_server && !cli.no_examples, is_server)?;
+    if !is_server && !cli.no_examples {
+        // the large examples added here are folders already: listing them writes nothing
+        reg.list_downloaded();
+    }
 
     // the long-running servers take the whole registry
     match cli.cmd {
@@ -444,7 +479,7 @@ fn main() -> Result<()> {
                 redirects: oauth_redirect.iter().map(|u| oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?,
             };
             let login = serve::resolve_login(&reg.root, token, no_auth)?;
-            return serve::run(reg, &host, port, edit_config(allow_edit, commit_edits, no_commit_edits), login, flags);
+            return serve::run(reg, &host, port, edit_config(allow_edit, commit_edits, no_commit_edits), login, flags, None);
         }
         _ => {}
     }
@@ -628,7 +663,7 @@ fn main() -> Result<()> {
         }
         Cmd::Export { ossie: false, rdf: true, format, out } => export_rdf(ont, report, format.as_deref(), out)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::Import { .. } | Cmd::Trust { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Examples { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -928,5 +963,214 @@ fn init(target: &Path) -> Result<()> {
         other => eprintln!("history {}", other),
     }
     eprintln!("\nNext: lorefile validate --dir {}\n      lorefile serve --dir {} --allow-edit", target.display(), target.display());
+    Ok(())
+}
+
+/// Both ends a person types and reads on are a terminal: agents and scripts never are.
+fn interactive() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// A space is here: this folder or `./ontology` is one, or a sub-folder of it or of `./spaces` is.
+fn space_here() -> bool {
+    let has = |p: &Path| p.join("ontology.yaml").is_file() || p.join("ontology.yml").is_file();
+    let below = |p: &Path| {
+        std::fs::read_dir(p)
+            .map(|rd| rd.filter_map(|e| e.ok()).any(|e| !e.file_name().to_string_lossy().starts_with('.') && e.path().is_dir() && has(&e.path())))
+            .unwrap_or(false)
+    };
+    has(Path::new(".")) || has(Path::new("ontology")) || below(Path::new(".")) || below(Path::new("spaces"))
+}
+
+/// The port the first run serves on: 7070. A debug build takes `LOREFILE_TEST_PORT`, so a test
+/// can drive the first run without touching 7070.
+fn first_run_port() -> u16 {
+    #[cfg(debug_assertions)]
+    if let Some(p) = std::env::var("LOREFILE_TEST_PORT").ok().and_then(|v| v.parse().ok()) {
+        return p;
+    }
+    7070
+}
+
+/// The first run: ask what to start with, make it under `./spaces`, then serve that folder with
+/// edit mode on and print the link that opens what was picked.
+fn first_run() -> Result<()> {
+    let lock = examples::catalogue();
+    let mut list: Vec<(String, String)> = spaces::builtin_examples()
+        .into_iter()
+        .map(|(name, n)| {
+            let count = n.map(|n| format!("{:>6} entities", examples::thousands(n as u64))).unwrap_or_else(|| " ".repeat(15));
+            (name, format!("{}   built in", count))
+        })
+        .collect();
+    for e in lock.offered() {
+        list.push((e.id.clone(), format!("{:>6} entities   download · {}", examples::thousands(e.entities), e.size_words())));
+    }
+    let stdin = std::io::stdin();
+    let Some(choice) = examples::ask(&mut stdin.lock(), &mut std::io::stdout(), &list) else {
+        eprintln!("Nothing was made. `lorefile --help` lists the commands.");
+        return Ok(());
+    };
+    let root = PathBuf::from("spaces");
+    std::fs::create_dir_all(&root)?;
+    let open = match choice {
+        examples::Choice::Blank | examples::Choice::Starter => {
+            let from = if choice == examples::Choice::Blank { "blank" } else { "starter" };
+            // named after the folder it runs in, as a project usually is
+            let here = std::env::current_dir().ok().and_then(|d| d.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_default();
+            let name = if spaces::slug(&here).starts_with(|c: char| c.is_ascii_alphabetic()) && spaces::slug(&here) != "spaces" { here } else { "my-space".to_string() };
+            let mut reg = Registry::discover(&root, false, false)?;
+            let made = reg.plan_space(&name, from).and_then(|plan| plan.make()).map_err(|e| anyhow::anyhow!(e))?;
+            eprintln!("Made the space spaces/{} ({}).", made.id, made.history.as_deref().map(|h| format!("history {}", h)).unwrap_or_default());
+            format!("/s/{}/", made.id)
+        }
+        examples::Choice::Example(id) => {
+            if let Some(entry) = lock.find(&id) {
+                add_example(entry, None, &root, false)?;
+            }
+            format!("/s/%40{}/", id)
+        }
+    };
+    eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
+    let reg = Registry::discover(&root, true, true)?;
+    let login = serve::resolve_login(&reg.root, None, false)?;
+    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open))
+}
+
+/// `lorefile examples`: list, add, remove.
+fn examples_cmd(op: &ExamplesCmd, root: &Path, as_json: bool) -> Result<()> {
+    let lock = examples::catalogue();
+    let here = examples::examples_dir(root);
+    match op {
+        ExamplesCmd::List => {
+            let built = spaces::builtin_examples();
+            let added = examples::downloaded(lock, &here);
+            let available: Vec<&examples::Entry> = lock.offered().filter(|e| !added.iter().any(|(a, _, _)| a.id == e.id)).collect();
+            if as_json {
+                print_json(&json!({
+                    "built_in": built.iter().map(|(n, c)| json!({ "id": format!("@{}", n), "entities": c })).collect::<Vec<_>>(),
+                    "downloaded": added.iter().map(|(e, d, _)| json!({ "id": format!("@{}", e.id), "title": e.title, "entities": e.entities, "dir": d })).collect::<Vec<_>>(),
+                    "available": available.iter().map(|e| json!({ "id": e.id, "title": e.title, "description": e.description, "entities": e.entities, "bytes": e.bytes, "file": e.file() })).collect::<Vec<_>>(),
+                    "cache": examples::cache_dir(),
+                }));
+                return Ok(());
+            }
+            println!("Built in (inside this binary, no network needed):");
+            for (n, c) in &built {
+                let count = c.map(|c| format!("{:>6} entities", examples::thousands(c as u64))).unwrap_or_default();
+                println!("  @{:<20}{}", n, count);
+            }
+            if !added.is_empty() {
+                println!("Added to {}:", here.display());
+                for (e, _, _) in &added {
+                    println!("  @{:<20}{:>6} entities   {}", e.id, examples::thousands(e.entities), e.title);
+                }
+            }
+            if lock.offered().next().is_none() {
+                println!("No large examples to download for Lorefile {} yet.", env!("CARGO_PKG_VERSION"));
+            } else if available.is_empty() {
+                println!("Every large example on the list is added here.");
+            } else {
+                println!("To download (nothing is fetched until you ask for one by name):");
+                for e in &available {
+                    println!("  {:<21}{:>6} entities   {:<9} lorefile examples add {}", e.id, examples::thousands(e.entities), e.size_words(), e.id);
+                    println!("  {:<21}{}", "", e.title);
+                }
+            }
+            Ok(())
+        }
+        ExamplesCmd::Add { what, copy_to } => {
+            let looks_like_file = what.contains('/') || what.contains('\\') || what.ends_with(".gz") || what.ends_with(".tgz") || Path::new(what).is_file();
+            if looks_like_file {
+                let file = Path::new(what);
+                let (entry, sha) = examples::entry_for_file(lock, file).map_err(|e| anyhow::anyhow!(e))?;
+                eprintln!("{} is {} … checked", file.display(), entry.id);
+                return place_example(entry, &sha, file, copy_to.as_deref(), root, true);
+            }
+            let id = what.trim().trim_start_matches('@');
+            if let Some(entry) = lock.find(id) {
+                return add_example(entry, copy_to.as_deref(), root, true);
+            }
+            if spaces::builtin_names().iter().any(|(n, _)| n == id) {
+                let Some(target) = copy_to else {
+                    bail!("@{} is inside the binary already: every server lists it (lorefile serve, then pick it). To change it, add --copy-to <folder>", id);
+                };
+                spaces::write_builtin(id, target)?;
+                return own_copy(target, id);
+            }
+            bail!("no example called {}. `lorefile examples` lists them", id)
+        }
+        ExamplesCmd::Remove { id } => {
+            let gone = examples::remove(&here, id).map_err(|e| anyhow::anyhow!(e))?;
+            eprintln!("Removed {} (the download stays in {} for other folders).", gone.display(), examples::cache_dir().display());
+            Ok(())
+        }
+    }
+}
+
+/// Fetch an entry (or take the cached copy), checked, then add it here or copy it. `hints`: say
+/// how to open and copy it (not when the first run is about to serve it).
+fn add_example(entry: &examples::Entry, copy_to: Option<&Path>, root: &Path, hints: bool) -> Result<()> {
+    if let Some(why) = entry.not_offered() {
+        bail!("{}", why);
+    }
+    let mut first = true;
+    let archive = examples::fetch(entry, &examples::cache_dir(), &mut |step| {
+        use std::io::Write;
+        if first { eprint!("{}", step) } else { eprint!(" {}", step) }
+        first = false;
+        let _ = std::io::stderr().flush();
+    });
+    let archive = match archive {
+        Ok(a) => a,
+        Err(e) => {
+            if !first {
+                eprintln!();
+            }
+            bail!("{}", e.message)
+        }
+    };
+    let sha = entry.sha256.clone().unwrap_or_default();
+    place_example(entry, &sha, &archive, copy_to, root, hints)
+}
+
+/// Unpack a checked archive: as the read-only `@<id>` in this folder, or as a space of one's own.
+fn place_example(entry: &examples::Entry, sha: &str, archive: &Path, copy_to: Option<&Path>, root: &Path, hints: bool) -> Result<()> {
+    if let Some(target) = copy_to {
+        examples::copy_to(entry, archive, target).map_err(|e| anyhow::anyhow!(e))?;
+        eprintln!(" … unpacked.");
+        return own_copy(target, &entry.id);
+    }
+    // `<root>/.lorefile`, made with the line that hides it from git, then `examples/` inside it
+    spaces::lorefile_dir(root);
+    let dir = examples::examples_dir(root);
+    let added = examples::install(entry, sha, archive, &dir).map_err(|e| anyhow::anyhow!(e))?;
+    let (what, folder) = match &added {
+        examples::Added::New(p) => ("unpacked", p),
+        examples::Added::Already(p) => ("already added here", p),
+    };
+    eprintln!(" … {}.", what);
+    let areas = entry.areas.map(|a| format!(" in {} areas", a)).unwrap_or_default();
+    eprintln!("@{} · {} · {} entities{} · read-only", entry.id, entry.title, examples::thousands(entry.entities), areas);
+    eprintln!("Folder  {}", folder.display());
+    if hints {
+        eprintln!("See it  lorefile serve --dir {}   then open http://127.0.0.1:7070/s/@{}/", root.display(), entry.id);
+        eprintln!("Change it in a space of your own: lorefile examples add {} --copy-to {}", entry.id, root.join(format!("my-{}", entry.id)).display());
+    }
+    Ok(())
+}
+
+/// A copy of an example is a new place: its manifest takes the folder's name, nobody has stood
+/// behind its definitions there (trust.yaml stays behind, as the page's copy does), and its
+/// history starts with it.
+fn own_copy(target: &Path, from: &str) -> Result<()> {
+    let id = target.file_name().map(|n| spaces::slug(&n.to_string_lossy())).filter(|s| !s.is_empty()).unwrap_or_else(|| from.to_string());
+    spaces::rename_manifest(target, &id, &id)?;
+    let _ = std::fs::remove_file(target.join(trust::FILE));
+    let _ = std::fs::remove_file(target.join("trust.yml"));
+    let history = edit::init_space(target, target.parent().unwrap_or(Path::new(".")), "person via CLI");
+    eprintln!("Copied {} into {} (a space of your own; history {})", from, target.display(), history);
+    eprintln!("Next: lorefile serve --dir {} --allow-edit", target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).display());
     Ok(())
 }

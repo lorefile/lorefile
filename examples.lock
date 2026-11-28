@@ -1,0 +1,46 @@
+# examples.lock · the large examples this Lorefile can fetch, by name, when a person asks.
+#
+# The small examples and the packs ship inside the binary (examples/ and packs/), so a first run
+# works with no network. Large ones live in their own repository and are fetched only on request:
+#
+#   lorefile examples                     the list: built in, downloaded here, available
+#   lorefile examples add <id>            download the file below with curl, check its SHA-256
+#                                         against this list, unpack it as the read-only space @<id>
+#   lorefile examples add ./file.tar.gz   the same from a file, with no network (still checked)
+#
+# This file is compiled into the binary: the address and the checksum of every example come from
+# here and nowhere else (a mirror, LOREFILE_DOWNLOAD_URL, may serve the same file name, and the
+# checksum still decides). Changing it is a normal pull request.
+#
+# An entry with no sha256 is not published yet: nothing offers it and nothing fetches it.
+#
+# Each entry:
+#   id           the example's name; @<id> once added (lower-case letters, digits and dashes)
+#   title        one line
+#   description  one sentence
+#   entities     how many, shown before downloading, so nothing is loaded just to count it
+#   guardrails   how many (optional)
+#   areas        how many (optional)
+#   format       the lowest space format it needs (an older binary does not offer it)
+#   bytes        the size of the file
+#   url          https only: a .tar.gz holding one folder named after the id
+#   sha256       the file's SHA-256, 64 hex characters (`shasum -a 256 <file>`)
+#
+# Publishing one: pack the folder from the examples repository at the pinned commit
+#   tar -czf lorefile-example-<id>-<version>.tar.gz -C <examples checkout> <id>
+# attach the file to a GitHub release, then add the entry below with its size and checksum.
+
+repository: https://github.com/lorefile/examples
+# The examples repository's commit the files were packed from. None yet: the repository does not exist.
+commit: ~
+examples: []
+#  - id: airport
+#    title: Northfield International (an invented airport)
+#    description: An airport's operations from stands to baggage, built area by area; not an operating airport's model.
+#    entities: 1100
+#    guardrails: 1210
+#    areas: 13
+#    format: 3
+#    bytes: 700000
+#    url: https://github.com/lorefile/lorefile/releases/download/v0.3.0/lorefile-example-airport-0.3.0.tar.gz
+#    sha256: <64 hex characters>

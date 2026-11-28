@@ -18,6 +18,7 @@ include = [
     "/examples/**",
     "/packs/**",
     "/build.rs",
+    "/examples.lock",
     "/Cargo.toml",
     "/Cargo.lock",
     "/LICENSE",
@@ -52,6 +53,10 @@ chrono = "0.4"
 getrandom = "0.2"
 # SHA-256, for the OAuth sign-in: tokens are stored only as hashes, and PKCE S256.
 sha2 = "0.10"
+# Examples on request (`lorefile examples add`): read the .tar.gz a person asked for, after its
+# SHA-256 matched the list built into the binary. No network code: `curl` fetches the file.
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 # The data door. `bundled` compiles DuckDB from source (no system install);
 # `parquet` and `json` link those extensions statically so they need no download.
 duckdb = { version = "1.10506", features = ["bundled", "parquet", "json"], optional = true }

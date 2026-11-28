@@ -427,7 +427,7 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
         .collect();
     let pending = proposals::list(&st.dir).into_iter().filter(|p| p.status == "pending").count();
     let trust = trust_json(ont);
-    json!({
+    let mut j = json!({
         "trust": trust,
         "manifest": ont.manifest,
         "stats": ont.stats(),
@@ -456,7 +456,12 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
         "editable": edit.allow,
         "commit_edits": edit.commit,
         "git": edit::git_status(&st.dir),
-    })
+    });
+    // a large example added with `lorefile examples add`: read-only like the shipped ones, but not inside the binary
+    if space.downloaded {
+        j["space"]["downloaded"] = json!(true);
+    }
+    j
 }
 
 /// A metric as the files say it, plus its label and its recipe in words (`sentence`, one per
@@ -1022,7 +1027,63 @@ fn spaces_json(reg: &Mutex<Registry>, edit: EditConfig) -> Json {
         "single": r.single,
         "editable": edit.allow,
         "can_create": edit.allow && !r.single,
+        // the large examples this binary offers to download, for the New space screen
+        "examples": crate::examples::page_list(&r.root),
     })
+}
+
+/// `GET /api/examples`: the large examples this binary offers. `POST /api/examples/add` with
+/// `{"id": …}` fetches one, checks it against the list built into the binary and adds it as the
+/// read-only `@<id>`. Only an id is read from the body: the address and the checksum come from the
+/// list, never from the request. The download runs with no lock held.
+fn examples_api(req: &Request, reg: &Mutex<Registry>, edit: EditConfig, method: &Method, path: &str, body: &Json, json_body: bool) -> Response<std::io::Cursor<Vec<u8>>> {
+    let root = lock(reg).root.clone();
+    match (method, path) {
+        (Method::Get, "/api/examples") => {
+            json_response(200, &json!({ "examples": crate::examples::page_list(&root), "can_download": edit.allow, "cache": crate::examples::cache_dir() }))
+        }
+        (Method::Post, "/api/examples/add") if !write_allowed(req) => json_response_private(403, &json!({ "error": WRITE_REFUSED })),
+        (Method::Post, "/api/examples/add") if !json_body => json_response_private(415, &json!({ "error": "send the body as application/json" })),
+        (Method::Post, "/api/examples/add") => {
+            let id = str_field(body, "id").trim().trim_start_matches('@').to_string();
+            let lock_ = crate::examples::catalogue();
+            let Some(entry) = lock_.find(&id) else {
+                return json_response_private(404, &json!({ "error": format!("no example called '{}' in this Lorefile's list", id) }));
+            };
+            if let Some(why) = entry.not_offered() {
+                return json_response_private(400, &json!({ "error": why }));
+            }
+            let by_hand = format!("lorefile examples add ./{}", entry.file());
+            if !edit.allow {
+                return json_response_private(403, &json!({ "error": format!("edit mode is off. Add it in a terminal with `lorefile examples add {}`, or start the server with --allow-edit", entry.id), "editable": false }));
+            }
+            let archive = match crate::examples::fetch(entry, &crate::examples::cache_dir(), &mut |_| {}) {
+                Ok(a) => a,
+                Err(e) => {
+                    let status = if e.offline { 503 } else { 502 };
+                    return json_response_private(status, &json!({ "error": e.reason, "offline": e.offline, "command": by_hand, "file": entry.file() }));
+                }
+            };
+            crate::spaces::lorefile_dir(&root);
+            let sha = entry.sha256.clone().unwrap_or_default();
+            match crate::examples::install(entry, &sha, &archive, &crate::examples::examples_dir(&root)) {
+                Ok(added) => {
+                    let mut r = lock(reg);
+                    r.list_downloaded();
+                    let space = r.info(&format!("@{}", entry.id)).cloned();
+                    drop(r);
+                    let fresh = matches!(added, crate::examples::Added::New(..));
+                    json_response_private(200, &json!({
+                        "ok": true, "written": fresh, "space": space,
+                        "summary": if fresh { format!("Added @{}: {}", entry.id, entry.title) } else { format!("@{} was already here", entry.id) },
+                        "spaces": spaces_json(reg, edit),
+                    }))
+                }
+                Err(e) => json_response_private(500, &json!({ "error": e })),
+            }
+        }
+        _ => json_response(405, &json!({ "error": "method not allowed" })),
+    }
 }
 
 /// The registry, held for a moment: to find a space, list the spaces or change the list. Never
@@ -1061,26 +1122,34 @@ fn plural_word(n: usize, word: &str) -> String {
     format!("{} {}{}", n, word, if n == 1 { "" } else { "s" })
 }
 
-pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags) -> Result<()> {
+/// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
+/// picked an example); `None` is the page's root, which lands on your first space.
+pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>) -> Result<()> {
     let addr = format!("{}:{}", host, port);
     let server = Server::http(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let mine = reg.user_spaces().len();
-    let shipped = reg.spaces.len() - mine;
+    let fetched = reg.spaces.values().filter(|s| s.downloaded).count();
+    let shipped = reg.spaces.len() - mine - fetched;
     // the address to open from this machine: 0.0.0.0 listens everywhere, 127.0.0.1 reaches it
     let shown = if host == "0.0.0.0" || host == "::" || host == "[::]" { "127.0.0.1".to_string() } else { host.to_string() };
     let base = format!("http://{}:{}", shown, port);
-    let examples = if shipped > 0 { format!(", plus {} shipped examples", shipped) } else { String::new() };
+    let page = format!("{}{}", base, open.as_deref().unwrap_or("/"));
+    let examples = match (shipped, fetched) {
+        (0, 0) => String::new(),
+        (n, 0) => format!(", plus {} shipped examples", n),
+        (n, f) => format!(", plus {} shipped examples and {} downloaded", n, f),
+    };
     let what = if reg.single { format!("one ontology folder, {}{}", reg.root.display(), examples) } else { format!("{} space{} of yours in {}{}", mine, if mine == 1 { "" } else { "s" }, reg.root.display(), examples) };
     eprintln!("Lorefile {} · {} · edit mode {}", env!("CARGO_PKG_VERSION"), what, if edit.allow { "on" } else { "off" });
     let mcp_url = format!("{}/mcp", base);
     match (&login.token, &login.from) {
         (Some(t), Some(from)) => {
             let (open, bearer, note) = match from {
-                TokenFrom::Env => (format!("{}/", base), format!("${}", TOKEN_ENV), format!("sign in with the token in {}", TOKEN_ENV)),
-                TokenFrom::Flag => (format!("{}/", base), "<the token given to --token>".to_string(), "sign in with the token given to --token".to_string()),
-                TokenFrom::File(p) => (format!("{}/?token={}", base, url_token(t)), t.clone(), format!("(token from {})", p.display())),
-                TokenFrom::New(p) => (format!("{}/?token={}", base, url_token(t)), t.clone(), format!("(first run: token saved to {})", p.display())),
-                TokenFrom::Unsaved(p, e) => (format!("{}/?token={}", base, url_token(t)), t.clone(), format!("(could not save the token to {}: {}; it lasts until the server stops)", p.display(), e)),
+                TokenFrom::Env => (page.clone(), format!("${}", TOKEN_ENV), format!("sign in with the token in {}", TOKEN_ENV)),
+                TokenFrom::Flag => (page.clone(), "<the token given to --token>".to_string(), "sign in with the token given to --token".to_string()),
+                TokenFrom::File(p) => (format!("{}?token={}", page, url_token(t)), t.clone(), format!("(token from {})", p.display())),
+                TokenFrom::New(p) => (format!("{}?token={}", page, url_token(t)), t.clone(), format!("(first run: token saved to {})", p.display())),
+                TokenFrom::Unsaved(p, e) => (format!("{}?token={}", page, url_token(t)), t.clone(), format!("(could not save the token to {}: {}; it lasts until the server stops)", p.display(), e)),
             };
             eprintln!("Open    {}   {}", open, note);
             eprintln!("MCP     {}   Authorization: Bearer {}", mcp_url, bearer);
@@ -1090,7 +1159,7 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
             }
         }
         _ => {
-            eprintln!("Open    {}/", base);
+            eprintln!("Open    {}", page);
             eprintln!("Login   off (--no-auth): anyone who can reach this port can read these spaces{}", if edit.allow { " and, with edit mode on, change them" } else { "" });
             eprintln!("MCP     {}", mcp_url);
             eprintln!("        claude mcp add --transport http lorefile {}", mcp_url);
@@ -1458,6 +1527,13 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             }
             _ => json_response(405, &json!({ "error": "method not allowed" })),
         };
+        let _ = req.respond(resp);
+        return;
+    }
+
+    // examples on request: the list, and adding one a person picked on the New space screen
+    if path == "/api/examples" || path == "/api/examples/add" {
+        let resp = examples_api(&req, reg, edit, &method, &path, &body, json_body);
         let _ = req.respond(resp);
         return;
     }
