@@ -1600,18 +1600,53 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         }
     }
     let most = |m: Option<&IndexMap<String, usize>>| -> Option<String> { m.and_then(|m| m.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(p, _)| p.clone())) };
+    // A row with no id that the space already has keeps the space's id: the same rule on the same
+    // thing (spaces and line breaks aside), else the same name on it (its rule changed). Rules
+    // first, then names; a guardrail is matched once, never one another row names by its id.
+    // Importing the same sheets twice proposes no guardrail again.
+    let ws = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut matched: HashMap<usize, (String, bool)> = HashMap::new();
+    if let Some(o) = existing {
+        let rows = book.rows("guardrails");
+        let mut claimed: HashSet<String> = rows.iter().filter(|r| r.has("id")).map(|r| r.get("id").to_string()).collect();
+        for by_rule in [true, false] {
+            for (i, r) in rows.iter().enumerate() {
+                if r.has("id") || matched.contains_key(&i) || !r.has("applies_to") || !r.has(if by_rule { "rule" } else { "name" }) {
+                    continue;
+                }
+                let hit = o.constraints.values().find(|c| c.applies_to == r.get("applies_to") && !claimed.contains(&c.id) && if by_rule { ws(&c.rule) == ws(r.get("rule")) } else { ws(&c.name) == ws(r.get("name")) });
+                if let Some(c) = hit {
+                    claimed.insert(c.id.clone());
+                    matched.insert(i, (c.id.clone(), by_rule));
+                }
+            }
+        }
+    }
     // file → its guardrails (each with its area's file)
     let mut guard_files: IndexMap<String, Vec<Json>> = IndexMap::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
-    for r in book.rows("guardrails") {
+    for (i, r) in book.rows("guardrails").iter().enumerate() {
         let applies = r.get("applies_to").to_string();
         if applies.is_empty() || !r.has("rule") || !r.has("name") {
             cx.errors.push(format!("{}: a guardrail needs applies_to, name and rule", r.at));
             continue;
         }
         let area = guard_area(&applies);
+        let mut rule = r.get("rule").to_string();
         let id = if r.has("id") {
             r.get("id").to_string()
+        } else if let Some((id, by_rule)) = matched.get(&i) {
+            let have = existing.and_then(|o| o.constraints.get(id));
+            if *by_rule {
+                // only spaces differ: the space's text stays as it is
+                if let Some(c) = have {
+                    rule = c.rule.clone();
+                }
+                cx.notes.guessed.push(format!("{}: the guardrail \"{}\" had no id; {} already has it with the same rule, so it is {}", r.at, r.get("name"), applies, id));
+            } else {
+                cx.notes.guessed.push(format!("{}: the guardrail \"{}\" had no id; {} already has a guardrail of that name with another rule, so it is {}", r.at, r.get("name"), applies, id));
+            }
+            id.clone()
         } else {
             let prefix = most(by_target.get(&applies)).or_else(|| area.as_ref().and_then(|(t, _)| most(by_area.get(t)))).unwrap_or_else(|| derived_prefix(area.as_ref().map(|(t, _)| t.as_str()), &applies));
             let (mut n, w) = top_n.get(&prefix).copied().map(|(n, w)| (n + 1, w.max(3))).unwrap_or((1, 3));
@@ -1654,7 +1689,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
             m.insert("description".into(), json!(r.get("description")));
         }
         m.insert("applies_to".into(), json!(applies));
-        m.insert("rule".into(), json!(r.get("rule")));
+        m.insert("rule".into(), json!(rule));
         if r.has("sql") {
             m.insert("sql".into(), json!(r.get("sql")));
         }
@@ -2234,11 +2269,11 @@ pub fn import(book: &Book, into: &Path, opts: &Options) -> Result<Done> {
     })
 }
 
-/// "Import from sheets: 126 entities · 148 links · 183 guardrails · 41 actions".
+/// "Import from sheets: 126 entities · 1,148 links · 183 guardrails · 41 actions".
 pub fn summary_line(from: &str, counts: &IndexMap<&'static str, usize>) -> String {
     let parts: Vec<String> = ["entities", "links", "guardrails", "actions", "metrics", "functions", "words", "sources", "field_sets"]
         .iter()
-        .filter_map(|k| counts.get(k).filter(|n| **n > 0).map(|n| format!("{} {}", n, k.replace('_', " "))))
+        .filter_map(|k| counts.get(k).filter(|n| **n > 0).map(|n| format!("{} {}", crate::ontology::grouped(*n), k.replace('_', " "))))
         .collect();
     if parts.is_empty() { format!("Import from {}", from) } else { format!("Import from {}: {}", from, parts.join(" · ")) }
 }
@@ -2987,6 +3022,42 @@ mod tests {
         import(&read(&dir).unwrap(), &into2, &opts()).unwrap();
         assert_eq!(load(&into2).0.constraints.keys().collect::<Vec<_>>(), ids);
         for d in [&dir, &into, &into2] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn a_guardrail_with_no_id_the_space_already_has_keeps_its_id() {
+        let dir = scratch("again");
+        let entities = ("entities.csv", "name,area\nBag,Baggage\nFlight,Flight operations\n");
+        write_sheets(&dir, &[entities, ("guardrails.csv", "applies_to,name,rule,severity\nBag,A bag has a tag,tag != \"\",block\nBag,A bag is light,weight_kg < 32,warn\nFlight,A flight has a number,number != \"\",block\n")]);
+        let into = scratch("again-space");
+        import(&read(&dir).unwrap(), &into, &opts()).unwrap();
+        let (ont, _) = load(&into);
+        let ids: Vec<String> = ont.constraints.keys().cloned().collect();
+        assert_eq!(ids, vec!["BAG-001", "BAG-002", "FO-001"]);
+
+        // the same sheets again: no guardrail is proposed, and --report says which it matched
+        let p = plan(&read(&dir).unwrap(), Some(&ont), "again").unwrap();
+        assert!(!p.files.iter().any(|(f, _)| f.starts_with("constraints/")), "{:?}", p.files.iter().map(|(f, _)| f).collect::<Vec<_>>());
+        assert!(p.unchanged >= 3, "{}", p.unchanged);
+        assert!(p.notes.guessed.iter().any(|n| n.contains("\"A bag has a tag\" had no id; Bag already has it with the same rule, so it is BAG-001")), "{:?}", p.notes.guessed);
+        assert!(p.notes.lines().iter().any(|l| l.contains("so it is FO-001")));
+
+        // spaces in a rule are the same rule; the same name with another rule keeps its id and is
+        // left for a person; a new row gets the next id; a row naming an id by hand keeps it
+        let d2 = scratch("again-changed");
+        write_sheets(&d2, &[entities, ("guardrails.csv", "id,applies_to,name,rule,severity\n,Bag,A bag has a tag,\"tag  !=\n \"\"\"\"\",block\n,Bag,A bag is light,weight_kg < 23,warn\n,Bag,A bag has an owner,owner != \"\",warn\nFO-001,Flight,A flight has a number,number != \"\",block\n")]);
+        let p = plan(&read(&d2).unwrap(), Some(&ont), "again").unwrap();
+        let constraints: Vec<&(String, String)> = p.files.iter().filter(|(f, _)| f.starts_with("constraints/")).collect();
+        assert_eq!(constraints.len(), 1, "{:?}", constraints);
+        let text = &constraints[0].1;
+        assert!(text.contains("BAG-003") && text.contains("A bag has an owner"), "{}", text);
+        assert!(!text.contains("BAG-001") && !text.contains("BAG-002") && !text.contains("FO-001"), "{}", text);
+        assert!(p.notes.guessed.iter().any(|n| n.contains("\"A bag is light\" had no id; Bag already has a guardrail of that name with another rule, so it is BAG-002")), "{:?}", p.notes.guessed);
+        assert!(p.notes.person.iter().any(|n| n.contains("BAG-002 is already in")), "{:?}", p.notes.person);
+        assert!(!p.notes.person.iter().any(|n| n.contains("BAG-001")), "only spaces changed: {:?}", p.notes.person);
+        for d in [&dir, &into, &d2] {
             let _ = std::fs::remove_dir_all(d);
         }
     }

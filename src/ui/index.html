@@ -854,6 +854,10 @@ function gradeChip(kind, name){ return stamp(TR(kind, name), { small: true, oneL
 const anonBy = (by) => whoSaid(by) === 'a person';
 const whoWords = (by) => anonBy(by) ? 'a person (no name was given)' : whoSaid(by);
 const agentWho = (by) => { const a = agentOf(by); return a === 'An agent' ? 'an agent' : a; };
+// a definition graded proposed by a person's own import (lorefile import … --by Priya), not by an agent
+const importedBy = (by) => { const b = String(by || '').trim().toLowerCase(); return !!b && !b.includes('agent'); };
+// who sent a proposal: the agent, or the person whose own import it is
+const senderOf = (via) => importedBy(via) ? (anonBy(via) ? 'A person' : whoSaid(via)) : agentOf(via);
 const labelOf = (n) => /[a-z]/.test(String(n || '')) ? human(snake(n)) : String(n || '');
 const kindName = (k, n) => k === 'binding' ? `the source of ${n}` : k === 'term' ? `the also-called word “${n}”` : `${k} ${n}`;
 // the line under a definition: its stamp, what was compared (for a checked one), and the buttons a person can use
@@ -863,7 +867,7 @@ function gradeLine(kind, name){
   const acts = gradeActs(kind, name);
   return `<div class="gline">${stamp(t, { small: true, oneLine: true })}${note}${acts ? `<span class="gr-act">${acts}</span>` : ''}</div>`;
 }
-const gradeMeaning = () => `<details class="meaning"><summary>What do the stamps mean?</summary><div><b>Accepted</b>: a person stands behind it, and agents use it as settled.</div><div><b>Checked against rows</b> (optional): someone ran it against real rows and the result was right.</div><div><b>Agent wrote · not reviewed</b>: an agent wrote it and no person has looked; agents say so.</div><div><b>Ungraded</b>: nobody has said who stands behind it yet.</div></details>`;
+const gradeMeaning = () => `<details class="meaning"><summary>What do the stamps mean?</summary><div><b>Accepted</b>: a person stands behind it, and agents use it as settled.</div><div><b>Checked against rows</b> (optional): someone ran it against real rows and the result was right.</div><div><b>Agent wrote · not reviewed</b>: an agent wrote it and no person has looked; agents say so.</div><div><b>Imported · not reviewed</b>: a person imported it (from sheets, at the command line) and nobody has reviewed it yet; agents say so too.</div><div><b>Ungraded</b>: nobody has said who stands behind it yet.</div></details>`;
 // the small buttons beside a chip where there is no room for a line (an also-called word on an entity)
 function gradeButtons(kind, name){ return gradeActs(kind, name); }
 async function looksRight(kind, name){ if (!decideName()) return; const r = await post(B + '/api/trust', { op: 'accept', kind, name }); await afterWrite({ ...r, summary: r.written ? `Accepted ${kindName(kind, name)}` : undefined }); }
@@ -885,7 +889,7 @@ async function saveCheck(){
 async function vouchAll(){
   const tc = (O.trust && O.trust.counts) || {}; const n = (tc.ungraded || 0) - (tc.changed || 0);
   const me = decideName(); if (!me) return;
-  if (!confirm(`Vouch for ${n} ungraded definition${n===1?'':'s'}?\n\nEach metric, source choice, also-called word and guardrail nobody has graded yet is saved as accepted by ${me}, in one change. What an agent proposed, and what changed since a person graded it, still need a look each.`)) return;
+  if (!confirm(`Vouch for ${n} ungraded definition${n===1?'':'s'}?\n\nEach metric, source choice, also-called word and guardrail nobody has graded yet is saved as accepted by ${me}, in one change. What an agent proposed or a person imported, and what changed since a person graded it, still need a look each.`)) return;
   const r = await post(B + '/api/trust', { op: 'vouch_all' }); await afterWrite({ ...r, summary: r.written ? `Vouched for ${r.name} definitions` : undefined });
 }
 const snake = (s) => String(s).replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[-\s]+/g, '_').toLowerCase();
@@ -1517,7 +1521,9 @@ function nextSteps(){
   const f = facts(), nudges = [];
   const tc = (O.trust && O.trust.counts) || {};
   const ungraded = (tc.ungraded || 0) - (tc.changed || 0);
-  if (tc.proposed) nudges.push([`${plural(tc.proposed, 'definition')} written by agents, not reviewed`, 'An agent wrote them and no person has looked. Agents call them unverified until someone does.', 'Review', "go('agents')"]);
+  const imp = tc.imported || 0, byAgents = (tc.proposed || 0) - imp;
+  if (byAgents > 0) nudges.push([`${plural(byAgents, 'definition')} written by agents, not reviewed`, 'An agent wrote them and no person has looked. Agents call them unverified until someone does.', 'Review', "go('agents')"]);
+  if (imp > 0) nudges.push([`${plural(imp, 'definition')} imported, not reviewed`, 'A person imported them at the command line and nobody has reviewed them yet. Agents call them unverified until someone accepts them.', 'Review', "go('agents')"]);
   if (tc.changed) nudges.push([`${plural(tc.changed, 'definition')} changed since a person graded ${tc.changed === 1 ? 'it' : 'them'}`, 'Edited outside Lorefile (by hand, a merge, another tool), so the grade no longer counts.', 'Review', "go('agents')"]);
   if (ungraded > 0 && !shipped()) nudges.push([`${plural(ungraded, 'definition')} ${ungraded === 1 ? 'is' : 'are'} ungraded`, 'Metrics, source choices, also-called words and guardrails nobody has stood behind yet. If you know them, vouch for them.', ro() ? '' : 'Vouch for all', ro() ? '' : 'vouchAll()']);
   if (!f.types.length) nudges.push(['No entities yet', 'Start with the nouns of the business: Customer, Order, Campaign. Each becomes a small YAML file that agents read.', 'Add the first entity', "go('entities')"]);
@@ -1606,6 +1612,7 @@ function stamp(t, opts){
   else if (t.changed_since) { cls = 'changed'; words = 'Changed since graded'; say = `Changed since ${whoWords(t.was_by)} graded it: look again`; }
   else if (t.grade === 'checked') { cls = 'checked'; words = 'Checked against rows'; sub = `${who} · ${when}`; say = `Checked against ${t.against || 'a source'} by ${whoWords(t.by)} on ${longDate(t.at)}: agents use it`; }
   else if (t.grade === 'accepted') { cls = 'accepted'; words = 'Accepted'; sub = `${who} · ${when}`; say = `Accepted by ${whoWords(t.by)} on ${longDate(t.at)}: agents use it`; }
+  else if (t.grade === 'proposed' && importedBy(t.by)) { cls = 'proposed'; words = 'Imported'; sub = 'Not reviewed'; say = `Imported by ${who} on ${longDate(t.at)}, not reviewed: agents say it is unverified`; }
   else if (t.grade === 'proposed') { cls = 'proposed'; words = 'Agent wrote'; sub = 'Not reviewed'; say = `Written by ${agentWho(t.by)} on ${longDate(t.at)}, not reviewed: agents say it is unverified`; }
   else { cls = 'ungraded'; words = 'Ungraded'; say = 'Ungraded: nobody has said who stands behind this yet'; }
   const two = sub && !o.oneLine;
@@ -2152,7 +2159,7 @@ function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
   // ghosts: what waiting proposals would add
   for (const g of ghosts) {
     const p = proj(g.cell[0], g.cell[1]), key = 'g:' + g.w.id + ':' + g.n.name; keys.push(key);
-    tiles += `<g class="pl-item ghost${pl.sel === key ? ' sel' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${labelOf(g.n.name)}: new, waiting for review from ${g.w.agent || 'an agent'}`)}" transform="translate(${p[0]},${p[1]})"><title>${esc(labelOf(g.n.name) + ' · new, waiting for review')}</title><polygon points="${FACE_POLY}" class="top"/>${badgeSvg('amber', 54, -32, g.w.monogram || 'A')}${faceWords(labelOf(g.n.name), 'waiting')}</g>`;
+    tiles += `<g class="pl-item ghost${pl.sel === key ? ' sel' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(g.w.by_person ? `${labelOf(g.n.name)}: new, imported by ${g.w.agent}, waiting for review` : `${labelOf(g.n.name)}: new, waiting for review from ${g.w.agent || 'an agent'}`)}" transform="translate(${p[0]},${p[1]})"><title>${esc(labelOf(g.n.name) + ' · new, waiting for review')}</title><polygon points="${FACE_POLY}" class="top"/>${badgeSvg('amber', 54, -32, g.w.monogram || 'A')}${faceWords(labelOf(g.n.name), 'waiting')}</g>`;
   }
   // the layers hide everything: the plate says so instead of showing nothing
   if (lv.D && lv.s.hide && !S.list.length && S.lvl !== 'areas' && PL.entities.length) tiles += `<text x="${(B0.x0 + B0.x1) / 2}" y="${(B0.y0 + B0.y1) / 2}" text-anchor="middle" class="lbl">Nothing in these layers</text>`;
@@ -2497,6 +2504,8 @@ function lyCounts(view, M, s){
   return { n: out, of, why };
 }
 const lyNum = (n) => n === null || n === undefined ? '…' : Number(n).toLocaleString('en');
+// a layer's count in words, with the page's plural: "1 entity", "1,512 entities", "… entities" while it is on its way
+const lyCount = (n, k) => n === null || n === undefined ? `… ${k}` : pluralN(n, LY_KIND[k] || 'entity', k);
 // the areas as two levels: a top area and its sub-areas ("Airside / Stands"), counted with the other filters on
 function lyAreaTree(D){
   const rows = D && D.areas ? D.areas : PL.areas.map(a => [a.name, a.entities, a.parent]);
@@ -2519,8 +2528,8 @@ function layersCtl(drawing, M){
   const s = lyState(), list = LAYERS[view], shownN = list.filter(([k]) => s.show[k]).length, nar = lyNarrowed(s);
   const C = lyCounts(view, M || LY.M, s), D = lyData(view);
   // the head: "3 of 9 · 212 of 1,512 entities"
-  const main = (s.show.entities ? 'entities' : list.map(([k]) => k).find(k => s.show[k] && LY_KIND[k])) || 'entities', mainT = (list.find(([k]) => k === main) || ['', 'Entities'])[1].toLowerCase();
-  const sum = `${shownN} of ${list.length}` + (view === 'graph' ? '' : ` · ${nar && C.n[main] !== null ? lyNum(C.n[main]) + ' of ' : ''}${lyNum(C.of[main])} ${mainT}`);
+  const main = (s.show.entities ? 'entities' : list.map(([k]) => k).find(k => s.show[k] && LY_KIND[k])) || 'entities';
+  const sum = `${shownN} of ${list.length}` + (view === 'graph' ? '' : ` · ${nar && C.n[main] !== null ? lyNum(C.n[main]) + ' of ' : ''}${lyCount(C.of[main], main)}`);
   const row = ([k, t]) => { const n = C.n[k], why = C.why[k]; return `<div class="ly-row"><label class="chk"><input type="checkbox" data-ly="${k}" ${s.show[k] ? 'checked' : ''} onchange="lySet({show:{${k}:this.checked}},'[data-ly=${k}]')"> ${t}</label><span class="hint ly-n" ${why ? `title="${esc(why)}"` : ''}>${why ? `—<span class="sr"> none: ${esc(why)}</span>` : lyNum(n)}</span><button type="button" class="lnk ly-only" onclick="layersOnly(${jq(k)})" aria-label="Show only ${t.toLowerCase()}">only</button></div>`; };
   // Narrow to: area (and sub-area), kind of, owner, grade, light
   const tree = lyAreaTree(D), curTop = s.area ? String(s.area).split(' / ')[0] : '', topNode = tree.find(t => t.name === curTop);
@@ -2602,7 +2611,7 @@ function lyLine(){
   const C = view === 'graph' ? null : lyCounts(view, null, s);
   if (C && nar.length && !lyData(view)) lyFetch(view).then(D => { if (D) lyLine(); });
   const main = (s.show.entities ? 'entities' : list.map(([k]) => k).find(k => s.show[k] && LY_KIND[k]));
-  const counted = C && main && nar.length && C.n[main] !== null ? ` · ${lyNum(C.n[main])} of ${lyNum(C.of[main])} ${(list.find(([k]) => k === main) || ['', ''])[1].toLowerCase()}` : '';
+  const counted = C && main && nar.length && C.n[main] !== null ? ` · ${lyNum(C.n[main])} of ${lyCount(C.of[main], main)}` : '';
   const dim = nar.length && view !== 'list' ? (s.hide ? ' · the rest hidden' : ' · the rest dimmed') : '';
   el.hidden = false;
   if (LY.err) { el.innerHTML = `<span class="ly-what warnc">Couldn't narrow: ${esc(LY.err)}</span><button type="button" class="lnk" onclick="lyApplyView('everything')">Show everything</button>`; return; }
@@ -2619,14 +2628,14 @@ function lySetCard(){
   const s = lyState(); if (!lyNarrowed(s)) return '';
   const view = lyView(), kinds = lyKinds(view === 'graph' ? 'overview' : view, s).filter(k => k !== 'agent'); if (!kinds.length) return '';
   const k = kinds.includes('guardrail') && !s.show.entities ? 'guardrail' : kinds[0];
-  setTimeout(() => lyFill('ly-set', B + '/api/list?kind=' + k + '&limit=20' + lyAmp(s), (r) => `<div class="hint">${esc(plural(r.total, k === 'entity' ? 'entity' : k, k === 'entity' ? 'entities' : undefined))} ${esc(lyNarrowWords(s).join(' · '))}${r.total > r.rows.length ? ' · the first ' + r.rows.length : ''}</div>${r.rows.map(x => lyRowLine(k, x)).join('')}${r.total > r.rows.length || route.screen !== 'list' ? `<div class="row"><button class="small" onclick="go('list')">Open the List</button></div>` : ''}`), 0);
+  setTimeout(() => lyFill('ly-set', B + '/api/list?kind=' + k + '&limit=20' + lyAmp(s), (r) => `<div class="hint">${esc(pluralN(r.total, k, k === 'entity' ? 'entities' : undefined))} ${esc(lyNarrowWords(s).join(' · '))}${r.total > r.rows.length ? ' · the first ' + r.rows.length : ''}</div>${r.rows.map(x => lyRowLine(k, x)).join('')}${r.total > r.rows.length || route.screen !== 'list' ? `<div class="row"><button class="small" onclick="go('list')">Open the List</button></div>` : ''}`), 0);
   return `<div class="pl-card"><h2 class="title-s">What the layers show</h2><div id="ly-set" class="col"><span class="hint">Loading…</span></div></div>`;
 }
 // an entity's guardrails on its card: under the layers, the ones they let through (the tile's count, from /api/list?on=)
 function lyGuardsOn(e){
   const s = lyState(), plain = `<span>${e.guardrails ? `${e.guardrails}: ${esc(e.guardrail_names.join(', '))}${e.guardrails > 3 ? '…' : ''}` : 'none yet'}</span>`;
   if (!lyLayered(s) || !s.show.guardrails || lyView() === 'graph') return plain;
-  setTimeout(() => lyFill('ly-on', B + '/api/list?kind=guardrail&limit=50&on=' + encodeURIComponent(e.name) + lyAmp(s), (r) => r.total ? `<span class="hint">${esc(plural(r.total, 'guardrail'))} in these layers</span>${r.rows.map(x => lyRowLine('guardrail', x)).join('')}${r.total > r.rows.length ? `<div class="hint">+${r.total - r.rows.length} more · <button type="button" class="lnk" onclick="go('list')">the List</button></div>` : ''}` : '<span class="hint">none in these layers</span>'), 0);
+  setTimeout(() => lyFill('ly-on', B + '/api/list?kind=guardrail&limit=50&on=' + encodeURIComponent(e.name) + lyAmp(s), (r) => r.total ? `<span class="hint">${esc(pluralN(r.total, 'guardrail'))} in these layers</span>${r.rows.map(x => lyRowLine('guardrail', x)).join('')}${r.total > r.rows.length ? `<div class="hint">+${r.total - r.rows.length} more · <button type="button" class="lnk" onclick="go('list')">the List</button></div>` : ''}` : '<span class="hint">none in these layers</span>'), 0);
   return `<span id="ly-on" class="col"><span class="hint">Loading…</span></span>`;
 }
 // one thing of a list as a line in Notes
@@ -2706,7 +2715,7 @@ async function planeDistinct(a, b, id){
 }
 async function planeFix(fj, id){
   const f = JSON.parse(fj), v = ($(id) || {}).value || ''; if (!v.trim()) { note('Type it first.', true); return; }
-  const body = f.op === 'set_metric' ? { op: 'set_metric', metric: f.metric, [f.field]: v.trim() } : { op: 'set_type_description', type: f.type, description: v.trim() };
+  const body = f.op === 'set_metric' ? { op: 'set_metric', metric: f.metric, [f.field]: v.trim() } : { op: 'set_type_description', type: f.type, text: v.trim() };
   const r = await patch(body); if (r && r.written) { await loadPlane(true); drawPlane(true); }
 }
 function planeAside(){
@@ -4242,7 +4251,7 @@ function branchesHtml(BR){
       what = `${tag('draft', 'plain', 'small')}<span>${esc(b.mine ? 'yours' : b.who || '')}</span><span class="hint">${esc(plural(b.changes || 0, 'change'))}${b.since ? ' · since ' + esc(when(b.since)) : ''}${b.behind ? ' · ' + esc(BR.main.name) + ' moved since' : ''}</span>`;
       act = show(b) + (b.mine ? `<button class="small" onclick="draftDo('publish')">Publish</button>` : '');
     } else {
-      what = `${tag('import', 'warn', 'small')}<span class="hint">${esc(plural(b.files || 0, 'file'))} · by ${esc(b.who || 'an agent')}</span>${tag(b.state || 'open', 'warn', 'small')}`;
+      what = `${tag('import', 'warn', 'small')}<span class="hint">${esc(pluralN(b.files || 0, 'file'))} · by ${esc(b.who || 'an agent')}</span>${tag(b.state || 'open', 'warn', 'small')}`;
       act = show(b);
     }
     const diff = ui.brShow === b.name ? `<div class="diff">${(ui.brDiff || {})[b.name] === undefined ? '…' : gitDiffHtml(ui.brDiff[b.name])}</div>` : '';
@@ -4449,13 +4458,13 @@ async function renderAgents(v){
   const doneCard = (p) => {
     const words = decidedWords(p);
     const act = p.status === 'set_aside' && !p.replaced_by && !ro() ? nameBtn('Look again', 'Type your name first', `reopenP(${jq(p.id)})`) : '';
-    return `<div class="card rv-card"><div class="row"><span>${p.status === 'accepted' ? '✓' : p.status === 'replaced' ? '↷' : '–'}</span><b class="strong grow">${esc(p.check ? `A check of ${p.check.kind} ${p.check.name}` : (p.summary ? (p.summary.charAt(0).toUpperCase() + p.summary.slice(1)).replace(/^(.{140}).+$/s, '$1…') : p.file))}</b><span class="hint push">${esc(localWhen(p.resolved_at || p.created_at))}</span></div><div class="row"><span class="hint">${esc(agentOf(p.via))} · ${esc(words)}</span><span class="push"></span>${act}${p.check ? '' : `<button class="small" onclick="go('review',${jq(p.id)})">Open</button>`}</div></div>`;
+    return `<div class="card rv-card"><div class="row"><span>${p.status === 'accepted' ? '✓' : p.status === 'replaced' ? '↷' : '–'}</span><b class="strong grow">${esc(p.check ? `A check of ${p.check.kind} ${p.check.name}` : (p.summary ? (p.summary.charAt(0).toUpperCase() + p.summary.slice(1)).replace(/^(.{140}).+$/s, '$1…') : p.file))}</b><span class="hint push">${esc(localWhen(p.resolved_at || p.created_at))}</span></div><div class="row"><span class="hint">${esc(senderOf(p.via))} · ${esc(words)}</span><span class="push"></span>${act}${p.check ? '' : `<button class="small" onclick="go('review',${jq(p.id)})">Open</button>`}</div></div>`;
   };
   // more than five waiting: grouped under the agent that sent them
   let waiting;
   if (!pending.length) waiting = `<div class="card"><b>Nothing waiting</b><div class="hint">When an agent saves something and it waits for a person, it shows up here.</div></div>`;
   else if (pending.length > 5) {
-    const groups = {}; pending.forEach(p => { (groups[agentOf(p.via)] = groups[agentOf(p.via)] || []).push(p); });
+    const groups = {}; pending.forEach(p => { (groups[senderOf(p.via)] = groups[senderOf(p.via)] || []).push(p); });
     waiting = Object.entries(groups).map(([a, list]) => `<div class="hint strong">From ${esc(a)} (${list.length})</div>` + list.map(card).join('')).join('');
   } else waiting = pending.map(card).join('');
   const IL = PAGED() ? await lstOpen('review', listUrl('graded', { review: 1 }), 200) : null;
@@ -4552,7 +4561,7 @@ const pluralN = (n, word, many) => `${fmtN(n)} ${n === 1 ? word : (many || word 
 function bigHtml(r){
   const c = r.context || {}, can = r.can || {}, d = r.decided || {}, b = ui.bg, id = r.id;
   const pending = r.status === 'pending';
-  const meta = [c.agent ? 'from ' + c.agent : '', localWhen(c.at), plural(c.files || 0, 'file'), r.branch && pending ? 'on its own branch ' + r.branch : ''].filter(Boolean).map(esc).join(' · ');
+  const meta = [c.agent ? 'from ' + c.agent : '', localWhen(c.at), pluralN(c.files || 0, 'file'), r.branch && pending ? 'on its own branch ' + r.branch : ''].filter(Boolean).map(esc).join(' · ');
   const says = (c.says || '').trim();
   const quote = says && !(r.title || '').includes(says.replace(/\.$/, '')) ? `<div class="rv-says"><span class="hint">${esc(c.agent)} says:</span> “${esc(says.length > 400 && !ui.rv.more ? says.slice(0, 400) + '…' : says)}”${says.length > 400 ? ` <button type="button" class="lnk" onclick="ui.rv.more=!ui.rv.more;renderReviewAgain()">${ui.rv.more ? 'less' : 'more'}</button>` : ''}</div>` : '';
   let state = '';
@@ -4598,7 +4607,7 @@ function bigHtml(r){
   let actions = '';
   if (pending) {
     const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; the agent sees this)</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn('Set aside', 'Type your name to set aside', `dismissP(${jq(id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
-    const topBtn = top && can.groups ? nameBtn(`Accept ${top.name} (${plural(top.entities, 'entity', 'entities')} and what belongs to them)${(top.take || []).length > 1 ? ' with ' + top.take.slice(1).map(gname).join(', ') : ''}`, 'Type your name to accept', `bgAccept(${jq(JSON.stringify(top.take && top.take.length ? top.take : [top.key]))})`, 'small') : '';
+    const topBtn = top && can.groups ? nameBtn(`Accept ${top.name} (${pluralN(top.entities, 'entity', 'entities')} and what belongs to them)${(top.take || []).length > 1 ? ' with ' + top.take.slice(1).map(gname).join(', ') : ''}`, 'Type your name to accept', `bgAccept(${jq(JSON.stringify(top.take && top.take.length ? top.take : [top.key]))})`, 'small') : '';
     const topSlot = topBtn ? `<span class="bg-top">${topBtn}</span>` : '';
     actions = `${whyBox}<div class="rv-actions">${nameBtn('Accept all ' + fmtN(r.total), 'Type your name to accept', `bgAcceptAll(${jq(id)})`, 'primary', !can.accept)}${topSlot}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${r.branch ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept all merges it into main, which agents read; accepting an area merges that area's files and leaves the rest waiting on the branch, rebased onto the new main.</div>` : ''}`;
   } else {

@@ -964,7 +964,7 @@ pub fn from_words(via: &str) -> String {
 }
 
 /// Made by an agent (MCP, the page's tool runner), not by a person's own import.
-fn is_agent(via: &str) -> bool {
+pub fn is_agent(via: &str) -> bool {
     let v = via.trim().to_ascii_lowercase();
     v.is_empty() || v.starts_with("agent")
 }

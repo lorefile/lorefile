@@ -122,6 +122,9 @@ fn grade_reasons(ont: &Ontology, k: TKind, name: &str) -> Vec<Reason> {
     if st.changed {
         return vec![Reason::new(Light::Amber, "W113", format!("changed since {} {} it on {}", trust::who_said(&r.by), r.grade.word(), trust::short_date(&r.at)))];
     }
+    if r.grade == Grade::Proposed && trust::imported_by_person(r) {
+        return vec![Reason::new(Light::Amber, "proposed", format!("unverified: imported by {} on {}, not yet reviewed", trust::who_said(&r.by), trust::short_date(&r.at)))];
+    }
     if r.grade == Grade::Proposed {
         return vec![Reason::new(Light::Amber, "proposed", format!("unverified: {} proposed it on {}, no person has looked", agent_words(&r.by), trust::short_date(&r.at)))];
     }
@@ -472,11 +475,39 @@ pub struct Input<'a> {
     pub version: String,
 }
 
+/// Who sent a waiting proposal, as the plane names it: the agent ("ChatGPT", "An agent"), or the
+/// person whose own import it is (`lorefile import … --by Priya`: "Priya", or "a person"), never
+/// "An agent". Its monogram, and whether it is a person's.
+fn sender(via: &str) -> (String, String, bool) {
+    if review::big::is_agent(via) {
+        let a = review::agent_name(via);
+        let m = monogram(&a);
+        (a, m, false)
+    } else {
+        let who = trust::who_said(via);
+        let m = if who == "a person" { "P".to_string() } else { monogram(&who) };
+        (who, m, true)
+    }
+}
+
+/// `{agent, monogram}` of a waiting proposal, and `by_person` for a person's own import.
+fn sent_by(j: &mut Json, via: &str) {
+    let (who, mono, person) = sender(via);
+    j["agent"] = json!(who);
+    j["monogram"] = json!(mono);
+    if person {
+        j["by_person"] = json!(true);
+    }
+}
+
 /// The ghost of a waiting proposal: `review::graph` plus the kinds and names it changes. One whose
 /// files no longer load against today's space (stale, or with errors it would add) has no ghost.
 pub fn ghost(ont: &Ontology, report: &Report, p: &Proposal) -> Json {
-    let agent = review::agent_name(&p.via);
-    let cant = |why: String| json!({ "id": p.id, "error": why, "agent": agent, "monogram": monogram(&agent) });
+    let cant = |why: String| {
+        let mut j = json!({ "id": p.id, "error": why });
+        sent_by(&mut j, &p.via);
+        j
+    };
     // ghosts only for proposals under 50 changes (readiness WP 10): a bundle or an import is never
     // compiled to be drawn, and one that turns out larger is not drawn either
     if review::big::large_by_shape(p) {
@@ -501,8 +532,7 @@ pub fn ghost(ont: &Ontology, report: &Report, p: &Proposal) -> Json {
         }
         g["changes"] = json!(changes);
     }
-    g["agent"] = json!(review::agent_name(&p.via));
-    g["monogram"] = json!(monogram(&review::agent_name(&p.via)));
+    sent_by(&mut g, &p.via);
     g
 }
 
@@ -547,9 +577,11 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
     let mut touched: HashMap<(String, String), (String, String)> = HashMap::new(); // (kind, name) → (proposal id, agent)
     for p in pending.iter().take(5) {
         let mut g = ghost_of(p);
-        let agent = review::agent_name(&p.via);
+        let agent = sender(&p.via).0;
         if g.get("error").is_some() {
-            waiting.push(json!({ "id": p.id, "agent": agent, "monogram": monogram(&agent), "drawn": false, "why": g["error"] }));
+            let mut w = json!({ "id": p.id, "agent": "", "monogram": "", "drawn": false, "why": g["error"] });
+            sent_by(&mut w, &p.via);
+            waiting.push(w);
             continue;
         }
         for c in g["changes"].as_array().cloned().unwrap_or_default() {
@@ -559,7 +591,7 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
             }
         }
         g["drawn"] = json!(true);
-        g["agent"] = json!(agent);
+        sent_by(&mut g, &p.via);
         waiting.push(g);
     }
     let waiting_reason = |touched: &HashMap<(String, String), (String, String)>, k: &str, n: &str| -> Option<Reason> {

@@ -221,6 +221,7 @@ fn basis(body: &Json) -> Result<Option<String>, String> {
 /// against real rows. Planned here (the thing exists, the source exists, a
 /// person has accepted it), returned as a claim for a person to confirm.
 pub fn plan_check(ont: &Ontology, body: &Json) -> Result<crate::proposals::CheckClaim, String> {
+    check_fields(body)?;
     let kind = match field(body, "kind") {
         "" => None,
         k => Some(crate::trust::Kind::parse(k).ok_or_else(|| format!("kind `{}` cannot be checked; one of metric, binding, guardrail", k))?),
@@ -265,6 +266,107 @@ fn field<'a>(body: &'a Json, k: &str) -> &'a str {
     body.get(k).and_then(|v| v.as_str()).unwrap_or("").trim()
 }
 
+/// Fields any op may carry: who sent it, why, and which space (an MCP call's own arguments).
+const ANY_OP: [&str; 4] = ["op", "reason", "space", "by"];
+
+/// What each op reads: the fields it needs, then the ones it may take. A needed field marked `?`
+/// must be there but may be empty (an empty owner removes it, an empty area text clears it).
+fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    Some(match op {
+        "set_type_description" => (&["type", "text"], &[]),
+        "set_property_description" => (&["type", "property", "text"], &[]),
+        "set_relationship_description" => (&["type", "relationship", "text"], &[]),
+        "add_relationship" => (&["type", "name", "to"], &["cardinality", "description"]),
+        "add_constraint" => (&["applies_to", "name", "rule"], &["id", "severity", "rationale", "owner", "file"]),
+        "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "side_effects", "tags", "file"]),
+        "set_source" => (&["type", "connection"], &["table", "tool", "params", "key", "columns"]),
+        "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url"]),
+        "add_term" => (&["term", "means"], &["description", "file"]),
+        "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "sql", "owner", "caveats", "basis", "variants", "file"]),
+        "set_metric" => (&["metric"], &["owner", "description", "caveats", "grain", "basis"]),
+        "add_field_set" => (&["name", "properties"], &["description"]),
+        "include_field_set" => (&["type", "set"], &["prefix"]),
+        "add_type" => (&["name"], &["domain", "description", "properties", "key", "extends", "where"]),
+        "set_kind_of" => (&["type", "extends"], &["where"]),
+        "make_parent" => (&["name", "children"], &["description", "fields"]),
+        "add_property" => (&["type", "property"], &["datatype", "description", "unit", "key", "column"]),
+        "add_function" => (&["function", "kind"], &["description", "inputs", "outputs", "server", "tool", "args", "url", "method", "owner", "caveats", "may_be_called_by", "file"]),
+        "set_owner" => (&["kind", "name", "?owner"], &[]),
+        "add_area" => (&["name"], &["description"]),
+        "rename_area" => (&["area", "to"], &[]),
+        "describe_area" => (&["area", "?text"], &[]),
+        "move_to_area" => (&["type", "area"], &[]),
+        "order_areas" => (&["order"], &[]),
+        "delete_area" => (&["area"], &[]),
+        "record_check" => (&["name", "against", "note"], &["kind"]),
+        _ => return None,
+    })
+}
+
+/// The other spellings an op has always accepted, as (spelling, the field it stands for).
+fn op_aliases(op: &str) -> &'static [(&'static str, &'static str)] {
+    match op {
+        "add_action" => &[("name", "action"), ("approval", "requires_approval_from")],
+        "describe_area" => &[("description", "text")],
+        "record_check" => &[("metric", "name")],
+        _ => &[],
+    }
+}
+
+/// An op with a field it does not read, or without one it needs, is refused in words that name
+/// the field it expected, before anything is planned: a misspelt field (`description` for
+/// `text`) must never write an empty value in silence.
+fn check_fields(body: &Json) -> Result<(), String> {
+    let op = field(body, "op");
+    let Some((needs, takes)) = op_fields(op) else { return Ok(()) };
+    let Some(obj) = body.as_object() else { return Err(format!("{} is an object of fields", op)) };
+    let aliases = op_aliases(op);
+    let known: Vec<&str> = needs.iter().map(|n| n.trim_start_matches('?')).chain(takes.iter().copied()).collect();
+    let is_known = |k: &str| ANY_OP.contains(&k) || known.contains(&k) || aliases.iter().any(|(a, _)| *a == k);
+    // set_metric names the fields that change the number in its own words
+    let unknown: Vec<&str> = if op == "set_metric" { vec![] } else { obj.keys().map(|k| k.as_str()).filter(|k| !is_known(k)).collect() };
+    let missing: Vec<&str> = needs
+        .iter()
+        .filter(|n| {
+            let may_be_empty = n.starts_with('?');
+            let n = n.trim_start_matches('?');
+            let given = obj.get(n).or_else(|| aliases.iter().filter(|(_, c)| *c == n).find_map(|(a, _)| obj.get(*a)));
+            match given {
+                None | Some(Json::Null) => true,
+                Some(Json::String(s)) => !may_be_empty && s.trim().is_empty(),
+                _ => false,
+            }
+        })
+        .map(|n| n.trim_start_matches('?'))
+        .collect();
+    let quoted = |v: &[&str]| v.iter().map(|f| format!("`{}`", f)).collect::<Vec<_>>().join(" and ");
+    let takes_words = known
+        .iter()
+        .map(|f| {
+            let also: Vec<String> = aliases.iter().filter(|(_, c)| c == f).map(|(a, _)| format!("`{}`", a)).collect();
+            if also.is_empty() { format!("`{}`", f) } else { format!("`{}` (or {})", f, also.join(", ")) }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    match (missing.is_empty(), unknown.is_empty()) {
+        (true, true) => Ok(()),
+        (false, false) => Err(format!("{} needs {}, not {}; it takes {}", op, quoted(&missing), quoted(&unknown), takes_words)),
+        (false, true) => Err(format!("{} needs {}; it takes {}", op, quoted(&missing), takes_words)),
+        (true, false) => Err(format!("{} does not take {}; it takes {}", op, quoted(&unknown), takes_words)),
+    }
+}
+
+/// A metric variant's fields, checked as an op's are.
+fn check_variant(v: &Json, when: &str) -> Result<(), String> {
+    const TAKES: [&str; 9] = ["when", "description", "connection", "table", "tool", "params", "filter", "measure", "basis"];
+    let unknown: Vec<String> = v.as_object().map(|o| o.keys().filter(|k| !TAKES.contains(&k.as_str())).map(|k| format!("`{}`", k)).collect()).unwrap_or_default();
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the variant `{}` does not take {}; a variant takes {}", when, unknown.join(" and "), TAKES.iter().map(|f| format!("`{}`", f)).collect::<Vec<_>>().join(", ")))
+    }
+}
+
 /// `where` as the op sent it, `{"kind": "promo"}` or `{"channel": ["email", "sms"]}`, as YAML.
 fn where_yaml(body: &Json) -> Result<Option<Yaml>, String> {
     match body.get("where") {
@@ -293,6 +395,7 @@ fn where_yaml(body: &Json) -> Result<Option<Yaml>, String> {
 /// then `set_kind_of` for each child. Refused in words on a type or unit clash, a taken name, or
 /// a child that already extends something else.
 fn expand_make_parent(ws: &Workspace, op: &Json) -> Result<Vec<Json>, String> {
+    check_fields(op)?;
     let ont = ws.ont;
     let name = field(op, "name").to_string();
     plain_name(&name, "an entity name")?;
@@ -833,6 +936,7 @@ fn set_domain(ws: &Workspace, t: &crate::schema::TypeDef, area: Option<&str>) ->
 /// Plan one area op as the files it writes, in order (`ontology.yaml` first). Every op takes an
 /// area or a sub-area by its path (`Airside / Stands`, format 3).
 pub fn plan_area(ws: &Workspace, body: &Json) -> Result<Vec<Patch>, String> {
+    check_fields(body)?;
     let ont = ws.ont;
     let op = field(body, "op");
     let (text, mut domains) = domains_now(ws)?;
@@ -1083,6 +1187,7 @@ pub fn plan(ont: &Ontology, body: &Json) -> Result<Patch, String> {
 }
 
 pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
+    check_fields(body)?;
     let ont = ws.ont;
     let op = field(body, "op");
     match op {
@@ -1447,6 +1552,7 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
                     if when.is_empty() {
                         return Err("each variant needs `when`: the condition it applies to, like product_line == \"saas\"".into());
                     }
+                    check_variant(v, when)?;
                     let mut vm = Mapping::new();
                     vm.insert(key("when"), Yaml::String(when.to_string()));
                     let d = field(v, "description");
@@ -2097,5 +2203,55 @@ mod tests {
             assert!(serde_yaml::from_str::<serde_yaml::Value>(t).is_ok(), "{}", t);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_misspelt_or_missing_field_is_refused_in_words_never_written_empty() {
+        let ont = ecommerce();
+        // the reported one: `description` for set_type_description's `text`
+        let e = plan(&ont, &json!({ "op": "set_type_description", "type": "Order", "description": "One checkout." })).err().unwrap();
+        assert!(e.contains("set_type_description needs `text`, not `description`"), "{}", e);
+        let e = plan(&ont, &json!({ "op": "set_type_description", "type": "Order" })).err().unwrap();
+        assert!(e.contains("needs `text`"), "{}", e);
+        let e = plan(&ont, &json!({ "op": "set_type_description", "type": "Order", "text": "  " })).err().unwrap();
+        assert!(e.contains("needs `text`"), "an empty text is no text: {}", e);
+        let ok = plan(&ont, &json!({ "op": "set_type_description", "type": "Order", "text": "One checkout.", "reason": "settled", "space": "shop" })).unwrap();
+        assert!(ok.text.contains("description: One checkout."), "{}", ok.text);
+        // every op alike: a field it does not read, or one it needs left out
+        for (op, want) in [
+            (json!({ "op": "set_property_description", "type": "Order", "property": "order_id", "description": "x" }), "needs `text`, not `description`"),
+            (json!({ "op": "set_relationship_description", "type": "Order", "relationship": "placed_by", "description": "x" }), "needs `text`, not `description`"),
+            (json!({ "op": "set_owner", "kind": "entity", "name": "Order", "person": "Priya" }), "set_owner needs `owner`, not `person`"),
+            (json!({ "op": "add_constraint", "applies_to": "Order", "name": "Paid", "condition": "true" }), "add_constraint needs `rule`, not `condition`"),
+            (json!({ "op": "add_constraint", "applies_to": "Order", "name": "Paid", "rule": "true", "level": "warn" }), "add_constraint does not take `level`"),
+            (json!({ "op": "add_property", "type": "Order", "property": "gift", "type_": "boolean" }), "add_property does not take `type_`"),
+            (json!({ "op": "add_type", "name": "Voucher", "fields": { "code": "string" } }), "add_type does not take `fields`"),
+            (json!({ "op": "add_relationship", "type": "Order", "name": "paid_with", "target": "Customer" }), "add_relationship needs `to`, not `target`"),
+            (json!({ "op": "add_term", "term": "cart", "entity": "Order" }), "add_term needs `means`, not `entity`"),
+            (json!({ "op": "add_metric", "metric": "m", "connection": "shop", "table": "orders", "measur": "count(*)" }), "add_metric does not take `measur`"),
+            (json!({ "op": "add_metric", "metric": "m", "variants": [{ "when": "true", "connection": "shop", "table": "orders", "measur": "x" }] }), "the variant `true` does not take `measur`"),
+            (json!({ "op": "add_source", "connection": "wh", "type": "postgres" }), "add_source needs `kind`, not `type`"),
+            (json!({ "op": "set_source", "type": "Order", "connection": "shop", "tabel": "orders" }), "set_source does not take `tabel`"),
+            (json!({ "op": "describe_area", "area": "Core", "words": "x" }), "describe_area needs `text`, not `words`"),
+            (json!({ "op": "move_to_area", "type": "Order", "domain": "Core" }), "move_to_area needs `area`, not `domain`"),
+            (json!({ "op": "add_function", "function": "f", "kind": "manual", "input": {} }), "add_function does not take `input`"),
+            (json!({ "op": "include_field_set", "type": "Order", "field_set": "audit" }), "include_field_set needs `set`, not `field_set`"),
+        ] {
+            let e = plan(&ont, &op).err().unwrap_or_default();
+            assert!(e.contains(want), "{}: {}", op, e);
+        }
+        let e = plan_many(&ont, &[json!({ "op": "make_parent", "name": "Party", "kids": ["Customer", "Order"] })]).err().unwrap();
+        assert!(e.contains("make_parent needs `children`, not `kids`"), "{}", e);
+        let e = plan_check(&ont, &json!({ "op": "record_check", "name": "x", "against": "shop", "comment": "y" })).err().unwrap();
+        assert!(e.contains("record_check needs `note`, not `comment`"), "{}", e);
+        // the spellings that always worked still do
+        let a = plan(&ont, &json!({ "op": "add_action", "name": "flag_order", "description": "Flag an order.", "approval": "Ops lead" })).unwrap();
+        assert!(a.text.contains("action: flag_order") && a.text.contains("requires_approval_from: Ops lead"), "{}", a.text);
+        let e = plan(&ont, &json!({ "op": "add_action", "description": "Flag an order." })).err().unwrap();
+        assert!(e.contains("add_action needs `action`") && e.contains("`action` (or `name`)"), "{}", e);
+        let w = plan_many(&ont, &[json!({ "op": "add_area", "name": "Money" }), json!({ "op": "describe_area", "area": "Money", "description": "Where money moves." })]).unwrap();
+        assert!(w.files.iter().any(|(_, t)| t.contains("Where money moves.")), "describe_area still takes `description`");
+        let x = plan(&ont, &json!({ "op": "set_owner", "kind": "entity", "name": "Order", "owner": "" }));
+        assert!(x.is_ok(), "an empty owner removes it: {:?}", x.err());
     }
 }

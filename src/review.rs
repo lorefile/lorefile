@@ -849,8 +849,9 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
     j
 }
 
+/// "1 change", "1,977 changes".
 pub fn plural(n: usize, word: &str) -> String {
-    format!("{} {}{}", n, word, if n == 1 { "" } else { "s" })
+    format!("{} {}{}", crate::ontology::grouped(n), word, if n == 1 { "" } else { "s" })
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,7 +1123,7 @@ pub fn fix_op(fix: &Json, questions: &[Json], after: &Ontology) -> Result<(Json,
                 return Err(format!("this screen did not offer to describe {}", t));
             }
             let d = text("description").ok_or("the description is empty")?;
-            Ok((json!({ "op": "set_type_description", "type": t, "description": d }), format!("described {}", t)))
+            Ok((json!({ "op": "set_type_description", "type": t, "text": d }), format!("described {}", t)))
         }
         "add_metric" => {
             only(&["op", "entity", "how", "column", "leave_out", "owner"])?;

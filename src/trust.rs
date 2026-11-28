@@ -325,6 +325,59 @@ pub fn who_said(by: &str) -> String {
     }
 }
 
+/// A definition graded proposed by a person's own import (`lorefile import … --by Priya`, or
+/// "person via CLI"), not by an agent. The grade is the same, as nobody has reviewed it; only the
+/// words say who wrote it.
+pub fn imported_by_person(r: &TrustRecord) -> bool {
+    r.grade == Grade::Proposed && !r.by.trim().is_empty() && Who::of(&r.by) == Who::Person
+}
+
+/// Who wrote some definitions graded proposed: how many an agent proposed, how many a person
+/// imported, and who imported them.
+#[derive(Debug, Default)]
+pub struct Authors {
+    pub agent: usize,
+    pub imported: usize,
+    pub importers: Vec<String>,
+}
+
+impl Authors {
+    pub fn add(&mut self, r: &TrustRecord) {
+        if r.grade != Grade::Proposed {
+            return;
+        }
+        if imported_by_person(r) {
+            self.imported += 1;
+            let who = who_said(&r.by);
+            if !self.importers.contains(&who) {
+                self.importers.push(who);
+            }
+        } else {
+            self.agent += 1;
+        }
+    }
+
+    /// "Priya", "Priya and Sam", "3 people".
+    pub fn importers_words(&self) -> String {
+        match self.importers.as_slice() {
+            [] => "a person".into(),
+            [a] => a.clone(),
+            [a, b] => format!("{} and {}", a, b),
+            many => format!("{} people", many.len()),
+        }
+    }
+
+    /// What comes before "them": "an agent proposed", "Priya imported", "an agent proposed or
+    /// Priya imported".
+    pub fn wrote(&self) -> String {
+        match (self.agent, self.imported) {
+            (_, 0) => "an agent proposed".into(),
+            (0, _) => format!("{} imported", self.importers_words()),
+            _ => format!("an agent proposed or {} imported", self.importers_words()),
+        }
+    }
+}
+
 impl Status {
     pub fn word(&self) -> &'static str {
         self.grade.map(|g| g.word()).unwrap_or("ungraded")
@@ -342,6 +395,7 @@ impl Status {
             ));
         }
         Some(match r.grade {
+            Grade::Proposed if imported_by_person(r) => format!("Unverified: {} imported this {} on {} and nobody has reviewed it yet.", who, k.noun(), when),
             Grade::Proposed => format!("Unverified: an agent proposed this {} on {} and no person has reviewed it.", k.noun(), when),
             Grade::Accepted if k.can_be_checked() => format!("Accepted by {} on {}: a person stands behind this {}; nobody has recorded checking it against data.", who, when, k.noun()),
             Grade::Accepted => format!("Accepted by {} on {}: a person stands behind this {}.", who, when, k.noun()),
@@ -377,6 +431,7 @@ impl Status {
     pub fn mark(&self) -> Option<String> {
         let r = self.record.as_ref()?;
         match self.grade? {
+            Grade::Proposed if imported_by_person(r) => Some(format!("UNVERIFIED: imported by {}, nobody has reviewed it", who_said(&r.by))),
             Grade::Proposed => Some("UNVERIFIED: an agent proposed it, nobody has reviewed it".into()),
             Grade::Checked => Some(format!("checked {}{}", r.at, r.against.as_ref().map(|a| format!(" against {}", a)).unwrap_or_default())),
             Grade::Accepted => None,
@@ -404,6 +459,14 @@ pub struct Counts {
     pub ungraded: usize,
     /// Of the ungraded, how many were graded once and changed since.
     pub changed: usize,
+    /// Of the proposed, how many a person imported (`lorefile import … --by`) rather than an
+    /// agent wrote; left out when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub imported: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl Graded {
@@ -418,7 +481,12 @@ impl Graded {
             match s.grade {
                 Some(Grade::Checked) => c.checked += 1,
                 Some(Grade::Accepted) => c.accepted += 1,
-                Some(Grade::Proposed) => c.proposed += 1,
+                Some(Grade::Proposed) => {
+                    c.proposed += 1;
+                    if s.record.as_ref().map(imported_by_person).unwrap_or(false) {
+                        c.imported += 1;
+                    }
+                }
                 None => {
                     c.ungraded += 1;
                     if s.changed {
@@ -444,15 +512,33 @@ impl Graded {
             .collect()
     }
 
-    /// The one Trust line at the top of `summary`.
+    /// Who wrote the definitions graded proposed among these.
+    pub fn authors<'a>(&self, items: impl IntoIterator<Item = (Kind, &'a str)>) -> Authors {
+        let mut a = Authors::default();
+        for (k, n) in items {
+            let s = self.get(k, n);
+            if let (Some(Grade::Proposed), Some(r)) = (s.grade, &s.record) {
+                a.add(r);
+            }
+        }
+        a
+    }
+
+    /// The one Trust line at the top of `summary`. A person's import is worded as theirs.
     pub fn line(&self) -> String {
         let c = self.counts();
-        let mut parts = vec![
-            format!("{} checked against data", c.checked),
-            format!("{} accepted by a person", c.accepted),
-            format!("{} proposed by an agent and not reviewed", c.proposed),
-            format!("{} ungraded", c.ungraded),
-        ];
+        let proposed = match c.imported {
+            0 => format!("{} proposed by an agent and not reviewed", c.proposed),
+            i => {
+                let who = self.authors(self.all.iter().map(|(k, n)| (*k, n.as_str()))).importers_words();
+                if i == c.proposed {
+                    format!("{} imported by {} and not reviewed", i, who)
+                } else {
+                    format!("{} proposed by an agent and {} imported by {}, not reviewed", c.proposed - i, i, who)
+                }
+            }
+        };
+        let mut parts = vec![format!("{} checked against data", c.checked), format!("{} accepted by a person", c.accepted), proposed, format!("{} ungraded", c.ungraded)];
         if c.changed > 0 {
             parts.push(format!("({} of them changed since a person graded them)", c.changed));
         }

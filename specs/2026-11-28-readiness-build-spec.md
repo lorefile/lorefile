@@ -121,6 +121,8 @@ All for Vinay. The recommendation is in bold.
 
 *After*, the times are page-check.py's: from the click until the screen is drawn, the server's answer included; the elements are everything the screen put in the page. A Layers view opened from its link on a2000 (Guardrails only · Airside · not yet accepted) drew the Overview in 0.25 s, the List in 62 ms and the Graph in 82 ms, with the same 140 guardrails on all three.
 
+**Review at size** (added 2026-11-29 by work package 10 and the fix pass after it). A bundle of 1,977 changes (`synth::draft(312)`: +312 entities · +1,046 links · +514 guardrails · +93 actions · +4 sources · +8 areas, 426 files) waiting on a2000, release build, same machine. From `tests/review_big.rs`'s size check (WP 10's run; the load was not recorded): the review answers in 0.69 s cold and 0.03 s warm, and accepting one area (Runways: 45 entities, 292 changes) takes 2.16 s; on a500, 0.24 s, 0.02 s and 0.97 s. In Chrome, from clicking Review on Agents until the summary is drawn (`scripts/page-check.py --review`): 0.76 s cold on a2000 and 0.30 s on a500 in WP 10's run; measured again in the fix pass with the build that closes the readiness work, 0.77 s cold and 0.11 s warm on a2000 and 0.30 s and 0.11 s on a500, an area's first page of cards in 0.09 s, with a one-minute load average of 4.4 to 5.0. The budget was under 2 s.
+
 **Git on a2000** (2,797 files in their own repository): `git status` 28 ms, one-file commit 55 ms, the 7-day log the plane asks for 43 ms. Git is not the problem at this size.
 
 **What the numbers say**

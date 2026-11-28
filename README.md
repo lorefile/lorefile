@@ -708,12 +708,12 @@ What it did:
 
 - **Nothing is written unless the result compiles.** The one warning is the template's own: its field set `audit` has no description (W101).
 - **It writes the layout above**: `types/operations/gates/gate.yaml`, `fields/audit.yaml`, `constraints/operations/gates.yaml`, `actions/operations/close_gate.yaml`, and `format: 3` in `ontology.yaml` because the space uses sub-areas and a field set. `validate --layout` is quiet on it.
-- **Guardrail ids.** An empty id gets the prefix the other guardrails on the same thing use (else the one most used in its area, else one made from the area's name), and the next number. `--report` lists each one. Write it back into the sheet before you import the same sheet onto the space again: an id already in the space is never reused, so an empty one would make the same guardrail a second time, as OPS-003.
-- **Everything is graded "proposed"**, as an agent's draft is, by `--by` (default "person via CLI"). A person accepts it on the page.
+- **Guardrail ids.** An empty id gets the prefix the other guardrails on the same thing use (else the one most used in its area, else one made from the area's name), and the next number. `--report` lists each one. Imported again onto the space, a row with an empty id keeps the id of the guardrail the space already has on the same thing with the same rule (spaces and line breaks aside), else with the same name; `--report` says which it matched. The same sheets imported twice propose no guardrail again.
+- **Everything is graded "proposed"**, as an agent's draft is, but in the name of `--by` (default "person via CLI"): the page stamps it IMPORTED · NOT REVIEWED and `summary` says "5 imported by a person and not reviewed" ("by Priya" with `--by Priya`), never "proposed by an agent". A person accepts it on the page.
 - **Owners become teams** in `people.yaml`.
 - **Credentials are refused.** In the sources sheet and in `params` and `args` cells, a column named like a password, secret, token or connection string, or a value that looks like one (`user:password@host`, a private key, a long token), stops the import in words. `${ENV}` names are fine.
 
-**4. Into a new folder, or onto a space with content.** An import into a new or empty folder is written directly, as above: there is nothing to protect yet. An import onto a space that already has content is **one proposal on its own branch**, `imports/<id>`, from `main`'s tip; `main` and the folder are untouched until a person accepts it. A branch needs the space's own history, and a server started with `--allow-edit` starts it by itself ([§11](#11-keep-the-history-and-share-it)), so start one first (`lorefile serve --dir spaces --allow-edit`, as in [Finding things with Layers](#finding-things-with-layers) below). Then copy the sheets to a folder `more`, write `OPS-002` into the guardrail's empty id in `more/guardrails.csv`, and add a stand, one row in `more/entities.csv` and its key in `more/fields.csv`:
+**4. Into a new folder, or onto a space with content.** An import into a new or empty folder is written directly, as above: there is nothing to protect yet. An import onto a space that already has content is **one proposal on its own branch**, `imports/<id>`, from `main`'s tip; `main` and the folder are untouched until a person accepts it. A branch needs the space's own history, and a server started with `--allow-edit` starts it by itself ([§11](#11-keep-the-history-and-share-it)), so start one first (`lorefile serve --dir spaces --allow-edit`, as in [Finding things with Layers](#finding-things-with-layers) below). Then copy the sheets to a folder `more` and add a stand, one row in `more/entities.csv` and its key in `more/fields.csv` (the guardrail with the empty id keeps OPS-002, as the space has it):
 
 ```
 Stand,Operations / Gates,,,Where an aircraft parks beside a gate.,Gate operations lead,,,,stand_code,,,,,,
@@ -728,7 +728,7 @@ Queued as one proposal, p-20261128-212210-1 (1 files), on its own branch imports
 …
 ```
 
-The page shows it at once: a card under Agents › To review, the stand drawn as a dashed ghost on the Overview, and a row under History › Branches. Without the space's own history the import is still one proposal, with no branch, and the message says so.
+The page shows it at once: a card under Agents › To review, "from a person" (or the name given with `--by`); on the Overview, "1 waiting proposal can't be drawn: Review it" (an import is never drawn as ghosts; its review opens on the summary below); and a row under History › Branches. Without the space's own history the import is still one proposal, with no branch, and the message says so.
 
 **A database's column list.** `--from-schema` reads the columns a database exports from `information_schema.columns` (`table, column, type, is_key, comment`) and makes one entity per table, bound to it. Lorefile never connects to the database: you export the list.
 
@@ -751,8 +751,33 @@ left for a person (2):
 
 ### Reviewing a big import
 
-<!-- WP10 -->
-An import or a bundle opens on the review screen with a summary first, not one card per change: what it adds, by area ("By area: Stands 88 · Runways 41 · …", each with **open**), and "Look at these first" (blocking guardrails with no rationale, entities with no key, names close to existing ones). The buttons are **Accept all**, **Accept** one area (that area's entities and what belongs to them), and **Not now**. This part is being built; until it lands, an import opens on today's review screen and Accept takes the whole of it.
+An import, a bundle from an agent, or any proposal of more than 20 files opens on the review screen with a summary first, not one card per change (so does a proposal whose review turns out to hold 50 changes or more). A small proposal keeps the card view.
+
+```
+┌ Import "airside draft 2" · from Priya · from the command line ────────────────────────────┐
+│ +312 entities · +1,046 links · +514 guardrails · +93 actions · …   0 errors · 41 warnings │
+│ BY AREA                                                                                   │
+│ Runways   45 entities · 292 changes                             [Open] [Accept]           │
+│ Stands    60 entities · 410 changes               [Open] [Accept with Runways]            │
+│           Needs Runways: 30 links point at entities in Runways.                           │
+│ …                                                                                         │
+│ Everything   1,977 changes                                      [Open]                    │
+│ ▸ Or by kind of thing                                                                     │
+│ LOOK AT THESE FIRST                                                                       │
+│ · Blocking guardrails with no rationale: …                                                │
+│ · Entities with no key: …                                                                 │
+│ [Accept all 1,977]  [Accept Stands (60 entities and what belongs to them) with Runways]   │
+│ [Not now]                                                          Show the files         │
+└───────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **The summary** names the proposal and who sent it and when (an import from `lorefile import … --by Priya` is Priya's, from the command line). Then what it adds by kind, with its errors and warnings (warnings grouped by code); each area with its entities, its changes, **Open** and **Accept**; and **Look at these first**: blocking guardrails with no rationale, entities with no key, and names close to ones the space has (W122). A kind of thing (entities and their links, guardrails, actions, metrics, words) is the other way to cut it.
+- **Accept all** takes the whole proposal. **Accept** an area (or a kind) takes that group and what belongs to it: an entity's own file and its links, the guardrails on it (on the entity, on one of its links, or on an action), the actions whose input it is, the words that mean it and the metrics that count it. An area with sub-areas takes each of them. A source or a field set goes with the first group that reads it; a function, with what it points at.
+- **"Needs <area>."** When a group points at things another group adds ("Needs Runways: 30 links point at entities in Runways"), the summary says so before you press anything and the button takes both. Accepting the group alone is refused, naming the groups to take together.
+- **What an Accept by group does**: one merge on `main` of that group's files, through the same compiler check as any save, graded "accepted" by you. The rest stays on its `imports/<id>` branch, moved onto the new `main`, still waiting; the last group closes it. Each area you open shows its cards 50 at a page, an entity's card first and then its links, guardrails, actions and words.
+- **Shared files.** A file that holds things of several groups (the glossary, `ontology.yaml`'s areas) goes as `main`'s text with only the group's items laid in, written back through the YAML writer: comments in that file are lost.
+- **Taking it back.** A proposal accepted whole has Take it back. One accepted area by area can't be taken back as a whole: undo each group's merge from History.
+- **History of a big commit.** A commit of more than 50 files lists its files first, 200 at a page, each with the lines it added and removed; **Show** one file for its diff. A merge (every Accept and Publish) shows what it brought in.
 
 ### Finding things with Layers
 
@@ -783,7 +808,7 @@ Open the link it prints and give your name (the page asks before it opens). On H
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-Press **only** beside Guardrails. A line under the toolbar says "Guardrails only · Show everything", and the Gate tile now counts its guardrails with the worst severity: "⛉2 · stop". Click the tile: Notes lists "2 guardrails in these layers", OPS-001 and OPS-002, each stamped AGENT WROTE · NOT REVIEWED. Choose Grade › **not yet accepted** and Notes lists "What the layers show": the guardrails nobody has accepted yet.
+Press **only** beside Guardrails. A line under the toolbar says "Guardrails only · Show everything", and the Gate tile now counts its guardrails with the worst severity: "⛉2 · stop". Click the tile: Notes lists "2 guardrails in these layers", OPS-001 and OPS-002, each stamped IMPORTED · NOT REVIEWED. Choose Grade › **not yet accepted** and Notes lists "What the layers show": the guardrails nobody has accepted yet.
 
 - **Show** is the kinds of thing, each with its count and an **only**. Untick Entities and the tiles become dashed outlines that keep their place.
 - **Narrow to** filters whatever is shown: an area (and a sub-area), an entity and every kind of it, an owner, a grade (not yet accepted means proposed or ungraded), a light. Each list offers only what has something under the other filters, with its count.
@@ -817,8 +842,8 @@ The choice is kept per space in this browser, never in the space's files.
 | **Home** | Three tabs. **Overview**: how things are, entities on an isometric plane with sources below and agents above, a traffic light and its reasons on anything that needs a person, waiting proposals as dashed ghosts, areas you click to rename, describe, reorder or fill, and What to do next on the right. A large space opens on its areas: each a tile with its count and lights ("Baggage · 60 entities · 8 sub-areas"), one line between two areas as thick as the links between them, entities as you zoom in, and a corner map of every area with the part on screen outlined. **Graph**: one entity in the middle, links in on the left and out on the right with their words in their own lanes, its metrics, functions, guardrails and actions above, its source, parent and kinds below; click a neighbour to move there (`#graph/Quote`, so Back works); around a hub the neighbours are grouped by area ("Airfield · 14"). **List**: every entity, guardrail, link, action, metric, source and agent the Layers show, as sortable rows. **Layers** (`F`) is one choice on all three tabs: what shows, narrowed by area, kind, owner, grade and light, kept in this browser and in the link ([Finding things with Layers](#finding-things-with-layers)). |
 | **People** | Who owns and decides things, worked out from owners, grades and history: rename or merge spellings, mark a team or someone who left, and give unowned metrics and guardrails an owner in one change. |
 | **Agents** | To review: proposals waiting for you as short cards with a Review button (more than five are grouped by the agent that sent them; an agent's reported check gets its own card: "Yes, mark as checked"), then what is in use but not reviewed (with Looks right). Recently decided, with Look again. The activity log in words, connect commands, and the tool list with a Call-it-from-here box. |
-| **Review** | One proposal by meaning (§7): what it adds, changes and removes, the questions it raises with inline fixes, Accept, Not now with a why, Take it back, the files, and Show on the graph, which draws the proposal over the Graph. Opened from a card or from `?review=<id>`, the link agents give. An import opens here too ([Reviewing a big import](#reviewing-a-big-import)). |
-| **History** | Every change to `main`, newest first: who (agent or person), when, what. Branches above it: `main` (what agents read), your draft with Publish, and each proposal or import waiting to join it. Show gives the diff; Undo puts it back through the compiler check. |
+| **Review** | One proposal by meaning (§7): what it adds, changes and removes, the questions it raises with inline fixes, Accept, Not now with a why, Take it back, the files, and Show on the graph, which draws the proposal over the Graph. Opened from a card or from `?review=<id>`, the link agents give. An import, a bundle or a proposal of more than 20 files opens on a summary instead: what it adds by kind and by area, Look at these first, Accept all, Accept one area with what belongs to it (and the areas it needs), its cards 50 at a page ([Reviewing a big import](#reviewing-a-big-import)). |
+| **History** | Every change to `main`, newest first: who (agent or person), when, what. Branches above it: `main` (what agents read), your draft with Publish, and each proposal or import waiting to join it. Show gives the diff (a commit of more than 50 files lists its files 200 at a page, each file's diff on click); Undo puts it back through the compiler check. |
 | **Data & SQL** | One read-only SQL door across the ontology tables and any readable source, for engineers. |
 | **Files** | Every YAML file with a note on what its folder is for; `trust.yaml` is shown to read, never to edit ("Who stands behind what. Written by Lorefile."). Where a space is read-only (a shipped example, or a server without `--allow-edit`), every Edit YAML button on the page becomes View YAML: the file opens to read, copy, or jump to here. |
 | **Settings** | Your name (kept in the browser, shown on what you accept and check; every decision on the page waits for one, and the sign-in page asks for it too), the words Lorefile uses, history on or off and why, Share this space (any git address) with Push and Pull, what this server runs with, how agents connect (the stdio and HTTP commands, token masked, Copy), Sign out, and Export for other tools (Apache Ossie; OWL, SKOS and SHACL as Turtle or JSON-LD). |
@@ -1029,7 +1054,7 @@ Without `iri:`, an entity is `<namespace>Supplier`, a field `<namespace>Supplier
 
 ### A rule
 
-Rules are [CEL](https://cel.dev) expressions. `A implies B` is accepted as sugar for `!(A) || (B)`.
+Rules are [CEL](https://cel.dev) expressions. `A implies B` is accepted as sugar for `!(A) || (B)`, inside brackets too (`(A implies B) && C`). An integer and a decimal mix in arithmetic as numbers (`max_weight * 1.1`), which plain CEL refuses.
 
 ```yaml
 constraints:
@@ -1312,7 +1337,7 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 | W111 | Function does not say where it runs |
 | W102 | Blocking rule without a rationale |
 | W103 | Type bound to data but no `key: true` property |
-| W104 | Rule references a name not available on its `applies_to` |
+| W104 | Rule references a name not available on its `applies_to`, or a field the thing it reads has not (`bag_drop_unit.max_weight_kg` on a link is checked on BagDropUnit, with its parents', field sets' and kinds' fields) |
 | W105 | An enum with no `values` |
 | W106 | CSV / Parquet / DuckDB file not found |
 | W107 | An action's effect runs a link the wrong way round for its inputs |
@@ -1357,7 +1382,7 @@ The three read-out guards (`read_performance`, `compare_conversions`, `attribute
 2. **Doors** (this) — DuckDB inside the binary: Parquet, `.duckdb`, Postgres, S3/HTTP; `query(sql)` and the ontology as SQL tables; SQL box in the UI. Editing from the page and `propose_change` for agents, both compiler-checked. Still open: MySQL, `init --from <db>` to draft types from an existing schema, opening a PR from an edit.
 3. **Any MCP is a source** — designed in [ARCHITECTURE.md §17](ARCHITECTURE.md#17-phase-3-design-any-mcp-is-a-source-the-ontology-keeps-what-matters). Step 1 is built: `propose_patch`, metrics in `logic/`, the Logic step, the offer-to-save instruction. Still to come: derived fields in `logic/`; `does` on actions and `mutable: false` on entities, checked by `validate`; a table browser and `init --from` for warehouses. A hosted version that keeps the one copy with SSO, roles and audit may come later ([BACKLOG.md](BACKLOG.md), "Hosted version, later"). The ontology never executes and never holds credentials.
 4. **Ecosystem** — Apache Ossie and OWL / SKOS / SHACL import and export are built. Kinds of entities (`extends`) are built for 0.2.0, so imported class hierarchies come in as what they are. Next: more packs (TikTok Ads, GA4, Klaviyo), Python/TS SDKs, LinkML, dbt/LookML import.
-5. **Ready for a large space** (built on `main` after 0.2.0, from [specs/2026-11-28-readiness-build-spec.md](specs/2026-11-28-readiness-build-spec.md)) — validation, the page and saves that stay fast at 2,000 entities; nothing freezes the server; answers sized for agents; the page in pages; Layers; format 3 (sub-areas, field sets, samples); import from sheets and column lists; drafts, proposal and import branches; examples on request. Still to come: reviewing a big import by area ([Reviewing a big import](#reviewing-a-big-import)), the examples repository and its first large example, an airport of about 1,500 entities built through the import and review path.
+5. **Ready for a large space** (built on `main` after 0.2.0, from [specs/2026-11-28-readiness-build-spec.md](specs/2026-11-28-readiness-build-spec.md)) — validation, the page and saves that stay fast at 2,000 entities; nothing freezes the server; answers sized for agents; the page in pages; Layers; format 3 (sub-areas, field sets, samples); import from sheets and column lists; drafts, proposal and import branches; reviewing a big import by area ([Reviewing a big import](#reviewing-a-big-import)); examples on request. Still to come: the examples repository and its first large example, an airport of about 1,500 entities built through the import and review path.
 
 ## License
 

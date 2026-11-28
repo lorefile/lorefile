@@ -10,7 +10,7 @@
 
 use crate::edit::{self, Outcome};
 use crate::loader::Overrides;
-use crate::ontology::Ontology;
+use crate::ontology::{grouped, Ontology};
 use crate::proposals::{self, Proposal, ProposedFile};
 use crate::validate::{self, Level, Report};
 use serde_json::{json, Value as Json};
@@ -97,7 +97,7 @@ pub fn check_paths(root: &Path, files: &[(String, String)], people_ok: bool) -> 
     Ok(out)
 }
 
-/// "+12 entities · +40 links · −1 guardrail": what the bundle changes, counted.
+/// "+12 entities · +1,046 links · −1 guardrail": what the bundle changes, counted.
 fn change_words(before: &crate::ontology::Stats, after: &crate::ontology::Stats) -> String {
     let pairs = [
         ("entities", before.types, after.types),
@@ -112,7 +112,7 @@ fn change_words(before: &crate::ontology::Stats, after: &crate::ontology::Stats)
     let parts: Vec<String> = pairs
         .iter()
         .filter(|(_, b, a)| a != b)
-        .map(|(w, b, a)| if a > b { format!("+{} {}", a - b, w) } else { format!("−{} {}", b - a, w) })
+        .map(|(w, b, a)| if a > b { format!("+{} {}", grouped(a - b), w) } else { format!("−{} {}", grouped(b - a), w) })
         .collect();
     parts.join(" · ")
 }
@@ -144,7 +144,7 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
     let warnings = diagnostics.iter().filter(|d| d.level == Level::Warning).count();
     let counted = change_words(&ont.stats(), &after_ont.stats());
     let summary = if summary.trim().is_empty() {
-        if counted.is_empty() { format!("a bundle of {} files", files.len()) } else { format!("a bundle of {} files: {}", files.len(), counted) }
+        if counted.is_empty() { format!("a bundle of {} files", grouped(files.len())) } else { format!("a bundle of {} files: {}", grouped(files.len()), counted) }
     } else {
         summary.to_string()
     };
@@ -228,6 +228,18 @@ mod tests {
             let _ = std::fs::remove_dir_all(&outside);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn counts_are_written_with_thousands_separators() {
+        let st = |types: usize, relationships: usize, constraints: usize| crate::ontology::Stats { types, relationships, constraints, actions: 0, sources: 0, glossary_terms: 0, metrics: 0, functions: 0, files: 0 };
+        assert_eq!(change_words(&st(10, 5, 1200), &st(322, 1051, 1)), "+312 entities · +1,046 links · −1,199 guardrails");
+        let mut counts: indexmap::IndexMap<&'static str, usize> = indexmap::IndexMap::new();
+        counts.insert("entities", 1512);
+        counts.insert("links", 1046);
+        assert_eq!(crate::sheets::summary_line("sheets", &counts), "Import from sheets: 1,512 entities · 1,046 links");
+        assert_eq!(crate::review::plural(1977, "change"), "1,977 changes", "the review's headline and History's Accept line");
+        assert_eq!(crate::review::plural(1, "change"), "1 change");
     }
 
     #[test]
