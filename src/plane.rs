@@ -7,7 +7,7 @@
 //!
 //! Never a row value and never a metric's value: names, words and grades only.
 
-use crate::ontology::Ontology;
+use crate::ontology::{Listed, Ontology};
 use crate::proposals::Proposal;
 use crate::review::{self, words};
 use crate::schema::{Grade, MetricDef, MetricSource};
@@ -44,6 +44,16 @@ impl Light {
             Light::Green => "green",
             Light::Amber => "amber",
             Light::Red => "red",
+        }
+    }
+
+    /// The light a word names, as the plane writes it; anything else is no badge.
+    pub fn parse(s: &str) -> Light {
+        match s {
+            "green" => Light::Green,
+            "amber" => Light::Amber,
+            "red" => Light::Red,
+            _ => Light::None,
         }
     }
 }
@@ -1223,41 +1233,245 @@ pub fn slice(full: &Json, wanted: &HashSet<String>) -> Json {
     json!({ "version": full["version"], "entities": entities, "links": links })
 }
 
-/// The List view's rows from a whole plane: entities, metrics, sources and agents with their
-/// lights and the reasons, filtered by light and words and sorted here (`sort`: light, name,
-/// kind or area), one page at a time.
-pub fn list_rows(full: &Json, light: Option<&str>, q: Option<&str>, sort: &str, offset: usize, limit: usize) -> Json {
+// ---------------------------------------------------------------------------
+// The layers (readiness spec, Part 5 and work package 6)
+// ---------------------------------------------------------------------------
+
+/// What only the plane knows about each thing, for the page's Layers: its light, the reasons
+/// for a guardrail's or a link's light (the plane sends neither), and whether it changed this
+/// week. Worked out from the plane the page already asked for, so a filter by light says what
+/// the drawing shows.
+#[derive(Debug, Default)]
+pub struct Marks {
+    light: HashMap<(Listed, String), Light>,
+    reasons: HashMap<(Listed, String), Vec<Json>>,
+    changed: HashSet<(Listed, String)>,
+}
+
+impl Marks {
+    /// The kinds that have a light: entities, metrics and sources (as drawn), guardrails, links.
+    pub fn has_light(kind: Listed) -> bool {
+        matches!(kind, Listed::Entity | Listed::Metric | Listed::Source | Listed::Guardrail | Listed::Link)
+    }
+    pub fn light(&self, kind: Listed, name: &str) -> Light {
+        self.light.get(&(kind, name.to_string())).copied().unwrap_or(Light::None)
+    }
+    /// `look` is red or amber (it needs a look); else one light by its word.
+    pub fn light_is(&self, kind: Listed, name: &str, want: &str) -> bool {
+        let l = self.light(kind, name);
+        match want {
+            "look" => l >= Light::Amber,
+            w => l.word() == w,
+        }
+    }
+    pub fn reasons(&self, kind: Listed, name: &str) -> Json {
+        json!(self.reasons.get(&(kind, name.to_string())).cloned().unwrap_or_default())
+    }
+    pub fn changed(&self, kind: Listed, name: &str) -> bool {
+        self.changed.contains(&(kind, name.to_string()))
+    }
+}
+
+/// What changed this week, for things other than entities (the plane says that for entities):
+/// the files committed in the last 7 days when git answers, else the files of proposals
+/// accepted in the last 7 days; and graded things whose grade is from this week.
+pub struct Recent<'a> {
+    pub git: Option<&'a HashMap<String, String>>,
+    pub proposals: &'a [Proposal],
+    pub today: chrono::NaiveDate,
+}
+
+/// The marks of a whole plane (see `Marks`). `recent` only when "changed this week" is asked.
+pub fn marks(full: &Json, ont: &Ontology, report: &Report, recent: Option<&Recent>) -> Marks {
+    let mut m = Marks::default();
+    for e in full["entities"].as_array().into_iter().flatten() {
+        let Some(n) = e["name"].as_str() else { continue };
+        m.light.insert((Listed::Entity, n.to_string()), Light::parse(e["light"].as_str().unwrap_or("")));
+        if e.get("changed").is_some() {
+            m.changed.insert((Listed::Entity, n.to_string()));
+        }
+    }
+    for (key, kind) in [("metrics", Listed::Metric), ("sources", Listed::Source)] {
+        for x in full[key].as_array().into_iter().flatten() {
+            if let Some(n) = x["name"].as_str() {
+                m.light.insert((kind, n.to_string()), Light::parse(x["light"].as_str().unwrap_or("")));
+            }
+        }
+    }
+    // a guardrail's light, as the plane works it out for the entities it is counted on
+    let mut on_guard: HashMap<&str, Vec<Reason>> = HashMap::new();
+    for d in report.diags.iter().filter(|d| d.code != "E000") {
+        if let Some(sj) = d.subject.as_ref().filter(|s| s.kind == "guardrail" && ont.constraints.contains_key(&s.name)) {
+            if let Some(r) = diag_reason(d, ont) {
+                on_guard.entry(sj.name.as_str()).or_default().push(r);
+            }
+        }
+    }
+    for c in ont.constraints.values() {
+        let mut rs = on_guard.remove(c.id.as_str()).unwrap_or_default();
+        if c.owner.trim().is_empty() {
+            rs.push(Reason::new(Light::Amber, "no_owner", "no sign-off: nobody owns it"));
+        }
+        rs.extend(grade_reasons(ont, TKind::Guardrail, &c.id));
+        let base = if stands_behind(ont, TKind::Guardrail, &c.id) { Light::Green } else { Light::None };
+        m.light.insert((Listed::Guardrail, c.id.clone()), light_of(&rs, base));
+        m.reasons.insert((Listed::Guardrail, c.id.clone()), rs.iter().map(Reason::to_json).collect());
+    }
+    // a link: wrong when it points at no entity, to look at when it has no sentence
+    for r in &ont.relationships {
+        let mut rs: Vec<Reason> = Vec::new();
+        if !ont.types.contains_key(&r.to) {
+            rs.push(Reason::new(Light::Red, "E003", format!("points at {}, and no entity has that name", r.to)));
+        }
+        if r.description.trim().is_empty() {
+            rs.push(Reason::new(Light::Amber, "no_sentence", "no sentence: what does it mean?"));
+        }
+        m.light.insert((Listed::Link, r.qualified()), light_of(&rs, Light::None));
+        m.reasons.insert((Listed::Link, r.qualified()), rs.iter().map(Reason::to_json).collect());
+    }
+    if let Some(rc) = recent {
+        let mut files: HashSet<String> = HashSet::new();
+        match rc.git {
+            Some(g) => files.extend(g.keys().cloned()),
+            None => {
+                for p in rc.proposals.iter().filter(|p| p.status == "accepted" && days_ago(&p.resolved_at, rc.today).map(|d| (0..7).contains(&d)).unwrap_or(false)) {
+                    files.extend(p.parts().into_iter().map(|(f, _, _)| f.to_string()));
+                }
+            }
+        }
+        let graded_now = |k: TKind, n: &str| ont.grade_of(k, n).record.map(|r| days_ago(&r.at, rc.today).map(|d| (0..7).contains(&d)).unwrap_or(false)).unwrap_or(false);
+        let mut add = |kind: Listed, name: &str, yes: bool| {
+            if yes {
+                m.changed.insert((kind, name.to_string()));
+            }
+        };
+        for c in ont.constraints.values() {
+            add(Listed::Guardrail, &c.id, files.contains(&c.file) || graded_now(TKind::Guardrail, &c.id));
+        }
+        for a in ont.actions.values() {
+            add(Listed::Action, &a.name, files.contains(&a.file));
+        }
+        for x in ont.metrics.values() {
+            add(Listed::Metric, &x.name, files.contains(&x.file) || graded_now(TKind::Metric, &x.name));
+        }
+        for f in ont.functions.values() {
+            add(Listed::Function, &f.name, files.contains(&f.file));
+        }
+        for s in ont.sources.values() {
+            add(Listed::Source, &s.connection, files.contains(&s.file));
+        }
+        for g in &ont.glossary {
+            add(Listed::Word, &g.term, graded_now(TKind::Term, &g.term));
+        }
+        // a link is written with the entity it starts at
+        let entity_changed: HashSet<String> = m.changed.iter().filter(|(k, _)| *k == Listed::Entity).map(|(_, n)| n.clone()).collect();
+        for r in &ont.relationships {
+            if entity_changed.contains(&r.from) {
+                m.changed.insert((Listed::Link, r.qualified()));
+            }
+        }
+    }
+    m
+}
+
+/// The List view's rows from a whole plane, one page at a time: entities, metrics, sources and
+/// agents with their lights and the reasons, and (readiness WP 6) guardrails, actions and
+/// links, each kind only when the Layers show it (`show`; without it, as before: entities,
+/// metrics, sources and agents). `narrow` is the Layers' filter, the same names `/api/list`
+/// and MCP's `list` give (`page::narrowed`); `q` words in a row's name. Sorted here (`sort`:
+/// light, name, kind or area).
+#[allow(clippy::too_many_arguments)]
+pub fn list_rows(full: &Json, ont: &Ontology, marks: Option<&Marks>, show: Option<&[String]>, narrow: &crate::page::Narrow, q: Option<&str>, sort: &str, offset: usize, limit: usize) -> Json {
+    let shown = |k: &str| show.map(|s| s.iter().any(|x| x == k)).unwrap_or(matches!(k, "entity" | "metric" | "source" | "agent"));
+    // the names a kind's narrowing lets through; None when nothing narrows (every one)
+    let narrowing = narrow.is_set();
+    let pass = |k: Listed| -> Option<HashSet<String>> { narrowing.then(|| crate::page::narrowed(ont, k, narrow, marks).unwrap_or_default().into_iter().collect()) };
     let ents = full["entities"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
     let area_of: HashMap<&str, &str> = ents.iter().filter_map(|e| Some((e["name"].as_str()?, e["area"].as_str().unwrap_or("")))).collect();
     let mut rows: Vec<Json> = Vec::new();
     let space = &full["space"];
-    for r in space["reasons"].as_array().into_iter().flatten().rev() {
-        rows.push(json!({ "key": "", "name": format!("{} (the space)", space["name"].as_str().unwrap_or("")), "kind": "space", "area": "", "light": r["light"], "reasons": [r] }));
-    }
-    for e in ents {
-        let label = e["label"].as_str().unwrap_or("");
-        let name = if e["same_label"].as_bool().unwrap_or(false) { format!("{} ({})", label, e["name"].as_str().unwrap_or("")) } else { label.to_string() };
-        let mut j = json!({ "key": format!("e:{}", e["name"].as_str().unwrap_or("")), "name": name, "kind": "entity", "area": e["area"], "light": e["light"], "reasons": e.get("reasons").cloned().unwrap_or(json!([])) });
-        if let Some(w) = e.get("waiting") {
-            j["waiting"] = w.clone();
+    // the space's own reasons: a light can narrow them, nothing else
+    if !narrow.narrows_more_than_light() {
+        for r in space["reasons"].as_array().into_iter().flatten().rev() {
+            rows.push(json!({ "key": "", "name": format!("{} (the space)", space["name"].as_str().unwrap_or("")), "kind": "space", "area": "", "light": r["light"], "reasons": [r] }));
         }
-        rows.push(j);
     }
-    for m in full["metrics"].as_array().into_iter().flatten() {
-        let area = m["entities"].as_array().into_iter().flatten().filter_map(|n| area_of.get(n.as_str().unwrap_or("")).copied()).next().unwrap_or("");
-        rows.push(json!({ "key": format!("m:{}", m["name"].as_str().unwrap_or("")), "name": m["label"], "kind": "metric", "area": area, "light": m["light"], "reasons": m.get("reasons").cloned().unwrap_or(json!([])) }));
+    if shown("entity") {
+        let ok = pass(Listed::Entity);
+        for e in ents {
+            if ok.as_ref().map(|s| !s.contains(e["name"].as_str().unwrap_or(""))).unwrap_or(false) {
+                continue;
+            }
+            let label = e["label"].as_str().unwrap_or("");
+            let name = if e["same_label"].as_bool().unwrap_or(false) { format!("{} ({})", label, e["name"].as_str().unwrap_or("")) } else { label.to_string() };
+            let mut j = json!({ "key": format!("e:{}", e["name"].as_str().unwrap_or("")), "name": name, "kind": "entity", "area": e["area"], "light": e["light"], "reasons": e.get("reasons").cloned().unwrap_or(json!([])) });
+            if let Some(w) = e.get("waiting") {
+                j["waiting"] = w.clone();
+            }
+            rows.push(j);
+        }
     }
-    for s in full["sources"].as_array().into_iter().flatten() {
-        rows.push(json!({ "key": format!("s:{}", s["name"].as_str().unwrap_or("")), "name": s["name"], "kind": "source", "area": "", "light": s["light"], "reasons": s.get("reasons").cloned().unwrap_or(json!([])) }));
+    if shown("metric") {
+        let ok = pass(Listed::Metric);
+        for m in full["metrics"].as_array().into_iter().flatten() {
+            if ok.as_ref().map(|s| !s.contains(m["name"].as_str().unwrap_or(""))).unwrap_or(false) {
+                continue;
+            }
+            let area = m["entities"].as_array().into_iter().flatten().filter_map(|n| area_of.get(n.as_str().unwrap_or("")).copied()).next().unwrap_or("");
+            rows.push(json!({ "key": format!("m:{}", m["name"].as_str().unwrap_or("")), "name": m["label"], "kind": "metric", "area": area, "light": m["light"], "reasons": m.get("reasons").cloned().unwrap_or(json!([])) }));
+        }
     }
-    for a in full["agents"].as_array().into_iter().flatten() {
-        let w = a["waiting"].as_u64().unwrap_or(0);
-        let name = format!("{}{}", a["name"].as_str().unwrap_or(""), if a["seen"] == "connection" { " (connection)" } else { "" });
-        let reasons = if w > 0 { json!([{ "text": review::plural(w as usize, "proposal") + " waiting" }]) } else { json!([]) };
-        rows.push(json!({ "key": format!("a:{}", a["id"].as_str().map(|s| s.to_string()).unwrap_or_else(|| a["id"].to_string())), "name": name, "kind": "agent", "area": "", "light": a["light"], "reasons": reasons }));
+    if shown("source") {
+        let ok = pass(Listed::Source);
+        for s in full["sources"].as_array().into_iter().flatten() {
+            if ok.as_ref().map(|x| !x.contains(s["name"].as_str().unwrap_or(""))).unwrap_or(false) {
+                continue;
+            }
+            rows.push(json!({ "key": format!("s:{}", s["name"].as_str().unwrap_or("")), "name": s["name"], "kind": "source", "area": "", "light": s["light"], "reasons": s.get("reasons").cloned().unwrap_or(json!([])) }));
+        }
+    }
+    // agents carry a light and a name, nothing an area, owner or grade could narrow
+    if shown("agent") && !narrow.narrows_more_than_light() {
+        for a in full["agents"].as_array().into_iter().flatten() {
+            if narrow.light.as_deref().map(|l| !(if l == "look" { matches!(a["light"].as_str(), Some("red") | Some("amber")) } else { a["light"] == l })).unwrap_or(false) {
+                continue;
+            }
+            let w = a["waiting"].as_u64().unwrap_or(0);
+            let name = format!("{}{}", a["name"].as_str().unwrap_or(""), if a["seen"] == "connection" { " (connection)" } else { "" });
+            let reasons = if w > 0 { json!([{ "text": review::plural(w as usize, "proposal") + " waiting" }]) } else { json!([]) };
+            rows.push(json!({ "key": format!("a:{}", a["id"].as_str().map(|s| s.to_string()).unwrap_or_else(|| a["id"].to_string())), "name": name, "kind": "agent", "area": "", "light": a["light"], "reasons": reasons }));
+        }
+    }
+    let first_area = |k: Listed, n: &str| ont.entities_of(k, n).first().map(|e| ont.area_word(e)).unwrap_or_default();
+    let names_of = |k: Listed, all: Vec<String>| -> Vec<String> { if narrowing { crate::page::narrowed(ont, k, narrow, marks).unwrap_or_default() } else { all } };
+    let mark_light = |k: Listed, n: &str| marks.map(|m| m.light(k, n)).unwrap_or(Light::None).word();
+    let mark_reasons = |k: Listed, n: &str| marks.map(|m| m.reasons(k, n)).unwrap_or(json!([]));
+    if shown("guardrail") {
+        for id in names_of(Listed::Guardrail, ont.constraints.keys().cloned().collect()) {
+            let Some(c) = ont.constraints.get(&id) else { continue };
+            let name = if c.name.trim().is_empty() { c.id.clone() } else { format!("{} {}", c.id, c.name) };
+            rows.push(json!({ "key": format!("c:{}", c.id), "name": name, "kind": "guardrail", "area": first_area(Listed::Guardrail, &c.id), "light": mark_light(Listed::Guardrail, &c.id), "reasons": mark_reasons(Listed::Guardrail, &c.id), "severity": c.severity.to_string() }));
+        }
+    }
+    if shown("action") {
+        for n in names_of(Listed::Action, ont.actions.keys().cloned().collect()) {
+            rows.push(json!({ "key": format!("x:{}", n), "name": words::label(&n), "kind": "action", "area": first_area(Listed::Action, &n), "light": "none", "reasons": [] }));
+        }
+    }
+    if shown("link") {
+        for n in names_of(Listed::Link, ont.relationships.iter().map(|r| r.qualified()).collect()) {
+            let Some(r) = ont.relationship(&n).into_iter().next() else { continue };
+            rows.push(json!({ "key": format!("l:{}", n), "name": format!("{} {} {}", r.from, r.name, r.to), "kind": "link", "area": ont.area_word(&r.from), "light": mark_light(Listed::Link, &n), "reasons": mark_reasons(Listed::Link, &n) }));
+        }
     }
     let q = q.map(|q| q.to_lowercase());
-    rows.retain(|r| light.map(|l| r["light"] == l).unwrap_or(true) && q.as_ref().map(|q| r["name"].as_str().unwrap_or("").to_lowercase().contains(q)).unwrap_or(true));
+    // as before, the light narrows every row when nothing else is asked for (the space's own too)
+    let light = narrow.light.as_deref();
+    rows.retain(|r| (narrowing || light.map(|l| r["light"] == l).unwrap_or(true)) && q.as_ref().map(|q| r["name"].as_str().unwrap_or("").to_lowercase().contains(q)).unwrap_or(true));
+    if narrowing {
+        // the space's own reasons, kept above, narrowed by the light like the rest
+        rows.retain(|r| r["kind"] != "space" || light.map(|l| if l == "look" { matches!(r["light"].as_str(), Some("red") | Some("amber")) } else { r["light"] == l }).unwrap_or(true));
+    }
     let rank = |l: &Json| match l.as_str() {
         Some("red") => 0,
         Some("amber") => 1,

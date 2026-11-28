@@ -1991,8 +1991,8 @@ impl Ontology {
 
     /// The entities a thing is about, for its area: an entity itself, the start of a link, what a
     /// guardrail applies to, an action's inputs, what a metric counts, a function's inputs and
-    /// outputs, what a source holds, what a word means.
-    fn entities_of(&self, kind: Listed, name: &str) -> Vec<String> {
+    /// outputs, what a source holds, what a word means. Where the page's layers count a thing.
+    pub fn entities_of(&self, kind: Listed, name: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut add = |t: &str| {
             if self.types.contains_key(t) && !out.iter().any(|o| o == t) {
@@ -2320,10 +2320,37 @@ impl Ontology {
             },
             None => None,
         };
+        // one grade, several with commas, or "not_accepted": proposed or ungraded (nobody accepted it yet)
         let grade = match some(&f.grade).map(|g| g.to_ascii_lowercase()) {
-            Some(g) if g == "unverified" => Some("proposed".to_string()),
-            Some(g) if ["accepted", "proposed", "checked", "ungraded"].contains(&g.as_str()) => Some(g),
-            Some(g) => return Err(format!("grade is one of accepted, proposed (or unverified), checked, ungraded; not '{}'", g)),
+            Some(g) => {
+                let mut out: Vec<String> = Vec::new();
+                for w in g.split([',', '|']).map(str::trim).filter(|w| !w.is_empty()) {
+                    let words: &[&str] = match w {
+                        "unverified" => &["proposed"],
+                        "not_accepted" | "not accepted" | "not yet accepted" | "unaccepted" => &["proposed", "ungraded"],
+                        "accepted" | "proposed" | "checked" | "ungraded" => std::slice::from_ref(&w),
+                        _ => return Err(format!("grade is one of accepted, proposed (or unverified), checked, ungraded, or not_accepted (proposed or ungraded); not '{}'", w)),
+                    };
+                    for x in words {
+                        if !out.iter().any(|o| o == x) {
+                            out.push(x.to_string());
+                        }
+                    }
+                }
+                (!out.is_empty()).then_some(out)
+            }
+            None => None,
+        };
+        // an entity and every kind of it, at any depth
+        let kind_of = match some(&f.kind_of) {
+            Some(a) => match self.type_(&a) {
+                Some(t) => {
+                    let mut fam: HashSet<String> = self.all_kinds_of(&t.name).into_iter().collect();
+                    fam.insert(t.name.clone());
+                    Some(fam)
+                }
+                None => return Err(format!("kind_of: no entity named '{}'. Nearest: {}", a, nearest(&a, self.types.keys().map(|k| k.as_str()), 8).join(", "))),
+            },
             None => None,
         };
         let severity = match some(&f.severity).map(|s| s.to_ascii_lowercase()) {
@@ -2331,7 +2358,7 @@ impl Ontology {
             Some(s) => return Err(format!("severity is block, warn or info; not '{}'", s)),
             None => None,
         };
-        Ok(Matcher { area, about, grade, severity, owner: some(&f.owner).map(|o| o.to_lowercase()), q: some(&f.q).map(|q| q.to_lowercase()) })
+        Ok(Matcher { area, about, grade, severity, owner: some(&f.owner).map(|o| o.to_lowercase()), q: some(&f.q).map(|q| q.to_lowercase()), kind_of })
     }
 
     /// Whether one thing passes a filter's area, owner, grade, severity and words (not `about`,
@@ -2345,8 +2372,13 @@ impl Ontology {
         }
         if let Some(g) = &m.grade {
             match grade_kind(kind) {
-                Some(k) if self.grade_of(k, name).word() == g => {}
+                Some(k) if g.iter().any(|w| self.grade_of(k, name).word() == w) => {}
                 _ => return false,
+            }
+        }
+        if let Some(fam) = &m.kind_of {
+            if kind == Listed::Area || !self.entities_of(kind, name).iter().any(|e| fam.contains(e)) {
+                return false;
             }
         }
         if let Some(s) = &m.severity {
@@ -2620,7 +2652,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// The kinds of thing `list` names and `search` narrows to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Listed {
     Entity,
     Link,
@@ -2712,6 +2744,8 @@ pub struct Filter {
     pub about: Option<String>,
     /// Words in the name or description.
     pub q: Option<String>,
+    /// An entity and its kinds at any depth: what is about any of them (readiness spec, Part 5).
+    pub kind_of: Option<String>,
 }
 
 /// A `Filter` checked against the space once (`Ontology::matcher`): names resolved, words read.
@@ -2719,10 +2753,13 @@ pub struct Filter {
 pub struct Matcher {
     pub area: Option<String>,
     pub about: Option<String>,
-    pub grade: Option<String>,
+    /// One grade or several ("not_accepted" is proposed and ungraded).
+    pub grade: Option<Vec<String>>,
     pub severity: Option<String>,
     pub owner: Option<String>,
     pub q: Option<String>,
+    /// The entity `kind_of` names and every kind of it.
+    pub kind_of: Option<HashSet<String>>,
 }
 
 impl Matcher {
@@ -2736,6 +2773,9 @@ impl Matcher {
         }
         if self.owner.is_some() && !matches!(kind, Listed::Entity | Listed::Guardrail | Listed::Metric | Listed::Function) {
             return Err(format!("owner applies to entities, guardrails, metrics and functions, not to {}", kind.plural()));
+        }
+        if self.kind_of.is_some() && kind == Listed::Area {
+            return Err("kind_of applies to every kind but areas".into());
         }
         Ok(())
     }

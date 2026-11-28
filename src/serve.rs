@@ -2149,6 +2149,60 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
 
     let ont = &st.ont;
     let mcp = McpServer::with_data(ont, st.data()).with_history(if space.builtin { None } else { Some(spaces_root.clone()) });
+    // the whole plane of this version of the space: kept per space, worked out once (WP 2, 5)
+    let plane_conns = || -> Vec<Json> { ctx.oauth.as_ref().map(|o| o.connections_json()["connections"].as_array().cloned().unwrap_or_default()).unwrap_or_default() };
+    let plane_version = || crate::plane::version(&st.dir, &st.fp, &plane_conns());
+    let whole_plane = |version: &String| -> Arc<Json> {
+        let conns = plane_conns();
+        let kept = ctx.planes.lock().unwrap_or_else(|e| e.into_inner()).get(&space_id).filter(|(v, _)| v == version).map(|(_, p)| p.clone());
+        match kept {
+            Some(p) => p,
+            None => {
+                let history_on = !space.builtin && space_edit().commit;
+                let git = if history_on { crate::plane::git_changed(&st.dir) } else { None };
+                let props = proposals::list(&st.dir);
+                let activity = proposals::activity(&st.dir, 500);
+                let fp = format!("{:?}", st.fp);
+                let pending: Vec<String> = props.iter().filter(|p| p.status == "pending").map(|p| format!("{}|{}|", space_id, p.id)).collect();
+                // a proposal that left pending, or another version of the files: dropped. The cache
+                // is held only to look up and to keep; a ghost is worked out without it, so planes of
+                // two spaces never wait for each other
+                ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !k.starts_with(&format!("{}|", space_id)) || pending.iter().any(|p| k.starts_with(p) && k.ends_with(&fp)));
+                let inp = crate::plane::Input {
+                    ont,
+                    report: &st.report,
+                    space: crate::plane::SpaceInfo { id: &space_id, name: &space.name, builtin: space.builtin, editable: space_edit().allow && !space.builtin },
+                    proposals: &props,
+                    activity: &activity,
+                    connections: &conns,
+                    git_changed: git.as_ref(),
+                    today: chrono::Local::now().date_naive(),
+                    version: version.clone(),
+                };
+                let mut ghost = |p: &proposals::Proposal| {
+                    let key = format!("{}|{}|{}", space_id, p.id, fp);
+                    if let Some(g) = ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+                        return g.clone();
+                    }
+                    let g = crate::plane::ghost(ont, &st.report, p);
+                    ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(g).clone()
+                };
+                let p = Arc::new(crate::plane::plane(&inp, &mut ghost));
+                ctx.planes.lock().unwrap_or_else(|e| e.into_inner()).insert(space_id.clone(), (version.clone(), p.clone()));
+                p
+            }
+        }
+    };
+    // what only the plane knows, for the Layers' light and "changed this week" (readiness WP 6)
+    let layer_marks = |full: &Json, changed: bool| -> crate::plane::Marks {
+        if !changed {
+            return crate::plane::marks(full, ont, &st.report, None);
+        }
+        let git = if !space.builtin && space_edit().commit { crate::plane::git_changed(&st.dir) } else { None };
+        let props = proposals::list(&st.dir);
+        let recent = crate::plane::Recent { git: git.as_ref(), proposals: &props, today: chrono::Local::now().date_naive() };
+        crate::plane::marks(full, ont, &st.report, Some(&recent))
+    };
     let resp = match (method.clone(), path.as_str()) {
         (Method::Get, "/api/summary") => {
             let mut j = overview(&st, &space, root_s, single, space_edit());
@@ -2157,10 +2211,24 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         }
         (Method::Get, "/api/summary.md") => text_response(200, "text/markdown; charset=utf-8", ont.summary_markdown()),
         // one page of a list, filtered and sorted here (readiness WP 5)
-        (Method::Get, "/api/list") => match crate::page::list(&st, &params) {
-            Ok(j) => json_response(200, &j),
-            Err(e) => json_response(400, &json!({ "error": e })),
-        },
+        (Method::Get, "/api/list") => {
+            let narrow = crate::page::Narrow::from_params(&params);
+            let marks = narrow.wants_marks().then(|| layer_marks(&whole_plane(&plane_version()), narrow.changed));
+            match crate::page::list(&st, &params, marks.as_ref()) {
+                Ok(j) => json_response(200, &j),
+                Err(e) => json_response(400, &json!({ "error": e })),
+            }
+        }
+        // the Layers' counts, choices and tiles for one narrowing (readiness WP 6)
+        (Method::Get, "/api/layers") => {
+            let full = whole_plane(&plane_version());
+            let narrow = crate::page::Narrow::from_params(&params);
+            let marks = narrow.wants_marks().then(|| layer_marks(&full, narrow.changed));
+            match crate::page::layers(&st, &full, marks.as_ref(), &params) {
+                Ok(j) => json_response(200, &j),
+                Err(e) => json_response(400, &json!({ "error": e })),
+            }
+        }
         (Method::Get, "/api/describe") => {
             let name = params.get("name").cloned().unwrap_or_default();
             match ont.describe(&name) {
@@ -2310,57 +2378,27 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             }
         }
         (Method::Get, "/api/plane") => {
-            let conns: Vec<Json> = ctx.oauth.as_ref().map(|o| o.connections_json()["connections"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
-            let version = crate::plane::version(&st.dir, &st.fp, &conns);
+            let version = plane_version();
             // a large space's plane in parts (readiness WP 5): entities by name or by area, the List's rows
             let wanted: Option<Vec<String>> = params.get("names").or_else(|| params.get("area")).map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect());
             let listing = params.contains_key("list");
             if wanted.is_none() && !listing && params.get("version").map(|v| *v == version).unwrap_or(false) {
                 json_response(200, &json!({ "same": true, "version": version }))
             } else {
-                let kept = ctx.planes.lock().unwrap_or_else(|e| e.into_inner()).get(&space_id).filter(|(v, _)| *v == version).map(|(_, p)| p.clone());
-                let full = match kept {
-                    Some(p) => p,
-                    None => {
-                        let history_on = !space.builtin && space_edit().commit;
-                        let git = if history_on { crate::plane::git_changed(&st.dir) } else { None };
-                        let props = proposals::list(&st.dir);
-                        let activity = proposals::activity(&st.dir, 500);
-                        let fp = format!("{:?}", st.fp);
-                        let pending: Vec<String> = props.iter().filter(|p| p.status == "pending").map(|p| format!("{}|{}|", space_id, p.id)).collect();
-                        // a proposal that left pending, or another version of the files: dropped. The cache
-                        // is held only to look up and to keep; a ghost is worked out without it, so planes of
-                        // two spaces never wait for each other
-                        ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !k.starts_with(&format!("{}|", space_id)) || pending.iter().any(|p| k.starts_with(p) && k.ends_with(&fp)));
-                        let inp = crate::plane::Input {
-                            ont,
-                            report: &st.report,
-                            space: crate::plane::SpaceInfo { id: &space_id, name: &space.name, builtin: space.builtin, editable: space_edit().allow && !space.builtin },
-                            proposals: &props,
-                            activity: &activity,
-                            connections: &conns,
-                            git_changed: git.as_ref(),
-                            today: chrono::Local::now().date_naive(),
-                            version: version.clone(),
-                        };
-                        let mut ghost = |p: &proposals::Proposal| {
-                            let key = format!("{}|{}|{}", space_id, p.id, fp);
-                            if let Some(g) = ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-                                return g.clone();
-                            }
-                            let g = crate::plane::ghost(ont, &st.report, p);
-                            ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(g).clone()
-                        };
-                        let p = Arc::new(crate::plane::plane(&inp, &mut ghost));
-                        ctx.planes.lock().unwrap_or_else(|e| e.into_inner()).insert(space_id.clone(), (version.clone(), p.clone()));
-                        p
-                    }
-                };
+                let full = whole_plane(&version);
                 if listing {
+                    // the List view: the Layers' kinds (`show`) and narrowing; `q` is words in a row's name
                     let n = |k: &str, d: usize| params.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d);
-                    let light = params.get("light").map(|s| s.as_str()).filter(|s| !s.is_empty());
                     let q = params.get("q").map(|s| s.as_str()).filter(|s| !s.trim().is_empty());
-                    json_response(200, &crate::plane::list_rows(&full, light, q, params.get("sort").map(|s| s.as_str()).unwrap_or("light"), n("offset", 0), n("limit", crate::page::PAGE).clamp(1, crate::page::MOST)))
+                    let show: Option<Vec<String>> = params.get("show").map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect());
+                    let mut narrow = crate::page::Narrow::from_params(&params);
+                    narrow.filter.q = None;
+                    let needs = narrow.wants_marks() || show.as_ref().map(|s| s.iter().any(|k| k == "guardrail" || k == "link")).unwrap_or(false);
+                    let marks = needs.then(|| layer_marks(&full, narrow.changed));
+                    match ont.matcher(&narrow.filter) {
+                        Err(e) => json_response(400, &json!({ "error": e })),
+                        Ok(_) => json_response(200, &crate::plane::list_rows(&full, ont, marks.as_ref(), show.as_deref(), &narrow, q, params.get("sort").map(|s| s.as_str()).unwrap_or("light"), n("offset", 0), n("limit", crate::page::PAGE).clamp(1, crate::page::MOST))),
+                    }
                 } else if let Some(w) = wanted {
                     let by_area = params.contains_key("area") && !params.contains_key("names");
                     let set: HashSet<String> = if by_area {
