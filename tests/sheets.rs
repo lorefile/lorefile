@@ -1,0 +1,352 @@
+//! Bulk in (specs/2026-11-28-readiness-build-spec.md, work package 8), end to end with the real
+//! binary: the sheets template imports into a valid space, an import onto a space with content is
+//! one proposal on its own `imports/<id>` branch that Accept merges, `propose_bundle` makes one
+//! proposal of 500 files and refuses more in words, and `add_action` saves an action. Through all
+//! of it `main` and the folder stay as they are until a person accepts.
+#![cfg(unix)]
+
+use serde_json::{json, Value as Json};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn has_git() -> bool {
+    Command::new("git").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// One temp folder per test: the process id and a counter, so parallel tests never share one.
+fn scratch(tag: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!("lorefile-sheets-it-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for e in fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name().to_string_lossy().to_string();
+        if e.path().is_dir() { copy_dir(&e.path(), &dst.join(&name)); } else { fs::copy(e.path(), dst.join(&name)).unwrap(); }
+    }
+}
+
+fn starter(dir: &Path) {
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/starter"), dir);
+    let _ = fs::remove_dir_all(dir.join("templates"));
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn lorefile(args: &[&str]) -> (bool, String, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(args).output().unwrap();
+    (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+}
+
+struct Server {
+    child: Child,
+    port: u16,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn serve(root: &Path, port: u16, extra: &[&str]) -> Server {
+    let child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
+        .args(["serve", "--dir", root.to_str().unwrap(), "--host", "127.0.0.1", "--port", &port.to_string(), "--no-examples"])
+        .args(extra)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Server { child, port }
+}
+
+fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&Json>) -> (u16, Json) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(300))).unwrap();
+    let text = body.map(|b| b.to_string()).unwrap_or_default();
+    let mut req = format!("{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {}\r\n", method, path, port, text.len());
+    if body.is_some() {
+        req.push_str("Content-Type: application/json\r\n");
+    }
+    for (k, v) in headers {
+        req.push_str(&format!("{}: {}\r\n", k, v));
+    }
+    req.push_str("\r\n");
+    req.push_str(&text);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut bytes = Vec::new();
+    let _ = s.read_to_end(&mut bytes);
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    let (head, rest) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let rest = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(rest) } else { rest.to_string() };
+    (status, serde_json::from_str(&rest).unwrap_or(Json::String(rest)))
+}
+
+fn dechunk(body: &str) -> String {
+    let (mut out, mut rest) = (String::new(), body);
+    while let Some((size, after)) = rest.split_once("\r\n") {
+        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+        if n == 0 || after.len() < n {
+            break;
+        }
+        out.push_str(&after[..n]);
+        rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
+    }
+    out
+}
+
+fn page(port: u16, method: &str, path: &str, who: &str, body: Json) -> (u16, Json) {
+    http(port, method, path, &[("X-Lorefile", "page"), ("X-Lorefile-Me", who)], Some(&body))
+}
+
+fn page_get(port: u16, path: &str, who: &str) -> Json {
+    let (s, j) = http(port, "GET", path, &[("X-Lorefile-Me", who)], None);
+    assert_eq!(s, 200, "{} {}", path, j);
+    j
+}
+
+/// An agent over stdio: `initialize` with its name, then these tool calls; the tool results' texts.
+fn agent(root: &Path, client: &str, calls: &[(&str, Json)], extra: &[&str]) -> Vec<String> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
+        .args(["mcp", "--dir", root.to_str().unwrap(), "--no-examples"])
+        .args(extra)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":client,"version":"1"}}})).unwrap();
+        for (i, (name, args)) in calls.iter().enumerate() {
+            writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":i + 1,"method":"tools/call","params":{"name":name,"arguments":args}})).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().skip(1).map(|l| serde_json::from_str::<Json>(l).unwrap()["result"]["content"][0]["text"].as_str().unwrap_or("").to_string()).collect()
+}
+
+fn proposal(dir: &Path, id: &str) -> Json {
+    serde_json::from_str(&fs::read_to_string(dir.join(format!(".lorefile/proposals/{}.json", id))).unwrap()).unwrap()
+}
+
+/// 500 entity files, each a small entity in its own sub-area folder.
+fn five_hundred() -> Vec<Json> {
+    (0..500)
+        .map(|i| json!({ "path": format!("types/airside/stands/stand_{:03}.yaml", i), "content": format!("type: Stand{:03}\ndescription: \"Stand {:03}: one place an aircraft parks.\"\ndomain: Airside\nproperties:\n  stand_code: {{ type: string, key: true }}\n", i, i) }))
+        .collect()
+}
+
+#[test]
+fn the_template_imports_and_validates_with_the_layout_quiet() {
+    let s = scratch("template");
+    let sheets = s.join("sheets");
+    let (ok, _, err) = lorefile(&["import", "--template", "sheets", "--into", sheets.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    for f in ["entities.csv", "fields.csv", "links.csv", "guardrails.csv", "actions.csv", "words.csv", "metrics.csv", "functions.csv", "sources.csv", "field_sets.csv", "areas.csv", "instances.csv", "space.csv"] {
+        assert!(sheets.join(f).is_file(), "{}", f);
+    }
+    let into = s.join("space");
+    let (ok, _, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", into.to_str().unwrap(), "--report", "--by", "Priya"]);
+    assert!(ok, "{}", err);
+    assert!(err.contains("graded \"proposed\""), "{}", err);
+    let (ok, out, err) = lorefile(&["validate", "--dir", into.to_str().unwrap(), "--layout", "--json"]);
+    assert!(ok, "{}{}", out, err);
+    let v: Json = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "W124").count(), 0, "{}", v);
+    let (ok, out, _) = lorefile(&["describe", "Gate", "--dir", into.to_str().unwrap(), "--json"]);
+    assert!(ok);
+    assert!(out.contains("\"domain\": \"Operations / Gates\""), "{}", out);
+    // a second template into the same folder writes over nothing
+    let (ok, _, err) = lorefile(&["import", "--template", "sheets", "--into", sheets.to_str().unwrap()]);
+    assert!(!ok && err.contains("never writes over"), "{}", err);
+    let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
+fn an_import_onto_a_space_with_content_is_a_branch_that_accept_merges() {
+    if !has_git() {
+        return;
+    }
+    let s = scratch("onto");
+    let root = s.join("spaces");
+    let dir = root.join("branda");
+    starter(&dir);
+    let srv = serve(&root, 7930, &["--allow-edit", "--no-auth"]);
+    let port = srv.port;
+    assert!(dir.join(".git").exists(), "history started at start-up");
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    let sheets = s.join("sheets");
+    fs::create_dir_all(&sheets).unwrap();
+    fs::write(sheets.join("areas.csv"), "area,sub_area,description,owner\nBaggage,Bags,The bag itself.,Baggage lead\n").unwrap();
+    fs::write(sheets.join("entities.csv"), "name,area,description,owner,key\nBag,Baggage / Bags,\"One bag: from check-in to the hold.\",Baggage lead,bag_id\n").unwrap();
+    fs::write(sheets.join("fields.csv"), "entity,field,type,description\nBag,bag_id,string,The bag's id\nBag,weight_kg,number,\"Weight: in kg\"\n").unwrap();
+    fs::write(sheets.join("guardrails.csv"), "applies_to,name,rule,severity,rationale,owner\nBag,A bag weighs something,weight_kg > 0,warn,\"Same reason: a scale can't read zero.\",Baggage lead\n").unwrap();
+    let (ok, _, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", dir.to_str().unwrap(), "--by", "Priya", "--reason", "The baggage draft"]);
+    assert!(ok, "{}", err);
+    assert!(err.contains("on its own branch imports/"), "{}", err);
+    assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head, "main did not move");
+    assert_eq!(git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "", "nothing written into the folder");
+    let ps: Vec<Json> = fs::read_dir(dir.join(".lorefile/proposals")).unwrap().map(|e| serde_json::from_str(&fs::read_to_string(e.unwrap().path()).unwrap()).unwrap()).collect();
+    assert_eq!(ps.len(), 1, "one proposal");
+    let id = ps[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(ps[0]["branch"], format!("imports/{}", id));
+    // agents read main: the bag is not there for them yet
+    let r = agent(&root, "Claude Code", &[("describe", json!({ "name": "Bag" }))], &[]);
+    assert!(r[0].to_lowercase().contains("nothing named") || r[0].contains("No ") || r[0].contains("not found"), "{}", r[0]);
+    // History › Branches lists it, with who made it
+    let b = page_get(port, "/api/git/branches", "Vinay");
+    let row = b["branches"].as_array().unwrap().iter().find(|r| r["name"] == format!("imports/{}", id)).cloned().unwrap_or_else(|| panic!("{}", b));
+    assert_eq!((row["kind"].as_str(), row["who"].as_str(), row["state"].as_str()), (Some("import"), Some("Priya"), Some("open")), "{}", row);
+    // the review shows it as one proposal, and Accept all merges it
+    let rv = page_get(port, &format!("/api/proposals/{}/review", id), "Vinay");
+    let (status, ok) = page(port, "POST", "/api/proposals/accept", "Vinay", json!({ "id": id, "seen": rv["fingerprint"] }));
+    assert_eq!(status, 200, "{}", ok);
+    assert!(dir.join("types/baggage/bags/bag.yaml").is_file());
+    assert!(fs::read_to_string(dir.join("people.yaml")).unwrap().contains("Baggage lead"), "the owner is a team");
+    assert_eq!(git(&dir, &["log", "-1", "--format=%P"]).split_whitespace().count(), 2, "a merge commit");
+    assert!(!git(&dir, &["branch", "--list"]).contains("imports/"), "merged, so no longer an open branch");
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "", "everything committed");
+    let r = agent(&root, "Claude Code", &[("describe", json!({ "name": "Bag" }))], &[]);
+    assert!(r[0].contains("Baggage / Bags"), "agents read it now: {}", r[0]);
+    let (ok, out, _) = lorefile(&["validate", "--dir", dir.to_str().unwrap(), "--json"]);
+    assert!(ok, "{}", out);
+    drop(srv);
+    let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
+fn a_bundle_of_500_files_is_one_proposal_on_one_branch_and_accept_all_merges_it() {
+    if !has_git() {
+        return;
+    }
+    let s = scratch("bundle");
+    let root = s.join("spaces");
+    let dir = root.join("branda");
+    starter(&dir);
+    let srv = serve(&root, 7931, &["--allow-edit", "--no-auth"]);
+    let port = srv.port;
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    // even with edits allowed, a bundle is never written straight away
+    let r = agent(&root, "Claude Code", &[("propose_bundle", json!({ "files": five_hundred(), "reason": "The stands, all of them." }))], &["--allow-edit"]);
+    let j: Json = serde_json::from_str(&r[0]).unwrap_or_else(|_| panic!("{}", r[0]));
+    assert_eq!((j["ok"].as_bool(), j["written"].as_bool(), j["files"].as_u64()), (Some(true), Some(false), Some(500)), "{}", j);
+    let id = j["queued"].as_str().unwrap().to_string();
+    assert_eq!(j["branch"], format!("imports/{}", id), "one branch");
+    assert!(j["summary"].as_str().unwrap().contains("+500 entities"), "{}", j);
+    let branches: Vec<String> = git(&dir, &["branch", "--list"]).lines().map(|l| l.trim().to_string()).filter(|l| l.contains("imports/") || l.contains("proposals/")).collect();
+    assert_eq!(branches, vec![format!("imports/{}", id)], "exactly one branch");
+    assert_eq!(fs::read_dir(dir.join(".lorefile/proposals")).unwrap().count(), 1, "exactly one proposal");
+    let p = proposal(&dir, &id);
+    assert_eq!((p["kind"].as_str(), p["via"].as_str()), (Some("bundle"), Some("agent via MCP (Claude Code)")));
+    assert_eq!(p["files"].as_array().unwrap().len(), 500);
+    assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head, "main untouched");
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "", "the folder untouched");
+    assert!(!dir.join("types/airside").exists());
+    assert_eq!(git(&dir, &["ls-tree", "-r", "--name-only", &format!("imports/{}", id), "types/airside/stands"]).lines().count(), 500, "all 500 on the branch");
+    // the page's review and History › Branches show it as one
+    let b = page_get(port, "/api/git/branches", "Vinay");
+    let row = b["branches"].as_array().unwrap().iter().find(|r| r["name"] == format!("imports/{}", id)).cloned().unwrap_or_else(|| panic!("{}", b));
+    assert_eq!((row["files"].as_u64(), row["who"].as_str(), row["state"].as_str()), (Some(500), Some("Claude Code"), Some("open")), "{}", row);
+    let props = page_get(port, "/api/proposals", "Vinay");
+    let pending: Vec<&Json> = props["proposals"].as_array().map(|a| a.iter().filter(|p| p["status"] == "pending").collect()).unwrap_or_default();
+    assert_eq!(pending.len(), 1, "one proposal to review: {}", props);
+    let rv = page_get(port, &format!("/api/proposals/{}/review", id), "Vinay");
+    let (status, ok) = page(port, "POST", "/api/proposals/accept", "Vinay", json!({ "id": id, "seen": rv["fingerprint"] }));
+    assert_eq!(status, 200, "{}", ok);
+    assert_eq!(fs::read_dir(dir.join("types/airside/stands")).unwrap().count(), 500, "Accept all wrote all 500");
+    assert_eq!(git(&dir, &["log", "-1", "--format=%P"]).split_whitespace().count(), 2, "one merge commit");
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+    assert!(!git(&dir, &["branch", "--list"]).contains("imports/"));
+    drop(srv);
+    let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
+fn a_bundle_over_the_limits_or_outside_the_space_is_refused_in_words() {
+    let s = scratch("limits");
+    let root = s.join("spaces");
+    let dir = root.join("branda");
+    starter(&dir);
+    let mut many = five_hundred();
+    many.push(json!({ "path": "types/one_more.yaml", "content": "type: OneMore\n" }));
+    let big = vec![json!({ "path": "types/big.yaml", "content": format!("type: Big\ndescription: \"{}\"\n", "x".repeat(5 * 1024 * 1024)) })];
+    let r = agent(&root, "Claude Code", &[
+        ("propose_bundle", json!({ "files": many })),
+        ("propose_bundle", json!({ "files": big })),
+        ("propose_bundle", json!({ "files": [{ "path": "../outside.yaml", "content": "type: X\n" }] })),
+        ("propose_bundle", json!({ "files": [{ "path": "people.yaml", "content": "people: []\n" }] })),
+        ("propose_bundle", json!({ "files": [{ "path": "types/x.yaml", "content": "type: X\nrelationships:\n  to: { to: Nowhere }\n" }] })),
+    ], &[]);
+    assert!(r[0].contains("501 files") && r[0].contains("at most 500"), "{}", r[0]);
+    assert!(r[1].contains("at most 5 MB"), "{}", r[1]);
+    assert!(r[2].contains("..") && r[2].contains("inside the space"), "{}", r[2]);
+    assert!(r[3].contains("people.yaml is written by Lorefile only"), "{}", r[3]);
+    assert!(r[4].contains("does not compile") && r[4].contains("nothing was queued"), "{}", r[4]);
+    assert!(!dir.join(".lorefile/proposals").exists() || fs::read_dir(dir.join(".lorefile/proposals")).unwrap().count() == 0, "nothing queued");
+    // shipped examples stay read-only
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["mcp", "--dir", root.to_str().unwrap()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}})).unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_bundle","arguments":{ "space": "@supply-chain", "files": [{ "path": "types/x.yaml", "content": "type: X\n" }] }}})).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let last: Json = serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().last().unwrap()).unwrap();
+    let text = last["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
+    assert!(text.contains("read-only"), "{}", text);
+    let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
+fn the_tool_list_and_instructions_name_propose_bundle_and_add_action_saves_an_action() {
+    let s = scratch("tools");
+    let root = s.join("spaces");
+    let dir = root.join("branda");
+    starter(&dir);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["mcp", "--dir", root.to_str().unwrap(), "--no-examples"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}})).unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let lines: Vec<Json> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(lines[0]["result"]["instructions"].as_str().unwrap().contains("propose_bundle"));
+    let tools = lines[1]["result"]["tools"].as_array().unwrap();
+    let b = tools.iter().find(|t| t["name"] == "propose_bundle").expect("propose_bundle is listed");
+    assert_eq!(b["annotations"]["destructiveHint"], false, "it only queues");
+    let patch = tools.iter().find(|t| t["name"] == "propose_patch").unwrap();
+    assert!(patch["inputSchema"]["properties"]["op"]["enum"].as_array().unwrap().iter().any(|o| o == "add_action"));
+
+    let ont = fs::read_to_string(dir.join("ontology.yaml")).unwrap();
+    let r = agent(&root, "Claude Code", &[("propose_patch", json!({ "op": "add_action", "action": "refund_customer", "description": "Refund a customer's last payment.", "inputs": { "customer": "Customer" }, "requires_approval_from": "Finance lead", "side_effects": "Sends money back.", "reason": "We refund." }))], &[]);
+    let j: Json = serde_json::from_str(&r[0]).unwrap_or_else(|_| panic!("{}", r[0]));
+    assert!(j["queued"].is_string(), "{}", j);
+    let p = proposal(&dir, j["queued"].as_str().unwrap());
+    assert!(p["content"].as_str().unwrap().contains("action: refund_customer"), "{}", p);
+    assert!(p["summary"].as_str().unwrap().contains("added the action refund_customer"), "{}", p);
+    let r = agent(&root, "Claude Code", &[("propose_patch", json!({ "op": "add_action", "action": "x", "inputs": { "thing": "Nope" } }))], &[]);
+    assert!(r[0].contains("needs an entity"), "{}", r[0]);
+    assert_eq!(fs::read_to_string(dir.join("ontology.yaml")).unwrap(), ont);
+    let _ = fs::remove_dir_all(&s);
+}

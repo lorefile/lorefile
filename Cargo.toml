@@ -66,14 +66,20 @@ oxrdf = { version = "0.3", optional = true }
 oxttl = { version = "0.2", optional = true }
 oxrdfxml = { version = "0.2", optional = true }
 oxjsonld = { version = "0.2", optional = true }
+# `lorefile import --from-sheets book.xlsx`: one tab per sheet, read by calamine (pure Rust). `zip`
+# is calamine's own; the importer uses it to refuse a workbook that would unpack to too much.
+calamine = { version = "0.35", optional = true, default-features = false }
+zip = { version = "7", optional = true, default-features = false, features = ["deflate"] }
 
 [features]
-default = ["duckdb", "rdf"]
+default = ["duckdb", "rdf", "xlsx"]
 # Turn off with `cargo build --no-default-features` for a small CSV-only binary.
 duckdb = ["dep:duckdb"]
 # OWL, SKOS and SHACL export and import. Small; the slim release keeps it
 # (`--no-default-features --features rdf`).
 rdf = ["dep:oxrdf", "dep:oxttl", "dep:oxrdfxml", "dep:oxjsonld"]
+# Sheets from an .xlsx workbook. Without it, `import --from-sheets` reads a folder of CSV files only.
+xlsx = ["dep:calamine", "dep:zip"]
 
 [profile.release]
 opt-level = 3

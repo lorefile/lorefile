@@ -465,6 +465,11 @@ pub fn mark_taken_back(root: &Path, id: &str, by: &str) -> Result<Proposal, Stri
 /// Only where the space's history is its own repository. When git does not answer, or the branch
 /// can't be made, the proposal waits all the same, with no branch and nothing half made.
 pub fn open_branch(root: &Path, spaces_root: &Path, p: &mut Proposal) -> Option<String> {
+    open_branch_kind(root, spaces_root, p, crate::branch::Kind::Proposal)
+}
+
+/// `open_branch` for a bulk import or a bundle: the same, on `imports/<id>`.
+pub fn open_branch_kind(root: &Path, spaces_root: &Path, p: &mut Proposal, kind: crate::branch::Kind) -> Option<String> {
     if p.branch.is_some() || p.check.is_some() {
         return p.branch.clone();
     }
@@ -479,7 +484,7 @@ pub fn open_branch(root: &Path, spaces_root: &Path, p: &mut Proposal) -> Option<
         message = format!("{}\n\n{}", message, p.reason.trim());
     }
     let via = if p.via.trim().is_empty() { "agent" } else { p.via.as_str() };
-    match crate::branch::open(&repo, crate::branch::Kind::Proposal, &p.id, &files, via, &message) {
+    match crate::branch::open(&repo, kind, &p.id, &files, via, &message) {
         Ok((name, tip)) => {
             // the file as it is now (a learned file's columns, a replay may have been added since)
             let mut fresh = get(root, &p.id).unwrap_or_else(|| p.clone());

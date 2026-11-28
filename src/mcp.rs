@@ -45,7 +45,7 @@ const FILE_RECIPE_READ: &str = "When the user gives you a file (a CSV, a spreads
 pub const VIA: &str = "agent via MCP";
 
 /// The tools that change an ontology: left out for a connection that may only read, and refused on shipped examples.
-const PROPOSE_TOOLS: [&str; 3] = ["propose_patch", "propose_change", "learn_file"];
+const PROPOSE_TOOLS: [&str; 4] = ["propose_patch", "propose_change", "learn_file", "propose_bundle"];
 
 /// The tool list a client sees. With several spaces every tool takes a `space`
 /// argument naming the ontology it is about, and a `spaces` tool lists them.
@@ -136,7 +136,8 @@ fn file_schema(learn: bool) -> Json {
 /// default `destructiveHint`, since with edit mode on it replaces a whole file.
 pub fn annotations_for(name: &str) -> Json {
     match name {
-        "propose_patch" | "learn_file" => json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }),
+        // propose_bundle never writes: it always waits for a person, who accepts it as one
+        "propose_patch" | "learn_file" | "propose_bundle" => json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }),
         n if READ_TOOLS.contains(&n) => json!({ "readOnlyHint": true, "openWorldHint": false }),
         // propose_change, and any tool added later that nobody has marked: not read-only
         _ => json!({ "readOnlyHint": false, "openWorldHint": false }),
@@ -285,9 +286,9 @@ fn tool_list() -> Json {
         },
         {
             "name": "propose_patch",
-            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description} · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental, variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp…), server (for mcp), description, project, dataset, path} · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists.",
+            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description} · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from, side_effects, tags}: something an agent may do, and the guardrails in front of it · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental, variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp…), server (for mcp), description, project, dataset, path} · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists.",
             "inputSchema": { "type": "object", "properties": {
-                "op": { "type": "string", "enum": ["add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check"] },
+                "op": { "type": "string", "enum": ["add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check"] },
                 "ops": { "type": "array", "description": "Several ops as one change, in the order they depend on each other; each item has the same fields as a single call", "items": { "type": "object", "additionalProperties": true } },
                 "reason": { "type": "string", "description": "One sentence on why, for the person who reviews it" }
             }, "additionalProperties": true }
@@ -300,6 +301,17 @@ fn tool_list() -> Json {
                 "content": { "type": "string", "description": "The full new text of the file" },
                 "reason": { "type": "string", "description": "One or two sentences on why; becomes the commit message body when edits are committed" }
             }, "required": ["file", "content"] }
+        },
+        {
+            "name": "propose_bundle",
+            "description": "Propose many files as one change, for a large draft (a new area, an import you prepared): up to 500 files and 5 MB of text, each with its path relative to the ontology folder and its full new text, plus a reason. The whole set is compiled and checked as one first; if it is clean it becomes one proposal on its own branch (imports/<id>) that a person reviews and accepts as one in the web page. It is never written straight away, even when the server allows edits: agents keep reading main until a person accepts it. Paths are YAML files inside the space only (no .., no absolute paths, nothing under .git or data/); trust.yaml and people.yaml are written by Lorefile only and are refused. For one small fact use propose_patch; for one file, propose_change.",
+            "inputSchema": { "type": "object", "properties": {
+                "files": { "type": "array", "minItems": 1, "maxItems": 500, "description": "Every file of the change", "items": { "type": "object", "additionalProperties": false, "required": ["path", "content"], "properties": {
+                    "path": { "type": "string", "description": "Relative to the ontology folder, ending in .yaml, e.g. types/baggage/bags/bag.yaml" },
+                    "content": { "type": "string", "description": "The file's full new text" }
+                } } },
+                "reason": { "type": "string", "description": "One or two sentences for the person who reviews it" }
+            }, "required": ["files"] }
         }
     ])
 }
@@ -549,6 +561,34 @@ impl<'a> Server<'a> {
                 (out, Some(p))
             }
             Err(_) => (out, None),
+        }
+    }
+
+    /// `propose_bundle`: many files, compiled and checked as one, queued as one proposal on its own
+    /// `imports/<id>` branch (`crate::bundle`). Never written straight away, whatever the edit mode.
+    fn propose_bundle(&self, ont: &Ontology, args: &Json) -> Json {
+        let reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
+        let Some(items) = args.get("files").and_then(|f| f.as_array()) else {
+            return Self::text("propose_bundle needs `files`: a list of {path, content} (nothing was queued)", true);
+        };
+        let mut files: Vec<(String, String)> = Vec::new();
+        for (i, it) in items.iter().enumerate() {
+            let path = it.get("path").or_else(|| it.get("file")).and_then(|v| v.as_str()).unwrap_or("");
+            let content = it.get("content").or_else(|| it.get("text")).and_then(|v| v.as_str());
+            match content {
+                Some(c) if !path.trim().is_empty() => files.push((path.to_string(), c.to_string())),
+                _ => return Self::text(format!("file {} of the bundle needs `path` and `content` (nothing was queued)", i + 1), true),
+            }
+        }
+        if let Err(e) = crate::bundle::check_size(&files) {
+            return Self::text(e, true);
+        }
+        let before = validate::validate(ont);
+        let branch = self.history_root.is_some() && self.edit.policy != edit::CommitPolicy::Never;
+        let spaces_root = self.history_root.clone().unwrap_or_else(|| ont.root.clone());
+        match crate::bundle::queue(ont, &before, &spaces_root, &files, &reason, &self.via, "", crate::bundle::BUNDLE, branch) {
+            Ok(q) => Self::text(Self::pretty(&crate::bundle::answer(&q, self.review_link(&q.proposal.id))), false),
+            Err(e) => Self::text(e, true),
         }
     }
 
@@ -1212,6 +1252,7 @@ impl<'a> Server<'a> {
                 let review = queued.as_ref().and_then(|p| self.review_link(&p.id));
                 Self::propose_change_result(&out, self.edit, queued.as_ref(), "", review, self.hint_for(&out))
             }
+            "propose_bundle" => self.propose_bundle(ont, args),
             "propose_patch" if Self::arg_str(args, &["op"]).as_deref() == Some("record_check") => Self::record_check(ont, args, &self.via),
             "propose_patch" => {
                 let reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
@@ -1635,7 +1676,7 @@ impl Hub<'_> {
             );
         }
         format!(
-            "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. To change an ontology, use `propose_patch` for one small fact (a description, a link, a guardrail, a glossary term, a metric, a data binding) or `propose_change` with the full new text of one YAML file; both are compiled and checked first{}. {} When the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), offer to save it with `propose_patch`, so the next question runs the same way for everyone. Shipped examples cannot be changed. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. You cannot set a grade: a person accepts or checks in the web page{}. Numbers with a different `basis` (transactional, attributed, modelled, experimental) are shown side by side, never added. {}",
+            "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. To change an ontology, use `propose_patch` for one small fact (a description, a link, a guardrail, a glossary term, a metric, a data binding) or `propose_change` with the full new text of one YAML file; both are compiled and checked first{}. For a large draft (a new area, many files at once) use `propose_bundle`: up to 500 files checked as one and queued as one proposal on its own branch for a person to accept. {} When the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), offer to save it with `propose_patch`, so the next question runs the same way for everyone. Shipped examples cannot be changed. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. You cannot set a grade: a person accepts or checks in the web page{}. Numbers with a different `basis` (transactional, attributed, modelled, experimental) are shown side by side, never added. {}",
             scope,
             LARGE_SPACE,
             READS_MAIN,
