@@ -175,14 +175,15 @@ fn tool_list() -> Json {
         },
         {
             "name": "list",
-            "description": "Every item of one kind, one line each, 50 a page, narrowed by area, owner, trust grade, severity, the entity it is about, or words. How to answer \"which guardrails in Baggage has nobody accepted\": list(kind=\"guardrail\", area=\"Baggage\", grade=\"proposed\"). A long list ends with the call for the next page.",
+            "description": "Every item of one kind, one line each, 50 a page, narrowed by area, owner, trust grade, severity, the entity it is about (or any kind of it), or words. How to answer \"which guardrails in Baggage has nobody accepted\": list(kind=\"guardrail\", area=\"Baggage\", grade=\"not_accepted\"). The same filters as the web page's Layers, so a view a person saved is a question you can ask. A long list ends with the call for the next page.",
             "inputSchema": { "type": "object", "properties": {
                 "kind": { "type": "string", "enum": ["entity", "link", "guardrail", "action", "metric", "function", "source", "word", "area"] },
                 "area": { "type": "string", "description": "Only in this area; a top area includes its sub-areas" },
                 "owner": { "type": "string", "description": "Only what this person or team owns (part of the name is enough)" },
-                "grade": { "type": "string", "enum": ["accepted", "proposed", "checked", "ungraded"], "description": "Guardrails, metrics, words and entities' data bindings with this trust grade; proposed means unverified" },
+                "grade": { "type": "string", "enum": ["accepted", "proposed", "checked", "ungraded", "not_accepted"], "description": "Guardrails, metrics, words and entities' data bindings with this trust grade; proposed means unverified, not_accepted means proposed or ungraded (nobody accepted it yet)" },
                 "severity": { "type": "string", "enum": ["block", "warn", "info"], "description": "Guardrails only" },
                 "about": { "type": "string", "description": "An entity: only what is about it (its links, guardrails, actions, metrics, words; for entities, its neighbours)" },
+                "kind_of": { "type": "string", "description": "An entity: only what is about it or any kind of it (for entities, the entity and its kinds)" },
                 "q": { "type": "string", "description": "Only those whose name or description has these words" },
                 "offset": { "type": "integer", "default": 0 },
                 "limit": { "type": "integer", "default": 50, "maximum": 200 }
@@ -651,7 +652,7 @@ impl<'a> Server<'a> {
         };
         // the filters `list` has, but `about`; a filter only some kinds have keeps to those kinds
         let get = |k: &str| Self::arg_str(args, &[k]).filter(|v| !v.trim().is_empty());
-        let filter = Filter { area: get("area"), owner: get("owner"), grade: get("grade"), severity: get("severity"), about: None, q: None };
+        let filter = Filter { area: get("area"), owner: get("owner"), grade: get("grade"), severity: get("severity"), ..Default::default() };
         let m = match ont.matcher(&filter).and_then(|m| match kind {
             Some(k) => m.applies_to(k).map(|_| m),
             None => Ok(m),
@@ -667,7 +668,7 @@ impl<'a> Server<'a> {
             .filter(|h| ont.passes(&m, Listed::of(h.kind), &h.name))
             .collect();
         if hits.is_empty() {
-            let narrowed = [kind.map(|k| format!("kind {}", k.word())), m.area.as_ref().map(|a| format!("area {}", a)), m.owner.as_ref().map(|o| format!("owner {}", o)), m.grade.as_ref().map(|g| format!("grade {}", g)), m.severity.as_ref().map(|s| format!("severity {}", s))].into_iter().flatten().collect::<Vec<_>>().join(", ");
+            let narrowed = [kind.map(|k| format!("kind {}", k.word())), m.area.as_ref().map(|a| format!("area {}", a)), m.owner.as_ref().map(|o| format!("owner {}", o)), m.grade.as_ref().map(|g| format!("grade {}", g.join(" or "))), m.severity.as_ref().map(|s| format!("severity {}", s))].into_iter().flatten().collect::<Vec<_>>().join(", ");
             return Self::text(format!("No matches for '{}'{}. Try `summary` to see what exists.", q, if narrowed.is_empty() { String::new() } else { format!(" ({})", narrowed) }), false);
         }
         let total = hits.len();
@@ -690,12 +691,12 @@ impl<'a> Server<'a> {
             return Self::text(format!("kind is one of {}; not '{}'", Listed::WORDS, kind_word), true);
         };
         let get = |k: &str| Self::arg_str(args, &[k]).filter(|v| !v.trim().is_empty());
-        let filter = Filter { area: get("area"), owner: get("owner"), grade: get("grade"), severity: get("severity"), about: get("about"), q: get("q") };
+        let filter = Filter { area: get("area"), owner: get("owner"), grade: get("grade"), severity: get("severity"), about: get("about"), q: get("q"), kind_of: get("kind_of") };
         let names = match ont.select(kind, &filter) {
             Ok(n) => n,
             Err(e) => return Self::text(e, true),
         };
-        let said: Vec<String> = [("area", &filter.area), ("owner", &filter.owner), ("grade", &filter.grade), ("severity", &filter.severity), ("about", &filter.about), ("words", &filter.q)]
+        let said: Vec<String> = [("area", &filter.area), ("kind of", &filter.kind_of), ("owner", &filter.owner), ("grade", &filter.grade), ("severity", &filter.severity), ("about", &filter.about), ("words", &filter.q)]
             .into_iter()
             .filter_map(|(k, v)| v.as_ref().map(|v| format!("{} {}", k, v)))
             .collect();

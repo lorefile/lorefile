@@ -536,18 +536,32 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .plate-cap{display:flex;justify-content:space-between;align-items:baseline;gap:var(--sp-2) var(--sp-4);flex-wrap:wrap}
 .plate-cap .fig{font:var(--fw-normal) var(--fs-read)/1.4 var(--serif)}
 .chk{display:inline-flex;gap:var(--sp-2);align-items:center;font-size:var(--fs-small)}
-/* layers (design system Part 9): one show/hide list for both drawings; the list is placed on the page because the toolbar clips */
+/* layers (design system Part 9, readiness WP 6): one control for the Overview, the Graph and the List; the popover is placed on the page because the toolbar clips */
 .layers{position:relative;flex:0 0 auto}
 .layers > summary{display:inline-flex;align-items:center;gap:var(--sp-2);min-height:var(--h-compact);padding:0 var(--sp-3);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-control);background:var(--card);color:var(--ink);font-size:var(--fs-ui);font-weight:var(--fw-strong);cursor:pointer;list-style:none;user-select:none}
 .layers > summary::-webkit-details-marker{display:none}
 .layers > summary:hover{background:var(--tint)}.layers > summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .layers[open] > summary{background:var(--accent-soft);border-color:var(--accent)}
-.layers-pop{position:fixed;z-index:var(--z-pop);width:max-content;min-width:260px;max-width:calc(100vw - 16px);background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-3) var(--sp-4);white-space:normal}
+.ly-dot{width:var(--sp-3);height:var(--sp-3);border-radius:var(--r-round);background:var(--accent)}
+.layers-pop{position:fixed;z-index:var(--z-modal);width:min(440px,calc(100vw - 16px));overflow:auto;background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-3) var(--sp-4);white-space:normal}
+.ly-top{display:flex;justify-content:space-between;align-items:baseline;gap:var(--sp-4)}.ly-sum{font-variant-numeric:tabular-nums;text-align:right}
 .ly-h{font-size:var(--fs-micro);font-weight:var(--fw-strong);letter-spacing:var(--caps-track);text-transform:uppercase;color:var(--ink-2);margin-bottom:var(--sp-2)}
-.ly-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:var(--sp-4);align-items:center;min-height:var(--h-compact)}
+.ly-sec{border-top:var(--hair) solid var(--rule);margin-top:var(--sp-3);padding-top:var(--sp-3)}
+.ly-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--sp-5)}
+.ly-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:var(--sp-3);align-items:center;min-height:var(--h-compact)}
 .ly-row .chk{font-size:var(--fs-ui)}.ly-n{font-variant-numeric:tabular-nums;text-align:right}.ly-only{font-size:var(--fs-small)}
-.ly-foot{display:flex;justify-content:space-between;align-items:center;gap:var(--sp-4);margin-top:var(--sp-2);padding-top:var(--sp-2);border-top:var(--hair) solid var(--rule)}
-@media (width < 720px){.layers > summary,.ly-row{min-height:var(--h-touch)}}
+.ly-f{display:flex;flex-direction:column;gap:var(--sp-1);margin-bottom:var(--sp-3);min-width:0}.ly-f select{width:100%;min-width:0}
+.ly-f2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-4)}
+.ly-sel{display:flex;gap:var(--sp-3);flex-wrap:wrap}.ly-sel select{flex:1 1 160px}
+.ly-opts{display:flex;flex-wrap:wrap;gap:var(--sp-1) var(--sp-4)}.ly-opts .chk{font-size:var(--fs-ui);min-height:var(--h-compact)}
+.ly-hide{font-size:var(--fs-ui)}
+.ly-vrow{display:flex;flex-wrap:wrap;gap:var(--sp-3);align-items:center}.ly-vrow select{flex:1 1 160px;min-width:0}
+.ly-name{display:flex;gap:var(--sp-2);flex:1 1 100%}.ly-name input{flex:1 1 auto;min-width:0}
+.ly-foot{display:flex;justify-content:space-between;align-items:center;gap:var(--sp-4);margin-top:var(--sp-3);padding-top:var(--sp-2);border-top:var(--hair) solid var(--rule)}
+.ly-line{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-4);padding:var(--sp-2) var(--sp-3);background:var(--accent-soft);border-bottom:var(--hair) solid var(--rule);font-size:var(--fs-ui)}
+.ly-line[hidden]{display:none}.ly-line .ly-what{min-width:0}.ly-line button.lnk{flex:0 0 auto;font-weight:var(--fw-strong)}
+.ly-li{display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:baseline;padding:var(--sp-1) 0;font-size:var(--fs-ui)}
+@media (width < 720px){.layers > summary,.ly-row,.ly-opts .chk{min-height:var(--h-touch)}.ly-grid,.ly-f2{grid-template-columns:minmax(0,1fr)}}
 .pl-views{display:flex;gap:var(--sp-1);border-bottom:var(--hair) solid var(--rule-strong)}.pl-views button{border:none;border-bottom:3px solid transparent;border-radius:0;background:transparent;color:var(--ink-2);font-weight:var(--fw-strong);padding:0 var(--sp-4)}.pl-views button:hover:not(:disabled){background:transparent;color:var(--ink)}.pl-views button.on{color:var(--ink);border-color:var(--accent)}
 .pl-stage{flex:1 1 auto;min-height:440px;border:var(--hair) solid var(--rule-strong);border-radius:0;background:var(--draw-ground);overflow:hidden;position:relative}
 .pl-svg{width:100%;height:100%;display:block;touch-action:pan-y;user-select:none;-webkit-user-select:none}.pl-svg:focus{outline:none}
@@ -562,6 +576,10 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .pl-item:focus-visible .mn{outline:2px solid var(--accent);outline-offset:2px}
 .pl-item.chip:focus-visible circle,.pl-item.chip.sel circle{stroke:var(--accent);stroke-width:2.5}
 .pl-item.dim,.pl-link.dim{opacity:.35}
+/* the layers on the drawings: out of the narrowing is faint (or gone); entities unticked are outlines that keep their place */
+.pl-item.faint{opacity:.22}.pl-item.tile.outline .top{fill:transparent;stroke-dasharray:5 4}.pl-item.tile.outline .side-l,.pl-item.tile.outline .side-r{fill:transparent}
+.pl-item.tile.sev-block .tok{fill:var(--stop)}.pl-item.tile.sev-warn .tok{fill:var(--warn)}
+.gr-node.outline .gr-rect{fill:transparent;stroke-dasharray:5 4}.gr-centre.outline .gr-mn{background:transparent;border-style:dashed}
 .pl-svg text{font-family:var(--sans)}
 .pl-item text.lbl,.pl-svg text.lbl{font-size:var(--fs-read);font-weight:var(--fw-strong);fill:var(--ink)}
 /* words in the drawing carry a halo of what is under them: the ground, or a tile's face */
@@ -982,7 +1000,8 @@ function renderSpacePicker(){
 }
 function switchSpace(v){
   if (v === '__new') { $('h-space').value = SPACE || ''; go('new-space'); return; }
-  if (v && v !== SPACE) location.href = spaceUrl(v, location.hash);
+  // the screen comes along; the layers stay with their space (each keeps its own)
+  if (v && v !== SPACE) location.href = spaceUrl(v, location.hash.split('?')[0]);
 }
 function renderNoSpace(message){
   $('h-sp-name').textContent = 'Pick a space'; $('h-sp-ver').textContent = ''; setMode(SPACES && SPACES.editable ? 'edit mode' : 'read-only', SPACES && SPACES.editable ? 'edit' : 'read-only');
@@ -1022,7 +1041,10 @@ document.addEventListener('visibilitychange', async () => {
 });
 function go(screen, arg){ const h = screen + (arg ? '/' + encodeURIComponent(arg) : ''); if (location.hash.slice(1) === h) { onHash(); } else { location.hash = h; } }
 function onHash(){
-  const h = decodeURIComponent(location.hash.slice(1)); let [screen, ...rest] = h.split('/');
+  // a link's layers (#home?show=guardrails&area=Baggage&grade=not_accepted): the choice it carries is kept in this browser
+  const raw = location.hash.slice(1), qi = raw.indexOf('?');
+  if (qi >= 0) lyFromQuery(raw.slice(qi + 1));
+  const h = decodeURIComponent(qi >= 0 ? raw.slice(0, qi) : raw); let [screen, ...rest] = h.split('/');
   // old links and bookmarks: the Map is the Graph now
   if (screen === 'map') screen = 'graph';
   let arg = rest.join('/'); if (screen === 'review' && arg.endsWith('/map')) arg = arg.slice(0, -4) + '/graph';
@@ -1483,7 +1505,7 @@ function nextSteps(){
 // Home (isometric) and Map (flat, opened up) are one drawing, fed by GET /api/plane: the same
 // layout, lights, cards and ghosts, seen two ways. Never a row value or a metric's value.
 let PL = null, PL_AT = 0, LAY = null, PL_TIMER = null;
-const pl = { sel: null, focus: null, cam: null, moved: false, filter: null, find: '', hits: [], waiting: 'all', overlay: null, failed: false, pins: null, drawnKeys: [] };
+const pl = { sel: null, focus: null, cam: null, moved: false, find: '', hits: [], waiting: 'all', overlay: null, failed: false, pins: null, drawnKeys: [], rows: {}, lv: null };
 const GLYPHS = {
   receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
   person: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
@@ -1762,7 +1784,9 @@ function fitCam(bounds){
   if (nEnt() > 60) k = Math.max(0.6, Math.min(k, 1.5));
   // never auto-fit below the zoom where tile labels are 11 px on screen: the drawing pans instead (design system Part 9)
   if (!pl.fitAll) k = Math.max(k, legibleZoom()); pl.fitAll = false;
-  pl.cam = { x: w / 2 - (bounds.x0 + bw / 2) * k, y: h / 2 - (bounds.y0 + bh / 2) * k, k };
+  // a narrowing that doesn't fit opens on its first item (the layers' anchor), not on the empty middle
+  const fits = bw * k <= w - pad * 2 + 1 && bh * k <= h - pad * 2 + 1, at = !fits && bounds.anchor ? bounds.anchor : [bounds.x0 + bw / 2, bounds.y0 + bh / 2];
+  pl.cam = { x: w / 2 - at[0] * k, y: h / 2 - at[1] * k, k };
   pl.moved = false; applyCam();
 }
 let camTimer = null, lastLevel = null, lastViewKey = '';
@@ -1846,7 +1870,11 @@ function ghostCells(L){
 function drawPlane(keepCam, opts){
   const host = $('pl-stage'); if (!host || !PL) return;
   ensureGlyphs(); prefs();
+  // the layers: a narrowing or "entities off" draws from the server's tiles, asked once per choice
+  pl.lv = lyOverview();
+  if (pl.lv.waiting) lyFetch('overview').then(D => { if (D && $('pl-stage') && lyView() === 'overview') { drawPlane(true); lyLine(); } });
   const L0 = planeLayout(), S = shownEntities(); lastLevel = S.lvl;
+  if (pl.lv.D && pl.lv.s.hide) S.list = S.list.filter(e => pl.lv.tileIn(e.name) || pl.sel === 'e:' + e.name);
   const L = S.cells ? { ...L0, cells: S.cells } : L0;
   const r0 = viewRect(); lastViewKey = S.lvl === 'view' ? [r0.x0, r0.y0].map(n => Math.round(n / 300)).join(',') : '';
   const ghosts = ghostCells(L);
@@ -1858,17 +1886,30 @@ function drawPlane(keepCam, opts){
   const shown = new Set(S.list.map(e => e.name));
   const fitCells = nEnt() > 60 && S.lvl !== 'areas' ? Object.fromEntries(Object.entries(cells).filter(([n]) => shown.has(n) || n.startsWith('ghost:')).concat(S.folds.filter(f => f.cell).map(f => ['fold:' + f.area, f.cell]))) : cells;
   const B0 = planeBounds(Object.keys(fitCells).length ? fitCells : cells);
+  // the opening view of a narrowing by area (or with the rest hidden) is what the layers keep
+  let BF = B0;
+  if (pl.lv.D && (pl.lv.s.area || pl.lv.s.hide)) {
+    const areaOf = (n) => (entOf(n) || {}).area || (PL.areaOf || {})[n], ba = pl.lv.D.by_area || {}, s0 = pl.lv.s;
+    const litArea = (a) => { const t = ba[a]; return !!t && ((s0.show.entities && t[0]) || (s0.show.guardrails && t[1]) || (s0.show.actions && t[2]) || (s0.show.metrics && t[3])); };
+    const keepIt = Object.fromEntries(Object.entries(Object.keys(fitCells).length ? fitCells : cells).filter(([n]) => S.lvl === 'areas' ? litArea(areaOf(n)) : pl.lv.tileIn(n)));
+    if (Object.keys(keepIt).length) {
+      BF = planeBounds(keepIt);
+      // when they don't all fit at a readable zoom, the view opens on the first of them
+      const f = S.lvl === 'areas' ? L0.frames.find(x => litArea(x.name)) : null, bx = f ? f.cbox || f.box : null;
+      BF.anchor = bx ? proj((bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2) : proj(...Object.values(keepIt)[0]);
+    }
+  }
   const sel = pl.sel, selEnt = sel && sel.startsWith('e:') ? sel.slice(2) : null;
   const linked = new Set(); if (selEnt) { linked.add(selEnt); PL.links.forEach(l => { if (l.from === selEnt) linked.add(l.to); if (l.to === selEnt) linked.add(l.from); }); }
   const dim = (n) => selEnt && !linked.has(n) ? ' dim' : '';
-  const filt = (e) => pl.filter && e.light !== pl.filter ? ' dim' : '';
+  const filt = (e) => pl.lv.D && !pl.lv.tileIn(e.name) ? ' faint' : '';
   let svg = '';
   const keys = [];
   svg = drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty);
   pl.drawnKeys = keys;
   host.innerHTML = `<svg id="pl-svg" class="pl-svg" role="group" aria-label="${esc(planeAria())}" tabindex="-1"><rect class="pl-bg" x="-100000" y="-100000" width="200000" height="200000" fill="transparent"/><g id="pl-cam">${svg}</g></svg>`;
   const bands = pl.bands || { up: 0, down: 0 };
-  if (!keepCam || !pl.cam || !pl.moved) fitCam({ x0: B0.x0 + 120 - FACE.w - 16, x1: B0.x1 - 120 + FACE.w + 16, y0: B0.y0 - bands.up, y1: B0.y1 + bands.down }); else applyCam();
+  if (!keepCam || !pl.cam || !pl.moved) fitCam(BF !== B0 ? { x0: BF.x0 + 120 - FACE.w - 16, x1: BF.x1 - 120 + FACE.w + 16, y0: BF.y0, y1: BF.y1, anchor: BF.anchor } : { x0: B0.x0 + 120 - FACE.w - 16, x1: B0.x1 - 120 + FACE.w + 16, y0: B0.y0 - bands.up, y1: B0.y1 + bands.down }); else applyCam();
   // the fit can land on another level (a large space opens on its areas): draw that one, once
   if (planeLevel() !== S.lvl && !(opts && opts.again)) { drawPlane(true, { ...(opts || {}), again: true }); return; }
   wirePlane();
@@ -1883,7 +1924,7 @@ function drawPlane(keepCam, opts){
 function planeAria(){ const c = PL.counts; const look = (c.lights.red || 0) + (c.lights.amber || 0); return `${PL.space.name}: ${plural(c.entities, 'entity', 'entities')}, ${plural(c.metrics, 'metric')}, ${plural(c.sources, 'source')}, ${plural(c.agents, 'agent')}; ${look ? plural(look, 'needs', 'need') + ' a look' : 'nothing needs a look'}`.replace(/(\d+) needs?/, (m, n) => n + (n === '1' ? ' needs' : ' need')); }
 function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
   let back = '', linksSvg = '', tiles = '', between = '', tiers = '';
-  const LY = layers();
+  const LY = layers(), lv = pl.lv || lyOverview(), outOf = (n) => !!lv.D && !lv.tileIn(n);
   // the words on a face: the name (15 px) where the face is widest, the counts (12 px) under it
   const fName = drawFont('--fs-read'), fTok = drawFont('--fs-small'), fSub = drawFont('--fs-small', TOKEN('--fw-normal')), w1 = faceW(-8, 7), w2 = faceW(11, 23);
   const faceWords = (name, line2, cls2) => `<text y="3" text-anchor="middle" class="lbl face">${esc(fitText(name, w1, fName))}</text>${line2 ? `<text y="20" text-anchor="middle" class="${cls2 || 'sub'} face">${esc(fitText(line2, w2, cls2 === 'tok' ? fTok : fSub))}</text>` : ''}`;
@@ -1917,7 +1958,12 @@ function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
     for (const f of L.frames) {
       const bx = f.cbox || f.box; const a = PL.areas.find(x => x.name === f.name) || { entities: 0, lights: {} }; const [x, y] = proj((bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2); const key = 'area:' + f.name; keys.push(key);
       const top = PL.entities.filter(e => e.area === f.name).slice(0, 3).map(e => e.icon);
-      tiles += `<g class="pl-item pl-areatile" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${f.name}: ${plural(a.entities, 'entity', 'entities')}, ${a.lights.red || 0} wrong, ${a.lights.amber || 0} to look at`)}" transform="translate(${x},${y})"><polygon points="0,-60 120,0 0,60 -120,0" class="top"/><polyline points="-120,0 0,-60 120,0" fill="none" stroke="${domainColor(f.name)}" stroke-width="4"/>${top.map((ic, i) => `<use href="#g-${ic}" x="${-46 + i * 32}" y="-30" width="28" height="28" style="color:${domainColor(f.name)}"/>`).join('')}<text y="18" text-anchor="middle" class="lbl big">${esc(f.name)}</text><text y="38" text-anchor="middle" class="sub cnt">${esc(plural(a.entities, 'entity', 'entities'))}${a.lights.red ? ' · ✗ ' + a.lights.red : ''}${a.lights.amber ? ' · ! ' + a.lights.amber : ''}</text></g>`;
+      // under the layers an area says its totals of what is shown: "40 guardrails"
+      const ba = lv.D ? (lv.D.by_area || {})[f.name] || [0, 0, 0, 0] : null;
+      const tot = ba ? [[LY.entities, ba[0], 'entity', 'entities'], [LY.guardrails, ba[1], 'guardrail'], [LY.actions, ba[2], 'action'], [LY.metrics, ba[3], 'metric']].filter(x => x[0] && x[1]).map(x => plural(x[1], x[2], x[3])).join(' · ') : '';
+      const cnt = ba ? tot || 'nothing shown here' : `${plural(a.entities, 'entity', 'entities')}${a.lights.red ? ' · ✗ ' + a.lights.red : ''}${a.lights.amber ? ' · ! ' + a.lights.amber : ''}`;
+      if (ba && !tot && pl.lv.s.hide) continue;
+      tiles += `<g class="pl-item pl-areatile${ba && !tot ? ' faint' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${f.name}: ${ba ? cnt : `${plural(a.entities, 'entity', 'entities')}, ${a.lights.red || 0} wrong, ${a.lights.amber || 0} to look at`}`)}" transform="translate(${x},${y})"><polygon points="0,-60 120,0 0,60 -120,0" class="top"/><polyline points="-120,0 0,-60 120,0" fill="none" stroke="${domainColor(f.name)}" stroke-width="4"/>${top.map((ic, i) => `<use href="#g-${ic}" x="${-46 + i * 32}" y="-30" width="28" height="28" style="color:${domainColor(f.name)}"/>`).join('')}<text y="18" text-anchor="middle" class="lbl big">${esc(f.name)}</text><text y="38" text-anchor="middle" class="sub cnt">${esc(fitText(cnt, 220, drawFont('--fs-small', TOKEN('--fw-normal'))))}</text></g>`;
     }
   }
   const pos = (n) => { const c = L.cells[n]; return c ? proj(c[0], c[1]) : null; };
@@ -1933,9 +1979,9 @@ function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
     return null;
   };
   if (S.lvl !== 'areas' && LY.links) for (const l of PL.links) {
-    const a = pos(l.from); if (!a || !shown.has(l.from)) continue;
+    const a = pos(l.from); if (!a || !shown.has(l.from) || outOf(l.from)) continue;
     if (l.missing) { linksSvg += `<g class="pl-link missing"><line x1="${a[0]}" y1="${a[1]}" x2="${a[0] + 70}" y2="${a[1] + 40}"/><text x="${a[0] + 74}" y="${a[1] + 50}" class="sub warnc">missing: ${esc(l.to)}</text></g>`; continue; }
-    const b = pos(l.to); if (!b || !shown.has(l.to)) continue;
+    const b = pos(l.to); if (!b || !shown.has(l.to) || outOf(l.to)) continue;
     const on = pl.sel === 'e:' + l.from || pl.sel === 'e:' + l.to;
     const text = `${l.name}${l.described ? '' : ' · no sentence'}`, at = on && labelled.has(l) ? placeLabel(a, b, text) : null;
     linksSvg += `<g class="pl-link${on ? ' on' : ''}${pl.sel && !on && pl.sel.startsWith('e:') ? ' dim' : ''}"><line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/><title>${esc(`${l.from} ${l.name} ${l.to} · ${l.cardinality || ''}`)}</title>${at ? `<text x="${at[0]}" y="${at[1]}" text-anchor="middle" class="sub ${l.described ? '' : 'warnc'}">${esc(text)}</text>` : ''}</g>`;
@@ -1944,7 +1990,7 @@ function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
   // "kind of": a thin dotted line from the kind to its parent, a hollow triangle at the parent's end
   let kindSvg = '';
   for (const k of (LY.kinds ? PL.kind_links || [] : [])) {
-    const a = pos(k.kind), b = pos(k.of); if (!a || !b || !shown.has(k.kind) || !shown.has(k.of)) continue;
+    const a = pos(k.kind), b = pos(k.of); if (!a || !b || !shown.has(k.kind) || !shown.has(k.of) || outOf(k.kind) || outOf(k.of)) continue;
     const on = pl.sel === 'e:' + k.kind || pl.sel === 'e:' + k.of;
     // drawn over the tiles, across the seam between them, so it shows even between neighbours
     const t0 = 0.3, t1 = 0.7, x1 = a[0] + (b[0] - a[0]) * t0, y1 = a[1] + (b[1] - a[1]) * t0 - 6, x2 = a[0] + (b[0] - a[0]) * t1, y2 = a[1] + (b[1] - a[1]) * t1 - 6;
@@ -1956,8 +2002,11 @@ function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
     const key = 'e:' + e.name; keys.push(key);
     const folded = (e.kinds || []).filter(k => !shown.has(k)).length;
     const col = domainColor(e.area);
-    // the counts the layers show: metrics, guardrails, actions; folded kinds always
-    const toks = [LY.metrics && e.metrics.length ? [`Σ${e.metrics.length}`, plural(e.metrics.length, 'metric')] : null, LY.guardrails && e.guardrails ? [`⛉${e.guardrails}`, plural(e.guardrails, 'guardrail')] : null, LY.actions && e.actions ? [`ϟ${e.actions}`, plural(e.actions, 'action')] : null, folded ? [`+${folded}`, plural(folded, 'kind') + ' folded in'] : null].filter(Boolean);
+    // the counts the layers show: metrics, guardrails, actions; folded kinds always. Under a narrowing they count what
+    // the server let through on this entity (its tiles), with the worst severity of its guardrails
+    const t = lv.D ? lv.T(e.name) || [0, 0, 0, 0, ''] : null;
+    const nm = t ? t[3] : e.metrics.length, ng = t ? t[1] : e.guardrails, na = t ? t[2] : e.actions, worst = t && LY.guardrails && ng ? t[4] : '';
+    const toks = [LY.metrics && nm ? [`Σ${nm}`, plural(nm, 'metric')] : null, LY.guardrails && ng ? [`⛉${ng}${worst && !(LY.metrics && nm) && !(LY.actions && na) ? ' · ' + (sevLabel[worst] || worst) : ''}`, plural(ng, 'guardrail') + (worst ? `, the worst ${sevLabel[worst] || worst}` : '')] : null, LY.actions && na ? [`ϟ${na}`, plural(na, 'action')] : null, folded && LY.entities ? [`+${folded}`, plural(folded, 'kind') + ' folded in'] : null].filter(Boolean);
     const tok = toks.map(t => t[0]).join(' ');
     const w = (PL.waiting || []).find(x => x.drawn && (x.nodes || []).some(n => n.name === e.name && n.status !== 'same' && n.status !== 'new') && (pl.waiting === 'all' || pl.waiting === x.id));
     const ov = pl.overlay && (pl.overlay.nodes || []).find(n => n.name === e.name && n.status !== 'same');
@@ -1965,9 +2014,10 @@ function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
     const ring = st === 'changed' ? '<polygon points="0,-53 106,0 0,53 -106,0" class="pl-ring amber"/>' : st === 'removed' ? '<polygon points="0,-53 106,0 0,53 -106,0" class="pl-ring red"/>' : '';
     const close = pl.cam && pl.cam.k >= 3 && pl.sel === key;
     // the second line: the counts; with none, what else is true of it
-    const line2 = close ? `${plural(e.fields, 'field')} · key ${e.key || '—'}` : tok || (e.extends ? 'kind of ' + labelOf(e.extends) : !e.has_data ? 'no data yet' : e.same_label ? e.name : '');
+    const line2 = close ? `${plural(e.fields, 'field')} · key ${e.key || '—'}` : tok || (!LY.entities ? '' : e.extends ? 'kind of ' + labelOf(e.extends) : !e.has_data ? 'no data yet' : e.same_label ? e.name : '');
     const tip = [e.label, e.same_label ? e.name : '', e.extends ? 'a kind of ' + labelOf(e.extends) : '', ...toks.map(t => t[1]), e.has_data ? '' : 'no data yet'].filter(Boolean).join(' · ');
-    return `<g class="pl-item tile${pl.sel === key ? ' sel' : ''}${dim(e.name)}${filt(e)}${st === 'removed' ? ' struck' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(ariaFor(e) + (st ? ` A waiting proposal would ${st === 'removed' ? 'remove' : 'change'} it.` : ''))}" transform="translate(${p[0]},${p[1]})"><title>${esc(tip)}</title>${ring}<g class="lift"><polygon points="-88,0 0,44 0,53 -88,9" class="side-l"/><polygon points="88,0 0,44 0,53 88,9" class="side-r"/><polygon points="${FACE_POLY}" class="top"/><polyline points="-88,0 0,-44 88,0" fill="none" stroke="${col}" stroke-width="3" stroke-linecap="round"/><use href="#g-${esc(e.icon)}" x="-9" y="-36" width="18" height="18" style="color:${col}"/>${badgeSvg(e.light, 54, -32)}${st === 'removed' ? badgeSvg('red', 54, -32) : ''}${faceWords(e.label, line2, tok && !close ? 'tok' : 'sub')}</g>${close ? `<g class="pl-open" transform="translate(0,76)"><rect x="-62" y="-12" width="124" height="22" rx="11"/><text y="3" text-anchor="middle">Open ${esc(cutTo(e.label, 12))} ›</text></g>` : ''}</g>`;
+    const out = filt(e), lyAria = lv.D ? (toks.length ? ' Shown on it: ' + toks.map(x => x[1]).join(', ') + '.' : '') + (out ? ' Outside the layers.' : '') : '';
+    return `<g class="pl-item tile${pl.sel === key ? ' sel' : ''}${dim(e.name)}${out}${LY.entities ? '' : ' outline'}${worst ? ' sev-' + worst : ''}${st === 'removed' ? ' struck' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(ariaFor(e) + lyAria + (st ? ` A waiting proposal would ${st === 'removed' ? 'remove' : 'change'} it.` : ''))}" transform="translate(${p[0]},${p[1]})"><title>${esc(tip)}</title>${ring}<g class="lift"><polygon points="-88,0 0,44 0,53 -88,9" class="side-l"/><polygon points="88,0 0,44 0,53 88,9" class="side-r"/><polygon points="${FACE_POLY}" class="top"/><polyline points="-88,0 0,-44 88,0" fill="none" stroke="${col}" stroke-width="3" stroke-linecap="round"/><use href="#g-${esc(e.icon)}" x="-9" y="-36" width="18" height="18" style="color:${col}"/>${badgeSvg(e.light, 54, -32)}${st === 'removed' ? badgeSvg('red', 54, -32) : ''}${faceWords(e.label, line2, tok && !close ? 'tok' : 'sub')}</g>${close ? `<g class="pl-open" transform="translate(0,76)"><rect x="-62" y="-12" width="124" height="22" rx="11"/><text y="3" text-anchor="middle">Open ${esc(cutTo(e.label, 12))} ›</text></g>` : ''}</g>`;
   };
   for (const e of S.list.slice().sort((a, b) => { const pa = pos(a.name) || [0, 0], pb = pos(b.name) || [0, 0]; return pa[1] - pb[1]; })) tiles += tile(e);
   for (const f of S.folds) {
@@ -1979,14 +2029,20 @@ function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
     const p = proj(g.cell[0], g.cell[1]), key = 'g:' + g.w.id + ':' + g.n.name; keys.push(key);
     tiles += `<g class="pl-item ghost${pl.sel === key ? ' sel' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${labelOf(g.n.name)}: new, waiting for review from ${g.w.agent || 'an agent'}`)}" transform="translate(${p[0]},${p[1]})"><title>${esc(labelOf(g.n.name) + ' · new, waiting for review')}</title><polygon points="${FACE_POLY}" class="top"/>${badgeSvg('amber', 54, -32, g.w.monogram || 'A')}${faceWords(labelOf(g.n.name), 'waiting')}</g>`;
   }
+  // the layers hide everything: the plate says so instead of showing nothing
+  if (lv.D && lv.s.hide && !S.list.length && S.lvl !== 'areas' && PL.entities.length) tiles += `<text x="${(B0.x0 + B0.x1) / 2}" y="${(B0.y0 + B0.y1) / 2}" text-anchor="middle" class="lbl">Nothing in these layers</text>`;
   if (empty) { keys.push('first'); tiles += `<g class="pl-item ghost first" data-key="first" role="button" tabindex="-1" aria-label="Your first entity: add one" transform="translate(0,0)"><title>Your first entity: add one</title><polygon points="${FACE_POLY}" class="top"/><use href="#g-plus" x="-10" y="-37" width="20" height="20" class="pl-glyph-faint"/>${faceWords('First entity', 'add one')}</g>`; }
   if (PL.entities.length === 1 && S.lvl === 'all') { const a = pos(PL.entities[0].name), b = proj(1, 0); tiles = `<g class="pl-next" aria-hidden="true"><line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/><polygon points="${b[0]},${b[1] - 44} ${b[0] + 88},${b[1]} ${b[0]},${b[1] + 44} ${b[0] - 88},${b[1]}"/><text x="${b[0]}" y="${b[1] + 4}" text-anchor="middle" class="sub">your next entity</text><text x="${b[0]}" y="${b[1] - 50}" text-anchor="middle" class="sub">links show here</text></g>` + tiles; }
+  // under a narrowing: agents have no area, owner or grade; sources show as far as they pass
+  const srcList = lv.D && lv.D.sources ? PL.sources.filter(x => lv.D.sources.includes(x.name)) : PL.sources;
+  if (lv.D && lv.D.why && lv.D.why.agent) LY.agents = false;
+  if (lv.D && !srcList.length) LY.sources = false;
   // the tiers: agents above, sources below, chips spaced so none overlap
   const top = B0.y0 - 120, bottom = B0.y1 + 90;
   const spread = (items, y, w) => { items.sort((a, b) => a.x - b.x); let last = -Infinity; items.forEach(it => { it.x = Math.max(it.x, last + w); last = it.x; it.y = y; }); const mid = (B0.x0 + B0.x1) / 2; const span = items.length ? items[items.length - 1].x - items[0].x : 0; const shift = items.length && items.every(it => it.fixed === false) ? mid - (items[0].x + span / 2) : 0; items.forEach(it => { it.x += shift; }); return items; };
   const width = B0.x1 - B0.x0;
   const ags = spread(PL.agents.slice(0, 12).map((a, i, all) => ({ a, x: B0.x0 + (i + .5) * width / Math.max(1, all.length), fixed: false })), top, 190);
-  const srcs = spread(PL.sources.slice(0, 12).map(s => { const xs = s.entities.map(n => pos(n)).filter(Boolean).map(p => p[0]); return { s, x: xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : (B0.x0 + B0.x1) / 2, fixed: true }; }), bottom, 200);
+  const srcs = spread(srcList.slice(0, 12).map(s => { const xs = s.entities.map(n => pos(n)).filter(Boolean).map(p => p[0]); return { s, x: xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : (B0.x0 + B0.x1) / 2, fixed: true }; }), bottom, 200);
   // a band wider than the plate goes into rows, so it never runs past the drawing's edge; its name sits on a line of its own
   // the bands keep to the tiles' own width (B0 pads the cells by 120; a face is 88 wide), so the opening view shows them whole
   const bx0 = B0.x0 + 120 - FACE.w, bx1 = B0.x1 - 120 + FACE.w;
@@ -2018,7 +2074,7 @@ function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
     tiers += `<g class="pl-item chip${pl.sel === key ? ' sel' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${s.name}, source: ${s.words}. ${s.entities.length ? 'Rows of ' + s.entities.join(', ') : 'Not used yet'}.${s.light !== 'none' ? ' ' + cap(LIGHTS[s.light][1]) + '.' : ''}`)}" transform="translate(${it.x},${it.y})"><circle r="15" class="srcc"/><use href="#g-${esc(s.icon)}" x="-10" y="-10" width="20" height="20" class="pl-glyph-faint"/>${badgeSvg(s.light, 12, -12)}<text x="22" y="-2" class="lbl">${esc(fitText(s.name, 160, fName))}</text><text x="22" y="13" class="sub">${esc(fitText(s.entities.length ? s.words : 'not used yet', 160, fSub))}</text></g>`;
     for (const n of s.entities) { const p = pos(n); if (!p || !shown.has(n)) continue; between += `<g class="pl-between${pl.sel === key || pl.sel === 'e:' + n ? ' on' : ''}"><line x1="${it.x}" y1="${it.y - 16}" x2="${p[0]}" y2="${p[1] + 53}"/><title>rows come from ${esc(s.name)}</title></g>`; }
   }
-  const loose = PL.metrics.filter(m => !m.entities.length);
+  const loose = lv.D ? [] : PL.metrics.filter(m => !m.entities.length);
   if (LY.metrics && loose.length) { const key = 'loose'; keys.push(key); const x = (B0.x0 + B0.x1) / 2 - 120, y = LY.sources ? bottom + srcRows * 44 + 20 : bottom; pl.bands.down = Math.max(pl.bands.down, y - bottom + 80); tiers += `<g class="pl-item chip" data-key="loose" role="button" tabindex="-1" aria-label="${esc(plural(loose.length, 'metric') + ' not tied to an entity')}" transform="translate(${x},${y})"><text x="0" y="5" class="lbl">Σ ${esc(plural(loose.length, 'metric') + ' not tied to an entity')}</text></g>`; }
   return back + between + linksSvg + tiers + tiles + kindSvg;
 }
@@ -2067,6 +2123,9 @@ function selectItem(key, opts){
 }
 function openItem(key){
   if (!key) return;
+  if (key.startsWith('c:')) { go('rules', key.slice(2)); return; }
+  if (key.startsWith('x:')) { go('actions', key.slice(2)); return; }
+  if (key.startsWith('l:')) { ui.typeTab = 'links'; go('entities', key.slice(2).split('.')[0]); return; }
   if (key.startsWith('e:')) go('entities', key.slice(2)); else if (key.startsWith('m:') || key === 'loose') go('logic'); else if (key.startsWith('s:')) go('sources'); else if (key.startsWith('a:')) go(agOf(key.slice(2)) && agOf(key.slice(2)).seen === 'connection' ? 'settings' : 'agents'); else if (key.startsWith('g:')) go('review', key.split(':')[1]);
 }
 function wirePlane(){
@@ -2131,55 +2190,348 @@ function planeFind(q){
 }
 function planeGo(i){ const h = pl.hits[i || 0]; if (!h) return; pl.find = ''; const f = $('pl-find'); if (f) f.value = ''; const el = $('pl-hits'); if (el) el.innerHTML = ''; const n = h.key.startsWith('e:') ? h.key.slice(2) : null; if (n) { prefs(); pl.forceShow = n; } selectItem(h.key, { fly: true }); }
 // --- the bar, the legend, the card, the list ---
-// ---------- layers (design system Part 9): one show/hide list for both drawings, kept per space in this browser ----------
+// ---------- layers (readiness WP 6, design system Part 9): one control, one state, three views ----------
+// Show is the kinds of thing; Narrow to is area, kind of, owner, grade and light. The choice is kept per space in
+// this browser and carried in the page link (#home?show=guardrails&area=Baggage&grade=not_accepted). Counts,
+// choices and the Overview's tiles come from the server (/api/layers), which narrows with the same code as
+// /api/list and MCP's list (Ontology::select): a view a person saves is a question an agent can ask.
 const LAYERS = {
-  overview: [['links', 'Links'], ['areas', 'Areas'], ['kinds', 'Kinds'], ['metrics', 'Metrics'], ['guardrails', 'Guardrails'], ['actions', 'Actions'], ['agents', 'Agents'], ['sources', 'Sources']],
-  graph: [['links', 'Links'], ['metrics', 'Metrics'], ['functions', 'Functions'], ['guardrails', 'Guardrails'], ['actions', 'Actions'], ['sources', 'Sources'], ['kinds', 'Kinds']]
+  overview: [['entities', 'Entities'], ['guardrails', 'Guardrails'], ['links', 'Links'], ['areas', 'Areas'], ['kinds', 'Kinds'], ['metrics', 'Metrics'], ['actions', 'Actions'], ['sources', 'Sources'], ['agents', 'Agents']],
+  graph: [['entities', 'Entities'], ['guardrails', 'Guardrails'], ['links', 'Links'], ['kinds', 'Kinds'], ['metrics', 'Metrics'], ['functions', 'Functions'], ['actions', 'Actions'], ['sources', 'Sources']],
+  list: [['entities', 'Entities'], ['guardrails', 'Guardrails'], ['links', 'Links'], ['metrics', 'Metrics'], ['actions', 'Actions'], ['sources', 'Sources'], ['agents', 'Agents']]
 };
+const LY_KEYS = ['entities', 'guardrails', 'links', 'areas', 'kinds', 'metrics', 'functions', 'actions', 'sources', 'agents'];
+// a layer's kind of thing as the server names it (areas and kinds are drawn, not listed)
+const LY_KIND = { entities: 'entity', guardrails: 'guardrail', links: 'link', metrics: 'metric', functions: 'function', actions: 'action', sources: 'source', agents: 'agent' };
+const LY_NARROW = ['area', 'kind_of', 'owner', 'grade', 'light', 'changed'];
+const LY_GRADES = [['', 'any'], ['not_accepted', 'not yet accepted'], ['accepted', 'accepted'], ['checked', 'checked']];
+const LY_LIGHT = { look: 'needs a look', red: 'wrong', amber: 'to look at', green: 'a person stands behind it' };
+// the four views that ship (Part 5): a view is the same words as a link
+const LY_VIEWS = [['everything', 'Everything', ''], ['guardrails', 'Guardrails only', 'show=guardrails'], ['look', 'Needs a look', 'light=look'], ['week', 'Changed this week', 'changed=week']];
 const layersKey = () => 'lorefile-layers:' + (SPACE || 'space');
-// what is shown: everything, except agents nobody has used yet and sources a space doesn't have, until the person says otherwise
-function layers(){
-  const on = { links: true, areas: true, kinds: true, metrics: true, functions: true, guardrails: true, actions: true, sources: true, agents: true };
+const viewsKey = () => 'lorefile-views:' + (SPACE || 'space');
+const LY = { open: false, data: null, dataKey: '', seq: 0, graph: null, graphKey: '', gseq: 0, err: '', M: null, naming: false };
+// what shows until someone changes it: everything, except agents nobody has used yet and sources a space doesn't have
+function lyDefaults(){
+  const on = { entities: true, links: true, areas: true, kinds: true, metrics: true, functions: true, guardrails: true, actions: true, sources: true, agents: true };
   const old = store('lorefile-graph-show', null);   // the Graph's old Show boxes carry over
   if (old) { on.links = old.links !== false; ['metrics', 'functions', 'guardrails', 'actions'].forEach(k => { on[k] = old.logic !== false; }); on.kinds = on.sources = old.family !== false; }
   if (PL) { on.agents = PL.agents.some(a => a.seen !== 'connection' || a.last_used || a.waiting); if (!PL.sources.length) on.sources = false; }
-  return Object.assign(on, store(layersKey(), {}) || {});
+  return on;
 }
-function layerCounts(drawing, M){
-  if (drawing === 'graph' && M) return { links: M.out.length + M.inn.length, metrics: M.metrics.length, functions: M.fns.length, guardrails: M.guards.length, actions: M.acts.length, sources: M.e.source || M.e.where ? 1 : 0, kinds: (M.parent ? 1 : 0) + M.kinds.length };
-  return { links: nLinks(), areas: PL.areas.length, kinds: (PL.kind_links || []).length, metrics: PL.metrics.length, guardrails: PAGED() ? PCOUNT('guardrails') : (O.constraints || []).length, actions: PAGED() ? PCOUNT('actions') : (O.actions || []).length, agents: PL.agents.length, sources: PL.sources.length };
+// the kept choice: { v: 2, show: { only the layers someone changed }, area, kind_of, owner, grade, light, changed, hide }
+function lyKept(){ const k = store(layersKey(), {}) || {}; return k.v === 2 ? k : { v: 2, show: k }; }   // the first version kept the show list alone
+function layers(){ return Object.assign(lyDefaults(), lyKept().show || {}); }
+function lyState(){ const k = lyKept(); return { show: layers(), area: k.area || '', kind_of: k.kind_of || '', owner: k.owner || '', grade: k.grade || '', light: k.light || '', changed: !!k.changed, hide: !!k.hide }; }
+const lyNarrowed = (s) => { s = s || lyState(); return LY_NARROW.some(k => !!s[k]); };
+// the Overview asks the server for its tiles when something narrows, or when entities are not shown
+const lyLayered = (s) => { s = s || lyState(); return lyNarrowed(s) || !s.show.entities; };
+const lyLightIn = (l, want) => want === 'look' ? l === 'red' || l === 'amber' : l === want;
+// the narrowing as the server reads it: the same words as MCP's list, plus light and changed
+function lyParams(s){ s = s || lyState(); const q = new URLSearchParams(); for (const f of ['area', 'kind_of', 'owner', 'grade', 'light']) if (s[f]) q.set(f, s[f]); if (s.changed) q.set('changed', '1'); return q.toString(); }
+const lyAmp = (s) => { const p = lyParams(s); return p ? '&' + p : ''; };
+const lyKinds = (view, s) => { s = s || lyState(); return LAYERS[view].map(([k]) => k).filter(k => s.show[k] && LY_KIND[k]).map(k => LY_KIND[k]); };
+// the choice as words for the address: `show` only when it differs from what shows by default, or for a link to send
+function lyQuery(s, all){
+  s = s || lyState(); const q = new URLSearchParams(), d = lyDefaults();
+  if (all || LY_KEYS.some(k => !!s.show[k] !== !!d[k])) q.set('show', LY_KEYS.filter(k => s.show[k]).join(',') || 'none');
+  for (const f of ['area', 'kind_of', 'owner', 'grade', 'light']) if (s[f]) q.set(f, s[f]);
+  if (s.changed) q.set('changed', 'week');
+  if (s.hide) q.set('hide', '1');
+  return q.toString().replace(/%2C/g, ',').replace(/%2F/g, '/');
 }
-let LY_OPEN = false;
+// a link's words become the choice (and are kept, as any other choice); false when the words say nothing about layers
+function lyFromQuery(qs){
+  const q = new URLSearchParams(qs || '');
+  if (![...q.keys()].some(k => k === 'show' || k === 'hide' || LY_NARROW.includes(k))) return false;
+  const k = { v: 2, show: {} };
+  if (q.has('show')) { const on = new Set(q.get('show').split(',').map(x => x.trim())); LY_KEYS.forEach(x => { k.show[x] = on.has(x); }); }
+  for (const f of ['area', 'kind_of', 'owner', 'grade', 'light']) if (q.get(f)) k[f] = q.get(f);
+  if (q.get('changed')) k.changed = true;
+  if (q.get('hide') === '1') k.hide = true;
+  keep(layersKey(), k); lyForget(); return true;
+}
+// the address says the choice while a Home screen shows it, so the address bar is a link too
+function lyBase(){ return route.screen === 'graph' ? 'graph' + (route.arg ? '/' + encodeURIComponent(route.arg) : '') : graphTab() ? 'graph/' + encodeURIComponent(route.arg || GR.centre || '') : route.screen === 'list' ? 'list' : 'home'; }
+function lySyncAddress(){
+  if (!HOME_SCREENS.includes(route.screen)) return;
+  const raw = location.hash.slice(1), base = raw.split('?')[0], q = lyQuery();
+  const want = '#' + base + (q ? '?' + q : '');
+  if (location.hash !== want) try { history.replaceState(history.state, '', want); } catch (e) {}
+}
+function lyForget(){ LY.data = null; LY.dataKey = ''; LY.graph = null; LY.graphKey = ''; LY.err = ''; LY.errKey = ''; }
+function lySet(patch, focus){
+  const k = lyKept();
+  if (patch.show) k.show = Object.assign(k.show || {}, patch.show);
+  for (const f of [...LY_NARROW, 'hide']) if (f in patch) k[f] = patch[f];
+  keep(layersKey(), k); lyForget(); lyRedraw(focus);
+}
+// "only" means only, on every view: every other layer goes off; what narrows stays
+function layersOnly(k){ lySet({ show: Object.fromEntries(LY_KEYS.map(x => [x, x === k])) }, `[data-ly="${k}"]`); }
+function lyApply(q, focus){ keep(layersKey(), { v: 2, show: {} }); if (q) lyFromQuery(q); lyForget(); lyRedraw(focus); }
+function lyApplyView(v){
+  const shipped = LY_VIEWS.find(x => x[0] === v); if (shipped) { lyApply(shipped[2], '#ly-view'); return; }
+  const saved = (store(viewsKey(), []) || []).find(x => 's:' + x.name === v); if (saved) lyApply(saved.q, '#ly-view');
+}
+const lyViewNow = () => { const q = lyQuery(lyState()); const sh = LY_VIEWS.find(x => lyQuery(lyStateOf(x[2])) === q); if (sh) return sh[0]; const sv = (store(viewsKey(), []) || []).find(x => lyQuery(lyStateOf(x.q)) === q); return sv ? 's:' + sv.name : ''; };
+function lyStateOf(qs){ const q = new URLSearchParams(qs || ''), d = lyDefaults(); const show = q.has('show') ? Object.fromEntries(LY_KEYS.map(x => [x, q.get('show').split(',').includes(x)])) : d; return { show, area: q.get('area') || '', kind_of: q.get('kind_of') || '', owner: q.get('owner') || '', grade: q.get('grade') || '', light: q.get('light') || '', changed: !!q.get('changed'), hide: q.get('hide') === '1' }; }
+function lySaveView(){
+  const box = $('ly-name'); if (!box) { LY.naming = true; lyRefreshCtl('#ly-name'); return; }
+  const name = box.value.trim().slice(0, 60); if (!name) { box.focus(); return; }
+  const list = (store(viewsKey(), []) || []).filter(x => x.name !== name); list.push({ name, q: lyQuery(lyState(), true) }); keep(viewsKey(), list);
+  LY.naming = false; announce(`Saved the view ${name} in this browser`); lyRefreshCtl('#ly-view');
+}
+function lyForgetView(){ const v = lyViewNow(); if (!v.startsWith('s:')) return; keep(viewsKey(), (store(viewsKey(), []) || []).filter(x => 's:' + x.name !== v)); lyRefreshCtl('#ly-view'); }
+function lyCopy(){ const url = location.origin + location.pathname + '#' + lyBase() + '?' + lyQuery(lyState(), true); copyText(url); }
+// which view is on screen, for its list of layers
+const lyView = () => pl.overlay ? 'graph' : route.screen === 'list' || (tier() === 'phone' && route.screen === 'home' && !ui.phoneDrawing) ? 'list' : (route.screen === 'graph' || graphTab()) ? 'graph' : 'overview';
+const lyKey = (view, s) => [PL && PL.version, view, lyKinds(view, s).join(','), lyParams(s)].join('|');
+const lyData = (view) => { const s = lyState(); return LY.dataKey === lyKey(view, s) ? LY.data : null; };
+// the counts, the choices and (on the Overview) the tiles for the choice, from the server; null while it is on its way
+async function lyFetch(view){
+  const s = lyState(), key = lyKey(view, s);
+  if (LY.dataKey === key && LY.data) return LY.data;
+  if (LY.asking === key || LY.errKey === key) return null;
+  LY.asking = key; const seq = ++LY.seq;
+  let r = null; try { r = await api(B + '/api/layers?show=' + encodeURIComponent(lyKinds(view, s).join(',')) + (view === 'overview' ? '&tiles=1' : '') + lyAmp(s)); } catch (e) { r = { error: "the server did not answer" }; }
+  if (LY.asking === key) LY.asking = '';
+  if (seq !== LY.seq) return null;
+  if (r && !r.error) { LY.data = r; LY.dataKey = key; LY.err = ''; LY.errKey = ''; } else { LY.data = null; LY.dataKey = ''; LY.err = (r && r.error) || "couldn't narrow"; LY.errKey = key; lyLine(); }
+  return LY.data;
+}
+// the Graph: what around its centre the narrowing keeps (names per kind, about the centre)
+async function lyGraphFetch(centre){
+  const s = lyState(); if (!lyNarrowed(s) || !centre) return null;
+  const kinds = [...new Set(['entity', ...lyKinds('graph', s)])], key = [PL && PL.version, centre, kinds.join(','), lyParams(s)].join('|');
+  if (LY.graphKey === key) return LY.graph;
+  const seq = ++LY.gseq;
+  let r = null; try { r = await api(B + '/api/layers?names=1&about=' + encodeURIComponent(centre) + '&show=' + encodeURIComponent(kinds.join(',')) + lyAmp(s)); } catch (e) {}
+  if (seq !== LY.gseq) return LY.graph;
+  LY.graph = r && !r.error ? r : null; LY.graphKey = key; if (r && r.error) LY.err = r.error;
+  return LY.graph;
+}
+function lyGraphNames(){
+  const s = lyState(), G = lyNarrowed(s) ? LY.graph : null;
+  if (!G || !G.names) return { on: false, has: () => true };
+  const sets = {}; for (const [k, v] of Object.entries(G.names)) sets[k] = new Set(v);
+  return { on: true, s, has: (k, n) => sets[k] ? sets[k].has(n) : !G.why || !G.why[k] };
+}
+// what a model of the Graph keeps under the narrowing: out of it is dimmed, or gone with "Hide instead of dim"
+function lyNarrowModel(M, GN, hide){
+  if (!GN || !GN.on || !M) return M;
+  const keepOrDim = (list, ok) => hide ? list.filter(ok) : list.map(x => ok(x) ? x : { ...x, dim: true });
+  const linkOk = (b, r) => GN.has('link', (r.dir === 'out' ? (r.from || M.e.name) : b.other) + '.' + r.name);
+  const boxes = (bs) => {
+    const out = [];
+    for (const b of bs) {
+      const labels = b.labels.map(r => linkOk(b, r) ? r : { ...r, dim: true });
+      const anyIn = labels.some(r => !r.dim), entOk = b.self || !GN.s.show.entities || GN.has('entity', b.other);
+      if (hide && (!anyIn || !entOk)) continue;
+      out.push({ ...b, labels: hide ? labels.filter(r => !r.dim) : labels, dim: !anyIn || !entOk });
+    }
+    return out;
+  };
+  return { ...M, out: boxes(M.out), inn: boxes(M.inn), metrics: keepOrDim(M.metrics, m => GN.has('metric', m.name)), fns: keepOrDim(M.fns, f => GN.has('function', f.name)), guards: keepOrDim(M.guards, c => GN.has('guardrail', c.id)), acts: keepOrDim(M.acts, a => GN.has('action', a.action || a.name)), narrowed: true };
+}
+// the Overview under the layers: which tiles are in, and what each one counts
+function lyOverview(){
+  const s = lyState(), layered = lyLayered(s), D = layered ? lyData('overview') : null;
+  const T = (n) => D && D.tiles ? D.tiles[n] || null : null;
+  const lit = (n) => { const t = T(n); return !!t && ((s.show.guardrails && t[1] > 0) || (s.show.actions && t[2] > 0) || (s.show.metrics && t[3] > 0)); };
+  const tileIn = (n) => !D ? true : s.show.entities ? !!(T(n) && T(n)[0]) : lit(n);
+  return { s, layered, D, T, tileIn, waiting: layered && !D };
+}
+// the words for what narrows: "in Baggage · not yet accepted"
+function lyNarrowWords(s){
+  s = s || lyState(); const out = [];
+  if (s.area) out.push('in ' + s.area);
+  if (s.kind_of) out.push('kinds of ' + labelOf(s.kind_of));
+  if (s.owner) out.push('owned by ' + s.owner);
+  if (s.grade) out.push((LY_GRADES.find(g => g[0] === s.grade) || ['', s.grade])[1]);
+  if (s.light) out.push(LY_LIGHT[s.light] || s.light);
+  if (s.changed) out.push('changed this week');
+  return out;
+}
+// the count of each layer: narrowed by the others when something narrows (from the server), else the whole space's
+function lyCounts(view, M, s){
+  s = s || lyState();
+  const nar = lyNarrowed(s), D = lyData(view), out = {}, of = {}, why = {};
+  const total = { entities: nEnt(), links: nLinks(), areas: PL.areas.length, kinds: (PL.kind_links || []).length, metrics: PL.metrics.length, guardrails: PAGED() ? PCOUNT('guardrails') : (O.constraints || []).length, actions: PAGED() ? PCOUNT('actions') : (O.actions || []).length, agents: PL.agents.length, sources: PL.sources.length, functions: PAGED() ? PCOUNT('functions') : (O.functions || []).length };
+  if (view === 'graph' && M) {
+    const G = nar ? LY.graph : null;
+    const local = { entities: M.out.length + M.inn.length, links: M.out.reduce((n, b) => n + b.labels.length, 0) + M.inn.reduce((n, b) => n + b.labels.length, 0), metrics: M.metrics.length, functions: M.fns.length, guardrails: M.guards.length, actions: M.acts.length, sources: M.e.source || M.e.where ? 1 : 0, kinds: (M.parent ? 1 : 0) + M.kinds.length };
+    for (const [k] of LAYERS.graph) { of[k] = local[k]; out[k] = G && G.counts && LY_KIND[k] && G.counts[LY_KIND[k]] !== undefined ? Math.min(G.counts[LY_KIND[k]], local[k]) : local[k]; if (G && G.why && LY_KIND[k] && G.why[LY_KIND[k]]) why[k] = G.why[LY_KIND[k]]; }
+    return { n: out, of, why };
+  }
+  for (const k of LY_KEYS) {
+    of[k] = total[k];
+    const kind = k === 'areas' ? 'area' : k === 'kinds' ? 'kinds' : LY_KIND[k];
+    out[k] = nar && D && D.counts && D.counts[kind] !== undefined ? D.counts[kind] : nar ? null : total[k];
+    if (nar && D && D.why && D.why[kind]) why[k] = D.why[kind];
+  }
+  return { n: out, of, why };
+}
+const lyNum = (n) => n === null || n === undefined ? '…' : Number(n).toLocaleString('en');
+// the areas as two levels: a top area and its sub-areas ("Airside / Stands"), counted with the other filters on
+function lyAreaTree(D){
+  const rows = D && D.areas ? D.areas : PL.areas.map(a => [a.name, a.entities, a.parent]);
+  const tops = new Map();
+  for (const [name, c, parent] of rows) {
+    const top = parent || (String(name).includes(' / ') ? String(name).split(' / ')[0] : name);
+    const t = tops.get(top) || { name: top, count: 0, subs: [] }; t.count += c || 0;
+    if (top !== name) t.subs.push([name, c || 0]);
+    tops.set(top, t);
+  }
+  return [...tops.values()];
+}
+function lyOptions(list, cur, anyWord){
+  const has = list.some(([n]) => n === cur);
+  return `<option value="" ${cur ? '' : 'selected'}>${esc(anyWord || 'any')}</option>${cur && !has ? `<option value="${esc(cur)}" selected>${esc(cur)}</option>` : ''}${list.map(([n, c]) => `<option value="${esc(n)}" ${n === cur ? 'selected' : ''}>${esc(n)}${c !== undefined && c !== null ? ' · ' + lyNum(c) : ''}</option>`).join('')}`;
+}
 function layersCtl(drawing, M){
-  const on = layers(), n = layerCounts(drawing, M), list = LAYERS[drawing], shownN = list.filter(([k]) => on[k]).length;
-  const row = ([k, t]) => `<div class="ly-row"><label class="chk"><input type="checkbox" data-ly="${k}" ${on[k] ? 'checked' : ''} onchange="setLayer(${jq(k)},this.checked)"> ${t}</label><span class="hint ly-n">${n[k] || 0}</span><button type="button" class="lnk ly-only" onclick="layersOnly(${jq(k)})" aria-label="Show only ${t.toLowerCase()}">only</button></div>`;
-  return `<details class="layers" id="layers" ${LY_OPEN ? 'open' : ''} ontoggle="layersToggled(this)"><summary aria-label="Layers: ${shownN} of ${list.length} shown">${icon('layers', 'sm')}<span>Layers</span><span class="hint">${shownN === list.length ? 'all' : shownN + ' of ' + list.length}</span></summary><div class="layers-pop" role="group" aria-labelledby="ly-h"><div class="ly-h" id="ly-h">Show on the drawing</div>${list.map(row).join('')}<div class="ly-foot"><button type="button" class="lnk" onclick="layersAll(${jq(drawing)})">Show all</button><span class="hint">kept for this space, in this browser</span></div></div></details>`;
+  const view = drawing === 'graph' ? 'graph' : drawing === 'list' ? 'list' : 'overview';
+  if (M) LY.M = M;
+  const s = lyState(), list = LAYERS[view], shownN = list.filter(([k]) => s.show[k]).length, nar = lyNarrowed(s);
+  const C = lyCounts(view, M || LY.M, s), D = lyData(view);
+  // the head: "3 of 9 · 212 of 1,512 entities"
+  const main = (s.show.entities ? 'entities' : list.map(([k]) => k).find(k => s.show[k] && LY_KIND[k])) || 'entities', mainT = (list.find(([k]) => k === main) || ['', 'Entities'])[1].toLowerCase();
+  const sum = `${shownN} of ${list.length}` + (view === 'graph' ? '' : ` · ${nar && C.n[main] !== null ? lyNum(C.n[main]) + ' of ' : ''}${lyNum(C.of[main])} ${mainT}`);
+  const row = ([k, t]) => { const n = C.n[k], why = C.why[k]; return `<div class="ly-row"><label class="chk"><input type="checkbox" data-ly="${k}" ${s.show[k] ? 'checked' : ''} onchange="lySet({show:{${k}:this.checked}},'[data-ly=${k}]')"> ${t}</label><span class="hint ly-n" ${why ? `title="${esc(why)}"` : ''}>${why ? `—<span class="sr"> none: ${esc(why)}</span>` : lyNum(n)}</span><button type="button" class="lnk ly-only" onclick="layersOnly(${jq(k)})" aria-label="Show only ${t.toLowerCase()}">only</button></div>`; };
+  // Narrow to: area (and sub-area), kind of, owner, grade, light
+  const tree = lyAreaTree(D), curTop = s.area ? String(s.area).split(' / ')[0] : '', topNode = tree.find(t => t.name === curTop);
+  const areaSel = `<select id="ly-area" aria-label="Area" onchange="lySet({area:this.value},'#ly-area')">${lyOptions(tree.map(t => [t.name, D ? t.count : undefined]), curTop)}</select>${topNode && topNode.subs.length ? `<select id="ly-sub" aria-label="Sub-area of ${esc(curTop)}" onchange="lySet({area:this.value||${jq(curTop)}},'#ly-sub')"><option value="">all of ${esc(curTop)}</option>${topNode.subs.map(([n, c]) => `<option value="${esc(n)}" ${n === s.area ? 'selected' : ''}>${esc(n.slice(curTop.length + 3))}${D ? ' · ' + lyNum(c) : ''}</option>`).join('')}</select>` : ''}`;
+  const kindSel = `<select id="ly-kind" aria-label="Kind of" onchange="lySet({kind_of:this.value},'#ly-kind')">${lyOptions(D ? D.parents : (PL.kind_links || []).map(k => k.of).filter((x, i, a) => a.indexOf(x) === i).sort().map(n => [n]), s.kind_of)}</select>`;
+  const ownerSel = `<select id="ly-owner" aria-label="Owner" onchange="lySet({owner:this.value},'#ly-owner')">${lyOptions(D ? D.owners : [], s.owner)}</select>`;
+  const grades = LY_GRADES.map(([v, t]) => `<label class="chk"><input type="radio" name="ly-grade" value="${v}" ${s.grade === v ? 'checked' : ''} onchange="lySet({grade:this.value},'[name=ly-grade][value=&quot;${v}&quot;]')"> ${t}</label>`).join('');
+  const lights = `<label class="chk"><input type="checkbox" id="ly-look" ${s.light === 'look' ? 'checked' : ''} onchange="lySet({light:this.checked?'look':''},'#ly-look')"> needs a look</label><label class="chk"><input type="checkbox" id="ly-week" ${s.changed ? 'checked' : ''} onchange="lySet({changed:this.checked},'#ly-week')"> changed this week</label>${s.light && s.light !== 'look' ? `<span class="hint">only “${esc(LY_LIGHT[s.light] || s.light)}” · <button type="button" class="lnk" onclick="lySet({light:''},'#ly-look')">clear</button></span>` : ''}`;
+  const hide = view === 'list' ? '' : `<label class="chk ly-hide"><input type="checkbox" id="ly-hide" ${s.hide ? 'checked' : ''} onchange="lySet({hide:this.checked},'#ly-hide')"> Hide instead of dim</label>`;
+  const saved = store(viewsKey(), []) || [], now = lyViewNow();
+  const views = `<select id="ly-view" aria-label="Views" onchange="if(this.value)lyApplyView(this.value)"><option value="" ${now ? '' : 'selected'}>${now ? '' : 'This choice'}</option>${LY_VIEWS.map(([v, t]) => `<option value="${v}" ${now === v ? 'selected' : ''}>${t}</option>`).join('')}${saved.length ? `<optgroup label="Saved in this browser">${saved.map(x => `<option value="${esc('s:' + x.name)}" ${now === 's:' + x.name ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</optgroup>` : ''}</select>`;
+  const naming = LY.naming ? `<span class="ly-name"><input id="ly-name" maxlength="60" placeholder="A name for this view" aria-label="A name for this view" onkeydown="if(event.key==='Enter'){event.preventDefault();lySaveView()}"><button type="button" class="small primary" onclick="lySaveView()">Save</button><button type="button" class="small" onclick="LY.naming=false;lyRefreshCtl('#ly-view')">Cancel</button></span>` : `<button type="button" class="small" onclick="lySaveView()">Save this view</button>`;
+  const err = LY.err ? `<div class="hint warnc">${esc(cap(LY.err))}</div>` : '';
+  const label = `Layers: ${shownN} of ${list.length} shown${nar ? ', narrowed ' + lyNarrowWords(s).join(', ') : ''}. Opens with F.`;
+  return `<details class="layers${nar ? ' narrowed' : ''}" id="layers" ${LY.open ? 'open' : ''} ontoggle="layersToggled(this)"><summary aria-label="${esc(label)}" title="Layers (F)">${icon('layers', 'sm')}<span>Layers</span><span class="hint">${shownN === list.length && !nar ? 'all' : shownN + ' of ' + list.length}</span>${nar ? '<span class="ly-dot" aria-hidden="true"></span>' : ''}</summary><div class="layers-pop" role="group" aria-labelledby="ly-h">
+    <div class="ly-top"><span class="ly-h" id="ly-h">Layers</span><span class="hint ly-sum">${esc(sum)}</span></div>
+    <div class="ly-sec" role="group" aria-labelledby="ly-show"><div class="ly-h" id="ly-show">Show</div><div class="ly-grid">${list.map(row).join('')}</div></div>
+    <div class="ly-sec" role="group" aria-labelledby="ly-narrow"><div class="ly-h" id="ly-narrow">Narrow to</div>
+      <div class="ly-f"><span class="label">Area</span><span class="ly-sel">${areaSel}</span></div>
+      <div class="ly-f2"><div class="ly-f"><span class="label">Kind of</span>${kindSel}</div><div class="ly-f"><span class="label">Owner</span>${ownerSel}</div></div>
+      <div class="ly-f" role="radiogroup" aria-label="Grade"><span class="label">Grade</span><span class="ly-opts">${grades}</span></div>
+      <div class="ly-f" role="group" aria-label="Light"><span class="label">Light</span><span class="ly-opts">${lights}</span></div>
+      ${hide}${err}
+    </div>
+    <div class="ly-sec" role="group" aria-labelledby="ly-views"><div class="ly-h" id="ly-views">Views</div><div class="ly-vrow">${views}${naming}<button type="button" class="small" onclick="lyCopy()">Copy link</button>${now.startsWith('s:') ? `<button type="button" class="lnk" onclick="lyForgetView()">Forget this view</button>` : ''}</div></div>
+    <div class="ly-foot"><span class="hint">kept for this space, in this browser</span><button type="button" class="lnk" onclick="lyApplyView('everything')">Show everything</button></div>
+  </div></details>`;
 }
-function layersToggled(d){ LY_OPEN = d.open; if (d.open) placeLayers(); }
+function lyRefocus(sel){ const d = $('layers'); if (!sel || !d || !LY.open) return; d.open = true; placeLayers(); const b = d.querySelector(sel); if (b && document.activeElement !== b) b.focus({ preventScroll: true }); }
+// a selector for the control that has the focus inside the popover, to put it back after a redraw
+function lyFocusKey(d){
+  const a = document.activeElement; if (!a || !d || !d.contains(a)) return null;
+  if (a.id) return '#' + CSS.escape(a.id);
+  if (a.dataset && a.dataset.ly) return `[data-ly="${a.dataset.ly}"]`;
+  if (a.name && a.value !== undefined) return `[name="${a.name}"][value="${CSS.escape(a.value)}"]`;
+  if (a.matches('summary')) return 'summary';
+  const lbl = a.getAttribute('aria-label'); return lbl ? `[aria-label="${CSS.escape(lbl)}"]` : null;
+}
+// the control drawn again in place (counts arrived, a view was saved), open, with the focus where it was
+function lyRefreshCtl(focus){
+  const d = $('layers'); if (!d) return;
+  const view = lyView(), had = focus || lyFocusKey(d);
+  const tmp = document.createElement('div'); tmp.innerHTML = layersCtl(view, view === 'graph' ? LY.M : null); d.replaceWith(tmp.firstElementChild);
+  const n = $('layers'); if (LY.open) { n.open = true; placeLayers(); const b = had && n.querySelector(had); if (b) b.focus({ preventScroll: true }); }
+}
+function layersToggled(d){
+  LY.open = d.open;
+  if (!d.open) { LY.naming = false; return; }
+  placeLayers();
+  // the counts and the choices for the narrowing: asked once, then the control shows them
+  const view = lyView(); if (!lyData(view)) lyFetch(view).then(D => { if (D && LY.open) lyRefreshCtl(); });
+}
 // the list hangs under its button; the toolbar clips what overflows it, so the list is placed on the page itself
 function placeLayers(){
   const d = $('layers'); if (!d || !d.open) return;
-  const r = d.querySelector('summary').getBoundingClientRect(), pop = d.querySelector('.layers-pop'), w = pop.offsetWidth || 280;
-  pop.style.top = Math.round(r.bottom + 4) + 'px'; pop.style.left = Math.round(Math.max(8, Math.min(r.right - w, innerWidth - w - 8))) + 'px';
+  const r = d.querySelector('summary').getBoundingClientRect(), pop = d.querySelector('.layers-pop'), w = pop.offsetWidth || 360;
+  const top = Math.round(r.bottom + 4);
+  pop.style.top = top + 'px'; pop.style.left = Math.round(Math.max(8, Math.min(r.right - w, innerWidth - w - 8))) + 'px';
+  pop.style.maxHeight = Math.max(200, innerHeight - top - 8) + 'px';
 }
-function setLayer(k, v){ const kept = store(layersKey(), {}) || {}; kept[k] = v; keep(layersKey(), kept); redrawLayers(k); }
-// "only" means only, on both drawings: every other layer goes off
-function layersOnly(k){ const kept = {}; [...LAYERS.overview, ...LAYERS.graph].forEach(([x]) => { kept[x] = x === k; }); keep(layersKey(), kept); redrawLayers(k); }
-function layersAll(drawing){ const kept = store(layersKey(), {}) || {}; LAYERS[drawing].forEach(([x]) => { kept[x] = true; }); keep(layersKey(), kept); redrawLayers(); }
-function redrawLayers(k){
-  if (route.screen === 'graph' || graphTab()) drawGraph(true); else drawPlane(true);
-  // the list stays open, on the box just changed
-  const d = $('layers'); if (!d) return; d.open = true; LY_OPEN = true; placeLayers();
-  const b = d.querySelector(k ? `[data-ly="${k}"]` : 'input'); if (b) b.focus({ preventScroll: true });
+// a change: the view on screen is drawn again, the line under the toolbar says what is hidden, the address follows
+async function lyRedraw(focus){
+  const view = lyView(); focus = focus || lyFocusKey($('layers'));
+  if (view === 'graph') await drawGraph(true);
+  else if (view === 'list') { planeBar(); await planeList(); planeAside(); }
+  else drawPlane(true);
+  lySyncAddress(); lyLine();
+  if (LY.open) { const d = $('layers'); if (d) { d.open = true; placeLayers(); const b = focus && d.querySelector(focus); if (b) b.focus({ preventScroll: true }); } }
 }
-document.addEventListener('click', (ev) => { const d = $('layers'); if (d && d.open && !ev.target.closest('.layers')) { d.open = false; LY_OPEN = false; } });
-document.addEventListener('keydown', (ev) => { const d = $('layers'); if (ev.key === 'Escape' && d && d.open && d.contains(document.activeElement)) { ev.stopPropagation(); d.open = false; LY_OPEN = false; d.querySelector('summary').focus(); } }, true);
+// the line under the toolbar: nothing is ever hidden without the page saying so
+function lyLine(){
+  const el = $('ly-line'); if (!el || !PL) return;
+  const s = lyState(), view = lyView(), list = LAYERS[view], d = lyDefaults();
+  const shown = list.filter(([k]) => s.show[k]), hidden = list.filter(([k]) => !s.show[k] && d[k]);
+  const nar = lyNarrowWords(s);
+  if (!hidden.length && !nar.length) { el.hidden = true; el.innerHTML = ''; return; }
+  const low = (xs) => xs.map(x => x[1].toLowerCase()).join(', ');
+  const what = !hidden.length && shown.length ? 'Narrowed' : shown.length === 1 ? `${shown[0][1]} only` : !shown.length ? 'Nothing shown' : hidden.length <= shown.length ? `Hidden: ${low(hidden)}` : `Showing ${low(shown)}`;
+  const C = view === 'graph' ? null : lyCounts(view, null, s);
+  if (C && nar.length && !lyData(view)) lyFetch(view).then(D => { if (D) lyLine(); });
+  const main = (s.show.entities ? 'entities' : list.map(([k]) => k).find(k => s.show[k] && LY_KIND[k]));
+  const counted = C && main && nar.length && C.n[main] !== null ? ` · ${lyNum(C.n[main])} of ${lyNum(C.of[main])} ${(list.find(([k]) => k === main) || ['', ''])[1].toLowerCase()}` : '';
+  const dim = nar.length && view !== 'list' ? (s.hide ? ' · the rest hidden' : ' · the rest dimmed') : '';
+  el.hidden = false;
+  if (LY.err) { el.innerHTML = `<span class="ly-what warnc">Couldn't narrow: ${esc(LY.err)}</span><button type="button" class="lnk" onclick="lyApplyView('everything')">Show everything</button>`; return; }
+  el.innerHTML = `<span class="ly-what"><b>${esc(what)}</b>${nar.length ? ' · ' + esc(nar.join(' · ')) : ''}${esc(counted)}${esc(dim)}</span><button type="button" class="lnk" onclick="lyApplyView('everything')">Show everything</button>`;
+}
+// Notes: the layers' set when nothing is selected, a page from /api/list (the same names the List and agents get)
+async function lyFill(id, url, draw){
+  const el = $(id); if (!el) return;
+  let r = null; try { r = await api(url); } catch (e) {}
+  const now = $(id); if (!now) return;
+  now.innerHTML = r && !r.error ? draw(r) : `<span class="hint">${esc((r && r.error) || "couldn't load")}</span>`;
+}
+function lySetCard(){
+  const s = lyState(); if (!lyNarrowed(s)) return '';
+  const view = lyView(), kinds = lyKinds(view === 'graph' ? 'overview' : view, s).filter(k => k !== 'agent'); if (!kinds.length) return '';
+  const k = kinds.includes('guardrail') && !s.show.entities ? 'guardrail' : kinds[0];
+  setTimeout(() => lyFill('ly-set', B + '/api/list?kind=' + k + '&limit=20' + lyAmp(s), (r) => `<div class="hint">${esc(plural(r.total, k === 'entity' ? 'entity' : k, k === 'entity' ? 'entities' : undefined))} ${esc(lyNarrowWords(s).join(' · '))}${r.total > r.rows.length ? ' · the first ' + r.rows.length : ''}</div>${r.rows.map(x => lyRowLine(k, x)).join('')}${r.total > r.rows.length || route.screen !== 'list' ? `<div class="row"><button class="small" onclick="go('list')">Open the List</button></div>` : ''}`), 0);
+  return `<div class="pl-card"><h2 class="title-s">What the layers show</h2><div id="ly-set" class="col"><span class="hint">Loading…</span></div></div>`;
+}
+// an entity's guardrails on its card: under the layers, the ones they let through (the tile's count, from /api/list?on=)
+function lyGuardsOn(e){
+  const s = lyState(), plain = `<span>${e.guardrails ? `${e.guardrails}: ${esc(e.guardrail_names.join(', '))}${e.guardrails > 3 ? '…' : ''}` : 'none yet'}</span>`;
+  if (!lyLayered(s) || !s.show.guardrails || lyView() === 'graph') return plain;
+  setTimeout(() => lyFill('ly-on', B + '/api/list?kind=guardrail&limit=50&on=' + encodeURIComponent(e.name) + lyAmp(s), (r) => r.total ? `<span class="hint">${esc(plural(r.total, 'guardrail'))} in these layers</span>${r.rows.map(x => lyRowLine('guardrail', x)).join('')}${r.total > r.rows.length ? `<div class="hint">+${r.total - r.rows.length} more · <button type="button" class="lnk" onclick="go('list')">the List</button></div>` : ''}` : '<span class="hint">none in these layers</span>'), 0);
+  return `<span id="ly-on" class="col"><span class="hint">Loading…</span></span>`;
+}
+// one thing of a list as a line in Notes
+function lyRowLine(k, x){
+  if (k === 'guardrail') return `<div class="ly-li">${sev(x.severity)} <button type="button" class="lnk" onclick="go('rules',${jq(x.id)})">${esc(x.id)}</button> ${esc(x.name || '')} ${gradeChip('guardrail', x.id)}</div>`;
+  if (k === 'entity') return `<div class="ly-li"><button type="button" class="lnk" onclick="selectItem('e:'+${jq(x.name)},{fly:true})">${esc(labelOf(x.name))}</button> <span class="hint">${esc(x.domain || x.group || '')}</span></div>`;
+  if (k === 'action') return `<div class="ly-li"><button type="button" class="lnk" onclick="go('actions',${jq(x.action || x.name)})">${esc(human(x.action || x.name || ''))}</button></div>`;
+  if (k === 'link') return `<div class="ly-li">${esc(x.from)} <i>${esc(linkWords(x.name))}</i> ${esc(x.to)}</div>`;
+  return `<div class="ly-li">${esc(x.label || x.name || x.connection || '')}</div>`;
+}
+document.addEventListener('click', (ev) => { const d = $('layers'); if (d && d.open && !ev.target.closest('.layers')) { d.open = false; LY.open = false; LY.naming = false; } });
+document.addEventListener('keydown', (ev) => { const d = $('layers'); if (ev.key === 'Escape' && d && d.open && d.contains(document.activeElement)) { ev.stopPropagation(); d.open = false; LY.open = false; LY.naming = false; d.querySelector('summary').focus(); } }, true);
+// F opens and closes the Layers on the Overview, the Graph and the List (L is the List)
+document.addEventListener('keydown', (ev) => {
+  if ((ev.key !== 'f' && ev.key !== 'F') || ev.metaKey || ev.ctrlKey || ev.altKey || ev.target.closest('input,textarea,select,[contenteditable]')) return;
+  if (!HOME_SCREENS.includes(route.screen) && !graphTab()) return;
+  const d = $('layers'); if (!d) return;
+  ev.preventDefault();
+  const tb = d.closest('.pl-toolbar'); if (tb && tb.classList.contains('collapsed') && !tb.classList.contains('open')) { tb.classList.add('open'); }
+  d.open = !d.open; LY.open = d.open;
+  if (d.open) { layersToggled(d); const f = d.querySelector('.layers-pop input, .layers-pop select'); if (f) f.focus({ preventScroll: true }); } else d.querySelector('summary').focus();
+});
 document.addEventListener('scroll', () => placeLayers(), true);
 window.addEventListener('resize', () => placeLayers());
 function planeBar(){
   const el = $('pl-bar'); if (!el || !PL) return;
   const c = PL.counts, L = c.lights;
-  const btn = (l) => { const n = L[l] || 0; return `<button class="pl-lb ${l}${pl.filter === l ? ' on' : ''}" ${n ? '' : 'disabled'} aria-pressed="${pl.filter === l}" onclick="pl.filter=pl.filter===${jq(l)}?null:${jq(l)};drawPlane(true);if(route.screen==='list')planeList()" title="${esc(n ? 'Show only: ' + lightWords(l) : 'none')}"><span aria-hidden="true">${lightIcon(l)}</span> ${n}<span class="sr"> ${esc(LIGHTS[l][1])}</span></button>`; };
+  // the lights narrow like the Layers' Light (one choice, kept, in the link)
+  const lyl = lyState().light, lyFocus = lyFocusKey($('layers'));
+  const btn = (l) => { const n = L[l] || 0; return `<button class="pl-lb ${l}${lyl === l ? ' on' : ''}" ${n ? '' : 'disabled'} aria-pressed="${lyl === l}" onclick="lySet({light:lyState().light===${jq(l)}?'':${jq(l)}})" title="${esc(n ? 'Show only: ' + lightWords(l) : 'none')}"><span aria-hidden="true">${lightIcon(l)}</span> ${n}<span class="sr"> ${esc(LIGHTS[l][1])}</span></button>`; };
   const ws = (PL.waiting || []);
   const byAgent = {}; ws.forEach(w => { byAgent[w.agent] = (byAgent[w.agent] || 0) + 1; });
   const wctl = ws.length && !pl.overlay ? `<label class="hint">Waiting <select onchange="pl.waiting=this.value;drawPlane(true)"><option value="all" ${pl.waiting === 'all' ? 'selected' : ''}>${esc(Object.entries(byAgent).map(([a, n]) => `${a} (${n})`).join(' · '))}</option>${ws.map(w => `<option value="${esc(w.id)}" ${pl.waiting === w.id ? 'selected' : ''}>${esc((w.headline || w.id).slice(0, 60))}</option>`).join('')}<option value="none" ${pl.waiting === 'none' ? 'selected' : ''}>none</option></select></label>` : '';
@@ -2187,8 +2539,8 @@ function planeBar(){
   const spaceBadge = PL.space.light !== 'none' ? ` <span class="lb ${PL.space.light}" title="${esc((PL.space.reasons || []).map(r => r.text).join('; '))}">${lightIcon(PL.space.light)}</span>` : '';
   setOver(pl.overlay ? `<div class="rv-bar">What this proposal would change: ${esc(pl.overlay.headline || '')} · read-only · <button type="button" class="lnk" onclick="go('review',${jq(pl.overlay.id)})">Back to the review</button></div>` : '');
   plateCaption(`Figure: everything in ${PL.space.name}.`, spaceBadge);
-  el.innerHTML = `<span class="pl-lights">${btn('red')}${btn('amber')}${btn('green')}</span>${wctl}${undrawn ? `<span class="hint">${plural(undrawn, 'waiting proposal')} can't be drawn: <button type="button" class="lnk" onclick="go('agents')">Review it</button></span>` : ''}${PL.waiting_more ? `<span class="hint">+${PL.waiting_more} more waiting</span>` : ''}${pl.failed ? `<span class="hint">couldn't refresh · <button type="button" class="lnk" onclick="loadPlane(true).then(drawPlane)">Try again</button></span>` : ''}<span class="grow"></span>${layersCtl('overview')}<span class="pl-zoom"><button class="small" onclick="zoomBy(0.8)" aria-label="Zoom out">−</button><span id="pl-zoom" class="hint">${Math.round((pl.cam ? pl.cam.k : 1) * 100)}%</span><button class="small" onclick="zoomBy(1.25)" aria-label="Zoom in">+</button><button class="small" onclick="pl.fitAll=true;drawPlane(false)" title="Show everything, even if the labels get small (0)">Fit all</button></span>`;
-  fitToolbar(); placeLayers();
+  el.innerHTML = `<span class="pl-lights">${btn('red')}${btn('amber')}${btn('green')}</span>${wctl}${undrawn ? `<span class="hint">${plural(undrawn, 'waiting proposal')} can't be drawn: <button type="button" class="lnk" onclick="go('agents')">Review it</button></span>` : ''}${PL.waiting_more ? `<span class="hint">+${PL.waiting_more} more waiting</span>` : ''}${pl.failed ? `<span class="hint">couldn't refresh · <button type="button" class="lnk" onclick="loadPlane(true).then(drawPlane)">Try again</button></span>` : ''}<span class="grow"></span>${layersCtl(lyView() === 'list' ? 'list' : 'overview')}<span class="pl-zoom"><button class="small" onclick="zoomBy(0.8)" aria-label="Zoom out">−</button><span id="pl-zoom" class="hint">${Math.round((pl.cam ? pl.cam.k : 1) * 100)}%</span><button class="small" onclick="zoomBy(1.25)" aria-label="Zoom in">+</button><button class="small" onclick="pl.fitAll=true;drawPlane(false)" title="Show everything, even if the labels get small (0)">Fit all</button></span>`;
+  fitToolbar(); placeLayers(); lyLine(); lySyncAddress(); lyRefocus(lyFocus);
   if (pl.find) planeFind(pl.find);
 }
 const legendHtml = () => `<details class="plate-key" ${store('lorefile-key', false) ? 'open' : ''} ontoggle="keep('lorefile-key', this.open)"><summary>Key</summary><div class="pl-legend"><span><span class="lb red">${lightIcon('red')}</span> wrong: agents may get wrong answers</span><span><span class="lb amber">${lightIcon('amber')}</span> look at it: a person should check</span><span><span class="lb green">${lightIcon('green')}</span> a person stands behind it</span><span><span class="lb none"></span> no badge: nothing to fix, nobody has graded it</span>${pl.overlay || (PL && (PL.waiting || []).length) ? '<span><span class="ghostk"></span> dashed: waiting for review</span>' : ''}</div></details>`;
@@ -2257,7 +2609,7 @@ function planeAside(){
         <div class="hint">${esc(plural(e.fields, 'field'))}${e.key ? ' · key ' + esc(e.key) : ' · no key'}${e.units.length ? ' · ' + esc(e.units.map(u => /^[A-Z]{3}$/.test(u) ? 'money in ' + u : u).join(', ')) : ''}</div>
         <div class="drow"><span class="hint">Source</span><span>${e.where && e.extends ? `${esc(labelOf(e.extends))}'s rows where ${esc(e.where)}${gradeLine('binding', e.name)}` : e.source ? `${esc(e.source.name)}: ${esc(srcWords(e.source.kind))}${O && TR('binding', e.name) ? gradeLine('binding', e.name) : ''}` : `No data yet ${PL.space.editable ? `<button class="small" onclick="ui.typeTab='data';go('entities',${jq(e.name)})">Bind a table</button>` : ''}`}</span></div>
         <div class="drow"><span class="hint">Metrics</span><span>${ms.length ? ms.map(m => `<div><b>${esc(m.label)}</b>: ${esc(m.sentence ? m.sentence.charAt(0).toLowerCase() + m.sentence.slice(1) : 'counted by its own recipe')}${gradeLine('metric', m.name)}</div>`).join('') : 'none counts it yet'}</span></div>
-        <div class="drow"><span class="hint">Guardrails</span><span>${e.guardrails ? `${e.guardrails}: ${esc(e.guardrail_names.join(', '))}${e.guardrails > 3 ? '…' : ''}` : 'none yet'}</span></div>
+        <div class="drow"><span class="hint">Guardrails</span>${lyGuardsOn(e)}</div>
         ${e.actions ? `<div class="drow"><span class="hint">Actions</span><span>${e.actions}</span></div>` : ''}
         ${e.also_called.length ? `<div class="drow"><span class="hint">Also called</span><span>${e.also_called.map(w => `<span class="chip">“${esc(w)}”</span>`).join('')}</span></div>` : ''}
         ${(e.reasons || []).length ? `<h4>Look at</h4>${Object.entries(fromWhere).map(([k, rs]) => `${k !== 'itself' ? `<div class="hint">From ${esc(k.startsWith('metric ') ? labelOf(k.slice(7)) : k)}</div>` : ''}${reasonLines(k !== 'itself' ? rs.map(r => ({ ...r, text: r.text.replace(/^[^:]+: /, '') })) : rs, editable)}`).join('')}` : ''}
@@ -2288,6 +2640,11 @@ function planeAside(){
     h = areaCardHtml(key.slice(5), PL.space.editable && !pl.overlay);
   } else if (key === 'newarea' && PL.space.editable) {
     h = newAreaCardHtml();
+  } else if (key && /^(c|x|l):/.test(key)) {
+    // a guardrail, an action or a link from the List: its row, and where to open it
+    const r = pl.rows[key];
+    const where = key.startsWith('c:') ? 'Open in Guardrails' : key.startsWith('x:') ? 'Open in Actions' : 'Open its entity';
+    h = r ? `<div class="pl-card"><div class="row">${r.severity ? sev(r.severity) : ''}<h2 class="title-s">${esc(r.name)}</h2></div><div class="hint">${esc(r.kind)}${r.area ? ' · ' + esc(r.area) : ''}</div>${key.startsWith('c:') ? gradeLine('guardrail', key.slice(2)) : ''}${r.light && r.light !== 'none' ? `<div class="lbw ${r.light}"><span class="lb ${r.light}">${lightIcon(r.light)}</span> ${esc(LIGHTS[r.light][1])}</div>` : ''}${reasonLines(r.reasons, false)}<div class="row"><button class="primary small" onclick="openItem(${jq(key)})">${where}</button><button class="small pl-close" onclick="pl.sel=null;planeAside()" aria-label="Close the card">Close</button></div></div>` : '';
   } else if (key === 'loose') {
     const loose = PL.metrics.filter(m => !m.entities.length);
     h = `<div class="pl-card"><h2>Metrics not tied to one entity</h2>${loose.map(m => `<div><b>${esc(m.label)}</b>: ${esc(m.sentence || 'counted by its own recipe')}</div>`).join('')}<div class="row"><button class="primary small" onclick="go('logic')">Open in Logic</button>${close}</div></div>`;
@@ -2295,7 +2652,7 @@ function planeAside(){
   if (!h) {
     // nothing selected: what to do next; a blank space asks for its first entity
     const first = !PL.entities.length ? `<div class="card"><b>Start this space</b><div class="hint">An entity is a kind of thing in your business: Customer, Order, Campaign.</div><div class="row"><button class="primary small" ${PL.space.editable ? '' : 'disabled'} onclick="go('entities')">Add an entity</button><button class="small" onclick="ui.learnHint=!ui.learnHint;planeAside()">Let an agent learn a file</button>${canCopySpace() ? `<button class="small" onclick="go('new-space')">Copy an example</button>` : ''}</div>${ui.learnHint ? `<div class="hint">In ChatGPT or Claude, connected to this space, attach a file and say:</div><div class="row"><code class="block grow">Save this file to Lorefile</code><button class="small" onclick="copyText('Save this file to Lorefile')">Copy</button></div><button type="button" class="lnk" onclick="go('agents')">How to connect an agent</button>` : ''}</div>` : '';
-    h = first + nextSteps();
+    h = first + lySetCard() + nextSteps();
   }
   el.innerHTML = asidePanel((editable && pl.sel ? nameBar() : '') + h);
   el.classList.toggle('up', !!pl.sel && tier() === 'phone');
@@ -2303,11 +2660,15 @@ function planeAside(){
 async function planeList(){
   const el = $('pl-list'); if (!el || !PL) return;
   const sort = pl.sort || 'light';
-  // the rows from the server, a page at a time, sorted and filtered there (readiness WP 5)
-  const L = await lstOpen('plist', B + '/api/plane?list=1&sort=' + encodeURIComponent(sort) + (pl.filter ? '&light=' + encodeURIComponent(pl.filter) : '') + (LQ.plist ? '&q=' + encodeURIComponent(LQ.plist) : '') + '&v=' + encodeURIComponent(PL.version), 200);
+  // the rows from the server, a page at a time, sorted and filtered there (readiness WP 5): every kind the
+  // layers show, narrowed by them (WP 6), the same names /api/list and MCP's list give
+  const s = lyState(), kinds = lyKinds('list', s);
+  const L = await lstOpen('plist', B + '/api/plane?list=1&sort=' + encodeURIComponent(sort) + '&show=' + encodeURIComponent(kinds.join(',') || 'none') + lyAmp(s) + (LQ.plist ? '&q=' + encodeURIComponent(LQ.plist) : '') + '&v=' + encodeURIComponent(PL.version), 200);
   if (!$('pl-list')) return;
+  L.rows.forEach(r => { if (r.key) pl.rows[r.key] = r; });
   const th = (k, t) => `<th><button type="button" class="lnk" onclick="pl.sort=${jq(k)};planeList()" aria-sort="${sort === k ? 'ascending' : 'none'}">${t}${sort === k ? ' ▴' : ''}</button></th>`;
-  $('pl-list').innerHTML = `${lstBox('plist', 'Filter by name', L)}${lstHead(L)}<table class="pl-table"><thead><tr>${th('name', 'Name')}${th('kind', 'Kind')}${th('area', 'Area')}${th('light', 'Light')}<th>Why</th><th></th></tr></thead><tbody>${L.rows.map((r, i) => `<tr ${lstAt(L, i)}><td>${r.key ? `<button type="button" class="lnk" onclick="selectItem(${jq(r.key)},{fly:true})">${esc(r.name)}</button>` : esc(r.name)}</td><td class="hint">${esc(r.kind)}</td><td class="hint">${esc(r.area)}</td><td>${r.light !== 'none' ? `<span class="lb ${r.light}" aria-hidden="true">${lightIcon(r.light)}</span> ` : ''}${esc(r.light === 'none' ? 'nothing to fix' : LIGHTS[r.light][1])}</td><td class="hint">${esc((r.reasons || []).map(x => x.text).join('; '))}${r.waiting ? ` <button class="small" onclick="go('review',${jq(r.waiting)})">Review</button>` : ''}</td><td>${r.key ? `<button class="small" onclick="openItem(${jq(r.key)})">Open</button>` : ''}</td></tr>`).join('')}</tbody></table>${L.rows.length || L.failed ? '' : `<div class="hint">${LQ.plist ? 'Nothing matches.' : 'Nothing with that light.'}</div>`}${lstFoot(L)}`;
+  const empty = LQ.plist ? 'Nothing matches.' : !kinds.length ? 'The layers show nothing: tick a kind of thing under Layers.' : lyNarrowed(s) ? `Nothing ${esc(lyNarrowWords(s).join(' · '))}.` : 'Nothing here.';
+  $('pl-list').innerHTML = `${lstBox('plist', 'Filter by name', L)}${lstHead(L)}<table class="pl-table"><thead><tr>${th('name', 'Name')}${th('kind', 'Kind')}${th('area', 'Area')}${th('light', 'Light')}<th>Why</th><th></th></tr></thead><tbody>${L.rows.map((r, i) => `<tr ${lstAt(L, i)}><td>${r.key ? `<button type="button" class="lnk" onclick="selectItem(${jq(r.key)},{fly:true})">${esc(r.name)}</button>` : esc(r.name)}</td><td class="hint">${esc(r.kind)}${r.severity ? ' ' + sev(r.severity) : ''}</td><td class="hint">${esc(r.area)}</td><td>${r.light !== 'none' ? `<span class="lb ${r.light}" aria-hidden="true">${lightIcon(r.light)}</span> ` : ''}${esc(r.light === 'none' ? 'nothing to fix' : LIGHTS[r.light][1])}</td><td class="hint">${esc((r.reasons || []).map(x => x.text).join('; '))}${r.waiting ? ` <button class="small" onclick="go('review',${jq(r.waiting)})">Review</button>` : ''}</td><td>${r.key ? `<button class="small" onclick="openItem(${jq(r.key)})">Open</button>` : ''}</td></tr>`).join('')}</tbody></table>${L.rows.length || L.failed ? '' : `<div class="hint">${empty}</div>`}${lstFoot(L)}`;
   wireLists();
 }
 LIST_REDRAW.plist = planeList;
@@ -2336,11 +2697,11 @@ function renderPlaneScreen(){
   const phoneList = tier() === 'phone' && route.screen === 'home' && !pl.overlay && !ui.phoneDrawing;
   const tab = pl.overlay ? 'graph' : route.screen === 'graph' ? 'graph' : (route.screen === 'list' || phoneList) ? 'list' : 'home';
   const banner = (PL.space.reasons || []).filter(r => r.light === 'red').length ? `<div class="banner bad">${esc(plural(PL.space.reasons.filter(r => r.light === 'red').length, 'error'))}: agents may get wrong answers · <button type="button" class="lnk" onclick="go('diagnostics')">Problems</button></div>`  : (!O.ok && !PL.space.empty ? `<div class="banner bad">${esc(plural(O.diagnostics.filter(d => d.level === 'error').length, 'error'))}: agents may get wrong answers · <button type="button" class="lnk" onclick="go('diagnostics')">Problems</button></div>` : '');
-  const desc = { home: 'Everything this space knows, on one plate. Click something to read about it in Notes.', graph: 'One entity in the middle, everything it touches around it. Click a neighbour to move there.', list: 'Every entity, metric, source and agent as rows. Sort by any column.' }[tab];
+  const desc = { home: 'Everything this space knows, on one plate. Click something to read about it in Notes.', graph: 'One entity in the middle, everything it touches around it. Click a neighbour to move there.', list: 'Everything the Layers show, as rows: entities, guardrails, links, actions, metrics, sources, agents. Sort by any column.' }[tab];
   const tools = tab === 'home' && PL.space.editable && !pl.overlay ? `<button class="small" onclick="pl.sel='newarea';ui.area={name:'',description:''};drawPlane(true)">${icon('plus', 'sm')} New area</button>` : '';
   const head = pageHead({ eyebrow: '<span class="caps">Home</span>', title: esc(PL.space.name), desc: esc(desc), tools });
   const tabBtn = (k, t) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" onclick="${k === 'home' ? 'ui.phoneDrawing=true;' : k === 'list' ? 'ui.phoneDrawing=false;' : ''}go(${jq(k)})">${t}</button>`;
-  const toolbar = `<div class="pl-toolbar"><div class="pl-views" role="tablist" aria-label="Views">${tabBtn('home', 'Overview')}${tabBtn('graph', 'Graph')}${tabBtn('list', 'List')}</div><button type="button" class="small view-more" aria-expanded="false" aria-controls="pl-bar" onclick="toggleViewTools(this)">View ${icon('more', 'sm')}</button><div id="pl-bar" class="pl-bar"></div></div>`;
+  const toolbar = `<div class="pl-toolbar"><div class="pl-views" role="tablist" aria-label="Views">${tabBtn('home', 'Overview')}${tabBtn('graph', 'Graph')}${tabBtn('list', 'List')}</div><button type="button" class="small view-more" aria-expanded="false" aria-controls="pl-bar" onclick="toggleViewTools(this)">View ${icon('more', 'sm')}</button><div id="pl-bar" class="pl-bar"></div></div><div id="ly-line" class="ly-line" role="status" aria-live="polite" hidden></div>`;
   const body = tab === 'list'
     ? `<div id="pl-list" class="pl-list"></div>${phoneList ? `<button class="small self-start" onclick="ui.phoneDrawing=true;renderPlaneScreen()">Show the drawing</button>` : ''}`
     : tab === 'graph'
@@ -2448,20 +2809,25 @@ function graphRows(M){
   const lbl = (r) => `${esc(linkWords(r.name))}${r.from && r.from !== e.name ? ` <span class="hint">· from ${esc(r.from)}</span>` : ''}${r.ends ? ` <span class="hint">· ends at ${esc(r.ends)}</span>` : ''}${r.words ? '' : ' <span class="warnc">· no sentence</span>'}${r.rules ? ` <span class="hint">⛉${r.rules}</span>` : ''}`;
   const outRows = M.out.map(b => b.labels.map(r => row(r.dir === 'out' ? `${lbl(r)} → ${b.self ? '<b>itself</b>' : ent(b.other)} <span class="hint">· ${esc(cardWords(r.dir === 'out' ? e.name : b.other, r.dir === 'out' ? b.other : e.name, r.card))}</span>` : `← ${lbl(r)} from ${ent(b.other)} <span class="hint">· ${esc(cardWords(b.other, e.name, r.card))}</span>`)).join('')).join('');
   const inRows = M.inn.map(b => b.labels.map(r => row(`${ent(b.other)} ${lbl(r)} → ${esc(labelOf(e.name))} <span class="hint">· ${esc(cardWords(b.other, e.name, r.card))}</span>`)).join('')).join('');
+  // what the layers hide is not listed, as it is not drawn
+  const LYR = layers(), off = (k) => !LYR[k];
   const logic = [
-    ...M.metrics.map(m => row(`<span class="sig">Σ</span> <button type="button" class="lnk" onclick="selectGraph('m:'+${jq(m.name)})">${esc(m.label)}</button> <span class="hint">${esc(m.sentence || 'counted by its own recipe')}</span>`)),
-    ...M.fns.map(f => row(`<span class="sig">ƒ</span> ${esc(labelOf(f.name))} <span class="hint">· ${esc((f.runs || {}).kind || 'runs where?')}</span>`)),
-    ...M.guards.map(c => row(`<span class="sig">⛉</span> <button type="button" class="lnk" onclick="go('rules',${jq(c.id)})">${esc(c.id)}</button> ${esc(c.name || '')} ${sev(c.severity)}${c.from ? ` <span class="hint">· from ${esc(c.from)}</span>` : ''}`)),
-    ...M.acts.map(a => row(`<span class="sig">ϟ</span> ${esc(human(a.action || a.name || ''))}${M.actRules(a) ? ` <span class="hint">⛉${M.actRules(a)}</span>` : ''}`))
+    ...(off('metrics') ? [] : M.metrics).map(m => row(`<span class="sig">Σ</span> <button type="button" class="lnk" onclick="selectGraph('m:'+${jq(m.name)})">${esc(m.label)}</button> <span class="hint">${esc(m.sentence || 'counted by its own recipe')}</span>`)),
+    ...(off('functions') ? [] : M.fns).map(f => row(`<span class="sig">ƒ</span> ${esc(labelOf(f.name))} <span class="hint">· ${esc((f.runs || {}).kind || 'runs where?')}</span>`)),
+    ...(off('guardrails') ? [] : M.guards).map(c => row(`<span class="sig">⛉</span> <button type="button" class="lnk" onclick="go('rules',${jq(c.id)})">${esc(c.id)}</button> ${esc(c.name || '')} ${sev(c.severity)}${c.from ? ` <span class="hint">· from ${esc(c.from)}</span>` : ''}`)),
+    ...(off('actions') ? [] : M.acts).map(a => row(`<span class="sig">ϟ</span> ${esc(human(a.action || a.name || ''))}${M.actRules(a) ? ` <span class="hint">⛉${M.actRules(a)}</span>` : ''}`))
   ];
   const src = e.where && e.extends ? `${esc(labelOf(e.extends))}'s rows where ${esc(e.where)}` : e.source ? `${esc(e.source.name)}: ${esc(srcWords(e.source.kind))}` : `No data yet${PL.space.editable ? ` · <button type="button" class="lnk" onclick="ui.typeTab='data';go('entities',${jq(e.name)})">Bind a table</button>` : ''}`;
-  const fam = [row(`<span class="sig">⛁</span> ${src}`), ...(M.parent ? [row(`a kind of ${ent(M.parent)}`)] : []), ...M.kinds.map(k => row(`kind: ${ent(k)}`))];
+  const fam = [...(off('sources') ? [] : [row(`<span class="sig">⛁</span> ${src}`)]), ...(M.parent && !off('kinds') ? [row(`a kind of ${ent(M.parent)}`)] : []), ...(off('kinds') ? [] : M.kinds).map(k => row(`kind: ${ent(k)}`))];
   const desc = M.d ? `${plural(M.d.properties.length, 'field')}${M.d.key ? ' · key ' + esc(M.d.key) : ''}` : (GR.failed[e.name] ? `Couldn't load the fields · <button type="button" class="lnk" onclick="drawGraph(true)">Try again</button>` : 'Loading fields…');
-  return `<div class="gr-rows-in"><div class="card"><div class="row"><svg width="20" height="20" style="color:${domainColor(e.area)}" aria-hidden="true"><use href="#g-${esc(e.icon)}"/></svg><b class="title-s">${esc(e.label)}</b>${e.light !== 'none' ? `<span class="lb ${e.light}">${lightIcon(e.light)}</span>` : ''}<span class="hint">${esc(e.area)}</span></div><div class="hint">${desc}</div>${e.description ? `<div>${esc(e.description)}</div>` : ''}</div>
-    <h4>Links out (${M.out.reduce((n, b) => n + b.labels.filter(r => r.dir === 'out').length, 0)})</h4>${outRows || `<div class="hint">${esc(labelOf(e.name))} links to nothing.</div>`}
-    <h4>Links in (${M.inn.reduce((n, b) => n + b.labels.length, 0)})</h4>${inRows || `<div class="hint">Nothing links to ${esc(labelOf(e.name))}.${PL.space.editable ? ` <button type="button" class="lnk" onclick="ui.lf.from=${jq(e.name)};go('links')">Add a link</button>` : ''}</div>`}
-    <h4>Logic (${logic.length})</h4>${logic.join('') || '<div class="hint">Nothing in its logic yet.</div>'}
-    <h4>Rows and family</h4>${fam.join('')}</div>`;
+  const hidden = LAYERS.graph.filter(([k]) => off(k)).map(([, t]) => t.toLowerCase());
+  const lyNote = M.narrowed || hidden.length ? `<div class="hint">Layers: ${esc([...(M.narrowed ? lyNarrowWords() : []), ...(hidden.length ? ['hidden: ' + hidden.join(', ')] : [])].join(' · '))}. What they leave out is not listed here.</div>` : '';
+  const links = off('links') ? '' : `<h4>Links out (${M.out.reduce((n, b) => n + b.labels.filter(r => r.dir === 'out').length, 0)})</h4>${outRows || `<div class="hint">${esc(labelOf(e.name))} links to nothing.</div>`}
+    <h4>Links in (${M.inn.reduce((n, b) => n + b.labels.length, 0)})</h4>${inRows || `<div class="hint">Nothing links to ${esc(labelOf(e.name))}.${PL.space.editable ? ` <button type="button" class="lnk" onclick="ui.lf.from=${jq(e.name)};go('links')">Add a link</button>` : ''}</div>`}`;
+  return `<div class="gr-rows-in">${lyNote}<div class="card"><div class="row"><svg width="20" height="20" style="color:${domainColor(e.area)}" aria-hidden="true"><use href="#g-${esc(e.icon)}"/></svg><b class="title-s">${esc(e.label)}</b>${e.light !== 'none' ? `<span class="lb ${e.light}">${lightIcon(e.light)}</span>` : ''}<span class="hint">${esc(e.area)}</span></div><div class="hint">${desc}</div>${e.description ? `<div>${esc(e.description)}</div>` : ''}</div>
+    ${links}
+    <h4>Logic (${logic.length})</h4>${logic.join('') || `<div class="hint">${M.narrowed || hidden.length ? 'Nothing in its logic in these layers.' : 'Nothing in its logic yet.'}</div>`}
+    ${fam.length ? `<h4>Rows and family</h4>${fam.join('')}` : ''}</div>`;
 }
 function selectGraph(key){ pl.sel = key; GR.sheet = true; planeAside(); if (tier() === 'phone') { const sh = $('pl-aside'); if (sh) sh.classList.add('up'); } }
 async function drawGraph(keep){
@@ -2474,11 +2840,15 @@ async function drawGraph(keep){
   const moved = c !== GR.centre;
   if (moved) { GR.centre = c; GR.more = {}; GR.moved = false; GR.focus = 'e:' + c; if (GR.trail[GR.trail.length - 1] !== c) GR.trail.push(c); GR.trail = GR.trail.slice(-12); announce(`${labelOf(c)} is in the middle`); }
   if (!pl.sel || !keep || (pl.sel.startsWith('e:') && pl.sel !== 'e:' + c)) pl.sel = 'e:' + c;
-  const M = pl.overlay ? graphModelOverlay(c) : graphModel(c);
+  // the layers' narrowing around this centre: what of it the server lets through (the same names as list(about=…))
+  if (lyNarrowed() && !pl.overlay) { await lyGraphFetch(c); if (!$('gr-rows') || GR.centre !== c) return; }
+  const M0 = pl.overlay ? graphModelOverlay(c) : graphModel(c), GN = pl.overlay ? null : lyGraphNames();
+  const M = lyNarrowModel(M0, GN, lyState().hide);
   $('gr-crumbs').innerHTML = (GR.msg ? `<div class="banner">${esc(GR.msg)}; showing ${esc(labelOf(c))}, the most important entity.</div>` : '') + (pl.overlay ? '' : crumbsHtml());
-  rowsEl.innerHTML = graphRows(M); rowsEl.classList.toggle('twin', tier() !== 'phone');
+  // the rows (the drawing's twin for screen readers) keep only what the layers let through
+  rowsEl.innerHTML = graphRows(lyNarrowModel(M0, GN, true)); rowsEl.classList.toggle('twin', tier() !== 'phone');
   if (typeof drawGraphSvg === 'function') drawGraphSvg(M); else { const st = $('gr-stage'); if (st) st.hidden = true; }
-  grBar(M); planeAside();
+  grBar(M0); planeAside();
   { const sh = $('pl-aside'); if (sh && tier() === 'phone' && !GR.sheet) sh.classList.remove('up'); GR.sheet = false; }
   // the centre's fields: fetched whenever they are missing, so a save never leaves "Loading fields…" behind
   if (!M.d && entOf(c) && !GR.loading[c] && !GR.failed[c]) { await graphDescribe(c); if (GR.centre === c && (route.screen === 'graph' || pl.overlay)) drawGraph(true); return; }
@@ -2544,12 +2914,13 @@ function grZoom(f){ if (!GR.cam) return; const svg = $('gr-svg'); const w = svg 
 function grBar(M){
   const el = $('pl-bar'); if (!el || !PL) return;
   const c = PL.counts, L = c.lights;
-  const btn = (l) => { const n = L[l] || 0; return `<button class="pl-lb ${l}${pl.filter === l ? ' on' : ''}" ${n ? '' : 'disabled'} aria-pressed="${pl.filter === l}" onclick="pl.filter=pl.filter===${jq(l)}?null:${jq(l)};drawGraph(true)" title="${esc(n ? 'Show only: ' + lightWords(l) : 'none')}"><span aria-hidden="true">${lightIcon(l)}</span> ${n}<span class="sr"> ${esc(LIGHTS[l][1])}</span></button>`; };
+  const lyl = lyState().light, lyFocus = lyFocusKey($('layers'));
+  const btn = (l) => { const n = L[l] || 0; return `<button class="pl-lb ${l}${lyl === l ? ' on' : ''}" ${n ? '' : 'disabled'} aria-pressed="${lyl === l}" onclick="lySet({light:lyState().light===${jq(l)}?'':${jq(l)}})" title="${esc(n ? 'Show only: ' + lightWords(l) : 'none')}"><span aria-hidden="true">${lightIcon(l)}</span> ${n}<span class="sr"> ${esc(LIGHTS[l][1])}</span></button>`; };
   const touches = pl.overlay ? (pl.overlay.nodes || []).filter(n => n.status !== 'same').map(n => n.name) : [];
   setOver(`${pl.overlay ? `<div class="rv-bar">What this proposal would change: ${esc(pl.overlay.headline || '')} · read-only · <button type="button" class="lnk" onclick="go('review',${jq(pl.overlay.id)})">Back to the review</button></div>${touches.length > 1 ? `<div class="row"><span class="hint">This proposal touches:</span>${touches.map(n => `<button class="chip pick ${n === GR.centre ? 'on' : ''}" onclick="GR.ovCentre=${jq(n)};drawGraph(false)">${esc(labelOf(n))}</button>`).join('')}</div>` : ''}` : ''}`);
   plateCaption(`Figure: ${labelOf(GR.centre || '')} in the middle, and everything it touches.`);
   el.innerHTML = `<span class="pl-lights">${btn('red')}${btn('amber')}${btn('green')}</span><label class="chk"><input type="checkbox" ${GR.step ? 'checked' : ''} onchange="GR.step=this.checked;keepGraph();drawGraph(true)"> + one more step (E)</label><span class="grow"></span>${layersCtl('graph', M)}<span class="pl-zoom"><button class="small" onclick="grZoom(0.8)" aria-label="Zoom out">−</button><span id="gr-zoom" class="hint">${Math.round((GR.cam ? GR.cam.k : 1) * 100)}%</span><button class="small" onclick="grZoom(1.25)" aria-label="Zoom in">+</button><button class="small" onclick="GR.fitAll=true;grFit(true)" title="Show everything, even if the labels get small (0)">Fit all</button></span>`;
-  fitToolbar(); placeLayers();
+  fitToolbar(); placeLayers(); lyLine(); lySyncAddress(); lyRefocus(lyFocus);
 }
 // a neighbour box, 200 × 52 (or 160 × 36 one step further): glyph, label, area, light
 function boxSvg(n, x, y, opts){
@@ -2560,8 +2931,8 @@ function boxSvg(n, x, y, opts){
   const col = e ? domainColor(e.area) : TOKEN('--ink-2');
   const badge = e && e.light !== 'none' && !o.small, sub = o.missing ? 'no entity has this name' : st === 'new' || o.ghost ? 'new, waiting' : e ? e.area : '';
   const name = fitText(o.missing ? `${n} (missing)` : label, w - (o.small ? 20 : 42) - (badge ? 24 : 10), drawFont('--fs-read'));
-  const dim = pl.filter && e && e.light !== pl.filter ? ' dim' : '';
-  const cls = `gr-node gr-box${o.missing ? ' missing' : ''}${st ? ' st-' + st : ''}${o.ghost ? ' ghost' : ''}${pl.sel === key ? ' sel' : ''}${dim}`;
+  const dim = o.dim ? ' dim' : '';
+  const cls = `gr-node gr-box${o.missing ? ' missing' : ''}${st ? ' st-' + st : ''}${o.ghost ? ' ghost' : ''}${pl.sel === key ? ' sel' : ''}${dim}${layers().entities ? '' : ' outline'}`;
   const aria = o.aria || (o.missing ? `${n}, missing: no entity has this name` : `${label}${e ? ', in ' + e.area : ''}`);
   GR.nodes.push({ key, x: x + w / 2, y: y + h / 2, col: o.col || 'out', entity: !o.missing && !!(e || ovNode(n)) });
   return `<g class="${cls}" data-key="${esc(key)}" data-name="${esc(n)}" role="button" tabindex="-1" aria-label="${esc(aria)}" transform="translate(${x},${y})"><rect width="${w}" height="${h}" rx="10" class="gr-rect"/><rect width="4" height="${h - 12}" x="0" y="6" rx="2" fill="${o.missing ? 'var(--stop)' : col}"/>${o.small ? '' : `<use href="#g-${esc(e ? e.icon : 'cube')}" x="12" y="${h / 2 - 11}" width="22" height="22" style="color:${col}"/>`}<text x="${o.small ? 12 : 42}" y="${o.small ? 22 : 23}" class="lbl">${esc(name)}</text>${o.small ? '' : `<text x="42" y="40" class="sub">${esc(fitText(sub, w - 52, drawFont('--fs-small', TOKEN('--fw-normal'))))}</text>`}${badge ? badgeSvg(e.light, w - 12, 12) : ''}<title>${esc([label, label !== n ? n : '', sub].filter(Boolean).join(' · '))}</title></g>`;
@@ -2595,7 +2966,7 @@ function drawGraphSvg(M){
     : GR.failed[name] ? `<div class="mn-s">Couldn't load the fields · <button type="button" class="lnk" onclick="delete GR.failed[${jq(name)}];drawGraph(true)">Try again</button></div>` : `<div class="mn-s">Loading fields…</div>`;
   const cst = pl.overlay ? ovStatus(name) : '';
   let svg = '';
-  const centre = `<g class="gr-node gr-centre${pl.sel === 'e:' + name ? ' sel' : ''}${cst ? ' st-' + cst : ''}" data-key="e:${esc(name)}" data-centre="1" role="button" tabindex="-1" aria-label="${esc(`${e.label}, in the middle. ${d ? plural(d.properties.length, 'field') : ''}`)}" transform="translate(${cx0},${cy0})"><foreignObject width="${GW.cw}" height="${CH}"><div xmlns="http://www.w3.org/1999/xhtml" class="mn gr-mn${pl.sel === 'e:' + name ? ' sel' : ''}" style="border-top-color:${domainColor(e.area)}"><div class="mn-h"><svg width="18" height="18" style="color:${domainColor(e.area)};flex:0 0 auto" aria-hidden="true"><use href="#g-${esc(e.icon || 'cube')}"/></svg><b>${esc(e.label)}</b>${e.light && e.light !== 'none' ? `<span class="lb ${e.light}" aria-hidden="true">${lightIcon(e.light)}</span>` : ''}</div>${d ? `<div class="mn-s">${esc(plural(d.properties.length, 'field'))}${d.key ? ' · key' : ''}</div>` : ''}${body}</div></foreignObject></g>`;
+  const centre = `<g class="gr-node gr-centre${pl.sel === 'e:' + name ? ' sel' : ''}${cst ? ' st-' + cst : ''}${LYR.entities ? '' : ' outline'}" data-key="e:${esc(name)}" data-centre="1" role="button" tabindex="-1" aria-label="${esc(`${e.label}, in the middle. ${d ? plural(d.properties.length, 'field') : ''}`)}" transform="translate(${cx0},${cy0})"><foreignObject width="${GW.cw}" height="${CH}"><div xmlns="http://www.w3.org/1999/xhtml" class="mn gr-mn${pl.sel === 'e:' + name ? ' sel' : ''}" style="border-top-color:${domainColor(e.area)}"><div class="mn-h"><svg width="18" height="18" style="color:${domainColor(e.area)};flex:0 0 auto" aria-hidden="true"><use href="#g-${esc(e.icon || 'cube')}"/></svg><b>${esc(e.label)}</b>${e.light && e.light !== 'none' ? `<span class="lb ${e.light}" aria-hidden="true">${lightIcon(e.light)}</span>` : ''}</div>${d ? `<div class="mn-s">${esc(plural(d.properties.length, 'field'))}${d.key ? ' · key' : ''}</div>` : ''}${body}</div></foreignObject></g>`;
   GR.nodes.push({ key: 'e:' + name, x: 0, y: 0, col: 'centre', entity: true, centre: true });
   // --- links out (right) and links in (left): one row per neighbour, the label in that row's lane ---
   const out = M.out.slice(), inn = M.inn.slice();
@@ -2621,7 +2992,7 @@ function drawGraphSvg(M){
       GR.nodes.push({ key, x: x + (anchor === 'end' ? -90 : 90), y: ly, col: side, label: true });
       const room = GW.lane - 72 - 14, full2 = card + (noSentence ? ' · no sentence' : '');
       const line1 = fitText(words + (r.rules ? ` ⛉${r.rules}` : ''), room, fLink), line2 = textW(full2, fSub) <= room ? full2 : fitText(cardShort(r.card) + (noSentence ? ' · no sentence' : ''), room, fSub);
-      return `<g class="gr-node gr-label${noSentence ? ' warn' : ''}${r.ghost ? ' ghost' : ''}${r.status && r.status !== 'same' ? ' st-' + r.status : ''}${pl.sel === key ? ' sel' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${linkWords(r.name)}: ${card}${noSentence ? ', no sentence' : ''}`)}"><text x="${x}" y="${ly - 22}" text-anchor="${anchor}" class="lbl gl1${noSentence ? ' warnc' : ''}">${esc(line1)}</text><text x="${x}" y="${ly - 6}" text-anchor="${anchor}" class="sub">${esc(line2)}</text><title>${esc(`${words}: ${card}${r.words && r.words !== '·' ? '. ' + r.words : ''}`)}</title></g>`;
+      return `<g class="gr-node gr-label${noSentence ? ' warn' : ''}${r.ghost ? ' ghost' : ''}${r.status && r.status !== 'same' ? ' st-' + r.status : ''}${pl.sel === key ? ' sel' : ''}${r.dim ? ' dim' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${linkWords(r.name)}: ${card}${noSentence ? ', no sentence' : ''}`)}"><text x="${x}" y="${ly - 22}" text-anchor="${anchor}" class="lbl gl1${noSentence ? ' warnc' : ''}">${esc(line1)}</text><text x="${x}" y="${ly - 6}" text-anchor="${anchor}" class="sub">${esc(line2)}</text><title>${esc(`${words}: ${card}${r.words && r.words !== '·' ? '. ' + r.words : ''}`)}</title></g>`;
     };
     if (side === 'out' && self) {
       // a self-link: a loop on the centre's right edge, its label in the first row of the out column
@@ -2640,10 +3011,10 @@ function drawGraphSvg(M){
         const bend = side === 'out' ? xEdge + 32 : xEdge - 32;
         const anyIn = b.labels.some(l => l.dir === 'in'), anyOut = b.labels.some(l => l.dir === 'out');
         const status = b.labels.map(l => l.status).find(x => x && x !== 'same') || '';
-        s += `<g class="gr-edge${missing ? ' missing' : ''}${b.ghost ? ' ghost' : ''}${status ? ' st-' + status : ''}"><path d="M${xEdge},${ye} C${bend},${ye} ${bend},${yr} ${side === 'out' ? xEdge + 64 : xEdge - 64},${yr} L${xBox},${yr}" ${side === 'out' ? (anyOut ? 'marker-end="url(#pl-arrow)"' : '') : 'marker-start="url(#pl-arrow)"'} ${side === 'out' && anyIn ? 'marker-start="url(#pl-arrow)"' : ''}/></g>`;
+        s += `<g class="gr-edge${missing ? ' missing' : ''}${b.ghost ? ' ghost' : ''}${status ? ' st-' + status : ''}${b.dim ? ' dim' : ''}"><path d="M${xEdge},${ye} C${bend},${ye} ${bend},${yr} ${side === 'out' ? xEdge + 64 : xEdge - 64},${yr} L${xBox},${yr}" ${side === 'out' ? (anyOut ? 'marker-end="url(#pl-arrow)"' : '') : 'marker-start="url(#pl-arrow)"'} ${side === 'out' && anyIn ? 'marker-start="url(#pl-arrow)"' : ''}/></g>`;
         // two links to the same entity share its row, which grows 30 per extra label; each label keeps its own lines
         b.labels.forEach((l, j) => { s += labelSvg(l, yr - 30 * (b.labels.length - 1 - j), side === 'out' ? xEdge + 72 : xEdge - 72, side === 'out' ? 'start' : 'end'); });
-        s += boxSvg(b.other, bx, yr - GW.boxH / 2, { col: side, missing, ghost: !!b.ghost, aria: missing ? null : `${labelOf(b.other)}. ${labelOf(name)} ${side === 'out' ? 'links to it as' : 'is linked from it as'} ${b.labels.map(l => linkWords(l.name)).join(' and ')}: ${cardWords(b.labels[0].dir === 'out' ? name : b.other, b.labels[0].dir === 'out' ? b.other : name, b.labels[0].card)}.` });
+        s += boxSvg(b.other, bx, yr - GW.boxH / 2, { col: side, missing, ghost: !!b.ghost, dim: !!b.dim, aria: missing ? null : `${labelOf(b.other)}. ${labelOf(name)} ${side === 'out' ? 'links to it as' : 'is linked from it as'} ${b.labels.map(l => linkWords(l.name)).join(' and ')}: ${cardWords(b.labels[0].dir === 'out' ? name : b.other, b.labels[0].dir === 'out' ? b.other : name, b.labels[0].card)}.` });
       } else if (r.group) {
         const key = `gg:${side}|${r.group}`, ye = edgeY(); GR.nodes.push({ key, x: bx + GW.box / 2, y: yr, col: side });
         const xEdge = side === 'out' ? GW.cw / 2 : -GW.cw / 2, xBox = side === 'out' ? bx : bx + GW.box, bend = side === 'out' ? xEdge + 32 : xEdge - 32;
@@ -2695,10 +3066,10 @@ function drawGraphSvg(M){
   if (logicKinds.length) {
     const chips = [];
     const group = (list, kind, make) => { if (list.length > 12 && !GR.more['logic:' + kind]) { list.slice(0, 11).forEach(x => chips.push(make(x))); chips.push({ key: `gmore:logic:${kind}`, glyph: '+', label: `+${list.length - 11} ${kind}`, sub: 'open the list' }); } else list.forEach(x => chips.push(make(x))); };
-    if (LYR.metrics) group(M.metrics, 'metrics', (m) => ({ key: 'm:' + m.name, glyph: 'Σ', label: m.label, sub: m.sentence ? m.sentence : 'counted by its own recipe', light: m.light, also: m.entities.filter(x => x !== name) }));
-    if (LYR.functions) group(M.fns, 'functions', (f) => ({ key: 'gf:' + f.name, glyph: 'ƒ', label: labelOf(f.name), sub: 'runs: ' + ((f.runs || {}).kind || 'where?') }));
-    if (LYR.guardrails) group(M.guards, 'guardrails', (c) => ({ key: 'gr:' + c.id, glyph: '⛉', label: `${c.id} ${c.name || ''}`, sub: (sevLabel[c.severity] || c.severity) + (c.from ? ' · from ' + c.from : ''), sev: c.severity, light: (() => { const t = TR('guardrail', c.id); return t.grade === 'proposed' || t.changed_since ? 'amber' : t.grade === 'checked' || t.grade === 'accepted' ? 'green' : 'none'; })() }));
-    if (LYR.actions) group(M.acts, 'actions', (a) => ({ key: 'ga:' + (a.action || a.name), glyph: 'ϟ', label: human(a.action || a.name || ''), sub: M.actRules(a) ? `⛉${M.actRules(a)} guardrail${M.actRules(a) === 1 ? '' : 's'} on it` : 'an action' }));
+    if (LYR.metrics) group(M.metrics, 'metrics', (m) => ({ key: 'm:' + m.name, glyph: 'Σ', label: m.label, sub: m.sentence ? m.sentence : 'counted by its own recipe', light: m.light, also: m.entities.filter(x => x !== name), dim: m.dim }));
+    if (LYR.functions) group(M.fns, 'functions', (f) => ({ key: 'gf:' + f.name, glyph: 'ƒ', label: labelOf(f.name), sub: 'runs: ' + ((f.runs || {}).kind || 'where?'), dim: f.dim }));
+    if (LYR.guardrails) group(M.guards, 'guardrails', (c) => ({ key: 'gr:' + c.id, glyph: '⛉', label: `${c.id} ${c.name || ''}`, sub: (sevLabel[c.severity] || c.severity) + (c.from ? ' · from ' + c.from : ''), sev: c.severity, dim: c.dim, light: (() => { const t = TR('guardrail', c.id); return t.grade === 'proposed' || t.changed_since ? 'amber' : t.grade === 'checked' || t.grade === 'accepted' ? 'green' : 'none'; })() }));
+    if (LYR.actions) group(M.acts, 'actions', (a) => ({ key: 'ga:' + (a.action || a.name), glyph: 'ϟ', label: human(a.action || a.name || ''), sub: M.actRules(a) ? `⛉${M.actRules(a)} guardrail${M.actRules(a) === 1 ? '' : 's'} on it` : 'an action', dim: a.dim }));
     // as many to a row as the columns below are wide, at most 6, so the logic never sets the drawing's width
     const gap = 14, colsW = LYR.links ? GW.cw + 2 * (GW.lane + GW.box) : Math.max(GW.cw, fitW), per = Math.max(2, Math.min(6, Math.floor((colsW + gap) / (GW.chip + gap)))), rows = Math.ceil(chips.length / per);
     chips.forEach((c, i) => {
@@ -2708,9 +3079,9 @@ function drawGraphSvg(M){
       const csub = c.also && c.also.length ? 'also counts ' + c.also.map(labelOf).join(', ') : c.sub;
       GR.nodes.push({ key: c.key, x: x + GW.chip / 2, y: y + GW.chipH / 2, col: 'logic' });
       logic += `<g class="gr-edge gr-logicline"><path d="M${x + GW.chip / 2},${y + GW.chipH} C${x + GW.chip / 2},${cy0 - 30} ${tx},${cy0 - 30} ${tx},${cy0}"/></g>`;
-      logic += `<g class="gr-node gr-chip${c.sev ? ' sev-' + c.sev : ''}${pl.sel === c.key ? ' sel' : ''}" data-key="${esc(c.key)}" role="button" tabindex="-1" aria-label="${esc(`${c.label}: ${c.sub}${c.also && c.also.length ? '; also counts ' + c.also.join(', ') : ''}`)}" transform="translate(${x},${y})"><title>${esc(`${c.label} · ${csub}`)}</title><rect width="${GW.chip}" height="${GW.chipH}" rx="9" class="gr-rect"/><text x="10" y="18" class="lbl">${esc(fitText(c.glyph + ' ' + c.label, GW.chip - 20 - (c.light && c.light !== 'none' ? 14 : 0), fLbl))}</text><text x="10" y="34" class="sub">${esc(fitText(csub, GW.chip - 20, fSub))}</text>${c.light && c.light !== 'none' ? badgeSvg(c.light, GW.chip - 10, 10) : ''}</g>`;
+      logic += `<g class="gr-node gr-chip${c.sev ? ' sev-' + c.sev : ''}${pl.sel === c.key ? ' sel' : ''}${c.dim ? ' dim' : ''}" data-key="${esc(c.key)}" role="button" tabindex="-1" aria-label="${esc(`${c.label}: ${c.sub}${c.also && c.also.length ? '; also counts ' + c.also.join(', ') : ''}`)}" transform="translate(${x},${y})"><title>${esc(`${c.label} · ${csub}`)}</title><rect width="${GW.chip}" height="${GW.chipH}" rx="9" class="gr-rect"/><text x="10" y="18" class="lbl">${esc(fitText(c.glyph + ' ' + c.label, GW.chip - 20 - (c.light && c.light !== 'none' ? 14 : 0), fLbl))}</text><text x="10" y="34" class="sub">${esc(fitText(csub, GW.chip - 20, fSub))}</text>${c.light && c.light !== 'none' ? badgeSvg(c.light, GW.chip - 10, 10) : ''}</g>`;
     });
-    if (!chips.length) logic += `<text x="0" y="${cy0 - 40}" text-anchor="middle" class="sub">${logicKinds.length === 4 ? 'Nothing in its logic yet.' : `No ${orWords(logicKinds)} on ${esc(e.label)}.`}</text>`;
+    if (!chips.length) logic += `<text x="0" y="${cy0 - 40}" text-anchor="middle" class="sub">${M.narrowed ? `No ${orWords(logicKinds)} on ${esc(e.label)} in these layers.` : logicKinds.length === 4 ? 'Nothing in its logic yet.' : `No ${orWords(logicKinds)} on ${esc(e.label)}.`}</text>`;
     const n0 = Math.min(per, Math.max(1, chips.length)), lx = Math.min(-GW.cw / 2, -(n0 * GW.chip + (n0 - 1) * gap) / 2);
     logic = `<text x="${lx}" y="${cy0 - 70 - GW.chipH - Math.max(0, rows - 1) * (GW.chipH + 14) - 14}" class="pl-tierlbl">${logicKinds.length === 1 ? logicKinds[0].toUpperCase() : 'LOGIC'}</text>` + logic;
   }
@@ -2719,7 +3090,7 @@ function drawGraphSvg(M){
   if (LYR.sources || LYR.kinds) {
     const y0 = CH / 2 + 70, items = [];
     const src = e.where && e.extends ? { key: 'e:' + e.extends, label: `${labelOf(e.extends)}'s rows`, sub: 'where ' + e.where, glyph: 'cylinder' } : e.source ? { key: 's:' + e.source.name, label: e.source.name, sub: srcWords(e.source.kind), glyph: 'cylinder', light: (srcOf2(e.source.name) || {}).light } : { key: 'nodata', label: 'No data yet', sub: editable ? 'Bind a table' : 'no source', glyph: 'cylinder' };
-    if (LYR.sources) items.push(src);
+    if (LYR.sources) { const GN = M.narrowed ? lyGraphNames() : null; if (GN && GN.on && e.source && !GN.has('source', e.source.name)) { if (!lyState().hide) items.push({ ...src, dim: true }); } else items.push(src); }
     if (LYR.kinds && M.parent) items.push({ key: 'e:' + M.parent, label: labelOf(M.parent), sub: 'a kind of', glyph: (entOf(M.parent) || {}).icon || 'cube', dotted: true });
     (LYR.kinds ? M.kinds.slice(0, 6) : []).forEach(k => items.push({ key: 'e:' + k, label: labelOf(k), sub: 'a kind of ' + labelOf(name), glyph: (entOf(k) || {}).icon || 'cube', dotted: true }));
     if (LYR.kinds && M.kinds.length > 6) items.push({ key: 'gmore:kinds', label: `+${M.kinds.length - 6} kinds`, sub: 'open the list', glyph: 'cube' });
@@ -2729,7 +3100,7 @@ function drawGraphSvg(M){
       const tx = -GW.cw / 2 + 20 + (GW.cw - 40) * (items.length <= 1 ? 0.5 : i / (items.length - 1));
       GR.nodes.push({ key: it.key, x: x + GW.box / 2, y: y + GW.boxH / 2, col: 'family', entity: it.key.startsWith('e:') });
       fam += `<g class="gr-edge${it.dotted ? ' gr-kindline' : ''}"><path d="M${tx},${CH / 2} C${tx},${y0 - 30} ${x + GW.box / 2},${y0 - 30} ${x + GW.box / 2},${y}"/></g>`;
-      fam += `<g class="gr-node gr-box gr-fam${pl.sel === it.key ? ' sel' : ''}${it.key === 'nodata' ? ' nodata' : ''}" data-key="${esc(it.key)}" ${it.key.startsWith('e:') ? `data-name="${esc(it.key.slice(2))}"` : ''} role="button" tabindex="-1" aria-label="${esc(`${it.label}: ${it.sub}`)}" transform="translate(${x},${y})"><rect width="${GW.box}" height="${GW.boxH}" rx="10" class="gr-rect"/><use href="#g-${esc(it.glyph)}" x="12" y="${GW.boxH / 2 - 10}" width="20" height="20" class="pl-glyph-faint"/><title>${esc(it.label + ' · ' + it.sub)}</title><text x="40" y="23" class="lbl">${esc(fitText(it.label, GW.box - 50 - (it.light && it.light !== 'none' ? 16 : 0), fLbl))}</text><text x="40" y="40" class="sub">${esc(fitText(it.sub, GW.box - 50, fSub))}</text>${it.light && it.light !== 'none' ? badgeSvg(it.light, GW.box - 12, 12) : ''}</g>`;
+      fam += `<g class="gr-node gr-box gr-fam${pl.sel === it.key ? ' sel' : ''}${it.key === 'nodata' ? ' nodata' : ''}${it.dim ? ' dim' : ''}${LYR.entities || !it.key.startsWith('e:') ? '' : ' outline'}" data-key="${esc(it.key)}" ${it.key.startsWith('e:') ? `data-name="${esc(it.key.slice(2))}"` : ''} role="button" tabindex="-1" aria-label="${esc(`${it.label}: ${it.sub}`)}" transform="translate(${x},${y})"><rect width="${GW.box}" height="${GW.boxH}" rx="10" class="gr-rect"/><use href="#g-${esc(it.glyph)}" x="12" y="${GW.boxH / 2 - 10}" width="20" height="20" class="pl-glyph-faint"/><title>${esc(it.label + ' · ' + it.sub)}</title><text x="40" y="23" class="lbl">${esc(fitText(it.label, GW.box - 50 - (it.light && it.light !== 'none' ? 16 : 0), fLbl))}</text><text x="40" y="40" class="sub">${esc(fitText(it.sub, GW.box - 50, fSub))}</text>${it.light && it.light !== 'none' ? badgeSvg(it.light, GW.box - 12, 12) : ''}</g>`;
     });
     if (items.length) fam = `<text x="${-GW.cw / 2}" y="${y0 - 12}" class="pl-tierlbl">${LYR.sources && LYR.kinds ? 'ROWS AND FAMILY' : LYR.sources ? 'ROWS' : 'FAMILY'}</text>` + fam;
   }
@@ -3317,7 +3688,7 @@ async function thingsBody(d, own, inh){
       + (inh2.length ? `<h4 class="lg-h">From ${esc(d.extends)}</h4><div class="lg-rows">${inh2.map(ruleRow).join('')}</div>` : '')
       + (ro() ? '' : `<div class="lg-after"><button class="small" onclick="ui.rf.applies=${jq(d.name)};go('rules','new')">${icon('plus', 'sm')} Add a guardrail for ${esc(d.name)}</button></div>`);
   } else if (ui.typeTab === 'graph') {
-    body = `<p class="hint lg-intro">${esc(d.name)} in the middle, everything it touches around it. Click a neighbour to open its page here; double-click anything to open it.</p><div class="ent-graph"><div class="pl-toolbar emb"><span></span><button type="button" class="small view-more" aria-expanded="false" aria-controls="pl-bar" onclick="toggleViewTools(this)">View ${icon('more', 'sm')}</button><div id="pl-bar" class="pl-bar"></div></div><div id="gr-crumbs" class="gr-crumbs"></div><figure class="plate"><div id="gr-stage" class="pl-stage gr-stage"></div><figcaption id="plate-cap" class="plate-cap"></figcaption></figure><div id="gr-rows" class="gr-rows"></div><div id="pl-live" class="sr" aria-live="polite"></div></div>`;
+    body = `<p class="hint lg-intro">${esc(d.name)} in the middle, everything it touches around it. Click a neighbour to open its page here; double-click anything to open it.</p><div class="ent-graph"><div class="pl-toolbar emb"><span></span><button type="button" class="small view-more" aria-expanded="false" aria-controls="pl-bar" onclick="toggleViewTools(this)">View ${icon('more', 'sm')}</button><div id="pl-bar" class="pl-bar"></div></div><div id="ly-line" class="ly-line" role="status" aria-live="polite" hidden></div><div id="gr-crumbs" class="gr-crumbs"></div><figure class="plate"><div id="gr-stage" class="pl-stage gr-stage"></div><figcaption id="plate-cap" class="plate-cap"></figcaption></figure><div id="gr-rows" class="gr-rows"></div><div id="pl-live" class="sr" aria-live="polite"></div></div>`;
   } else if (ui.typeTab === 'data') {
     body = await dataTab(d);
   } else {

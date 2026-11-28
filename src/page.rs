@@ -10,6 +10,7 @@
 //! Never a row value: names, words and grades only, as everywhere else.
 
 use crate::ontology::{Filter, Listed, Ontology};
+use crate::plane::Marks;
 use crate::schema::TypeDef;
 use crate::spaces::Loaded;
 use crate::trust::Kind as TKind;
@@ -300,12 +301,14 @@ fn param<'a>(p: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
 ///
 /// `kind`: entity, link, guardrail, action, metric, function, source, word, area (as MCP's
 /// `list`), or file, diagnostic, graded (the page's own). Filters: `area`, `owner`, `grade`,
-/// `severity`, `about`, `q` (as `list`), `name` (exact names, comma-separated), `not_area`
+/// `severity`, `about`, `kind_of`, `q` (as `list`), the Layers' `on`, `light` and `changed`
+/// (see `Narrow`), `name` (exact names, comma-separated), `not_area`
 /// (entities outside one area), `level` and `code` (diagnostics), `review=1` (graded things
 /// that need a person). `sort`: the screen's own order when left out, or `name`. `offset`,
 /// `limit` (100, at most 500); `count=1` answers the total alone. `detail=1` on entities adds
 /// what one entity's page needs besides `describe`.
-pub fn list(st: &Loaded, p: &HashMap<String, String>) -> Result<Json, String> {
+/// `marks`: what only the plane knows, for the Layers' `light=` and `changed=1`.
+pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> Result<Json, String> {
     let ont = &st.ont;
     let word = param(p, "kind").ok_or_else(|| format!("say which kind: kind={}, file, diagnostic or graded", Listed::WORDS))?.to_ascii_lowercase();
     let offset: usize = param(p, "offset").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -352,15 +355,7 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>) -> Result<Json, String> {
         }
         w => {
             let k = Listed::parse(w).ok_or_else(|| format!("unknown kind '{}': {}, file, diagnostic or graded", w, Listed::WORDS))?;
-            let filter = Filter {
-                area: param(p, "area").map(str::to_string),
-                owner: param(p, "owner").map(str::to_string),
-                grade: param(p, "grade").map(str::to_string),
-                severity: param(p, "severity").map(str::to_string),
-                about: param(p, "about").map(str::to_string),
-                q: param(p, "q").map(str::to_string),
-            };
-            let mut names = ont.select(k, &filter)?;
+            let mut names = narrowed(ont, k, &Narrow::from_params(p), marks)?;
             if let Some(want) = param(p, "name") {
                 let set: HashSet<&str> = want.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
                 names.retain(|n| set.contains(n.as_str()));
@@ -535,6 +530,288 @@ fn entity_detail(ont: &Ontology, t: &TypeDef, j: &mut Json) {
     j["functions"] = json!(fns);
 }
 
+// ---------------------------------------------------------------------------
+// The layers (readiness spec, Part 5 and work package 6)
+// ---------------------------------------------------------------------------
+
+/// What the page's Layers narrow by: MCP `list`'s filters (area, kind of, owner, grade,
+/// severity, about, words), and what only the page has: `on` (what is counted on exactly this
+/// entity), the plane's light (`look` is red or amber) and "changed this week". One question,
+/// asked the same way of the Overview, the Graph and the List.
+#[derive(Debug, Default, Clone)]
+pub struct Narrow {
+    pub filter: Filter,
+    /// An entity: what the Layers count on its tile (`Ontology::entities_of`).
+    pub on: Option<String>,
+    /// look, red, amber or green.
+    pub light: Option<String>,
+    /// Changed in the last 7 days.
+    pub changed: bool,
+}
+
+impl Narrow {
+    pub fn from_params(p: &HashMap<String, String>) -> Narrow {
+        let s = |k: &str| param(p, k).map(str::to_string);
+        Narrow {
+            filter: Filter { area: s("area"), owner: s("owner"), grade: s("grade"), severity: s("severity"), about: s("about"), q: s("q"), kind_of: s("kind_of") },
+            on: s("on"),
+            light: s("light").map(|l| l.to_ascii_lowercase()),
+            changed: matches!(param(p, "changed"), Some("1") | Some("true") | Some("week")),
+        }
+    }
+
+    /// Anything at all narrows.
+    pub fn is_set(&self) -> bool {
+        self.narrows_more_than_light() || self.light.is_some()
+    }
+
+    /// Something besides the light narrows: things without an area, an owner or a grade (the
+    /// space itself, agents) then drop out.
+    pub fn narrows_more_than_light(&self) -> bool {
+        let f = &self.filter;
+        [&f.area, &f.owner, &f.grade, &f.severity, &f.about, &f.q, &f.kind_of, &self.on].iter().any(|v| v.is_some()) || self.changed
+    }
+
+    /// The plane's marks are needed to answer.
+    pub fn wants_marks(&self) -> bool {
+        self.light.is_some() || self.changed
+    }
+
+    fn without(&self, what: &str) -> Narrow {
+        let mut n = self.clone();
+        match what {
+            "area" => n.filter.area = None,
+            "owner" => n.filter.owner = None,
+            "kind_of" => n.filter.kind_of = None,
+            _ => {}
+        }
+        n
+    }
+}
+
+/// The names of one kind the Layers let through, in the order of the files: `Ontology::select`
+/// (MCP `list`'s own code), then `on`, the light and "changed this week". An error says which
+/// filter this kind cannot carry (a grade on actions): the page then shows none of that kind,
+/// and says why.
+pub fn narrowed(ont: &Ontology, kind: Listed, n: &Narrow, marks: Option<&Marks>) -> Result<Vec<String>, String> {
+    if let Some(l) = &n.light {
+        if !["look", "red", "amber", "green"].contains(&l.as_str()) {
+            return Err(format!("light is look (red or amber), red, amber or green; not '{}'", l));
+        }
+        if !Marks::has_light(kind) {
+            return Err(format!("{} have no light", kind.plural()));
+        }
+    }
+    let mut names = ont.select(kind, &n.filter)?;
+    if let Some(e) = &n.on {
+        let e = ont.type_(e).map(|t| t.name.clone()).ok_or_else(|| format!("on: no entity named '{}'", e))?;
+        names.retain(|x| ont.entities_of(kind, x).contains(&e));
+    }
+    if n.wants_marks() {
+        let m = marks.ok_or("the light and \"changed this week\" need the plane")?;
+        if let Some(l) = &n.light {
+            names.retain(|x| m.light_is(kind, x, l));
+        }
+        if n.changed {
+            names.retain(|x| m.changed(kind, x));
+        }
+    }
+    Ok(names)
+}
+
+/// The kinds the Layers can show that are things with names, in the control's order.
+const LAYER_KINDS: [Listed; 7] = [Listed::Entity, Listed::Guardrail, Listed::Link, Listed::Action, Listed::Metric, Listed::Source, Listed::Function];
+
+/// The worst of two severities, as words.
+fn worse<'a>(a: &'a str, b: &'a str) -> &'a str {
+    let rank = |s: &str| match s {
+        "block" => 3,
+        "warn" => 2,
+        "info" => 1,
+        _ => 0,
+    };
+    if rank(b) > rank(a) {
+        b
+    } else {
+        a
+    }
+}
+
+/// `GET /api/layers`: what the Layers control and the drawings need for one narrowing, from
+/// the server, so the page never holds every row (readiness spec, Part 5).
+///
+/// * `counts`: how many of each kind the narrowing lets through (`why`: the kinds a filter
+///   cannot apply to, in words), and `of`: how many there are in all.
+/// * `areas`, `owners`, `parents`: the choices for Area, Owner and Kind of, each counted with
+///   the other filters on (so Owner shows only owners who have something in Baggage).
+/// * `tiles=1`: per entity `[passes, guardrails, actions, metrics, worst severity]` for the
+///   kinds `show` names (what the Overview writes on each tile), and per area the totals.
+/// * `names=1`: the names of each shown kind (at most 500 a kind): what the Graph keeps
+///   around its centre (with `about=`).
+pub fn layers(st: &Loaded, full: &Json, marks: Option<&Marks>, p: &HashMap<String, String>) -> Result<Json, String> {
+    let ont = &st.ont;
+    let n = Narrow::from_params(p);
+    // a mistyped area or entity is said once, not as "nothing"
+    ont.matcher(&n.filter)?;
+    let shown: Vec<String> = match param(p, "show") {
+        Some(v) => v.split(',').filter_map(|w| Listed::parse(w).map(|k| k.word().to_string()).or_else(|| (w.trim() == "agent").then(|| "agent".to_string()))).collect(),
+        None => LAYER_KINDS.iter().map(|k| k.word().to_string()).collect(),
+    };
+    let is_shown = |k: Listed| shown.iter().any(|w| w == k.word());
+    let mut counts = serde_json::Map::new();
+    let mut of = serde_json::Map::new();
+    let mut why = serde_json::Map::new();
+    let mut sets: HashMap<Listed, Vec<String>> = HashMap::new();
+    let total = |k: Listed| match k {
+        Listed::Entity => ont.types.len(),
+        Listed::Guardrail => ont.constraints.len(),
+        Listed::Link => ont.relationships.len(),
+        Listed::Action => ont.actions.len(),
+        Listed::Metric => ont.metrics.len(),
+        Listed::Source => ont.sources.len(),
+        Listed::Function => ont.functions.len(),
+        _ => 0,
+    };
+    for k in LAYER_KINDS {
+        of.insert(k.word().into(), json!(total(k)));
+        match narrowed(ont, k, &n, marks) {
+            Ok(v) => {
+                counts.insert(k.word().into(), json!(v.len()));
+                sets.insert(k, v);
+            }
+            Err(e) => {
+                counts.insert(k.word().into(), json!(0));
+                why.insert(k.word().into(), json!(e));
+            }
+        }
+    }
+    // agents: a light, nothing else to narrow by
+    let agents: Vec<&Json> = full["agents"].as_array().into_iter().flatten().filter(|a| !n.narrows_more_than_light() && n.light.as_deref().map(|l| if l == "look" { matches!(a["light"].as_str(), Some("red") | Some("amber")) } else { a["light"] == l }).unwrap_or(true)).collect();
+    counts.insert("agent".into(), json!(agents.len()));
+    of.insert("agent".into(), json!(full["agents"].as_array().map(|a| a.len()).unwrap_or(0)));
+    if n.narrows_more_than_light() {
+        why.insert("agent".into(), json!("agents have no area, owner or grade"));
+    }
+    // kinds: the "kind of" lines whose kind passes; areas: those with something shown
+    let ents: HashSet<&str> = sets.get(&Listed::Entity).map(|v| v.iter().map(|s| s.as_str()).collect()).unwrap_or_default();
+    counts.insert("kinds".into(), json!(ont.types.values().filter(|t| t.parent.is_some() && ents.contains(t.name.as_str())).count()));
+    of.insert("kinds".into(), json!(ont.types.values().filter(|t| t.parent.is_some()).count()));
+
+    // the choices, each counted with the other filters on: things of the shown kinds
+    let things = |nn: &Narrow| -> Vec<(Listed, String)> {
+        LAYER_KINDS.iter().filter(|k| is_shown(**k)).flat_map(|k| narrowed(ont, *k, nn, marks).unwrap_or_default().into_iter().map(move |x| (*k, x))).collect()
+    };
+    let mut by_area_choice: HashMap<String, usize> = HashMap::new();
+    for (k, x) in things(&n.without("area")) {
+        for a in ont.areas_of(k, &x) {
+            *by_area_choice.entry(a).or_insert(0) += 1;
+        }
+    }
+    let mut areas: Vec<(String, usize)> = ont.area_groups().keys().map(|a| (a.clone(), by_area_choice.get(a).copied().unwrap_or(0))).collect();
+    for (a, c) in &by_area_choice {
+        if !areas.iter().any(|(x, _)| x == a) {
+            areas.push((a.clone(), *c));
+        }
+    }
+    let want = n.filter.area.as_ref().and_then(|w| ont.find_area(w).ok());
+    let shown_areas = areas.iter().filter(|(a, c)| *c > 0 && want.as_ref().map(|w| crate::ontology::in_area(a, w)).unwrap_or(true)).count();
+    counts.insert("area".into(), json!(shown_areas));
+    of.insert("area".into(), json!(areas.len()));
+    let mut owners: HashMap<String, usize> = HashMap::new();
+    for (k, x) in things(&n.without("owner")) {
+        let o = match k {
+            Listed::Entity => ont.types.get(&x).map(|t| t.owner.trim()),
+            Listed::Guardrail => ont.constraints.get(&x).map(|c| c.owner.trim()),
+            Listed::Metric => ont.metrics.get(&x).map(|m| m.owner.trim()),
+            Listed::Function => ont.functions.get(&x).map(|f| f.owner.trim()),
+            _ => None,
+        };
+        if let Some(o) = o.filter(|o| !o.is_empty()) {
+            *owners.entry(o.to_string()).or_insert(0) += 1;
+        }
+    }
+    let mut owners: Vec<(String, usize)> = owners.into_iter().collect();
+    owners.sort_by_cached_key(|(o, _)| collate(o));
+    let mut parents: HashMap<String, usize> = HashMap::new();
+    for (k, x) in things(&n.without("kind_of")) {
+        let mut seen: HashSet<String> = HashSet::new();
+        for e in ont.entities_of(k, &x) {
+            for a in ont.self_and_ancestors(&e) {
+                if !ont.kinds_of(&a).is_empty() && seen.insert(a.clone()) {
+                    *parents.entry(a).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    let mut parents: Vec<(String, usize)> = parents.into_iter().collect();
+    parents.sort_by_cached_key(|(o, _)| collate(o));
+    parents.truncate(MOST);
+
+    let mut j = json!({
+        "version": full["version"],
+        "narrowed": n.is_set(),
+        "counts": counts, "of": of, "why": why,
+        "areas": areas.iter().map(|(a, c)| json!([a, c])).collect::<Vec<_>>(),
+        "owners": owners.iter().take(MOST).map(|(a, c)| json!([a, c])).collect::<Vec<_>>(),
+        "parents": parents.iter().map(|(a, c)| json!([a, c])).collect::<Vec<_>>(),
+    });
+    if param(p, "tiles") == Some("1") {
+        // [passes, guardrails, actions, metrics, worst severity], for the entities with something to say
+        let mut by: HashMap<String, (bool, usize, usize, usize, &str)> = HashMap::new();
+        if is_shown(Listed::Entity) {
+            for e in sets.get(&Listed::Entity).into_iter().flatten() {
+                by.entry(e.clone()).or_insert((false, 0, 0, 0, "")).0 = true;
+            }
+        }
+        let mut by_area: HashMap<String, [usize; 4]> = HashMap::new();
+        for (slot, k) in [(1usize, Listed::Guardrail), (2, Listed::Action), (3, Listed::Metric)] {
+            if !is_shown(k) {
+                continue;
+            }
+            for x in sets.get(&k).into_iter().flatten() {
+                let sev = if k == Listed::Guardrail { ont.constraints.get(x).map(|c| c.severity.to_string()).unwrap_or_default() } else { String::new() };
+                let mut in_areas: HashSet<String> = HashSet::new();
+                for e in ont.entities_of(k, x) {
+                    in_areas.insert(ont.area_word(&e));
+                    let t = by.entry(e).or_insert((false, 0, 0, 0, ""));
+                    match slot {
+                        1 => {
+                            t.1 += 1;
+                            t.4 = worse(t.4, match sev.as_str() { "block" => "block", "warn" => "warn", "info" => "info", _ => "" });
+                        }
+                        2 => t.2 += 1,
+                        _ => t.3 += 1,
+                    }
+                }
+                for a in in_areas {
+                    by_area.entry(a).or_insert([0; 4])[slot] += 1;
+                }
+            }
+        }
+        if is_shown(Listed::Entity) {
+            for e in sets.get(&Listed::Entity).into_iter().flatten() {
+                by_area.entry(ont.area_word(e)).or_insert([0; 4])[0] += 1;
+            }
+        }
+        let mut tiles = serde_json::Map::new();
+        for (e, (ok, g, a, m, sev)) in by {
+            tiles.insert(e, json!([ok as u8, g, a, m, sev]));
+        }
+        j["tiles"] = Json::Object(tiles);
+        j["by_area"] = json!(by_area);
+        // the sources the narrowing keeps, for the Overview's band (a few dozen at most)
+        j["sources"] = json!(if is_shown(Listed::Source) { sets.get(&Listed::Source).cloned().unwrap_or_default() } else { Vec::new() });
+    }
+    if param(p, "names") == Some("1") {
+        let mut names = serde_json::Map::new();
+        for k in LAYER_KINDS.iter().filter(|k| is_shown(**k)) {
+            names.insert(k.word().into(), json!(sets.get(k).map(|v| v.iter().take(MOST).cloned().collect::<Vec<_>>()).unwrap_or_default()));
+        }
+        j["names"] = Json::Object(names);
+    }
+    Ok(j)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,6 +821,19 @@ mod tests {
         let mut v = vec!["types/order.yaml", "types/order_line.yaml", "OrderZone", "Orderbook", "order-2", "Order", "10_items", "a/b"];
         v.sort_by_key(|s| collate(s));
         assert_eq!(v, vec!["10_items", "a/b", "Order", "order-2", "Orderbook", "OrderZone", "types/order_line.yaml", "types/order.yaml"]);
+    }
+
+    #[test]
+    fn the_layers_read_the_page_link_s_words() {
+        let p: HashMap<String, String> = [("area", "Baggage"), ("grade", "not_accepted"), ("kind_of", " Bag "), ("light", "LOOK"), ("changed", "week"), ("show", "guardrail")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let n = Narrow::from_params(&p);
+        assert_eq!((n.filter.area.as_deref(), n.filter.grade.as_deref(), n.filter.kind_of.as_deref()), (Some("Baggage"), Some("not_accepted"), Some("Bag")));
+        assert_eq!((n.light.as_deref(), n.changed), (Some("look"), true));
+        assert!(n.is_set() && n.narrows_more_than_light() && n.wants_marks());
+        let light_only = Narrow::from_params(&[("light".to_string(), "red".to_string())].into_iter().collect());
+        assert!(light_only.is_set() && !light_only.narrows_more_than_light(), "a light alone keeps the space's own reasons and the agents");
+        assert!(!Narrow::from_params(&HashMap::new()).is_set());
+        assert_eq!((worse("warn", "block"), worse("block", "info"), worse("", "info")), ("block", "block", "info"));
     }
 
     #[test]

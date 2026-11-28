@@ -7,12 +7,16 @@ measures, from a cold server:
   * first open until the Overview is drawn (the budget: 2 s at 2,000 entities, 4 s at 5,000);
   * each screen: the time until it is drawn and how many elements it put in the page (a list
     screen may draw at most 2,000: a page of rows, not the whole list);
-  * the first answer's size (`/api/summary`, at most 300 KB) and errors the page threw.
+  * the first answer's size (`/api/summary`, at most 300 KB) and errors the page threw;
+  * with `--layers`, one Layers view opened from its link (readiness WP 6): the time until the
+    Overview is drawn from the server's tiles, the List and the Graph under the same choice, and
+    whether each shows the same set as `/api/list` (the names MCP's `list` gives too).
 
 Run by hand, with any build; it changes nothing in the space:
 
     python3 scripts/page-check.py target/release/lorefile <space-folder> [--port 7810]
         [--label a2000] [--screens home,graph,list,...] [--overview-budget 2] [--shots DIR]
+        [--layers "show=guardrails&grade=not_accepted" [--layers-area auto|Baggage]]
 
 A space to try it on: the scale tests write one (`LOREFILE_KEEP_SYNTH=1 cargo test --release
 --test scale -- --ignored a2000::validate`), or any folder of YAML. Needs `pip install
@@ -52,6 +56,8 @@ def main():
     ap.add_argument("--list-nodes", type=int, default=2000)
     ap.add_argument("--shots", default="", help="a folder for a screenshot of each screen")
     ap.add_argument("--path", default="/", help="the page's path, e.g. /s/@ecommerce/ for a shipped example")
+    ap.add_argument("--layers", default="", help="a Layers choice as the link carries it, e.g. show=guardrails&grade=not_accepted")
+    ap.add_argument("--layers-area", default="auto", help="the area it narrows to: a name, or auto (the area with the most guardrails); none for no area")
     a = ap.parse_args()
     from playwright.sync_api import sync_playwright
 
@@ -111,6 +117,8 @@ def main():
                 except Exception as e:
                     out[s] = {"error": str(e)[:200]}
                     missed.append(f"{s}: did not draw ({str(e)[:80]})")
+            if a.layers:
+                out["layers"] = layers_check(pg, base, a, missed)
             out["heap_mb"] = pg.evaluate("performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null")
             out["page_errors"] = errs[:5]
             b.close()
@@ -126,6 +134,69 @@ def main():
     out["missed"] = missed
     print(json.dumps(out))
     sys.exit(1 if missed else 0)
+
+
+def get(base, path):
+    return json.loads(urllib.request.urlopen(base + path, timeout=600).read())
+
+
+def layers_check(pg, base, a, missed):
+    """One Layers view opened from its link: timed, and the same set on the Overview, the List and the Graph."""
+    import urllib.parse
+    q = urllib.parse.parse_qs(a.layers)
+    area = a.layers_area
+    if area == "auto":
+        rows = get(base, a.path.rstrip("/") + "/api/list?kind=area&limit=500")["rows"]
+        area = max(rows, key=lambda r: r.get("guardrails", 0))["name"] if rows else ""
+    narrow = {k: v[0] for k, v in q.items() if k not in ("show", "hide")}
+    if area and area != "none":
+        narrow["area"] = area
+    nq = urllib.parse.urlencode(narrow)
+    show = (q.get("show") or ["guardrails"])[0].split(",")
+    kind = {"guardrails": "guardrail", "entities": "entity", "links": "link", "actions": "action", "metrics": "metric", "sources": "source"}.get(show[0], "guardrail")
+    api = a.path.rstrip("/") + "/api"
+    want = get(base, f"{api}/list?kind={kind}&count=1&{nq}")["total"]
+    res = {"view": a.layers + (f"&area={area}" if narrow.get("area") else ""), "kind": kind, "expected": want}
+    link = a.path + "#home?" + urllib.parse.urlencode({**{k: v[0] for k, v in q.items()}, **narrow}, safe=",/")
+    pg.evaluate("location.hash = 'usage'")
+    pg.wait_for_timeout(300)
+    t = time.time()
+    pg.goto(base + link, wait_until="domcontentloaded")
+    pg.wait_for_function("() => typeof LY !== 'undefined' && LY.data && LY.data.tiles && document.querySelector('#pl-svg .pl-item') && !document.querySelector('#ly-line').hidden", timeout=600000)
+    pg.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    res["overview_s"] = round(time.time() - t, 2)
+    res["overview_nodes"] = pg.evaluate("document.querySelectorAll('#view *').length")
+    res["overview_count"] = pg.evaluate(f"LY.data.counts[{json.dumps(kind)}]")
+    res["line"] = pg.evaluate("document.querySelector('#ly-line').innerText.replace(/\\n/g, ' ')")
+    centre = pg.evaluate("Object.entries(LY.data.tiles).sort((x, y) => y[1][1] - x[1][1]).map(x => x[0])[0] || null")
+    if a.shots:
+        pg.screenshot(path=f"{a.shots}/{a.label}_layers_home.png")
+    # the List
+    pg.evaluate("window.__t0 = performance.now(); location.hash = 'list'")
+    pg.wait_for_function("() => typeof LISTS !== 'undefined' && LISTS.plist && LISTS.plist.url.includes('show=') && document.querySelector('#pl-list table')", timeout=120000)
+    res["list_ms"] = round(pg.evaluate("new Promise(r => requestAnimationFrame(() => r(performance.now() - window.__t0)))"))
+    res["list_nodes"] = pg.evaluate("document.querySelectorAll('#view *').length")
+    res["list_total"] = pg.evaluate("LISTS.plist.total")
+    if a.shots:
+        pg.screenshot(path=f"{a.shots}/{a.label}_layers_list.png")
+    # the Graph, centred on the tile with the most
+    if centre:
+        about = get(base, f"{api}/list?kind={kind}&count=1&about={urllib.parse.quote(centre)}&{nq}")["total"]
+        pg.evaluate(f"window.__t0 = performance.now(); location.hash = 'graph/' + encodeURIComponent({json.dumps(centre)})")
+        pg.wait_for_function("(c) => typeof GR !== 'undefined' && GR.centre === c && LY.graph && document.querySelector('#gr-rows .gr-rows-in')", arg=centre, timeout=120000)
+        res["graph_ms"] = round(pg.evaluate("new Promise(r => requestAnimationFrame(() => r(performance.now() - window.__t0)))"))
+        res["graph_centre"], res["graph_expected"] = centre, about
+        res["graph_count"] = pg.evaluate(f"(LY.graph.names[{json.dumps(kind)}] || []).length")
+        if a.shots:
+            pg.screenshot(path=f"{a.shots}/{a.label}_layers_graph.png")
+        if res["graph_count"] != min(about, 500):
+            missed.append(f"layers: the Graph around {centre} keeps {res['graph_count']}, /api/list about it gives {about}")
+    for k in ("overview_count", "list_total"):
+        if res[k] != want:
+            missed.append(f"layers: {k} {res[k]}, /api/list gives {want}")
+    if res["list_nodes"] > a.list_nodes:
+        missed.append(f"layers: the List drew {res['list_nodes']} elements, over {a.list_nodes}")
+    return res
 
 
 if __name__ == "__main__":
