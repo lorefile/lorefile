@@ -818,7 +818,11 @@ mod tests {
     use std::path::PathBuf;
 
     fn space(files: &[(&str, &str)]) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("lorefile-strict-{}-{}", std::process::id(), files.len()));
+        // one folder per call: tests run in parallel, and two with the same number of files
+        // used to share (and delete) one folder
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("lorefile-strict-{}-{}", std::process::id(), n));
         let _ = std::fs::remove_dir_all(&d);
         for (rel, text) in files {
             let p = d.join(rel);
