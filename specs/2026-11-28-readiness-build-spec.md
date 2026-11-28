@@ -69,52 +69,57 @@ All for Vinay. The recommendation is in bold.
 
 **Where.** Apple M2 Max, 12 cores, 32 GB, macOS 26.3. Release build of `main` at `643eb56` (full, with DuckDB, 47.6 MB), `--no-examples`, `--no-auth`, 127.0.0.1. One run each, not averaged; a500 ran while another build was going, so its small numbers are a little high. The page numbers are from a build of the worktree as it was at 15:13 on 2026-11-28 (the Ledger page with the first Layers control), headless Chrome at 1440 × 900.
 
+**After** (added 2026-11-29 by work package 12). The same three spaces, rerun with a release build of `f72454d` (work packages 1 to 9 and 11; 50.3 MB) on the same machine, Apple M2 Max, 12 cores, 32 GB, macOS 26.3, on 29 Nov 2026, with the same scripts (`bench.py` changed only to name the hub, since a large space's `/api/summary` is paged now; the page with `scripts/page-check.py`, from a cold server, and a2000 with all its guardrails instead of g2000). One run each; the machine's one-minute load average was 2.3 to 3.7 throughout. Each cell below reads *before → after*; ARCHITECTURE.md §23 has the same tables with notes.
+
 **Server and CLI**
 
 | What | a500 | a2000 | a5000 |
 |---|---|---|---|
-| `lorefile validate` | 0.85 s | 14.2 s | 96.5 s |
-| Server start until it listens | 0.07 s | 0.02 s | 0.02 s |
-| `GET /api/spaces` (first; the picker) | 0.9 s | 14.6 s | 94.6 s |
-| `GET /api/summary` (first; loads the space again) | 1.9 s | 17.6 s | 105 s |
-| `GET /api/summary` (warm) | 0.45 s · 1.2 MB | 1.33 s · 4.9 MB | 4.6 s · 12.7 MB |
-| `GET /api/summary.md` | 0.65 s · 181 KB | 7.5 s · 734 KB | 47.7 s · 1.95 MB |
-| `GET /api/plane` (the Overview and Graph) | **85–91 s** · 418 KB | not run: about 1.5 hours by the arithmetic below | not run |
-| `GET /api/plane`, nothing changed | 7 ms | 11 ms (g2000) | not run |
-| `GET /api/search?q=gate` | 7 ms | 30 ms | 77 ms |
-| `GET /api/describe` of a hub | 4 ms · 19 KB | 17 ms · 62 KB | 41 ms · 151 KB |
-| `GET /api/neighbors` depth 1 / 2 | 21 KB / 115 KB | 80 KB / 548 KB | 205 KB / 1.3 MB |
-| Server memory after these | 41 MB | 130 MB | 111 MB |
+| `lorefile validate` | 0.85 s → 0.13 s | 14.2 s → 0.46 s | 96.5 s → 1.20 s |
+| Server start until it listens | 0.07 s → 0.07 s | 0.02 s → 0.04 s | 0.02 s → 0.04 s |
+| `GET /api/spaces` (first; the picker) | 0.9 s → 0.10 s | 14.6 s → 0.41 s | 94.6 s → 1.11 s |
+| `GET /api/summary` (first; loads the space again) | 1.9 s → 0.045 s (no second load) | 17.6 s → 0.057 s | 105 s → 0.086 s |
+| `GET /api/summary` (warm) | 0.45 s · 1.2 MB → 0.029 s · 16 KB | 1.33 s · 4.9 MB → 0.043 s · 28 KB | 4.6 s · 12.7 MB → 0.072 s · 51 KB |
+| `GET /api/summary.md` | 0.65 s · 181 KB → 0.006 s · 181 KB | 7.5 s · 734 KB → 0.021 s · 734 KB | 47.7 s · 1.95 MB → 0.058 s · 1.95 MB |
+| `GET /api/plane` (the Overview and Graph) | **85–91 s** · 418 KB → 0.032 s · 135 KB (16 KB gzipped) | not run: about 1.5 hours by the arithmetic below → 0.14 s · 368 KB (45 KB gzipped; the far plane) | not run → 0.37 s · 1.0 MB (112 KB gzipped) |
+| `GET /api/plane`, nothing changed | 7 ms → 3 ms | 11 ms (g2000) → 12 ms | not run → 33 ms |
+| A search while the first plane is worked out | waited | → 0.029 s (the plane 0.15 s) | → 0.071 s (the plane 0.39 s) |
+| `GET /api/search?q=gate` | 7 ms → 7 ms | 30 ms → 27 ms | 77 ms → 72 ms |
+| `GET /api/describe` of a hub | 4 ms · 19 KB → 4 ms · 19 KB | 17 ms · 62 KB → 14 ms · 62 KB | 41 ms · 151 KB → 37 ms · 151 KB |
+| `GET /api/neighbors` depth 1 / 2 | 21 KB / 115 KB, unchanged | 80 KB / 548 KB, unchanged | 205 KB / 1.3 MB, unchanged |
+| Server memory after these | 41 MB → 40 MB | 130 MB → 101 MB | 111 MB → 226 MB (the plane is now worked out and kept) |
 
 **MCP over stdio** (tokens are bytes ÷ 4, an estimate)
 
 | Tool | a500 | a2000 | a5000 |
 |---|---|---|---|
-| First call of a session (loads the space) | about 1.5 s | 16 s | about 100 s |
-| `summary` | 174 KB ≈ 45,000 tokens | 707 KB ≈ **181,000 tokens** | 1.9 MB ≈ 483,000 tokens |
-| `search` (15 hits) | 3 KB | 4 KB | 4 KB |
-| `describe` a typical entity | 8 KB ≈ 2,000 tokens | 8 KB | 4 KB |
-| `describe` a hub (297 links at a2000) | 24 KB | 77 KB ≈ 20,000 tokens | 188 KB ≈ 48,000 tokens |
-| `neighbors` depth 1 | 27 KB | 102 KB ≈ 26,000 tokens | 260 KB |
-| `neighbors` depth 2 | 148 KB | 704 KB ≈ 180,000 tokens | 1.6 MB |
-| `constraints_for` a hub | 1 KB | 1 KB | 1 KB |
-| `validate` with a wrong action name | not run | 16.5 KB (it lists all 626 actions) | not run |
-| One small save, `propose_patch` with `--allow-edit` (add a word; describe an entity) | not run | **59 s; 57 s** | not run |
+| First call of a session (loads the space) | about 1.5 s → 0.14 s | 16 s → 0.45 s | about 100 s → 1.21 s |
+| `summary` | 174 KB ≈ 45,000 tokens → 3.9 KB ≈ 1,000 | 707 KB ≈ **181,000 tokens** → 10.9 KB ≈ 2,800 | 1.9 MB ≈ 483,000 tokens → 21.6 KB ≈ 5,500 |
+| `search` (15 hits) | 3 KB → 3.7 KB | 4 KB → 4.2 KB | 4 KB → 4.4 KB |
+| `describe` a typical entity | 8 KB ≈ 2,000 tokens → 6.0 KB | 8 KB → 6.4 KB | 4 KB → 7.5 KB |
+| `describe` a hub (297 links at a2000) | 24 KB → 23.6 KB | 77 KB ≈ 20,000 tokens → 13.5 KB | 188 KB ≈ 48,000 tokens → 13.4 KB |
+| `neighbors` depth 1 | 27 KB → 18.5 KB | 102 KB ≈ 26,000 tokens → 19.1 KB | 260 KB → 19.3 KB |
+| `neighbors` depth 2 | 148 KB → 19.0 KB | 704 KB ≈ 180,000 tokens → 19.7 KB | 1.6 MB → 19.9 KB |
+| `constraints_for` a hub | 1 KB → 1.1 KB | 1 KB → 0.7 KB | 1 KB → 1.1 KB |
+| `validate` with a wrong action name | not run → 0.2 KB | 16.5 KB (it lists all 626 actions) → 0.2 KB (the 8 nearest) | not run → 0.2 KB |
+| One small save, `propose_patch` with `--allow-edit` (add a word; describe an entity) | not run | **59 s; 57 s** → 1.10 s; 0.94 s (`--no-history`, as before; 1.16 s; 0.99 s with each a commit) | not run → 2.77 s; 2.31 s |
 
 **The page** (Ledger build; g2000 is a2000 with one guardrail, so that `/api/plane` answers at all)
 
-| What | a500 | g2000 |
-|---|---|---|
-| `/api/plane` | 85.7 s | 4.3 s · 1.66 MB (159 KB gzipped) |
-| First open until the Overview is drawn | 85 s | 6.5 s |
-| Overview, once the data is there | 53 ms · 2,256 SVG nodes | 61 ms · 2,521 SVG nodes |
-| Redrawing the Overview (`drawPlane`) | 13 ms | 19 ms |
-| Graph | 56 ms | 69 ms |
-| List | 71 ms · 5,379 nodes | 187 ms · 21,119 nodes (every row is in the page) |
-| Entities screen | 36 ms | 214 ms |
-| Links screen | 125 ms · 19,215 nodes | 592 ms · 76,995 nodes |
-| Guardrails screen (765 guardrails) | 40 ms | not meaningful (one guardrail) |
-| Browser memory (JS heap) | 10 MB | 19 MB |
+| What | a500 | g2000 → a2000 | a5000 (after only) |
+|---|---|---|---|
+| `/api/plane` | 85.7 s → 0.032 s | 4.3 s · 1.66 MB (159 KB gzipped) → 0.14 s · 368 KB (45 KB gzipped) | 0.37 s · 1.0 MB (112 KB gzipped) |
+| First open until the Overview is drawn | 85 s → 0.94 s | 6.5 s → 1.40 s | 2.39 s |
+| Overview, once the data is there | 53 ms · 2,256 SVG nodes → 58 ms · 279 | 61 ms · 2,521 SVG nodes → 76 ms · 770 | 107 ms · 1,670 |
+| Redrawing the Overview (`drawPlane`) | 13 ms | 19 ms | not measured |
+| Graph | 56 ms → 66 ms | 69 ms → 81 ms | 106 ms |
+| List | 71 ms · 5,379 nodes → 96 ms · 1,251 | 187 ms · 21,119 nodes (every row is in the page) → 201 ms · 1,498 | 310 ms · 2,068 (over the 2,000 budget) |
+| Entities screen | 36 ms → 58 ms | 214 ms → 103 ms | 207 ms |
+| Links screen | 125 ms · 19,215 nodes → 64 ms · 1,186 | 592 ms · 76,995 nodes → 63 ms · 1,180 | 114 ms · 1,182 |
+| Guardrails screen (765 guardrails at a500) | 40 ms → 113 ms | not meaningful (one guardrail) → 225 ms (2,988) | 810 ms (7,522) |
+| Browser memory (JS heap) | 10 MB → 7 MB | 19 MB → 8 MB | 28 MB |
+
+*After*, the times are page-check.py's: from the click until the screen is drawn, the server's answer included; the elements are everything the screen put in the page. A Layers view opened from its link on a2000 (Guardrails only · Airside · not yet accepted) drew the Overview in 0.25 s, the List in 62 ms and the Graph in 82 ms, with the same 140 guardrails on all three.
 
 **Git on a2000** (2,797 files in their own repository): `git status` 28 ms, one-file commit 55 ms, the 7-day log the plane asks for 43 ms. Git is not the problem at this size.
 
@@ -129,7 +134,7 @@ All for Vinay. The recommendation is in bold.
 4. **A space is loaded more often than needed.** The picker loads and validates every space to count it and throws the result away (`Registry::summaries`, `src/spaces.rs:391`); the next request loads it again. One save runs the full load-and-validate about four times (`edit::check_many`, `src/edit.rs:373`, then the reload), which is the 57 seconds.
 5. **Agents get answers they cannot read.** `summary`, `neighbors` and `describe` of a hub have no ceiling.
 
-**Not measured:** `/api/plane` on a2000 and a5000 with realistic guardrails (too slow to wait for); MCP over HTTP; accepting a proposal from the page; `import --from-rdf` and `--from-ossie` at this size; Safari, Firefox, a phone; Windows and Linux; a space with thousands of grades in `trust.yaml`; DuckDB with real rows attached. The budgets in Part 2 are targets worked out from the profile, not results.
+**Not measured:** `/api/plane` on a2000 and a5000 with realistic guardrails (too slow to wait for; the *after* numbers above include it); MCP over HTTP; accepting a proposal from the page; `import --from-rdf` and `--from-ossie` at this size; Safari, Firefox, a phone; Windows and Linux; a space with thousands of grades in `trust.yaml`; DuckDB with real rows attached. The budgets in Part 2 are targets worked out from the profile, not results.
 
 Scratch files (generator, timings, screenshots): `/private/tmp/claude-501/-Users-vinaykarode-Documents-code-stella-ontology/ca814851-c675-4290-9d2c-e44314646e7f/scratchpad/readiness/` (`gen.py`, `bench.py`, `page.py`, `bench_*.json`, `page_a500.json`). That folder does not survive a reboot; work package 1 moves the generator into the repository.
 
