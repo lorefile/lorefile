@@ -1,0 +1,4 @@
+type: OutOfGaugeBag
+description: A bag the sorter cannot carry.
+extends: Bag
+where: { gauge: out_of_gauge }

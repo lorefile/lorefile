@@ -1,0 +1,21 @@
+name: field
+version: 0.1.0
+format: 3
+namespace: https://field.example/ns#
+description: A small format-3 space, for the export round trips. Sub-areas, field sets with and without a prefix, a sample beside a source, kinds on two axes, and metrics and functions in one file.
+domains:
+  - name: Airside
+    description: Behind the fence.
+    color: teal
+    areas:
+      - name: Stands
+        description: Where aircraft park.
+  - name: Baggage
+    description: Bags from check-in to the aircraft and back.
+    areas:
+      - name: Bags
+        description: The bag itself.
+      - name: Transfer
+        description: Bags changing flights here.
+  - name: Turnaround
+    description: Everything done to an aircraft between arriving and leaving.

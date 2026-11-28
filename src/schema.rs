@@ -27,14 +27,18 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub prefixes: IndexMap<String, String>,
     /// The file format this space is written in. Absent is format 1; Lorefile writes `2` the
-    /// first time a space uses `extends`, `where` or `distinct:`, so an older binary refuses it
-    /// with a clear "unknown field `format`" instead of misreading it.
+    /// first time a space uses `extends`, `where` or `distinct:`, and `3` the first time it uses
+    /// sub-areas, field sets, `sample:` or a file of both metrics and functions, so an older
+    /// binary refuses it in words instead of misreading it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<u32>,
 }
 
 /// The newest file format this binary reads.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
+
+/// What separates an area from its sub-area in a path: `Airside / Stands`.
+pub const AREA_SEP: &str = " / ";
 
 /// One name or several: `extends: Sale`, or the mistake `extends: [A, B]`, which the
 /// compiler refuses in words instead of a parse error.
@@ -63,15 +67,30 @@ pub struct Domain {
     pub description: String,
     #[serde(default)]
     pub types: Vec<String>,
-    /// One of eight named colours (blue, teal, violet, pink, slate, sky, green, rose). Absent: the
-    /// colour of its position. Lorefile writes it only when deleting or reordering areas would
-    /// otherwise recolour this one (format 2).
+    /// One of fourteen named colours (`AREA_COLORS`). Absent: the colour of its position among
+    /// the top areas. Lorefile writes it only when deleting or reordering areas would otherwise
+    /// recolour this one (format 2). A sub-area has the colour of its area.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Its sub-areas, one level and no more (format 3): an entity in one says
+    /// `domain: Airside / Stands`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<SubArea>,
 }
 
-/// The eight area colours, in palette order (specs/2026-11-27-people-areas-graph.md, decision 26).
-pub const AREA_COLORS: [(&str, &str); 8] = [
+/// An area inside an area. It has a name and words; its colour is its area's, and its entities
+/// say where they are in their own `domain:` (readiness spec, decisions 6 and 9).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubArea {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+/// The fourteen area colours, in palette order (people-areas-graph decision 26; the airport
+/// example's decision 4 added the last six). The page draws them as `--area-1` … `--area-14`.
+pub const AREA_COLORS: [(&str, &str); 14] = [
     ("blue", "#2b5cff"),
     ("teal", "#0f766e"),
     ("violet", "#7c3aed"),
@@ -80,6 +99,12 @@ pub const AREA_COLORS: [(&str, &str); 8] = [
     ("sky", "#0369a1"),
     ("green", "#4d7c0f"),
     ("rose", "#9f1239"),
+    ("rust", "#9a4a12"),
+    ("pine", "#2e5e4e"),
+    ("grape", "#5b3f92"),
+    ("cyan", "#0f6578"),
+    ("wine", "#7a2e3f"),
+    ("ochre", "#7a5a0a"),
 ];
 
 /// `people.yaml`: who is who, for what can't be worked out from the space. Written by Lorefile only.
@@ -261,9 +286,21 @@ pub struct TypeDef {
     /// values, all to match. Only with `extends`, never with an own `source`.
     #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
     pub where_: Option<IndexMap<String, OneOrMany<Yaml>>>,
+    /// Field sets this entity includes (format 3): their fields are copied in, each marked with
+    /// the set it came from. `[validity, { set: planned_actual, prefix: off_block }]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub includes: Vec<Include>,
+    /// Sample rows beside the real ones (format 3): `source:` says where the truth is, and
+    /// `instances` and `validate` read these rows instead, saying so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<TypeSource>,
     /// Set by the loader: which file this came from.
     #[serde(skip_deserializing)]
     pub file: String,
+    /// Set by the compiler: each field copied in from a field set → the set's name.
+    /// Never written to a file; writers use own fields and `includes:` only.
+    #[serde(skip)]
+    pub from_set: IndexMap<String, String>,
     /// Set by the compiler: the parent's real name, when `extends` resolves.
     #[serde(skip)]
     pub parent: Option<String>,
@@ -287,9 +324,18 @@ impl TypeDef {
     pub fn extends_name(&self) -> Option<String> {
         self.extends.as_ref().and_then(|e| e.all().into_iter().next())
     }
-    /// The fields written in this entity's own file, not copied from a parent.
+    /// The fields written in this entity's own file, not copied from a parent or a field set.
     pub fn own_properties(&self) -> impl Iterator<Item = (&String, &PropertySpec)> {
+        self.properties.iter().filter(|(n, _)| !self.inherited.contains_key(*n) && !self.from_set.contains_key(*n))
+    }
+    /// Its own fields and those its field sets give it: every field but a parent's, what an export
+    /// writes on the entity itself.
+    pub fn local_properties(&self) -> impl Iterator<Item = (&String, &PropertySpec)> {
         self.properties.iter().filter(|(n, _)| !self.inherited.contains_key(*n))
+    }
+    /// The binding rows are read through: the sample when there is one, else the source.
+    pub fn rows_binding(&self) -> Option<&TypeSource> {
+        self.sample.as_ref().or(self.source.as_ref())
     }
     /// A `where` kind: its rows are its parent's that match.
     pub fn is_where_kind(&self) -> bool {
@@ -301,6 +347,59 @@ impl TypeDef {
             .find(|(_, p)| p.normalize().key)
             .map(|(n, _)| n.clone())
     }
+}
+
+/// One field set an entity includes: by name, or with a prefix for its fields
+/// (`{ set: planned_actual, prefix: off_block }` gives `off_block_scheduled_at`, …).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Include {
+    Set(String),
+    Prefixed(PrefixedInclude),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrefixedInclude {
+    pub set: String,
+    pub prefix: String,
+}
+
+impl Include {
+    pub fn set(&self) -> &str {
+        match self {
+            Include::Set(s) => s,
+            Include::Prefixed(p) => &p.set,
+        }
+    }
+    pub fn prefix(&self) -> Option<&str> {
+        match self {
+            Include::Set(_) => None,
+            Include::Prefixed(p) => Some(p.prefix.as_str()),
+        }
+    }
+    /// The name a set's field gets on the entity: `off_block_scheduled_at`, or the field's own.
+    pub fn field_name(&self, field: &str) -> String {
+        match self.prefix() {
+            Some(p) if !p.trim().is_empty() => format!("{}_{}", p.trim(), field),
+            _ => field.to_string(),
+        }
+    }
+}
+
+/// `fields/*.yaml`: a named group of fields entities include (readiness spec, decision 7). Fields
+/// only: no rows, no links, no guardrails, which is what keeps it from being a second kind of parent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldSet {
+    #[serde(rename = "field_set")]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub properties: IndexMap<String, PropertySpec>,
+    #[serde(skip_deserializing)]
+    pub file: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
@@ -699,6 +798,22 @@ pub struct FunctionsFile {
 #[serde(deny_unknown_fields)]
 pub struct MetricsFile {
     pub metrics: Vec<MetricDef>,
+}
+
+/// One file with both `metrics:` and `functions:` (format 3): `logic/<area>.yaml`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogicFile {
+    #[serde(default)]
+    pub metrics: Vec<MetricDef>,
+    #[serde(default)]
+    pub functions: Vec<FunctionDef>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldSetsFile {
+    pub field_sets: Vec<FieldSet>,
 }
 
 #[derive(Debug, Default, Deserialize)]

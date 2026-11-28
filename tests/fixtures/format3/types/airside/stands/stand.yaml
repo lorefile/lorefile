@@ -1,0 +1,8 @@
+type: Stand
+description: Where an aircraft parks.
+domain: Airside / Stands
+owner: Apron control
+properties:
+  stand_code: { type: string, key: true, description: "The stand's code, e.g. B22" }
+  max_wingspan_m: { type: number, unit: m, description: "The widest aircraft it takes" }
+source: { connection: aodb, table: stands, key: stand_code }

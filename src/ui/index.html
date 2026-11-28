@@ -42,6 +42,12 @@
   --area-6:#1F628F;  /* sky      6.13:1 */
   --area-7:#8E3A5E;  /* mulberry 6.73:1 */
   --area-8:#6B5434;  /* umber    6.67:1 */
+  --area-9:#9A4A12;  /* rust     5.84:1 */
+  --area-10:#2E5E4E; /* pine     6.94:1 */
+  --area-11:#5B3F92; /* grape    7.63:1 */
+  --area-12:#0F6578; /* cyan     6.22:1 */
+  --area-13:#7A2E3F; /* wine     8.57:1 */
+  --area-14:#7A5A0A; /* ochre    5.96:1 */
 
   /* ---- colour: the drawing (Overview and Graph) ---- */
   --draw-ground:#F3EEE3; --draw-tile:#FFFDF8; --draw-edge:#8F8573; --draw-side-l:#ECE5D6; --draw-side-r:#E2D9C6;
@@ -475,6 +481,7 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 /* a list in pages (readiness WP 5): "Show 100 more" under the rows, "Show earlier" over them */
 .list-more{display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-3);padding:var(--sp-3) var(--sp-2)}
 .list h4{padding:0 var(--sp-3)}
+.list h5.idx-sub{margin:var(--sp-2) 0 var(--sp-1);padding:0 var(--sp-3) 0 var(--sp-5);font-size:var(--fs-small);font-weight:var(--fw-mid);color:var(--ink-2)}
 /* the review screen */
 .rv{display:flex;flex-direction:column;gap:var(--sp-4);max-width:880px;min-width:0}
 .rv-title{font:var(--fw-strong) var(--fs-title)/1.3 var(--serif)}
@@ -567,6 +574,9 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .pl-svg{width:100%;height:100%;display:block;touch-action:pan-y;user-select:none;-webkit-user-select:none}.pl-svg:focus{outline:none}
 .pl-plane{fill:var(--draw-ground);stroke:var(--rule)}
 .pl-area{font-size:var(--fs-read);font-weight:var(--fw-strong);letter-spacing:var(--caps-track)}
+.pl-area.pl-top{font-size:var(--fs-title);text-transform:uppercase}.pl-area.pl-sub{font-size:var(--fs-ui)}
+.pl-mini{position:absolute;right:var(--sp-4);bottom:var(--sp-4);background:var(--card);border:var(--hair) solid var(--rule-strong);cursor:pointer;line-height:0;z-index:2}
+.pl-mini[hidden]{display:none}.pl-mini polygon{fill:var(--draw-tile)}.pl-mini-view{fill:none;stroke:var(--accent);stroke-width:1.5}
 .pl-item{cursor:pointer;outline:none}
 .pl-item .top{fill:var(--draw-tile);stroke:var(--draw-edge);stroke-width:1}
 .pl-item .side-l{fill:var(--draw-side-l)}.pl-item .side-r{fill:var(--draw-side-r)}
@@ -866,14 +876,19 @@ const human = (s) => String(s).replace(/_/g, ' ').replace(/^./, c => c.toUpperCa
 const sevLabel = { block: 'stop', warn: 'warn', info: 'note' };
 const sev = (s) => `<span class="sev ${s}">${sevLabel[s] || s}</span>`;
 const owner = (o) => o ? human(String(o).split('@')[0]) + (o.includes('@') ? ' team' : '') : 'no one named yet';
-// the eight area colours by name, in palette order. The page draws them as --area-1 … --area-8 (design system Part 4):
-// a name keeps the colour of the position it was written for, so a named area and an unnamed one never differ.
-const AREA_COLORS = { blue: 1, teal: 2, violet: 3, pink: 4, slate: 5, sky: 6, green: 7, rose: 8 };
+// the fourteen area colours by name, in palette order. The page draws them as --area-1 … --area-14 (design system Part 4;
+// the last six came with the airport example): a name keeps the colour of the position it was written for, so a named
+// area and an unnamed one never differ.
+const AREA_COLORS = { blue: 1, teal: 2, violet: 3, pink: 4, slate: 5, sky: 6, green: 7, rose: 8, rust: 9, pine: 10, grape: 11, cyan: 12, wine: 13, ochre: 14 };
+// an area's top area: `Airside / Stands` is in Airside (format 3); its own last part, for a label
+const areaTop = (a) => String(a || '').split(' / ')[0];
+const areaSub = (a) => { const i = String(a || '').indexOf(' / '); return i < 0 ? '' : String(a).slice(i + 3); };
 // a token's value, read from :root: SVG attributes and swatches need real colours, and the hex lives only in the token block
 const TOKENS = {};
 const TOKEN = (n) => TOKENS[n] || (TOKENS[n] = getComputedStyle(document.documentElement).getPropertyValue(n).trim());
 // an area's own colour when it names one of the eight, else the colour of its position, as before
-const domainColor = (d) => { const doms = (O.domains || []).filter(x => x.name !== 'Other' || (O.manifest.domains || []).some(m => m.name === 'Other')); const i = doms.findIndex(x => x.name === d); if (i < 0) return TOKEN('--ink-2'); const c = doms[i].color; return TOKEN('--area-' + (AREA_COLORS[c] || (i % 8) + 1)); };
+// a sub-area has its area's colour: positions count the top areas only
+const domainColor = (d) => { const doms = (O.domains || []).filter(x => !x.top && (x.name !== 'Other' || (O.manifest.domains || []).some(m => m.name === 'Other'))); let i = doms.findIndex(x => x.name === d); if (i < 0) i = doms.findIndex(x => x.name === areaTop(d)); if (i < 0) return TOKEN('--ink-2'); const c = doms[i].color; return TOKEN('--area-' + (AREA_COLORS[c] || (i % 14) + 1)); };
 const describe = async (name) => DC[name] || (DC[name] = await api(B + '/api/describe?name=' + encodeURIComponent(name)));
 
 // ---------- derived facts ----------
@@ -1673,6 +1688,27 @@ function prefs(){ if (pl.pins === null || pl.pinsFor !== planeKey()) { pl.pinsFo
 try { Object.keys(localStorage).filter(k => k.startsWith('lorefile-layout:')).forEach(k => localStorage.removeItem(k)); } catch (e) {}
 // --- layout: automatic and deterministic, the same on every draw ---
 function spiral(n){ const out = [[0, 0]]; let x = 0, y = 0, dx = 1, dy = 0, seg = 1, steps = 0, turns = 0; while (out.length < n) { x += dx; y += dy; out.push([x, y]); if (++steps === seg) { steps = 0; [dx, dy] = [-dy, dx]; if (++turns % 2 === 0) seg++; } } return out; }
+// boxes of w × h cells in rows as square as they can be, gu and gv empty cells between them
+function packGrid(items, gu, gv){
+  const cols = Math.max(1, Math.ceil(Math.sqrt(items.length))), at = []; let v0 = 0, w = 0;
+  for (let r = 0; r * cols < items.length; r++) { const row = items.slice(r * cols, r * cols + cols); let u0 = 0; row.forEach(it => { at.push([u0, v0]); u0 += it.w + gu; }); w = Math.max(w, u0 - gu); v0 += Math.max(...row.map(it => it.h)) + gv; }
+  return { at, w, h: Math.max(0, v0 - gv) };
+}
+// the areas' boxes on the plane: each top area's sub-areas packed together under a row for its name, the top
+// areas packed apart. With no sub-areas anywhere, exactly the plain grid it always was.
+function packAreas(names, sizes){
+  const tops = [], of = {};
+  names.forEach((n, i) => { const t = areaTop(n); if (!of[t]) { of[t] = []; tops.push(t); } of[t].push(i); });
+  if (tops.every(t => of[t].length === 1 && !areaSub(names[of[t][0]]))) {
+    const g = packGrid(sizes, 2, 2);
+    return { at: g.at, h: g.h, groups: names.map((n, i) => ({ name: n, items: [i], box: [g.at[i][0], g.at[i][1], g.at[i][0] + sizes[i].w - 1, g.at[i][1] + sizes[i].h - 1] })) };
+  }
+  const inner = tops.map(t => packGrid(of[t].map(i => sizes[i]), 2, 2));
+  const outer = packGrid(inner.map(g => ({ w: g.w, h: g.h + 1 })), 4, 3);
+  const at = new Array(names.length);
+  const groups = tops.map((t, k) => { const [gu, gv] = outer.at[k]; of[t].forEach((i, j) => { at[i] = [gu + inner[k].at[j][0], gv + 1 + inner[k].at[j][1]]; }); return { name: t, items: of[t], box: [gu, gv, gu + inner[k].w - 1, gv + inner[k].h] }; });
+  return { at, h: outer.h, groups };
+}
 function planeLayout(){
   prefs();
   const key = PL.version;
@@ -1683,7 +1719,8 @@ function planeLayout(){
   const inN = (a) => PL.partial ? ((PL.order || {})[a] || []).length : (byArea[a] || []).length;
   const names = PL.areas.map(a => a.name).filter(n => inN(n));
   // areas ontology.yaml lists with nothing in them yet: a dashed frame at the end of the grid (decision 28)
-  const emptyAreas = PL.areas.filter(a => !inN(a.name) && a.listed).map(a => a.name);
+  // (an area whose sub-areas hold its entities is not empty)
+  const emptyAreas = PL.areas.filter(a => !inN(a.name) && a.listed && !names.some(n => n !== a.name && areaTop(n) === a.name)).map(a => a.name);
   const frames = names.map(name => {
     // a large space: the server placed every entity, as below (plane::placement)
     if (PL.partial) { const order = PL.order[name], sp = spiral(order.length), pos = {}; order.forEach((n, i) => { pos[n] = sp[i]; }); const us = sp.map(c => c[0]), vs = sp.map(c => c[1]); return { name, pos, order, minU: Math.min(...us), maxU: Math.max(...us), minV: Math.min(...vs), maxV: Math.max(...vs) }; }
@@ -1709,15 +1746,13 @@ function planeLayout(){
     const us = sp.slice(0, order.length).map(c => c[0]), vs = sp.slice(0, order.length).map(c => c[1]);
     return { name, pos, order, minU: Math.min(...us), maxU: Math.max(...us), minV: Math.min(...vs), maxV: Math.max(...vs) };
   });
-  // areas on a grid as square as it can be, two empty cells apart
-  const cells = {}, cols = Math.max(1, Math.ceil(Math.sqrt(frames.length)));
-  let v0 = 0;
-  for (let r = 0; r * cols < frames.length; r++) {
-    const row = frames.slice(r * cols, r * cols + cols); let u0 = 0;
-    const h = Math.max(...row.map(f => f.maxV - f.minV + 1));
-    row.forEach(f => { const du = u0 - f.minU, dv = v0 - f.minV; for (const [n, [u, v]] of Object.entries(f.pos)) cells[n] = [u + du, v + dv]; f.box = [u0, v0, u0 + f.maxU - f.minU, v0 + f.maxV - f.minV]; f.center = [u0 - f.minU, v0 - f.minV]; u0 += f.maxU - f.minU + 3; });
-    v0 += h + 2;
-  }
+  // areas on a grid as square as it can be, two empty cells apart; an area's sub-areas sit together, its
+  // name above them (format 3)
+  const cells = {}, sizes = frames.map(f => ({ w: f.maxU - f.minU + 1, h: f.maxV - f.minV + 1 }));
+  const P = packAreas(frames.map(f => f.name), sizes);
+  frames.forEach((f, i) => { const [u0, v0] = P.at[i], du = u0 - f.minU, dv = v0 - f.minV; for (const [n, [u, v]] of Object.entries(f.pos)) cells[n] = [u + du, v + dv]; f.box = [u0, v0, u0 + sizes[i].w - 1, v0 + sizes[i].h - 1]; f.center = [u0 - f.minU, v0 - f.minV]; });
+  const groups = P.groups.map(g => ({ name: g.name, frames: g.items.map(i => frames[i].name), box: g.box }));
+  const v0 = P.h + 2;
   // on a blank space they sit on the first tile's row, to its right, so nothing covers "First entity"
   const empties = emptyAreas.map((name, i) => ({ name, cell: ents.length ? [i * 3, v0] : [2 + i * 3, -2 - i * 3] }));
   // over 60 entities, the fit view draws each area's first-placed entities close together (the
@@ -1725,14 +1760,21 @@ function planeLayout(){
   const compact = {}, cfold = {}, total = nEnt();
   if (total > 60) {
     const cf = frames.map(f => { const k = Math.max(3, Math.min(Math.round(120 * f.order.length / total), 72)); const names = f.order.slice(0, k); return { f, names, sp: spiral(names.length + 1) }; });
-    let v0c = 0;
-    for (let r = 0; r * cols < cf.length; r++) {
-      const row = cf.slice(r * cols, r * cols + cols); let u0 = 0, h = 0;
-      row.forEach(c => { const us = c.sp.map(q => q[0]), vs = c.sp.map(q => q[1]); const mnU = Math.min(...us), mxU = Math.max(...us), mnV = Math.min(...vs), mxV = Math.max(...vs); c.names.forEach((n, i) => { compact[n] = [c.sp[i][0] - mnU + u0, c.sp[i][1] - mnV + v0c]; }); const last = c.sp[c.names.length]; cfold[c.f.name] = [last[0] - mnU + u0, last[1] - mnV + v0c]; c.f.cbox = [u0, v0c, u0 + mxU - mnU, v0c + mxV - mnV]; u0 += mxU - mnU + 3; h = Math.max(h, mxV - mnV + 1); });
-      v0c += h + 2;
-    }
+    const ext = cf.map(c => { const us = c.sp.map(q => q[0]), vs = c.sp.map(q => q[1]); return { mnU: Math.min(...us), mxU: Math.max(...us), mnV: Math.min(...vs), mxV: Math.max(...vs) }; });
+    const cs = ext.map(e => ({ w: e.mxU - e.mnU + 1, h: e.mxV - e.mnV + 1 }));
+    const C = packAreas(frames.map(f => f.name), cs);
+    cf.forEach((c, i) => { const [u0, v0c] = C.at[i], e = ext[i]; c.names.forEach((n, j) => { compact[n] = [c.sp[j][0] - e.mnU + u0, c.sp[j][1] - e.mnV + v0c]; }); const last = c.sp[c.names.length]; cfold[c.f.name] = [last[0] - e.mnU + u0, last[1] - e.mnV + v0c]; c.f.cbox = [u0, v0c, u0 + cs[i].w - 1, v0c + cs[i].h - 1]; });
+    C.groups.forEach((g, i) => { groups[i].cbox = g.box; });
   }
-  LAY = { key, cells, frames, compact, cfold, empties };
+  // with sub-areas, the far view draws one tile per top area on a grid of its own (the groups themselves are
+  // too far apart to fit), and the empty areas in the row after it
+  let tiles = null, tileEmpties = null;
+  if (groups.some(g => g.frames.length > 1 || areaSub(g.frames[0]))) {
+    tiles = {}; const tc = Math.max(1, Math.ceil(Math.sqrt(groups.length)));
+    groups.forEach((g, i) => { tiles[g.name] = [(i % tc) * 3, Math.floor(i / tc) * 3]; });
+    tileEmpties = emptyAreas.map((name, i) => ({ name, cell: [i * 3, Math.ceil(groups.length / tc) * 3] }));
+  }
+  LAY = { key, cells, frames, compact, cfold, empties, groups, tiles, tileEmpties };
   return LAY;
 }
 const proj = (u, v) => [(u - v) * 96, (u + v) * 48];
@@ -1748,7 +1790,7 @@ function shownEntities(){
   const L = planeLayout(), lvl = planeLevel(), ents = PL.entities;
   const keepIt = (e) => pl.pins[e.name] || pl.sel === 'e:' + e.name;
   let list = ents, folds = [];
-  if (lvl === 'areas') return { list: [], folds: [], lvl, cells: L.compact };
+  if (lvl === 'areas') return L.tiles ? { list: [], folds: [], lvl, cells: Object.fromEntries(Object.entries(L.tiles).map(([k, c]) => ['tile:' + k, c])), empties: L.tileEmpties } : { list: [], folds: [], lvl, cells: L.compact };
   if (lvl === 'top') {
     const out = [], extra = {}, taken = new Set(Object.values(L.compact).map(c => c.join(',')));
     for (const f of L.frames) {
@@ -1774,16 +1816,19 @@ function shownEntities(){
 }
 // --- the camera: pan and zoom move one transform; the drawing changes only when the level does ---
 function viewRect(){ const svg = $('pl-svg'); const w = svg ? svg.clientWidth : 800, h = svg ? svg.clientHeight : 600; const c = pl.cam || { x: 0, y: 0, k: 1 }; return { x0: -c.x / c.k, y0: -c.y / c.k, x1: (w - c.x) / c.k, y1: (h - c.y) / c.k, w, h }; }
-function applyCam(){ const g = $('pl-cam'); if (g && pl.cam) g.setAttribute('transform', `translate(${pl.cam.x.toFixed(1)},${pl.cam.y.toFixed(1)}) scale(${pl.cam.k.toFixed(4)})`); const sv = $('pl-svg'); if (sv && pl.cam) sv.classList.toggle('far', pl.cam.k * (parseFloat(TOKEN('--fs-small')) || 12) < 11); const z = $('pl-zoom'); if (z) z.textContent = Math.round((pl.cam ? pl.cam.k : 1) * 100) + '%'; }
+function applyCam(){ miniView(); const g = $('pl-cam'); if (g && pl.cam) g.setAttribute('transform', `translate(${pl.cam.x.toFixed(1)},${pl.cam.y.toFixed(1)}) scale(${pl.cam.k.toFixed(4)})`); const sv = $('pl-svg'); if (sv && pl.cam) sv.classList.toggle('far', pl.cam.k * (parseFloat(TOKEN('--fs-small')) || 12) < 11); const z = $('pl-zoom'); if (z) z.textContent = Math.round((pl.cam ? pl.cam.k : 1) * 100) + '%'; }
 const legibleZoom = (px) => Math.min(1, 11 / (px || parseFloat(TOKEN('--fs-read')) || 15));
 function fitCam(bounds){
   const svg = $('pl-svg'); if (!svg || !bounds) return;
   const w = svg.clientWidth || 800, h = svg.clientHeight || 500, pad = tier() === 'phone' ? 10 : 40;
   const bw = Math.max(1, bounds.x1 - bounds.x0), bh = Math.max(1, bounds.y1 - bounds.y0);
   let k = Math.min((w - pad * 2) / bw, (h - pad * 2) / bh); k = Math.max(0.15, Math.min(k, nEnt() <= 2 ? 1.25 : 1.1));
-  if (nEnt() > 60) k = Math.max(0.6, Math.min(k, 1.5));
+  // "Fit all" in a large space shows every area, however small: the areas level draws only their tiles
+  if (nEnt() > 60) k = Math.max(pl.fitAll ? 0.15 : 0.6, Math.min(k, 1.5));
   // never auto-fit below the zoom where tile labels are 11 px on screen: the drawing pans instead (design system Part 9)
   if (!pl.fitAll) k = Math.max(k, legibleZoom()); pl.fitAll = false;
+  // the far view's tiles fit in little room: its fit stays below the zoom where the drawing changes level
+  if (lastLevel === 'areas') k = Math.min(k, (PL.partial ? 1 : 0.6) - 0.01);
   // a narrowing that doesn't fit opens on its first item (the layers' anchor), not on the empty middle
   const fits = bw * k <= w - pad * 2 + 1 && bh * k <= h - pad * 2 + 1, at = !fits && bounds.anchor ? bounds.anchor : [bounds.x0 + bw / 2, bounds.y0 + bh / 2];
   pl.cam = { x: w / 2 - at[0] * k, y: h / 2 - at[1] * k, k };
@@ -1795,13 +1840,20 @@ function camChanged(){
   clearTimeout(camTimer);
   camTimer = setTimeout(() => {
     const lvl = planeLevel(), r = viewRect(), vk = lvl === 'view' ? [r.x0, r.y0].map(n => Math.round(n / 300)).join(',') : '';
-    if (lvl !== lastLevel && ((lvl === 'view' && lastLevel === 'top') || (lvl === 'top' && lastLevel === 'view'))) anchorSwitch(lastLevel, lvl);
+    if (lvl !== lastLevel && lastLevel && lvl !== 'all' && lastLevel !== 'all') anchorSwitch(lastLevel, lvl);
     if (lvl !== lastLevel || vk !== lastViewKey) { drawPlane(true); }
   }, 120);
 }
+// the cells a level draws, and each top area's middle (`g:` keys) so a switch to or from the far view keeps
+// the area under the middle of the screen where it was
+function levelCells(L, lvl){
+  const mid = (key) => Object.fromEntries((L.groups || []).filter(g => g[key]).map(g => ['g:' + g.name, [(g[key][0] + g[key][2]) / 2, (g[key][1] + g[key][3]) / 2]]));
+  if (lvl === 'areas') return L.tiles ? Object.fromEntries(Object.entries(L.tiles).map(([k, c]) => ['g:' + k, c])) : L.compact;
+  return lvl === 'top' ? { ...L.compact, ...mid('cbox') } : { ...L.cells, ...mid('box') };
+}
 function anchorSwitch(from, to){
   const L = planeLayout(), r = viewRect(), cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
-  const a = from === 'top' ? L.compact : L.cells, b = to === 'top' ? L.compact : L.cells;
+  const a = levelCells(L, from), b = levelCells(L, to);
   let best = null, bd = Infinity;
   for (const [n, c] of Object.entries(a)) { if (!b[n]) continue; const [x, y] = proj(c[0], c[1]); const d = (x - cx) ** 2 + (y - cy) ** 2; if (d < bd) { bd = d; best = n; } }
   if (!best) return;
@@ -1875,14 +1927,14 @@ function drawPlane(keepCam, opts){
   if (pl.lv.waiting) lyFetch('overview').then(D => { if (D && $('pl-stage') && lyView() === 'overview') { drawPlane(true); lyLine(); } });
   const L0 = planeLayout(), S = shownEntities(); lastLevel = S.lvl;
   if (pl.lv.D && pl.lv.s.hide) S.list = S.list.filter(e => pl.lv.tileIn(e.name) || pl.sel === 'e:' + e.name);
-  const L = S.cells ? { ...L0, cells: S.cells } : L0;
+  const L = S.cells ? { ...L0, cells: S.cells, empties: S.empties || L0.empties } : L0;
   const r0 = viewRect(); lastViewKey = S.lvl === 'view' ? [r0.x0, r0.y0].map(n => Math.round(n / 300)).join(',') : '';
   const ghosts = ghostCells(L);
   const cells = { ...L.cells }; ghosts.forEach(g => { cells['ghost:' + g.n.name] = g.cell; });
   const empty = !PL.entities.length;
   if (empty) cells['__first'] = [0, 0];
   if (PL.entities.length === 1) cells['__next'] = [1, 0];
-  (L0.empties || []).forEach(x => { cells['empty:' + x.name] = x.cell; cells['empty2:' + x.name] = [x.cell[0] + 1, x.cell[1]]; });
+  (L.empties || []).forEach(x => { cells['empty:' + x.name] = x.cell; cells['empty2:' + x.name] = [x.cell[0] + 1, x.cell[1]]; });
   const shown = new Set(S.list.map(e => e.name));
   const fitCells = nEnt() > 60 && S.lvl !== 'areas' ? Object.fromEntries(Object.entries(cells).filter(([n]) => shown.has(n) || n.startsWith('ghost:')).concat(S.folds.filter(f => f.cell).map(f => ['fold:' + f.area, f.cell]))) : cells;
   const B0 = planeBounds(Object.keys(fitCells).length ? fitCells : cells);
@@ -1908,6 +1960,7 @@ function drawPlane(keepCam, opts){
   svg = drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty);
   pl.drawnKeys = keys;
   host.innerHTML = `<svg id="pl-svg" class="pl-svg" role="group" aria-label="${esc(planeAria())}" tabindex="-1"><rect class="pl-bg" x="-100000" y="-100000" width="200000" height="200000" fill="transparent"/><g id="pl-cam">${svg}</g></svg>`;
+  miniMap(L, S);
   const bands = pl.bands || { up: 0, down: 0 };
   if (!keepCam || !pl.cam || !pl.moved) fitCam(BF !== B0 ? { x0: BF.x0 + 120 - FACE.w - 16, x1: BF.x1 - 120 + FACE.w + 16, y0: BF.y0, y1: BF.y1, anchor: BF.anchor } : { x0: B0.x0 + 120 - FACE.w - 16, x1: B0.x1 - 120 + FACE.w + 16, y0: B0.y0 - bands.up, y1: B0.y1 + bands.down }); else applyCam();
   // the fit can land on another level (a large space opens on its areas): draw that one, once
@@ -1920,6 +1973,42 @@ function drawPlane(keepCam, opts){
   const aside = $('pl-aside'), busy = ui.pick || (aside && aside.contains(document.activeElement) && document.activeElement.matches('input,textarea,select'));
   if (!(opts && opts.poll && busy)) planeAside();
   if (tier() === 'phone') planeList();
+}
+// --- the corner map (readiness WP 7): every area small, the part on screen outlined; a click goes there.
+// Shown only while the drawing is larger than the view.
+function miniMap(L, S){
+  const host = $('pl-stage'); if (!host) return;
+  const units = (L.groups || []).length ? L.groups : L.frames;
+  const old = $('pl-mini'); if (old) old.remove();
+  pl.mini = null;
+  if (units.length < 2 || tier() === 'phone') return;
+  // the far view of a space with sub-areas draws its tiles on their own grid: the map shows that grid
+  const tileBox = (u) => { const c = S.lvl === 'areas' && L.tiles && L.tiles[u.name]; return c ? [c[0] - .6, c[1] - .6, c[0] + .6, c[1] + .6] : null; };
+  const polys = units.map(u => { const b = tileBox(u) || (S.cells && u.cbox ? u.cbox : u.box); if (!b) return null; return { name: u.name, pts: [[b[0] - .5, b[1] - .5], [b[2] + .5, b[1] - .5], [b[2] + .5, b[3] + .5], [b[0] - .5, b[3] + .5]].map(([a, c]) => proj(a, c)) }; }).filter(Boolean);
+  if (!polys.length) return;
+  const xs = polys.flatMap(p => p.pts.map(q => q[0])), ys = polys.flatMap(p => p.pts.map(q => q[1]));
+  const W = 168, H = 112, pad = 6, b = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+  const k = Math.min((W - 2 * pad) / Math.max(1, b.x1 - b.x0), (H - 2 * pad) / Math.max(1, b.y1 - b.y0));
+  const ox = pad + ((W - 2 * pad) - (b.x1 - b.x0) * k) / 2, oy = pad + ((H - 2 * pad) - (b.y1 - b.y0) * k) / 2;
+  pl.mini = { ...b, k, ox, oy, W, H };
+  const X = (x) => (ox + (x - b.x0) * k).toFixed(1), Y = (y) => (oy + (y - b.y0) * k).toFixed(1);
+  const shapes = polys.map(p => `<polygon points="${p.pts.map(q => X(q[0]) + ',' + Y(q[1])).join(' ')}" stroke="${domainColor(p.name)}" stroke-width="1.5"><title>${esc(p.name)}</title></polygon>`).join('');
+  const el = document.createElement('div');
+  el.id = 'pl-mini'; el.className = 'pl-mini';
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(`A map of the ${plural(units.length, 'area')}; the outlined box is the part on screen. Click a place to go there.`)}">${shapes}<rect id="pl-mini-view" class="pl-mini-view" x="0" y="0" width="0" height="0"/></svg>`;
+  el.addEventListener('click', (ev) => { const m = pl.mini; if (!m || !pl.cam) return; const r = el.querySelector('svg').getBoundingClientRect(); const px = (ev.clientX - r.left) * m.W / r.width, py = (ev.clientY - r.top) * m.H / r.height; flyTo(m.x0 + (px - m.ox) / m.k, m.y0 + (py - m.oy) / m.k, pl.cam.k); });
+  host.appendChild(el);
+  miniView();
+}
+function miniView(){
+  const m = pl.mini, el = $('pl-mini'), r = $('pl-mini-view'); if (!m || !el || !r || !pl.cam) return;
+  const v = viewRect();
+  // the whole drawing on screen: nothing to find, no map
+  const cover = (a0, a1, b0, b1) => (Math.min(a1, b1) - Math.max(a0, b0)) / Math.max(1, b1 - b0);
+  el.hidden = cover(v.x0, v.x1, m.x0, m.x1) > 0.95 && cover(v.y0, v.y1, m.y0, m.y1) > 0.95;
+  const cx = (x) => Math.max(0, Math.min(m.W, m.ox + (x - m.x0) * m.k)), cy = (y) => Math.max(0, Math.min(m.H, m.oy + (y - m.y0) * m.k));
+  const x0 = cx(v.x0), x1 = cx(v.x1), y0 = cy(v.y0), y1 = cy(v.y1);
+  r.setAttribute('x', x0.toFixed(1)); r.setAttribute('y', y0.toFixed(1)); r.setAttribute('width', Math.max(2, x1 - x0).toFixed(1)); r.setAttribute('height', Math.max(2, y1 - y0).toFixed(1));
 }
 function planeAria(){ const c = PL.counts; const look = (c.lights.red || 0) + (c.lights.amber || 0); return `${PL.space.name}: ${plural(c.entities, 'entity', 'entities')}, ${plural(c.metrics, 'metric')}, ${plural(c.sources, 'source')}, ${plural(c.agents, 'agent')}; ${look ? plural(look, 'needs', 'need') + ' a look' : 'nothing needs a look'}`.replace(/(\d+) needs?/, (m, n) => n + (n === '1' ? ' needs' : ' need')); }
 function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
@@ -1935,8 +2024,17 @@ function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
   const [u0, u1, v0, v1] = [Math.min(...us) - 1, Math.max(...us) + 1, Math.min(...vs) - 1, Math.max(...vs) + 1];
   const P = (u, v) => proj(u, v).map(n => n.toFixed(1)).join(',');
   back += `<polygon class="pl-plane" points="${P(u0 - .5, v0 - .5)} ${P(u1 + .5, v0 - .5)} ${P(u1 + .5, v1 + .5)} ${P(u0 - .5, v1 + .5)}"/><polygon points="${P(u0 - .5, v0 - .5)} ${P(u1 + .5, v0 - .5)} ${P(u1 + .5, v1 + .5)} ${P(u0 - .5, v1 + .5)}" fill="url(#pl-dots)" opacity=".8"/>`;
-  // area names on the plane, in their colour
-  if (LY.areas && (L.frames.length > 1 || (L.frames[0] && L.frames[0].name !== 'Other') || (L.empties || []).length)) for (const f of L.frames) { const bx = S.cells && f.cbox ? f.cbox : f.box; const [x, y] = proj(bx[0] - .6, bx[1] - .6); const key = 'area:' + f.name; keys.push(key); back += `<g class="pl-item pl-areaname${pl.sel === key ? ' sel' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(f.name + ', an area: open its card')}"><text class="pl-area" x="${x}" y="${y}" fill="${domainColor(f.name)}">${esc(f.name)}</text></g>`; }
+  // area names on the plane, in their colour; with sub-areas, each area's name over its group and each
+  // sub-area's own name over its tiles (format 3)
+  const grouped = (L.groups || []).some(g => g.frames.length > 1 || areaSub(g.frames[0]));
+  if (LY.areas && (L.frames.length > 1 || (L.frames[0] && L.frames[0].name !== 'Other') || (L.empties || []).length)) {
+    if (grouped && S.lvl !== 'areas') for (const g of L.groups) { const bx = S.cells && g.cbox ? g.cbox : g.box; const [x, y] = proj(bx[0] - .9, bx[1] - .9); const key = 'area:' + g.name; keys.push(key); back += `<g class="pl-item pl-areaname${pl.sel === key ? ' sel' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(g.name + ', an area with ' + plural(g.frames.length, 'sub-area') + ': open its card')}"><text class="pl-area pl-top" x="${x}" y="${y}" fill="${domainColor(g.name)}">${esc(g.name)}</text></g>`; }
+    // at the far view an area with sub-areas is one tile: its sub-areas' names wait for the zoom
+    if (!(grouped && S.lvl === 'areas')) for (const f of L.frames) { const bx = S.cells && f.cbox ? f.cbox : f.box; const [x, y] = proj(bx[0] - .6, bx[1] - .6); const key = 'area:' + f.name;
+      // an area with no sub-areas has its name once, over its group
+      if (grouped && !areaSub(f.name) && !L.frames.some(o => o !== f && areaTop(o.name) === f.name)) continue;
+      const words = grouped ? (areaSub(f.name) || `${f.name}, in no sub-area`) : f.name; keys.push(key); back += `<g class="pl-item pl-areaname${pl.sel === key ? ' sel' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(f.name + (areaSub(f.name) ? ', a sub-area' : ', an area') + ': open its card')}"><text class="pl-area${grouped ? ' pl-sub' : ''}" x="${x}" y="${y}" fill="${domainColor(f.name)}">${esc(words)}</text></g>`; }
+  }
   // an area with nothing in it yet: a dashed frame two cells wide, so "+ New area" shows (decision 28)
   for (const em of (LY.areas ? L.empties || [] : [])) {
     const key = 'area:' + em.name; keys.push(key);
@@ -1946,24 +2044,34 @@ function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
     back += `<g class="pl-item pl-emptyarea${pl.sel === key ? ' sel' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(em.name + ': no entities yet' + (PL.space.editable ? '. Move entities here' : ''))}"><polygon points="${P(-.42, -.42)} ${P(1.42, -.42)} ${P(1.42, .42)} ${P(-.42, .42)}" fill="rgba(255,255,255,.55)" stroke="${domainColor(em.name)}" stroke-dasharray="6 5" stroke-width="1.5"/><text x="${cx}" y="${cy - 4}" text-anchor="middle" class="lbl" fill="${domainColor(em.name)}">${esc(fitText(em.name, 130, drawFont('--fs-read')))}</text><text x="${cx}" y="${cy + 12}" text-anchor="middle" class="sub">no entities yet</text>${PL.space.editable ? `<text x="${cx + 18}" y="${cy + 27}" text-anchor="middle" class="sub">Move entities here</text>` : ''}</g>`;
   }
   if (S.lvl === 'areas') {
-    // a large space: one line per pair of areas, as thick as the links between them (decision 12)
-    const at = {}; L.frames.forEach(f => { const bx = f.cbox || f.box; at[f.name] = proj((bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2); });
+    // a large space: one line per pair of areas, as thick as the links between them (decision 12); with
+    // sub-areas, one tile per top area and the lines between top areas
+    const units = grouped ? L.groups : L.frames;
+    const at = {}; units.forEach(f => { const bx = f.cbox || f.box; at[f.name] = grouped && L.tiles && L.tiles[f.name] ? proj(L.tiles[f.name][0], L.tiles[f.name][1]) : proj((bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2); });
     const selA = pl.sel && pl.sel.startsWith('area:') ? pl.sel.slice(5) : null;
-    const bundles = (PL.area_links || []).filter(([a, b], i) => i < 30 || selA === a || selA === b);
+    // a whole plane (no `area_links` from the server): the same counts, from its links
+    let pairs = PL.area_links || (() => { const place = {}; PL.areas.forEach((a, i) => { place[a.name] = i; }); const by = {}; for (const l of PL.links) { if (l.missing) continue; const fa = (entOf(l.from) || {}).area, ta = (entOf(l.to) || {}).area; if (!fa || !ta || fa === ta) continue; const [x, y] = (place[fa] ?? 1e9) <= (place[ta] ?? 1e9) ? [fa, ta] : [ta, fa]; const k = x + '\u0000' + y; by[k] = (by[k] || 0) + 1; } return Object.entries(by).map(([k, n]) => [...k.split('\u0000'), n]).sort((p, q) => q[2] - p[2]); })();
+    if (grouped) { const by = {}; for (const [a, b, n] of pairs) { const ta = areaTop(a), tb = areaTop(b); if (ta === tb) continue; const k = ta < tb ? ta + '\u0000' + tb : tb + '\u0000' + ta; by[k] = (by[k] || 0) + n; } pairs = Object.entries(by).map(([k, n]) => [...k.split('\u0000'), n]).sort((x, y) => y[2] - x[2] || (x[0] + x[1]).localeCompare(y[0] + y[1])); }
+    const bundles = pairs.filter(([a, b], i) => i < 30 || selA === a || selA === b);
     if (LY.links) for (const [a, b, n] of bundles) {
       const p = at[a], q = at[b]; if (!p || !q) continue;
       const on = selA === a || selA === b, w = n < 3 ? 1 : n < 8 ? 2 : n < 20 ? 3 : n < 50 ? 4 : 5;
       linksSvg += `<g class="pl-link pl-bundle b${w}${on ? ' on' : ''}${selA && !on ? ' dim' : ''}"><line x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}"/><title>${esc(`${a} and ${b}: ${plural(n, 'link')} between them`)}</title>${on ? `<text x="${(p[0] + q[0]) / 2}" y="${(p[1] + q[1]) / 2 - 8}" text-anchor="middle" class="sub">${esc(plural(n, 'link'))}</text>` : ''}</g>`;
     }
-    for (const f of L.frames) {
-      const bx = f.cbox || f.box; const a = PL.areas.find(x => x.name === f.name) || { entities: 0, lights: {} }; const [x, y] = proj((bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2); const key = 'area:' + f.name; keys.push(key);
-      const top = PL.entities.filter(e => e.area === f.name).slice(0, 3).map(e => e.icon);
-      // under the layers an area says its totals of what is shown: "40 guardrails"
-      const ba = lv.D ? (lv.D.by_area || {})[f.name] || [0, 0, 0, 0] : null;
+    for (const f of units) {
+      // an area's counts and lights are its sub-areas' added up
+      const parts = grouped ? PL.areas.filter(x => areaTop(x.name) === f.name) : PL.areas.filter(x => x.name === f.name);
+      const a = { entities: parts.reduce((n, x) => n + (x.entities || 0), 0), lights: { red: parts.reduce((n, x) => n + ((x.lights || {}).red || 0), 0), amber: parts.reduce((n, x) => n + ((x.lights || {}).amber || 0), 0) } };
+      const subs = grouped ? f.frames.filter(n => areaSub(n)).length : 0;
+      const [x, y] = at[f.name]; const key = 'area:' + f.name; keys.push(key);
+      const top = PL.entities.filter(e => grouped ? areaTop(e.area) === f.name : e.area === f.name).slice(0, 3).map(e => e.icon);
+      // under the layers an area says its totals of what is shown: "40 guardrails" (a top area: its sub-areas' added up)
+      const byA = lv.D ? lv.D.by_area || {} : null;
+      const ba = byA ? (parts.length ? parts.map(p => p.name) : [f.name]).map(n => byA[n] || [0, 0, 0, 0]).reduce((t, v) => t.map((n, i) => n + (v[i] || 0)), [0, 0, 0, 0]) : null;
       const tot = ba ? [[LY.entities, ba[0], 'entity', 'entities'], [LY.guardrails, ba[1], 'guardrail'], [LY.actions, ba[2], 'action'], [LY.metrics, ba[3], 'metric']].filter(x => x[0] && x[1]).map(x => plural(x[1], x[2], x[3])).join(' · ') : '';
-      const cnt = ba ? tot || 'nothing shown here' : `${plural(a.entities, 'entity', 'entities')}${a.lights.red ? ' · ✗ ' + a.lights.red : ''}${a.lights.amber ? ' · ! ' + a.lights.amber : ''}`;
+      const cnt = ba ? tot || 'nothing shown here' : `${plural(a.entities, 'entity', 'entities')}${subs ? ' · ' + plural(subs, 'sub-area') : ''}${a.lights.red ? ' · ✗ ' + a.lights.red : ''}${a.lights.amber ? ' · ! ' + a.lights.amber : ''}`;
       if (ba && !tot && pl.lv.s.hide) continue;
-      tiles += `<g class="pl-item pl-areatile${ba && !tot ? ' faint' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${f.name}: ${ba ? cnt : `${plural(a.entities, 'entity', 'entities')}, ${a.lights.red || 0} wrong, ${a.lights.amber || 0} to look at`}`)}" transform="translate(${x},${y})"><polygon points="0,-60 120,0 0,60 -120,0" class="top"/><polyline points="-120,0 0,-60 120,0" fill="none" stroke="${domainColor(f.name)}" stroke-width="4"/>${top.map((ic, i) => `<use href="#g-${ic}" x="${-46 + i * 32}" y="-30" width="28" height="28" style="color:${domainColor(f.name)}"/>`).join('')}<text y="18" text-anchor="middle" class="lbl big">${esc(f.name)}</text><text y="38" text-anchor="middle" class="sub cnt">${esc(fitText(cnt, 220, drawFont('--fs-small', TOKEN('--fw-normal'))))}</text></g>`;
+      tiles += `<g class="pl-item pl-areatile${ba && !tot ? ' faint' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${f.name}: ${ba ? cnt : `${plural(a.entities, 'entity', 'entities')}${subs ? ' in ' + plural(subs, 'sub-area') : ''}, ${a.lights.red || 0} wrong, ${a.lights.amber || 0} to look at`}`)}" transform="translate(${x},${y})"><polygon points="0,-60 120,0 0,60 -120,0" class="top"/><polyline points="-120,0 0,-60 120,0" fill="none" stroke="${domainColor(f.name)}" stroke-width="4"/>${top.map((ic, i) => `<use href="#g-${ic}" x="${-46 + i * 32}" y="-30" width="28" height="28" style="color:${domainColor(f.name)}"/>`).join('')}<text y="18" text-anchor="middle" class="lbl big">${esc(f.name)}</text><text y="38" text-anchor="middle" class="sub cnt">${esc(fitText(cnt, 220, drawFont('--fs-small', TOKEN('--fw-normal'))))}</text></g>`;
     }
   }
   const pos = (n) => { const c = L.cells[n]; return c ? proj(c[0], c[1]) : null; };
@@ -2838,7 +2946,7 @@ async function drawGraph(keep){
   if (!$('gr-rows')) return;
   const c = graphCentre();
   const moved = c !== GR.centre;
-  if (moved) { GR.centre = c; GR.more = {}; GR.moved = false; GR.focus = 'e:' + c; if (GR.trail[GR.trail.length - 1] !== c) GR.trail.push(c); GR.trail = GR.trail.slice(-12); announce(`${labelOf(c)} is in the middle`); }
+  if (moved) { GR.centre = c; GR.more = {}; GR.within = ''; GR.moved = false; GR.focus = 'e:' + c; if (GR.trail[GR.trail.length - 1] !== c) GR.trail.push(c); GR.trail = GR.trail.slice(-12); announce(`${labelOf(c)} is in the middle`); }
   if (!pl.sel || !keep || (pl.sel.startsWith('e:') && pl.sel !== 'e:' + c)) pl.sel = 'e:' + c;
   // the layers' narrowing around this centre: what of it the server lets through (the same names as list(about=…))
   if (lyNarrowed() && !pl.overlay) { await lyGraphFetch(c); if (!$('gr-rows') || GR.centre !== c) return; }
@@ -2876,17 +2984,34 @@ function graphModelOverlay(name){
   const base = entOf(name) ? graphModel(name) : null;
   return { e, d: base ? base.d : null, out, inn, metrics: base ? base.metrics : [], fns: base ? base.fns : [], guards: base ? base.guards : [], acts: base ? base.acts : [], actRules: base ? base.actRules : () => 0, kinds: base ? base.kinds : [], parent: base ? base.parent : null, node };
 }
-// more than 12 in a column: groups by link name, singles from the smallest groups first
+// the area a neighbour is in, fetched or not
+const entArea = (n) => (entOf(n) || {}).area || (PL && PL.areaOf ? PL.areaOf[n] : '') || 'Other';
+// how a column's neighbours are grouped: by area when they come from more than one (a hub: "Baggage · 41"), by
+// sub-area when one area holds them all, else by link name. An area group's key starts with @.
+function groupKeyOf(boxes){
+  const tops = new Set(boxes.map(b => areaTop(entArea(b.other))));
+  if (tops.size > 1) return (b) => '@' + areaTop(entArea(b.other));
+  if (new Set(boxes.map(b => entArea(b.other))).size > 1) return (b) => '@' + entArea(b.other);
+  return (b) => b.labels[0].name;
+}
+// more than 12 in a column: groups (see groupKeyOf), singles from the smallest groups first; an opened group
+// shows its members (60 at most) and the rest stay grouped
 function columnRows(boxes, col){
   if (boxes.length <= 12) return boxes.map(b => ({ box: b }));
   if (GR.more[col]) { const all = boxes.slice(0, 60).map(b => ({ box: b })); if (boxes.length > 60) all.push({ note: `60 of ${boxes.length} shown · Find to go to one` }); return all; }
-  const by = {}; boxes.forEach(b => { const k = b.labels[0].name; (by[k] = by[k] || []).push(b); });
+  const keyOf = groupKeyOf(boxes), by = {};
+  boxes.forEach(b => { const k = keyOf(b); (by[k] = by[k] || []).push(b); });
+  const opened = Object.keys(by).filter(k => GR.more[col + '|' + k]);
+  const out = [];
+  for (const k of opened) { const list = by[k].filter(b => !GR.within || labelOf(b.other).toLowerCase().includes(GR.within.toLowerCase())); out.push({ head: k, n: by[k].length }); list.slice(0, 60).forEach(b => out.push({ box: b })); if (list.length > 60) out.push({ note: `60 of ${list.length} shown · filter in the card` }); delete by[k]; }
   const groups = Object.entries(by).sort((a, b) => a[1].length - b[1].length);
   const singles = [], grouped = [];
-  groups.forEach(([k, list], i) => { const left = groups.length - i - 1; if (singles.length + list.length + left + grouped.length <= 12) singles.push(...list); else grouped.push([k, list]); });
+  groups.forEach(([k, list], i) => { const left = groups.length - i - 1; if (!opened.length && singles.length + list.length + left + grouped.length <= 12) singles.push(...list); else grouped.push([k, list]); });
   grouped.sort((a, b) => b[1].length - a[1].length);
-  return singles.map(b => ({ box: b })).concat(grouped.map(([k, list]) => ({ group: k, list }))).concat([{ showAll: boxes.length }]);
+  return out.concat(singles.map(b => ({ box: b }))).concat(grouped.map(([k, list]) => ({ group: k, list }))).concat([{ showAll: boxes.length }]);
 }
+// a group's words: "Baggage · 41" for an area, "+41 via placed by" for a link name
+const groupWords = (k, n) => k.startsWith('@') ? `${areaSub(k.slice(1)) || k.slice(1)} · ${n}` : `+${n} via ${linkWords(k)}`;
 const cut = (s, n) => cutTo(s, n);
 const cardShort = (c) => c === 'one-to-many' ? 'one → many' : c === 'one-to-one' ? 'one ↔ one' : c === 'many-to-many' ? 'many ↔ many' : 'many → one';
 const orWords = (xs) => xs.length <= 1 ? (xs[0] || '') : xs.slice(0, -1).join(', ') + ' or ' + xs[xs.length - 1];
@@ -3019,7 +3144,12 @@ function drawGraphSvg(M){
         const key = `gg:${side}|${r.group}`, ye = edgeY(); GR.nodes.push({ key, x: bx + GW.box / 2, y: yr, col: side });
         const xEdge = side === 'out' ? GW.cw / 2 : -GW.cw / 2, xBox = side === 'out' ? bx : bx + GW.box, bend = side === 'out' ? xEdge + 32 : xEdge - 32;
         s += `<g class="gr-edge"><path d="M${xEdge},${ye} C${bend},${ye} ${bend},${yr} ${side === 'out' ? xEdge + 64 : xEdge - 64},${yr} L${xBox},${yr}"/></g>`;
-        s += `<g class="gr-node gr-box gr-group${pl.sel === key ? ' sel' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${r.list.length} more via ${linkWords(r.group)}: open the list`)}" transform="translate(${bx},${yr - GW.boxH / 2})"><rect width="${GW.box}" height="${GW.boxH}" rx="10" class="gr-rect"/><text x="14" y="23" class="lbl">${esc(fitText(`+${r.list.length} via ${linkWords(r.group)}`, GW.box - 24, fLbl))}</text><text x="14" y="40" class="sub">open the list</text></g>`;
+        const area = r.group.startsWith('@') ? r.group.slice(1) : null;
+        s += `<g class="gr-node gr-box gr-group${pl.sel === key ? ' sel' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(area ? `${r.list.length} in ${area}: open the group` : `${r.list.length} more via ${linkWords(r.group)}: open the list`)}" transform="translate(${bx},${yr - GW.boxH / 2})"><rect width="${GW.box}" height="${GW.boxH}" rx="10" class="gr-rect"/>${area ? `<rect x="0" y="0" width="5" height="${GW.boxH}" rx="2" fill="${domainColor(area)}"/>` : ''}<text x="14" y="23" class="lbl">${esc(fitText(groupWords(r.group, r.list.length), GW.box - 24, fLbl))}</text><text x="14" y="40" class="sub">${area ? 'open the group' : 'open the list'}</text></g>`;
+      } else if (r.head) {
+        // an opened group's name over its members, a click folds it again
+        const key = `gfold:${side}|${r.head}`; GR.nodes.push({ key, x: bx + GW.box / 2, y: yr, col: side });
+        s += `<g class="gr-node gr-more" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${groupWords(r.head, r.n)}: fold the group`)}"><text x="${bx}" y="${yr + 4}" class="sub lnkt">${esc(fitText(`${groupWords(r.head, r.n)} · fold`, GW.box, fSub))}</text></g>`;
       } else if (r.showAll) {
         s += `<g class="gr-node gr-more" data-key="gmore:${side}" role="button" tabindex="-1" aria-label="Show all ${r.showAll}"><text x="${bx}" y="${yr + 4}" class="sub lnkt">Show all (${r.showAll})</text></g>`;
       } else if (r.note) {
@@ -3142,6 +3272,7 @@ function graphActivate(key, open){
   if (key === 'addlink') { ui.lf.from = GR.centre; go('links'); return; }
   if (key === 'nodata') { if (PL.space.editable) { ui.typeTab = 'data'; go('entities', GR.centre); } return; }
   if (key.startsWith('gmore:')) { const k = key.slice(6); if (k === 'out' || k === 'in') GR.more[k] = true; else if (k.startsWith('logic:')) GR.more[k] = true; else selectGraph(key); drawGraph(true); return; }
+  if (key.startsWith('gfold:')) { delete GR.more[key.slice(6)]; GR.within = ''; drawGraph(true); return; }
   if (key.startsWith('e:')) { const n = key.slice(2); if (n === GR.centre) { pl.sel = key; drawGraph(true); } else if (pl.overlay) { if (ovNode(n) || entOf(n)) { GR.ovCentre = n; drawGraph(false); } } else graphMove(n); return; }
   pl.sel = key; GR.focus = key; GR.sheet = true; drawGraph(true);
   announce(`${(grItem(key) || { getAttribute: () => key }).getAttribute('aria-label') || key} selected`);
@@ -3209,7 +3340,17 @@ function graphCardHtml(key, editable){
     const M = graphModel(GR.centre); if (!M) return '';
     let list = [], title = '';
     if (key === 'gmore:kinds') { list = M.kinds; title = `Kinds of ${labelOf(GR.centre)}`; }
-    else { const [side, ln] = key.slice(3).split('|'); const boxes = side === 'out' ? M.out : M.inn; list = boxes.filter(b => b.labels[0].name === ln).map(b => b.other); title = `${list.length} via ${linkWords(ln)}`; }
+    else {
+      const [side, k] = [key.slice(3, key.indexOf('|')), key.slice(key.indexOf('|') + 1)]; const boxes = side === 'out' ? M.out.filter(b => !b.self) : M.inn;
+      const keyOf = groupKeyOf(boxes);
+      list = boxes.filter(b => keyOf(b) === k).map(b => b.other);
+      if (k.startsWith('@')) {
+        // an area's neighbours: filter within, open the group in the drawing
+        const q = (GR.within || '').toLowerCase(), shown = q ? list.filter(n => labelOf(n).toLowerCase().includes(q) || n.toLowerCase().includes(q)) : list;
+        return `<div class="pl-card"><div class="row"><svg class="swatch" width="12" height="12" aria-hidden="true"><rect width="12" height="12" fill="${domainColor(k.slice(1))}"/></svg><h2>${esc(k.slice(1))}</h2><span class="hint">${esc(plural(list.length, 'neighbour'))} ${side === 'out' ? `${esc(labelOf(GR.centre))} links to` : `linking to ${esc(labelOf(GR.centre))}`}</span></div><label class="sr" for="gg-q">Filter within ${esc(k.slice(1))}</label><input id="gg-q" placeholder="Filter within ${esc(k.slice(1))}" value="${esc(GR.within || '')}" oninput="GR.within=this.value;clearTimeout(GR.wt);GR.wt=setTimeout(()=>{planeAside();const i=$('gg-q');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length);}},180)"><div class="col">${shown.slice(0, 200).map(n => `<button type="button" class="lnk ta-left" onclick="graphMove(${jq(n)})">${esc(labelOf(n))}${areaSub(entArea(n)) ? ` <span class="hint">${esc(areaSub(entArea(n)))}</span>` : ''}</button>`).join('') || '<div class="hint">Nothing matches.</div>'}${shown.length > 200 ? `<div class="hint">200 of ${shown.length} shown: filter to narrow.</div>` : ''}</div><div class="row"><button class="small primary" onclick="GR.more[${jq(side + '|' + k)}]=true;drawGraph(true)">Open the group here</button>${close}</div></div>`;
+      }
+      title = `${list.length} via ${linkWords(k)}`;
+    }
     return `<div class="pl-card"><h2>${esc(title)}</h2><div class="col">${list.map(n => `<button type="button" class="lnk ta-left" onclick="graphMove(${jq(n)})">${esc(labelOf(n))}</button>`).join('')}</div><div class="row">${close}</div></div>`;
   }
   if (key.startsWith('gr:')) {
@@ -3393,7 +3534,8 @@ async function giveOwners(){
 }
 
 // ---------- areas: the card on Overview, the entity's "Move…", the new-entity form's "+ New area" (Part 3) ----------
-const areaEntities = (name) => !PL ? [] : PL.partial ? ((PL.order || {})[name] || []).map(n => entOf(n) || { name: n, label: labelOf(n), area: name }) : PL.entities.filter(e => e.area === name);
+const inAreaOf = (a, name) => a === name || (String(a || '').startsWith(name + ' / ') && !name.includes(' / '));
+const areaEntities = (name) => !PL ? [] : PL.partial ? Object.entries(PL.order || {}).filter(([a]) => inAreaOf(a, name)).flatMap(([a, ns]) => ns.map(n => entOf(n) || { name: n, label: labelOf(n), area: a })) : PL.entities.filter(e => inAreaOf(e.area, name));
 // "Move here…" in a large space: the entities of other areas, found by name, a page at a time
 function moveChoices(area){
   const url = listUrl('entity', { not_area: area, q: LQ.movehere, sort: 'name' }), L = LISTS.movehere;
@@ -3406,13 +3548,15 @@ function areaCardHtml(name, editable){
   const a = (PL.areas || []).find(x => x.name === name) || { name, entities: 0, lights: {} };
   const listed = !!a.listed, ents = areaEntities(name), col = domainColor(name);
   const named = (O.domains || []).find(x => x.name === name), colourName = named && named.color && AREA_COLORS[named.color] ? named.color : '';
-  const order = (O.manifest.domains || []).map(d => d.name), at = order.indexOf(name);
+  const order = areaOrder(name), at = order.indexOf(name);
   const w120 = (O.diagnostics || []).filter(d => d.code === 'W120' && (d.message || '').includes(name));
   const move = ui.area && ui.area.moving === name;
   const others = PL.partial ? (move ? moveChoices(name) : []) : PL.entities.filter(e => e.area !== name);
   const close = `<button class="small pl-close" onclick="pl.sel=null;ui.area=null;drawPlane(true)" aria-label="Close the card">Close</button>`;
   const ed = editable && listed;
-  return `<div class="pl-card"><div class="row"><span class="swatch" style="background:${col}" aria-hidden="true"></span><h2>${esc(name)}</h2><span class="hint">area${listed ? '' : ' · not in ontology.yaml'}</span></div>
+  const subs = PL.areas.filter(x => x.name !== name && areaTop(x.name) === name && areaSub(x.name));
+  return `<div class="pl-card"><div class="row"><span class="swatch" style="background:${col}" aria-hidden="true"></span><h2>${esc(areaSub(name) || name)}</h2><span class="hint">${areaSub(name) ? `a sub-area of ${esc(areaTop(name))}` : 'area'}${listed ? '' : ' · not in ontology.yaml'}</span></div>
+    ${subs.length ? `<div class="drow"><span class="hint">Sub-areas</span><span>${subs.map(x => `<button type="button" class="lnk" onclick="selectItem('area:'+${jq(x.name)})">${esc(areaSub(x.name))}</button> <span class="hint">${x.entities}</span>`).join(', ')}</span></div>` : ''}
     ${ed ? `<div class="row"><label class="sr" for="ar-name">Area name</label><input id="ar-name" value="${esc(name)}" class="grow-input"><button class="small" onclick="const v=$('ar-name').value.trim();if(v&&v!==${jq(name)})areaOp({op:'rename_area',area:${jq(name)},to:v},()=>{pl.sel='area:'+v;renderPlaneScreen()})">Rename</button></div>${O.manifest.namespace ? `<div class="hint">This space sets its own namespace, so a rename changes the area's IRI (…/domain.<i>new-name</i>).</div>` : ''}
       <label class="sr" for="ar-desc">What the area holds</label><textarea id="ar-desc" class="autogrow" rows="2" placeholder="What belongs here, in plain words">${esc(a.description || '')}</textarea><div><button class="small" onclick="areaOp({op:'describe_area',area:${jq(name)},text:$('ar-desc').value},()=>{pl.sel='area:'+${jq(name)};renderPlaneScreen()})">Save the words</button></div>` : (a.description ? `<div>${esc(a.description)}</div>` : '')}
     <div class="hint">Colour: ${colourName ? esc(colourName) : 'the colour of its place in the list'}</div>
@@ -3428,8 +3572,10 @@ async function moveHere(area){
   if (!names.length) { note('Pick at least one entity.', true); return; }
   await areaOp({ ops: names.map(n => ({ op: 'move_to_area', type: n, area })) }, () => { pl.sel = 'area:' + area; renderPlaneScreen(); });
 }
+// the order of the top areas, or of one area's sub-areas (by path) for a sub-area
+const areaOrder = (name) => { const top = areaTop(name), d = (O.manifest.domains || []).find(x => x.name === top); return areaSub(name) && d && (d.areas || []).length ? d.areas.map(x => top + ' / ' + x.name) : (O.manifest.domains || []).map(d => d.name); };
 async function reorderArea(name, by){
-  const order = (O.manifest.domains || []).map(d => d.name), i = order.indexOf(name), j = i + by;
+  const order = areaOrder(name), i = order.indexOf(name), j = i + by;
   if (i < 0 || j < 0 || j >= order.length) return;
   [order[i], order[j]] = [order[j], order[i]];
   await areaOp({ op: 'order_areas', order }, () => { pl.sel = 'area:' + name; renderPlaneScreen(); });
@@ -3446,7 +3592,7 @@ async function addArea(){
 function areaLine(name, area, follows, parent, where){
   const editable = !ro() && !shipped();
   const open = ui.moveFor === name;
-  const choices = open ? `<div class="row mt-1">${(O.manifest.domains || []).map(d => d.name).filter(n => n !== area).map(n => `<button class="chip pick" onclick="moveTo(${jq(name)},${jq(n)},${jq(where || '')})">${esc(n)}</button>`).join('')}${ui.moveNew === name ? `<input id="mv-new" placeholder="New area's name" class="w-short" onkeydown="if(event.key==='Enter')moveToNew(${jq(name)},${jq(where || '')})"><button class="small" onclick="moveToNew(${jq(name)},${jq(where || '')})">Add and move</button>` : `<button class="chip pick" onclick="ui.moveNew=${jq(name)};${where === 'page' ? 'render()' : 'planeAside()'}">+ New area…</button>`}<button type="button" class="lnk" onclick="ui.moveFor=null;ui.moveNew=null;${where === 'page' ? 'render()' : 'planeAside()'}">Cancel</button></div>${follows && parent ? `<div class="hint">Moving ${esc(name)} on its own gives it its own area: it stops following ${esc(parent)}.</div>` : ''}` : '';
+  const choices = open ? `<div class="row mt-1">${(O.manifest.domains || []).flatMap(d => [d.name, ...(d.areas || []).map(x => d.name + ' / ' + x.name)]).filter(n => n !== area).map(n => `<button class="chip pick" onclick="moveTo(${jq(name)},${jq(n)},${jq(where || '')})">${esc(n)}</button>`).join('')}${ui.moveNew === name ? `<input id="mv-new" placeholder="New area's name" class="w-short" onkeydown="if(event.key==='Enter')moveToNew(${jq(name)},${jq(where || '')})"><button class="small" onclick="moveToNew(${jq(name)},${jq(where || '')})">Add and move</button>` : `<button class="chip pick" onclick="ui.moveNew=${jq(name)};${where === 'page' ? 'render()' : 'planeAside()'}">+ New area…</button>`}<button type="button" class="lnk" onclick="ui.moveFor=null;ui.moveNew=null;${where === 'page' ? 'render()' : 'planeAside()'}">Cancel</button></div>${follows && parent ? `<div class="hint">Moving ${esc(name)} on its own gives it its own area: it stops following ${esc(parent)}.</div>` : ''}` : '';
   return `<div class="ownerl"><span class="hint">Area</span> <b>${esc(area || 'Other')}</b>${follows && parent ? ` <span class="hint">(follows ${esc(parent)})</span>` : ''}${editable && !open ? ` · <button type="button" class="lnk" onclick="ui.moveFor=${jq(name)};ui.moveNew=null;${where === 'page' ? 'render()' : 'planeAside()'}">Move…</button>` : ''}</div>${choices}`;
 }
 async function moveTo(name, area, where){
@@ -3600,6 +3746,23 @@ function fieldRow(p, d){
 function inheritedRow(p){
   return `<div class="lg f-row from"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}<button type="button" class="lnk quiet" onclick="go('entities',${jq(p.from)})">Change on ${esc(p.from)} ›</button></div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : `<p class="say-ro none">Not described on ${esc(p.from)} yet.</p>`}</div></div>`;
 }
+// a field a field set gives the entity (format 3): read-only here, written once in the set's file
+function setRow(p){
+  return `<div class="lg f-row from"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}</div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : `<p class="say-ro none">Not described in the field set ${esc(p.field_set)} yet.</p>`}</div></div>`;
+}
+// the entity's fields from each field set it includes, one section a set, with the set's own file to read
+async function setSections(d){
+  const by = {}; d.properties.filter(p => p.field_set && !p.from).forEach(p => (by[p.field_set] = by[p.field_set] || []).push(p));
+  let h = '';
+  for (const [set, ps] of Object.entries(by)) {
+    const fs = await describe(set).catch(() => null), file = fs && fs.file;
+    const how = (d.includes || []).filter(i => (typeof i === 'string' ? i : i.set) === set).map(i => typeof i === 'string' ? '' : `prefix ${i.prefix}`).filter(Boolean);
+    const users = fs && fs.included_by ? fs.included_by.filter(n => n !== d.name) : [];
+    h += `<h4 class="lg-h">From the field set ${esc(set)}${how.length ? ` <span class="hint">(${esc(how.join(', '))})</span>` : ''} <span class="hint">· shared fields, written once${file ? ' in ' + esc(file) : ''}${users.length ? `; ${esc(plural(users.length, 'other entity', 'other entities'))} ${users.length === 1 ? 'includes' : 'include'} it` : ''}</span></h4><div class="lg-rows">${ps.map(setRow).join('')}</div>`;
+    if (file) h += `<details class="lg-after"><summary>The set's file</summary><pre>${esc(await fetch(B + '/api/yaml?file=' + encodeURIComponent(file)).then(r => r.text()).catch(() => ''))}</pre></details>`;
+  }
+  return h;
+}
 function linkLine(here, from, name, to, card, desc, editable, attr){
   const id = 'l-' + from + '.' + name, ent = (n) => n === here ? `<b>${esc(n)}</b>` : `<button type="button" class="lnk" onclick="go('entities',${jq(n)})">${esc(n)}</button>`;
   return `<div class="lg l-row"${attr ? ' ' + attr : ''}><span class="lg-stamp">${stamp(desc ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line">${ent(from)} <span class="f-name">${esc(name)}</span> ${ent(to)}<span class="f-kind">${esc(card)}</span></div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, desc, { op: editable ? { op: 'set_relationship_description', type: from, relationship: name } : null, label: `the sentence for ${from} ${name} ${to}`, empty: 'No sentence yet. What does this link mean?' })}</div></div>`;
@@ -3655,7 +3818,7 @@ async function switchTab(k){
   document.querySelectorAll('#ent-tabs [data-tab]').forEach(b => { const on = b.dataset.tab === k; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); });
   const f = facts(), name = route.arg || (f.types[0] && f.types[0].name); if (!name) return;
   const d = await describe(name);
-  const html = await thingsBody(d, d.properties.filter(p => !p.from), d.properties.filter(p => p.from));
+  const html = await thingsBody(d, d.properties.filter(p => !p.from && !p.field_set), d.properties.filter(p => p.from));
   if (ui.typeTab !== k || route.screen !== 'entities') return;   // another click came first
   panel.innerHTML = html;
   if (k === 'graph') mountEntityGraph(d.name);
@@ -3674,6 +3837,7 @@ async function thingsBody(d, own, inh){
   if (ui.typeTab === 'fields') {
     body = `<p class="hint lg-intro">Every field needs plain words. That sentence is what an agent reads when it decides what the field means.</p><div class="lg-rows">${own.map(p => fieldRow(p, d)).join('')}</div>`
       + (ro() ? '' : `<div class="lg-after"><button class="small" onclick="ui.typeTab='yaml';openEditor(${jq(d.file)},${jq(d.name)},'type')">${icon('plus', 'sm')} Add a field (edit YAML)</button></div>`)
+      + await setSections(d)
       + (inh.length ? `<h4 class="lg-h">From ${esc(d.extends)} <span class="hint">· the parent's fields, read-only here</span></h4><div class="lg-rows">${inh.map(inheritedRow).join('')}</div>` : '');
   } else if (ui.typeTab === 'links') {
     const can = !ro();
@@ -3707,9 +3871,10 @@ async function renderThings(v){
   if (EL.start === 0 && EL.rows.length === EL.total && !LQ.ents) {
     // the whole list is here: every area in its order, an empty one too
     const named = new Set((O.domains || []).map(d => d.name));
-    for (const d of (O.domains || [])) list += `<h4>${esc(d.name)}</h4>` + (by[d.name] || []).map(([t, i]) => item(t, i)).join('');
+    // an area's heading, then each of its sub-areas under a smaller one (format 3)
+    for (const d of (O.domains || [])) list += (d.top ? `<h5 class="idx-sub">${esc(areaSub(d.name))}</h5>` : `<h4>${esc(d.name)}</h4>`) + (by[d.name] || []).map(([t, i]) => item(t, i)).join('');
     for (const [g, rs] of Object.entries(by)) if (!named.has(g)) list += `<h4>${esc(g)}</h4>` + rs.map(([t, i]) => item(t, i)).join('');
-  } else { let g = null; EL.rows.forEach((t, i) => { if (t.group !== g) { g = t.group; list += `<h4>${esc(g)}</h4>`; } list += item(t, i); }); if (!EL.rows.length && !EL.failed) list += '<div class="hint idx-foot">No entities match.</div>'; }
+  } else { let g = null, top = null; EL.rows.forEach((t, i) => { if (t.group !== g) { g = t.group; const sub = areaSub(g) && (O.domains || []).some(d => d.top && d.name === g); if (!sub || areaTop(g) !== top) list += `<h4>${esc(sub ? areaTop(g) : g)}</h4>`; top = sub ? areaTop(g) : g; if (sub) list += `<h5 class="idx-sub">${esc(areaSub(g))}</h5>`; } list += item(t, i); }); if (!EL.rows.length && !EL.failed) list += '<div class="hint idx-foot">No entities match.</div>'; }
   list += lstFoot(EL);
   if (f.types.length) list += `<div class="hint idx-foot">The number is how many fields still have no plain words.</div>`;
   const L = (inner) => listCol(list, '', 'Entities') + inner;
@@ -3720,7 +3885,7 @@ async function renderThings(v){
   if (d.error) { v.innerHTML = L(main(`<div class="failed">${esc(d.error)} <button class="small" onclick="DC={};render()">Retry</button></div>`, '', 'reading')); return; }
   if (ui.editor && ui.editor.file === d.file) { v.innerHTML = L(main(editorHtml())); wireEditor(); return; }
   const ft = (await rowOf('entity', d.name, PAGED())) || {};
-  const own = d.properties.filter(p => !p.from), inh = d.properties.filter(p => p.from), undesc = own.filter(p => !(p.description || '').trim());
+  const own = d.properties.filter(p => !p.from && !p.field_set), inh = d.properties.filter(p => p.from), undesc = own.filter(p => !(p.description || '').trim());
   const tabs = [['fields', 'Fields'], ['links', 'Links'], ['rules', 'Guardrails'], ['data', 'Data'], ['graph', 'Graph'], ['yaml', 'YAML']].map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${ui.typeTab === k}" aria-controls="tab-panel" class="${ui.typeTab === k ? 'on' : ''}" onclick="switchTab('${k}')">${l}</button>`).join('');
   const body = await thingsBody(d, own, inh);
   const head = pageHead({ eyebrow: `<span class="mono">${esc(d.file)}</span>${d.extends ? ` · a kind of <button type="button" class="lnk" onclick="go('entities',${jq(d.extends)})">${esc(d.extends)}</button>` : ''}`, title: esc(d.name), tools: ro() ? '' : `<button class="small" onclick="newTypeForm(${jq(d.name)})">Make a kind of ${esc(d.name)}…</button>` });

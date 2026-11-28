@@ -148,6 +148,39 @@ fn a_format_2_space_survives_turtle_and_back() {
 }
 
 #[test]
+fn a_format_3_space_survives_turtle_and_back() {
+    let space = root().join("tests/fixtures/format3");
+    let work = scratch("rt-format3");
+    let ttl = work.join("field.ttl");
+    export(&space, &ttl);
+    let turtle = fs::read_to_string(&ttl).unwrap();
+    assert!(turtle.contains("lorefile:formatVersion 3") || turtle.contains("formatVersion> 3"), "a format-3 space says so in the graph:\n{}", &turtle[..turtle.len().min(1500)]);
+    // a field set exports as its fields on each entity: each is a property of the entity's shape
+    for f in ["TurnaroundTask.start_scheduled_at", "TurnaroundTask.end_actual_at", "Bag.recorded_at"] {
+        assert!(turtle.contains(f), "{} is in the entity's shape:\n{}", f, turtle);
+    }
+    let imp = work.join("imp");
+    ok(import(&ttl, &imp, &[]), "import of format3");
+    let mut all = names(&space);
+    all.extend(["audit".to_string(), "planned_actual".to_string()]);
+    let (a, b) = (compiled(&space, &all), compiled(&imp, &all));
+    assert_eq!(a["summary"], b["summary"], "format3: the summary changed");
+    assert_eq!(a["stats"], b["stats"], "format3: the counts changed");
+    for (n, d) in a["described"].as_object().unwrap() {
+        assert_eq!(d, &b["described"][n], "format3: {} changed", n);
+    }
+    let again = work.join("again.ttl");
+    export(&imp, &again);
+    assert_eq!(turtle, fs::read_to_string(&again).unwrap(), "format3: exporting the imported space gave different Turtle");
+    let bag = fs::read_to_string(imp.join("types/baggage/bags/bag.yaml")).unwrap();
+    assert!(bag.contains("includes:") && bag.contains("sample:") && !bag.contains("recorded_at"), "{}", bag);
+    let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
+    assert!(manifest.contains("format: 3") && manifest.contains("areas:"), "{}", manifest);
+    assert!(fs::read_to_string(imp.join("logic/baggage.yaml")).unwrap().contains("functions:"));
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
 fn every_shipped_folder_survives_turtle_and_back() {
     let spaces: Vec<PathBuf> = ["examples", "packs"]
         .iter()

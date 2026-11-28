@@ -1,0 +1,6 @@
+field_set: planned_actual
+description: A moment planned, estimated and done.
+properties:
+  scheduled_at: { type: datetime, description: "When it was planned" }
+  estimated_at: { type: datetime, description: "The latest estimate" }
+  actual_at: { type: datetime, description: "When it happened; empty until then" }

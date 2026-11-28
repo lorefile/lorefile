@@ -37,13 +37,20 @@ use std::path::{Component, Path, PathBuf};
 /// Bumped if the shape of the `lorefile:` vocabulary ever changes.
 /// The newest format this build reads and writes. A format-1 space is still written as 1, so a
 /// 0.1.0 Lorefile imports it; one with kinds, `distinct:` pairs or area colours is written as 2.
-pub const FORMAT_VERSION: i64 = 2;
+pub const FORMAT_VERSION: i64 = 3;
 
 fn export_format(ont: &Ontology) -> i64 {
     let format_2 = ont.types.values().any(|t| t.extends.is_some() || t.where_.is_some())
         || ont.trust.as_ref().map(|b| !b.distinct.is_empty()).unwrap_or(false)
         || ont.manifest.domains.iter().any(|d| d.color.is_some());
-    if format_2 { 2 } else { 1 }
+    // sub-areas, field sets, `sample:`, metrics and functions in one file: written as 3 only then
+    if ont.uses_format_3() {
+        3
+    } else if format_2 {
+        2
+    } else {
+        1
+    }
 }
 
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -490,6 +497,23 @@ pub fn export(ont: &Ontology) -> Graph {
         if let Some(c) = &d.color {
             b.add(v(LF, "color"), lit(c));
         }
+        // its sub-areas (format 3), as written
+        if !d.areas.is_empty() {
+            b.add(v(LF, "areas"), json_lit(&to_json(&d.areas)));
+        }
+        blocks.push(b);
+    }
+
+    // ---- field sets (format 3): each entity's shape lists the set's fields as its own, marked
+    // lorefile:fieldSet; the sets themselves are here, so Lorefile reads `includes:` back
+    for (i, fs) in ont.field_sets.values().enumerate() {
+        let mut b = Block::new(Some(format!("{}fieldset.{}", ns, iri::local(&fs.name))));
+        b.add(rdf_type.clone(), iri_o(&v(LF, "FieldSet")));
+        b.add(v(RDFS, "label"), lit(&fs.name));
+        b.text(v(RDFS, "comment"), &fs.description);
+        b.add(v(LF, "definition"), json_lit(&definition(fs)));
+        b.add(v(LF, "file"), lit(&fs.file));
+        b.add(v(LF, "order"), int(i as i64));
         blocks.push(b);
     }
 
@@ -544,10 +568,12 @@ pub fn export(ont: &Ontology) -> Graph {
             b.add(v(RDFS, "label"), lit(&t.name));
             b.add(v(SKOS, "prefLabel"), lit(&t.name));
             b.text(v(RDFS, "comment"), &t.description);
-            if let Some(d) = ont.domain_of(&t.name).filter(|d| domain_names.contains(d.as_str())) {
+            // a sub-area's entity is in its area's scheme (`Airside / Stands` is in Airside)
+            if let Some(d) = ont.domain_of(&t.name).map(|d| if domain_names.contains(d.as_str()) { d } else { crate::ontology::area_top(&d).to_string() }).filter(|d| domain_names.contains(d.as_str())) {
                 b.add(v(SKOS, "inScheme"), iri_o(&ont.iri_domain(&d)));
             }
-            if let Some(d) = &t.domain {
+            // a kind that follows its parent's area says none of its own
+            if let Some(d) = t.domain.as_ref().filter(|_| !t.domain_follows) {
                 b.add(v(LF, "domain"), lit(d));
             }
             b.text(v(LF, "owner"), &t.owner);
@@ -566,6 +592,12 @@ pub fn export(ont: &Ontology) -> Graph {
             }
             if let Some(w) = &t.where_ {
                 b.add(v(LF, "where"), json_lit(&to_json(w)));
+            }
+            if !t.includes.is_empty() {
+                b.add(v(LF, "includes"), json_lit(&to_json(&t.includes)));
+            }
+            if let Some(sm) = &t.sample {
+                b.add(v(LF, "sample"), json_lit(&to_json(sm)));
             }
             b.add(v(LF, "file"), lit(&t.file));
             b.add(v(LF, "order"), int(ti as i64));
@@ -609,6 +641,9 @@ pub fn export(ont: &Ontology) -> Graph {
                 }
                 if let Some(u) = &p.unit {
                     ps_props.push((v(LF, "unit"), lit(u)));
+                }
+                if let Some(set) = t.from_set.get(pn) {
+                    ps_props.push((v(LF, "fieldSet"), lit(set)));
                 }
                 shape_props.push(Obj::Node(ps_props));
             }
@@ -1548,6 +1583,14 @@ enum FileKind {
     Metrics,
     Functions,
     Glossary,
+    FieldSets,
+    /// Metrics and functions in one file (format 3).
+    Logic,
+}
+
+/// Metrics and functions may share a file (format 3): either kind fits where the other is.
+fn logic_kinds(a: FileKind, b: FileKind) -> bool {
+    matches!(a, FileKind::Metrics | FileKind::Functions | FileKind::Logic) && matches!(b, FileKind::Metrics | FileKind::Functions | FileKind::Logic)
 }
 
 /// Objects grouped into files, the way the space had them when the graph says
@@ -1587,14 +1630,21 @@ fn safe_rel(p: &str) -> Option<String> {
 
 impl Layout {
     fn add(&mut self, kind: FileKind, wanted: Option<&str>, default: &str, obj: Json) {
-        let fits = |l: &Layout, p: &str| l.files.get(p).map(|(k, _)| *k == kind).unwrap_or(true);
-        let mut path = wanted.and_then(safe_rel).filter(|p| fits(self, p)).unwrap_or_else(|| default.to_string());
+        // a metric joins a functions file (or the other way round) only where the space had them together
+        let fits = |l: &Layout, p: &str| l.files.get(p).map(|(k, _)| *k == kind || logic_kinds(*k, kind)).unwrap_or(true);
+        let fits_default = |l: &Layout, p: &str| l.files.get(p).map(|(k, _)| *k == kind).unwrap_or(true);
+        let asked = wanted.and_then(safe_rel);
+        let mut path = asked.clone().filter(|p| fits(self, p)).unwrap_or_else(|| default.to_string());
         let mut n = 2;
-        while !fits(self, &path) {
+        while !(if asked.as_deref() == Some(path.as_str()) { fits(self, &path) } else { fits_default(self, &path) }) {
             path = format!("{}-{}.yaml", default.trim_end_matches(".yaml"), n);
             n += 1;
         }
-        self.files.entry(path).or_insert((kind, Vec::new())).1.push(obj);
+        let e = self.files.entry(path).or_insert((kind, Vec::new()));
+        if e.0 != kind {
+            e.0 = FileKind::Logic;
+        }
+        e.1.push(obj);
     }
 }
 
@@ -1651,6 +1701,14 @@ fn tidy(kind: FileKind, mut v: Json) -> Json {
         FileKind::Functions => prune(&mut v, &["description", "inputs", "outputs"]),
         FileKind::Glossary => prune(&mut v, &["iri", "description"]),
         FileKind::Manifest => prune(&mut v, &["version", "description", "domains", "namespace", "prefixes"]),
+        FileKind::FieldSets => {
+            prune_properties(&mut v["properties"]);
+            prune(&mut v, &["description"]);
+        }
+        FileKind::Logic => {
+            let k = if v.get("metric").is_some() { FileKind::Metrics } else { FileKind::Functions };
+            return tidy(k, v);
+        }
     }
     v
 }
@@ -1672,6 +1730,12 @@ fn render(kind: FileKind, objs: Vec<Json>, header: &str) -> String {
         FileKind::Metrics => json!({ "metrics": objs }),
         FileKind::Functions => json!({ "functions": objs }),
         FileKind::Glossary => json!({ "terms": objs }),
+        FileKind::FieldSets if single => objs.into_iter().next().unwrap(),
+        FileKind::FieldSets => json!({ "field_sets": objs }),
+        FileKind::Logic => {
+            let (ms, fs): (Vec<Json>, Vec<Json>) = objs.into_iter().partition(|o| o.get("metric").is_some());
+            json!({ "metrics": ms, "functions": fs })
+        }
     };
     format!("{}{}", header, crate::ossie::to_yaml(&doc))
 }
@@ -2038,6 +2102,12 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             }
             if let Some(w) = g.json(&id, &v(LF, "where")) {
                 j["where"] = w;
+            }
+            if let Some(x) = g.json(&id, &v(LF, "includes")) {
+                j["includes"] = x;
+            }
+            if let Some(x) = g.json(&id, &v(LF, "sample")) {
+                j["sample"] = x;
             }
         } else {
             let mut parents: Vec<String> = g.iris(&id, &v(RDFS, "subClassOf")).into_iter().filter(|p| !reserved(p) && p != &v(OWL, "Thing")).collect();
@@ -2653,6 +2723,23 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
         manifest_prefixes.insert(p.clone(), extra_prefixes[p].clone());
     }
 
+    // ---- field sets (format 3): read back, and each entity keeps only what it says itself
+    let mut field_sets: Vec<(Json, Option<String>, i64)> = Vec::new();
+    if ours_graph && opts.only.is_empty() {
+        for s in g.of_type(&v(LF, "FieldSet")) {
+            if let Some(def) = g.json(&s, &v(LF, "definition")).filter(|d| d.is_object()) {
+                field_sets.push((def, g.text(&s, &v(LF, "file")), g.int(&s, &v(LF, "order")).unwrap_or(1_000_000)));
+            }
+        }
+    }
+    field_sets.sort_by_key(|f| f.2);
+    {
+        let defs: Vec<Json> = field_sets.iter().map(|f| f.0.clone()).collect();
+        for e in entities.values_mut() {
+            crate::ossie::strip_set_fields(&mut e.json, &defs);
+        }
+    }
+
     // ---- files
     let mut layout = Layout::default();
     let mut counts: IndexMap<&'static str, usize> = IndexMap::new();
@@ -2671,6 +2758,9 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
                 if let Some(c) = g.text(&d, &v(LF, "color")) {
                     dj["color"] = json!(c);
                 }
+                if let Some(a) = g.json(&d, &v(LF, "areas")) {
+                    dj["areas"] = a;
+                }
                 domains.push((g.int(&d, &v(LF, "order")).unwrap_or(0), dj));
             }
         }
@@ -2680,8 +2770,19 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             m["namespace"] = json!(n);
         }
         m["prefixes"] = json!(manifest_prefixes);
-        // kinds are format 2: an older Lorefile refuses the space plainly instead of misreading it
-        if entities.values().any(|e| e.json.get("extends").is_some()) {
+        // kinds are format 2, sub-areas, field sets, samples and shared logic files 3: an older
+        // Lorefile refuses the space plainly instead of misreading it
+        let logic_shared = {
+            let files = |k: FileKind| -> HashSet<String> { vocab.iter().filter(|x| x.0 == k).filter_map(|x| x.2.clone()).collect() };
+            !files(FileKind::Metrics).is_disjoint(&files(FileKind::Functions))
+        };
+        let three = !field_sets.is_empty()
+            || entities.values().any(|e| e.json.get("includes").is_some() || e.json.get("sample").is_some())
+            || m["domains"].as_array().map(|ds| ds.iter().any(|d| d["areas"].as_array().map(|a| !a.is_empty()).unwrap_or(false))).unwrap_or(false)
+            || logic_shared;
+        if three {
+            m["format"] = json!(3);
+        } else if entities.values().any(|e| e.json.get("extends").is_some()) {
             m["format"] = json!(2);
         }
         layout.add(FileKind::Manifest, None, "ontology.yaml", m);
@@ -2716,6 +2817,10 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
     counts.insert("glossary_terms", terms.len());
     for t in terms {
         layout.add(FileKind::Glossary, None, "glossary.yaml", t.json);
+    }
+    for (def, file, _) in field_sets {
+        let default = format!("fields/{}.yaml", snake_name(def["field_set"].as_str().unwrap_or("fields")));
+        layout.add(FileKind::FieldSets, file.as_deref(), &default, def);
     }
     vocab.sort_by_key(|x| (x.0 as u8, x.3));
     for (kind, def, file, _) in vocab {

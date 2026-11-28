@@ -95,8 +95,18 @@ pub fn validate(ont: &Ontology) -> Report {
     for k in &ont.kind_problems {
         r.err_on(k.code, &k.file, ("entity", &k.entity), k.message.clone());
     }
-    if ont.uses_format_2() && ont.format < 2 && ont.newer_format.is_none() {
+    let three = ont.format_3_uses();
+    if !three.is_empty() && ont.format < 3 && ont.newer_format.is_none() {
+        r.warn("W118", "ontology.yaml", format!("this space uses {}; add `format: 3` to ontology.yaml so older Lorefile says to upgrade (Lorefile 0.2.0 will not load it, and the next save through Lorefile writes it)", and_words(&three)));
+    } else if ont.uses_format_2() && ont.format < 2 && ont.newer_format.is_none() {
         r.warn("W118", "ontology.yaml", "this space uses kinds, `distinct:`, area colours or people.yaml; add `format: 2` to ontology.yaml so older Lorefile says to upgrade (Lorefile 0.1.0 will not load it, and the next save through Lorefile writes it)");
+    }
+    for k in &ont.set_problems {
+        if k.entity.is_empty() {
+            r.err(k.code, &k.file, k.message.clone());
+        } else {
+            r.err_on(k.code, &k.file, ("entity", &k.entity), k.message.clone());
+        }
     }
     // people: owners written as another spelling (W119), and people.yaml contradicting itself (W121)
     for (kind, item, written, main, file) in crate::people::other_spellings(ont) {
@@ -123,14 +133,44 @@ pub fn validate(ont: &Ontology) -> Report {
             }
         }
     }
+    // E025: two levels of areas, no more (readiness spec, decision 6)
+    let sep = crate::schema::AREA_SEP;
+    let mut seen_sub: HashSet<String> = HashSet::new();
+    for d in &ont.manifest.domains {
+        if !d.areas.is_empty() && d.name.contains(sep) {
+            r.err_on("E025", "ontology.yaml", ("area", &d.name), format!("area `{}` has sub-areas, so its own name can't hold ` / `: an area has two levels at most", d.name));
+        }
+        for a in &d.areas {
+            let path = crate::ontology::area_path(&d.name, &a.name);
+            if a.name.contains(sep) || a.name.trim().is_empty() {
+                r.err_on("E025", "ontology.yaml", ("area", &path), format!("sub-area `{}` of {}: a sub-area's name is not empty and holds no ` / `; an area has two levels at most", a.name, d.name));
+            } else if !seen_sub.insert(path.to_lowercase()) {
+                r.err_on("E025", "ontology.yaml", ("area", &path), format!("{} has the sub-area {} twice", d.name, a.name));
+            }
+        }
+    }
+    for t in ont.types.values().filter(|t| !t.domain_follows) {
+        if let Some(says) = t.domain.as_deref() {
+            if says.matches(sep).count() > 1 {
+                r.err_on("E025", &t.file, ("entity", &t.name), format!("{} says area `{}`: an area has two levels at most (`Area / Sub-area`)", t.name, says));
+            }
+        }
+    }
     // W120: areas that don't add up (a typo in `domain:` used to make a new area silently)
+    let known: HashSet<String> = ont.area_names().into_iter().collect();
     for t in ont.types.values().filter(|t| !t.domain_follows) {
         let Some(says) = t.domain.as_deref() else { continue };
         let listed = ont.manifest.domains.iter().find(|d| d.types.iter().any(|x| x == &t.name));
-        if let Some(l) = listed.filter(|l| l.name != says) {
+        // listed under an area and saying one of its sub-areas is the same place, said more precisely
+        if let Some(l) = listed.filter(|l| l.name != says && !crate::ontology::in_area(says, &l.name)) {
             r.warn_on("W120", &t.file, ("entity", &t.name), format!("{} is listed under {} but says {}", t.name, l.name, says));
-        } else if !ont.manifest.domains.is_empty() && !ont.manifest.domains.iter().any(|d| d.name == says) {
-            r.warn_on("W120", &t.file, ("entity", &t.name), format!("{} says area `{}`, which ontology.yaml doesn't list", t.name, says));
+        } else if !ont.manifest.domains.is_empty() && !known.contains(says) {
+            let (top, sub) = crate::ontology::split_area(says);
+            let msg = match (sub, ont.manifest.domains.iter().find(|d| d.name == top)) {
+                (Some(sub), Some(d)) if !d.areas.is_empty() || ont.manifest.domains.iter().any(|x| !x.areas.is_empty()) => format!("{} says area `{}`: {} has no sub-area called {}", t.name, says, d.name, sub),
+                _ => format!("{} says area `{}`, which ontology.yaml doesn't list", t.name, says),
+            };
+            r.warn_on("W120", &t.file, ("entity", &t.name), msg);
         }
     }
     for d in &ont.manifest.domains {
@@ -174,6 +214,49 @@ pub fn validate(ont: &Ontology) -> Report {
                         }
                     }
                 }
+            }
+        }
+        // `sample:` beside `source:` (format 3): rows read here, never the truth
+        if let Some(s) = &t.sample {
+            if t.is_where_kind() {
+                r.err_on("E024", &t.file, ("entity", &t.name), format!("{} picks its parent's rows with where, so it has no sample of its own: put the sample on {}", t.name, t.rows_of.clone().unwrap_or_default()));
+            }
+            match ont.sources.get(&s.connection) {
+                None => r.err_on("E008", &t.file, ("entity", &t.name), format!("type `{}`'s sample uses unknown connection `{}`", t.name, s.connection)),
+                Some(src) => {
+                    if src.kind.eq_ignore_ascii_case("mcp") {
+                        if s.tool.trim().is_empty() {
+                            r.err_on("E012", &t.file, ("entity", &t.name), format!("type `{}`'s sample uses MCP source `{}` but names no `tool`", t.name, s.connection));
+                        }
+                    } else if s.table.trim().is_empty() {
+                        r.err_on("E012", &t.file, ("entity", &t.name), format!("type `{}`'s sample uses `{}` but names no `table`", t.name, s.connection));
+                    }
+                    if let Some(path) = local_file(ont, src, &s.table) {
+                        if !path.exists() {
+                            r.warn_on("W106", &t.file, ("entity", &t.name), format!("type `{}`: sample {} file not found at {}", t.name, src.kind, path.display()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // field sets: one name, one kind (describe and the page find a set by its name), and words
+    for fs in ont.field_sets.values() {
+        let lower = fs.name.to_lowercase();
+        let taken = ont.types.keys().chain(ont.actions.keys()).chain(ont.metrics.keys()).chain(ont.functions.keys()).find(|n| n.to_lowercase() == lower);
+        if let Some(t) = taken {
+            r.err("E026", &fs.file, format!("field set `{}` has the name of `{}`, which is already something else; one name, one kind", fs.name, t));
+        }
+    }
+    for fs in ont.field_sets.values() {
+        if fs.description.trim().is_empty() {
+            r.warn("W101", &fs.file, format!("field set `{}` has no description (agents rely on it)", fs.name));
+        }
+        for (pn, p) in &fs.properties {
+            let p = p.normalize();
+            if p.kind == "enum" && p.values.is_empty() {
+                r.warn("W105", &fs.file, format!("`{}.{}` (a field set) is an enum with no `values`", fs.name, pn));
             }
         }
     }
@@ -274,8 +357,19 @@ pub fn validate(ont: &Ontology) -> Report {
             }
         }
         for id in &a.checks {
-            if ont.constraint(id).is_none() {
+            let Some(c) = ont.constraint(id) else {
                 r.err_on("E006", &a.file, ("action", &a.name), format!("action `{}` checks unknown rule `{}`", a.name, id));
+                continue;
+            };
+            // W123: a guardrail on a link is checked with the link's two ends, which only an
+            // effect that creates that link names; without one `validate` cannot evaluate it
+            if ont.kind_of(&c.applies_to) == Some(Kind::Relationship) {
+                let rels = ont.relationship(&c.applies_to);
+                let creates = a.effects.iter().filter_map(|e| e.create.as_ref()).any(|edge| rels.iter().any(|x| x.name.eq_ignore_ascii_case(&edge.relationship) || x.qualified().eq_ignore_ascii_case(&edge.relationship)));
+                if !creates {
+                    let link = rels.first().map(|x| x.name.clone()).unwrap_or_else(|| c.applies_to.clone());
+                    r.warn_on("W123", &a.file, ("action", &a.name), format!("action `{}` checks {}, a guardrail on the link `{}`, but creates no `{}` link, so `validate` can't tell which inputs are its two ends and can't evaluate it: add `effects: [{{create: {{relationship: {}, from: …, to: …}}}}]`, or write the rule on the action", a.name, c.id, link, link, link));
+                }
             }
         }
         for e in &a.effects {
@@ -456,6 +550,7 @@ pub fn validate(ont: &Ontology) -> Report {
     }
 
     said_twice(ont, &mut r);
+    near_twins(ont, &mut r);
 
     // what only names a types/*.yaml file is about its entity, when the file defines exactly one
     // (a `types:` list file holds several, and then it is about none of them in particular)
@@ -637,9 +732,14 @@ fn said_twice(ont: &Ontology, r: &mut Report) {
                 continue;
             }
         }
-        // (c) sibling kinds whose `where`s can match the same row
+        // (c) sibling kinds whose `where`s can match the same row; quiet when the two choose their
+        // rows by different fields (a bag is a transfer bag and out of gauge: two axes, on purpose;
+        // the airport example's decision 10)
         if a.is_where_kind() && b.is_where_kind() && a.rows_of == b.rows_of {
             let overlap = a.where_all.iter().all(|(f, va)| b.where_all.get(f).map(|vb| va.iter().any(|x| vb.contains(x))).unwrap_or(true));
+            if overlap && different_axes(ont, a, b) {
+                continue;
+            }
             if overlap {
                 let base = a.rows_of.clone().unwrap_or_default();
                 let w = if a.where_all == b.where_all { crate::ontology::Ontology::where_words(&a.where_all) } else { format!("{} or {}", crate::ontology::Ontology::where_words(&a.where_all), crate::ontology::Ontology::where_words(&b.where_all)) };
@@ -759,13 +859,180 @@ pub fn advise(ont: &Ontology) -> Vec<Advice> {
             n if n > 1 => format!("{} and {}", group[..n - 1].join(", "), group[n - 1]),
             _ => group[0].clone(),
         };
-        out.push(Advice {
-            text: format!("{} share {} fields ({}). They could be kinds of one parent.", names, core.len(), core.join(", ")),
-            entities: group,
-            fields: core,
-        });
+        // kinds share their parent's key (E022), so entities that each have their own key outside
+        // the shared fields are separate things with fields in common: a field set, not a parent
+        let own_keys = group.iter().all(|n| ont.types.get(n).and_then(|t| t.key_property()).map(|k| !core.contains(&k) && !t_inherits(ont, n, &k)).unwrap_or(false));
+        let text = if own_keys {
+            format!("{} share {} fields ({}). Each has its own key, so they are not kinds of one thing: a field set (fields/<name>.yaml, then `includes:` on each) could hold the shared fields.", names, core.len(), core.join(", "))
+        } else {
+            format!("{} share {} fields ({}). They could be kinds of one parent.", names, core.len(), core.join(", "))
+        };
+        out.push(Advice { text, entities: group, fields: core });
     }
     out
+}
+
+/// Two `where` kinds of the same rows choose them by different fields: below the nearest ancestor
+/// they share, the fields one's `where` adds and the fields the other's adds have none in common.
+fn different_axes(ont: &Ontology, a: &crate::schema::TypeDef, b: &crate::schema::TypeDef) -> bool {
+    let common = ont.self_and_ancestors(&a.name).into_iter().find(|x| ont.is_a(&b.name, x));
+    let shared: HashSet<&String> = common.as_ref().and_then(|c| ont.types.get(c)).filter(|c| c.is_where_kind()).map(|c| c.where_all.keys().collect()).unwrap_or_default();
+    let fa: HashSet<&String> = a.where_all.keys().filter(|f| !shared.contains(f)).collect();
+    let fb: HashSet<&String> = b.where_all.keys().filter(|f| !shared.contains(f)).collect();
+    !fa.is_empty() && !fb.is_empty() && fa.is_disjoint(&fb)
+}
+
+/// A name folded the way two names that "say the same" compare: case, `_`, `-` and spaces
+/// dropped, and a plural ending taken off (`Bags`, `bag`, `BAG` and `Bag_` are one name).
+pub fn folded_name(name: &str) -> String {
+    let l: String = name.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect();
+    let n = l.chars().count();
+    if n > 4 && l.ends_with("ies") {
+        format!("{}y", &l[..l.len() - 3])
+    } else if n > 4 && ["sses", "shes", "ches", "xes", "zes", "uses"].iter().any(|e| l.ends_with(e)) {
+        l[..l.len() - 2].to_string()
+    } else if n > 3 && l.ends_with('s') && !l.ends_with("ss") && !l.ends_with("us") && !l.ends_with("is") {
+        l[..l.len() - 1].to_string()
+    } else {
+        l
+    }
+}
+
+/// W122: two names of one kind that differ only by case, plural or underscore (readiness spec,
+/// decision 8). Names stay one flat list; this catches `Bag` beside `Bags` before an agent
+/// calls the wrong one. Exact twins are E002, and stay so.
+fn near_twins(ont: &Ontology, r: &mut Report) {
+    let each = |kind: &'static str, names: Vec<(&str, &str)>, r: &mut Report| {
+        let mut by: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for (n, file) in names {
+            let k = folded_name(n);
+            if k.is_empty() {
+                continue;
+            }
+            let v = by.entry(k.clone()).or_default();
+            if v.is_empty() {
+                order.push(k);
+            }
+            if !v.iter().any(|(x, _)| *x == n) {
+                v.push((n, file));
+            }
+        }
+        for k in order {
+            let v = &by[&k];
+            for (n, file) in v.iter().skip(1) {
+                r.warn_on("W122", file, (kind, n), format!("{} `{}` and `{}` differ only by case, plural or underscore: agents call things by name, so one will be called by mistake. Keep one, or rename one so the difference is in the words", kind, v[0].0, n));
+            }
+        }
+    };
+    each("entity", ont.types.values().map(|t| (t.name.as_str(), t.file.as_str())).collect(), r);
+    each("action", ont.actions.values().map(|a| (a.name.as_str(), a.file.as_str())).collect(), r);
+    each("metric", ont.metrics.values().map(|m| (m.name.as_str(), m.file.as_str())).collect(), r);
+    each("function", ont.functions.values().map(|f| (f.name.as_str(), f.file.as_str())).collect(), r);
+}
+
+/// "a, b and c".
+fn and_words(xs: &[&str]) -> String {
+    match xs.len() {
+        0 => String::new(),
+        1 => xs[0].to_string(),
+        n => format!("{} and {}", xs[..n - 1].join(", "), xs[n - 1]),
+    }
+}
+
+/// Lower-case letters and digits only: how a folder name and an area's name are compared
+/// (`flight-operations`, `flight_operations` and `Flight operations` are the same).
+fn folder_word(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+/// The most guardrails one file holds under the layout convention.
+pub const LAYOUT_GUARDRAILS_PER_FILE: usize = 50;
+
+/// `lorefile validate --layout` (readiness spec, decision 9): where the files stray from the
+/// convention for a large space. Warnings only (W124), never on by default, never an error:
+/// files are classified by what they hold, so nothing here changes what loads.
+///
+/// ```text
+/// ontology.yaml                     areas and sub-areas, no types: lists
+/// types/<area>/<sub-area>/<entity>.yaml
+/// fields/<set>.yaml
+/// constraints/<area>/<sub-area>.yaml        at most 50 guardrails a file
+/// ```
+pub fn layout(ont: &Ontology) -> Vec<Diag> {
+    let mut r = Report::default();
+    // areas named in each entity's `domain:`, not in long lists in ontology.yaml
+    for d in &ont.manifest.domains {
+        if !d.types.is_empty() {
+            r.warn_on("W124", "ontology.yaml", ("area", &d.name), format!("area {} lists {} in ontology.yaml: say the area in each entity's own `domain:` instead, so two changes don't collide in one list", d.name, if d.types.len() == 1 { "1 entity".to_string() } else { format!("{} entities", d.types.len()) }));
+        }
+    }
+    // one entity per file, under types/<area>/<sub-area>/
+    let mut per_file: HashMap<&str, usize> = HashMap::new();
+    for t in ont.types.values() {
+        *per_file.entry(t.file.as_str()).or_insert(0) += 1;
+    }
+    let mut listed_files: Vec<&str> = per_file.iter().filter(|(_, n)| **n > 1).map(|(f, _)| *f).collect();
+    listed_files.sort();
+    for f in listed_files {
+        r.warn("W124", f, format!("{} holds {} entities: one entity per file under types/<area>/ keeps each change to one file", f, per_file[f]));
+    }
+    for t in ont.types.values().filter(|t| per_file.get(t.file.as_str()) == Some(&1)) {
+        let area = ont.domain_of(&t.name);
+        let parts: Vec<&str> = t.file.split('/').collect();
+        let folders: Vec<String> = parts[..parts.len().saturating_sub(1)].iter().map(|p| folder_word(p)).collect();
+        let want: Vec<String> = match &area {
+            Some(a) => {
+                let (top, sub) = crate::ontology::split_area(a);
+                let mut v = vec!["types".to_string(), folder_word(top)];
+                if let Some(s) = sub {
+                    v.push(folder_word(s));
+                }
+                v
+            }
+            None => vec!["types".to_string()],
+        };
+        if folders != want {
+            let shown = match &area {
+                Some(a) => {
+                    let (top, sub) = crate::ontology::split_area(a);
+                    format!("types/{}/{}", folder_hint(top), sub.map(|s| format!("{}/", folder_hint(s))).unwrap_or_default())
+                }
+                None => "types/".to_string(),
+            };
+            r.warn_on("W124", &t.file, ("entity", &t.name), format!("{} is in {}; the convention puts it at {}{}.yaml{}", t.name, t.file, shown, snake(&t.name), if area.is_none() { " (it says no area)" } else { "" }));
+        }
+    }
+    // field sets under fields/
+    for fs in ont.field_sets.values() {
+        if !fs.file.starts_with("fields/") {
+            r.warn("W124", &fs.file, format!("field set {} is in {}; the convention puts it at fields/{}.yaml", fs.name, fs.file, fs.name));
+        }
+    }
+    // guardrails: at most 50 a file
+    let mut rules_in: HashMap<&str, usize> = HashMap::new();
+    for c in ont.constraints.values() {
+        *rules_in.entry(c.file.as_str()).or_insert(0) += 1;
+    }
+    let mut big: Vec<(&str, usize)> = rules_in.into_iter().filter(|(_, n)| *n > LAYOUT_GUARDRAILS_PER_FILE).collect();
+    big.sort();
+    for (f, n) in big {
+        r.warn("W124", f, format!("{} holds {} guardrails, over {} a file: split it by area or sub-area (constraints/<area>/<sub-area>.yaml)", f, n, LAYOUT_GUARDRAILS_PER_FILE));
+    }
+    r.diags
+}
+
+/// `Flight operations` → `flight-operations`, as a folder name.
+fn folder_hint(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.to_lowercase().chars() {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
 }
 
 /// "promo_sale_revenue" → "Promo sale revenue" for a sentence.

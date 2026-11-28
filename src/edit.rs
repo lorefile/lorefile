@@ -453,23 +453,48 @@ fn uses_kinds(text: &str) -> bool {
     on(&v) || v.get("types").and_then(|t| t.as_sequence()).map(|l| l.iter().any(on)).unwrap_or(false)
 }
 
-/// `ontology.yaml`'s text with `format: 2` set: after `version:` (or `name:`), keeping every comment.
-pub fn format_2_text(text: &str) -> String {
+/// The file format a file's text needs on its own (readiness spec, Part 6): 3 for a field set, a
+/// type that says `includes:` or `sample:`, sub-areas in `ontology.yaml`, or a file of both
+/// metrics and functions; 2 for kinds, `people.yaml` or an area colour; else 1.
+pub fn format_needed(file: &str, text: &str) -> u32 {
+    let Ok(v) = serde_yaml::from_str::<Yaml>(text) else { return 1 };
+    let on_type = |m: &Yaml| m.get("type").is_some() && (m.get("includes").is_some() || m.get("sample").is_some());
+    let types3 = on_type(&v) || v.get("types").and_then(|t| t.as_sequence()).map(|l| l.iter().any(on_type)).unwrap_or(false);
+    let domains = v.get("domains").and_then(|d| d.as_sequence());
+    let subs = domains.map(|ds| ds.iter().any(|d| d.get("areas").and_then(|a| a.as_sequence()).map(|a| !a.is_empty()).unwrap_or(false))).unwrap_or(false);
+    let logic = v.get("metrics").is_some() && v.get("functions").is_some();
+    if types3 || subs || logic || v.get("field_set").is_some() || v.get("field_sets").is_some() {
+        return 3;
+    }
+    let colours = file == "ontology.yaml" && domains.map(|ds| ds.iter().any(|d| d.get("color").is_some())).unwrap_or(false);
+    if uses_kinds(text) || is_people_file(file) || colours {
+        return 2;
+    }
+    1
+}
+
+/// `ontology.yaml`'s text with `format: <n>` set: after `version:` (or `name:`), keeping every comment.
+pub fn format_text(text: &str, n: u32) -> String {
     let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
     if let Some(i) = lines.iter().position(|l| l.starts_with("format:")) {
-        lines[i] = "format: 2".into();
+        lines[i] = format!("format: {}", n);
     } else {
         let at = lines.iter().position(|l| l.starts_with("version:")).or_else(|| lines.iter().position(|l| l.starts_with("name:"))).map(|i| i + 1).unwrap_or(lines.len());
-        lines.insert(at, "format: 2".into());
+        lines.insert(at, format!("format: {}", n));
     }
     let mut out = lines.join("\n");
     out.push('\n');
     out
 }
 
-/// The files of a save, plus `ontology.yaml` with `format: 2` when the save brings in `extends`
-/// or `where` and the space is still format 1: an older Lorefile then refuses the space plainly
-/// ("unknown field `format`") instead of misreading it.
+/// `ontology.yaml`'s text with `format: 2` set.
+pub fn format_2_text(text: &str) -> String {
+    format_text(text, 2)
+}
+
+/// The files of a save, plus `ontology.yaml` with `format: 2` (or 3) when the save brings in what
+/// that format added and the space says an older one: an older Lorefile then refuses the space
+/// plainly instead of misreading it.
 pub fn with_format_2(root: &Path, files: &[(String, Option<String>)]) -> Vec<(String, Option<String>)> {
     with_format_2_over(files, || std::fs::read_to_string(root.join("ontology.yaml")).ok())
 }
@@ -477,22 +502,17 @@ pub fn with_format_2(root: &Path, files: &[(String, Option<String>)]) -> Vec<(St
 /// `with_format_2` with `ontology.yaml` as `manifest` reads it: the folder's, or a draft's.
 fn with_format_2_over(files: &[(String, Option<String>)], manifest: impl FnOnce() -> Option<String>) -> Vec<(String, Option<String>)> {
     let mut out = files.to_vec();
-    // kinds, a people.yaml, or an area colour: what an older Lorefile would misread
-    let colours = |t: &str| serde_yaml::from_str::<Yaml>(t).ok().and_then(|v| v.get("domains").and_then(|d| d.as_sequence()).map(|ds| ds.iter().any(|d| d.get("color").is_some()))).unwrap_or(false);
-    let needs = files.iter().any(|(f, t)| match t.as_deref() {
-        Some(t) => uses_kinds(t) || is_people_file(f) || (f == "ontology.yaml" && colours(t)),
-        None => false,
-    });
-    if !needs {
+    let needs = files.iter().filter_map(|(f, t)| t.as_deref().map(|t| format_needed(f, t))).max().unwrap_or(1);
+    if needs < 2 {
         return out;
     }
     let current = files.iter().find(|(f, _)| f == "ontology.yaml").and_then(|(_, t)| t.clone()).or_else(manifest);
     let Some(text) = current else { return out };
-    let format = serde_yaml::from_str::<Yaml>(&text).ok().and_then(|v| v.get("format").and_then(|f| f.as_u64())).unwrap_or(1);
-    if format >= 2 {
+    let format = serde_yaml::from_str::<Yaml>(&text).ok().and_then(|v| v.get("format").and_then(|f| f.as_u64())).unwrap_or(1) as u32;
+    if format >= needs {
         return out;
     }
-    let new = format_2_text(&text);
+    let new = format_text(&text, needs);
     match out.iter_mut().find(|(f, _)| f == "ontology.yaml") {
         Some(e) => e.1 = Some(new),
         None => out.push(("ontology.yaml".into(), Some(new))),
@@ -838,7 +858,8 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
     }
     if let Change::Write(text) = &change {
         let both = with_format_2(root, &[(file.to_string(), Some(text.clone()))]);
-        if both.len() > 1 {
+        // another file to write too, or this one (ontology.yaml itself) with its format raised
+        if both.len() > 1 || both[0].1.as_deref() != Some(text.as_str()) {
             return apply_files(root, cfg, before, &both, note, label);
         }
     }
@@ -1491,6 +1512,7 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
         "source" => ("sources", &["connection", "sources"]),
         "metric" => ("logic", &["metric", "metrics"]),
         "function" => ("logic", &["function", "functions"]),
+        "field_set" => ("fields", &["field_set", "field_sets"]),
         "constraint" | "rule" => {
             let rel = safe_rel_path(file.unwrap_or(&format!("constraints/{}.yaml", slug)))?;
             let full = resolve_in_root(root, &rel)?;

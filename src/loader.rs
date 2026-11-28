@@ -21,6 +21,10 @@ pub struct Raw {
     pub glossary: Vec<GlossaryTerm>,
     pub metrics: Vec<MetricDef>,
     pub functions: Vec<FunctionDef>,
+    /// `fields/*.yaml`: named groups of fields entities include (format 3).
+    pub field_sets: Vec<FieldSet>,
+    /// Files that hold both `metrics:` and `functions:` (format 3).
+    pub logic_files: Vec<String>,
     /// `trust.yaml`: who stands behind what. `None` when the space has no such file.
     pub trust: Option<TrustBook>,
     /// `people.yaml`: other spellings, teams, who left. `None` when the space has no such file.
@@ -99,7 +103,8 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     }
     if let Some(f) = raw.format.filter(|f| *f > FORMAT) {
         raw.newer_format = Some(f);
-        raw.problems.retain(|p| !p.contains("unknown field") && !p.contains("unknown variant"));
+        // what a newer format adds (new keys, new kinds of file) is folded into E019's one sentence
+        raw.problems.retain(|p| !p.contains("unknown field") && !p.contains("unknown variant") && !p.contains("unrecognised file"));
     }
     Ok(raw)
 }
@@ -133,7 +138,7 @@ fn ingest(raw: &mut Raw, rel: &str, text: &str) {
 /// keys (and `id:`, `term:`) at the start of a list item.
 fn names_in(text: &str) -> Vec<String> {
     static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
-    let Some(re) = RE.get_or_init(|| regex::Regex::new(r#"(?m)^(?:\s*-\s*\{?\s*)?(type|connection|metric|function|action|relationship|id|term)\s*:\s*["']?([A-Za-z0-9_.\-]+)"#).ok()).as_ref() else { return vec![] };
+    let Some(re) = RE.get_or_init(|| regex::Regex::new(r#"(?m)^(?:\s*-\s*\{?\s*)?(type|connection|metric|function|action|relationship|field_set|id|term)\s*:\s*["']?([A-Za-z0-9_.\-]+)"#).ok()).as_ref() else { return vec![] };
     let mut out: Vec<String> = Vec::new();
     for c in re.captures_iter(text) {
         let whole = c.get(0).map(|m| m.as_str()).unwrap_or("");
@@ -208,6 +213,28 @@ fn classify(raw: &mut Raw, rel: &str, value: Yaml) -> Result<()> {
             s.file = rel.to_string();
             raw.sources.push(s);
         }
+    } else if has(&value, "metrics") && has(&value, "functions") {
+        // `logic/<area>.yaml` with both (format 3)
+        let f: LogicFile = serde_yaml::from_value(value).context("parsing metrics and functions")?;
+        for mut m in f.metrics {
+            m.file = rel.to_string();
+            raw.metrics.push(m);
+        }
+        for mut x in f.functions {
+            x.file = rel.to_string();
+            raw.functions.push(x);
+        }
+        raw.logic_files.push(rel.to_string());
+    } else if has(&value, "field_set") {
+        let mut s: FieldSet = serde_yaml::from_value(value).context("parsing field set")?;
+        s.file = rel.to_string();
+        raw.field_sets.push(s);
+    } else if has(&value, "field_sets") {
+        let f: FieldSetsFile = serde_yaml::from_value(value).context("parsing field sets list")?;
+        for mut s in f.field_sets {
+            s.file = rel.to_string();
+            raw.field_sets.push(s);
+        }
     } else if has(&value, "metric") {
         let mut m: MetricDef = serde_yaml::from_value(value).context("parsing metric")?;
         m.file = rel.to_string();
@@ -254,7 +281,7 @@ fn classify(raw: &mut Raw, rel: &str, value: Yaml) -> Result<()> {
         raw.manifest = Some(m);
     } else {
         anyhow::bail!(
-            "unrecognised file: expected one of type/types, relationship(s), constraints, action(s), connection/sources, metric(s), function(s), terms, trust, people, or ontology.yaml"
+            "unrecognised file: expected one of type/types, relationship(s), constraints, action(s), connection/sources, metric(s), function(s), field_set(s), terms, trust, people, or ontology.yaml"
         );
     }
     Ok(())

@@ -1,0 +1,5 @@
+bag_id,origin_type,gauge,weight_kg,recorded_by,recorded_at
+BG-1,local,standard,18.5,desk 4,2026-11-28T06:10:00Z
+BG-2,transfer,standard,22,infeed 2,2026-11-28T06:40:00Z
+BG-3,transfer,out_of_gauge,31,infeed 2,2026-11-28T07:05:00Z
+BG-4,local,out_of_gauge,40,,2026-11-28T07:20:00Z

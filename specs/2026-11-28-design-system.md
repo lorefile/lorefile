@@ -92,6 +92,12 @@ One block at the top of the `<style>`, replacing today's `:root` (line 9). Every
   --area-6:#1F628F;  /* sky      6.13:1 */
   --area-7:#8E3A5E;  /* mulberry 6.73:1 */
   --area-8:#6B5434;  /* umber    6.67:1 */
+  --area-9:#9A4A12;  /* rust     5.84:1 */
+  --area-10:#2E5E4E; /* pine     6.94:1 */
+  --area-11:#5B3F92; /* grape    7.63:1 */
+  --area-12:#0F6578; /* cyan     6.22:1 */
+  --area-13:#7A2E3F; /* wine     8.57:1 */
+  --area-14:#7A5A0A; /* ochre    5.96:1 */
 
   /* ---- colour: the drawing (Overview and Graph) ---- */
   --draw-ground:#F3EEE3; --draw-tile:#FFFDF8; --draw-edge:#8F8573; --draw-side-l:#ECE5D6; --draw-side-r:#E2D9C6;
@@ -183,7 +189,7 @@ Rules:
 | A person stands behind it | `--ok` | check in a circle | "checked", "valid" |
 | Nothing to fix, nobody graded it | `--ink-2`, dashed | empty dashed circle | "ungraded" |
 
-**Areas** use `--area-1` … `--area-8` in order of creation (today's `AREA_COLORS`, line 414, becomes these tokens). An area colour appears only as a tile's top edge and outline, a small square swatch, and the area's small-capitals label. It never fills a tile, and never marks status.
+**Areas** use `--area-1` … `--area-14` in order of creation (the last six added for the airport example's 13 top areas; a sub-area has its area's colour) (today's `AREA_COLORS`, line 414, becomes these tokens). An area colour appears only as a tile's top edge and outline, a small square swatch, and the area's small-capitals label. It never fills a tile, and never marks status.
 
 **Hairlines over boxes.** Sections are separated by `--rule` lines and space, not by bordered cards. A card (border `--rule`, background `--card`, corner `--r-card`) is used only for something you can pick up or act on as one thing: a "What to do next" item, a result, a dialog.
 

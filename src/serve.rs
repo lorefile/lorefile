@@ -454,6 +454,14 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
         let types: Vec<Json> = members.iter().map(|t| json!({ "name": t.name, "description": t.description })).collect();
         placed.extend(members.iter().map(|t| t.name.as_str()));
         domains.push(json!({ "name": d.name, "description": d.description, "types": types, "color": d.color, "listed": d.types }));
+        // its sub-areas right after it, each saying which area it is in (format 3)
+        for a in &d.areas {
+            let path = crate::ontology::area_path(&d.name, &a.name);
+            let members: &[&crate::schema::TypeDef] = in_area.get(&path).map(|v| v.as_slice()).unwrap_or(&[]);
+            let types: Vec<Json> = members.iter().map(|t| json!({ "name": t.name, "description": t.description })).collect();
+            placed.extend(members.iter().map(|t| t.name.as_str()));
+            domains.push(json!({ "name": path, "description": a.description, "types": types, "top": d.name, "listed": [] }));
+        }
     }
     let rest: Vec<Json> = ont
         .types
@@ -2278,7 +2286,11 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 Ok(rows) => {
                     let total = rows.len();
                     let shown: Vec<_> = rows.into_iter().take(limit).collect();
-                    json_response(200, &json!({ "type": name, "total": total, "rows": shown }))
+                    let mut j = json!({ "type": name, "total": total, "rows": shown });
+                    if let Some(n) = data.sample_note(&name) {
+                        j["from_sample"] = json!(n);
+                    }
+                    json_response(200, &j)
                 }
                 Err(e) => json_response(404, &json!({ "error": e.to_string() })),
             }
@@ -2402,7 +2414,8 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 } else if let Some(w) = wanted {
                     let by_area = params.contains_key("area") && !params.contains_key("names");
                     let set: HashSet<String> = if by_area {
-                        full["entities"].as_array().into_iter().flatten().filter(|e| w.iter().any(|a| e["area"].as_str() == Some(a.as_str()))).filter_map(|e| e["name"].as_str().map(str::to_string)).collect()
+                        // an area brings its sub-areas' entities too (`Airside` holds `Airside / Stands`)
+                        full["entities"].as_array().into_iter().flatten().filter(|e| w.iter().any(|a| e["area"].as_str().map(|x| crate::ontology::in_area(x, a)).unwrap_or(false))).filter_map(|e| e["name"].as_str().map(str::to_string)).collect()
                     } else {
                         w.into_iter().collect()
                     };
