@@ -79,6 +79,9 @@ pub struct Note<'a> {
     pub rename: bool,
     /// A People-screen action: `people.yaml` may be written.
     pub people: bool,
+    /// The space as the caller has it loaded, read from the files just before this save: the
+    /// save compares grades against it instead of reading every file again. `None` reads them.
+    pub loaded: Option<&'a Ontology>,
 }
 
 impl<'a> Note<'a> {
@@ -155,6 +158,39 @@ pub struct Outcome {
     pub held: Option<String>,
     /// The grades this save stamped in trust.yaml: "metric blended_roas: proposed".
     pub stamped: Vec<String>,
+    /// The space after a written save, already compiled and checked: the caller keeps it instead
+    /// of reading every file again. `None` when a fresh read could differ (see `keep`).
+    pub state: Option<Kept>,
+}
+
+/// The space a save left: the ontology and the report its check made.
+pub struct Kept(pub Box<(Ontology, Report)>);
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Kept(the space after the save)")
+    }
+}
+
+/// The checked space as the state after a save, when reading the files again would give the
+/// same: every file the save wrote was there before (a new file would be read in another place
+/// in the order), and the grades it wrote read back from trust.yaml as they were stamped, into
+/// a trust.yaml that was there before. Otherwise `None`, and the caller reads the files again.
+fn keep(ont: Ontology, report: Report, all_existed: bool, stamp: &Stamp, trust_was_there: bool) -> Option<Kept> {
+    if !all_existed {
+        return None;
+    }
+    if let Some((text, book, _)) = stamp {
+        if !trust_was_there || trust::parse(text).ok().as_ref() != Some(book) {
+            return None;
+        }
+    }
+    Some(Kept(Box::new((ont, report))))
+}
+
+/// trust.yaml has something in it (the loader skips an empty file, so it is not among the files read).
+fn trust_is_there(root: &Path) -> bool {
+    std::fs::read_to_string(root.join(trust::FILE)).map(|t| !t.trim().is_empty()).unwrap_or(false)
 }
 
 impl Outcome {
@@ -371,10 +407,15 @@ pub fn check(root: &Path, rel: &str, change: &Change) -> anyhow::Result<(Ontolog
 
 /// The ontology as it would be with every override applied, compiled and checked.
 pub fn check_many(root: &Path, ov: &Overrides) -> anyhow::Result<(Ontology, Report)> {
-    let raw = loader::load_with(root, ov)?;
-    let ont = Ontology::from_raw(raw);
+    let ont = compile_many(root, ov)?;
     let report = validate::validate(&ont);
     Ok((ont, report))
+}
+
+/// `check_many` without the checks, for a caller that only reads the ontology (the next op of a
+/// plan, what a save would overwrite): the same ontology, without validating it.
+pub fn compile_many(root: &Path, ov: &Overrides) -> anyhow::Result<Ontology> {
+    Ok(Ontology::from_raw(loader::load_with(root, ov)?))
 }
 
 /// Several files as one change: compiled together, judged by the diagnostics
@@ -508,6 +549,8 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     if !out.ok || !cfg.allow {
         return out;
     }
+    let all_existed = fulls.iter().all(|f| f.is_file());
+    let trust_was_there = stamp.is_some() && trust_is_there(root);
     // trust.yaml first: a crash between the two leaves a harmless orphan grade (W114), never an unflagged fact
     let trust_full = match write_stamp(root, &stamp) {
         Ok(p) => p,
@@ -543,6 +586,7 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
             Err(e) => out.git_error = Some(e),
         }
     }
+    out.state = keep(after_ont, after, all_existed, &stamp, trust_was_there);
     out
 }
 
@@ -670,6 +714,7 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         return out;
     }
 
+    let trust_was_there = stamp.is_some() && trust_is_there(root);
     let trust_full = match write_stamp(root, &stamp) {
         Ok(p) => p,
         Err(e) => {
@@ -705,6 +750,7 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
             Err(e) => out.git_error = Some(e),
         }
     }
+    out.state = keep(after_ont, after, existed, &stamp, trust_was_there);
     out
 }
 
@@ -794,9 +840,16 @@ fn stamp_for(root: &Path, note: &Note, after: &Ontology) -> Result<Stamp, String
     if note.keep_grades {
         return Ok(None);
     }
-    let before = Ontology::from_raw(loader::load(root).map_err(|e| format!("{:#}", e))?);
+    let read;
+    let before = match note.loaded {
+        Some(o) => o,
+        None => {
+            read = Ontology::from_raw(loader::load(root).map_err(|e| format!("{:#}", e))?);
+            &read
+        }
+    };
     let (who, by) = note.grader();
-    let entries = if note.rename { trust::restamp_keep(&before, after) } else { trust::restamp(&before, after, who, by) };
+    let entries = if note.rename { trust::restamp_keep(before, after) } else { trust::restamp(before, after, who, by) };
     if entries.is_empty() {
         return Ok(None);
     }
@@ -823,18 +876,24 @@ fn write_stamp(root: &Path, stamp: &Stamp) -> Result<Option<PathBuf>, String> {
     Ok(Some(full))
 }
 
-/// Decision 5: the accepted or checked things these files would change or
-/// remove, each as a sentence. An agent's write that touches one is queued
-/// for a person instead of written, even with edits on.
+/// `graded_overwrites_from` with the space read from its files.
+#[cfg(test)]
 pub fn graded_overwrites(root: &Path, files: &[(String, String)]) -> Vec<String> {
     let Ok(raw) = loader::load(root) else { return vec![] };
-    let before = Ontology::from_raw(raw);
+    graded_overwrites_from(root, &Ontology::from_raw(raw), files)
+}
+
+/// Decision 5: the accepted or checked things these files would change or
+/// remove, each as a sentence. An agent's write that touches one is queued
+/// for a person instead of written, even with edits on. `before` is the space
+/// as the caller has it loaded, read from the files just before.
+pub fn graded_overwrites_from(root: &Path, before: &Ontology, files: &[(String, String)]) -> Vec<String> {
     if !before.graded.has_file {
         return vec![];
     }
     let ov: Overrides = files.iter().filter_map(|(f, t)| safe_rel_path(f).ok().map(|r| (r, Some(t.clone())))).collect();
-    match check_many(root, &ov) {
-        Ok((after, _)) => trust::would_overwrite_graded(&before, &after),
+    match compile_many(root, &ov) {
+        Ok(after) => trust::would_overwrite_graded(before, &after),
         Err(_) => vec![],
     }
 }
@@ -2737,5 +2796,45 @@ mod tests {
 
     fn load(dir: &Path) -> Ontology {
         Ontology::from_raw(loader::load(dir).unwrap())
+    }
+
+    /// The space a written save keeps (instead of reading every file again) is what a fresh read
+    /// gives: same report, same summary, same grades. A save that adds a file, or writes the first
+    /// trust.yaml, keeps nothing and the caller reads the files again.
+    #[test]
+    fn a_written_save_keeps_what_a_fresh_read_would_give() {
+        let dir = scratch("kept");
+        copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format2"), &dir);
+        let cfg = EditConfig { allow: true, ..Default::default() };
+        let same = |kept: &Kept, dir: &Path| {
+            let (ont, report) = &*kept.0;
+            let fresh = load(dir);
+            let again = validate::validate(&fresh);
+            assert_eq!(serde_json::to_string(&report.diags).unwrap(), serde_json::to_string(&again.diags).unwrap());
+            assert_eq!(ont.summary_markdown(), fresh.summary_markdown());
+            assert_eq!(ont.files, fresh.files);
+            assert_eq!(ont.trust, fresh.trust);
+            assert_eq!(serde_json::to_string(&ont.graded.list()).unwrap(), serde_json::to_string(&fresh.graded.list()).unwrap());
+        };
+        // an agent's edit of a file that is there: stamped "proposed" in the trust.yaml that is there
+        let ont = load(&dir);
+        let before = validate::validate(&ont);
+        let text = std::fs::read_to_string(dir.join("types/customer.yaml")).unwrap().replacen("Someone who bought.", "Someone who bought, kept.", 1);
+        let out = apply(&dir, cfg, &before, "types/customer.yaml", Change::Write(text), &Note { via: "agent via MCP", loaded: Some(&ont), ..Default::default() }, None);
+        assert!(out.written, "{:?}", out);
+        same(out.state.as_ref().expect("a save to files that were there keeps its state"), &dir);
+        // a person's batch over two files that are there
+        let ont = load(&dir);
+        let before = validate::validate(&ont);
+        let glossary = format!("{}  - term: kept word\n    means: Customer\n", std::fs::read_to_string(dir.join("glossary.yaml")).unwrap());
+        let out = apply_many(&dir, cfg, &before, &[("glossary.yaml".into(), glossary)], &Note { via: PAGE, loaded: Some(&ont), ..Default::default() }, None);
+        assert!(out.written, "{:?}", out);
+        same(out.state.as_ref().expect("kept"), &dir);
+        // a new file is read in another place in the order: nothing kept
+        let ont = load(&dir);
+        let before = validate::validate(&ont);
+        let out = apply(&dir, cfg, &before, "types/aaa_new.yaml", Change::Write("type: AaaNew\ndescription: New.\nproperties: { id: { type: string, key: true, description: id } }\n".into()), &Note { via: PAGE, loaded: Some(&ont), ..Default::default() }, None);
+        assert!(out.written && out.state.is_none(), "{:?}", out);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

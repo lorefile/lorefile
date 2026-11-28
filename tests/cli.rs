@@ -95,3 +95,43 @@ fn a_hand_edit_behind_a_grade_is_w113_until_a_person_accepts_again() {
     assert!(err.contains("unknown variant `guessed`") && err.contains("transactional") && err.contains("experimental"), "{}", err);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A code said more than 20 times shows its first 5 and a count; the errors that follow from a
+/// file that did not load are counted under that file's error. `--all` prints every line, and
+/// `--json` is the full list either way (specs/2026-11-28-readiness-build-spec.md, Part 3).
+#[test]
+fn validate_groups_a_flood_and_what_follows_from_a_broken_file() {
+    let dir = std::env::temp_dir().join(format!("lorefile-cli-flood-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |rel: &str, text: &str| {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    write("ontology.yaml", "name: flood\n");
+    for i in 0..25 {
+        write(&format!("types/t{:02}.yaml", i), &format!("type: T{:02}\nproperties: {{ id: {{ type: string, key: true, description: id }} }}\n", i));
+    }
+    // a colon in plain words: the whole file does not load, and everything that reads `brk` fails
+    write("sources/broken.yaml", "connection: brk\nkind: postgres\ndescription: Same reason: it moved\n");
+    for i in 0..3 {
+        write(&format!("types/b{}.yaml", i), &format!("type: B{}\ndescription: b\nproperties: {{ id: {{ type: string, key: true, description: id }} }}\nsource: {{ connection: brk, table: b{}, key: id }}\n", i, i));
+    }
+    let run = |extra: &[&str]| {
+        let out = bin().args(["validate", "--no-examples", "--dir"]).arg(&dir).args(extra).output().unwrap();
+        (String::from_utf8_lossy(&out.stderr).to_string(), String::from_utf8_lossy(&out.stdout).to_string())
+    };
+    let (text, _) = run(&[]);
+    assert_eq!(text.lines().filter(|l| l.starts_with("warn  W101:")).count(), 5, "{}", text);
+    assert!(text.contains("warn  W101 × 25 · first 5 shown · --all for the rest"), "{}", text);
+    assert!(text.contains("3 more errors come from this file: it would define `brk`. --all lists them"), "{}", text);
+    assert!(!text.contains("unknown connection `brk`"), "{}", text);
+    assert!(text.contains("4 errors · 25 warnings"), "the counts are of everything: {}", text);
+    let (all, _) = run(&["--all"]);
+    assert_eq!(all.lines().filter(|l| l.starts_with("warn  W101:")).count(), 25, "{}", all);
+    assert_eq!(all.lines().filter(|l| l.contains("unknown connection `brk`")).count(), 3, "{}", all);
+    let (_, json) = run(&["--json"]);
+    let j: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(j["diagnostics"].as_array().unwrap().len(), 29, "{}", json);
+    let _ = std::fs::remove_dir_all(&dir);
+}

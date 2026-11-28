@@ -27,6 +27,14 @@ use std::path::Path;
 pub mod words {
     use super::*;
 
+    /// A regex by its pattern, compiled once and kept: the patterns here are a fixed few, and
+    /// compiling them for every metric cost more than the matching. `None` when it does not compile.
+    fn rx(pattern: &str) -> Option<Regex> {
+        static KEPT: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Option<Regex>>>> = std::sync::OnceLock::new();
+        let mut kept = KEPT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        kept.entry(pattern.to_string()).or_insert_with(|| Regex::new(pattern).ok()).clone()
+    }
+
     /// `PromoSale` → "Promo sale", `promo_sale_revenue` → "Promo sale revenue". A name in capitals stays.
     pub fn label(name: &str) -> String {
         if !name.chars().any(|c| c.is_lowercase()) {
@@ -95,11 +103,11 @@ pub mod words {
             (r"(?i)^min\s*\(\s*([A-Za-z_][\w]*)\s*\)$", "the smallest $1"),
             (r"(?i)^count\s*\(\s*([A-Za-z_][\w]*)\s*\)$", "count rows with a $1"),
         ];
-        if Regex::new(r"(?i)^count\s*(\(\s*(\*|1)\s*\)|\s+rows)?$").map(|r| r.is_match(m)).unwrap_or(false) {
+        if rx(r"(?i)^count\s*(\(\s*(\*|1)\s*\)|\s+rows)?$").map(|r| r.is_match(m)).unwrap_or(false) {
             return Some(format!("count {}", rows));
         }
         for (p, out) in pats {
-            if let Ok(re) = Regex::new(p) {
+            if let Some(re) = rx(p) {
                 if let Some(c) = re.captures(m) {
                     return Some(out.replace("$1", &c[1]));
                 }
@@ -122,7 +130,7 @@ pub mod words {
         let c = c.trim();
         let id = r"([A-Za-z_][\w]*)";
         let lit = r#"('[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|true|false|TRUE|FALSE)"#;
-        let cap = |p: &str| Regex::new(p).ok().and_then(|r| r.captures(c).map(|m| (1..m.len()).map(|i| m.get(i).map(|x| x.as_str().to_string()).unwrap_or_default()).collect::<Vec<_>>()));
+        let cap = |p: &str| rx(p).and_then(|r| r.captures(c).map(|m| (1..m.len()).map(|i| m.get(i).map(|x| x.as_str().to_string()).unwrap_or_default()).collect::<Vec<_>>()));
         if let Some(v) = cap(&format!(r"(?i)^not\s+{}$", id)) {
             return Some(format!("leaving out {} where {} is true", rows, v[0]));
         }
@@ -161,10 +169,10 @@ pub mod words {
         if f.is_empty() {
             return Some(String::new());
         }
-        if Regex::new(r"(?i)\s+or\s+").map(|r| r.is_match(f)).unwrap_or(true) {
+        if rx(r"(?i)\s+or\s+").map(|r| r.is_match(f)).unwrap_or(true) {
             return None;
         }
-        let parts: Vec<&str> = Regex::new(r"(?i)\s+and\s+").ok()?.split(f).collect();
+        let parts: Vec<&str> = rx(r"(?i)\s+and\s+")?.split(f).collect();
         let said: Option<Vec<String>> = parts.iter().map(|p| condition(p, rows)).collect();
         said.map(|s| s.join(", "))
     }
@@ -195,7 +203,9 @@ pub mod words {
 
     /// The rows of a metric are called by the grain of the entity bound to its table.
     pub fn rows_of(ont: &Ontology, src: &MetricSource) -> String {
-        let key = ont.types.values().find(|t| t.source.as_ref().map(|s| s.connection == src.connection && !src.table.is_empty() && s.table == src.table).unwrap_or(false)).and_then(|t| t.key_property());
+        // the first entity bound to that table, from the index of bindings
+        let first = if src.table.is_empty() { None } else { ont.bound_to_table(&src.connection, &src.table).first() };
+        let key = first.and_then(|n| ont.types.get(n)).and_then(|t| t.key_property());
         rows_noun(key.as_deref())
     }
 
@@ -227,7 +237,7 @@ pub mod words {
 
     /// `refunded == false` → "refunded must be false"; `None` when the rule is not that plain.
     pub fn rule_sentence(rule: &str) -> Option<String> {
-        let re = Regex::new(r#"^\s*([A-Za-z_][\w.]*)\s*(==|!=|>=|<=|>|<)\s*('[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|true|false|[A-Za-z_][\w.]*)\s*$"#).ok()?;
+        let re = rx(r#"^\s*([A-Za-z_][\w.]*)\s*(==|!=|>=|<=|>|<)\s*('[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|true|false|[A-Za-z_][\w.]*)\s*$"#)?;
         let c = re.captures(rule)?;
         let lhs = c[1].trim_start_matches("this.").to_string();
         let rhs = unquote(&c[3]);

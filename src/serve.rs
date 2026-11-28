@@ -20,7 +20,7 @@ use crate::review;
 use crate::spaces::{Loaded, Registry, Space};
 use anyhow::Result;
 use serde_json::{json, Value as Json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -379,24 +379,25 @@ fn str_field<'a>(body: &'a Json, key: &str) -> &'a str {
 
 fn overview(st: &State, space: &Space, root: &str, single: bool, edit: EditConfig) -> Json {
     let ont = &st.ont;
-    let mut domains: Vec<Json> = Vec::new();
-    let mut placed: Vec<String> = Vec::new();
-    for d in &ont.manifest.domains {
-        let types: Vec<Json> = ont
-            .types
-            .values()
-            .filter(|t| ont.domain_of(&t.name).as_deref() == Some(d.name.as_str()))
-            .map(|t| json!({ "name": t.name, "description": t.description }))
-            .collect();
-        for t in &types {
-            placed.push(t["name"].as_str().unwrap_or("").to_string());
+    // each entity under its area, worked out once (not once per area)
+    let mut in_area: HashMap<String, Vec<&crate::schema::TypeDef>> = HashMap::new();
+    for t in ont.types.values() {
+        if let Some(d) = ont.domain_of(&t.name) {
+            in_area.entry(d).or_default().push(t);
         }
+    }
+    let mut domains: Vec<Json> = Vec::new();
+    let mut placed: HashSet<&str> = HashSet::new();
+    for d in &ont.manifest.domains {
+        let members: &[&crate::schema::TypeDef] = in_area.get(&d.name).map(|v| v.as_slice()).unwrap_or(&[]);
+        let types: Vec<Json> = members.iter().map(|t| json!({ "name": t.name, "description": t.description })).collect();
+        placed.extend(members.iter().map(|t| t.name.as_str()));
         domains.push(json!({ "name": d.name, "description": d.description, "types": types, "color": d.color, "listed": d.types }));
     }
     let rest: Vec<Json> = ont
         .types
         .values()
-        .filter(|t| !placed.contains(&t.name))
+        .filter(|t| !placed.contains(t.name.as_str()))
         .map(|t| json!({ "name": t.name, "description": t.description }))
         .collect();
     if !rest.is_empty() {
@@ -547,13 +548,13 @@ fn mutate(st: &mut State, builtin: bool, edit: EditConfig, method: &Method, path
     // an agent's proposal is validated and queued even when edit mode is off: the same code as MCP
     if as_tool {
         let args = body.get("arguments").cloned().unwrap_or(json!({}));
-        let (reply, reload) = {
+        let (reply, reload, saved) = {
             let srv = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via("agent via API");
             let r = srv.call_tool(str_field(body, "name"), &args);
-            (r, srv.reload_needed.get())
+            (r, srv.reload_needed.get(), srv.saved.take())
         };
         if reload {
-            st.reload();
+            st.take_saved(saved);
         }
         return json_response_private(200, &reply);
     }
@@ -566,7 +567,7 @@ fn mutate(st: &mut State, builtin: bool, edit: EditConfig, method: &Method, path
     }
     let mut extra = json!({});
     let by = page_by(body);
-    let outcome: Outcome = if path == "/api/trust" {
+    let mut outcome: Outcome = if path == "/api/trust" {
         let kind_word = str_field(body, "kind");
         let kind = crate::trust::Kind::parse(kind_word);
         if !kind_word.trim().is_empty() && kind.is_none() {
@@ -607,15 +608,15 @@ fn mutate(st: &mut State, builtin: bool, edit: EditConfig, method: &Method, path
         let files = patch::delete_files(&st.ont, &file);
         if files.len() > 1 {
             let summary = format!("Deleted {} (and took it off its area's list)", file);
-            edit::apply_files(&st.dir, edit, &st.report, &files, &Note { via: &by, summary: &summary, ..Default::default() }, None)
+            edit::apply_files(&st.dir, edit, &st.report, &files, &Note { via: &by, summary: &summary, loaded: Some(&st.ont), ..Default::default() }, None)
         } else {
-            edit::apply(&st.dir, edit, &st.report, &file, Change::Delete, &Note::via(&by), None)
+            edit::apply(&st.dir, edit, &st.report, &file, Change::Delete, &Note { loaded: Some(&st.ont), ..Note::via(&by) }, None)
         }
     } else if path == "/api/create" {
         let (kind, name, content) = (str_field(body, "kind"), str_field(body, "name"), str_field(body, "content"));
         let file = body.get("file").and_then(|f| f.as_str()).filter(|f| !f.trim().is_empty());
         match edit::plan_create(&st.dir, kind, name, content, file) {
-            Ok((rel, text)) => edit::apply(&st.dir, edit, &st.report, &rel, Change::Write(text), &Note::via(&by), Some((kind, name))),
+            Ok((rel, text)) => edit::apply(&st.dir, edit, &st.report, &rel, Change::Write(text), &Note { loaded: Some(&st.ont), ..Note::via(&by) }, Some((kind, name))),
             Err(e) => Outcome { file: file.unwrap_or("").to_string(), refused: Some(e), ..Default::default() },
         }
     } else if path == "/api/people" {
@@ -627,7 +628,7 @@ fn mutate(st: &mut State, builtin: bool, edit: EditConfig, method: &Method, path
                     extra["summary"] = json!(summary);
                     extra["merge"] = json!(plan.merge);
                     extra["lossy"] = json!(plan.lossy);
-                    edit::apply_many(&st.dir, edit, &st.report, &plan.files, &Note { via: &by, summary: &summary, rename: true, ..Default::default() }, Some(("person", &plan.to)))
+                    edit::apply_many(&st.dir, edit, &st.report, &plan.files, &Note { via: &by, summary: &summary, rename: true, loaded: Some(&st.ont), ..Default::default() }, Some(("person", &plan.to)))
                 }
                 Err(e) => Outcome { file: crate::people::FILE.into(), refused: Some(e), ..Default::default() },
             },
@@ -641,7 +642,7 @@ fn mutate(st: &mut State, builtin: bool, edit: EditConfig, method: &Method, path
                     if empty && !exists {
                         Outcome { file: crate::people::FILE.into(), ok: true, ..Default::default() }
                     } else {
-                        edit::apply_files(&st.dir, edit, &st.report, &[(crate::people::FILE.to_string(), text)], &Note { via: &by, summary: &summary, people: true, ..Default::default() }, Some(("person", str_field(body, "name"))))
+                        edit::apply_files(&st.dir, edit, &st.report, &[(crate::people::FILE.to_string(), text)], &Note { via: &by, summary: &summary, people: true, loaded: Some(&st.ont), ..Default::default() }, Some(("person", str_field(body, "name"))))
                     }
                 }
                 Err(e) => Outcome { file: crate::people::FILE.into(), refused: Some(e), ..Default::default() },
@@ -664,9 +665,9 @@ fn mutate(st: &mut State, builtin: bool, edit: EditConfig, method: &Method, path
                 let label = if str_field(body, "op") == "make_parent" { Some(("type", str_field(body, "name"))) } else { label };
                 if plan.files.len() == 1 {
                     let (f, t) = plan.files[0].clone();
-                    edit::apply(&st.dir, edit, &st.report, &f, Change::Write(t), &Note { via: &by, summary: &summary, ..Default::default() }, label)
+                    edit::apply(&st.dir, edit, &st.report, &f, Change::Write(t), &Note { via: &by, summary: &summary, loaded: Some(&st.ont), ..Default::default() }, label)
                 } else {
-                    edit::apply_files(&st.dir, edit, &st.report, &plan.files.iter().map(|(f, t)| (f.clone(), if t.is_empty() { None } else { Some(t.clone()) })).collect::<Vec<_>>(), &Note { via: &by, summary: &summary, ..Default::default() }, label)
+                    edit::apply_files(&st.dir, edit, &st.report, &plan.files.iter().map(|(f, t)| (f.clone(), if t.is_empty() { None } else { Some(t.clone()) })).collect::<Vec<_>>(), &Note { via: &by, summary: &summary, loaded: Some(&st.ont), ..Default::default() }, label)
                 }
             }
             Err(e) => Outcome { file: String::new(), refused: Some(e), ..Default::default() },
@@ -675,12 +676,12 @@ fn mutate(st: &mut State, builtin: bool, edit: EditConfig, method: &Method, path
         match patch::plan(&st.ont, body) {
             Ok(p) => {
                 extra["summary"] = json!(p.summary);
-                edit::apply(&st.dir, edit, &st.report, &p.file, Change::Write(p.text), &Note { via: &by, summary: &p.summary, ..Default::default() }, Some((&p.kind, &p.name)))
+                edit::apply(&st.dir, edit, &st.report, &p.file, Change::Write(p.text), &Note { via: &by, summary: &p.summary, loaded: Some(&st.ont), ..Default::default() }, Some((&p.kind, &p.name)))
             }
             Err(e) => Outcome { file: str_field(body, "type").to_string(), refused: Some(e), ..Default::default() },
         }
     } else {
-        edit::apply(&st.dir, edit, &st.report, str_field(body, "file"), Change::Write(str_field(body, "content").to_string()), &Note { via: &by, reason: str_field(body, "reason"), ..Default::default() }, None)
+        edit::apply(&st.dir, edit, &st.report, str_field(body, "file"), Change::Write(str_field(body, "content").to_string()), &Note { via: &by, reason: str_field(body, "reason"), loaded: Some(&st.ont), ..Default::default() }, None)
     };
     if outcome.written {
         if path == "/api/patch" || path == "/api/people" {
@@ -690,7 +691,7 @@ fn mutate(st: &mut State, builtin: bool, edit: EditConfig, method: &Method, path
         } else if *method == Method::Delete {
             proposals::log(&st.dir, &by, &format!("deleted {}", outcome.file), &outcome.file);
         }
-        st.reload();
+        st.take_saved(outcome.state.take());
     }
     let mut j = outcome.to_json();
     if let Some(o) = extra.as_object() {

@@ -124,6 +124,34 @@ pub struct Ontology {
     pub newer_format: Option<u32>,
     /// `format:` as ontology.yaml says (absent is 1).
     pub format: u32,
+    /// Files that did not load, each with the names it looks like it defines (read from its
+    /// text), so `validate` can say which later errors follow from it.
+    pub failed_files: Vec<(String, Vec<String>)>,
+    /// Lookups `from_raw` builds once, so no question walks every link, area or entity.
+    idx: Index,
+}
+
+/// What `from_raw` indexes (readiness spec, work package 2). Positions are into
+/// `relationships`; every list keeps the order of the files, so answers read as before.
+#[derive(Debug, Default)]
+struct Index {
+    /// The links that start at each entity.
+    from: HashMap<String, Vec<usize>>,
+    /// The links that end at each entity.
+    to: HashMap<String, Vec<usize>>,
+    /// Links by name, ASCII lower-cased (as `relationship` compares them).
+    named: HashMap<String, Vec<usize>>,
+    /// The first area in ontology.yaml whose `types:` lists each entity.
+    listed: HashMap<String, String>,
+    /// The entities that are directly a kind of each entity.
+    kinds: HashMap<String, Vec<String>>,
+    /// Lower-cased entity name → the first entity of that name (`type_`'s fallback).
+    lower: HashMap<String, String>,
+    /// Lower-cased glossary word → what the first such word means.
+    words: HashMap<String, String>,
+    /// Entities bound to a (connection, table), and to a (connection, tool).
+    by_table: HashMap<(String, String), Vec<String>>,
+    by_tool: HashMap<(String, String), Vec<String>>,
 }
 
 /// One problem with a kind: the code, the file, the entity it is about, and the sentence.
@@ -295,8 +323,17 @@ impl Ontology {
             people: raw.people,
             newer_format: raw.newer_format,
             format: raw.format.unwrap_or(1),
+            failed_files: raw.failed,
             ..Default::default()
         };
+        // each entity's area as ontology.yaml lists it: the first area that names it
+        for d in &ont.manifest.domains {
+            for t in &d.types {
+                ont.idx.listed.entry(t.clone()).or_insert_with(|| d.name.clone());
+            }
+        }
+        // (from, name) of every link so far: a second one of the same is a duplicate
+        let mut link_names: HashSet<(String, String)> = HashSet::new();
 
         for t in raw.types {
             if let Some(prev) = ont.types.get(&t.name) {
@@ -305,6 +342,7 @@ impl Ontology {
             }
             // inline relationships become first-class relationships
             for (rname, r) in &t.relationships {
+                link_names.insert((t.name.clone(), rname.clone()));
                 ont.relationships.push(Relationship {
                     name: rname.clone(),
                     from: t.name.clone(),
@@ -331,11 +369,16 @@ impl Ontology {
                 iri: r.iri,
                 file: r.file,
             };
-            if ont.relationships.iter().any(|x| x.from == rel.from && x.name == rel.name) {
+            if !link_names.insert((rel.from.clone(), rel.name.clone())) {
                 ont.duplicates.push((Kind::Relationship, rel.qualified(), String::new()));
                 continue;
             }
             ont.relationships.push(rel);
+        }
+        for (i, r) in ont.relationships.iter().enumerate() {
+            ont.idx.from.entry(r.from.clone()).or_default().push(i);
+            ont.idx.to.entry(r.to.clone()).or_default().push(i);
+            ont.idx.named.entry(r.name.to_ascii_lowercase()).or_default().push(i);
         }
         for c in raw.constraints {
             if let Some(prev) = ont.constraints.get(&c.id) {
@@ -373,6 +416,25 @@ impl Ontology {
             ont.functions.insert(f.name.clone(), f);
         }
         ont.kind_problems = ont.resolve_kinds();
+        let mut idx = std::mem::take(&mut ont.idx);
+        for t in ont.types.values() {
+            if let Some(p) = &t.parent {
+                idx.kinds.entry(p.clone()).or_default().push(t.name.clone());
+            }
+            idx.lower.entry(t.name.to_lowercase()).or_insert_with(|| t.name.clone());
+            if let Some(s) = &t.source {
+                if !s.table.is_empty() {
+                    idx.by_table.entry((s.connection.clone(), s.table.clone())).or_default().push(t.name.clone());
+                }
+                if !s.tool.is_empty() {
+                    idx.by_tool.entry((s.connection.clone(), s.tool.clone())).or_default().push(t.name.clone());
+                }
+            }
+        }
+        for g in &ont.glossary {
+            idx.words.entry(g.term.to_lowercase()).or_insert_with(|| g.means.clone());
+        }
+        ont.idx = idx;
         ont.iris = ont.resolve_iris();
         ont.graded = trust::resolve(&ont);
         ont
@@ -447,17 +509,19 @@ impl Ontology {
         }
         // 3. parents before kinds
         let mut order: Vec<String> = Vec::new();
-        fn visit(n: &str, parent: &IndexMap<String, String>, order: &mut Vec<String>) {
-            if order.iter().any(|x| x == n) {
+        let mut placed: HashSet<String> = HashSet::new();
+        fn visit(n: &str, parent: &IndexMap<String, String>, order: &mut Vec<String>, placed: &mut HashSet<String>) {
+            if placed.contains(n) {
                 return;
             }
             if let Some(p) = parent.get(n) {
-                visit(p, parent, order);
+                visit(p, parent, order, placed);
             }
+            placed.insert(n.to_string());
             order.push(n.to_string());
         }
         for n in &names {
-            visit(n, &parent, &mut order);
+            visit(n, &parent, &mut order, &mut placed);
         }
         let ancestor_links = |ont: &Ontology, p: &str| -> Vec<String> {
             let mut chain = vec![p.to_string()];
@@ -466,7 +530,7 @@ impl Ontology {
                 chain.push(x.clone());
                 cur = x.clone();
             }
-            ont.relationships.iter().filter(|r| chain.contains(&r.from)).map(|r| r.name.clone()).collect()
+            ont.links_from_any(&chain).iter().map(|r| r.name.clone()).collect()
         };
         for n in order {
             let Some(p) = parent.get(&n).cloned() else { continue };
@@ -517,13 +581,13 @@ impl Ontology {
             t.inherited = inherited;
             // links: a kind may add links, never reuse an ancestor's link name
             let taken = ancestor_links(self, &p);
-            for r in self.relationships.iter().filter(|r| r.from == t.name) {
+            for r in self.links_from_any(std::slice::from_ref(&t.name)) {
                 if taken.contains(&r.name) {
                     out.push(KindProblem { code: "E023", file: r.file.clone(), entity: t.name.clone(), message: format!("{}.{} already comes from {}", t.name, r.name, p) });
                 }
             }
             // the domain: its parent's, unless it says or is listed
-            if t.domain.is_none() && !self.manifest.domains.iter().any(|d| d.types.contains(&t.name)) {
+            if t.domain.is_none() && !self.idx.listed.contains_key(&t.name) {
                 t.domain = self.domain_of(&p);
                 t.domain_follows = t.domain.is_some();
             }
@@ -573,7 +637,39 @@ impl Ontology {
 
     /// The entities that are directly a kind of this one.
     pub fn kinds_of(&self, name: &str) -> Vec<String> {
-        self.types.values().filter(|t| t.parent.as_deref() == Some(name)).map(|t| t.name.clone()).collect()
+        self.idx.kinds.get(name).cloned().unwrap_or_default()
+    }
+
+    /// The links positions name, in file order, each once.
+    fn links_at_positions(&self, mut pos: Vec<usize>) -> Vec<&Relationship> {
+        pos.sort_unstable();
+        pos.dedup();
+        pos.into_iter().map(|i| &self.relationships[i]).collect()
+    }
+
+    /// The links that start at any of these entities, in file order.
+    pub fn links_from_any(&self, names: &[String]) -> Vec<&Relationship> {
+        self.links_at_positions(names.iter().flat_map(|n| self.idx.from.get(n).into_iter().flatten().copied()).collect())
+    }
+
+    /// The links that start or end at any of these entities, in file order, each once.
+    pub fn links_touching(&self, names: &[String]) -> Vec<&Relationship> {
+        self.links_at_positions(names.iter().flat_map(|n| self.idx.from.get(n).into_iter().flatten().chain(self.idx.to.get(n).into_iter().flatten()).copied()).collect())
+    }
+
+    /// The links that start or end at this one entity (not its parents), in file order.
+    pub fn links_at(&self, name: &str) -> Vec<&Relationship> {
+        self.links_at_positions(self.idx.from.get(name).into_iter().flatten().chain(self.idx.to.get(name).into_iter().flatten()).copied().collect())
+    }
+
+    /// The entities whose `source:` reads this table of this connection, in file order.
+    pub fn bound_to_table(&self, connection: &str, table: &str) -> &[String] {
+        self.idx.by_table.get(&(connection.to_string(), table.to_string())).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    /// The entities whose `source:` calls this tool of this connection, in file order.
+    pub fn bound_to_tool(&self, connection: &str, tool: &str) -> &[String] {
+        self.idx.by_tool.get(&(connection.to_string(), tool.to_string())).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
     /// Every kind below this one, at any depth.
@@ -653,7 +749,7 @@ impl Ontology {
         let own: Vec<&String> = t.properties.keys().filter(|f| !in_parent(f)).collect();
         let list = |v: &[&String]| if v.len() > 4 { format!("{}, …", v[..4].iter().map(|x| x.as_str()).collect::<Vec<_>>().join(", ")) } else { v.iter().map(|x| x.as_str()).collect::<Vec<_>>().join(", ") };
         let chain = self.ancestors(&t.name);
-        let links: Vec<String> = self.relationships.iter().filter(|r| chain.contains(&r.from)).map(|r| format!("{} → {}", r.name, r.to)).collect();
+        let links: Vec<String> = self.links_from_any(&chain).iter().map(|r| format!("{} → {}", r.name, r.to)).collect();
         let rules = self.constraints.values().filter(|c| chain.iter().any(|a| c.applies_to.eq_ignore_ascii_case(a))).count();
         let mut s = format!("{} is a kind of {}. It has {}'s {} field{}{}", t.name, p, p, inh.len(), if inh.len() == 1 { "" } else { "s" }, if inh.is_empty() { String::new() } else { format!(" ({})", list(&inh)) });
         s.push_str(&if own.is_empty() { ", and none of its own.".to_string() } else { format!(" plus {} of its own: {}.", own.len(), list(&own)) });
@@ -870,28 +966,19 @@ impl Ontology {
             return Some(t);
         }
         let lower = name.to_lowercase();
-        if let Some((_, t)) = self.types.iter().find(|(k, _)| k.to_lowercase() == lower) {
+        if let Some(t) = self.idx.lower.get(&lower).and_then(|n| self.types.get(n)) {
             return Some(t);
         }
-        self.glossary
-            .iter()
-            .find(|g| g.term.to_lowercase() == lower)
-            .and_then(|g| self.types.get(&g.means))
+        self.idx.words.get(&lower).and_then(|means| self.types.get(means))
     }
 
     /// Relationships matching a plain name (`supplies`) or qualified (`Supplier.supplies`).
     pub fn relationship(&self, name: &str) -> Vec<&Relationship> {
+        let named = |n: &str| self.idx.named.get(&n.to_ascii_lowercase()).into_iter().flatten().map(|&i| &self.relationships[i]);
         if let Some((from, rel)) = name.split_once('.') {
-            return self
-                .relationships
-                .iter()
-                .filter(|r| r.from.eq_ignore_ascii_case(from) && r.name.eq_ignore_ascii_case(rel))
-                .collect();
+            return named(rel).filter(|r| r.from.eq_ignore_ascii_case(from)).collect();
         }
-        self.relationships
-            .iter()
-            .filter(|r| r.name.eq_ignore_ascii_case(name))
-            .collect()
+        named(name).collect()
     }
 
     pub fn action(&self, name: &str) -> Option<&ActionDef> {
@@ -933,11 +1020,7 @@ impl Ontology {
                 return Some(d.clone());
             }
         }
-        self.manifest
-            .domains
-            .iter()
-            .find(|d| d.types.iter().any(|t| t == type_name))
-            .map(|d| d.name.clone())
+        self.idx.listed.get(type_name).cloned()
     }
 
     /// Links from this entity, its own first, then those it gets from its parents.
@@ -945,7 +1028,7 @@ impl Ontology {
         let chain = self.self_and_ancestors(type_name);
         let mut out: Vec<&Relationship> = Vec::new();
         for n in &chain {
-            out.extend(self.relationships.iter().filter(|r| &r.from == n));
+            out.extend(self.idx.from.get(n).into_iter().flatten().map(|&i| &self.relationships[i]));
         }
         out
     }
@@ -955,7 +1038,7 @@ impl Ontology {
         let chain = self.self_and_ancestors(type_name);
         let mut out: Vec<&Relationship> = Vec::new();
         for n in &chain {
-            out.extend(self.relationships.iter().filter(|r| &r.to == n));
+            out.extend(self.idx.to.get(n).into_iter().flatten().map(|&i| &self.relationships[i]));
         }
         out
     }
@@ -985,14 +1068,10 @@ impl Ontology {
                     out.push(c);
                 }
             }
-            let rel_names: Vec<String> = self
-                .relationships
-                .iter()
-                .filter(|r| chain.contains(&r.from) || chain.contains(&r.to))
-                .flat_map(|r| vec![r.name.clone(), r.qualified()])
-                .collect();
+            // the names of its links, plain and qualified, as `eq_ignore_ascii_case` compares them
+            let rel_names: HashSet<String> = self.links_touching(&chain).iter().flat_map(|r| [r.name.to_ascii_lowercase(), r.qualified().to_ascii_lowercase()]).collect();
             for c in self.constraints.values() {
-                if rel_names.iter().any(|n| n.eq_ignore_ascii_case(&c.applies_to)) && seen.insert(&c.id) {
+                if rel_names.contains(&c.applies_to.to_ascii_lowercase()) && seen.insert(&c.id) {
                     out.push(c);
                 }
             }
@@ -1035,7 +1114,7 @@ impl Ontology {
                 continue;
             }
             let chain = self.self_and_ancestors(&node);
-            for r in self.relationships.iter().filter(|r| chain.contains(&r.from) || chain.contains(&r.to)) {
+            for r in self.links_touching(&chain) {
                 let key = format!("{}>{}>{}", r.from, r.name, r.to);
                 if edge_seen.insert(key) {
                     edges.push(EdgeInfo {
@@ -1076,7 +1155,7 @@ impl Ontology {
         let mut seen: HashSet<String> = HashSet::from([start.clone()]);
         while let Some(node) = queue.pop_front() {
             let chain = self.self_and_ancestors(&node);
-            for r in self.relationships.iter().filter(|r| chain.contains(&r.from) || chain.contains(&r.to)) {
+            for r in self.links_touching(&chain) {
                 let other = if chain.contains(&r.from) { r.to.clone() } else { r.from.clone() };
                 if seen.insert(other.clone()) {
                     prev.insert(
@@ -1612,7 +1691,7 @@ impl Ontology {
                 md.push_str(&format!("### {}\n", domain));
             }
             for t in types {
-                let rels: Vec<String> = self.relationships.iter().filter(|r| r.from == t.name).map(|r| format!("─{}→ {}", r.name, r.to)).collect();
+                let rels: Vec<String> = self.idx.from.get(&t.name).into_iter().flatten().map(|&i| &self.relationships[i]).map(|r| format!("─{}→ {}", r.name, r.to)).collect();
                 let kind = t.parent.as_ref().map(|p| format!(" — a kind of {}; {} own field{}; {}", p, t.own_properties().count(), if t.own_properties().count() == 1 { "" } else { "s" }, self.kind_how(t))).unwrap_or_default();
                 let own = if self.iris.declared.contains_key(&Key::Entity(t.name.clone())) { format!(" ({})", self.iris.compact(&self.iri_type(&t.name))) } else { String::new() };
                 let mut data = mark(TKind::Binding, &t.name).map(|m| format!(" [data binding {}]", m)).unwrap_or_default();

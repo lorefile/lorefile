@@ -58,7 +58,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Compile the folder (every space, on a folder of spaces) and report errors and warnings.
-    Validate,
+    Validate {
+        /// Print every line: a code said more than 20 times shows its first 5 and a count, and the
+        /// errors that follow from a file that did not load are counted under it, unless this is set.
+        #[arg(long)]
+        all: bool,
+    },
     /// Print the compact Markdown summary agents load into their context.
     Summary,
     /// Describe a type, relationship, action, rule, or source.
@@ -279,15 +284,10 @@ fn print_json<T: serde::Serialize>(v: &T) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
-pub(crate) fn print_report(ont: &Ontology, report: &validate::Report) {
+pub(crate) fn print_report(ont: &Ontology, report: &validate::Report, all: bool) {
     let st = ont.stats();
-    for d in &report.diags {
-        let tag = match d.level {
-            validate::Level::Error => "error",
-            validate::Level::Warning => "warn ",
-        };
-        let file = if d.file.is_empty() { String::new() } else { format!(" [{}]", d.file) };
-        eprintln!("{} {}: {}{}", tag, d.code, d.message, file);
+    for line in report_lines(ont, report, all) {
+        eprintln!("{}", line);
     }
     let status = if report.ok() { "✓ valid" } else { "✗ invalid" };
     eprintln!(
@@ -295,6 +295,89 @@ pub(crate) fn print_report(ont: &Ontology, report: &validate::Report) {
         status, st.types, st.relationships, st.constraints, st.actions, st.sources,
         report.errors().len(), report.warnings().len()
     );
+}
+
+/// A code said more often than this shows its first `SHOWN` lines and one line for the rest.
+const FLOOD: usize = 20;
+const SHOWN: usize = 5;
+/// Codes about a name that does not exist: when the name is one a file that did not load would
+/// have defined, the error follows from that file.
+const FOLLOWS: [&str; 10] = ["E003", "E004", "E005", "E006", "E007", "E008", "E010", "E014", "E020", "W108"];
+
+fn level_tag(level: validate::Level) -> &'static str {
+    match level {
+        validate::Level::Error => "error",
+        validate::Level::Warning => "warn ",
+    }
+}
+
+/// The lines `validate` prints, in the report's order. Without `all`: what follows from a file
+/// that did not load (an unknown name that file would define) is counted under that file's
+/// error, and a code said more than 20 times shows its first 5 and a count of the rest. A small
+/// space never has either, so its report reads as it always did.
+fn report_lines(ont: &Ontology, report: &validate::Report, all: bool) -> Vec<String> {
+    let line = |d: &validate::Diag| {
+        let file = if d.file.is_empty() { String::new() } else { format!(" [{}]", d.file) };
+        format!("{} {}: {}{}", level_tag(d.level), d.code, d.message, file)
+    };
+    if all {
+        return report.diags.iter().map(line).collect();
+    }
+    // which file's failure each later problem comes from, and what that file's error line is
+    let mut from_file: Vec<Option<usize>> = vec![None; report.diags.len()];
+    let mut under: std::collections::HashMap<usize, (Vec<usize>, Vec<String>)> = std::collections::HashMap::new();
+    for (rel, names) in ont.failed_files.iter().filter(|(_, n)| !n.is_empty()) {
+        let head = format!("{}: ", rel);
+        let Some(at) = report.diags.iter().position(|d| d.code == "E001" && d.message.starts_with(&head)) else { continue };
+        for (i, d) in report.diags.iter().enumerate() {
+            if from_file[i].is_some() || !FOLLOWS.contains(&d.code) {
+                continue;
+            }
+            if let Some(n) = names.iter().find(|n| d.message.contains(&format!("`{}`", n))) {
+                from_file[i] = Some(at);
+                let entry = under.entry(at).or_default();
+                entry.0.push(i);
+                if !entry.1.contains(n) {
+                    entry.1.push(n.clone());
+                }
+            }
+        }
+    }
+    let mut per_code: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (i, d) in report.diags.iter().enumerate() {
+        if from_file[i].is_none() {
+            *per_code.entry(d.code).or_insert(0) += 1;
+        }
+    }
+    let mut shown: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for (i, d) in report.diags.iter().enumerate() {
+        if from_file[i].is_some() {
+            continue;
+        }
+        let total = per_code[d.code];
+        let n = shown.entry(d.code).or_insert(0);
+        *n += 1;
+        let printed = total <= FLOOD || *n <= SHOWN;
+        if printed {
+            out.push(line(d));
+        }
+        if let Some((items, names)) = under.get(&i).filter(|_| printed) {
+            let errors = items.iter().filter(|&&j| report.diags[j].level == validate::Level::Error).count();
+            let what = match (errors, items.len() - errors) {
+                (_, 0) => if items.len() == 1 { "error comes" } else { "errors come" },
+                (0, _) => if items.len() == 1 { "warning comes" } else { "warnings come" },
+                _ => "errors and warnings come",
+            };
+            let named: Vec<String> = names.iter().take(5).map(|n| format!("`{}`", n)).collect();
+            let more = if names.len() > 5 { format!(" and {} more", names.len() - 5) } else { String::new() };
+            out.push(format!("      {} more {} from this file: it would define {}{}. --all lists them", items.len(), what, named.join(", "), more));
+        }
+        if total > FLOOD && *n == SHOWN {
+            out.push(format!("{} {} × {} · first {} shown · --all for the rest", level_tag(d.level), d.code, total, SHOWN));
+        }
+    }
+    out
 }
 
 fn parse_inputs(pairs: &[String]) -> Result<IndexMap<String, Json>> {
@@ -367,7 +450,8 @@ fn main() -> Result<()> {
     }
 
     // `validate` on a folder of spaces checks each of them
-    if matches!(cli.cmd, Cmd::Validate) && cli.space.is_none() && !reg.single {
+    if let (Cmd::Validate { all }, None, false) = (&cli.cmd, &cli.space, reg.single) {
+        let all = *all;
         let ok = if cli.json {
             let ids: Vec<String> = reg.user_spaces().iter().map(|s| s.id.clone()).collect();
             let mut all = Vec::new();
@@ -380,7 +464,7 @@ fn main() -> Result<()> {
             print_json(&all);
             ok
         } else {
-            spaces::validate_all(&mut reg)?
+            spaces::validate_all(&mut reg, all)?
         };
         if !ok {
             std::process::exit(1);
@@ -399,11 +483,11 @@ fn main() -> Result<()> {
     let (ont, report) = (&loaded.ont, &loaded.report);
 
     match cli.cmd {
-        Cmd::Validate => {
+        Cmd::Validate { all } => {
             if cli.json {
                 print_json(&json!({ "ok": report.ok(), "space": space_id, "stats": ont.stats(), "diagnostics": report.diags }));
             } else {
-                print_report(ont, report);
+                print_report(ont, report, all);
             }
             if !report.ok() {
                 std::process::exit(1);

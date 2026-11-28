@@ -6,6 +6,8 @@ use crate::ontology::{snake, Kind, Ontology};
 use crate::rules;
 use crate::schema::Severity;
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -216,7 +218,7 @@ pub fn validate(ont: &Ontology) -> Report {
         }
         match rules::compile(&c.rule) {
             Err(e) => r.err_on("E009", &c.file, ("guardrail", &c.id), format!("rule {} does not parse: {}", c.id, e)),
-            Ok(_) => {
+            Ok(program) => {
                 // which names may the rule use?
                 let allowed: Vec<String> = match kind {
                     Some(Kind::Type) => {
@@ -246,7 +248,7 @@ pub fn validate(ont: &Ontology) -> Report {
                     _ => vec![],
                 };
                 if !allowed.is_empty() {
-                    for var in rules::variables(&c.rule) {
+                    for var in rules::variables_of(&program) {
                         if !allowed.iter().any(|a| a == &var) {
                             r.warn_on(
                                 "W104",
@@ -457,10 +459,15 @@ pub fn validate(ont: &Ontology) -> Report {
 
     // what only names a types/*.yaml file is about its entity, when the file defines exactly one
     // (a `types:` list file holds several, and then it is about none of them in particular)
-    for d in r.diags.iter_mut().filter(|d| d.subject.is_none() && d.file.starts_with("types/")) {
-        let mut in_file = ont.types.values().filter(|t| t.file == d.file);
-        if let (Some(t), None) = (in_file.next(), in_file.next()) {
-            d.subject = Some(Subject { kind: "entity", name: t.name.clone() });
+    if r.diags.iter().any(|d| d.subject.is_none() && d.file.starts_with("types/")) {
+        let mut in_file: HashMap<&str, (usize, &str)> = HashMap::new();
+        for t in ont.types.values() {
+            in_file.entry(t.file.as_str()).or_insert((0, t.name.as_str())).0 += 1;
+        }
+        for d in r.diags.iter_mut().filter(|d| d.subject.is_none() && d.file.starts_with("types/")) {
+            if let Some((1, name)) = in_file.get(d.file.as_str()) {
+                d.subject = Some(Subject { kind: "entity", name: name.to_string() });
+            }
         }
     }
     r
@@ -473,8 +480,9 @@ pub fn validate(ont: &Ontology) -> Report {
 /// A filter's AND-ed terms, each said one way: case, spaces and quotes ignored, `==` as `=`,
 /// `NOT x` and `x != true` as `x=false`. Sorted, so their order does not matter.
 fn filter_terms(f: &str) -> Vec<String> {
+    static AND: OnceLock<Option<regex::Regex>> = OnceLock::new();
     let lower = f.to_lowercase().replace(['\'', '"', '(', ')'], "");
-    let parts: Vec<String> = regex::Regex::new(r"\s+and\s+").map(|r| r.split(&lower).map(|x| x.to_string()).collect()).unwrap_or_default();
+    let parts: Vec<String> = AND.get_or_init(|| regex::Regex::new(r"\s+and\s+").ok()).as_ref().map(|r| r.split(&lower).map(|x| x.to_string()).collect()).unwrap_or_default();
     let mut out: Vec<String> = parts
         .into_iter()
         .map(|t| {
@@ -518,6 +526,9 @@ fn twice(r: &mut Report, ont: &Ontology, code: &'static str, file: &str, on: (&'
     }
 }
 
+/// Things said twice, found by grouping (recipes, tables, `where` parents, field names, words)
+/// rather than by comparing every pair: only the pairs a group puts together are looked at, in
+/// the order the pairwise loops visited them, so the warnings and their order are the same.
 fn said_twice(ont: &Ontology, r: &mut Report) {
     // W115: two metrics with the same recipe
     let ms: Vec<&crate::schema::MetricDef> = ont.metrics.values().collect();
@@ -529,64 +540,142 @@ fn said_twice(ont: &Ontology, r: &mut Report) {
         keys.sort();
         Some(keys.join(" ; "))
     };
+    let keys: Vec<Option<String>> = ms.iter().map(|m| key_of(m)).collect();
+    let mut same_recipe: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, k) in keys.iter().enumerate() {
+        if let Some(k) = k {
+            same_recipe.entry(k.as_str()).or_default().push(i);
+        }
+    }
     for (i, a) in ms.iter().enumerate() {
-        let Some(ka) = key_of(a) else { continue };
-        for b in ms.iter().skip(i + 1) {
-            if key_of(b).as_deref() == Some(ka.as_str()) {
-                let how = a.source.as_ref().map(|s| if s.measure.to_lowercase().starts_with("count") { "count" } else if s.measure.to_lowercase().starts_with("avg") { "average" } else { "sum" }).unwrap_or("recipe");
-                twice(r, ont, "W115", &b.file, ("metric", &b.name), [format!("metric:{}", b.name), format!("metric:{}", a.name)],
-                    format!("{} looks the same as {}: same rows, same filter, same {}. Agents would have two names for one number.", label(&b.name), label(&a.name), how));
-            }
+        let Some(ka) = keys[i].as_deref() else { continue };
+        for &j in same_recipe[ka].iter().filter(|&&j| j > i) {
+            let b = ms[j];
+            let how = a.source.as_ref().map(|s| if s.measure.to_lowercase().starts_with("count") { "count" } else if s.measure.to_lowercase().starts_with("avg") { "average" } else { "sum" }).unwrap_or("recipe");
+            twice(r, ont, "W115", &b.file, ("metric", &b.name), [format!("metric:{}", b.name), format!("metric:{}", a.name)],
+                format!("{} looks the same as {}: same rows, same filter, same {}. Agents would have two names for one number.", label(&b.name), label(&a.name), how));
         }
     }
     // W116: two entities that read the same rows, share most fields, or pick overlapping rows
     let ts: Vec<&crate::schema::TypeDef> = ont.types.values().collect();
     let related = |x: &str, y: &str| ont.is_a(x, y) || ont.is_a(y, x);
-    for (i, a) in ts.iter().enumerate() {
-        for b in ts.iter().skip(i + 1) {
-            if related(&a.name, &b.name) {
+    // each entity's own fields as a file's headers read, worked out once
+    let own_fields: Vec<Vec<String>> = ts.iter().map(|t| t.own_properties().map(|(n, _)| crate::learn::normalize_header(n)).collect()).collect();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    // (a) the same rows: entities bound to one table, or to one tool (its params are compared below)
+    let mut by_table: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    let mut by_tool: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    for (i, t) in ts.iter().enumerate() {
+        if let Some(s) = &t.source {
+            if !s.table.is_empty() {
+                by_table.entry((s.connection.as_str(), s.table.as_str())).or_default().push(i);
+            }
+            if !s.tool.is_empty() {
+                by_tool.entry((s.connection.as_str(), s.tool.as_str())).or_default().push(i);
+            }
+        }
+    }
+    for (i, t) in ts.iter().enumerate() {
+        let Some(s) = &t.source else { continue };
+        let same = if !s.table.is_empty() { by_table.get(&(s.connection.as_str(), s.table.as_str())) } else if !s.tool.is_empty() { by_tool.get(&(s.connection.as_str(), s.tool.as_str())) } else { None };
+        pairs.extend(same.into_iter().flatten().filter(|&&j| j > i).map(|&j| (i, j)));
+    }
+    // (c) `where` kinds of the same rows
+    let mut siblings: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
+    for (i, t) in ts.iter().enumerate().filter(|(_, t)| t.is_where_kind()) {
+        siblings.entry(t.rows_of.as_deref()).or_default().push(i);
+    }
+    for v in siblings.values() {
+        for (x, &i) in v.iter().enumerate() {
+            pairs.extend(v[x + 1..].iter().map(|&j| (i, j)));
+        }
+    }
+    // (b) most of their own fields: count, through who has which field, the fields each later
+    // entity shares with this one (repeats counted as the comparison below counts them)
+    let mut has: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, f) in own_fields.iter().enumerate().filter(|(_, f)| f.len() >= 4) {
+        let mut seen: HashSet<&str> = HashSet::new();
+        for x in f {
+            if seen.insert(x.as_str()) {
+                has.entry(x.as_str()).or_default().push(i);
+            }
+        }
+    }
+    let mut shared_with = vec![0usize; ts.len()];
+    let mut touched: Vec<usize> = Vec::new();
+    for (i, fa) in own_fields.iter().enumerate().filter(|(_, f)| f.len() >= 4) {
+        for x in fa {
+            let Some(v) = has.get(x.as_str()) else { continue };
+            for &j in &v[v.partition_point(|&j| j <= i)..] {
+                if shared_with[j] == 0 {
+                    touched.push(j);
+                }
+                shared_with[j] += 1;
+            }
+        }
+        for &j in &touched {
+            if shared_with[j] * 5 >= fa.len().max(own_fields[j].len()) * 4 {
+                pairs.push((i, j));
+            }
+            shared_with[j] = 0;
+        }
+        touched.clear();
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    for (i, j) in pairs {
+        let (a, b) = (ts[i], ts[j]);
+        if related(&a.name, &b.name) {
+            continue;
+        }
+        let pair = [format!("entity:{}", b.name), format!("entity:{}", a.name)];
+        // (a) the same rows
+        if let (Some(sa), Some(sb)) = (&a.source, &b.source) {
+            let same = sa.connection == sb.connection && ((!sa.table.is_empty() && sa.table == sb.table) || (sa.table.is_empty() && !sa.tool.is_empty() && sa.tool == sb.tool && sa.params == sb.params));
+            if same {
+                twice(r, ont, "W116", &b.file, ("entity", &b.name), pair, format!("{} and {} read the same rows ({}.{}): probably one entity.", b.name, a.name, sa.connection, if sa.table.is_empty() { &sa.tool } else { &sa.table }));
                 continue;
             }
-            let pair = [format!("entity:{}", b.name), format!("entity:{}", a.name)];
-            // (a) the same rows
-            if let (Some(sa), Some(sb)) = (&a.source, &b.source) {
-                let same = sa.connection == sb.connection && ((!sa.table.is_empty() && sa.table == sb.table) || (sa.table.is_empty() && !sa.tool.is_empty() && sa.tool == sb.tool && sa.params == sb.params));
-                if same {
-                    twice(r, ont, "W116", &b.file, ("entity", &b.name), pair, format!("{} and {} read the same rows ({}.{}): probably one entity.", b.name, a.name, sa.connection, if sa.table.is_empty() { &sa.tool } else { &sa.table }));
-                    continue;
-                }
+        }
+        // (c) sibling kinds whose `where`s can match the same row
+        if a.is_where_kind() && b.is_where_kind() && a.rows_of == b.rows_of {
+            let overlap = a.where_all.iter().all(|(f, va)| b.where_all.get(f).map(|vb| va.iter().any(|x| vb.contains(x))).unwrap_or(true));
+            if overlap {
+                let base = a.rows_of.clone().unwrap_or_default();
+                let w = if a.where_all == b.where_all { crate::ontology::Ontology::where_words(&a.where_all) } else { format!("{} or {}", crate::ontology::Ontology::where_words(&a.where_all), crate::ontology::Ontology::where_words(&b.where_all)) };
+                twice(r, ont, "W116", &b.file, ("entity", &b.name), pair, format!("{} and {} both pick {}'s rows where {}: a row can be both.", b.name, a.name, base, w));
+                continue;
             }
-            // (c) sibling kinds whose `where`s can match the same row
-            if a.is_where_kind() && b.is_where_kind() && a.rows_of == b.rows_of {
-                let overlap = a.where_all.iter().all(|(f, va)| b.where_all.get(f).map(|vb| va.iter().any(|x| vb.contains(x))).unwrap_or(true));
-                if overlap {
-                    let base = a.rows_of.clone().unwrap_or_default();
-                    let w = if a.where_all == b.where_all { crate::ontology::Ontology::where_words(&a.where_all) } else { format!("{} or {}", crate::ontology::Ontology::where_words(&a.where_all), crate::ontology::Ontology::where_words(&b.where_all)) };
-                    twice(r, ont, "W116", &b.file, ("entity", &b.name), pair, format!("{} and {} both pick {}'s rows where {}: a row can be both.", b.name, a.name, base, w));
-                    continue;
-                }
-            }
-            // (b) most of their own fields
-            let own = |t: &crate::schema::TypeDef| -> Vec<String> { t.own_properties().map(|(n, _)| crate::learn::normalize_header(n)).collect() };
-            let (fa, fb) = (own(a), own(b));
-            if fa.len() >= 4 && fb.len() >= 4 {
-                let shared = fa.iter().filter(|f| fb.contains(f)).count();
-                let larger = fa.len().max(fb.len());
-                if shared * 5 >= larger * 4 {
-                    twice(r, ont, "W116", &b.file, ("entity", &b.name), pair, format!("{} and {} share {} of {} fields: probably one entity.", b.name, a.name, shared, larger));
-                }
+        }
+        // (b) most of their own fields
+        let (fa, fb) = (&own_fields[i], &own_fields[j]);
+        if fa.len() >= 4 && fb.len() >= 4 {
+            let shared = fa.iter().filter(|f| fb.contains(f)).count();
+            let larger = fa.len().max(fb.len());
+            if shared * 5 >= larger * 4 {
+                twice(r, ont, "W116", &b.file, ("entity", &b.name), pair, format!("{} and {} share {} of {} fields: probably one entity.", b.name, a.name, shared, larger));
             }
         }
     }
     // W117: one word meaning two things, or a word that is another entity's own name
+    // (words and entity names grouped as `eq_ignore_ascii_case` compares them)
+    let mut same_word: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, g) in ont.glossary.iter().enumerate() {
-        for h in ont.glossary.iter().skip(i + 1) {
-            if g.term.eq_ignore_ascii_case(&h.term) && g.means != h.means {
+        same_word.entry(g.term.to_ascii_lowercase()).or_default().push(i);
+    }
+    let mut named: HashMap<String, Vec<&crate::schema::TypeDef>> = HashMap::new();
+    for t in ont.types.values() {
+        named.entry(t.name.to_ascii_lowercase()).or_default().push(t);
+    }
+    for (i, g) in ont.glossary.iter().enumerate() {
+        let folded = g.term.to_ascii_lowercase();
+        for h in same_word[&folded].iter().filter(|&&j| j > i).map(|&j| &ont.glossary[j]) {
+            if g.means != h.means {
                 twice(r, ont, "W117", "glossary.yaml", ("term", &h.term), [format!("term:{}={}", h.term, h.means), format!("term:{}={}", g.term, g.means)],
                     format!("\"{}\" means both {} and {}: agents will pick one at random.", h.term, g.means, h.means));
             }
         }
-        if let Some(t) = ont.types.values().find(|t| t.name.eq_ignore_ascii_case(&g.term) && t.name != g.means) {
+        if let Some(t) = named.get(&folded).and_then(|v| v.iter().find(|t| t.name != g.means)) {
             twice(r, ont, "W117", "glossary.yaml", ("term", &g.term), [format!("term:{}={}", g.term, g.means), format!("entity:{}", t.name)],
                 format!("\"{}\" is an entity, and also a word for {}.", t.name, g.means));
         }

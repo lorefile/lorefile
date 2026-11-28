@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use serde_json::{json, Value as Json};
 use std::cell::Cell;
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::LazyLock;
 use regex::Regex;
 
@@ -267,6 +267,9 @@ pub struct Server<'a> {
     pub edit: EditConfig,
     /// Set after a write so the owner reloads the ontology before the next request.
     pub reload_needed: Cell<bool>,
+    /// What that write left, compiled and checked, when the owner can take it instead of
+    /// reading every file again (`edit::Outcome::state`).
+    pub saved: std::cell::RefCell<Option<edit::Kept>>,
     /// The folder of spaces, when `summary` should say how the space's history stands
     /// (left out for shipped examples, which have none).
     pub history_root: Option<PathBuf>,
@@ -281,7 +284,7 @@ pub struct Server<'a> {
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), history_root: None, via: VIA.to_string(), guest: false, link: None }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, link: None }
     }
 
     pub fn with_link(mut self, link: Option<String>) -> Self {
@@ -393,7 +396,8 @@ impl<'a> Server<'a> {
     /// validated but not written (edit mode off, or errors) are queued for a
     /// person to review. Returns the outcome and the queued proposal, if any.
     #[allow(clippy::too_many_arguments)] // one call site per transport; a struct would only rename the arguments
-    pub fn propose(root: &Path, edit: EditConfig, before: &Report, file: &str, content: &str, reason: &str, via: &str, label: Option<(&str, &str)>, summary: &str, replay: Option<proposals::Replay>) -> (Outcome, Option<Proposal>) {
+    pub fn propose(ont: &Ontology, edit: EditConfig, before: &Report, file: &str, content: &str, reason: &str, via: &str, label: Option<(&str, &str)>, summary: &str, replay: Option<proposals::Replay>) -> (Outcome, Option<Proposal>) {
+        let root = ont.root.as_path();
         // a raw file edit still gets a sentence, from what the file declares
         let derived = if summary.is_empty() {
             let (kind, name) = match label {
@@ -407,9 +411,9 @@ impl<'a> Server<'a> {
         let summary: &str = if summary.is_empty() { derived.as_str() } else { summary };
         let line = edit::agent_line(via, summary);
         // an agent never overwrites what a person accepted or checked: queued instead, even with edits on
-        let held = if edit.allow { edit::graded_overwrites(root, &[(file.to_string(), content.to_string())]) } else { vec![] };
+        let held = if edit.allow { edit::graded_overwrites_from(root, ont, &[(file.to_string(), content.to_string())]) } else { vec![] };
         let cfg = if held.is_empty() { edit } else { EditConfig { allow: false, commit: false, ..edit } };
-        let mut out = edit::apply(root, cfg, before, file, Change::Write(content.to_string()), &Note { via, summary: &line, reason, ..Default::default() }, label);
+        let mut out = edit::apply(root, cfg, before, file, Change::Write(content.to_string()), &Note { via, summary: &line, reason, loaded: Some(ont), ..Default::default() }, label);
         if !held.is_empty() && out.refused.is_none() {
             out.held = Some(format!("{}, so this change waits for a person", held.join("; ")));
         }
@@ -436,14 +440,15 @@ impl<'a> Server<'a> {
     }
 
     /// A batch of files as one change: written when allowed and clean, else queued as one proposal.
-    pub fn propose_many(root: &Path, edit: EditConfig, before: &Report, plan: &patch::BatchPlan, reason: &str, via: &str, replay: Option<proposals::Replay>) -> (Outcome, Option<Proposal>) {
-        Self::propose_many_titled(root, edit, before, plan, reason, via, None, replay)
+    pub fn propose_many(ont: &Ontology, edit: EditConfig, before: &Report, plan: &patch::BatchPlan, reason: &str, via: &str, replay: Option<proposals::Replay>) -> (Outcome, Option<Proposal>) {
+        Self::propose_many_titled(ont, edit, before, plan, reason, via, None, replay)
     }
 
     /// `propose_many` with one sentence for the whole change (`learn_file`'s "learned …" line)
     /// instead of the ops' sentences joined.
     #[allow(clippy::too_many_arguments)] // one call site per tool; a struct would only rename the arguments
-    pub fn propose_many_titled(root: &Path, edit: EditConfig, before: &Report, plan: &patch::BatchPlan, reason: &str, via: &str, title: Option<&str>, replay: Option<proposals::Replay>) -> (Outcome, Option<Proposal>) {
+    pub fn propose_many_titled(ont: &Ontology, edit: EditConfig, before: &Report, plan: &patch::BatchPlan, reason: &str, via: &str, title: Option<&str>, replay: Option<proposals::Replay>) -> (Outcome, Option<Proposal>) {
+        let root = ont.root.as_path();
         let summary = match title {
             Some(t) => t.to_string(),
             None if plan.sentences().len() == 1 => plan.sentences()[0].clone(),
@@ -451,9 +456,9 @@ impl<'a> Server<'a> {
         };
         let label = if plan.kinds.len() == 1 { Some((plan.kinds[0].0.as_str(), plan.kinds[0].1.as_str())) } else { None };
         let line = edit::agent_line(via, &summary);
-        let held = if edit.allow { edit::graded_overwrites(root, &plan.files) } else { vec![] };
+        let held = if edit.allow { edit::graded_overwrites_from(root, ont, &plan.files) } else { vec![] };
         let cfg = if held.is_empty() { edit } else { EditConfig { allow: false, commit: false, ..edit } };
-        let mut out = edit::apply_many(root, cfg, before, &plan.files, &Note { via, summary: &line, reason, ..Default::default() }, label);
+        let mut out = edit::apply_many(root, cfg, before, &plan.files, &Note { via, summary: &line, reason, loaded: Some(ont), ..Default::default() }, label);
         if !held.is_empty() && out.refused.is_none() {
             out.held = Some(format!("{}, so this change waits for a person", held.join("; ")));
         }
@@ -671,9 +676,10 @@ impl<'a> Server<'a> {
                 let content = Self::arg_str(args, &["content", "text"]).unwrap_or_default();
                 let reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
                 let before = validate::validate(ont);
-                let (out, queued) = Self::propose(&ont.root, self.edit, &before, &file, &content, &reason, &self.via, None, "", None);
+                let (mut out, queued) = Self::propose(ont, self.edit, &before, &file, &content, &reason, &self.via, None, "", None);
                 if out.written {
                     self.reload_needed.set(true);
+                    self.saved.replace(out.state.take());
                 }
                 let review = queued.as_ref().and_then(|p| self.review_link(&p.id));
                 Self::propose_change_result(&out, self.edit, queued.as_ref(), "", review, self.hint_for(&out))
@@ -700,9 +706,10 @@ impl<'a> Server<'a> {
                         Ok(plan) => {
                             let before = validate::validate(ont);
                             let replay = proposals::Replay::Ops { ops: ops.clone() };
-                            let (out, queued) = Self::propose_many(&ont.root, self.edit, &before, &plan, &reason, &self.via, Some(replay));
+                            let (mut out, queued) = Self::propose_many(ont, self.edit, &before, &plan, &reason, &self.via, Some(replay));
                             if out.written {
                                 self.reload_needed.set(true);
+                                self.saved.replace(out.state.take());
                             }
                             let summary = if plan.sentences().len() == 1 { plan.sentences()[0].clone() } else { format!("{} changes: {}", plan.sentences().len(), plan.sentences().join("; ")) };
                             let review = queued.as_ref().and_then(|p| self.review_link(&p.id));
@@ -718,9 +725,10 @@ impl<'a> Server<'a> {
                         if let Some(o) = op.as_object_mut() {
                             o.remove("reason");
                         }
-                        let (out, queued) = Self::propose(&ont.root, self.edit, &before, &p.file, &p.text, &reason, &self.via, Some((&p.kind, &p.name)), &p.summary, Some(proposals::Replay::Ops { ops: vec![op] }));
+                        let (mut out, queued) = Self::propose(ont, self.edit, &before, &p.file, &p.text, &reason, &self.via, Some((&p.kind, &p.name)), &p.summary, Some(proposals::Replay::Ops { ops: vec![op] }));
                         if out.written {
                             self.reload_needed.set(true);
+                            self.saved.replace(out.state.take());
                         }
                         let review = queued.as_ref().and_then(|p| self.review_link(&p.id));
                         Self::propose_change_result(&out, self.edit, queued.as_ref(), &p.summary, review, self.hint_for(&out))
@@ -749,7 +757,7 @@ impl<'a> Server<'a> {
     fn with_proposal(&self, p: &Proposal) -> Option<Ontology> {
         let files: Vec<(String, String)> = if p.files.is_empty() { vec![(p.file.clone(), p.content.clone())] } else { p.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect() };
         let ov: crate::loader::Overrides = files.into_iter().map(|(f, t)| (f, Some(t))).collect();
-        edit::check_many(&self.ont.root, &ov).ok().map(|(o, _)| o)
+        edit::compile_many(&self.ont.root, &ov).ok()
     }
 
     fn file_reply(&self, input: &learn::FileInput, m: &learn::Match) -> Result<Json, String> {
@@ -860,12 +868,13 @@ impl<'a> Server<'a> {
         }
         let before = validate::validate(self.ont);
         let replay = proposals::Replay::Learn { input: learn::replay_input(self.ont, &input, args) };
-        let (out, queued) = Self::propose_many_titled(&self.ont.root, self.edit, &before, &plan, &reason, &self.via, Some(&planned.line), Some(replay));
+        let (mut out, queued) = Self::propose_many_titled(self.ont, self.edit, &before, &plan, &reason, &self.via, Some(&planned.line), Some(replay));
         if let Some(why) = &out.refused {
             return Self::text(format!("{} (nothing was saved)", why), true);
         }
         if out.written {
             self.reload_needed.set(true);
+            self.saved.replace(out.state.take());
         }
         if let Some(p) = &queued {
             let _ = proposals::set_learned(&self.ont.root, &p.id, &planned.learned);
@@ -1086,9 +1095,10 @@ impl Hub<'_> {
         let srv = Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(&self.via).with_guest(self.guest).with_link(link);
         let out = f(&srv);
         let reload = srv.reload_needed.get();
+        let saved = srv.saved.take();
         drop(srv);
         if reload {
-            l.reload();
+            l.take_saved(saved);
             self.reg.touched(id);
         }
         Ok(out)
