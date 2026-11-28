@@ -102,6 +102,36 @@ pub fn coerce(raw: &str, prop: &Property) -> Json {
     }
 }
 
+/// A kind's own fields on a row read through its parent (a `where` kind, or a row of the
+/// parent an action input was checked as the kind for), typed as declared, as the parent's
+/// fields are: a boolean cell "true" is true, "12" in an integer field is 12. The parent typed
+/// only the fields it knows; the rest arrived as text, under the header as written. An empty
+/// cell, and a text field, are left as they are.
+pub fn type_kind_fields(rec: &mut Record, props: &IndexMap<String, Property>) {
+    for (p, prop) in props {
+        if !matches!(prop.kind.as_str(), "integer" | "int" | "number" | "float" | "decimal" | "boolean" | "bool" | "json" | "enum") {
+            continue;
+        }
+        let Some(k) = rec.keys().find(|k| k.eq_ignore_ascii_case(p)).cloned() else { continue };
+        let Some(Json::String(s)) = rec.get(&k) else { continue };
+        if s.trim().is_empty() {
+            continue;
+        }
+        let v = coerce(s, prop);
+        if v.is_null() || v.is_string() {
+            continue;
+        }
+        if k == *p {
+            rec.insert(k, v);
+        } else {
+            // the header as written in the file: the field's own name, as the parent's fields get
+            let at = rec.get_index_of(&k).unwrap_or(rec.len());
+            rec.shift_remove(&k);
+            rec.shift_insert(at.min(rec.len()), p.clone(), v);
+        }
+    }
+}
+
 /// Align a typed value (from Parquet, DuckDB, Postgres…) with the property's
 /// declared kind so both data paths hand rules identical records: strings are
 /// coerced like CSV cells, `number` properties are always floats, `integer`
@@ -360,7 +390,14 @@ impl<'a> DataLayer<'a> {
         if t.is_where_kind() {
             let base = t.rows_of.clone().unwrap_or_default();
             let rows: Vec<Record> = if self.ont.types.contains_key(&base) { self.instances(&base)? } else { vec![] };
-            let rows: Vec<Record> = rows.into_iter().filter(|r| Self::where_matches(r, &t.where_all, &props)).collect();
+            let rows: Vec<Record> = rows
+                .into_iter()
+                .filter(|r| Self::where_matches(r, &t.where_all, &props))
+                .map(|mut r| {
+                    type_kind_fields(&mut r, &props);
+                    r
+                })
+                .collect();
             self.cache.borrow_mut().insert(t.name.clone(), rows.clone());
             return Ok(rows);
         }
@@ -409,7 +446,10 @@ impl<'a> DataLayer<'a> {
                 return Ok(None);
             }
             let props = Self::props_of(t);
-            return Ok(self.find(&base, key)?.filter(|r| Self::where_matches(r, &t.where_all, &props)));
+            return Ok(self.find(&base, key)?.filter(|r| Self::where_matches(r, &t.where_all, &props)).map(|mut r| {
+                type_kind_fields(&mut r, &props);
+                r
+            }));
         }
         #[cfg(feature = "duckdb")]
         if let Some((src, binding)) = self.binding_of(t) {

@@ -7,7 +7,41 @@ Usage: python3 scripts/build-tutorial.py [--fragment OUT]  (fragment = no html/h
 import html, re, sys, pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-md = (ROOT / 'README.md').read_text()
+
+def drop_comments(text):
+    """HTML comments are notes for whoever edits the README, not part of the page: they are left
+    out (a line that held only a comment goes with it). Inside fenced code they stay as written."""
+    out, fence, in_comment = [], False, False
+    for line in text.splitlines():
+        if not in_comment and line.startswith('```'):
+            fence = not fence
+            out.append(line)
+            continue
+        if fence:
+            out.append(line)
+            continue
+        kept, rest, had = '', line, False
+        while rest:
+            if in_comment:
+                end = rest.find('-->')
+                if end < 0:
+                    rest = ''
+                    break
+                rest, in_comment, had = rest[end + 3:], False, True
+                continue
+            start = rest.find('<!--')
+            if start < 0:
+                kept += rest
+                break
+            had = True
+            kept += rest[:start]
+            rest, in_comment = rest[start + 4:], True
+        if (had or in_comment) and not kept.strip():
+            continue
+        out.append(kept.rstrip() if had else kept)
+    return '\n'.join(out) + '\n'
+
+md = drop_comments((ROOT / 'README.md').read_text())
 
 def slug(t):
     t = re.sub(r'<[^>]+>', '', t)

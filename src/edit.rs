@@ -1302,7 +1302,7 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
                 }
             }
             if n == 0 {
-                return Outcome::refuse(trust::FILE, "nothing is left to vouch for: every definition has a grade, or was proposed by an agent or changed since it was graded, and those need a look each (Looks right)");
+                return Outcome::refuse(trust::FILE, "nothing is left to vouch for: every definition has a grade, or was proposed (by an agent, or in an import) or changed since it was graded, and those need a look each (Looks right)");
             }
             out.kind = "definitions".into();
             out.name = n.to_string();

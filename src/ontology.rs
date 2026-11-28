@@ -1529,8 +1529,8 @@ impl Ontology {
                     j
                 })
                 .collect();
-            let out: Vec<Json> = self
-                .outgoing(&t.name)
+            let outgoing = self.outgoing(&t.name);
+            let out: Vec<Json> = outgoing
                 .iter()
                 .map(|r| {
                     let mut j = json!({ "name": r.name, "to": r.to, "cardinality": r.cardinality, "description": r.description, "iri": self.iri_link(r) });
@@ -1538,9 +1538,12 @@ impl Ontology {
                     j
                 })
                 .collect();
+            // a link from the entity to itself (or from a parent to itself) is listed once, with its
+            // own links, not again as one that comes in
             let inc: Vec<Json> = self
                 .incoming(&t.name)
                 .iter()
+                .filter(|r| !outgoing.iter().any(|o| std::ptr::eq(*o, **r)))
                 .map(|r| {
                     let mut j = json!({ "name": r.name, "from": r.from, "cardinality": r.cardinality, "description": r.description, "iri": self.iri_link(r) });
                     if r.to != t.name { j["ends_at"] = json!(r.to); }
@@ -1976,13 +1979,15 @@ impl Ontology {
             md.push_str(&format!("- **{}** ({}){}: {} — `{}`\n", c.id, c.applies_to, m, c.name, c.rule));
         }
         parts[BLOCKS] = (md.len() - start, blocks.len().min(caps[BLOCKS]));
-        // a rule an agent wrote that is not blocking is still named, so it is never read as policy
+        // a rule an agent wrote (or a person imported) that is not blocking is still named, so it is
+        // never read as policy
         let unverified: Vec<&String> = if self.graded.has_file { guards.iter().filter(|c| c.severity != Severity::Block && self.grade_of(TKind::Guardrail, &c.id).grade == Some(Grade::Proposed)).map(|c| &c.id).collect() } else { vec![] };
         if !unverified.is_empty() {
             let start = md.len();
             let named = unverified.len().min(caps[UNVERIFIED]);
             let tail = if named < unverified.len() { format!(" … {} in all: list(kind=\"guardrail\", area={}, grade=\"proposed\")", unverified.len(), json!(scope.map(|s| s.area.as_str()).unwrap_or(""))) } else { String::new() };
-            md.push_str(&format!("- UNVERIFIED warnings and notes (an agent proposed them, nobody has reviewed them): {}{}\n", unverified[..named].iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), tail));
+            let wrote = self.graded.authors(unverified.iter().map(|id| (TKind::Guardrail, id.as_str()))).wrote();
+            md.push_str(&format!("- UNVERIFIED warnings and notes ({} them, nobody has reviewed them): {}{}\n", wrote, unverified[..named].iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), tail));
             parts[UNVERIFIED] = (md.len() - start, named);
         }
         if blocks.len() > caps[BLOCKS] {
@@ -2325,7 +2330,8 @@ impl Ontology {
         if self.graded.has_file {
             let proposed = self.constraints.keys().filter(|id| self.grade_of(TKind::Guardrail, id).grade == Some(Grade::Proposed)).count();
             if proposed > 0 {
-                tail.push_str(&format!("- Not yet reviewed by a person: {} an agent proposed (say \"unverified\" when you rely on one): list(kind=\"guardrail\", grade=\"proposed\", area=\"…\")\n", plural(proposed, "guardrail")));
+                let wrote = self.graded.authors(self.constraints.keys().map(|id| (TKind::Guardrail, id.as_str()))).wrote();
+                tail.push_str(&format!("- Not yet reviewed by a person: {} {} (say \"unverified\" when you rely on one): list(kind=\"guardrail\", grade=\"proposed\", area=\"…\")\n", plural(proposed, "guardrail"), wrote));
             }
         }
         let kinds = self.types.values().filter(|t| t.parent.is_some()).count();
@@ -2851,7 +2857,7 @@ pub fn nearest<'a>(wanted: &str, names: impl IntoIterator<Item = &'a str>, n: us
 }
 
 /// Levenshtein distance over characters.
-fn edit_distance(a: &str, b: &str) -> usize {
+pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.chars().enumerate() {
@@ -3025,6 +3031,29 @@ mod tests {
         assert!(in_area("Airside", "airside"));
         assert!(!in_area("Airside 2", "Airside"), "a name that only starts the same is another area");
         assert!(!in_area("Air", "Airside"));
+    }
+
+    #[test]
+    fn describe_lists_a_link_from_an_entity_to_itself_once() {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("lorefile-selflink-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: selflink\nversion: 0.1.0\ndescription: A link to itself.\n").unwrap();
+        std::fs::write(dir.join("types/employee.yaml"), "type: Employee\ndescription: One person on the payroll.\nproperties:\n  employee_id: { type: string, key: true }\nrelationships:\n  reports_to: { to: Employee, cardinality: many-to-one, description: \"The manager they report to\" }\n  works_at: { to: Site, cardinality: many-to-one, description: \"Where they work\" }\n").unwrap();
+        std::fs::write(dir.join("types/site.yaml"), "type: Site\ndescription: A place of work.\nproperties:\n  site_id: { type: string, key: true }\nrelationships:\n  run_by: { to: Employee, cardinality: many-to-one, description: \"The site manager\" }\n").unwrap();
+        std::fs::write(dir.join("types/manager.yaml"), "type: Manager\nextends: Employee\ndescription: An employee who manages others.\n").unwrap();
+        let (ont, _) = crate::load_ontology(&dir).unwrap();
+        let names = |j: &Json, k: &str| -> Vec<String> { j[k].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap().to_string()).collect() };
+        let d = ont.describe("Employee").unwrap();
+        assert_eq!(names(&d, "relationships"), vec!["reports_to", "works_at"]);
+        assert_eq!(names(&d, "incoming"), vec!["run_by"], "reports_to is listed once, with its own links");
+        let md = ont.describe_markdown("Employee").unwrap();
+        assert_eq!(md.matches("reports_to").count(), 1, "{}", md);
+        // a kind of Employee meets its parent's link to itself once too
+        let m = ont.describe("Manager").unwrap();
+        assert_eq!(names(&m, "relationships").iter().filter(|n| *n == "reports_to").count() + names(&m, "incoming").iter().filter(|n| *n == "reports_to").count(), 1, "{}", m);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

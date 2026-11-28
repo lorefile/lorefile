@@ -182,6 +182,75 @@ fn the_template_imports_and_validates_with_the_layout_quiet() {
 }
 
 #[test]
+fn a_persons_import_is_worded_as_theirs_and_the_same_sheets_again_propose_no_guardrail() {
+    let s = scratch("theirs");
+    let sheets = s.join("sheets");
+    let (ok, _, err) = lorefile(&["import", "--template", "sheets", "--into", sheets.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    // a second guardrail with no id, as a person's own sheet has it
+    let g = fs::read_to_string(sheets.join("guardrails.csv")).unwrap();
+    fs::write(sheets.join("guardrails.csv"), format!("{},Gate,A gate code is short,\"size(gate_code) < 8\",warn,,,,,,\n", g)).unwrap();
+    let into = s.join("space");
+    let (ok, _, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", into.to_str().unwrap(), "--by", "Priya", "--report"]);
+    assert!(ok, "{}", err);
+    assert!(err.contains("had no id; it is OPS-002"), "{}", err);
+    let dir = into.to_str().unwrap();
+
+    // still proposed, since nobody has reviewed it, but Priya's import, never an agent's
+    let (ok, out, err) = lorefile(&["summary", "--dir", dir]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("5 imported by Priya and not reviewed"), "{}", out);
+    assert!(out.contains("[data binding UNVERIFIED: imported by Priya, nobody has reviewed it]"), "{}", out);
+    assert!(out.contains("UNVERIFIED warnings and notes (Priya imported them, nobody has reviewed them): OPS-002"), "{}", out);
+    assert!(!out.contains("by an agent") && !out.contains("an agent proposed"), "{}", out);
+    let (ok, out, _) = lorefile(&["trust", "--dir", dir]);
+    assert!(ok);
+    assert!(out.contains("imported by a person, not reviewed (5)") && !out.contains("proposed by an agent"), "{}", out);
+    assert!(out.contains("Unverified: Priya imported this guardrail on"), "{}", out);
+    let (ok, out, _) = lorefile(&["describe", "OPS-001", "--dir", dir, "--json"]);
+    assert!(ok);
+    let d: Json = serde_json::from_str(&out).unwrap();
+    assert_eq!(d["trust"]["grade"], "proposed");
+    assert!(d["trust"]["say"].as_str().unwrap().starts_with("Unverified: Priya imported this guardrail on"), "{}", d["trust"]);
+    // the Overview's reasons say so too
+    {
+        let srv = serve(&s, 7859, &["--no-auth"]);
+        let plane = page_get(srv.port, "/api/plane?space=space", "Vinay").to_string();
+        assert!(plane.contains("unverified: imported by Priya on"), "{}", plane);
+        assert!(!plane.contains("proposed it on"), "{}", plane);
+        let trust = page_get(srv.port, "/api/trust?space=space", "Vinay");
+        assert_eq!(trust["counts"]["imported"], 5, "{}", trust["counts"]);
+    }
+
+    // the same sheets again: the guardrails are the space's own, so none is proposed
+    let (ok, _, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", dir, "--by", "Priya", "--report"]);
+    assert!(ok, "{}", err);
+    assert!(err.contains("\"A gate code is short\" had no id; Gate already has it with the same rule, so it is OPS-002"), "{}", err);
+    assert!(!err.contains("OPS-003"), "{}", err);
+    let queued: Vec<Json> = fs::read_dir(into.join(".lorefile/proposals")).map(|rd| rd.filter_map(|e| e.ok()).filter_map(|e| serde_json::from_str(&fs::read_to_string(e.path()).ok()?).ok()).collect()).unwrap_or_default();
+    for p in &queued {
+        let files: Vec<&str> = p["files"].as_array().map(|a| a.iter().filter_map(|f| f["file"].as_str()).collect()).unwrap_or_default();
+        assert!(!files.iter().any(|f| f.starts_with("constraints/")), "no guardrail proposed again: {:?}", files);
+    }
+    // an import waiting for review is Priya's on the Overview too, never "an agent"
+    let more = s.join("more");
+    copy_dir(&sheets, &more);
+    let e = fs::read_to_string(more.join("entities.csv")).unwrap();
+    fs::write(more.join("entities.csv"), format!("{}Stand,Operations / Gates,,,Where an aircraft parks beside a gate.,Gate operations lead,,,,stand_code,,,,,,\n", e)).unwrap();
+    let f = fs::read_to_string(more.join("fields.csv")).unwrap();
+    fs::write(more.join("fields.csv"), format!("{}Stand,stand_code,string,\"The stand's code, e.g. 214\",,,true,,,,\n", f)).unwrap();
+    let (ok, _, err) = lorefile(&["import", "--from-sheets", more.to_str().unwrap(), "--into", dir, "--by", "Priya"]);
+    assert!(ok && err.contains("Queued as one proposal"), "{}", err);
+    {
+        let srv = serve(&s, 7859, &["--no-auth"]);
+        let plane = page_get(srv.port, "/api/plane?space=space", "Vinay");
+        let w = &plane["waiting"][0];
+        assert_eq!((w["agent"].as_str(), w["monogram"].as_str(), w["by_person"].as_bool()), (Some("Priya"), Some("P"), Some(true)), "{}", w);
+    }
+    let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
 fn an_import_onto_a_space_with_content_is_a_branch_that_accept_merges() {
     if !has_git() {
         return;

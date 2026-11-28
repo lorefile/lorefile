@@ -15,19 +15,24 @@ use std::sync::Arc;
 
 /// `A implies B` → `!(A) || (B)`. Everything else is plain CEL. The word is
 /// only special outside string literals, so `name != "a implies b"` is left alone.
+/// It binds loosest, at its own level of brackets: `(A implies B) && C` is
+/// `(!(A) || (B)) && C`, and `items.all(i, A implies B)` works inside the call.
 pub fn desugar(rule: &str) -> String {
     let r = rule.trim();
     if let Some(idx) = find_outside_strings(r, " implies ") {
         let (a, b) = (&r[..idx], &r[idx + " implies ".len()..]);
-        return format!("!({}) || ({})", a.trim(), desugar(b));
+        return format!("!({}) || ({})", desugar(a), desugar(b));
     }
-    r.to_string()
+    within_brackets(r)
 }
 
-/// Byte index of `needle` in `s`, ignoring anything inside "…" or '…' (with backslash escapes).
-fn find_outside_strings(s: &str, needle: &str) -> Option<usize> {
+/// Walks `s` outside string literals ("…" or '…', with backslash escapes), calling `at` with each
+/// byte index and the bracket depth there (`(`, `[` and `{` open, their pairs close); `at`
+/// returning true stops the walk.
+fn scan(s: &str, mut at: impl FnMut(usize, i32) -> bool) {
     let bytes = s.as_bytes();
     let mut quote: Option<u8> = None;
+    let mut depth = 0i32;
     let mut i = 0;
     while i < bytes.len() {
         let c = bytes[i];
@@ -39,17 +44,85 @@ fn find_outside_strings(s: &str, needle: &str) -> Option<usize> {
                     quote = None;
                 }
             }
-            None => {
-                if c == b'"' || c == b'\'' {
-                    quote = Some(c);
-                } else if s[i..].starts_with(needle) {
-                    return Some(i);
+            None => match c {
+                b'"' | b'\'' => quote = Some(c),
+                b'(' | b'[' | b'{' => {
+                    if at(i, depth) {
+                        return;
+                    }
+                    depth += 1;
+                    i += 1;
+                    continue;
                 }
-            }
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            },
+        }
+        if quote.is_none() && at(i, depth) {
+            return;
         }
         i += 1;
     }
-    None
+}
+
+/// Byte index of `needle` in `s` outside string literals and outside any brackets.
+fn find_outside_strings(s: &str, needle: &str) -> Option<usize> {
+    let (bytes, n) = (s.as_bytes(), needle.as_bytes());
+    let mut found = None;
+    scan(s, |i, depth| {
+        if depth == 0 && bytes[i..].starts_with(n) {
+            found = Some(i);
+            return true;
+        }
+        false
+    });
+    found
+}
+
+/// `s` with what is inside each top-level bracket desugared too, one comma-separated part at a
+/// time (a call's arguments, a list's items).
+fn within_brackets(s: &str) -> String {
+    let bytes = s.as_bytes();
+    // the top-level groups: (open, close) byte indexes
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut open: Option<usize> = None;
+    scan(s, |i, depth| {
+        match bytes[i] {
+            b'(' | b'[' | b'{' if depth == 0 => open = Some(i),
+            b')' | b']' | b'}' if depth == 0 => {
+                if let Some(o) = open.take() {
+                    groups.push((o, i));
+                }
+            }
+            _ => {}
+        }
+        false
+    });
+    if groups.is_empty() {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut last = 0;
+    for (o, c) in groups {
+        out.push_str(&s[last..=o]);
+        let inner = &s[o + 1..c];
+        let mut parts: Vec<String> = Vec::new();
+        let mut from = 0;
+        let ib = inner.as_bytes();
+        scan(inner, |i, depth| {
+            if depth == 0 && ib[i] == b',' {
+                parts.push(desugar(&inner[from..i]));
+                from = i + 1;
+            }
+            false
+        });
+        parts.push(desugar(&inner[from..]));
+        out.push_str(&parts.join(", "));
+        out.push(bytes[c] as char);
+        last = c + 1;
+    }
+    out.push_str(&s[last..]);
+    out
 }
 
 pub fn compile(rule: &str) -> Result<Program, String> {
@@ -62,6 +135,75 @@ pub fn variables_of(p: &Program) -> Vec<String> {
     v.sort();
     v.dedup();
     v
+}
+
+/// Every field a compiled rule reads off a name, as (name, field): `bag_drop_unit.max_weight_kg`
+/// gives ("bag_drop_unit", "max_weight_kg"), `has(gate.code)` ("gate", "code"). Only the first step
+/// of a chain (`a.b.c` gives ("a", "b")), and never a name a comprehension binds
+/// (`items.all(i, i.qty > 0)` reads nothing off `i`).
+pub fn field_reads(p: &Program) -> Vec<(String, String)> {
+    use cel::common::ast::{EntryExpr, Expr};
+    fn walk(e: &cel::IdedExpr, bound: &mut Vec<String>, out: &mut Vec<(String, String)>) {
+        match &e.expr {
+            Expr::Select(s) => match &s.operand.expr {
+                Expr::Ident(head) if !bound.contains(head) => out.push((head.clone(), s.field.clone())),
+                _ => walk(&s.operand, bound, out),
+            },
+            Expr::Call(c) => {
+                if let Some(t) = &c.target {
+                    walk(t, bound, out);
+                }
+                for a in &c.args {
+                    walk(a, bound, out);
+                }
+            }
+            Expr::Comprehension(c) => {
+                walk(&c.iter_range, bound, out);
+                walk(&c.accu_init, bound, out);
+                let n = bound.len();
+                bound.push(c.iter_var.clone());
+                bound.extend(c.iter_var2.clone());
+                bound.push(c.accu_var.clone());
+                walk(&c.loop_cond, bound, out);
+                walk(&c.loop_step, bound, out);
+                walk(&c.result, bound, out);
+                bound.truncate(n);
+            }
+            Expr::List(l) => {
+                for x in &l.elements {
+                    walk(x, bound, out);
+                }
+            }
+            Expr::Map(m) => {
+                for en in &m.entries {
+                    match &en.expr {
+                        EntryExpr::MapEntry(me) => {
+                            walk(&me.key, bound, out);
+                            walk(&me.value, bound, out);
+                        }
+                        EntryExpr::StructField(f) => walk(&f.value, bound, out),
+                    }
+                }
+            }
+            Expr::Struct(s) => {
+                for en in &s.entries {
+                    match &en.expr {
+                        EntryExpr::MapEntry(me) => {
+                            walk(&me.key, bound, out);
+                            walk(&me.value, bound, out);
+                        }
+                        EntryExpr::StructField(f) => walk(&f.value, bound, out),
+                    }
+                }
+            }
+            Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(p.expression(), &mut Vec::new(), &mut out);
+    out.sort();
+    out.dedup();
+    out
 }
 
 pub fn json_to_cel(v: &Json) -> Value {
@@ -86,13 +228,122 @@ pub fn json_to_cel(v: &Json) -> Value {
     }
 }
 
+/// Numbers as numbers: CEL refuses `+ - * /` between an integer and a decimal
+/// (`max_weight * 1.1` with an integer `max_weight`), so the rule's own arithmetic goes through
+/// these, which turn the integer into a decimal when the other side is one; everything else
+/// (two integers, strings, lists, durations) is CEL's own operator.
+const NUMERIC: [(&str, &str); 4] = [("_+_", "lorefile_add"), ("_-_", "lorefile_sub"), ("_*_", "lorefile_mul"), ("_/_", "lorefile_div")];
+
+fn as_decimals(a: Value, b: Value) -> (Value, Value) {
+    match (a, b) {
+        (Value::Int(x), Value::Float(y)) => (Value::Float(x as f64), Value::Float(y)),
+        (Value::UInt(x), Value::Float(y)) => (Value::Float(x as f64), Value::Float(y)),
+        (Value::Float(x), Value::Int(y)) => (Value::Float(x), Value::Float(y as f64)),
+        (Value::Float(x), Value::UInt(y)) => (Value::Float(x), Value::Float(y as f64)),
+        (Value::Int(x), Value::UInt(y)) if i64::try_from(y).is_ok() => (Value::Int(x), Value::Int(y as i64)),
+        (Value::UInt(x), Value::Int(y)) if i64::try_from(x).is_ok() => (Value::Int(x as i64), Value::Int(y)),
+        p => p,
+    }
+}
+
+fn two(args: &[Value]) -> (Value, Value) {
+    as_decimals(args.first().cloned().unwrap_or(Value::Null), args.get(1).cloned().unwrap_or(Value::Null))
+}
+
+fn num_add(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    let (a, b) = two(&args);
+    a + b
+}
+
+fn num_sub(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    let (a, b) = two(&args);
+    a - b
+}
+
+fn num_mul(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    let (a, b) = two(&args);
+    a * b
+}
+
+fn num_div(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    let (a, b) = two(&args);
+    a / b
+}
+
+/// The rule with its arithmetic sent through `NUMERIC`. A comprehension's own step (`map` and
+/// `filter` add to their result with `+`) is left to CEL.
+fn numeric(e: &cel::IdedExpr, accus: &mut Vec<String>) -> cel::IdedExpr {
+    use cel::common::ast::{EntryExpr, Expr};
+    let mut out = e.clone();
+    match &mut out.expr {
+        Expr::Call(c) => {
+            let accu_step = c.args.first().map(|a| matches!(&a.expr, Expr::Ident(n) if accus.contains(n))).unwrap_or(false);
+            if c.target.is_none() && c.args.len() == 2 && !accu_step {
+                if let Some((_, to)) = NUMERIC.iter().find(|(op, _)| *op == c.func_name) {
+                    c.func_name = to.to_string();
+                }
+            }
+            if let Some(t) = &mut c.target {
+                **t = numeric(t, accus);
+            }
+            for a in c.args.iter_mut() {
+                *a = numeric(a, accus);
+            }
+        }
+        Expr::Select(s) => *s.operand = numeric(&s.operand, accus),
+        Expr::Comprehension(c) => {
+            c.iter_range = numeric(&c.iter_range, accus);
+            c.accu_init = numeric(&c.accu_init, accus);
+            accus.push(c.accu_var.clone());
+            c.loop_cond = numeric(&c.loop_cond, accus);
+            c.loop_step = numeric(&c.loop_step, accus);
+            c.result = numeric(&c.result, accus);
+            accus.pop();
+        }
+        Expr::List(l) => {
+            for x in l.elements.iter_mut() {
+                *x = numeric(x, accus);
+            }
+        }
+        Expr::Map(m) => {
+            for en in m.entries.iter_mut() {
+                match &mut en.expr {
+                    EntryExpr::MapEntry(me) => {
+                        me.key = numeric(&me.key, accus);
+                        me.value = numeric(&me.value, accus);
+                    }
+                    EntryExpr::StructField(f) => f.value = numeric(&f.value, accus),
+                }
+            }
+        }
+        Expr::Struct(st) => {
+            for en in st.entries.iter_mut() {
+                match &mut en.expr {
+                    EntryExpr::MapEntry(me) => {
+                        me.key = numeric(&me.key, accus);
+                        me.value = numeric(&me.value, accus);
+                    }
+                    EntryExpr::StructField(f) => f.value = numeric(&f.value, accus),
+                }
+            }
+        }
+        Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => {}
+    }
+    out
+}
+
 /// Evaluate a compiled rule with the given variables. Ok(true) means the rule holds.
 pub fn eval(program: &Program, vars: &IndexMap<String, Json>) -> Result<bool, String> {
     let mut ctx = Context::default();
     for (k, v) in vars {
         ctx.add_variable_from_value(k.clone(), json_to_cel(v));
     }
-    match program.execute(&ctx) {
+    let _ = ctx.add_function(NUMERIC[0].1, num_add);
+    let _ = ctx.add_function(NUMERIC[1].1, num_sub);
+    let _ = ctx.add_function(NUMERIC[2].1, num_mul);
+    let _ = ctx.add_function(NUMERIC[3].1, num_div);
+    let expr = numeric(program.expression(), &mut Vec::new());
+    match ctx.resolve(&expr) {
         Ok(Value::Bool(b)) => Ok(b),
         Ok(other) => Err(format!("rule returned {:?}, expected true/false", other)),
         Err(e) => Err(e.to_string()),
@@ -253,12 +504,19 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
                     o => o.to_string(),
                 };
                 match data.find(&t.name, &key)? {
-                    Some(rec) => {
+                    Some(mut rec) => {
                         let reads = if t.is_where_kind() { t.rows_of.clone().unwrap_or(t.name.clone()) } else { t.name.clone() };
                         if ont.types.get(&reads).map(|x| x.source.is_some() || x.sample.is_some()).unwrap_or(false) && !read.contains(&reads) {
                             read.push(reads);
                         }
                         let checked_as = checked_kinds(ont, &declared.name, said.as_deref(), &rec, input, notes);
+                        // a row of the parent checked as a kind: the kind's own fields typed as it declares them
+                        for k in &checked_as {
+                            if let Some(kt) = ont.types.get(k) {
+                                let props: IndexMap<String, Property> = kt.properties.iter().map(|(n, p)| (n.clone(), p.normalize())).collect();
+                                crate::data::type_kind_fields(&mut rec, &props);
+                            }
+                        }
                         out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: true, record: rec, checked_as })
                     }
                     None if t.is_where_kind() && t.rows_of.as_ref().map(|b| data.find(b, &key).ok().flatten().is_some()).unwrap_or(false) => {
@@ -438,17 +696,25 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     // what a person stands behind: each result's grade, and what was relied on unreviewed
     let mut unverified: Vec<String> = Vec::new();
     let mut unreviewed_rules: Vec<String> = Vec::new();
+    // the rules a person imported (not an agent), with who: the summary says so in their words
+    let mut imported_rules: HashMap<String, String> = HashMap::new();
     if ont.graded.has_file {
         use crate::trust::Kind as TK;
         for r in results.iter_mut() {
             let st = ont.grade_of(TK::Guardrail, &r.id);
             r.grade = Some(st.word().to_string());
             let why = match (&st.grade, &st.record) {
+                (Some(Grade::Proposed), Some(rec)) if crate::trust::imported_by_person(rec) => Some(format!("rule {}: imported by {} ({}), not yet reviewed", r.id, crate::trust::who_said(&rec.by), crate::trust::short_date(&rec.at))),
                 (Some(Grade::Proposed), Some(rec)) => Some(format!("rule {}: an agent proposed it ({}) and no person has accepted it", r.id, crate::trust::short_date(&rec.at))),
                 (None, Some(rec)) if st.changed => Some(format!("rule {}: changed since it was {} ({}, {}); no person has reviewed the new version", r.id, rec.grade.word(), crate::trust::who_said(&rec.by), crate::trust::short_date(&rec.at))),
                 _ => None,
             };
             if let Some(w) = why {
+                if let (Some(Grade::Proposed), Some(rec)) = (&st.grade, &st.record) {
+                    if crate::trust::imported_by_person(rec) {
+                        imported_rules.insert(r.id.clone(), crate::trust::who_said(&rec.by));
+                    }
+                }
                 if !unreviewed_rules.contains(&r.id) {
                     unreviewed_rules.push(r.id.clone());
                     unverified.push(w);
@@ -458,6 +724,7 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
         for t in &read {
             let st = ont.grade_of(TK::Binding, t);
             match (&st.grade, &st.record) {
+                (Some(Grade::Proposed), Some(rec)) if crate::trust::imported_by_person(rec) => unverified.push(format!("{} rows were read through a data binding nobody has reviewed (imported by {}, {})", t, crate::trust::who_said(&rec.by), crate::trust::short_date(&rec.at))),
                 (Some(Grade::Proposed), Some(rec)) => unverified.push(format!("{} rows were read through a data binding nobody has reviewed (proposed by an agent, {})", t, crate::trust::short_date(&rec.at))),
                 (None, Some(rec)) if st.changed => unverified.push(format!("{} rows were read through a data binding that changed since it was {} ({}); nobody has reviewed the new version", t, rec.grade.word(), crate::trust::short_date(&rec.at))),
                 _ => {}
@@ -524,7 +791,11 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
         results
             .iter()
             .filter(|r| !r.passed && r.severity == sev)
-            .map(|r| if unreviewed_rules.contains(&r.id) { format!("{} (unreviewed: an agent proposed this rule and no person has accepted it)", r.id) } else { r.id.clone() })
+            .map(|r| match imported_rules.get(&r.id) {
+                Some(who) => format!("{} (unreviewed: imported by {})", r.id, who),
+                None if unreviewed_rules.contains(&r.id) => format!("{} (unreviewed: an agent proposed this rule and no person has accepted it)", r.id),
+                None => r.id.clone(),
+            })
             .collect()
     };
     let (blocks, warns, infos) = (failed_at(Severity::Block), failed_at(Severity::Warn), failed_at(Severity::Info));
@@ -623,5 +894,103 @@ mod tests {
         let rep = check_action(&graded, &data, "cancel_order", &ok).unwrap();
         let before = check_action(&ont, &DataLayer::new(&ont), "cancel_order", &ok).unwrap();
         assert_eq!(rep.verdict, before.verdict);
+    }
+
+    fn holds(rule: &str, vars: Json) -> Result<bool, String> {
+        let p = compile(rule)?;
+        let v: IndexMap<String, Json> = vars.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        eval(&p, &v)
+    }
+
+    #[test]
+    fn implies_in_brackets_reads_as_it_does_without_them() {
+        let rule = r#"(status == "closed" implies reopened_by != "")"#;
+        let bare = r#"status == "closed" implies reopened_by != """#;
+        for (vars, want) in [
+            (json!({ "status": "open", "reopened_by": "" }), true),
+            (json!({ "status": "closed", "reopened_by": "Priya" }), true),
+            (json!({ "status": "closed", "reopened_by": "" }), false),
+        ] {
+            assert_eq!(holds(bare, vars.clone()), Ok(want), "{} {}", bare, vars);
+            assert_eq!(holds(rule, vars.clone()), Ok(want), "{} {}", rule, vars);
+        }
+        assert_eq!(desugar(rule), r#"(!(status == "closed") || (reopened_by != ""))"#);
+        // inside a call, beside other parts, negated, and never inside a string
+        assert_eq!(holds("(a implies b) && c", json!({ "a": true, "b": false, "c": true })), Ok(false));
+        assert_eq!(holds("(a implies b) && c", json!({ "a": false, "b": false, "c": true })), Ok(true));
+        assert_eq!(holds("!(a implies b)", json!({ "a": true, "b": false })), Ok(true));
+        assert_eq!(holds("items.all(i, i.ok implies i.n > 0)", json!({ "items": [{ "ok": true, "n": 2 }, { "ok": false, "n": 0 }] })), Ok(true));
+        assert_eq!(holds("items.all(i, i.ok implies i.n > 0)", json!({ "items": [{ "ok": true, "n": 0 }] })), Ok(false));
+        assert_eq!(holds(r#"note != "x implies y" implies ok"#, json!({ "note": "z", "ok": true })), Ok(true));
+        assert_eq!(desugar(r#"name in ["a implies b", "c"]"#), r#"name in ["a implies b", "c"]"#);
+    }
+
+    #[test]
+    fn an_integer_and_a_decimal_are_numbers_together() {
+        assert_eq!(holds("max_weight * 1.1 > 32.0", json!({ "max_weight": 30 })), Ok(true));
+        assert_eq!(holds("max_weight * 1.1 <= 32", json!({ "max_weight": 30 })), Ok(false));
+        assert_eq!(holds("qty + 0.5 == 3.5 && 10 - price < 7 && total / 2.0 == 2.5 && 1.5 * qty == 4.5", json!({ "qty": 3, "price": 3.5, "total": 5 })), Ok(true));
+        // two integers stay integers; strings and lists add as before; a comprehension too
+        assert_eq!(holds("7 / 2 == 3 && 7 % 2 == 1", json!({})), Ok(true));
+        assert_eq!(holds(r#"a + "b" == "ab" && [1] + [2] == [1, 2]"#, json!({ "a": "a" })), Ok(true));
+        assert_eq!(holds("items.map(i, i * 2.5) == [2.5, 5.0] && items.filter(i, i > 1) == [2]", json!({ "items": [1, 2] })), Ok(true));
+    }
+
+    #[test]
+    fn a_kinds_own_fields_are_typed_on_rows_read_through_its_parent() {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("lorefile-kind-typed-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (rel, text) in [
+            ("ontology.yaml", "name: kinds\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: d\n"),
+            ("data/sales.csv", "sale_id,kind,amount,Promo_Active,promo_pct,promo_note\nS1,promo,10,true,12,spring\nS2,promo,10,false,4,\nS3,plain,10,,,\n"),
+            ("types/sale.yaml", "type: Sale\ndescription: s\nproperties: { sale_id: { type: string, key: true }, kind: string, amount: number }\nsource: { connection: files, table: sales, key: sale_id }\n"),
+            ("types/promo_sale.yaml", "type: PromoSale\ndescription: p\nextends: Sale\nwhere: { kind: promo }\nproperties: { promo_active: boolean, promo_pct: integer, promo_note: string }\n"),
+            ("actions/refund.yaml", "action: refund\ndescription: Refund a sale.\ninputs: { sale: Sale }\n"),
+            ("constraints/promo.yaml", "constraints:\n  - { id: P-1, name: an active promo, applies_to: PromoSale, rule: 'promo_active == true && promo_pct * 1.5 > 10.0', severity: block, rationale: r }\n"),
+        ] {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let (ont, _) = crate::load_ontology(&dir).unwrap();
+        let data = DataLayer::new(&ont);
+        let s1 = data.find("PromoSale", "S1").unwrap().unwrap();
+        assert_eq!((s1.get("promo_active"), s1.get("promo_pct"), s1.get("promo_note")), (Some(&json!(true)), Some(&json!(12)), Some(&json!("spring"))), "{:?}", s1);
+        assert!(!s1.contains_key("Promo_Active"), "the field's own name, as the parent's fields get: {:?}", s1);
+        let all = data.instances("PromoSale").unwrap();
+        assert_eq!(all.iter().map(|r| r["promo_active"].clone()).collect::<Vec<_>>(), vec![json!(true), json!(false)]);
+        assert_eq!(all[1]["promo_note"], json!(""), "an empty cell is left as it was");
+        // an action that takes a Sale, the row checked as a PromoSale by its `where`
+        let one = |key: &str| check_action(&ont, &data, "refund", &[("sale".to_string(), json!(key))].into_iter().collect()).unwrap();
+        let r1 = one("S1");
+        assert_eq!(r1.verdict, "pass", "{:?}", r1.results);
+        let r2 = one("S2");
+        assert_eq!(r2.verdict, "fail", "{:?}", r2.results);
+        assert!(r2.results.iter().all(|r| r.error.is_none()), "{:?}", r2.results);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rule_a_person_imported_is_unreviewed_in_their_name_not_an_agents() {
+        use crate::trust::{fingerprint, things, Kind as TK};
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/ecommerce");
+        let mut graded = crate::load_ontology(&src).unwrap().0;
+        // `lorefile import --from-sheets … --by Priya` grades what it writes proposed, by Priya
+        let rec = |v: &Json| crate::schema::TrustRecord { grade: crate::schema::Grade::Proposed, by: "Priya via CLI".into(), at: "2026-11-24".into(), of: fingerprint(v), against: None, note: None };
+        let mut book = crate::schema::TrustBook::default();
+        book.guardrails.insert("EC-001".into(), rec(&things(&graded, TK::Guardrail)["EC-001"]));
+        book.bindings.insert("Order".into(), rec(&things(&graded, TK::Binding)["Order"]));
+        graded.set_trust(Some(book));
+        let data = DataLayer::new(&graded);
+        let inputs: IndexMap<String, Json> = [("order".to_string(), json!("ORD-1001"))].into_iter().collect();
+        let rep = check_action(&graded, &data, "cancel_order", &inputs).unwrap();
+        assert_eq!(rep.results.iter().find(|r| r.id == "EC-001").unwrap().grade.as_deref(), Some("proposed"), "still proposed: nobody reviewed it");
+        assert!(rep.unverified.iter().any(|u| u == "rule EC-001: imported by Priya (24 Nov), not yet reviewed"), "{:?}", rep.unverified);
+        assert!(rep.unverified.iter().any(|u| u.contains("data binding nobody has reviewed (imported by Priya, 24 Nov)")), "{:?}", rep.unverified);
+        assert!(rep.summary.contains("blocked by EC-001 (unreviewed: imported by Priya)"), "{}", rep.summary);
+        let all = format!("{} {:?}", rep.summary, rep.unverified);
+        assert!(!all.contains("agent"), "a person's import is never worded as an agent's: {}", all);
     }
 }

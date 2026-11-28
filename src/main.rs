@@ -773,12 +773,13 @@ fn trust_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root:
                 match (s.grade, s.changed) {
                     (Some(schema::Grade::Checked), _) => 0,
                     (Some(schema::Grade::Accepted), _) => 1,
+                    (Some(schema::Grade::Proposed), _) if s.record.as_ref().map(trust::imported_by_person).unwrap_or(false) => 3,
                     (Some(schema::Grade::Proposed), _) => 2,
-                    (None, true) => 3,
-                    (None, false) => 4,
+                    (None, true) => 4,
+                    (None, false) => 5,
                 }
             }
-            let titles = ["checked", "accepted", "proposed by an agent, not reviewed", "changed since a person graded it", "ungraded"];
+            let titles = ["checked", "accepted", "proposed by an agent, not reviewed", "imported by a person, not reviewed", "changed since a person graded it", "ungraded"];
             for (i, title) in titles.iter().enumerate() {
                 let test = |s: &trust::Status| group(s) == i;
                 let rows: Vec<String> = ont

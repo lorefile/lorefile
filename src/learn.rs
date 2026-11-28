@@ -980,6 +980,7 @@ fn grade_phrase(ont: &Ontology, k: TKind, name: &str) -> Option<String> {
         return st.say(k);
     }
     Some(match r.grade {
+        crate::schema::Grade::Proposed if trust::imported_by_person(r) => format!("UNVERIFIED: imported by {} on {} and nobody has reviewed it yet; say so before the number", trust::who_said(&r.by), trust::short_date(&r.at)),
         crate::schema::Grade::Proposed => "UNVERIFIED: an agent proposed this definition and no person has reviewed it; say so before the number".to_string(),
         crate::schema::Grade::Accepted => format!("accepted by {} on {}", trust::who_said(&r.by), trust::short_date(&r.at)),
         crate::schema::Grade::Checked => format!("checked against {} by {} on {}", r.against.as_deref().unwrap_or("a source"), trust::who_said(&r.by), trust::short_date(&r.at)),

@@ -221,7 +221,7 @@ fn proposed_changed_and_waiting_are_amber_and_graded_is_green() {
     let mut wait = wait;
     {
         let mut stdin = wait.stdin.take().unwrap();
-        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_patch","arguments":{"ops":[{"op":"set_type_description","type":"PromoSale","description":"One promo order line."}],"reason":"clearer"}}})).unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_patch","arguments":{"ops":[{"op":"set_type_description","type":"PromoSale","text":"One promo order line."}],"reason":"clearer"}}})).unwrap();
     }
     let _ = wait.wait_with_output();
     let p = plane(port, "/api/plane");

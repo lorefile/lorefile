@@ -83,6 +83,40 @@ fn local_file(ont: &Ontology, src: &crate::schema::SourceDef, table: &str) -> Op
     }
 }
 
+/// What a name in a rule stands for: a row of a type, or a link (`edge`).
+enum Owner {
+    Type(String),
+    Link(String),
+}
+
+/// A type's fields with its kinds' (a kind's row has its parent's fields and more), and a link's,
+/// each worked out once.
+#[derive(Default)]
+struct FieldsOf {
+    cache: HashMap<String, HashSet<String>>,
+}
+
+impl FieldsOf {
+    fn get(&mut self, ont: &Ontology, o: &Owner) -> &HashSet<String> {
+        let key = match o {
+            Owner::Type(t) => format!("type:{}", t),
+            Owner::Link(l) => format!("link:{}", l),
+        };
+        self.cache.entry(key).or_insert_with(|| match o {
+            Owner::Type(t) => {
+                let mut all = HashSet::new();
+                for n in std::iter::once(t.clone()).chain(ont.all_kinds_of(t)) {
+                    if let Some(x) = ont.type_(&n) {
+                        all.extend(x.properties.keys().cloned());
+                    }
+                }
+                all
+            }
+            Owner::Link(l) => ont.relationships.iter().find(|r| r.qualified() == *l).map(|r| r.properties.keys().cloned().collect()).unwrap_or_default(),
+        })
+    }
+}
+
 pub fn validate(ont: &Ontology) -> Report {
     let mut r = Report::default();
 
@@ -291,6 +325,7 @@ pub fn validate(ont: &Ontology) -> Report {
     }
 
     // constraints
+    let mut fields_of = FieldsOf::default();
     for c in ont.constraints.values() {
         let kind = ont.kind_of(&c.applies_to);
         if kind.is_none() {
@@ -341,6 +376,55 @@ pub fn validate(ont: &Ontology) -> Report {
                             );
                         }
                     }
+                }
+                // a field read off a name (`bag_drop_unit.max_weight_kg`, across a link) must be a
+                // field of the thing that name stands for: its own, its parents' and field sets', or
+                // one of its kinds'; a link's `edge` has the link's fields
+                let mut heads: Vec<(String, Owner)> = Vec::new();
+                match kind {
+                    Some(Kind::Type) => {
+                        let t = ont.type_(&c.applies_to).unwrap();
+                        heads.push(("self".into(), Owner::Type(t.name.clone())));
+                        for n in ont.self_and_ancestors(&t.name) {
+                            heads.push((snake(&n), Owner::Type(t.name.clone())));
+                        }
+                    }
+                    Some(Kind::Relationship) => {
+                        for rel in ont.relationship(&c.applies_to) {
+                            for (h, ty) in [("from".to_string(), &rel.from), ("to".to_string(), &rel.to), (snake(&rel.from), &rel.from), (snake(&rel.to), &rel.to)] {
+                                heads.push((h, Owner::Type(ty.clone())));
+                            }
+                            heads.push(("edge".into(), Owner::Link(rel.qualified())));
+                        }
+                    }
+                    Some(Kind::Action) => {
+                        for (input, ty) in &ont.action(&c.applies_to).unwrap().inputs {
+                            heads.push((input.clone(), Owner::Type(ty.clone())));
+                        }
+                    }
+                    _ => {}
+                }
+                for (head, field) in rules::field_reads(&program) {
+                    let owners: Vec<&Owner> = heads.iter().filter(|(h, _)| *h == head).map(|(_, o)| o).collect();
+                    let Some(first) = owners.first() else { continue };
+                    if owners.iter().any(|o| fields_of.get(ont, o).contains(&field)) {
+                        continue;
+                    }
+                    let have = fields_of.get(ont, first);
+                    let mut names: Vec<&str> = have.iter().map(|s| s.as_str()).collect();
+                    names.sort();
+                    let close = crate::ontology::nearest(&field, names.iter().copied(), 1).into_iter().find(|n| crate::ontology::edit_distance(&n.to_lowercase(), &field.to_lowercase()) <= 2);
+                    let what = match first {
+                        Owner::Type(t) => format!("`{}`", t),
+                        Owner::Link(l) => format!("the link `{}`", l),
+                    };
+                    let hint = match close {
+                        Some(n) => format!("did you mean `{}.{}`?", head, n),
+                        None if names.is_empty() => "it has no fields".to_string(),
+                        None if names.len() > 20 => format!("fields: {}, …", names[..20].join(", ")),
+                        None => format!("fields: {}", names.join(", ")),
+                    };
+                    r.warn_on("W104", &c.file, ("guardrail", &c.id), format!("rule {} references `{}.{}`, which is not a field of {} ({})", c.id, head, field, what, hint));
                 }
             }
         }
@@ -1097,6 +1181,32 @@ mod tests {
             std::fs::write(p, text).unwrap();
         }
         d
+    }
+
+    #[test]
+    fn a_field_reached_across_a_link_is_checked_on_the_linked_entity() {
+        let d = space(&[
+            ("ontology.yaml", "name: bags\nformat: 3\n"),
+            ("fields/limits.yaml", "field_set: limits\ndescription: Limits.\nproperties: { capacity_kg: { type: number, description: c } }\n"),
+            ("types/equipment.yaml", "type: Equipment\ndescription: e\nproperties: { serial: { type: string, key: true, description: s } }\n"),
+            ("types/unit.yaml", "type: BagDropUnit\ndescription: u\nextends: Equipment\nincludes: [limits]\nproperties: { max_weight_kg: { type: number, description: m } }\n"),
+            ("types/bag.yaml", "type: Bag\ndescription: b\nproperties: { tag: { type: string, key: true, description: t }, weight_kg: { type: number, description: w }, labels: { type: json, description: l } }\nrelationships:\n  dropped_at: { to: BagDropUnit, cardinality: many-to-one, description: d, properties: { fee: number } }\n"),
+            ("actions/drop_bag.yaml", "action: drop_bag\ndescription: Drop a bag.\ninputs: { bag: Bag, unit: BagDropUnit }\n"),
+            ("constraints/bags.yaml", "constraints:\n  - { id: B-1, name: misspelt across the link, applies_to: Bag.dropped_at, rule: 'bag.weight_kg <= bag_drop_unit.max_weigth_kg', severity: warn }\n  - { id: B-2, name: right across the link, applies_to: Bag.dropped_at, rule: 'bag.weight_kg <= bag_drop_unit.max_weight_kg && to.capacity_kg > 0 && to.serial != \"\" && edge.fee >= 0', severity: warn }\n  - { id: B-3, name: the link's own field, applies_to: Bag.dropped_at, rule: 'edge.fees >= 0', severity: warn }\n  - { id: B-4, name: on the action, applies_to: drop_bag, rule: 'unit.max_wieght_kg >= bag.weight_kg && unit.serial != \"\"', severity: warn }\n  - { id: B-5, name: on the entity, applies_to: Bag, rule: 'self.weight_kgs > 0 && bag.weight_kg > 0 && bag.labels.exists(l, l.code == \"X\")', severity: warn }\n"),
+        ]);
+        let ont = Ontology::from_raw(loader::load(&d).unwrap());
+        let report = super::validate(&ont);
+        let w104: Vec<String> = report.diags.iter().filter(|x| x.code == "W104").map(|x| x.message.clone()).collect();
+        assert!(w104.iter().any(|m| m == "rule B-1 references `bag_drop_unit.max_weigth_kg`, which is not a field of `BagDropUnit` (did you mean `bag_drop_unit.max_weight_kg`?)"), "{:?}", w104);
+        assert!(!w104.iter().any(|m| m.contains("B-2")), "its own field, a parent's and a field set's, and the link's: {:?}", w104);
+        assert!(w104.iter().any(|m| m.starts_with("rule B-3 references `edge.fees`, which is not a field of the link `Bag.dropped_at`")), "{:?}", w104);
+        assert!(w104.iter().any(|m| m.starts_with("rule B-4 references `unit.max_wieght_kg`, which is not a field of `BagDropUnit`")), "{:?}", w104);
+        assert!(!w104.iter().any(|m| m.contains("unit.serial")), "{:?}", w104);
+        assert!(w104.iter().any(|m| m.starts_with("rule B-5 references `self.weight_kgs`, which is not a field of `Bag`")), "{:?}", w104);
+        assert!(!w104.iter().any(|m| m.contains("l.code") || m.contains("bag.labels") || m.contains("bag.weight_kg")), "a name the rule binds itself is not a field read: {:?}", w104);
+        assert_eq!(w104.len(), 4, "{:?}", w104);
+        assert!(report.diags.iter().filter(|x| x.code == "W104").all(|x| x.subject.as_ref().map(|s| s.kind) == Some("guardrail")));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
