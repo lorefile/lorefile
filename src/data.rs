@@ -60,8 +60,8 @@ pub struct DataLayer<'a> {
 /// been printed once).
 #[cfg(feature = "duckdb")]
 pub struct Shared<'a> {
-    pub db: &'a OnceCell<Arc<Db>>,
-    pub failed: &'a std::cell::Cell<bool>,
+    pub db: &'a std::sync::OnceLock<Arc<Db>>,
+    pub failed: &'a std::sync::atomic::AtomicBool,
     pub dir: &'a std::path::Path,
 }
 
@@ -200,7 +200,7 @@ impl<'a> DataLayer<'a> {
                         }
                         Err(e) => {
                             eprintln!("warn  DuckDB could not open for {}: {}", sh.dir.display(), e);
-                            sh.failed.set(true);
+                            sh.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                         }
                     }
                 }

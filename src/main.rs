@@ -698,7 +698,7 @@ fn trust_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root:
     if builtin {
         bail!("this is a shipped example and stays read-only; copy it into a space of your own to grade it");
     }
-    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto }.for_space(dir, spaces_root);
+    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false }.for_space(dir, spaces_root);
     let out = edit::grade(dir, cfg, report, &gop, &by);
     if as_json {
         print_json(&out.to_json());
@@ -910,7 +910,7 @@ fn edit_config(allow: bool, commit: bool, no_commit: bool) -> EditConfig {
     } else {
         edit::CommitPolicy::Auto
     };
-    EditConfig { allow, commit: false, policy }
+    EditConfig { allow, commit: false, policy, git_silent: false }
 }
 
 fn init(target: &Path) -> Result<()> {

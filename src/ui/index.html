@@ -855,7 +855,7 @@ async function loadSummary(){
   LOADED_AT = Date.now(); PEOPLE_AT = 0; loadPeople();
   const f = facts(); const s = O.stats;
   $('h-sp-name').textContent = (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = O.manifest.name + (O.manifest.version ? ' v' + O.manifest.version : '');
-  const modeLong = O.editable ? (O.commit_edits ? 'edit mode · history on' : (nested() ? 'edit mode · changes stay uncommitted' : 'edit mode · history off')) : (O.space && O.space.builtin ? 'shipped ' + O.space.group + ' · read-only' : 'read-only');
+  const modeLong = O.editable ? (historyUnknown(O.history) ? 'edit mode · history unknown right now' : O.commit_edits ? 'edit mode · history on' : (nested() ? 'edit mode · changes stay uncommitted' : 'edit mode · history off')) : (O.space && O.space.builtin ? 'shipped ' + O.space.group + ' · read-only' : 'read-only');
   setMode(modeLong, O.editable ? 'edit' : 'read-only');
   renderNav(); renderFooter();
 }
@@ -894,8 +894,11 @@ function toast(r){
 const ro = () => !O.editable;
 // the space lives inside some other project's repository: that repository keeps the history, and the page leaves commits to you
 const nested = () => !!(O && O.history && O.history.startsWith('off (inside'));
+// git did not answer in time (the server's word starts "unknown"): never read as on, or as off
+const historyUnknown = (h) => !!(h && h.startsWith('unknown'));
+const UNKNOWN_WHY = 'git did not answer within 5 seconds. Lorefile asks again in 30 seconds; until then, saves that would be committed are refused and nothing is written.';
 // what the `history` word means, in a sentence for a toast
-const historyWords = (h) => h === 'on' ? 'history on: every change is saved and can be undone' : h === 'off (git not found)' ? 'history off: git was not found on this computer' : h === 'off (inside another repository)' ? 'history kept by the git repository around it' : 'history ' + (h || 'off');
+const historyWords = (h) => h === 'on' ? 'history on: every change is saved and can be undone' : h === 'off (git not found)' ? 'history off: git was not found on this computer' : h === 'off (inside another repository)' ? 'history kept by the git repository around it' : historyUnknown(h) ? 'history unknown right now: git did not answer' : 'history ' + (h || 'off');
 const shipped = () => !!(O.space && O.space.builtin);
 const roBanner = () => !ro() ? '' : shipped()
   ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ships with Lorefile and stays read-only: browse it to see how things are done. ${SPACES && SPACES.editable && !SPACES.single ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
@@ -1255,10 +1258,10 @@ function renderFooter(){
   // history: what it is, in the header's words, and the page that shows it (branches are not in the app yet)
   const g = O.git, br = g && g.branch ? ' · branch ' + g.branch : '';
   const off = ['History off', `This folder is a git repository${g && g.branch ? ' on branch ' + g.branch : ''}, but this server does not save changes to its history`];
-  const hist = !g ? null : nested() ? ['History kept by the repository around it', 'Saves here stay uncommitted until you commit them in that repository']
+  const hist = historyUnknown(O.history) ? ['History: unknown right now', UNKNOWN_WHY] : !g ? null : nested() ? ['History kept by the repository around it', 'Saves here stay uncommitted until you commit them in that repository']
     : O.editable && !O.commit_edits ? off
     : ['History on', `Every save is kept in this space's history${g.branch ? ', on branch ' + g.branch : ''}`];
-  const git = hist ? hist[0] + br + (g.dirty ? ' · uncommitted changes' : '') : '';
+  const git = !hist ? '' : historyUnknown(O.history) ? hist[0] : hist[0] + br + (g.dirty ? ' · uncommitted changes' : '');
   $('footer').innerHTML = `${status}${git ? `<button type="button" class="lnk ft-git" onclick="go('history')" title="${esc(hist[1] + '. Open History')}">${esc(git)}</button>` : ''}<span class="ft-push"></span><button type="button" class="lnk" id="ft-connect" aria-expanded="false" aria-controls="ft-pop" onclick="connectPop()">Connect an agent</button>`;
   connectPop(false);
 }
@@ -3307,7 +3310,7 @@ async function renderSettings(v){
   await loadOAuth();
   const vc = historyCard(g);
   const row = (k, val) => `<tr><th class="w-short">${k}</th><td>${val}</td></tr>`;
-  const editRow = O.editable ? 'on' + (O.commit_edits ? ', each change is saved to history' : (nested() ? ', changes stay uncommitted until you commit above' : ', history is off')) : 'off · start with <code>--allow-edit</code>';
+  const editRow = O.editable ? 'on' + (historyUnknown(O.history) ? ', history unknown right now' : O.commit_edits ? ', each change is saved to history' : (nested() ? ', changes stay uncommitted until you commit above' : ', history is off')) : 'off · start with <code>--allow-edit</code>';
   const server = `<div class="card"><b>This server</b><table>${row('Version', esc(O.version || ''))}${row('Folder of spaces', `<code>${esc(O.root)}</code>${O.single ? ' (one ontology folder)' : ''}`)}${row('This space', `<code>${esc(O.dir)}</code>`)}${row('Edit mode', editRow)}${row('Shipped examples', (SPACES && SPACES.spaces.some(s => s.builtin)) ? 'shown in the picker, read-only · hide with <code>--no-examples</code>' : 'hidden')}${row('MCP for agents', `<div class="col"><div class="hint">On this machine (stdio: Claude Desktop, Cursor, or a <code>.mcp.json</code> next to the code for Claude Code)</div>${cmdRow(stdioCmd(), 'stdio')}<div class="hint">From a container or another machine (HTTP: Claude Code)</div>${cmdRow(httpCmd(MASK), 'http')}${connectorRow()}<div class="hint">${loginOn() ? 'The copy button copies the real token. ' : ''}${esc(DESKTOP_HTTPS)}${O.single ? '' : ` Tool calls say <code>space: "${esc(O.space.id)}"</code>.`}</div></div>`)}${row('Sign in', loginOn() ? `with the token the server printed · <a onclick="signOut()">Sign out</a>` : 'off (<code>--no-auth</code>): anyone who can reach this address can open it')}${row('Export for other tools', `<div class="col"><div><b>Apache Ossie</b> · <a href="${B}/api/export?format=ossie" download>Download</a> (one JSON file)</div><div class="hint">The semantic model, ontology and mapping that Snowflake, dbt, Cube, Atlan, DataHub and NVIDIA's Auto Ontology read, in Apache Ossie's draft format. Guardrails, actions and sources ride along in a part those tools keep but do not use, so importing it back loses nothing. As YAML files: <code>lorefile export --ossie --dir ${esc(O.dir)} --out ossie</code></div>${O.rdf ? `<div><b>OWL, SKOS and SHACL</b> · <a href="${B}/api/export?format=turtle" download>Turtle</a> · <a href="${B}/api/export?format=jsonld" download>JSON-LD</a></div><div class="hint">One graph for Protégé, GraphDB, Stardog or TopBraid: entities as OWL classes, words as SKOS labels, guardrails as SHACL shapes. Actions, metrics and sources ride along as lorefile: statements, so importing it back loses nothing. Every IRI starts with <code>${esc(O.namespace || '')}</code> unless an entity sets its own. <code>lorefile export --rdf --dir ${esc(O.dir)} --out space.ttl</code></div>` : `<div class="hint">OWL, SKOS and SHACL export is not in this build (built without the <code>rdf</code> feature).</div>`}</div>`)}</table></div>`;
   const me = `<div class="card"><b>Your name, shown on what you accept and check</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page" instead of "person via page". There are no accounts yet, so it is the name you typed, not a sign-in. Accepting, setting aside and checking on this page wait until there is one. ${esc(NAME_RULE)}</div></div>`;
   const words = `<div class="card"><b>Words Lorefile uses</b><table>${Object.values(HINTS).map(([w, h]) => `<tr><td class="strong nowrap">${esc(w)}</td><td>${esc(h)}</td></tr>`).join('')}</table><div class="hint">The sidebar, the review screen, the YAML keys and what agents say use these same words.</div></div>`;
@@ -3325,6 +3328,7 @@ function uncommittedBox(g, intro){
 function historyCard(g){
   if (g.builtin) return `<div class="card"><b>History</b><div class="muted">A shipped ${O.space.group === 'pack' ? 'pack' : 'example'} has no history of its own. Copy it into a space of your own and that space starts one.</div></div>`;
   const h = g.history || '';
+  if (historyUnknown(h)) return `<div class="card need" id="vc"><b>History: unknown right now</b><div>${esc(UNKNOWN_WHY)}</div></div>`;
   if (h === 'off (git not found)') return `<div class="card need" id="vc"><b>History is off</b><div>git was not found on this computer, so changes are saved as files but nothing records who changed what. Install git (most developer machines have it already) and restart the server; a new space then starts its history by itself.</div></div>`;
   if (h === 'off (no repository yet)') return `<div class="card need" id="vc"><b>History is off for this space</b><div>This space was made before history started by itself, or by hand. Start it and every change from now on is saved as a commit you can read and undo on the History page. It stays on this computer until you share it.</div><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('init')">Start history</button></div></div>`;
   if (g.nested) {
@@ -3385,7 +3389,8 @@ async function renderHistory(v){
   if (L.builtin) { v.innerHTML = main(head + `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ships with Lorefile and has no history of its own. ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space</a> and that space starts one.` : 'Copy it into a space and that space starts one.'}</div>`); return; }
   const h = L.history || '';
   let state = '';
-  if (h === 'off (git not found)') state = `<div class="card need"><b>History is off</b><div>git was not found on this computer. Install git and restart the server; everything else works without it.</div></div>`;
+  if (historyUnknown(h)) state = `<div class="card need"><b>History: unknown right now</b><div>${esc(UNKNOWN_WHY)}</div></div>`;
+  else if (h === 'off (git not found)') state = `<div class="card need"><b>History is off</b><div>git was not found on this computer. Install git and restart the server; everything else works without it.</div></div>`;
   else if (h === 'off (no repository yet)') state = `<div class="card need"><b>History is off for this space</b><div>Start it and every change from now on is saved here, with who made it and a way back.</div><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('init')">Start history</button></div></div>`;
   else if (h.startsWith('off (inside')) state = `<div class="banner">This space lives inside another git repository, so its history is that repository's: changes made here stay uncommitted until someone commits them (Settings). Below are that repository's commits that touched this space.</div>`;
   else if (L.error) state = `<div class="banner">${esc(L.error)}</div>`;
