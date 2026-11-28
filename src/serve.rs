@@ -17,7 +17,7 @@ use crate::oauth;
 use crate::patch;
 use crate::proposals;
 use crate::review;
-use crate::spaces::{Loaded, Registry, Space};
+use crate::spaces::{Loaded, Registry, Slot, Space, Writer};
 use anyhow::Result;
 use serde_json::{json, Value as Json};
 use std::collections::{HashMap, HashSet};
@@ -28,7 +28,8 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 const INDEX_HTML: &str = include_str!("ui/index.html");
 
-type State = Loaded;
+/// A space taken for writing: one writer per space at a time (see `spaces::Slot`).
+type State<'a> = Writer<'a>;
 
 // ---------------------------------------------------------------------------
 // Login: one token, the way Jupyter and code-server do it
@@ -377,7 +378,7 @@ fn str_field<'a>(body: &'a Json, key: &str) -> &'a str {
     body.get(key).and_then(|v| v.as_str()).unwrap_or("")
 }
 
-fn overview(st: &State, space: &Space, root: &str, single: bool, edit: EditConfig) -> Json {
+fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConfig) -> Json {
     let ont = &st.ont;
     // each entity under its area, worked out once (not once per area)
     let mut in_area: HashMap<String, Vec<&crate::schema::TypeDef>> = HashMap::new();
@@ -541,7 +542,7 @@ const MAX_BODY: usize = 4 * 1024 * 1024;
 
 /// The write endpoints. Takes the write lock, applies the change, reloads.
 #[allow(clippy::too_many_arguments)] // one call site per transport; a struct would only rename the arguments
-fn mutate(st: &mut State, builtin: bool, edit: EditConfig, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, as_tool: bool) -> Response<std::io::Cursor<Vec<u8>>> {
+fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, as_tool: bool) -> Response<std::io::Cursor<Vec<u8>>> {
     if builtin {
         return json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY, "editable": false, "builtin": true }));
     }
@@ -713,7 +714,7 @@ const REVIEW_READ_ONLY: &str = "This Lorefile server is read-only (started witho
 
 /// The decisions on a proposal, each under the space's decision lock, in the order the spec
 /// gives (specs/2026-11-27-review-flow.md, Part 3). Every refusal says what happened in words.
-fn decide(st: &mut State, edit: EditConfig, path: &str, body: &Json) -> Response<std::io::Cursor<Vec<u8>>> {
+fn decide(st: &mut State<'_>, edit: EditConfig, path: &str, body: &Json) -> Response<std::io::Cursor<Vec<u8>>> {
     if !edit.allow {
         return json_response_private(403, &json!({ "error": REVIEW_READ_ONLY, "editable": false }));
     }
@@ -762,7 +763,7 @@ fn decide(st: &mut State, edit: EditConfig, path: &str, body: &Json) -> Response
 /// "Put your name on it" for a decision made with no name: the proposal's `accepted_by` (or
 /// `decided_by`) and every anonymous grade of the things it graded take the name, in one save.
 /// Named records are left alone and listed as already named.
-fn sign_proposal(st: &mut State, edit: EditConfig, p: &proposals::Proposal, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+fn sign_proposal(st: &mut State<'_>, edit: EditConfig, p: &proposals::Proposal, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     let who = crate::trust::who_said(by);
     if who == "a person" || who == "an agent" {
         return json_response_private(400, &json!({ "error": "Type your name first: putting your name on a decision needs one." }));
@@ -811,7 +812,7 @@ fn sign_proposal(st: &mut State, edit: EditConfig, p: &proposals::Proposal, by: 
 }
 
 /// Accept: fresh or replayed, the person's fixes on top, then the save gate.
-fn accept(st: &mut State, edit: EditConfig, p: &proposals::Proposal, body: &Json, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+fn accept(st: &mut State<'_>, edit: EditConfig, p: &proposals::Proposal, body: &Json, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     if p.status != "pending" {
         return json_response_private(409, &json!({ "error": format!("{} is {}.", p.id, p.state_words()), "state": p.status }));
     }
@@ -951,7 +952,7 @@ fn accept(st: &mut State, edit: EditConfig, p: &proposals::Proposal, body: &Json
 }
 
 /// Take it back: history off puts the snapshot's texts back; history on is that commit's Undo.
-fn take_back(st: &mut State, edit: EditConfig, p: &proposals::Proposal, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+fn take_back(st: &mut State<'_>, edit: EditConfig, p: &proposals::Proposal, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     if p.status != "accepted" {
         return json_response_private(409, &json!({ "error": format!("{} is {}, so there is nothing to take back.", p.id, p.state_words()), "state": p.status }));
     }
@@ -1010,15 +1011,24 @@ fn split_space(path: &str) -> (Option<String>, String) {
     (None, path.to_string())
 }
 
-fn spaces_json(reg: &mut Registry, edit: EditConfig) -> Json {
+/// The picker: every space's line, worked out with the registry's lock held only to look up.
+fn spaces_json(reg: &Mutex<Registry>, edit: EditConfig) -> Json {
+    let spaces = crate::spaces::summaries(reg);
+    let r = lock(reg);
     json!({
-        "spaces": reg.summaries(),
-        "default": reg.default_id(),
-        "root": reg.root.display().to_string(),
-        "single": reg.single,
+        "spaces": spaces,
+        "default": r.default_id(),
+        "root": r.root.display().to_string(),
+        "single": r.single,
         "editable": edit.allow,
-        "can_create": edit.allow && !reg.single,
+        "can_create": edit.allow && !r.single,
     })
+}
+
+/// The registry, held for a moment: to find a space, list the spaces or change the list. Never
+/// held while a space loads, a request works or git runs.
+fn lock(reg: &Mutex<Registry>) -> std::sync::MutexGuard<'_, Registry> {
+    reg.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// `+`, `/` and `=` would change meaning in a query string; base64url tokens have none.
@@ -1423,42 +1433,67 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         return;
     }
 
-    // everything from here touches the registry: one request at a time, bodies already read
-    let mut reg = reg.lock().unwrap_or_else(|e| e.into_inner());
+    // everything from here touches the registry, held only long enough to find the space; the
+    // request then works on its own copy of the space (an `Arc`), so a slow one, git included,
+    // never holds up another request or another space. Bodies are already read.
 
     // the list of spaces, and creating one
     if path == "/api/spaces" {
         let resp = match method {
-            Method::Get => json_response(200, &spaces_json(&mut reg, edit)),
+            Method::Get => json_response(200, &spaces_json(reg, edit)),
             Method::Post if !write_allowed(&req) => json_response_private(403, &json!({ "error": WRITE_REFUSED })),
             Method::Post if !json_body => json_response_private(415, &json!({ "error": "send the body as application/json" })),
             Method::Post if !edit.allow => json_response_private(403, &json!({ "error": "edit mode is off; start the server with --allow-edit to create spaces", "editable": false })),
-            Method::Post => match reg.create(str_field(&body, "name"), str_field(&body, "from")) {
-                Ok(space) => {
-                    proposals::log(&space.dir, PAGE, &format!("created the space {}{}", space.id, if str_field(&body, "from").is_empty() { String::new() } else { format!(" from {}", str_field(&body, "from")) }), "ontology.yaml");
-                    json_response_private(200, &json!({ "ok": true, "written": true, "space": space, "history": space.history, "summary": format!("Created the space {}", space.id), "spaces": spaces_json(&mut reg, edit) }))
+            Method::Post => {
+                // the folder is taken under the lock; writing it and starting its history happen without it
+                let made = lock(reg).plan_space(str_field(&body, "name"), str_field(&body, "from")).and_then(|plan| plan.make());
+                match made {
+                    Ok(space) => {
+                        let space = lock(reg).add_space(space);
+                        proposals::log(&space.dir, PAGE, &format!("created the space {}{}", space.id, if str_field(&body, "from").is_empty() { String::new() } else { format!(" from {}", str_field(&body, "from")) }), "ontology.yaml");
+                        json_response_private(200, &json!({ "ok": true, "written": true, "space": space, "history": space.history, "summary": format!("Created the space {}", space.id), "spaces": spaces_json(reg, edit) }))
+                    }
+                    Err(e) => json_response_private(400, &json!({ "error": e })),
                 }
-                Err(e) => json_response_private(400, &json!({ "error": e })),
-            },
+            }
             _ => json_response(405, &json!({ "error": "method not allowed" })),
         };
         let _ = req.respond(resp);
         return;
     }
 
-    // which space does this request mean?
-    let want = prefix_space.clone().or_else(|| params.get("space").cloned()).or_else(|| reg.default_id());
-    let Some(space_id) = want else {
-        let _ = req.respond(json_response(404, &json!({ "error": "no space yet: create one in the page (or start the server on an ontology folder)", "no_spaces": true })));
-        return;
+    // which space does this request mean? Found under the lock, worked on without it.
+    let (space_id, space, spaces_root, slot) = {
+        let mut r = lock(reg);
+        let want = prefix_space.clone().or_else(|| params.get("space").cloned()).or_else(|| r.default_id());
+        let Some(space_id) = want else {
+            let _ = req.respond(json_response(404, &json!({ "error": "no space yet: create one in the page (or start the server on an ontology folder)", "no_spaces": true })));
+            return;
+        };
+        let Some(space) = r.info(&space_id).cloned() else {
+            let _ = req.respond(json_response(404, &json!({ "error": format!("no space named '{}'", space_id), "spaces": r.spaces.keys().collect::<Vec<_>>() })));
+            return;
+        };
+        let slot = match r.slot(&space_id) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = req.respond(json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })));
+                return;
+            }
+        };
+        (space_id, space, r.root.clone(), slot)
     };
-    let Some(space) = reg.info(&space_id).cloned() else {
-        let _ = req.respond(json_response(404, &json!({ "error": format!("no space named '{}'", space_id), "spaces": reg.spaces.keys().collect::<Vec<_>>() })));
-        return;
+    let touched = || lock(reg).touched(&space_id);
+    // the space as its files are now, to read; `touched` when it was read again
+    let read = |slot: &Slot| {
+        let r = slot.read();
+        if matches!(r, Ok((_, true))) {
+            touched();
+        }
+        r.map(|(l, _)| l)
     };
     // shipped examples never take writes, whatever the flags say
     let base_edit = if space.builtin { EditConfig::default() } else { edit };
-    let spaces_root = reg.root.clone();
     // what the flags mean for this space (commit or not) asks git, so it is only worked out where it matters
     let space_edit = || if base_edit.allow { base_edit.for_space(&space.dir, &spaces_root) } else { base_edit };
 
@@ -1475,8 +1510,8 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             json_response_private(403, &json!({ "error": "edit mode is off; start the server with --allow-edit", "editable": false }))
         } else if what == "undo" {
             let cfg = space_edit();
-            match reg.get(&space_id) {
-                Ok(st) => {
+            match slot.write() {
+                Ok(mut st) => {
                     let out = edit::undo(&st.dir, cfg, &st.report, str_field(&body, "hash"), PAGE);
                     let mut j = out.to_json();
                     if out.written {
@@ -1491,9 +1526,12 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 Err(e) => json_response_private(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e) })),
             }
         } else {
+            // one change to the space's history at a time; readers go on meanwhile
+            let mut writer = slot.write().ok();
             let r = match what.as_str() {
                 "init" => match edit::init_space(&space.dir, &spaces_root, PAGE).as_str() {
                     "on" => Ok("History is on: every change from now on is saved as a commit".to_string()),
+                    edit::HISTORY_UNKNOWN => Err(edit::git_silent_save()),
                     other => Err(format!("history is {}", other)),
                 },
                 "commit" => edit::git_commit_all(&space.dir, str_field(&body, "message")).map(|h| format!("Committed {}", h)),
@@ -1507,7 +1545,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     proposals::log(&space.dir, PAGE, &s, "");
                     if what == "pull" {
                         // the files changed under us: read them again now rather than on the next request
-                        if let Ok(st) = reg.get(&space_id) {
+                        if let Some(st) = writer.as_mut() {
                             st.reload();
                         }
                     }
@@ -1516,19 +1554,24 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 Err(e) => json_response_private(400, &json!({ "error": e })),
             }
         };
-        reg.touched(&space_id);
+        touched();
         let _ = req.respond(resp);
         return;
     }
 
     if method == Method::Post && path == "/api/reload" {
-        reg.rescan();
-        reg.touched(&space_id);
-        let resp = match reg.get(&space_id) {
-            Ok(st) => {
-                st.reload();
-                json_response(200, &json!({ "ok": st.report.ok(), "stats": st.ont.stats(), "diagnostics": st.report.diags }))
-            }
+        // folders added or removed outside the server, then this space read again
+        let slot = {
+            let mut r = lock(reg);
+            r.rescan();
+            r.touched(&space_id);
+            r.slot(&space_id)
+        };
+        let resp = match slot.and_then(|slot| slot.write().map(|mut st| {
+            st.reload();
+            json!({ "ok": st.report.ok(), "stats": st.ont.stats(), "diagnostics": st.report.diags })
+        })) {
+            Ok(j) => json_response(200, &j),
             Err(e) => json_response(500, &json!({ "error": e.to_string() })),
         };
         let _ = req.respond(resp);
@@ -1538,16 +1581,16 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     // the People screen: names from this space, plus (on the page only) names from the other spaces
     // this server serves, never shipped examples
     if method == Method::Get && (path == "/api/people" || path == "/api/people/plan") {
-        let mut other: Vec<String> = if path == "/api/people" { reg.other_names(&space_id) } else { Vec::new() };
+        let mut other: Vec<String> = if path == "/api/people" { crate::spaces::other_names(reg, &space_id) } else { Vec::new() };
         let history_on = !space.builtin && space_edit().commit;
         let editable = base_edit.allow && !space.builtin;
-        let resp = match reg.get(&space_id) {
+        let resp = match read(&slot) {
             Ok(st) if path == "/api/people/plan" => match crate::people::rename_plan(&st.ont, params.get("from").map(|s| s.as_str()).unwrap_or(""), params.get("to").map(|s| s.as_str()).unwrap_or("")) {
                 Ok(p) => json_response_private(200, &json!({ "from": p.from, "to": p.to, "merge": p.merge, "counts": p.counts, "counts_words": p.counts_words(), "lossy": p.lossy, "files": p.files.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>() })),
                 Err(e) => json_response_private(400, &json!({ "error": e })),
             },
             Ok(st) => {
-                let d = people_derived(st, history_on);
+                let d = people_derived(&st, history_on);
                 let here: Vec<String> = d.people.iter().map(|p| crate::people::fold(&p.name)).collect();
                 other.retain(|n| !here.contains(&crate::people::fold(n)) && !d.people.iter().any(|p| p.also.iter().any(|a| crate::people::fold(a) == crate::people::fold(n))));
                 let mut j = d.to_json();
@@ -1558,12 +1601,12 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             }
             Err(e) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e) })),
         };
-        reg.touched(&space_id);
+        touched();
         let _ = req.respond(resp);
         return;
     }
 
-    let st = match reg.get(&space_id) {
+    let st = match read(&slot) {
         Ok(st) => st,
         Err(e) => {
             let _ = req.respond(json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })));
@@ -1571,20 +1614,26 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         }
     };
 
-    // writes: edit, create, delete, and propose_change through /api/tool
+    // writes: edit, create, delete, and propose_change through /api/tool. One writer per space at
+    // a time; requests that only read go on with the space as it was until the write lands.
     let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file");
     let is_write = as_tool
         || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people"))
         || (method == Method::Delete && path == "/api/file");
     if is_write {
+        drop(st);
         let resp = if !write_allowed(&req) {
             json_response_private(403, &json!({ "error": WRITE_REFUSED }))
         } else if method == Method::Post && !json_body {
             json_response_private(415, &json!({ "error": "send the body as application/json" }))
         } else {
-            mutate(st, space.builtin, space_edit(), &method, &path, &params, &body, as_tool)
+            let cfg = space_edit();
+            match slot.write() {
+                Ok(mut w) => mutate(&mut w, space.builtin, cfg, &method, &path, &params, &body, as_tool),
+                Err(e) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
+            }
         };
-        reg.touched(&space_id);
+        touched();
         let _ = req.respond(resp);
         return;
     }
@@ -1593,7 +1642,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     let mcp = McpServer::with_data(ont, st.data()).with_history(if space.builtin { None } else { Some(spaces_root.clone()) });
     let resp = match (method.clone(), path.as_str()) {
         (Method::Get, "/api/summary") => {
-            let mut j = overview(st, &space, root_s, single, space_edit());
+            let mut j = overview(&st, &space, root_s, single, space_edit());
             j["history"] = json!(if space.builtin { SHIPPED_HISTORY } else { edit::home(&st.dir, &spaces_root).word() });
             json_response(200, &j)
         }
@@ -1688,7 +1737,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             let home = edit::home(&st.dir, &spaces_root);
             let limit = params.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50);
             match home {
-                edit::Home::NoGit | edit::Home::Nowhere => json_response(200, &json!({ "history": home.word(), "commits": [], "total": 0 })),
+                edit::Home::NoGit | edit::Home::Nowhere | edit::Home::Unknown => json_response(200, &json!({ "history": home.word(), "commits": [], "total": 0 })),
                 _ => match edit::git_log(&st.dir, limit, params.get("file").map(|f| f.as_str())) {
                     Ok(mut j) => {
                         j["history"] = json!(home.word());
@@ -1729,14 +1778,15 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 json_response(200, &json!({ "same": true, "version": version }))
             } else {
                 let history_on = !space.builtin && space_edit().commit;
-                let git = if history_on { Some(crate::plane::git_changed(&st.dir)) } else { None };
+                let git = if history_on { crate::plane::git_changed(&st.dir) } else { None };
                 let props = proposals::list(&st.dir);
                 let activity = proposals::activity(&st.dir, 500);
                 let fp = format!("{:?}", st.fp);
                 let pending: Vec<String> = props.iter().filter(|p| p.status == "pending").map(|p| format!("{}|{}|", space_id, p.id)).collect();
-                let mut cache = ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner());
-                // a proposal that left pending, or another version of the files: dropped
-                cache.retain(|k, _| !k.starts_with(&format!("{}|", space_id)) || pending.iter().any(|p| k.starts_with(p) && k.ends_with(&fp)));
+                // a proposal that left pending, or another version of the files: dropped. The cache
+                // is held only to look up and to keep; a ghost is worked out without it, so planes of
+                // two spaces never wait for each other
+                ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !k.starts_with(&format!("{}|", space_id)) || pending.iter().any(|p| k.starts_with(p) && k.ends_with(&fp)));
                 let inp = crate::plane::Input {
                     ont,
                     report: &st.report,
@@ -1748,7 +1798,14 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     today: chrono::Local::now().date_naive(),
                     version,
                 };
-                let mut ghost = |p: &proposals::Proposal| cache.entry(format!("{}|{}|{}", space_id, p.id, fp)).or_insert_with(|| crate::plane::ghost(ont, &st.report, p)).clone();
+                let mut ghost = |p: &proposals::Proposal| {
+                    let key = format!("{}|{}|{}", space_id, p.id, fp);
+                    if let Some(g) = ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+                        return g.clone();
+                    }
+                    let g = crate::plane::ghost(ont, &st.report, p);
+                    ctx.ghosts.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(g).clone()
+                };
                 json_response(200, &crate::plane::plane(&inp, &mut ghost))
             }
         }
@@ -1790,7 +1847,7 @@ fn host_only(h: &str) -> &str {
     h.rsplit_once(':').map(|(a, _)| a).unwrap_or(h)
 }
 
-/// `POST /mcp`: the same `Hub` the stdio server runs, one body at a time, so
+/// `POST /mcp`: the same `Hub` the stdio server runs, so
 /// `initialize`, `tools/list` and `tools/call` (with `space`, and with
 /// `--allow-edit` deciding whether proposals are written) answer identically.
 /// `/s/<id>/mcp` serves that one space, like `lorefile mcp --space <id>`.
@@ -1809,23 +1866,27 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Ok(m) => m,
         Err(e) => return json_response(400, &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {}", e) } })),
     };
-    let mut reg = reg.lock().unwrap_or_else(|e| e.into_inner());
     let guest = matches!(who, Caller::Connection(_));
     let only = match space {
         None => None,
-        Some(id) => match reg.resolve(Some(id)) {
-            Ok(s) => Some(s),
-            Err(_) => {
-                // a space created since the server started: look again before giving up
-                reg.rescan();
-                match reg.resolve(Some(id)) {
-                    Ok(s) => Some(s),
-                    // the owner is told which spaces there are; a connection is not
-                    Err(_) if guest => return json_response(404, &json!({ "error": format!("no space named '{}'", id) })),
-                    Err(e) => return json_response(404, &json!({ "error": e })),
+        Some(id) => {
+            // (the lock is let go before a second look takes it again)
+            let found = lock(reg).resolve(Some(id));
+            match found {
+                Ok(s) => Some(s),
+                Err(_) => {
+                    // a space created since the server started: look again before giving up
+                    let mut r = lock(reg);
+                    r.rescan();
+                    match r.resolve(Some(id)) {
+                        Ok(s) => Some(s),
+                        // the owner is told which spaces there are; a connection is not
+                        Err(_) if guest => return json_response(404, &json!({ "error": format!("no space named '{}'", id) })),
+                        Err(e) => return json_response(404, &json!({ "error": e })),
+                    }
                 }
             }
-        },
+        }
     };
     let (can_propose, via) = match who {
         Caller::Owner => (true, crate::mcp::VIA.to_string()),
@@ -1836,7 +1897,8 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Connection(g) if !g.direct => EditConfig { allow: false, commit: false, ..ctx.edit },
         _ => ctx.edit,
     };
-    let mut hub = Hub { reg: &mut reg, edit, only, can_propose, via, guest, link_base };
+    // the hub holds the registry only to find a space, never while a tool runs
+    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base };
     match hub.handle_body(&msg) {
         Some(reply) => json_response(200, &reply),
         // notifications only: accepted, nothing to answer

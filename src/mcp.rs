@@ -19,7 +19,7 @@ use serde_json::{json, Value as Json};
 use std::cell::Cell;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use regex::Regex;
 
 const PROTOCOL: &str = "2025-06-18";
@@ -968,10 +968,12 @@ impl<'a> Server<'a> {
 
 /// One MCP server, many spaces. Each request names its space (or gets the
 /// implied one) and is answered by a `Server` built on that space's state.
-/// Stdio owns its registry; `serve` lends the one behind its lock, so both
-/// transports answer through the same code.
+/// Both transports answer through the same code: stdio with a registry of its
+/// own, `serve` with the one all its requests share. The registry's lock is
+/// held only to find a space; the tool then runs on the space's state (an
+/// `Arc`) with no lock held, and a propose tool takes the space for writing.
 pub struct Hub<'r> {
-    pub reg: &'r mut Registry,
+    pub reg: &'r Mutex<Registry>,
     pub edit: EditConfig,
     /// `--space` (or `/s/<id>/mcp` over HTTP): serve one space only, and hide the `space` argument.
     pub only: Option<String>,
@@ -1000,12 +1002,21 @@ impl Hub<'_> {
         }
     }
 
+    fn reg(&self) -> MutexGuard<'_, Registry> {
+        self.reg.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The flags as they apply to one space: shipped ones never take writes,
     /// and commits follow the space's history (see `EditConfig::for_space`).
+    /// That asks git, so it runs with the registry let go.
     fn edit_for(&self, id: &str) -> EditConfig {
-        match self.reg.info(id) {
+        let (space, root) = {
+            let r = self.reg();
+            (r.info(id).cloned(), r.root.clone())
+        };
+        match space {
             Some(s) if s.builtin => EditConfig::default(),
-            Some(s) if self.edit.allow => self.edit.for_space(&s.dir, &self.reg.root),
+            Some(s) if self.edit.allow => self.edit.for_space(&s.dir, &root),
             _ => self.edit,
         }
     }
@@ -1013,14 +1024,14 @@ impl Hub<'_> {
     fn pick(&self, want: Option<&str>) -> Result<String, String> {
         match &self.only {
             Some(o) => Ok(o.clone()),
-            None => self.reg.resolve(want),
+            None => self.reg().resolve(want),
         }
     }
 
     /// `spaces`: every space, or only the one this server serves (`--space`, `/s/<id>/mcp`).
     /// A guest is not told the folders they live in.
     fn spaces_text(&mut self) -> String {
-        let mut list = self.reg.summaries();
+        let mut list = crate::spaces::summaries(self.reg);
         if let Some(o) = &self.only {
             list.retain(|s| s["id"].as_str() == Some(o.as_str()));
         }
@@ -1031,11 +1042,12 @@ impl Hub<'_> {
                 }
             }
         }
-        let mut j = if self.guest { json!({ "spaces": list }) } else { json!({ "root": self.reg.root.display().to_string(), "spaces": list }) };
+        let r = self.reg();
+        let mut j = if self.guest { json!({ "spaces": list }) } else { json!({ "root": r.root.display().to_string(), "spaces": list }) };
         match &self.only {
             Some(o) => j["implied"] = json!(o),
             None => {
-                if let Some(d) = self.reg.default_id() {
+                if let Some(d) = r.default_id() {
                     j["implied"] = json!(d);
                 }
             }
@@ -1044,14 +1056,16 @@ impl Hub<'_> {
     }
 
     fn instructions(&self) -> String {
-        let mine = self.reg.user_spaces();
-        let shipped = self.reg.spaces.len() - mine.len();
+        let r = self.reg();
+        let mine = r.user_spaces();
+        let shipped = r.spaces.len() - mine.len();
         let scope = match (&self.only, mine.len()) {
             (Some(o), _) => format!("This Lorefile server holds one ontology space, '{}'.", o),
             (None, 0) => format!("This Lorefile server holds no space of the user's own yet, only {} shipped examples (ids start with @). Name one with `space`, e.g. \"@supply-chain\".", shipped),
             (None, 1) => format!("This Lorefile server holds the ontology space '{}'{}. Tools default to it; pass `space` to look at a shipped example (ids start with @).", mine[0].id, if shipped > 0 { format!(" plus {} shipped examples", shipped) } else { String::new() }),
             (None, n) => format!("This Lorefile server holds {} ontology spaces: {}. Every tool takes `space`; ask the user which business or brand they mean when it is not obvious, or call `spaces`.", n, mine.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", ")),
         };
+        drop(r);
         if !self.can_propose {
             return format!(
                 "{} Call `summary` first to learn the vocabulary. Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental) are shown side by side, never added. {}",
@@ -1073,7 +1087,7 @@ impl Hub<'_> {
     fn split_uri(&self, uri: &str) -> Option<(String, String)> {
         let rest = uri.strip_prefix("ontology://")?;
         let (first, tail) = rest.split_once('/').unwrap_or((rest, ""));
-        if self.reg.spaces.contains_key(first) {
+        if self.reg().spaces.contains_key(first) {
             // a server for one space reads that space only
             if self.only.as_deref().map(|o| o != first).unwrap_or(false) {
                 return None;
@@ -1084,24 +1098,43 @@ impl Hub<'_> {
         Some((id, uri.to_string()))
     }
 
-    fn with_space<T>(&mut self, id: &str, f: impl FnOnce(&Server<'_>) -> T) -> Result<T, String> {
+    /// Run `f` on a `Server` built on one space. A tool that may write (`write`) takes the space
+    /// for writing, one writer per space at a time, and leaves the saved state for the requests
+    /// after; any other reads the space as it is with no lock held.
+    fn with_space<T>(&mut self, id: &str, write: bool, f: impl FnOnce(&Server<'_>) -> T) -> Result<T, String> {
         let edit = self.edit_for(id);
-        let history = match self.reg.info(id) {
-            Some(s) if !s.builtin => Some(self.reg.root.clone()),
-            _ => None,
+        let (history, slot) = {
+            let mut r = self.reg();
+            let history = match r.info(id) {
+                Some(s) if !s.builtin => Some(r.root.clone()),
+                _ => None,
+            };
+            (history, r.slot(id).map_err(|e| format!("{:#}", e))?)
         };
-        let l = self.reg.get(id).map_err(|e| format!("{:#}", e))?;
         let link = self.link_base.as_ref().map(|b| format!("{}/s/{}/", b.trim_end_matches('/'), id));
-        let srv = Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(&self.via).with_guest(self.guest).with_link(link);
-        let out = f(&srv);
-        let reload = srv.reload_needed.get();
-        let saved = srv.saved.take();
-        drop(srv);
-        if reload {
-            l.take_saved(saved);
-            self.reg.touched(id);
+        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, link: Option<String>) -> Server<'l> {
+            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_link(link)
         }
-        Ok(out)
+        if write {
+            let mut w = slot.write().map_err(|e| format!("{:#}", e))?;
+            let (out, reload, saved) = {
+                let srv = build(&w, edit, history, &self.via, self.guest, link);
+                let out = f(&srv);
+                (out, srv.reload_needed.get(), srv.saved.take())
+            };
+            if reload {
+                w.take_saved(saved);
+                drop(w);
+                self.reg().touched(id);
+            }
+            return Ok(out);
+        }
+        let (l, reread) = slot.read().map_err(|e| format!("{:#}", e))?;
+        if reread {
+            self.reg().touched(id);
+        }
+        let srv = build(&l, edit, history, &self.via, self.guest, link);
+        Ok(f(&srv))
     }
 
     pub fn handle(&mut self, msg: &Json) -> Option<Json> {
@@ -1129,8 +1162,11 @@ impl Hub<'_> {
             }
             "ping" => ok(json!({})),
             "tools/list" => {
-                self.reg.rescan();
-                let mut tools = tool_definitions_for(self.reg, self.only.as_deref());
+                let mut tools = {
+                    let mut r = self.reg();
+                    r.rescan();
+                    tool_definitions_for(&r, self.only.as_deref())
+                };
                 if !self.can_propose {
                     if let Some(a) = tools.as_array_mut() {
                         a.retain(|t| !PROPOSE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
@@ -1155,21 +1191,22 @@ impl Hub<'_> {
                     Ok(s) => s,
                     Err(_) => {
                         // a space created since this server started: look again before giving up
-                        self.reg.rescan();
+                        self.reg().rescan();
                         match self.pick(want.as_deref()) {
                             Ok(s) => s,
                             Err(e) => return ok(Server::text(e, true)),
                         }
                     }
                 };
-                if PROPOSE_TOOLS.contains(&name) && self.reg.info(&space).map(|s| s.builtin).unwrap_or(false) {
+                if PROPOSE_TOOLS.contains(&name) && self.reg().info(&space).map(|s| s.builtin).unwrap_or(false) {
                     return ok(Server::text(format!("{} is a shipped example and stays read-only. Create a space of your own (or copy the example) and propose the change there.", space), true));
                 }
-                match self.with_space(&space, |srv| srv.call_tool(name, &args)) {
+                match self.with_space(&space, PROPOSE_TOOLS.contains(&name), |srv| srv.call_tool(name, &args)) {
                     Ok(mut r) => {
                         // a miss in the implied space: say where we looked and where else to look
-                        if want.is_none() && self.reg.spaces.len() > 1 && r["isError"].as_bool().unwrap_or(false) {
-                            let others: Vec<&str> = self.reg.spaces.keys().filter(|k| **k != space).map(|k| k.as_str()).collect();
+                        let reg = self.reg();
+                        if want.is_none() && reg.spaces.len() > 1 && r["isError"].as_bool().unwrap_or(false) {
+                            let others: Vec<&str> = reg.spaces.keys().filter(|k| **k != space).map(|k| k.as_str()).collect();
                             if let Some(t) = r["content"][0]["text"].as_str() {
                                 let hint = format!("{}\n(looked in the space `{}`, the default here; other spaces: {}. Pass `space` to look elsewhere.)", t, space, others.join(", "));
                                 r["content"][0]["text"] = json!(hint);
@@ -1182,16 +1219,16 @@ impl Hub<'_> {
             }
             "resources/list" => {
                 // the user's spaces, or the shipped ones when there are none of theirs
-                let mut ids: Vec<String> = self.reg.user_spaces().iter().map(|s| s.id.clone()).collect();
+                let mut ids: Vec<String> = self.reg().user_spaces().iter().map(|s| s.id.clone()).collect();
                 if let Some(o) = &self.only {
                     ids = vec![o.clone()];
                 } else if ids.is_empty() {
-                    ids = self.reg.spaces.keys().cloned().collect();
+                    ids = self.reg().spaces.keys().cloned().collect();
                 }
                 let prefix = ids.len() > 1;
                 let mut all = Vec::new();
                 for sid in ids {
-                    if let Ok(list) = self.with_space(&sid, |srv| srv.resources()) {
+                    if let Ok(list) = self.with_space(&sid, false, |srv| srv.resources()) {
                         for mut r in list.as_array().cloned().unwrap_or_default() {
                             if prefix {
                                 let uri = r["uri"].as_str().unwrap_or("").replace("ontology://", &format!("ontology://{}/", sid));
@@ -1212,7 +1249,7 @@ impl Hub<'_> {
             "resources/read" => {
                 let uri = params.get("uri").and_then(|u| u.as_str()).unwrap_or("");
                 let Some((space, inner)) = self.split_uri(uri) else { return err(-32002, format!("resource not found: {}", uri)) };
-                match self.with_space(&space, |srv| srv.read_resource(&inner)) {
+                match self.with_space(&space, false, |srv| srv.read_resource(&inner)) {
                     Ok(Some((mime, text))) => ok(json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })),
                     Ok(None) => err(-32002, format!("resource not found: {}", uri)),
                     Err(e) => err(-32002, e),
@@ -1225,7 +1262,7 @@ impl Hub<'_> {
     }
 }
 
-pub fn run_stdio(mut reg: Registry, edit: EditConfig, only: Option<String>) -> Result<()> {
+pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>) -> Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -1242,7 +1279,8 @@ pub fn run_stdio(mut reg: Registry, edit: EditConfig, only: Option<String>) -> R
         only.as_ref().map(|o| format!(", serving only {}", o)).unwrap_or_default(),
         if edit.allow { ", edit mode on" } else { "" }
     );
-    let mut hub = Hub { reg: &mut reg, edit, only, can_propose: true, via: VIA.to_string(), guest: false, link_base: None };
+    let reg = Mutex::new(reg);
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, via: VIA.to_string(), guest: false, link_base: None };
     for line in stdin.lock().lines() {
         let line = match line {
             Ok(l) => l,

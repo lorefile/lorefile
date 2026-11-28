@@ -22,7 +22,8 @@ use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "duckdb")]
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 mod builtin {
     include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
@@ -48,19 +49,17 @@ pub struct Space {
     pub builtin: bool,
     /// `space` (yours), `example` or `pack`.
     pub group: String,
-    /// Filled lazily from the manifest: title, description, counts, validity.
+    /// The picker's line when the space does not load (title, the error), kept until it changes
+    /// or the server looks again. A space that loads has its line on its `Loaded`.
     #[serde(flatten)]
     pub stats: Option<Json>,
     /// Set when the space was just created: `on`, or why history is off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<String>,
-    /// The people its owner fields and grades name, worked out with the stats: the page's owner
-    /// picker suggests them in the other spaces (never shipped ones). Dropped with the stats.
-    #[serde(skip)]
-    pub owners: Option<Vec<String>>,
 }
 
-/// One compiled space plus its DuckDB, when that feature is on.
+/// One compiled space plus its DuckDB, when that feature is on. Requests share it as an
+/// `Arc` and read it with no lock held; a save makes a new one (`Writer`), never changes this.
 pub struct Loaded {
     pub dir: PathBuf,
     pub ont: Ontology,
@@ -70,38 +69,39 @@ pub struct Loaded {
     /// The space's DuckDB, opened by the first request that asks a question of the rows (not
     /// when the space loads: a load, or the reload after a save, opens no database nobody uses).
     #[cfg(feature = "duckdb")]
-    db: std::cell::OnceCell<Arc<Db>>,
+    db: OnceLock<Arc<Db>>,
     /// Opening DuckDB failed once (and said so): each request after opens its own.
     #[cfg(feature = "duckdb")]
-    db_failed: std::cell::Cell<bool>,
+    db_failed: AtomicBool,
     with_db: bool,
+    /// The picker's line (title, counts, validity) and the owner names, worked out once for
+    /// this state of the space: a save or a change on disk makes a new `Loaded`.
+    stats: OnceLock<Json>,
+    owners: OnceLock<Vec<String>>,
 }
 
 impl Loaded {
     pub fn open(dir: &Path, with_db: bool) -> Result<Loaded> {
+        // the files as they were before reading them: a change made while they are read is seen next time
+        let fp = fingerprint(dir);
         let (ont, report) = load_ontology(dir)?;
-        Ok(Loaded {
+        Ok(Loaded::of(dir, ont, report, fp, with_db))
+    }
+
+    fn of(dir: &Path, ont: Ontology, report: Report, fp: Fingerprint, with_db: bool) -> Loaded {
+        Loaded {
             dir: dir.to_path_buf(),
-            fp: fingerprint(dir),
+            fp,
             ont,
             report,
             #[cfg(feature = "duckdb")]
-            db: std::cell::OnceCell::new(),
+            db: OnceLock::new(),
             #[cfg(feature = "duckdb")]
-            db_failed: std::cell::Cell::new(false),
+            db_failed: AtomicBool::new(false),
             with_db,
-        })
-    }
-
-    /// Re-read the folder if any YAML file changed since it was loaded: the
-    /// page, an agent over MCP, git and a text editor all write the same files.
-    pub fn refresh(&mut self) -> bool {
-        let now = fingerprint(&self.dir);
-        if now == self.fp {
-            return false;
+            stats: OnceLock::new(),
+            owners: OnceLock::new(),
         }
-        self.reload();
-        true
     }
 
     pub fn data(&self) -> DataLayer<'_> {
@@ -110,36 +110,145 @@ impl Loaded {
             if let Some(db) = self.db.get() {
                 return DataLayer::with_db(&self.ont, db.clone());
             }
-            if !self.db_failed.get() {
+            if !self.db_failed.load(Ordering::Relaxed) {
                 return DataLayer::sharing(&self.ont, crate::data::Shared { db: &self.db, failed: &self.db_failed, dir: &self.dir });
             }
         }
         DataLayer::new(&self.ont)
     }
 
+    /// After a written save: the space its check compiled (`Outcome::state`) as the new state,
+    /// which is what reading the files again would give; with none, the files read again.
+    fn saved(&self, saved: Option<crate::edit::Kept>) -> Result<Loaded> {
+        let Some(kept) = saved else { return Loaded::open(&self.dir, self.with_db) };
+        let (ont, report) = *kept.0;
+        Ok(Loaded::of(&self.dir, ont, report, fingerprint(&self.dir), self.with_db))
+    }
+
+    /// The picker's line for this space: title, description, counts and validity.
+    pub fn stats(&self) -> &Json {
+        self.stats.get_or_init(|| stats_json(&self.ont, &self.report))
+    }
+
+    /// The people its owner fields and grades name (never agents): the page's owner picker
+    /// suggests them in the other spaces.
+    pub fn owners(&self) -> &[String] {
+        self.owners.get_or_init(|| owner_names(&self.ont))
+    }
+}
+
+/// One space's place in the registry: the state requests share, and the one-writer-at-a-time lock.
+///
+/// The registry's own lock is held only to find a space's slot. A request then takes the space
+/// out as an `Arc` (`read`) and works on it with no lock held, git included, so a slow request
+/// never holds up another one or another space. A save takes the slot for writing (`write`): one
+/// writer per space at a time, and while it works readers go on with the space as it was until
+/// the save publishes the new state.
+pub struct Slot {
+    dir: PathBuf,
+    with_db: bool,
+    kept: Mutex<Option<Arc<Loaded>>>,
+    one: Mutex<()>,
+}
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Slot {
+    fn new(dir: &Path, with_db: bool) -> Slot {
+        Slot { dir: dir.to_path_buf(), with_db, kept: Mutex::new(None), one: Mutex::new(()) }
+    }
+
+    /// The state as last read or saved, if there is one; nothing is read.
+    pub fn kept(&self) -> Option<Arc<Loaded>> {
+        locked(&self.kept).clone()
+    }
+
+    fn publish(&self, l: Loaded) -> Arc<Loaded> {
+        let a = Arc::new(l);
+        *locked(&self.kept) = Some(a.clone());
+        a
+    }
+
+    /// Read the files again with the writer's lock held (`_one`), unless what is kept already
+    /// matches them. A failed read keeps the old state, as a reload always has.
+    fn reread(&self, _one: &MutexGuard<'_, ()>) -> Result<(Arc<Loaded>, bool)> {
+        let now = fingerprint(&self.dir);
+        let kept = self.kept();
+        if let Some(l) = &kept {
+            if l.fp == now {
+                return Ok((l.clone(), false));
+            }
+        }
+        match (Loaded::open(&self.dir, self.with_db), kept) {
+            (Ok(l), _) => Ok((self.publish(l), true)),
+            (Err(e), None) => Err(e),
+            (Err(e), Some(old)) => {
+                eprintln!("warn  reload of {} failed: {:#}", self.dir.display(), e);
+                Ok((old, false))
+            }
+        }
+    }
+
+    /// The space as its files are now, to read: what is kept when nothing changed on disk since,
+    /// else read again (`true`: it was). While a save is under way, the space as it was until the
+    /// save lands, never a half-written folder.
+    pub fn read(&self) -> Result<(Arc<Loaded>, bool)> {
+        let kept = self.kept();
+        if let Some(l) = &kept {
+            if l.fp == fingerprint(&self.dir) {
+                return Ok((l.clone(), false));
+            }
+        }
+        let one = match (self.one.try_lock(), kept) {
+            (Ok(g), _) => g,
+            (Err(TryLockError::Poisoned(p)), _) => p.into_inner(),
+            (Err(TryLockError::WouldBlock), Some(l)) => return Ok((l, false)),
+            // never read yet: wait for whoever is reading it, then use what they read
+            (Err(TryLockError::WouldBlock), None) => locked(&self.one),
+        };
+        self.reread(&one)
+    }
+
+    /// The space taken for writing: one writer per space at a time, on the state as the files are now.
+    pub fn write(&self) -> Result<Writer<'_>> {
+        let one = locked(&self.one);
+        let (st, _) = self.reread(&one)?;
+        Ok(Writer { slot: self, _one: one, st })
+    }
+}
+
+/// A space taken for writing (`Slot::write`). It reads like the `Loaded` it holds; a save or a
+/// reload publishes a new state for the requests after, and readers that started before keep theirs.
+pub struct Writer<'a> {
+    slot: &'a Slot,
+    _one: MutexGuard<'a, ()>,
+    st: Arc<Loaded>,
+}
+
+impl std::ops::Deref for Writer<'_> {
+    type Target = Loaded;
+    fn deref(&self) -> &Loaded {
+        &self.st
+    }
+}
+
+impl Writer<'_> {
     /// After a written save: take the space its check compiled (`Outcome::state`) as the new
     /// state, which is what reading the files again would give; with none, read them again.
     pub fn take_saved(&mut self, saved: Option<crate::edit::Kept>) {
-        let Some(kept) = saved else { return self.reload() };
-        let (ont, report) = *kept.0;
-        *self = Loaded {
-            dir: self.dir.clone(),
-            fp: fingerprint(&self.dir),
-            ont,
-            report,
-            #[cfg(feature = "duckdb")]
-            db: std::cell::OnceCell::new(),
-            #[cfg(feature = "duckdb")]
-            db_failed: std::cell::Cell::new(false),
-            with_db: self.with_db,
-        };
+        match self.st.saved(saved) {
+            Ok(l) => self.st = self.slot.publish(l),
+            Err(e) => eprintln!("warn  reload of {} failed: {:#}", self.st.dir.display(), e),
+        }
     }
 
     /// Re-read the folder after a write. Keeps the old state if the reload fails.
     pub fn reload(&mut self) {
-        match Loaded::open(&self.dir, self.with_db) {
-            Ok(l) => *self = l,
-            Err(e) => eprintln!("warn  reload of {} failed: {:#}", self.dir.display(), e),
+        match Loaded::open(&self.st.dir, self.st.with_db) {
+            Ok(l) => self.st = self.slot.publish(l),
+            Err(e) => eprintln!("warn  reload of {} failed: {:#}", self.st.dir.display(), e),
         }
     }
 }
@@ -151,7 +260,7 @@ pub struct Registry {
     pub spaces: IndexMap<String, Space>,
     /// Where shipped examples were written, if they were.
     pub examples_dir: Option<PathBuf>,
-    loaded: HashMap<String, Loaded>,
+    loaded: HashMap<String, Arc<Slot>>,
     with_db: bool,
 }
 
@@ -242,7 +351,7 @@ fn extract_builtin(dest: &Path) -> Result<Vec<Space>> {
     }
     Ok(seen
         .into_iter()
-        .map(|(name, group)| Space { id: format!("@{}", name), name: name.clone(), dir: dest.join(&name), builtin: true, group, stats: None, history: None, owners: None })
+        .map(|(name, group)| Space { id: format!("@{}", name), name: name.clone(), dir: dest.join(&name), builtin: true, group, stats: None, history: None })
         .collect())
 }
 
@@ -293,7 +402,7 @@ impl Registry {
         if self.single {
             let name = self.root.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_else(|| "ontology".into());
             let id = { let s = slug(&name); if s.is_empty() { "ontology".to_string() } else { s } };
-            found.push(Space { id, name, dir: self.root.clone(), builtin: false, group: "space".into(), stats: None, history: None, owners: None });
+            found.push(Space { id, name, dir: self.root.clone(), builtin: false, group: "space".into(), stats: None, history: None });
         } else if let Ok(rd) = std::fs::read_dir(&self.root) {
             let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
             dirs.sort();
@@ -302,7 +411,7 @@ impl Registry {
                 if name.starts_with('.') || !has_manifest(&d) {
                     continue;
                 }
-                found.push(Space { id: name.clone(), name, dir: d, builtin: false, group: "space".into(), stats: None, history: None, owners: None });
+                found.push(Space { id: name.clone(), name, dir: d, builtin: false, group: "space".into(), stats: None, history: None });
             }
         }
         // user spaces first, shipped ones after
@@ -357,99 +466,76 @@ impl Registry {
         self.spaces.keys().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")
     }
 
-    /// The compiled space, loaded on first use.
-    pub fn get(&mut self, id: &str) -> Result<&mut Loaded> {
-        let space = self.spaces.get(id).ok_or_else(|| anyhow!("no space named '{}'", id))?.clone();
-        if !self.loaded.contains_key(id) {
-            let l = Loaded::open(&space.dir, self.with_db)?;
-            self.loaded.insert(id.to_string(), l);
-        }
-        let l = self.loaded.get_mut(id).unwrap();
-        if l.refresh() {
-            if let Some(s) = self.spaces.get_mut(id) {
-                s.stats = None;
-                s.owners = None;
-            }
+    /// The compiled space as its files are now, loaded on first use.
+    pub fn get(&mut self, id: &str) -> Result<Arc<Loaded>> {
+        let slot = self.slot(id)?;
+        let (l, reread) = slot.read()?;
+        if reread {
+            self.touched(id);
         }
         Ok(l)
     }
 
-    /// Drop the cached stats of one space (after a write).
+    /// A space's slot, made on first use: hold the registry's lock for this only, then read or
+    /// write the space through the slot with the lock let go.
+    pub fn slot(&mut self, id: &str) -> Result<Arc<Slot>> {
+        let space = self.spaces.get(id).ok_or_else(|| anyhow!("no space named '{}'", id))?;
+        let with_db = self.with_db;
+        Ok(self.loaded.entry(id.to_string()).or_insert_with(|| Arc::new(Slot::new(&space.dir, with_db))).clone())
+    }
+
+    /// Drop what is kept about one space beside its state (after a write, or when it was read again).
     pub fn touched(&mut self, id: &str) {
         if let Some(s) = self.spaces.get_mut(id) {
             s.stats = None;
-            s.owners = None;
         }
     }
 
-    /// Names from the other spaces of yours this server serves, for the page's owner picker: up
-    /// to 200, worked out once per space (with its stats) and kept until the space changes.
-    pub fn other_names(&mut self, except: &str) -> Vec<String> {
-        let ids: Vec<String> = self.spaces.values().filter(|s| !s.builtin && s.id != except).map(|s| s.id.clone()).collect();
-        let mut out: Vec<String> = Vec::new();
-        for id in ids {
-            if self.spaces[&id].owners.is_none() {
-                // what is loaded to work this out is kept: the next request for that space uses it
-                let _ = self.keep_loaded(&id);
-                let names = self.loaded.get(&id).map(|l| owner_names(&l.ont)).unwrap_or_default();
-                self.spaces.get_mut(&id).unwrap().owners = Some(names);
-            }
-            // an address can't be a new owner anywhere else: names only
-            for n in self.spaces[&id].owners.clone().unwrap_or_default().into_iter().filter(|n| !n.contains('@')) {
-                if out.len() < 200 && !out.iter().any(|x| crate::people::fold(x) == crate::people::fold(&n)) {
-                    out.push(n);
-                }
-            }
-        }
-        out
-    }
-
-    /// Load a space that is not loaded yet and keep it. A space loaded earlier is used as it is,
-    /// as before. The error is the load's, in words.
-    fn keep_loaded(&mut self, id: &str) -> Result<(), String> {
-        if self.loaded.contains_key(id) {
-            return Ok(());
-        }
-        let l = Loaded::open(&self.spaces[id].dir, self.with_db).map_err(|e| e.to_string())?;
-        self.loaded.insert(id.to_string(), l);
-        Ok(())
-    }
-
-    /// Every space with its manifest title, counts and validity, for the picker.
-    pub fn summaries(&mut self) -> Vec<Json> {
+    /// Every space with the slot to read its line from; `None` when the space did not load and that is kept.
+    fn picker_todo(&mut self) -> Vec<(Space, Option<Arc<Slot>>)> {
         let ids: Vec<String> = self.spaces.keys().cloned().collect();
-        let mut out = Vec::new();
-        for id in ids {
-            if self.spaces[&id].stats.is_none() {
-                let builtin = self.spaces[&id].builtin;
-                // the space loaded to count it is kept, so the page's next request does not load it again
-                let failed = self.keep_loaded(&id).err();
-                let (stats, names) = match (self.loaded.get(&id), failed) {
-                    (Some(l), _) => (Some(stats_json(&l.ont, &l.report)), (!builtin).then(|| owner_names(&l.ont))),
-                    (None, e) => (Some(json!({ "title": self.spaces[&id].name, "description": "", "types": 0, "rules": 0, "ok": false, "error": e.unwrap_or_default() })), None),
-                };
-                let sp = self.spaces.get_mut(&id).unwrap();
-                sp.stats = stats;
-                if names.is_some() {
-                    sp.owners = names;
-                }
+        ids.into_iter()
+            .map(|id| {
+                let space = self.spaces[&id].clone();
+                let slot = if space.stats.is_some() { None } else { self.slot(&id).ok() };
+                (space, slot)
+            })
+            .collect()
+    }
+
+    /// Keep the lines of spaces that did not load, so the next request does not try again.
+    fn keep_errors(&mut self, errors: Vec<(String, Json)>) {
+        for (id, e) in errors {
+            if let Some(s) = self.spaces.get_mut(&id) {
+                s.stats = Some(e);
             }
-            let s = &self.spaces[&id];
-            let mut j = json!({ "id": s.id, "name": s.name, "dir": s.dir.display().to_string(), "builtin": s.builtin, "group": s.group });
-            if let Some(Json::Object(st)) = &s.stats {
-                for (k, v) in st {
-                    j[k] = v.clone();
-                }
-            }
-            out.push(j);
         }
+    }
+
+    /// Every space with its manifest title, counts and validity, for the picker. A server uses
+    /// `spaces::summaries`, which holds its registry's lock only to look up.
+    #[cfg(test)]
+    pub fn summaries(&mut self) -> Vec<Json> {
+        let (out, errors) = picker_lines(self.picker_todo());
+        self.keep_errors(errors);
         out
     }
 
     /// Create a space folder under the root. `from` is `blank`, `starter`, or
     /// the id of a space to copy (a shipped example, or one of yours). The new
-    /// folder starts its own git history when it can (`Space::history` says).
+    /// folder starts its own git history when it can (`Space::history` says). A server runs the
+    /// three steps itself, holding its registry's lock for the first and the last only.
+    #[cfg(test)]
     pub fn create(&mut self, name: &str, from: &str) -> Result<Space, String> {
+        let plan = self.plan_space(name, from)?;
+        let space = plan.make()?;
+        Ok(self.add_space(space))
+    }
+
+    /// The first step of `create`, with the registry: check the name, find what to copy, and
+    /// take the folder so no other request makes the same one. `NewSpace::make` then writes it
+    /// and starts its history with the registry let go, and `add_space` lists it.
+    pub fn plan_space(&mut self, name: &str, from: &str) -> Result<NewSpace, String> {
         if self.single {
             return Err(format!(
                 "this server was started on one ontology folder ({}). To hold several spaces, start it on a folder that contains them: lorefile serve --dir ./spaces",
@@ -463,18 +549,59 @@ impl Registry {
         if self.spaces.contains_key(&id) || self.root.join(&id).exists() {
             return Err(format!("a space called '{}' already exists", id));
         }
-        let dir = self.root.join(&id);
-        let result = match from {
-            "" | "blank" => write_blank(&dir, &id, name.trim()),
-            "starter" => write_starter(&dir).and_then(|_| rename_manifest(&dir, &id, name.trim())),
-            other => match self.spaces.get(other).cloned() {
-                // a copy is a new place: nobody has stood behind its definitions there, so trust.yaml stays behind
-                Some(src) => copy_tree(&src.dir, &dir).and_then(|_| rename_manifest(&dir, &id, name.trim())).map(|_| {
-                    let _ = std::fs::remove_file(dir.join(crate::trust::FILE));
-                    let _ = std::fs::remove_file(dir.join("trust.yml"));
-                }),
-                None => Err(anyhow!("nothing to copy: no space named '{}'", other)),
+        let source = match from {
+            "" | "blank" => Source::Blank,
+            "starter" => Source::Starter,
+            other => match self.spaces.get(other) {
+                Some(src) => Source::Copy(src.dir.clone()),
+                None => return Err(format!("nothing to copy: no space named '{}'", other)),
             },
+        };
+        let dir = self.root.join(&id);
+        // the folder is the reservation: a second request for the same name finds it there
+        if let Err(e) = std::fs::create_dir(&dir) {
+            return Err(if e.kind() == std::io::ErrorKind::AlreadyExists { format!("a space called '{}' already exists", id) } else { format!("creating {}: {}", dir.display(), e) });
+        }
+        Ok(NewSpace { id, title: name.trim().to_string(), dir, source, root: self.root.clone() })
+    }
+
+    /// List a space `NewSpace::make` made, after the other spaces of yours.
+    pub fn add_space(&mut self, space: Space) -> Space {
+        let at = self.user_spaces().len();
+        self.spaces.shift_insert(at, space.id.clone(), space.clone());
+        space
+    }
+}
+
+/// What a new space starts from.
+enum Source {
+    Blank,
+    Starter,
+    Copy(PathBuf),
+}
+
+/// A space being created: its folder is taken; `make` fills it.
+pub struct NewSpace {
+    id: String,
+    title: String,
+    dir: PathBuf,
+    source: Source,
+    root: PathBuf,
+}
+
+impl NewSpace {
+    /// Write the files, compile them once, and start the space's history. On any failure the
+    /// folder is removed again.
+    pub fn make(self) -> Result<Space, String> {
+        let NewSpace { id, title, dir, source, root } = self;
+        let result = match &source {
+            Source::Blank => write_blank(&dir, &id, &title),
+            Source::Starter => write_starter(&dir).and_then(|_| rename_manifest(&dir, &id, &title)),
+            // a copy is a new place: nobody has stood behind its definitions there, so trust.yaml stays behind
+            Source::Copy(src) => copy_tree(src, &dir).and_then(|_| rename_manifest(&dir, &id, &title)).map(|_| {
+                let _ = std::fs::remove_file(dir.join(crate::trust::FILE));
+                let _ = std::fs::remove_file(dir.join("trust.yml"));
+            }),
         };
         if let Err(e) = result {
             let _ = std::fs::remove_dir_all(&dir);
@@ -487,12 +614,84 @@ impl Registry {
             return Err(format!("the new space does not compile: {:#}", e));
         }
         // history starts with the space: its own git repository and a first commit
-        let history = crate::edit::init_space(&dir, &self.root, crate::edit::PAGE);
-        let space = Space { id: id.clone(), name: id.clone(), dir, builtin: false, group: "space".into(), stats: None, history: Some(history), owners: None };
-        let at = self.user_spaces().len();
-        self.spaces.shift_insert(at, id, space.clone());
-        Ok(space)
+        let history = crate::edit::init_space(&dir, &root, crate::edit::PAGE);
+        Ok(Space { id: id.clone(), name: id, dir, builtin: false, group: "space".into(), stats: None, history: Some(history) })
     }
+}
+
+/// The picker's lines from `Registry::picker_todo`, worked out with no lock held: a space that
+/// is loaded gives the line of the state it has, one that is not is loaded (and kept). Also the
+/// lines of spaces that did not load, for `Registry::keep_errors`.
+fn picker_lines(todo: Vec<(Space, Option<Arc<Slot>>)>) -> (Vec<Json>, Vec<(String, Json)>) {
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+    for (s, slot) in todo {
+        let stats = match (&s.stats, slot) {
+            (Some(kept), _) => kept.clone(),
+            (None, Some(slot)) => match slot.kept().map(Ok).unwrap_or_else(|| slot.read().map(|(l, _)| l)) {
+                Ok(l) => l.stats().clone(),
+                Err(e) => {
+                    let j = json!({ "title": s.name, "description": "", "types": 0, "rules": 0, "ok": false, "error": e.to_string() });
+                    errors.push((s.id.clone(), j.clone()));
+                    j
+                }
+            },
+            (None, None) => Json::Null,
+        };
+        let mut j = json!({ "id": s.id, "name": s.name, "dir": s.dir.display().to_string(), "builtin": s.builtin, "group": s.group });
+        if let Json::Object(st) = &stats {
+            for (k, v) in st {
+                j[k] = v.clone();
+            }
+        }
+        out.push(j);
+    }
+    (out, errors)
+}
+
+/// `Registry::summaries` for a server: the registry's lock is held to look the spaces up and to
+/// keep what did not load, never while a space loads.
+pub fn summaries(reg: &Mutex<Registry>) -> Vec<Json> {
+    let todo = locked(reg).picker_todo();
+    let (out, errors) = picker_lines(todo);
+    if !errors.is_empty() {
+        locked(reg).keep_errors(errors);
+    }
+    out
+}
+
+/// Names from the other spaces of yours this server serves, for the page's owner picker: up to
+/// 200, worked out once per state of a space. A space loaded to work them out is kept, so the
+/// next request for it uses it; one that does not load gives none. The registry's lock is held
+/// only to look the spaces up.
+pub fn other_names(reg: &Mutex<Registry>, except: &str) -> Vec<String> {
+    let todo: Vec<(Space, Option<Arc<Slot>>)> = {
+        let mut r = locked(reg);
+        let ids: Vec<String> = r.spaces.values().filter(|s| !s.builtin && s.id != except).map(|s| s.id.clone()).collect();
+        ids.into_iter().map(|id| (r.spaces[&id].clone(), if r.spaces[&id].stats.is_some() { None } else { r.slot(&id).ok() })).collect()
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut errors = Vec::new();
+    for (s, slot) in todo {
+        let Some(slot) = slot else { continue };
+        let names: Vec<String> = match slot.kept().map(Ok).unwrap_or_else(|| slot.read().map(|(l, _)| l)) {
+            Ok(l) => l.owners().to_vec(),
+            Err(e) => {
+                errors.push((s.id.clone(), json!({ "title": s.name, "description": "", "types": 0, "rules": 0, "ok": false, "error": e.to_string() })));
+                Vec::new()
+            }
+        };
+        // an address can't be a new owner anywhere else: names only
+        for n in names.into_iter().filter(|n| !n.contains('@')) {
+            if out.len() < 200 && !out.iter().any(|x| crate::people::fold(x) == crate::people::fold(&n)) {
+                out.push(n);
+            }
+        }
+    }
+    if !errors.is_empty() {
+        locked(reg).keep_errors(errors);
+    }
+    out
 }
 
 /// The names a space's owner fields and grades give: people and teams, never agents.

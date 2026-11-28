@@ -1010,11 +1010,16 @@ pub fn version(dir: &std::path::Path, fp: &impl std::fmt::Debug, connections: &[
     trust::fingerprint(&json!(s))
 }
 
-/// The files committed in the last 7 days, each with the day of its newest commit: one `git log`.
-pub fn git_changed(dir: &std::path::Path) -> HashMap<String, String> {
+/// The files committed in the last 7 days, each with the day of its newest commit: one `git log`,
+/// asked like every read-only git question (a time limit, no prompt). `None` when git did not
+/// answer: the plane then says what changed from what Lorefile keeps itself, as with history off.
+pub fn git_changed(dir: &std::path::Path) -> Option<HashMap<String, String>> {
     let mut out = HashMap::new();
-    let Ok(o) = std::process::Command::new("git").arg("-C").arg(dir).args(["log", "--since=7.days", "--name-only", "--format=%ct", "--relative"]).output() else { return out };
-    let text = String::from_utf8_lossy(&o.stdout);
+    let text = match crate::edit::ask_raw(dir, &["log", "--since=7.days", "--name-only", "--format=%ct", "--relative"]) {
+        Ok(t) => t,
+        Err(e) if crate::edit::is_silent(&e) => return None,
+        Err(_) => return Some(out),
+    };
     let mut day = String::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Ok(ts) = line.parse::<i64>() {
@@ -1023,7 +1028,7 @@ pub fn git_changed(dir: &std::path::Path) -> HashMap<String, String> {
             out.insert(line.to_string(), day.clone());
         }
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
