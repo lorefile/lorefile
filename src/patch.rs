@@ -911,12 +911,19 @@ pub fn plan_area(ws: &Workspace, body: &Json) -> Result<Vec<Patch>, String> {
 /// What deleting a file also writes: the names of the entities it defined leave every area's
 /// `types:` list, in the same save (a list that kept them would be E010).
 pub fn delete_files(ont: &Ontology, rel: &str) -> Vec<(String, Option<String>)> {
+    let none = HashMap::new();
+    delete_files_in(&Workspace { ont, pending: &none }, rel)
+}
+
+/// `delete_files` on top of files not written yet (a person's draft).
+pub fn delete_files_in(ws: &Workspace, rel: &str) -> Vec<(String, Option<String>)> {
+    let ont = ws.ont;
     let mut out = vec![(rel.to_string(), None)];
     let gone: Vec<String> = ont.types.values().filter(|t| t.file == rel).map(|t| t.name.clone()).collect();
     if gone.is_empty() || !ont.manifest.domains.iter().any(|d| d.types.iter().any(|t| gone.contains(t))) {
         return out;
     }
-    let Ok(text) = std::fs::read_to_string(ont.root.join("ontology.yaml")) else { return out };
+    let Ok(text) = ws.read("ontology.yaml") else { return out };
     let mut domains = ont.manifest.domains.clone();
     for d in domains.iter_mut() {
         d.types.retain(|t| !gone.contains(t));
@@ -982,8 +989,7 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
                 return Ok(Patch { file, text: out, kind: "relationship".into(), name: format!("{}.{}", from, name), summary: format!("described the link {} {}", from, name) });
             }
             // standalone relationship file
-            let full = ont.root.join(&rel.file);
-            let src = std::fs::read_to_string(&full).map_err(|e| format!("reading {}: {}", rel.file, e))?;
+            let src = ws.read(&rel.file)?;
             let mut doc: Yaml = serde_yaml::from_str(&src).map_err(|e| format!("{} does not parse: {}", rel.file, e))?;
             let root = doc.as_mapping_mut().ok_or_else(|| format!("{} is not a mapping", rel.file))?;
             if let Some(Yaml::Sequence(items)) = root.get_mut(key("relationships")) {

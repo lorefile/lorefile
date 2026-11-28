@@ -47,6 +47,9 @@ pub struct EditConfig {
     /// committed is unknown: the save gate refuses it up front and nothing is written. Never set
     /// with `--no-commit-edits`, whose saves need no git.
     pub git_silent: bool,
+    /// The space's history is its own repository (its top is the space folder or the folder of
+    /// spaces), so drafts and proposals can be branches there (`crate::branch`). Set by `for_space`.
+    pub own: bool,
 }
 
 impl EditConfig {
@@ -56,17 +59,20 @@ impl EditConfig {
     /// When git does not answer, `commit` is off and `git_silent` on: history is unknown.
     pub fn for_space(self, dir: &Path, spaces_root: &Path) -> EditConfig {
         if !self.allow {
-            return EditConfig { commit: false, git_silent: false, ..self };
+            return EditConfig { commit: false, git_silent: false, own: false, ..self };
         }
-        let (commit, git_silent) = match self.policy {
-            CommitPolicy::Never => (false, false),
-            CommitPolicy::Always => (true, git_silent_about(dir)),
+        let (commit, git_silent, own) = match self.policy {
+            CommitPolicy::Never => (false, false, false),
+            CommitPolicy::Always => match owns_history(dir, spaces_root) {
+                Some(own) => (true, false, own),
+                None => (true, true, false),
+            },
             CommitPolicy::Auto => match owns_history(dir, spaces_root) {
-                Some(own) => (own, false),
-                None => (false, true),
+                Some(own) => (own, false, own),
+                None => (false, true, false),
             },
         };
-        EditConfig { commit, git_silent, ..self }
+        EditConfig { commit, git_silent, own, ..self }
     }
 }
 
@@ -92,6 +98,10 @@ pub struct Note<'a> {
     /// The space as the caller has it loaded, read from the files just before this save: the
     /// save compares grades against it instead of reading every file again. `None` reads them.
     pub loaded: Option<&'a Ontology>,
+    /// The commit is a merge of this branch (its name and the tip merged) into the branch the
+    /// folder has checked out: Accept of a proposal branch, Publish of a draft. The files are
+    /// written as by any save; the commit gets the branch's tip as its second parent.
+    pub merge: Option<(&'a str, &'a str)>,
 }
 
 impl<'a> Note<'a> {
@@ -171,6 +181,8 @@ pub struct Outcome {
     /// The space after a written save, already compiled and checked: the caller keeps it instead
     /// of reading every file again. `None` when a fresh read could differ (see `keep`).
     pub state: Option<Kept>,
+    /// Saved on this draft branch (`drafts/<name>`), not in the folder: only its author sees it until Publish.
+    pub draft: Option<String>,
 }
 
 /// The space a save left: the ontology and the report its check made.
@@ -242,6 +254,9 @@ impl Outcome {
         }
         if let Some(h) = &self.held {
             j["held"] = json!(h);
+        }
+        if let Some(d) = &self.draft {
+            j["draft"] = json!(d);
         }
         j
     }
@@ -456,6 +471,11 @@ pub fn format_2_text(text: &str) -> String {
 /// or `where` and the space is still format 1: an older Lorefile then refuses the space plainly
 /// ("unknown field `format`") instead of misreading it.
 pub fn with_format_2(root: &Path, files: &[(String, Option<String>)]) -> Vec<(String, Option<String>)> {
+    with_format_2_over(files, || std::fs::read_to_string(root.join("ontology.yaml")).ok())
+}
+
+/// `with_format_2` with `ontology.yaml` as `manifest` reads it: the folder's, or a draft's.
+fn with_format_2_over(files: &[(String, Option<String>)], manifest: impl FnOnce() -> Option<String>) -> Vec<(String, Option<String>)> {
     let mut out = files.to_vec();
     // kinds, a people.yaml, or an area colour: what an older Lorefile would misread
     let colours = |t: &str| serde_yaml::from_str::<Yaml>(t).ok().and_then(|v| v.get("domains").and_then(|d| d.as_sequence()).map(|ds| ds.iter().any(|d| d.get("color").is_some()))).unwrap_or(false);
@@ -466,7 +486,7 @@ pub fn with_format_2(root: &Path, files: &[(String, Option<String>)]) -> Vec<(St
     if !needs {
         return out;
     }
-    let current = files.iter().find(|(f, _)| f == "ontology.yaml").and_then(|(_, t)| t.clone()).or_else(|| std::fs::read_to_string(root.join("ontology.yaml")).ok());
+    let current = files.iter().find(|(f, _)| f == "ontology.yaml").and_then(|(_, t)| t.clone()).or_else(manifest);
     let Some(text) = current else { return out };
     let format = serde_yaml::from_str::<Yaml>(&text).ok().and_then(|v| v.get("format").and_then(|f| f.as_u64())).unwrap_or(1);
     if format >= 2 {
@@ -600,6 +620,167 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
         }
     }
     out.state = keep(after_ont, after, all_existed, &stamp, trust_was_there);
+    out
+}
+
+/// A person's save from the page while the space's history is its own: checked as the space with
+/// their draft laid over it plus this change, and committed to their draft branch
+/// (`drafts/<name>`, made from `main` by the first save). Neither the folder nor `main` changes, so
+/// agents and everyone else go on reading `main`; the person sees the draft laid over it until
+/// Publish (`crate::branch`). `before` is the report of the space as the person sees it (the draft
+/// laid over main), and `note.loaded` that space. The answer's `state` is that space after the save.
+#[allow(clippy::too_many_arguments)] // the space, the person's branch and the save; a struct would only rename them
+pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id: &str, draft: Option<&crate::branch::Draft>, before: &Report, files: &[(String, Option<String>)], note: &Note, label: Option<(&str, &str)>) -> Outcome {
+    if files.is_empty() {
+        return Outcome::refuse("", "nothing to change");
+    }
+    if cfg.git_silent {
+        return Outcome::refuse(&files[0].0, git_silent_save());
+    }
+    let base: Overrides = draft.map(|d| d.overrides()).unwrap_or_default();
+    let view = |rel: &str| -> Option<String> {
+        match base.get(rel) {
+            Some(t) => t.clone(),
+            None => std::fs::read_to_string(root.join(rel)).ok(),
+        }
+    };
+    let with_format = with_format_2_over(files, || view("ontology.yaml"));
+    let files: &[(String, Option<String>)] = &with_format;
+    let mut rels: Vec<String> = Vec::new();
+    let mut existed = true;
+    for (file, text) in files {
+        let rel = match safe_rel_path(file) {
+            Ok(r) => r,
+            Err(e) => return Outcome::refuse(file, e),
+        };
+        if is_trust_file(&rel) && !note.keep_grades {
+            return Outcome::refuse(&rel, trust::REFUSED);
+        }
+        if is_people_file(&rel) && !(note.keep_grades || note.rename || note.people) {
+            return Outcome::refuse(&rel, PEOPLE_REFUSED);
+        }
+        if let Err(e) = resolve_in_root(root, &rel) {
+            return Outcome::refuse(&rel, e);
+        }
+        let there = view(&rel).is_some();
+        match text {
+            Some(t) if t.trim().is_empty() => return Outcome::refuse(&rel, "content is empty; to remove a file use delete"),
+            None if !there => return Outcome::refuse(&rel, format!("{} does not exist", rel)),
+            _ => {}
+        }
+        existed &= there;
+        rels.push(rel);
+    }
+    let (kind, name) = match label {
+        Some((k, n)) if !k.is_empty() && !n.is_empty() => (k.to_string(), n.to_string()),
+        _ if rels.len() == 1 => describe_content(&rels[0], &files[0].1.clone().or_else(|| view(&rels[0])).unwrap_or_default()),
+        _ => ("batch".to_string(), format!("{} files", rels.len())),
+    };
+    let mut out = Outcome { file: rels[0].clone(), files: if rels.len() > 1 { rels.clone() } else { vec![] }, kind, name, ..Default::default() };
+    let mut ov = base.clone();
+    for (rel, (_, text)) in rels.iter().zip(files.iter()) {
+        ov.insert(rel.clone(), text.clone());
+    }
+    let (mut after_ont, after) = match check_many(root, &ov) {
+        Ok(x) => x,
+        Err(e) => {
+            out.refused = Some(format!("{:#}", e));
+            return out;
+        }
+    };
+    let stamp = match stamp_over(root, note, &after_ont, || view(trust::FILE).unwrap_or_default()) {
+        Ok(s) => s,
+        Err(e) => return Outcome::refuse(trust::FILE, e),
+    };
+    let after = match &stamp {
+        Some((_, book, said)) => {
+            after_ont.set_trust(Some(book.clone()));
+            out.stamped = said.clone();
+            validate::validate(&after_ont)
+        }
+        None => after,
+    };
+    let was = |d: &Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message && b.file == d.file);
+    out.diagnostics = after.diags.iter().filter(|d| rels.contains(&d.file) || !was(d)).cloned().collect();
+    out.diagnostics.sort_by_key(|d| if d.level == Level::Error { 0 } else { 1 });
+    out.ok = !out.diagnostics.iter().any(|d| d.level == Level::Error);
+    if !out.ok || !cfg.allow {
+        return out;
+    }
+    let fallback = match (label, rels.len()) {
+        (Some((k, n)), 1) if !k.is_empty() && !n.is_empty() && existed => format!("Changed the {} {}", k, n),
+        (Some((k, n)), 1) if !k.is_empty() && !n.is_empty() => format!("Added the {} {}", k, n),
+        (_, 1) if files[0].1.is_none() => format!("Deleted {}", rels[0]),
+        (_, 1) if existed => format!("Edited {}", rels[0]),
+        (_, 1) => format!("Created {}", rels[0]),
+        (_, n) => format!("Changed {} files: {}", n, rels.join(", ")),
+    };
+    let mut commit_files: Vec<(String, Option<String>)> = rels.iter().cloned().zip(files.iter().map(|(_, t)| t.clone())).collect();
+    if let Some((text, _, _)) = &stamp {
+        commit_files.push((trust::FILE.to_string(), Some(text.clone())));
+    }
+    let refname = match repo.refname(crate::branch::Kind::Draft, id) {
+        Ok(r) => r,
+        Err(e) => return Outcome::refuse(&rels[0], e),
+    };
+    let lock = repo_lock(&repo.top);
+    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let parent = match draft {
+        Some(d) => Ok(d.tip.clone()),
+        None => repo.head(),
+    };
+    let made = parent.and_then(|p| repo.commit(&p, &[&p], &commit_files, note.via, None, &message(note, &fallback)).map(|c| (p, c)));
+    let saved = made.and_then(|(_, c)| repo.set(&refname, &c, draft.map(|d| d.tip.as_str())));
+    if let Err(e) = saved {
+        out.ok = false;
+        out.refused = Some(if is_silent(&e) { git_silent_save() } else if draft.is_some() || e.contains("reference already exists") || e.contains("but expected") { "your draft changed while this was saved (another tab?); look again and save once more".to_string() } else { format!("could not save to your draft: {}", e) });
+        return out;
+    }
+    out.written = true;
+    out.draft = Some(crate::branch::Repo::short(&refname));
+    out.state = Some(Kept(Box::new((after_ont, after))));
+    out
+}
+
+/// Publish: the person's draft into `main` through the same gate as any save, as one merge
+/// commit ("Publish 3 changes", by them); then the draft branch goes. Refused, with the files
+/// named, when someone else changed one of them on `main` since the draft began: Update my draft
+/// lines them up first. `before` is main's report, `loaded` main's space.
+pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d: &crate::branch::Draft, before: &Report, by: &str, loaded: &Ontology) -> Outcome {
+    if cfg.git_silent {
+        return Outcome::refuse("", git_silent_save());
+    }
+    match crate::branch::conflicts(repo, d) {
+        Ok(c) if !c.is_empty() => {
+            let list = c.join(" and ");
+            return Outcome::refuse(&c[0], format!("{} changed on {} since your draft began, so publishing would overwrite that change. Press Update my draft to line the two up, then Publish.", list, repo.main));
+        }
+        Err(e) if is_silent(&e) => return Outcome::refuse("", git_silent_save()),
+        Err(e) => return Outcome::refuse("", e),
+        Ok(_) => {}
+    }
+    let files = match crate::branch::publish_files(repo, d, std::fs::read_to_string(root.join(trust::FILE)).ok()) {
+        Ok(f) => f,
+        Err(e) if is_silent(&e) => return Outcome::refuse("", git_silent_save()),
+        Err(e) => return Outcome::refuse(trust::FILE, e),
+    };
+    if files.is_empty() {
+        // everything in it is on main already: the draft only needs to go
+        let _ = crate::branch::discard(repo, d);
+        return Outcome::refuse("", "nothing to publish: main already has everything in your draft, so the draft was closed");
+    }
+    let n = d.changes.max(1);
+    let summary = format!("Publish {} change{}", n, if n == 1 { "" } else { "s" });
+    let words = format!("{} change{}", n, if n == 1 { "" } else { "s" });
+    let note = Note { via: by, summary: &summary, accepted_by: Some(by), keep_grades: true, merge: Some((&d.branch, &d.tip)), loaded: Some(loaded), ..Default::default() };
+    let mut out = apply_files(root, cfg, before, &files, &note, Some(("publish", &words)));
+    if out.written {
+        let lock = repo_lock(&repo.top);
+        let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = repo.delete(&d.refname, &d.tip) {
+            out.git_error = Some(format!("published, but the draft branch {} stays: {}", d.branch, e));
+        }
+    }
     out
 }
 
@@ -854,6 +1035,11 @@ impl Drop for SpaceLock {
 type Stamp = Option<(String, TrustBook, Vec<String>)>;
 
 fn stamp_for(root: &Path, note: &Note, after: &Ontology) -> Result<Stamp, String> {
+    stamp_over(root, note, after, || std::fs::read_to_string(root.join(trust::FILE)).unwrap_or_default())
+}
+
+/// `stamp_for` with `trust.yaml` as `trust_text` gives it: the file on disk, or a draft's.
+fn stamp_over(root: &Path, note: &Note, after: &Ontology, trust_text: impl FnOnce() -> String) -> Result<Stamp, String> {
     if note.keep_grades {
         return Ok(None);
     }
@@ -870,7 +1056,7 @@ fn stamp_for(root: &Path, note: &Note, after: &Ontology) -> Result<Stamp, String
     if entries.is_empty() {
         return Ok(None);
     }
-    let text = std::fs::read_to_string(root.join(trust::FILE)).unwrap_or_default();
+    let text = trust_text();
     let mut book = trust::parse(&text).map_err(|e| format!("{}; fix or remove it by hand, then save again", e))?;
     if !trust::apply(&mut book, &entries) {
         return Ok(None);
@@ -1284,6 +1470,11 @@ fn append_constraints(existing: &str, items: &[String]) -> Result<String, String
 /// Work out where a new object goes and what the file should contain.
 /// Returns (relative path, full file text). Nothing is written.
 pub fn plan_create(root: &Path, kind: &str, name: &str, content: &str, file: Option<&str>) -> Result<(String, String), String> {
+    plan_create_over(root, &std::collections::HashMap::new(), kind, name, content, file)
+}
+
+/// `plan_create` on top of files not written yet (a person's draft): `pending` is read before the folder.
+pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String, String>, kind: &str, name: &str, content: &str, file: Option<&str>) -> Result<(String, String), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("name is required".into());
@@ -1304,7 +1495,9 @@ pub fn plan_create(root: &Path, kind: &str, name: &str, content: &str, file: Opt
             let rel = safe_rel_path(file.unwrap_or(&format!("constraints/{}.yaml", slug)))?;
             let full = resolve_in_root(root, &rel)?;
             let items = constraint_items(content)?;
-            let text = if full.is_file() {
+            let text = if let Some(existing) = pending.get(&rel) {
+                append_constraints(existing, &items)?
+            } else if full.is_file() {
                 let existing = std::fs::read_to_string(&full).map_err(|e| format!("reading {}: {}", rel, e))?;
                 append_constraints(&existing, &items)?
             } else {
@@ -1318,7 +1511,7 @@ pub fn plan_create(root: &Path, kind: &str, name: &str, content: &str, file: Opt
     expect_key(&v, keys, kind)?;
     let rel = safe_rel_path(file.unwrap_or(&format!("{}/{}.yaml", folder, slug)))?;
     let full = resolve_in_root(root, &rel)?;
-    if full.exists() {
+    if full.exists() || pending.contains_key(&rel) {
         return Err(format!("{} already exists; edit it instead", rel));
     }
     Ok((rel, content.to_string()))
@@ -1386,7 +1579,7 @@ fn secs_env(name: &str, default: f64) -> std::time::Duration {
 }
 
 /// How long a read-only git question may take: 5 s (`LOREFILE_GIT_WAIT`, in seconds, for tests).
-fn git_wait() -> std::time::Duration {
+pub(crate) fn git_wait() -> std::time::Duration {
     static W: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
     *W.get_or_init(|| secs_env("LOREFILE_GIT_WAIT", 5.0))
 }
@@ -1398,7 +1591,7 @@ fn git_retry() -> std::time::Duration {
 }
 
 /// "5 seconds", "1.5 seconds": a duration as the sentences say it.
-fn secs_words(d: std::time::Duration) -> String {
+pub(crate) fn secs_words(d: std::time::Duration) -> String {
     let s = d.as_secs_f64();
     if s.fract() == 0.0 { format!("{} second{}", s as u64, if s == 1.0 { "" } else { "s" }) } else { format!("{:.1} seconds", s) }
 }
@@ -1442,10 +1635,21 @@ enum Unanswered {
 /// Run a command for at most `wait`. Its output is read on two threads (a full pipe must not
 /// stall it); a child still running at the limit is killed and reaped on a thread of its own, so
 /// a child stuck in the kernel never blocks the request that asked.
-fn run_limited(mut cmd: Command, wait: std::time::Duration) -> Result<std::process::Output, Unanswered> {
+fn run_limited(cmd: Command, wait: std::time::Duration) -> Result<std::process::Output, Unanswered> {
+    run_limited_in(cmd, wait, None)
+}
+
+/// `run_limited` with `input` written to the child's stdin (on a thread of its own, so a child
+/// that stops reading never blocks the request).
+fn run_limited_in(mut cmd: Command, wait: std::time::Duration, input: Option<Vec<u8>>) -> Result<std::process::Output, Unanswered> {
     use std::io::Read as _;
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| Unanswered::Failed(e.to_string()))?;
+    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, &bytes);
+        });
+    }
     let read = |p: Option<Box<dyn std::io::Read + Send>>| {
         std::thread::spawn(move || {
             let mut b = Vec::new();
@@ -1516,7 +1720,7 @@ pub fn ask_raw(repo: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn ask(repo: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn ask(repo: &Path, args: &[&str]) -> Result<String, String> {
     ask_raw(repo, args).map(|s| s.trim().to_string())
 }
 
@@ -1529,10 +1733,57 @@ fn ask_ok(repo: &Path, args: &[&str]) -> Option<bool> {
     }
 }
 
+/// A git step of the branch machinery (`crate::branch`): plumbing that never touches the
+/// folder's files or its index (a temporary index, `hash-object`, `commit-tree`, `update-ref`),
+/// with the same time limit and back-off as a read-only question, `input` on stdin and `env` set.
+/// Stopping one half way leaves nothing a person sees: objects nobody points at, and a ref that
+/// moves only in the last step, so a branch is either made whole or not at all.
+pub(crate) fn plumb(repo: &Path, args: &[&str], input: Option<Vec<u8>>, env: &[(&str, String)]) -> Result<String, String> {
+    if git_silent_about(repo) {
+        return Err(GIT_SILENT.into());
+    }
+    let mut cmd = git_cmd(repo);
+    cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    match run_limited_in(cmd, git_wait(), input) {
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            Err(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err })
+        }
+        Err(Unanswered::TimedOut) => {
+            eprintln!("warn  git did not answer `git {}` in {} within {}; nothing was changed, and Lorefile does not ask about that folder for {}", args.first().unwrap_or(&""), repo.display(), secs_words(git_wait()), secs_words(git_retry()));
+            mark_silent(repo);
+            Err(GIT_SILENT.into())
+        }
+        Err(Unanswered::Failed(e)) => Err(format!("git: {}", e)),
+    }
+}
+
+/// `plumb` with stdout as raw bytes (a blob's text, read exactly).
+pub(crate) fn plumb_bytes(repo: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    if git_silent_about(repo) {
+        return Err(GIT_SILENT.into());
+    }
+    let mut cmd = git_cmd(repo);
+    cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
+    match run_limited_in(cmd, git_wait(), input) {
+        Ok(o) if o.status.success() => Ok(o.stdout),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(Unanswered::TimedOut) => {
+            mark_silent(repo);
+            Err(GIT_SILENT.into())
+        }
+        Err(Unanswered::Failed(e)) => Err(format!("git: {}", e)),
+    }
+}
+
 /// One git write at a time per repository. Spaces that share one (the folder of spaces) are saved
 /// by requests that no longer wait for each other, and two commits at once would trip over git's
 /// own index.lock.
-fn repo_lock(repo: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+pub(crate) fn repo_lock(repo: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
     static LOCKS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<std::sync::Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
     LOCKS.lock().unwrap_or_else(|e| e.into_inner()).entry(canon(repo)).or_default().clone()
 }
@@ -1548,7 +1799,7 @@ fn git_raw(repo: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
     git_raw(repo, args).map(|s| s.trim().to_string())
 }
 
@@ -1597,7 +1848,7 @@ pub fn git_available() -> bool {
     git_present() == Some(true)
 }
 
-fn canon(p: &Path) -> PathBuf {
+pub(crate) fn canon(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
 }
 
@@ -1705,8 +1956,8 @@ fn silent_commit() -> String {
 
 /// Lorefile's own name in a repository it starts, so a commit never stops at
 /// "please tell me who you are" on a server with no git identity.
-const LOREFILE_NAME: &str = "Lorefile";
-const LOREFILE_EMAIL: &str = "lorefile@localhost";
+pub(crate) const LOREFILE_NAME: &str = "Lorefile";
+pub(crate) const LOREFILE_EMAIL: &str = "lorefile@localhost";
 
 /// `"agent via MCP"` → `("agent via MCP", "agent-via-mcp@localhost")`.
 pub fn identity(via: &str) -> (String, String) {
@@ -1731,6 +1982,10 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
     };
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    // Accept of a proposal branch, Publish of a draft: a merge commit, made without switching the folder
+    if let Some((branch, tip)) = note.merge {
+        return crate::branch::merge_into_head(&repo, files, message, note, branch, tip);
+    }
     let paths: Vec<String> = files.iter().map(|f| f.to_string_lossy().to_string()).collect();
     let mut add: Vec<&str> = vec!["add", "-A", "--"];
     add.extend(paths.iter().map(|p| p.as_str()));
@@ -1762,6 +2017,12 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
 /// repository; when that repository is the folder of spaces, the new space
 /// becomes its next commit instead. Returns the `history` word.
 pub fn init_space(dir: &Path, spaces_root: &Path, via: &str) -> String {
+    init_space_with(dir, spaces_root, via, "Start the space")
+}
+
+/// `init_space` with the first commit's message: "Start history" for a space that was there
+/// before its history (the servers start it by themselves at start-up).
+pub fn init_space_with(dir: &Path, spaces_root: &Path, via: &str, first: &str) -> String {
     match home(dir, spaces_root) {
         Home::NoGit => return Home::NoGit.word().into(),
         // never a second repository on a folder that may already lie inside one
@@ -1776,13 +2037,13 @@ pub fn init_space(dir: &Path, spaces_root: &Path, via: &str) -> String {
         }
         Home::Nowhere => {}
     }
-    match start_repo(dir, via) {
+    match start_repo(dir, via, first) {
         Ok(_) => "on".into(),
         Err(e) => format!("off (git could not start a repository: {})", e.lines().next().unwrap_or("")),
     }
 }
 
-fn start_repo(dir: &Path, via: &str) -> Result<String, String> {
+fn start_repo(dir: &Path, via: &str, first: &str) -> Result<String, String> {
     let lock = repo_lock(dir);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     // the state folder hides itself before the first `git add`
@@ -1795,7 +2056,7 @@ fn start_repo(dir: &Path, via: &str) -> Result<String, String> {
     git(dir, &["config", "user.name", LOREFILE_NAME])?;
     git(dir, &["config", "user.email", LOREFILE_EMAIL])?;
     git(dir, &["add", "-A", "."])?;
-    git(dir, &["commit", "-q", "--allow-empty", &format!("--author={}", author_arg(via)), "-m", "Start the space"])?;
+    git(dir, &["commit", "-q", "--allow-empty", &format!("--author={}", author_arg(via)), "-m", first])?;
     git(dir, &["rev-parse", "--short", "HEAD"])
 }
 
@@ -1893,6 +2154,8 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
     let count = |range: &str, scoped: bool| -> u64 {
         let mut a = vec!["rev-list", "--count", range];
         if scoped {
+            // the changes on the folder's own line: a merged branch counts once, as its merge
+            a.insert(1, "--first-parent");
             a.extend(["--", scope.as_str()]);
         }
         ask(&repo, &a).ok().and_then(|n| n.parse().ok()).unwrap_or(0)
@@ -1929,12 +2192,12 @@ pub fn history_line(root: &Path, spaces_root: &Path) -> String {
     match home(root, spaces_root) {
         Home::Own(repo) => {
             let scope = canon(root).to_string_lossy().to_string();
-            let n: u64 = ask(&repo, &["rev-list", "--count", "HEAD", "--", &scope]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-            let last = ask(&repo, &["log", "-1", "--format=%s (%ar)", "--", &scope]).unwrap_or_default();
+            let n: u64 = ask(&repo, &["rev-list", "--first-parent", "--count", "HEAD", "--", &scope]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let last = ask(&repo, &["log", "--first-parent", "-1", "--format=%s (%ar)", "--", &scope]).unwrap_or_default();
             if git_silent_about(&repo) {
                 return unknown();
             }
-            format!("History: on, {} change{}{}. Every accepted change is a commit; a person can see and undo them on the History page.", n, if n == 1 { "" } else { "s" }, if last.is_empty() { String::new() } else { format!(", last: {}", last) })
+            format!("History: on, {} change{}{}. Every accepted change is a commit; a person can see and undo them on the History page. Agents read `main`, the branch the folder has checked out: a person's unpublished draft and a proposal still waiting are never in what you read.", n, if n == 1 { "" } else { "s" }, if last.is_empty() { String::new() } else { format!(", last: {}", last) })
         }
         Home::Other(repo) => format!("History: kept by the repository at {}, outside the ontology; accepted changes stay uncommitted unless the server runs with --commit-edits.", repo.display()),
         Home::Nowhere => "History: off, no repository yet (a person can start it in the web page, Settings).".into(),
@@ -1995,7 +2258,9 @@ pub fn git_log(root: &Path, limit: usize, file: Option<&str>) -> Result<Json, St
     };
     let scope_s = scope.to_string_lossy().to_string();
     let n = format!("-n{}", limit.clamp(1, 500));
-    let raw = match ask_raw(&repo, &["-c", "core.quotePath=false", "log", &n, "--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%ar%x1f%P%x1f%s", "--name-only", "--", &scope_s]) {
+    // the folder's own line only (`--first-parent`): a merged draft or proposal is one change, its
+    // merge, with the files it brought in (`-m`: the merge's diff against that line)
+    let raw = match ask_raw(&repo, &["-c", "core.quotePath=false", "log", "--first-parent", "-m", &n, "--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%ar%x1f%P%x1f%s%x1f%b%x1d", "--name-only", "--", &scope_s]) {
         Ok(r) => r,
         Err(e) if is_silent(&e) => return Err(silent_read()),
         Err(e) if e.contains("does not have any commits") => String::new(),
@@ -2003,23 +2268,30 @@ pub fn git_log(root: &Path, limit: usize, file: Option<&str>) -> Result<Json, St
     };
     let mut commits = Vec::new();
     for rec in raw.split('\u{1e}').filter(|r| !r.trim().is_empty()) {
-        let mut lines = rec.lines();
-        let head = lines.next().unwrap_or("");
-        let f: Vec<&str> = head.split('\u{1f}').collect();
+        let (head, rest) = rec.split_once('\u{1d}').unwrap_or((rec, ""));
+        let f: Vec<&str> = head.splitn(9, '\u{1f}').collect();
         if f.len() < 8 {
             continue;
         }
-        let files: Vec<String> = lines
+        let files: Vec<String> = rest
+            .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
             .filter_map(|l| repo.join(l).strip_prefix(&root_c).ok().map(|p| p.to_string_lossy().replace('\\', "/")))
             .collect();
-        commits.push(json!({
+        let mut c = json!({
             "hash": f[0], "short": f[1], "author": f[2], "email": f[3], "kind": kind_of(f[2]),
             "at": f[4], "ago": f[5], "first": f[6].trim().is_empty(), "message": f[7], "files": files,
-        }));
+        });
+        // a merge says which branch it brought in: "Merged proposals/p-…", "Merged drafts/vinay"
+        if f[6].split_whitespace().count() > 1 {
+            if let Some(b) = f.get(8).and_then(|body| crate::branch::merged_line(body)) {
+                c["merged"] = json!(b);
+            }
+        }
+        commits.push(c);
     }
-    let total: u64 = match ask(&repo, &["rev-list", "--count", "HEAD", "--", &scope_s]) {
+    let total: u64 = match ask(&repo, &["rev-list", "--first-parent", "--count", "HEAD", "--", &scope_s]) {
         Err(e) if is_silent(&e) => return Err(silent_read()),
         r => r.ok().and_then(|n| n.parse().ok()).unwrap_or(commits.len() as u64),
     };
@@ -2049,7 +2321,7 @@ pub fn git_show(root: &Path, hash: &str) -> Result<Json, String> {
 
 /// Three-way merge of one file with git merge-file: `ours` with the change
 /// from `base` to `theirs` laid on top. `None` when the two clash.
-fn merge3(ours: &str, base: &str, theirs: &str) -> Option<String> {
+pub(crate) fn merge3(ours: &str, base: &str, theirs: &str) -> Option<String> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!("lorefile-undo-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
     std::fs::create_dir_all(&dir).ok()?;
@@ -2071,7 +2343,7 @@ fn merge3(ours: &str, base: &str, theirs: &str) -> Option<String> {
 /// and takes what `theirs` changed; a key both changed differently, or lists
 /// that grew or shrank on both sides, is a clash (`None`). The result is
 /// written in the compiler's own YAML style, comments dropped.
-fn merge_yaml(ours: &str, base: &str, theirs: &str) -> Option<String> {
+pub(crate) fn merge_yaml(ours: &str, base: &str, theirs: &str) -> Option<String> {
     let o: Yaml = serde_yaml::from_str(ours).ok()?;
     let b: Yaml = serde_yaml::from_str(base).ok()?;
     let t: Yaml = serde_yaml::from_str(theirs).ok()?;

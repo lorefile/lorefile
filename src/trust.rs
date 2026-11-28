@@ -799,6 +799,53 @@ pub fn merge_undo(now: Option<&str>, then: Option<&str>, was: Option<&str>) -> O
     Some(render(&out))
 }
 
+/// `trust.yaml` for a draft that meets `main` again (Publish, Update my draft): main's file with
+/// the draft's own changes laid over it, entry by entry. An entry main changed too since the draft
+/// began keeps main's, the newer decision; a pair the draft said is different on purpose comes
+/// along. `Ok(None)` when nothing is left and main has no file.
+pub fn merge_draft(main: Option<&str>, base: Option<&str>, draft: Option<&str>) -> Result<Option<String>, String> {
+    let book = |t: Option<&str>| t.map(parse).unwrap_or_else(|| Ok(TrustBook::default()));
+    let (m, b, d) = (book(main)?, book(base)?, book(draft)?);
+    let mut out = m.clone();
+    for k in Kind::ALL {
+        let (bm, dm) = (entries(&b, k), entries(&d, k));
+        let mut names: Vec<&String> = bm.keys().collect();
+        names.extend(dm.keys().filter(|n| !bm.contains_key(*n)));
+        for n in names {
+            let (bv, dv) = (bm.get(n), dm.get(n));
+            if bv == dv {
+                continue;
+            }
+            // main left it alone since the draft began: the draft's word stands
+            if entries(&m, k).get(n) == bv {
+                match dv {
+                    Some(r) => {
+                        entries_mut(&mut out, k).insert(n.clone(), r.clone());
+                    }
+                    None => {
+                        entries_mut(&mut out, k).shift_remove(n);
+                    }
+                }
+            }
+        }
+    }
+    let same = |x: &crate::schema::Distinct, y: &crate::schema::Distinct| (x.a == y.a && x.b == y.b) || (x.a == y.b && x.b == y.a);
+    for x in &d.distinct {
+        if !b.distinct.iter().any(|y| same(x, y)) && !out.distinct.iter().any(|y| same(x, y)) {
+            out.distinct.push(x.clone());
+        }
+    }
+    for x in &b.distinct {
+        if !d.distinct.iter().any(|y| same(x, y)) {
+            out.distinct.retain(|y| !(same(x, y) && y == x));
+        }
+    }
+    if is_empty(&out) && main.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(render(&out)))
+}
+
 /// The sentence an Ossie export puts in `ai_context.instructions` of a metric
 /// or dataset whose definition is proposed, where other tools' AI reads it.
 /// Generated, so an import recognises it and drops it.
@@ -976,6 +1023,30 @@ mod tests {
         let m = parse(&merged).unwrap();
         assert!(m.metrics.is_empty() && m.terms.is_empty() && m.guardrails.contains_key("EC-1"), "{}", merged);
         assert_eq!(merge_undo(Some(&text), Some(&text), None), None, "nothing left: the file goes");
+    }
+
+    #[test]
+    fn a_draft_meets_main_entry_by_entry_and_mains_newer_word_stands() {
+        let rec = |g: Grade, by: &str, of: &str| TrustRecord { grade: g, by: by.into(), at: "2026-11-28".into(), of: of.into(), against: None, note: None };
+        let mut base = TrustBook::default();
+        base.metrics.insert("success".into(), rec(Grade::Proposed, "agent via MCP", "aaaaaaaaaaaa"));
+        base.terms.insert("client".into(), rec(Grade::Accepted, "Priya via page", "bbbbbbbbbbbb"));
+        // the draft: Vinay changed the metric (his edit stamps it) and dropped the word
+        let mut draft = base.clone();
+        draft.metrics.insert("success".into(), rec(Grade::Accepted, "Vinay via page", "cccccccccccc"));
+        draft.terms.shift_remove("client");
+        draft.distinct.push(crate::schema::Distinct { a: "metric:a".into(), b: "metric:b".into(), by: "Vinay via page".into(), at: "2026-11-28".into(), of_a: "1".into(), of_b: "2".into(), why: "different".into() });
+        // main meanwhile: someone accepted a guardrail and checked the metric
+        let mut main = base.clone();
+        main.guardrails.insert("EC-1".into(), rec(Grade::Accepted, "Priya via page", "dddddddddddd"));
+        main.metrics.insert("success".into(), rec(Grade::Checked, "Priya via page", "aaaaaaaaaaaa"));
+        let merged = parse(&merge_draft(Some(&render(&main)), Some(&render(&base)), Some(&render(&draft))).unwrap().unwrap()).unwrap();
+        assert!(merged.guardrails.contains_key("EC-1"), "main's new grade stays");
+        assert_eq!(merged.metrics["success"].by, "Priya via page", "both changed it: main's newer word stands");
+        assert!(!merged.terms.contains_key("client"), "the draft's removal comes along where main left it alone");
+        assert_eq!(merged.distinct.len(), 1, "a pair the draft said differs comes along");
+        // nothing anywhere: no file
+        assert_eq!(merge_draft(None, None, None).unwrap(), None);
     }
 
     #[test]

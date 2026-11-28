@@ -160,7 +160,8 @@ fn a_learned_file_reads_by_meaning_and_accept_takes_the_owner_fix() {
     assert!(p["replay"]["input"]["columns"][0].get("examples").is_none(), "never its examples: {}", p["replay"]);
 
     let port = 7190;
-    let _srv = serve(&sp.0, port, &["--allow-edit"]);
+    // history off, as the space was made: Take it back puts the texts back (history starts by itself without --no-history)
+    let _srv = serve(&sp.0, port, &["--allow-edit", "--no-history"]);
     let r = review(port, &id);
     assert_eq!(r["headline"], "An agent wants Lorefile to remember a file");
     assert_eq!(r["counts"]["adds"][0], "1 entity (Promo sale, 14 fields)");
@@ -278,7 +279,7 @@ fn not_now_look_again_and_take_it_back_with_history_off() {
     let sp = Space::new("decide");
     let id = queued(&agent(&sp.0, &[("learn_file", learn())])[0]);
     let port = 7194;
-    let _srv = serve(&sp.0, port, &["--allow-edit"]);
+    let _srv = serve(&sp.0, port, &["--allow-edit", "--no-history"]);
     // Not now, with a why the agent will see
     let (status, r) = post(port, "/api/proposals/dismiss", json!({ "id": id, "by": "Vinay", "why": "not until finance agrees on refunds" }));
     assert_eq!(status, 200, "{}", r);

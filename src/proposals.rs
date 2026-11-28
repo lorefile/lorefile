@@ -81,6 +81,13 @@ pub struct Proposal {
     /// The errors the space had before Accept, so Take it back may bring them back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors_before: Vec<KnownError>,
+    /// The branch it is also committed on (`proposals/<id>`, or `imports/<id>` for a bulk import),
+    /// when the space's history is its own. Accept merges it into `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// That branch's commit, so Take it back can open the branch again after Accept merged it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_commit: Option<String>,
 }
 
 /// How a proposal made from ops is made again when the files moved on since.
@@ -451,6 +458,68 @@ pub fn mark_taken_back(root: &Path, id: &str, by: &str) -> Result<Proposal, Stri
     p.errors_before = Vec::new();
     write(root, &p)?;
     Ok(p)
+}
+
+/// A waiting proposal is also its own branch, `proposals/<id>`, made from `main`'s tip and
+/// committed by the agent that made it; the proposal file stays what the review screen reads.
+/// Only where the space's history is its own repository. When git does not answer, or the branch
+/// can't be made, the proposal waits all the same, with no branch and nothing half made.
+pub fn open_branch(root: &Path, spaces_root: &Path, p: &mut Proposal) -> Option<String> {
+    if p.branch.is_some() || p.check.is_some() {
+        return p.branch.clone();
+    }
+    let repo = crate::branch::Repo::of(root, spaces_root).ok()??;
+    let files: Vec<(String, Option<String>)> = p.parts().into_iter().map(|(f, t, _)| (f, Some(t))).collect();
+    if files.is_empty() {
+        return None;
+    }
+    let line = crate::edit::agent_line(&p.via, &p.summary);
+    let mut message = if line.is_empty() { format!("Proposed a change to {}", p.file) } else { line };
+    if !p.reason.trim().is_empty() {
+        message = format!("{}\n\n{}", message, p.reason.trim());
+    }
+    let via = if p.via.trim().is_empty() { "agent" } else { p.via.as_str() };
+    match crate::branch::open(&repo, crate::branch::Kind::Proposal, &p.id, &files, via, &message) {
+        Ok((name, tip)) => {
+            // the file as it is now (a learned file's columns, a replay may have been added since)
+            let mut fresh = get(root, &p.id).unwrap_or_else(|| p.clone());
+            fresh.branch = Some(name.clone());
+            fresh.branch_commit = Some(tip.clone());
+            let _ = write(root, &fresh);
+            p.branch = Some(name.clone());
+            p.branch_commit = Some(tip);
+            Some(name)
+        }
+        Err(e) => {
+            eprintln!("warn  proposal {} waits without a branch: {}", p.id, e);
+            None
+        }
+    }
+}
+
+/// After Accept merged it, or once it can never be accepted (replaced): the branch goes; its
+/// commit stays reachable from the merge, and `branch_commit` keeps it for Take it back.
+pub fn close_branch(root: &Path, spaces_root: &Path, p: &Proposal) -> Result<(), String> {
+    let (Some(name), Some(_)) = (&p.branch, &p.branch_commit) else { return Ok(()) };
+    let Some(repo) = crate::branch::Repo::of(root, spaces_root)? else { return Ok(()) };
+    let kind = if name.starts_with("imports/") { crate::branch::Kind::Import } else { crate::branch::Kind::Proposal };
+    let refname = repo.refname(kind, &p.id)?;
+    match repo.tip(&refname)? {
+        Some(tip) => repo.delete(&refname, &tip),
+        None => Ok(()),
+    }
+}
+
+/// Take it back: the proposal waits again, so its branch is there again, where it was.
+pub fn reopen_branch(root: &Path, spaces_root: &Path, p: &Proposal) -> Result<(), String> {
+    let (Some(name), Some(commit)) = (&p.branch, &p.branch_commit) else { return Ok(()) };
+    let Some(repo) = crate::branch::Repo::of(root, spaces_root)? else { return Ok(()) };
+    let kind = if name.starts_with("imports/") { crate::branch::Kind::Import } else { crate::branch::Kind::Proposal };
+    let refname = repo.refname(kind, &p.id)?;
+    if repo.tip(&refname)?.is_some() {
+        return Ok(());
+    }
+    repo.set(&refname, commit, None)
 }
 
 /// Append one line to the activity log. Never fails loudly: the log is a convenience.

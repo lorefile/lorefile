@@ -1,6 +1,7 @@
 //! lorefile: a lightweight, file-based, agent-first ontology graph.
 //! YAML folder in → compiled graph → CLI, MCP server, web UI out.
 
+mod branch;
 mod data;
 #[cfg(feature = "duckdb")]
 mod duck;
@@ -121,6 +122,10 @@ enum Cmd {
         /// Never commit: leave accepted changes uncommitted, even in a space's own history.
         #[arg(long)]
         no_commit_edits: bool,
+        /// Don't start history for a space that has no repository yet (it is started by itself
+        /// at start-up with --allow-edit; the History page keeps its Start history button).
+        #[arg(long)]
+        no_history: bool,
     },
     /// Serve the web UI and JSON API.
     Serve {
@@ -139,6 +144,10 @@ enum Cmd {
         /// Never commit: leave accepted changes uncommitted, even in a space's own history.
         #[arg(long)]
         no_commit_edits: bool,
+        /// Don't start history for a space that has no repository yet (it is started by itself
+        /// at start-up with --allow-edit; the History page keeps its Start history button).
+        #[arg(long)]
+        no_history: bool,
         /// The login token. Else LOREFILE_TOKEN, else the one saved in <dir>/.lorefile/auth.toml,
         /// else a new one is made, saved there and printed.
         #[arg(long, conflicts_with = "no_auth")]
@@ -468,10 +477,12 @@ fn main() -> Result<()> {
 
     // the long-running servers take the whole registry
     match cli.cmd {
-        Cmd::Mcp { allow_edit, commit_edits, no_commit_edits } => {
-            return mcp::run_stdio(reg, edit_config(allow_edit, commit_edits, no_commit_edits), cli.space);
+        Cmd::Mcp { allow_edit, commit_edits, no_commit_edits, no_history } => {
+            let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
+            start_histories(&reg, edit, no_history);
+            return mcp::run_stdio(reg, edit, cli.space);
         }
-        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, token, no_auth, no_oauth, public_url, oauth_redirect, .. } => {
+        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, no_auth, no_oauth, public_url, oauth_redirect, .. } => {
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
                 off: no_oauth,
@@ -479,7 +490,9 @@ fn main() -> Result<()> {
                 redirects: oauth_redirect.iter().map(|u| oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?,
             };
             let login = serve::resolve_login(&reg.root, token, no_auth)?;
-            return serve::run(reg, &host, port, edit_config(allow_edit, commit_edits, no_commit_edits), login, flags, None);
+            let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
+            start_histories(&reg, edit, no_history);
+            return serve::run(reg, &host, port, edit, login, flags, None);
         }
         _ => {}
     }
@@ -733,7 +746,7 @@ fn trust_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root:
     if builtin {
         bail!("this is a shipped example and stays read-only; copy it into a space of your own to grade it");
     }
-    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false }.for_space(dir, spaces_root);
+    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, spaces_root);
     let out = edit::grade(dir, cfg, report, &gop, &by);
     if as_json {
         print_json(&out.to_json());
@@ -935,6 +948,38 @@ fn print_table(res: &data::QueryResult) {
     }
 }
 
+/// History on by default (specs/2026-11-28-history-branches-identity.md, decision 1): before a
+/// server that may write answers anything, each space of yours with no repository yet gets one
+/// (`git init -b main` and a first commit, by Lorefile), with one line each. A space inside another
+/// project's repository is left as it is, and so is everything with `--no-history`, on a read-only
+/// server, or with `--no-commit-edits`.
+fn start_histories(reg: &Registry, edit: EditConfig, no_history: bool) {
+    if no_history || !edit.allow || edit.policy == edit::CommitPolicy::Never {
+        return;
+    }
+    let here = std::env::current_dir().ok();
+    for s in reg.user_spaces() {
+        // a repository of its own already: nothing to ask git
+        if s.downloaded || s.dir.join(".git").exists() {
+            continue;
+        }
+        match edit::home(&s.dir, &reg.root) {
+            edit::Home::Nowhere => {}
+            // git is silent: the server must not wait on it once per space before it answers
+            edit::Home::Unknown => {
+                eprintln!("History: git did not answer about {}, so no history was started this time; it is tried again at the next start (or press Start history)", s.id);
+                return;
+            }
+            _ => continue,
+        }
+        let shown = here.as_ref().and_then(|h| s.dir.strip_prefix(h).ok()).map(|p| p.display().to_string()).unwrap_or_else(|| s.dir.display().to_string());
+        match edit::init_space_with(&s.dir, &reg.root, "Lorefile", "Start history").as_str() {
+            "on" => eprintln!("History started for {} (its own repository in {})", s.id, if shown.is_empty() { ".".into() } else { shown }),
+            other => eprintln!("History for {}: {}", s.id, other),
+        }
+    }
+}
+
 /// The flags as one config. A space commits by default when its history is its own;
 /// `--commit-edits` commits everywhere, `--no-commit-edits` nowhere.
 fn edit_config(allow: bool, commit: bool, no_commit: bool) -> EditConfig {
@@ -945,7 +990,7 @@ fn edit_config(allow: bool, commit: bool, no_commit: bool) -> EditConfig {
     } else {
         edit::CommitPolicy::Auto
     };
-    EditConfig { allow, commit: false, policy, git_silent: false }
+    EditConfig { allow, commit: false, policy, git_silent: false, own: false }
 }
 
 fn init(target: &Path) -> Result<()> {

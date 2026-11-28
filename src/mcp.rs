@@ -34,6 +34,8 @@ const LARGE_SPACE: &str = "In a large space `summary` is a map: follow its point
 
 /// The recipe for a file from the user, in the text every agent gets at `initialize`.
 /// The rule of three, as agents are told it (sub-kinds spec, decision 22).
+/// What every agent reads (specs/2026-11-28-history-branches-identity.md, decision 4).
+const READS_MAIN: &str = "You always read `main`, the state people have reviewed: a person's unpublished draft and proposals still waiting (yours too) are not in it until a person publishes or accepts them.";
 const KINDS_RULE: &str = "Entities can be kinds of others (`extends`). Don't create a parent entity until three entities share the same fields; two similar entities are usually one entity, or two that stay separate. Use `extends` when the user asks for it or `match_file` suggests it.";
 const FILE_RECIPE: &str = "When the user gives you a file (a CSV, a spreadsheet, an export), call `match_file` with its name, its column names and up to five example values per column: it tells you whether Lorefile already knows this kind of file and how to read it (which number is the result, which rows do not count). If they ask you to save the file, they mean its shape and meaning, not its rows: ask the questions `match_file` returns, then call `learn_file` with the answers. Save a file without saying which number counts only when the user says so, and pass their words as `skip_because`. Lorefile never stores rows or example values. A saved file waits for a person to accept it in Lorefile; give the user the `review_at` link when there is one.";
 const FILE_RECIPE_READ: &str = "When the user gives you a file (a CSV, a spreadsheet, an export), call `match_file` with its name, its column names and up to five example values per column: it tells you whether Lorefile already knows this kind of file and how to read it (which number is the result, which rows do not count). Lorefile never stores rows or example values.";
@@ -395,6 +397,16 @@ impl<'a> Server<'a> {
         Self::text(Self::pretty(&j), false)
     }
 
+    /// A waiting proposal is also its own branch, `proposals/<id>`, where the space's history is
+    /// its own (and not `--no-commit-edits`): agents go on reading `main` until a person accepts it.
+    fn branch_for(&self, queued: Option<&mut Proposal>) {
+        if let (Some(p), Some(root)) = (queued, &self.history_root) {
+            if self.edit.policy != edit::CommitPolicy::Never {
+                proposals::open_branch(&self.ont.root, root, p);
+            }
+        }
+    }
+
     /// Where a person reviews one proposal: the page, opened on it, through sign-in (HTTP only).
     pub fn review_link(&self, id: &str) -> Option<String> {
         self.link.as_ref().map(|l| format!("{}?review={}", l, id))
@@ -414,7 +426,9 @@ impl<'a> Server<'a> {
         if let (Some(p), Some(held)) = (queued, &out.held) {
             format!("{}: queued as {}. Nothing was written; a person can accept it in the web page (Agents › To review), and on Accept its grade becomes accepted", held, p.id)
         } else if let Some(p) = queued {
-            if out.ok {
+            if out.ok && p.branch.is_some() {
+                format!("queued for review as {}, on its own branch {}: nothing was written to main, which is what agents read; a person can accept it in the web page (Agents › To review), and Accept merges it", p.id, p.branch.as_deref().unwrap_or(""))
+            } else if out.ok {
                 format!("queued for review as {}: nothing was written; a person can accept it in the web page (Agents › To review)", p.id)
             } else {
                 format!("queued as {} but it has {} error(s), so it cannot be accepted until they are fixed; nothing was written", p.id, out.errors())
@@ -1184,7 +1198,8 @@ impl<'a> Server<'a> {
                 let content = Self::arg_str(args, &["content", "text"]).unwrap_or_default();
                 let reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
                 let before = validate::validate(ont);
-                let (mut out, queued) = Self::propose(ont, self.edit, &before, &file, &content, &reason, &self.via, None, "", None);
+                let (mut out, mut queued) = Self::propose(ont, self.edit, &before, &file, &content, &reason, &self.via, None, "", None);
+                self.branch_for(queued.as_mut());
                 if out.written {
                     self.reload_needed.set(true);
                     self.saved.replace(out.state.take());
@@ -1214,7 +1229,8 @@ impl<'a> Server<'a> {
                         Ok(plan) => {
                             let before = validate::validate(ont);
                             let replay = proposals::Replay::Ops { ops: ops.clone() };
-                            let (mut out, queued) = Self::propose_many(ont, self.edit, &before, &plan, &reason, &self.via, Some(replay));
+                            let (mut out, mut queued) = Self::propose_many(ont, self.edit, &before, &plan, &reason, &self.via, Some(replay));
+                            self.branch_for(queued.as_mut());
                             if out.written {
                                 self.reload_needed.set(true);
                                 self.saved.replace(out.state.take());
@@ -1233,7 +1249,8 @@ impl<'a> Server<'a> {
                         if let Some(o) = op.as_object_mut() {
                             o.remove("reason");
                         }
-                        let (mut out, queued) = Self::propose(ont, self.edit, &before, &p.file, &p.text, &reason, &self.via, Some((&p.kind, &p.name)), &p.summary, Some(proposals::Replay::Ops { ops: vec![op] }));
+                        let (mut out, mut queued) = Self::propose(ont, self.edit, &before, &p.file, &p.text, &reason, &self.via, Some((&p.kind, &p.name)), &p.summary, Some(proposals::Replay::Ops { ops: vec![op] }));
+                        self.branch_for(queued.as_mut());
                         if out.written {
                             self.reload_needed.set(true);
                             self.saved.replace(out.state.take());
@@ -1384,15 +1401,21 @@ impl<'a> Server<'a> {
             self.reload_needed.set(true);
             self.saved.replace(out.state.take());
         }
+        let mut queued = queued;
         if let Some(p) = &queued {
             let _ = proposals::set_learned(&self.ont.root, &p.id, &planned.learned);
         }
+        self.branch_for(queued.as_mut());
         let mut replaced = None;
         if let Some(old) = earlier {
             if out.written || queued.is_some() {
                 let by = queued.as_ref().map(|p| p.id.clone()).or_else(|| out.commit.clone()).unwrap_or_else(|| "a written change".into());
                 if proposals::dismiss_replaced(&self.ont.root, &old.id, &by).is_ok() {
                     replaced = Some(old.id.clone());
+                    // it can never be accepted now: its branch goes
+                    if let Some(root) = &self.history_root {
+                        let _ = proposals::close_branch(&self.ont.root, root, old);
+                    }
                 }
             }
         }
@@ -1504,6 +1527,22 @@ pub struct Hub<'r> {
     pub guest: bool,
     /// The address the page answers on (HTTP only), for links to a space's Agents screen.
     pub link_base: Option<String>,
+    /// The name the agent gave when it connected (`initialize`'s `clientInfo.name`): "Claude Code".
+    /// A caller on the login token is then `agent via MCP (Claude Code)` in proposals and history.
+    pub client: Option<String>,
+}
+
+/// An agent's own name from `initialize` (`clientInfo.name`), fit to stand in history: letters,
+/// digits, spaces and `. - _ +`, at most 40 characters. `None` for anything else.
+pub fn client_name(params: &Json) -> Option<String> {
+    let n = params.get("clientInfo")?.get("name")?.as_str()?.trim();
+    let ok = !n.is_empty() && n.chars().count() <= 40 && n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '+')) && !n.to_lowercase().contains("connection");
+    ok.then(|| n.to_string())
+}
+
+/// `agent via MCP (Claude Code)`: the login token's agent, named by what it said it is.
+pub fn named_via(client: &str) -> String {
+    format!("{} ({})", VIA, client)
 }
 
 impl Hub<'_> {
@@ -1586,14 +1625,15 @@ impl Hub<'_> {
         drop(r);
         if !self.can_propose {
             return format!(
-                "{} Call `summary` first to learn the vocabulary. {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental) are shown side by side, never added. {}",
-                scope, LARGE_SPACE, FILE_RECIPE_READ, KINDS_RULE
+                "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental) are shown side by side, never added. {}",
+                scope, LARGE_SPACE, READS_MAIN, FILE_RECIPE_READ, KINDS_RULE
             );
         }
         format!(
-            "{} Call `summary` first to learn the vocabulary. {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. To change an ontology, use `propose_patch` for one small fact (a description, a link, a guardrail, a glossary term, a metric, a data binding) or `propose_change` with the full new text of one YAML file; both are compiled and checked first{}. {} When the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), offer to save it with `propose_patch`, so the next question runs the same way for everyone. Shipped examples cannot be changed. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. You cannot set a grade: a person accepts or checks in the web page{}. Numbers with a different `basis` (transactional, attributed, modelled, experimental) are shown side by side, never added. {}",
+            "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. To change an ontology, use `propose_patch` for one small fact (a description, a link, a guardrail, a glossary term, a metric, a data binding) or `propose_change` with the full new text of one YAML file; both are compiled and checked first{}. {} When the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), offer to save it with `propose_patch`, so the next question runs the same way for everyone. Shipped examples cannot be changed. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. You cannot set a grade: a person accepts or checks in the web page{}. Numbers with a different `basis` (transactional, attributed, modelled, experimental) are shown side by side, never added. {}",
             scope,
             LARGE_SPACE,
+            READS_MAIN,
             if self.edit.allow { ", then written" } else { ", and queued for a person to accept in the web page" },
             FILE_RECIPE,
             if self.edit.allow { ", and a change to something a person accepted or checked is queued for them instead of written" } else { "" },
@@ -1670,6 +1710,13 @@ impl Hub<'_> {
 
         match method {
             "initialize" => {
+                // an agent on the login token is named by what it says it is; a connection keeps its name
+                if let Some(c) = client_name(&params) {
+                    if self.via == VIA {
+                        self.via = named_via(&c);
+                    }
+                    self.client = Some(c);
+                }
                 let requested = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or(PROTOCOL);
                 let version = if requested == "2024-11-05" || requested == "2025-03-26" { requested } else { PROTOCOL };
                 ok(json!({
@@ -1822,7 +1869,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>) -> Resul
         if edit.allow { ", edit mode on" } else { "" }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, via: VIA.to_string(), guest: false, link_base: None };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, via: VIA.to_string(), guest: false, link_base: None, client: None };
     for line in stdin.lock().lines() {
         let line = match line {
             Ok(l) => l,
