@@ -369,6 +369,21 @@ pub fn open(repo: &Repo, kind: Kind, id: &str, files: &[(String, Option<String>)
     Ok((Repo::short(&refname), commit))
 }
 
+/// Accept by group (readiness spec, Part 8): after a group of an import or proposal branch was
+/// merged into `main`, what is left of it, rebased onto the new `main`: one commit on `main`'s tip
+/// holding the files still waiting (their proposed texts), by the branch's author. Made in a
+/// temporary index like every branch commit, so the folder never leaves `main`; the ref moves
+/// last, and only if the branch still points at `old`. Returns the new tip.
+pub fn rebase_rest(repo: &Repo, kind: Kind, id: &str, old: &str, files: &[(String, Option<String>)], author: &str, message: &str) -> Result<String, String> {
+    let refname = repo.refname(kind, id)?;
+    let lock = edit::repo_lock(&repo.top);
+    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let head = repo.head()?;
+    let commit = repo.commit(&head, &[&head], files, author, None, message)?;
+    repo.set(&refname, &commit, Some(old))?;
+    Ok(commit)
+}
+
 /// A person's draft: their unpublished edits, as their branch holds them.
 #[derive(Debug, Clone)]
 pub struct Draft {

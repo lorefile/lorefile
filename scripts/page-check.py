@@ -11,12 +11,21 @@ measures, from a cold server:
   * with `--layers`, one Layers view opened from its link (readiness WP 6): the time until the
     Overview is drawn from the server's tiles, the List and the Graph under the same choice, and
     whether each shows the same set as `/api/list` (the names MCP's `list` gives too).
+  * with `--review`, a large waiting proposal (a bundle or an import, readiness WP 10): from
+    clicking its Review button on Agents until the summary is drawn, cold (the server checks it
+    for the first time) and warm, then one area opened to its first page of cards. The budget
+    is 2 s, cold (`--review-budget`).
 
 Run by hand, with any build; it changes nothing in the space:
 
     python3 scripts/page-check.py target/release/lorefile <space-folder> [--port 7810]
         [--label a2000] [--screens home,graph,list,...] [--overview-budget 2] [--shots DIR]
         [--layers "show=guardrails&grade=not_accepted" [--layers-area auto|Baggage]]
+        [--review [--review-budget 2]]
+
+A space with a large proposal waiting, for `--review`: `LOREFILE_REVIEW_COPY=<dir> cargo test
+--release --test review_big -- --ignored` leaves one in <dir> (a folder of spaces: pass
+`--path /s/airport/`).
 
 A space to try it on: the scale tests write one (`LOREFILE_KEEP_SYNTH=1 cargo test --release
 --test scale -- --ignored a2000::validate`), or any folder of YAML. Needs `pip install
@@ -58,6 +67,8 @@ def main():
     ap.add_argument("--path", default="/", help="the page's path, e.g. /s/@ecommerce/ for a shipped example")
     ap.add_argument("--layers", default="", help="a Layers choice as the link carries it, e.g. show=guardrails&grade=not_accepted")
     ap.add_argument("--layers-area", default="auto", help="the area it narrows to: a name, or auto (the area with the most guardrails); none for no area")
+    ap.add_argument("--review", action="store_true", help="time a large waiting proposal's review, from the click to the summary drawn")
+    ap.add_argument("--review-budget", type=float, default=2.0, help="seconds, from clicking Review until the summary is drawn (cold)")
     a = ap.parse_args()
     from playwright.sync_api import sync_playwright
 
@@ -75,6 +86,8 @@ def main():
         with sync_playwright() as p:
             b = p.chromium.launch(channel="chrome")
             pg = b.new_page(viewport={"width": 1440, "height": 900})
+            # a name, as a person using the page has typed one: no sheet asks for it
+            pg.add_init_script("try { localStorage.setItem('lorefile-name', 'Checker') } catch (e) {}")
             errs = []
             pg.on("pageerror", lambda e: errs.append(str(e)[:300]))
             sizes = {}
@@ -119,6 +132,8 @@ def main():
                     missed.append(f"{s}: did not draw ({str(e)[:80]})")
             if a.layers:
                 out["layers"] = layers_check(pg, base, a, missed)
+            if a.review:
+                out["review"] = review_check(pg, base, a, missed)
             out["heap_mb"] = pg.evaluate("performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null")
             out["page_errors"] = errs[:5]
             b.close()
@@ -138,6 +153,52 @@ def main():
 
 def get(base, path):
     return json.loads(urllib.request.urlopen(base + path, timeout=600).read())
+
+
+def review_check(pg, base, a, missed):
+    """A large waiting proposal: from clicking Review on Agents until its summary is drawn."""
+    api = a.path.rstrip("/") + "/api"
+    props = get(base, f"{api}/proposals")
+    big = [p for p in props["proposals"] if p.get("slim") and p.get("status") == "pending"]
+    if not big:
+        missed.append("review: no large proposal is waiting in this space")
+        return {"error": "no large proposal waiting"}
+    pid = big[0]["id"]
+    res = {"id": pid, "files": big[0].get("files_count")}
+    drawn = "() => document.querySelector('.bg-summary .bg-stats') && document.querySelector('.bg-summary .bg-sect')"
+    for label in ("cold", "warm"):
+        pg.evaluate("location.hash = 'agents'")
+        pg.wait_for_selector(f"button[onclick*=\"{pid}\"]", timeout=120000)
+        pg.wait_for_timeout(300)
+        t = time.time()
+        pg.click(f"button[onclick*=\"{pid}\"]")
+        pg.wait_for_function(drawn, timeout=600000)
+        pg.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        res[f"{label}_s"] = round(time.time() - t, 2)
+    res["nodes"] = pg.evaluate("document.querySelectorAll('#view *').length")
+    res["changes"] = pg.evaluate("RV && RV.total")
+    res["line"] = pg.evaluate("document.querySelector('.bg-line').innerText")
+    if a.shots:
+        pg.screenshot(path=f"{a.shots}/{a.label}_review.png", full_page=True)
+    # the first area, opened: its first page of cards
+    t = time.time()
+    pg.click(".bg-summary .bg-sect .bg-row button[id^='bg-open-']")
+    pg.wait_for_selector("#bg-cards .bg-ent", timeout=120000)
+    pg.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    res["area_open_s"] = round(time.time() - t, 2)
+    res["area_cards"] = pg.evaluate("document.querySelectorAll('#bg-cards .rv-change').length")
+    res["area_nodes"] = pg.evaluate("document.querySelectorAll('#view *').length")
+    if a.shots:
+        pg.screenshot(path=f"{a.shots}/{a.label}_review_area.png", full_page=True)
+        pg.set_viewport_size({"width": 390, "height": 844})
+        pg.wait_for_timeout(300)
+        pg.screenshot(path=f"{a.shots}/{a.label}_review_phone.png", full_page=True)
+        pg.set_viewport_size({"width": 1440, "height": 900})
+    if res["cold_s"] > a.review_budget:
+        missed.append(f"review: from the click to the summary {res['cold_s']} s, over {a.review_budget} s")
+    if res["area_cards"] > 120:
+        missed.append(f"review: an area's first page drew {res['area_cards']} cards, over a page")
+    return res
 
 
 def layers_check(pg, base, a, missed):

@@ -477,6 +477,11 @@ pub struct Input<'a> {
 pub fn ghost(ont: &Ontology, report: &Report, p: &Proposal) -> Json {
     let agent = review::agent_name(&p.via);
     let cant = |why: String| json!({ "id": p.id, "error": why, "agent": agent, "monogram": monogram(&agent) });
+    // ghosts only for proposals under 50 changes (readiness WP 10): a bundle or an import is never
+    // compiled to be drawn, and one that turns out larger is not drawn either
+    if review::big::large_by_shape(p) {
+        return cant(format!("it is too large to draw here ({}): open its review", if p.kind == crate::bundle::IMPORT { "an import" } else { "a bundle" }));
+    }
     match review::prepare(ont, p) {
         review::Prepared::Stale { why } => return cant(why),
         review::Prepared::Fresh { files, .. } | review::Prepared::Replayed { files, .. } => {
@@ -491,6 +496,9 @@ pub fn ghost(ont: &Ontology, report: &Report, p: &Proposal) -> Json {
     let mut g = review::graph(ont, p);
     if g.get("error").is_none() {
         let changes: Vec<Json> = review::own_changes(ont, p).iter().map(|c| json!({ "kind": c["kind"], "name": c["name"], "op": c["op"] })).collect();
+        if changes.len() >= review::big::LARGE_CHANGES {
+            return cant(format!("it is too large to draw here ({} changes): open its review", changes.len()));
+        }
         g["changes"] = json!(changes);
     }
     g["agent"] = json!(review::agent_name(&p.via));

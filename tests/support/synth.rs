@@ -812,3 +812,155 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+/// A draft to bundle onto a space that already has content (readiness WP 10, "Reviewing a
+/// bundle"): `n` new entities whose names start with `prefix`, in areas of their own named in each
+/// entity's `domain:`; links mostly inside the area, except that the first area also points at the
+/// second (so accepting it alone needs the second); about 1.6 guardrails and 0.3 actions per
+/// entity; four sources; a few blocking guardrails with no rationale and entities with no key,
+/// for "Look at these first". No `ontology.yaml`: the caller lists the areas (returned) in its own.
+/// At 312 it is Part 7's example: +312 entities, about +1,040 links, +505 guardrails, +96 actions.
+/// A separate generator, so `readiness`'s numbers (and the scale tests' spaces) stay the same.
+pub fn draft(n: usize, seed: u64, prefix: &str) -> (Made, Vec<String>) {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut rnd = Rng::new(seed);
+    const A: [&str; 40] = ["Gate", "Stand", "Runway", "Taxiway", "Flight", "Aircraft", "Baggage", "Belt", "Checkin", "Security", "Lane", "Lounge", "Crew", "Slot", "Fuel", "Deicing", "Catering", "Cargo", "Customs", "Passenger", "Ticket", "Boarding", "Tow", "Pushback", "Maintenance", "Hangar", "Tower", "Radar", "Weather", "Notam", "Incident", "Permit", "Vendor", "Retail", "Parking", "Shuttle", "Bus", "Jetbridge", "Apron", "Terminal"];
+    const B: [&str; 30] = ["Assignment", "Schedule", "Event", "Record", "Request", "Inspection", "Allocation", "Plan", "Log", "Reading", "Status", "Alert", "Contract", "Zone", "Unit", "Order", "Check", "Report", "Movement", "Transfer", "Window", "Policy", "Roster", "Shift", "Batch", "Tag", "Scan", "Queue", "Delay", "Closure"];
+    const AREAS: [&str; 12] = ["Stands", "Runways", "Taxiways", "Pushback", "Aprons", "Lighting", "Fuelling", "Towing", "Gates", "Bridges", "Ramps", "Hangars"];
+    let mut pool: Vec<String> = A.iter().flat_map(|a| B.iter().map(move |b| format!("{}{}{}", prefix, a, b))).collect();
+    rnd.shuffle(&mut pool);
+    let names: Vec<String> = pool.into_iter().take(n).collect();
+    let n = names.len();
+    let n_areas = (n / 40).clamp(8, AREAS.len());
+    let area_names: Vec<String> = AREAS.iter().take(n_areas).map(|a| a.to_string()).collect();
+    let owners = ["Asha Okoro", "Ben Lindqvist", "Chen Moreau", "Dana Tanaka", "Elif Ruiz"];
+    let pre = snake(prefix);
+    let sources: Vec<String> = (0..4).map(|i| format!("{}_src_{:03}", pre, i)).collect();
+    let mut ents: Vec<Ent> = names
+        .iter()
+        .map(|nm| {
+            let a = ((rnd.f64().powf(1.3) * n_areas as f64) as usize).min(n_areas - 1);
+            Ent { name: nm.clone(), area: area_names[a].clone(), top: area_names[a].clone(), src: rnd.below(sources.len()), owner: rnd.choice(&owners).to_string(), parent: None, hub: false, rels: Vec::new() }
+        })
+        .collect();
+    let mut depth: HashMap<String, usize> = HashMap::new();
+    for i in 0..n {
+        if i > 10 && rnd.f64() < 0.15 {
+            let same: Vec<usize> = (0..i).filter(|p| ents[*p].area == ents[i].area).collect();
+            if same.is_empty() {
+                continue;
+            }
+            let p = *rnd.choice(&same);
+            let d = depth.get(&ents[p].name).copied().unwrap_or(0) + 1;
+            if d <= 3 {
+                ents[i].parent = Some(ents[p].name.clone());
+                depth.insert(ents[i].name.clone(), d);
+            }
+        }
+    }
+    let mut by_area: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, e) in ents.iter().enumerate() {
+        by_area.entry(e.area.clone()).or_default().push(i);
+    }
+    for i in 0..n {
+        let k = *rnd.choice(&[2usize, 3, 3, 4, 4, 4]);
+        for _ in 0..k {
+            let home = &by_area[&ents[i].area];
+            let t = if ents[i].area == area_names[0] && n_areas > 1 && rnd.f64() < 0.1 { *rnd.choice(&by_area[&area_names[1]]) } else { *rnd.choice(home) };
+            let (name, to) = (format!("{}_{}", rnd.choice(&VERBS), snake(&ents[t].name)), ents[t].name.clone());
+            ents[i].link(name, to);
+        }
+    }
+    prune_inherited(&mut ents);
+
+    let label = format!("draft{}", n);
+    let dir = std::env::temp_dir().join(format!("lorefile-synth-{}-{}-{}", label, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut w = Writer { dir, files: 0 };
+    for (i, c) in sources.iter().enumerate() {
+        w.write(&format!("sources/{}.yaml", c), &format!("connection: {}\nkind: {}\ndescription: The system that holds part of the draft's operational data.\n", c, ["postgres", "snowflake", "bigquery", "mysql"][i % 4]));
+    }
+    const FIELD_WORDS: [&str; 12] = ["code", "label", "opened_at", "closed_at", "duration_minutes", "priority", "zone", "operator", "cost_usd", "reference", "planned_at", "actual_at"];
+    let prefix_id: String = prefix.chars().filter(|c| c.is_ascii_alphabetic()).take(3).collect::<String>().to_uppercase();
+    let mut guard_id = 0usize;
+    let mut guards_by_ent: HashMap<String, Vec<String>> = HashMap::new();
+    let mut cons_by_area: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for e in &ents {
+        let sn = snake(&e.name);
+        let mut y = format!("type: {}\ndescription: >\n  One {} on the airside. Operations staff and agents read this\n  before they touch anything that depends on it.\ndomain: \"{}\"\n", e.name, words_of(&sn), e.area);
+        if let Some(p) = &e.parent {
+            y.push_str(&format!("extends: {}\n", p));
+        }
+        let no_key = e.parent.is_none() && rnd.f64() < 0.02;
+        let mut props = String::new();
+        if e.parent.is_none() {
+            if !no_key {
+                props.push_str(&format!("  {}_id: {{ type: string, key: true, description: \"Identifier of the {}\" }}\n", sn, words_of(&sn)));
+            }
+            props.push_str("  status: { type: enum, values: [planned, active, closed], description: \"Where it is in its life\" }\n");
+            props.push_str("  capacity: { type: integer, description: \"How many it can take at once\" }\n");
+        }
+        let nf = rnd.between(3, 8);
+        for fi in rnd.sample(FIELD_WORDS.len(), nf) {
+            let f = FIELD_WORDS[fi];
+            props.push_str(&format!("  {}_{}: {{ type: {}, description: \"The {} of this {}\" }}\n", sn, f, field_type(f), words_of(f), words_of(&sn)));
+        }
+        y.push_str(&format!("properties:\n{}", props));
+        if !e.rels.is_empty() {
+            y.push_str("relationships:\n");
+            for (rn, to) in &e.rels {
+                y.push_str(&format!("  {}: {{ to: {}, cardinality: many-to-one, description: \"Which {} this one {}\" }}\n", rn, to, to, rn.split('_').next().unwrap_or("uses")));
+            }
+        }
+        if e.parent.is_none() && !no_key {
+            y.push_str(&format!("source:\n  connection: {}\n  table: airside.{}\n  key: {}_id\n", sources[e.src], sn, sn));
+        }
+        y.push_str(&format!("owner: {}\n", e.owner));
+        w.write(&format!("types/{}/{}.yaml", slug(&e.area), sn), &y);
+        for _ in 0..*rnd.choice(&[0usize, 1, 1, 2, 2, 2, 2, 3]) {
+            guard_id += 1;
+            let gid = format!("{}-{:05}", prefix_id, guard_id);
+            let (rule, nm) = *rnd.choice(&RULES);
+            let sev = *rnd.choice(&SEVERITIES);
+            let why = if sev == "block" && rnd.f64() < 0.04 { String::new() } else { "    rationale: Agreed with operations after a past incident.\n".to_string() };
+            cons_by_area.entry(e.area.clone()).or_default().push(format!("  - id: {}\n    name: {} {}\n    applies_to: {}\n    rule: {}\n    severity: {}\n{}    owner: {}\n", gid, e.name, nm, e.name, rule, sev, why, e.owner));
+            guards_by_ent.entry(e.name.clone()).or_default().push(gid);
+        }
+    }
+    for (a, items) in &cons_by_area {
+        for (i, chunk) in items.chunks(40).enumerate() {
+            w.write(&format!("constraints/{}/rules_{:02}.yaml", slug(a), i + 1), &format!("constraints:\n{}", chunk.join("\n")));
+        }
+    }
+    let mut n_act = 0;
+    for e in &ents {
+        if rnd.f64() < 0.3 {
+            n_act += 1;
+            let sn = snake(&e.name);
+            let verb = *rnd.choice(&["open", "close", "reassign", "approve", "escalate"]);
+            let checks: Vec<String> = guards_by_ent.get(&e.name).map(|v| v.iter().take(2).cloned().collect()).unwrap_or_default();
+            w.write(&format!("actions/{}/{}_{}.yaml", slug(&e.area), verb, sn), &format!("action: {}_{}\ndescription: {} one {}.\ninputs:\n  item: {}\nchecks: [{}]\nrequires_approval_from: Duty manager\nside_effects: Updates the status in the operations system.\n", verb, sn, capital(verb), words_of(&sn), e.name, checks.join(", ")));
+        }
+    }
+    let (hub, typical, other) = pick(&ents);
+    let made = Made {
+        label,
+        entities: n,
+        links: ents.iter().map(|e| e.rels.len()).sum(),
+        guardrails: guard_id,
+        actions: n_act,
+        metrics: 0,
+        functions: 0,
+        sources: sources.len(),
+        words: 0,
+        areas: n_areas,
+        kinds: depth.len(),
+        files: w.files,
+        dir: w.dir,
+        hub,
+        typical,
+        other,
+    };
+    (made, area_names)
+}

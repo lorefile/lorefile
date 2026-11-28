@@ -153,6 +153,15 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
     let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary)?;
     p.kind = kind.to_string();
     p.name = format!("{} files", rels.len());
+    // what it adds by name, for an agent's error that names one (`review::waiting_hint`)
+    let mut names: Vec<String> = after_ont.types.keys().filter(|n| ont.type_(n).is_none()).cloned().collect();
+    names.extend(after_ont.metrics.keys().filter(|n| !ont.metrics.contains_key(*n)).cloned());
+    names.extend(after_ont.sources.keys().filter(|n| !ont.sources.contains_key(*n)).cloned());
+    let had: HashSet<String> = ont.relationships.iter().map(|r| r.qualified()).collect();
+    names.extend(after_ont.relationships.iter().filter(|r| !had.contains(&r.qualified())).map(|r| r.name.clone()));
+    names.sort();
+    names.dedup();
+    p.names = names;
     proposals::save(root, &p)?;
     if branch {
         proposals::open_branch_kind(root, spaces_root, &mut p, crate::branch::Kind::Import);

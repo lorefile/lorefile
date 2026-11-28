@@ -87,10 +87,19 @@ pub struct Loaded {
 
 impl Loaded {
     pub fn open(dir: &Path, with_db: bool) -> Result<Loaded> {
-        // the files as they were before reading them: a change made while they are read is seen next time
-        let fp = fingerprint(dir);
-        let (ont, report) = load_ontology(dir)?;
-        Ok(Loaded::of(dir, ont, report, fp, with_db))
+        // a save in another process writes many files: read them all from before it or all from
+        // after it (readiness WP 10). Wait while one is writing; read again if one wrote meanwhile.
+        for attempt in 0..4 {
+            crate::edit::wait_for_writes(dir);
+            // the files as they were before reading them: a change made while they are read is seen next time
+            let fp = fingerprint(dir);
+            let (ont, report) = load_ontology(dir)?;
+            if attempt < 3 && (crate::edit::being_written(dir) || fingerprint(dir) != fp) {
+                continue;
+            }
+            return Ok(Loaded::of(dir, ont, report, fp, with_db));
+        }
+        unreachable!("the last attempt always returns")
     }
 
     fn of(dir: &Path, ont: Ontology, report: Report, fp: Fingerprint, with_db: bool) -> Loaded {
