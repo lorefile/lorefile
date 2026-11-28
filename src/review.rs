@@ -919,6 +919,19 @@ pub fn agent_name(via: &str) -> String {
     "An agent".into()
 }
 
+/// `agent_name`, plus the name an agent on the login token gave when it connected:
+/// `agent via MCP (Claude Code)` → "Claude Code". For History, where agents are told apart.
+pub fn agent_label(via: &str) -> String {
+    let named = agent_name(via);
+    if named != "An agent" {
+        return named;
+    }
+    match via.strip_prefix(crate::mcp::VIA).map(str::trim).and_then(|r| r.strip_prefix('(')).and_then(|r| r.strip_suffix(')')) {
+        Some(n) if !n.trim().is_empty() && !n.contains('"') => n.trim().to_string(),
+        _ => named,
+    }
+}
+
 /// How it came: "asked in a chat with ChatGPT", "from an agent on this machine".
 fn how_words(via: &str) -> String {
     let who = agent_name(via);

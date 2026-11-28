@@ -263,7 +263,8 @@ fn agents_cannot_promote_themselves_or_overwrite_what_a_person_stands_behind() {
     // the ungraded binding: written, as proposed
     assert!(text(&replies[3]).contains("Grade: proposed"), "{}", text(&replies[3]));
     let trust_now = fs::read_to_string(dir.join("trust.yaml")).unwrap();
-    assert!(trust_now.contains("Customer: { grade: proposed, by: \"agent via MCP\""), "{}", trust_now);
+    // the agent said its name when it connected (clientInfo.name): the grade says it
+    assert!(trust_now.contains("Customer: { grade: proposed, by: \"agent via MCP (test)\""), "{}", trust_now);
     assert!(trust_now.contains("success: { grade: accepted"), "an agent's report changes no grade: {}", trust_now);
     // record_check: queued whatever the mode; refused on what nobody accepted yet
     assert!(text(&replies[4]).contains("queued as p-") && text(&replies[4]).contains("nothing is graded yet"), "{}", text(&replies[4]));

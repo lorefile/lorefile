@@ -425,7 +425,8 @@ impl Mcp {
         let mut cmd = Command::new(bin());
         cmd.args(["--no-examples", "--dir"]).arg(dir).arg("mcp");
         if allow_edit {
-            cmd.arg("--allow-edit");
+            // the budgets are for the save itself, as measured: no history started on the synthetic space
+            cmd.args(["--allow-edit", "--no-history"]);
         }
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let out = child.stdout.take()?;

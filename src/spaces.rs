@@ -109,6 +109,12 @@ impl Loaded {
         }
     }
 
+    /// A person's draft laid over the space (`crate::branch`): what they see until Publish.
+    /// `fp` is the space's with the draft's tip mixed in, so whatever caches by it sees each save.
+    pub fn overlay(&self, ont: Ontology, report: Report, fp: Fingerprint) -> Loaded {
+        Loaded::of(&self.dir, ont, report, fp, self.with_db)
+    }
+
     pub fn data(&self) -> DataLayer<'_> {
         #[cfg(feature = "duckdb")]
         if self.with_db {
@@ -247,6 +253,11 @@ impl Writer<'_> {
             Ok(l) => self.st = self.slot.publish(l),
             Err(e) => eprintln!("warn  reload of {} failed: {:#}", self.st.dir.display(), e),
         }
+    }
+
+    /// The state this writer holds, to share (a person's draft is laid over it).
+    pub fn shared(&self) -> Arc<Loaded> {
+        self.st.clone()
     }
 
     /// Re-read the folder after a write. Keeps the old state if the reload fails.

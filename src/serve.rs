@@ -281,8 +281,10 @@ const LOGIN_HTML: &str = r##"<!doctype html>
 <form method="post" action="/api/login">
 <label for="token">Paste the token printed in the terminal</label>
 <div class="row"><input id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" autofocus required></div>
-<label for="me" style="display:block;margin-top:10px">Your name <span style="font-weight:400;color:var(--muted)">optional · shown on what you accept</span></label>
-<div class="row"><input id="me" type="text" autocomplete="name" spellcheck="false" maxlength="60" placeholder="e.g. Vinay" style="font-family:var(--sans)"><button type="submit">Go</button></div>
+<label for="me" style="display:block;margin-top:10px">Your name</label>
+<p>So every change says who made it. Kept in this browser.</p>
+<div class="row"><input id="me" type="text" autocomplete="name" spellcheck="false" maxlength="60" placeholder="e.g. Vinay" required style="font-family:var(--sans)"><button type="submit">Go</button></div>
+<div class="err" id="me-err" hidden></div>
 <input type="hidden" name="next" value="{{next}}">
 </form>
 <p>Running in Docker? It is in <code>LOREFILE_TOKEN</code>.</p>
@@ -295,7 +297,12 @@ const LOGIN_HTML: &str = r##"<!doctype html>
   const me = document.getElementById('me'), kept = localStorage.getItem('lorefile-name') || '';
   if (kept && !me.value) me.value = kept;
   const ok = (n) => n.length <= 60 && /^[\p{L}\p{N} .'_-]+$/u.test(n) && !/agent/i.test(n) && !n.toLowerCase().split(/\s+/).includes('via');
-  document.querySelector('form').addEventListener('submit', () => { try { const v = me.value.trim(); if (v && ok(v)) localStorage.setItem('lorefile-name', v); } catch (e) {} });
+  document.querySelector('form').addEventListener('submit', (ev) => {
+    const v = me.value.trim(), err = document.getElementById('me-err');
+    // a name is required: every change from the page says who made it
+    if (!v || !ok(v)) { ev.preventDefault(); err.hidden = false; err.textContent = v ? 'That name cannot be used: up to 60 letters, digits, spaces and . - \' _ (no "agent" or "via").' : 'Type your name: every change you make records it.'; me.focus(); return; }
+    try { localStorage.setItem('lorefile-name', v); } catch (e) {}
+  });
 } catch (e) {} })();
 // A link from another site arrives without the cookie (it is SameSite=Strict). Ask once from
 // this page, where the cookie is sent, and come back in if it is already there.
@@ -522,8 +529,35 @@ fn page_by(body: &Json) -> String {
 /// `Origin`, it has to match the `Host` the page was loaded from, whatever
 /// address the server is bound to or proxied behind.
 fn write_allowed(req: &Request) -> bool {
-    let marked = header_value(req, "X-Lorefile").map(|v| v.trim() == "write").unwrap_or(false);
+    let marked = header_value(req, "X-Lorefile").map(|v| matches!(v.trim(), "write" | "page")).unwrap_or(false);
     marked && origin_matches(req)
+}
+
+/// The page marks its own writes `X-Lorefile: page` (a script sends `write`): a page write says
+/// who is making it, and a person's edits from the page go to their draft.
+fn from_page(req: &Request) -> bool {
+    header_value(req, "X-Lorefile").map(|v| v.trim() == "page").unwrap_or(false)
+}
+
+/// The name the page sends on every request (`X-Lorefile-Me`, percent-encoded): whose draft to
+/// lay over the space, and who a write is by when its body does not say.
+fn header_name(req: &Request) -> Option<String> {
+    header_value(req, "X-Lorefile-Me").map(|v| percent_decode(v.trim()).trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// A name that can stand in history (`trust::by_words`), from the body's `by` or the page's header.
+fn usable_name(body: &Json, req: &Request) -> Option<String> {
+    let name = body.get("by").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| header_name(req))?;
+    let by = crate::trust::by_words(Some(&name), "page");
+    (crate::trust::who_said(&by) != "a person").then_some(by)
+}
+
+/// A page write with no usable name (decision 6): refused, so every change from the page says who.
+const SAY_WHO: &str = "Say who you are first: type your name, so every change says who made it.";
+
+/// Requests that read, sent as POST: they change nothing, so they need no name.
+fn reads_by_post(path: &str, body: &Json) -> bool {
+    matches!(path, "/api/query" | "/api/check" | "/api/reload" | "/api/login" | "/api/logout" | "/mcp") || (path == "/api/tool" && !matches!(str_field(body, "name"), "propose_change" | "propose_patch" | "learn_file"))
 }
 
 /// No `Origin` (a client that is not a browser), or one that names the `Host`.
@@ -547,7 +581,7 @@ const MAX_BODY: usize = 4 * 1024 * 1024;
 
 /// The write endpoints. Takes the write lock, applies the change, reloads.
 #[allow(clippy::too_many_arguments)] // one call site per transport; a struct would only rename the arguments
-fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, as_tool: bool) -> Response<std::io::Cursor<Vec<u8>>> {
+fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Path, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, as_tool: bool) -> Response<std::io::Cursor<Vec<u8>>> {
     if builtin {
         return json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY, "editable": false, "builtin": true }));
     }
@@ -566,7 +600,7 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, method: &Method, 
     }
     // a person's decision on a proposal: Accept, Not now, Look again, Take it back
     if matches!(path, "/api/proposals/accept" | "/api/proposals/dismiss" | "/api/proposals/reopen" | "/api/proposals/take_back" | "/api/proposals/sign") {
-        return decide(st, edit, path, body);
+        return decide(st, edit, spaces_root, path, body);
     }
     if !edit.allow {
         return json_response_private(403, &json!({ "error": "edit mode is off; start the server with --allow-edit", "editable": false }));
@@ -715,11 +749,290 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, method: &Method, 
     json_response_private(outcome.status(), &j)
 }
 
+// ---------------------------------------------------------------------------
+// Drafts: a person's edits from the page, on their own branch until Publish
+// ---------------------------------------------------------------------------
+
+/// What the server keeps about drafts, per space: the space's repository and its draft tips,
+/// asked of git at most every few seconds (and again right after each of its own draft saves), and
+/// each person's draft view, compiled once per draft tip and state of main. Only the page, sending
+/// a person's name, ever gets a draft view; MCP and everyone else read main.
+#[derive(Default)]
+struct Drafts {
+    spaces: HashMap<String, SpaceDrafts>,
+}
+
+struct SpaceDrafts {
+    /// When git was last asked; `None`: ask it next time.
+    at: Option<std::time::Instant>,
+    repo: Option<crate::branch::Repo>,
+    /// draft id (`vinay`) → its tip
+    tips: HashMap<String, String>,
+    /// draft id → (its tip, main's fingerprint, the view)
+    views: HashMap<String, (String, crate::spaces::Fingerprint, Arc<Loaded>)>,
+}
+
+/// How long a look at a space's draft tips stands before git is asked again.
+const DRAFTS_FRESH: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The space's repository and its draft tips (none where its history is not its own).
+fn space_drafts(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path) -> (Option<crate::branch::Repo>, HashMap<String, String>) {
+    {
+        let d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sd) = d.spaces.get(space_id).filter(|sd| sd.at.map(|a| a.elapsed() < DRAFTS_FRESH).unwrap_or(false)) {
+            return (sd.repo.clone(), sd.tips.clone());
+        }
+    }
+    // git is asked with no lock held
+    let repo = crate::branch::Repo::of(dir, spaces_root).ok().flatten();
+    let tips: HashMap<String, String> = repo.as_ref().and_then(|r| r.list().ok()).unwrap_or_default().into_iter().filter(|b| b.kind == crate::branch::Kind::Draft).map(|b| (b.id, b.tip)).collect();
+    let mut d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
+    let sd = d.spaces.entry(space_id.to_string()).or_insert_with(|| SpaceDrafts { at: None, repo: None, tips: HashMap::new(), views: HashMap::new() });
+    sd.at = Some(std::time::Instant::now());
+    sd.repo = repo.clone();
+    sd.tips = tips.clone();
+    (repo, tips)
+}
+
+/// After a draft save, Publish, Discard, Update or Start history: look at git again next time.
+fn forget_drafts(ctx: &Ctx, space_id: &str) {
+    let mut d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(sd) = d.spaces.get_mut(space_id) {
+        sd.at = None;
+    }
+}
+
+/// main's fingerprint with a draft's tip mixed in: a different draft is a different version.
+fn draft_fp(fp: crate::spaces::Fingerprint, tip: &str) -> crate::spaces::Fingerprint {
+    let h = tip.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    (fp.0, fp.1, fp.2 ^ ((h as u128) << 64 | h as u128))
+}
+
+/// Keep a person's draft view (after their save, so the next page load needs no compile).
+fn keep_view(ctx: &Ctx, space_id: &str, id: &str, tip: &str, main: &Loaded, kept: crate::edit::Kept) -> Arc<Loaded> {
+    let (ont, report) = *kept.0;
+    let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, tip)));
+    let mut d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(sd) = d.spaces.get_mut(space_id) {
+        sd.tips.insert(id.to_string(), tip.to_string());
+        sd.views.insert(id.to_string(), (tip.to_string(), main.fp, view.clone()));
+    }
+    view
+}
+
+/// The space as this person sees it: their draft laid over main, or main when they have none.
+fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc<Loaded>, name: &str) -> Arc<Loaded> {
+    let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
+    let id = crate::branch::draft_id(name);
+    let (Some(repo), Some(tip)) = (repo, tips.get(&id)) else { return main };
+    {
+        let d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((t, fp, v)) = d.spaces.get(space_id).and_then(|sd| sd.views.get(&id)) {
+            if t == tip && *fp == main.fp {
+                return v.clone();
+            }
+        }
+    }
+    let built = crate::branch::draft(&repo, &id).and_then(|d| d.ok_or_else(|| "the draft is gone".to_string())).and_then(|d| edit::check_many(&main.dir, &d.overrides()).map(|x| (d, x)).map_err(|e| format!("{:#}", e)));
+    match built {
+        Ok((d, (ont, report))) => {
+            let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, &d.tip)));
+            let mut g = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(sd) = g.spaces.get_mut(space_id) {
+                sd.views.insert(id, (d.tip.clone(), main.fp, view.clone()));
+            }
+            view
+        }
+        Err(e) => {
+            eprintln!("warn  {}'s draft in {} could not be laid over the space ({}); showing main", name, space_id, e);
+            main
+        }
+    }
+}
+
+/// What a person's edit plans: the files it writes (`None` removes one), its sentence, and what it is about.
+type Planned = (Vec<(String, Option<String>)>, String, Option<(String, String)>);
+
+/// The edits a person makes from the page that land on their draft.
+fn is_edit(method: &Method, path: &str) -> bool {
+    (*method == Method::Post && matches!(path, "/api/edit" | "/api/create" | "/api/patch")) || (*method == Method::Delete && path == "/api/file")
+}
+
+/// A person's edit from the page while the space's history is its own: planned on the space as
+/// they see it (their draft laid over main) and saved on their draft branch. main, the folder and
+/// what agents read stay as they are.
+#[allow(clippy::too_many_arguments)] // the request's parts and the person's branch; a struct would only rename them
+fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &crate::branch::Repo, draft: Option<&crate::branch::Draft>, cfg: EditConfig, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, by: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let id = crate::branch::draft_id(by);
+    let pending = draft.map(|d| d.pending()).unwrap_or_default();
+    let ws = patch::Workspace { ont: &view.ont, pending: &pending };
+    let mut extra = json!({});
+    let planned: Result<Planned, String> = if *method == Method::Delete {
+        let file = params.get("file").cloned().unwrap_or_else(|| str_field(body, "file").to_string());
+        let files = patch::delete_files_in(&ws, &file);
+        let summary = if files.len() > 1 { format!("Deleted {} (and took it off its area's list)", file) } else { String::new() };
+        Ok((files, summary, None))
+    } else if path == "/api/create" {
+        let (kind, name, content) = (str_field(body, "kind"), str_field(body, "name"), str_field(body, "content"));
+        let file = body.get("file").and_then(|f| f.as_str()).filter(|f| !f.trim().is_empty());
+        edit::plan_create_over(&view.dir, &pending, kind, name, content, file).map(|(rel, text)| (vec![(rel, Some(text))], String::new(), Some((kind.to_string(), name.to_string()))))
+    } else if path == "/api/patch" && (body.get("ops").is_some() || patch::multi_file(body)) {
+        let ops: Vec<Json> = body.get("ops").and_then(|o| o.as_array()).cloned().unwrap_or_else(|| vec![body.clone()]);
+        let start: Vec<(String, String)> = pending.iter().map(|(f, t)| (f.clone(), t.clone())).collect();
+        patch::plan_many_over(&view.ont, &start, &ops).map(|plan| {
+            let summary = if str_field(body, "op") == "make_parent" {
+                format!("made {} the parent of {}", str_field(body, "name"), body.get("children").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default())
+            } else {
+                plan.sentences().join("; ")
+            };
+            extra["summary"] = json!(summary);
+            extra["summaries"] = json!(plan.sentences());
+            let label = if str_field(body, "op") == "make_parent" { Some(("type".to_string(), str_field(body, "name").to_string())) } else if ops.len() == 1 { plan.kinds.first().cloned() } else { None };
+            // only what this edit changes: the draft's other files ride along unchanged
+            let files = plan.files.iter().filter(|(f, t)| pending.get(f) != Some(t)).map(|(f, t)| (f.clone(), if t.is_empty() { None } else { Some(t.clone()) })).collect();
+            (files, summary, label)
+        })
+    } else if path == "/api/patch" {
+        patch::plan_in(&ws, body).map(|p| {
+            extra["summary"] = json!(p.summary);
+            (vec![(p.file, Some(p.text))], p.summary, Some((p.kind, p.name)))
+        })
+    } else {
+        Ok((vec![(str_field(body, "file").to_string(), Some(str_field(body, "content").to_string()))], String::new(), None))
+    };
+    let (files, summary, label) = match planned {
+        Ok(x) => x,
+        Err(e) => return json_response_private(400, &Outcome { refused: Some(e), ..Default::default() }.to_json()),
+    };
+    let reason = str_field(body, "reason");
+    let note = Note { via: by, summary: &summary, reason, loaded: Some(&view.ont), ..Default::default() };
+    let label = label.as_ref().map(|(k, n)| (k.as_str(), n.as_str()));
+    let mut out = edit::apply_draft(&view.dir, cfg, repo, &id, draft, &view.report, &files, &note, label);
+    let mut j = out.to_json();
+    if let Some(o) = extra.as_object() {
+        for (k, v) in o {
+            j[k] = v.clone();
+        }
+    }
+    if out.written {
+        let what = if summary.is_empty() { format!("{} {}", if *method == Method::Delete { "deleted" } else { "edited" }, out.file) } else { summary.clone() };
+        proposals::log(&view.dir, by, &format!("{} (in their draft, not published yet)", what), &out.file);
+        forget_drafts(ctx, space_id);
+        match crate::branch::draft(repo, &id) {
+            Ok(Some(d)) => {
+                if let Some(kept) = out.state.take() {
+                    let v = keep_view(ctx, space_id, &id, &d.tip, main, kept);
+                    j["stats"] = json!(v.ont.stats());
+                    j["trust"] = trust_json(&v.ont);
+                }
+                j["draft"] = crate::branch::draft_json(repo, &d);
+            }
+            Ok(None) => {}
+            Err(e) => j["git_error"] = json!(e),
+        }
+        j["by"] = json!(by);
+    }
+    json_response_private(out.status(), &j)
+}
+
+/// `/api/draft`: the caller's draft (GET), and Publish, Discard, Update my draft (POST).
+#[allow(clippy::too_many_arguments)] // the request's parts and the space; a struct would only rename them
+fn draft_api(req: &Request, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &Path, cfg: EditConfig, method: &Method, path: &str, body: &Json, json_body: bool) -> Response<std::io::Cursor<Vec<u8>>> {
+    let name = usable_name(body, req);
+    let on = cfg.allow && cfg.commit && cfg.own && !space.builtin;
+    if *method == Method::Get && path == "/api/draft" {
+        let Some(by) = name else { return json_response(200, &json!({ "on": on, "draft": null })) };
+        if !on {
+            return json_response(200, &json!({ "on": false, "draft": null, "name": crate::trust::who_said(&by) }));
+        }
+        let repo = match crate::branch::Repo::of(&space.dir, spaces_root) {
+            Ok(Some(r)) => r,
+            Ok(None) => return json_response(200, &json!({ "on": false, "draft": null })),
+            Err(e) => return json_response(200, &json!({ "on": true, "unknown": true, "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": null })),
+        };
+        return match crate::branch::draft(&repo, &crate::branch::draft_id(&by)) {
+            Ok(d) => json_response(200, &json!({ "on": true, "name": crate::trust::who_said(&by), "branch": format!("drafts/{}", crate::branch::draft_id(&by)), "main": repo.main, "draft": d.map(|d| crate::branch::draft_json(&repo, &d)) })),
+            Err(e) => json_response(200, &json!({ "on": true, "unknown": true, "error": e, "draft": null })),
+        };
+    }
+    if *method != Method::Post {
+        return json_response(405, &json!({ "error": "method not allowed" }));
+    }
+    if !write_allowed(req) {
+        return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+    }
+    if !json_body {
+        return json_response_private(415, &json!({ "error": "send the body as application/json" }));
+    }
+    if space.builtin {
+        return json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY, "editable": false, "builtin": true }));
+    }
+    if !cfg.allow {
+        return json_response_private(403, &json!({ "error": "edit mode is off; start the server with --allow-edit", "editable": false }));
+    }
+    let Some(by) = name else { return json_response_private(400, &json!({ "error": SAY_WHO, "name_needed": true })) };
+    let mut w = match slot.write() {
+        Ok(w) => w,
+        Err(e) => return json_response_private(500, &json!({ "error": format!("{} could not be loaded: {:#}", space.id, e) })),
+    };
+    let repo = match crate::branch::Repo::of(&w.dir, spaces_root) {
+        Ok(Some(r)) => r,
+        Ok(None) => return json_response_private(409, &json!({ "error": "this space has no history of its own, so there are no drafts: page edits are saved straight away" })),
+        Err(e) => return json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
+    };
+    let id = crate::branch::draft_id(&by);
+    let d = match crate::branch::draft(&repo, &id) {
+        Ok(Some(d)) => d,
+        Ok(None) => return json_response_private(409, &json!({ "error": "you have no draft here: there is nothing to publish", "draft": null })),
+        Err(e) => return json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
+    };
+    let who = edit::sentence(&crate::trust::who_said(&by));
+    let resp = match path {
+        "/api/draft/publish" => {
+            let mut out = edit::publish_draft(&w.dir, cfg, &repo, &d, &w.report, &by, &w.ont);
+            let mut j = out.to_json();
+            if out.written {
+                let n = d.changes.max(1);
+                let what = format!("published {} change{} from their draft", n, if n == 1 { "" } else { "s" });
+                proposals::log(&w.dir, &by, &format!("{} {}", who, what), &out.file);
+                w.take_saved(out.state.take());
+                j["summary"] = json!(format!("Published {} change{}: agents read them now", n, if n == 1 { "" } else { "s" }));
+                j["git"] = edit::git_status(&w.dir).unwrap_or(Json::Null);
+                j["stats"] = json!(w.ont.stats());
+                j["trust"] = trust_json(&w.ont);
+                j["by"] = json!(by);
+                j["draft"] = Json::Null;
+            } else {
+                j["draft"] = crate::branch::draft_json(&repo, &d);
+            }
+            json_response_private(out.status(), &j)
+        }
+        "/api/draft/discard" => match crate::branch::discard(&repo, &d) {
+            Ok(()) => {
+                proposals::log(&w.dir, &by, &format!("{} discarded their draft ({} change{})", who, d.changes, if d.changes == 1 { "" } else { "s" }), "");
+                json_response_private(200, &json!({ "ok": true, "written": true, "summary": format!("Discarded your draft: {} change{} thrown away", d.changes, if d.changes == 1 { "" } else { "s" }), "draft": null }))
+            }
+            Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
+        },
+        "/api/draft/update" => match crate::branch::update(&repo, &d, &by) {
+            Ok(s) => {
+                let after = crate::branch::draft(&repo, &id).ok().flatten().map(|d| crate::branch::draft_json(&repo, &d)).unwrap_or(Json::Null);
+                json_response_private(200, &json!({ "ok": true, "written": true, "summary": s, "draft": after }))
+            }
+            Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": crate::branch::draft_json(&repo, &d) })),
+        },
+        _ => json_response(404, &json!({ "error": "not found" })),
+    };
+    drop(w);
+    forget_drafts(ctx, &space.id);
+    resp
+}
+
 const REVIEW_READ_ONLY: &str = "This Lorefile server is read-only (started without --allow-edit), so nobody can accept or set aside here. Restart it with --allow-edit.";
 
 /// The decisions on a proposal, each under the space's decision lock, in the order the spec
 /// gives (specs/2026-11-27-review-flow.md, Part 3). Every refusal says what happened in words.
-fn decide(st: &mut State<'_>, edit: EditConfig, path: &str, body: &Json) -> Response<std::io::Cursor<Vec<u8>>> {
+fn decide(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, path: &str, body: &Json) -> Response<std::io::Cursor<Vec<u8>>> {
     if !edit.allow {
         return json_response_private(403, &json!({ "error": REVIEW_READ_ONLY, "editable": false }));
     }
@@ -759,9 +1072,9 @@ fn decide(st: &mut State<'_>, edit: EditConfig, path: &str, body: &Json) -> Resp
                 Err(e) => json_response_private(409, &json!({ "error": e, "state": p.status })),
             }
         }
-        "/api/proposals/take_back" => take_back(st, edit, &p, &by, &name),
+        "/api/proposals/take_back" => take_back(st, edit, spaces_root, &p, &by, &name),
         "/api/proposals/sign" => sign_proposal(st, edit, &p, &by, &name),
-        _ => accept(st, edit, &p, body, &by, &name),
+        _ => accept(st, edit, spaces_root, &p, body, &by, &name),
     }
 }
 
@@ -817,7 +1130,8 @@ fn sign_proposal(st: &mut State<'_>, edit: EditConfig, p: &proposals::Proposal, 
 }
 
 /// Accept: fresh or replayed, the person's fixes on top, then the save gate.
-fn accept(st: &mut State<'_>, edit: EditConfig, p: &proposals::Proposal, body: &Json, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+#[allow(clippy::too_many_arguments)] // the space, the decision and who made it; a struct would only rename them
+fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposals::Proposal, body: &Json, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     if p.status != "pending" {
         return json_response_private(409, &json!({ "error": format!("{} is {}.", p.id, p.state_words()), "state": p.status }));
     }
@@ -919,9 +1233,26 @@ fn accept(st: &mut State<'_>, edit: EditConfig, p: &proposals::Proposal, body: &
     let trust_before = std::fs::read_to_string(st.dir.join(crate::trust::FILE)).ok();
     let errors_before: Vec<proposals::KnownError> = st.report.diags.iter().filter(|d| d.level == crate::validate::Level::Error).map(|d| proposals::KnownError { code: d.code.to_string(), file: d.file.clone(), message: d.message.clone() }).collect();
     let befores: Vec<Option<String>> = files.iter().map(|(f, _)| std::fs::read_to_string(st.dir.join(f)).ok()).collect();
-    let note = Note { via, summary: &headline, reason: &message_body, accepted_by: Some(by), ..Default::default() };
+    // a proposal on its own branch: Accept merges it into main, as a merge commit by the person
+    let branch_tip = match (&p.branch, edit.commit && edit.own) {
+        (Some(b), true) => crate::branch::Repo::of(&st.dir, spaces_root).ok().flatten().and_then(|r| {
+            let kind = if b.starts_with("imports/") { crate::branch::Kind::Import } else { crate::branch::Kind::Proposal };
+            r.refname(kind, &p.id).ok().and_then(|rf| r.tip(&rf).ok().flatten())
+        }),
+        _ => None,
+    };
+    let accept_line = format!("Accept: {}", headline);
+    let note = match (&branch_tip, &p.branch) {
+        (Some(tip), Some(b)) => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), merge: Some((b.as_str(), tip.as_str())), ..Default::default() },
+        _ => Note { via, summary: &headline, reason: &message_body, accepted_by: Some(by), ..Default::default() },
+    };
     let label = if files.len() == 1 && !p.kind.is_empty() && p.kind != "batch" { Some((p.kind.as_str(), p.name.as_str())) } else { None };
     let out = edit::apply_many(&st.dir, edit, &st.report, &files, &note, label);
+    if out.written && branch_tip.is_some() {
+        if let Err(e) = proposals::close_branch(&st.dir, spaces_root, p) {
+            eprintln!("warn  {} was merged, but its branch stays: {}", p.id, e);
+        }
+    }
     let mut j = out.to_json();
     j["proposal_id"] = json!(p.id);
     if out.written {
@@ -957,7 +1288,7 @@ fn accept(st: &mut State<'_>, edit: EditConfig, p: &proposals::Proposal, body: &
 }
 
 /// Take it back: history off puts the snapshot's texts back; history on is that commit's Undo.
-fn take_back(st: &mut State<'_>, edit: EditConfig, p: &proposals::Proposal, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+fn take_back(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposals::Proposal, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     if p.status != "accepted" {
         return json_response_private(409, &json!({ "error": format!("{} is {}, so there is nothing to take back.", p.id, p.state_words()), "state": p.status }));
     }
@@ -994,6 +1325,10 @@ fn take_back(st: &mut State<'_>, edit: EditConfig, p: &proposals::Proposal, by: 
             }
         }
         let _ = proposals::mark_taken_back(&st.dir, &p.id, by);
+        // it waits again, so its branch is there again
+        if let Err(e) = proposals::reopen_branch(&st.dir, spaces_root, p) {
+            eprintln!("warn  {} waits again without its branch: {}", p.id, e);
+        }
         proposals::log(&st.dir, by, &format!("{} took back {}", name, what), &p.file);
         st.reload();
         j["summary"] = json!(format!("{}; it waits for review again", summary));
@@ -1210,7 +1545,7 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
     let root_s = std::fs::canonicalize(&reg.root).unwrap_or_else(|_| reg.root.clone()).display().to_string();
     let single = reg.single;
 
-    let ctx = Arc::new(Ctx { edit, root_s, single, token: login.token, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()) });
+    let ctx = Arc::new(Ctx { edit, root_s, single, token: login.token, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()) });
     let reg = Arc::new(Mutex::new(reg));
     for req in server.incoming_requests() {
         let (reg, ctx) = (Arc::clone(&reg), Arc::clone(&ctx));
@@ -1236,6 +1571,10 @@ struct Ctx {
     /// The home page's ghosts of waiting proposals, by space, proposal and the space's files,
     /// so a refresh does not compile them again.
     ghosts: Mutex<HashMap<String, Json>>,
+    /// Each space's drafts and each person's draft view (`Drafts`).
+    drafts: Mutex<Drafts>,
+    /// MCP sessions over HTTP (`Mcp-Session-Id`) and the name each agent gave in `initialize`.
+    mcp_clients: Mutex<std::collections::VecDeque<(String, String)>>,
 }
 
 /// Who is calling `/mcp`: the owner (the login token, Claude Code's header), or a
@@ -1445,9 +1784,20 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             return;
         }
     }
-    let body: Json = if has_body { serde_json::from_str(&body_text).unwrap_or(json!({})) } else { json!({}) };
+    let mut body: Json = if has_body { serde_json::from_str(&body_text).unwrap_or(json!({})) } else { json!({}) };
     let content_type = header_value(&req, "Content-Type").map(|c| c.to_ascii_lowercase()).unwrap_or_default();
     let json_body = content_type.contains("application/json");
+    // the page sends its name on every request; a write whose body does not say `by` is by that name
+    if let (Some(n), Some(o)) = (header_name(&req), body.as_object_mut()) {
+        if !o.contains_key("by") {
+            o.insert("by".into(), json!(n));
+        }
+    }
+    // a write from the page says who is making it (decision 6); scripts keep today's behaviour
+    if (method == Method::Post || method == Method::Delete || method == Method::Put) && from_page(&req) && !reads_by_post(&path, &body) && usable_name(&body, &req).is_none() {
+        let _ = req.respond(json_response_private(400, &json!({ "error": SAY_WHO, "name_needed": true })));
+        return;
+    }
 
     // sign in: the login screen's form (a redirect back), or a script's JSON (a JSON answer)
     if is_login || is_logout {
@@ -1495,7 +1845,13 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             }
             // no server-to-client stream and no sessions: this server only answers what it is asked
             Method::Get => json_response(405, &json!({ "error": "this MCP server sends no event stream; POST JSON-RPC messages to /mcp" })).with_header(header("Allow", "POST, DELETE")),
-            Method::Delete => Response::from_string(String::new()).with_status_code(StatusCode(204)),
+            Method::Delete => {
+                // the agent ends its session: its name is forgotten
+                if let Some(sid) = header_value(&req, "Mcp-Session-Id") {
+                    ctx.mcp_clients.lock().unwrap_or_else(|e| e.into_inner()).retain(|(k, _)| *k != sid.trim());
+                }
+                Response::from_string(String::new()).with_status_code(StatusCode(204))
+            }
             _ => json_response(405, &json!({ "error": "method not allowed" })).with_header(header("Allow", "POST, DELETE")),
         };
         let _ = req.respond(resp);
@@ -1588,11 +1944,12 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             let cfg = space_edit();
             match slot.write() {
                 Ok(mut st) => {
-                    let out = edit::undo(&st.dir, cfg, &st.report, str_field(&body, "hash"), PAGE);
+                    let by = usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string());
+                    let out = edit::undo(&st.dir, cfg, &st.report, str_field(&body, "hash"), &by);
                     let mut j = out.to_json();
                     if out.written {
                         j["summary"] = json!(format!("Put back how things were before '{}'", out.name));
-                        proposals::log(&st.dir, PAGE, &format!("undid '{}'", out.name), &out.file);
+                        proposals::log(&st.dir, &by, &format!("undid '{}'", out.name), &out.file);
                         st.reload();
                         j["git"] = edit::git_status(&st.dir).unwrap_or(Json::Null);
                         j["stats"] = json!(st.ont.stats());
@@ -1605,7 +1962,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             // one change to the space's history at a time; readers go on meanwhile
             let mut writer = slot.write().ok();
             let r = match what.as_str() {
-                "init" => match edit::init_space(&space.dir, &spaces_root, PAGE).as_str() {
+                "init" => match edit::init_space(&space.dir, &spaces_root, &usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string())).as_str() {
                     "on" => Ok("History is on: every change from now on is saved as a commit".to_string()),
                     edit::HISTORY_UNKNOWN => Err(edit::git_silent_save()),
                     other => Err(format!("history is {}", other)),
@@ -1618,7 +1975,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             };
             match r {
                 Ok(s) => {
-                    proposals::log(&space.dir, PAGE, &s, "");
+                    proposals::log(&space.dir, &usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string()), &s, "");
                     if what == "pull" {
                         // the files changed under us: read them again now rather than on the next request
                         if let Some(st) = writer.as_mut() {
@@ -1630,6 +1987,15 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 Err(e) => json_response_private(400, &json!({ "error": e })),
             }
         };
+        touched();
+        forget_drafts(ctx, &space_id);
+        let _ = req.respond(resp);
+        return;
+    }
+
+    // a person's draft: its state, Publish, Discard, Update my draft
+    if path == "/api/draft" || path.starts_with("/api/draft/") {
+        let resp = draft_api(&req, ctx, &slot, &space, &spaces_root, space_edit(), &method, &path, &body, json_body);
         touched();
         let _ = req.respond(resp);
         return;
@@ -1704,15 +2070,43 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             json_response_private(415, &json!({ "error": "send the body as application/json" }))
         } else {
             let cfg = space_edit();
-            match slot.write() {
-                Ok(mut w) => mutate(&mut w, space.builtin, cfg, &method, &path, &params, &body, as_tool),
-                Err(e) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
+            // a person's edit from the page, where the space's history is its own: on their draft
+            let drafted = if from_page(&req) && is_edit(&method, &path) && cfg.allow && cfg.commit && cfg.own && !space.builtin { usable_name(&body, &req) } else { None };
+            match (slot.write(), drafted) {
+                (Ok(w), Some(by)) => match crate::branch::Repo::of(&space.dir, &spaces_root) {
+                    Ok(Some(repo)) => {
+                        let main = w.shared();
+                        let id = crate::branch::draft_id(&by);
+                        match crate::branch::draft(&repo, &id) {
+                            Ok(d) => {
+                                let view = if d.is_some() { view_for(ctx, &space_id, &space.dir, &spaces_root, main.clone(), &by) } else { main.clone() };
+                                draft_write(ctx, &space_id, &main, &view, &repo, d.as_ref(), cfg, &method, &path, &params, &body, &by)
+                            }
+                            Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
+                        }
+                    }
+                    // no repository of its own after all (or git went quiet): today's save, straight to the files
+                    Ok(None) => {
+                        let mut w = w;
+                        mutate(&mut w, space.builtin, cfg, &spaces_root, &method, &path, &params, &body, as_tool)
+                    }
+                    Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
+                },
+                (Ok(mut w), None) => mutate(&mut w, space.builtin, cfg, &spaces_root, &method, &path, &params, &body, as_tool),
+                (Err(e), _) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
             }
         };
         touched();
         let _ = req.respond(resp);
         return;
     }
+
+    // the page, with a person's name: the space as they see it, their draft laid over main.
+    // Everyone else (agents, other people, scripts with no name) reads main.
+    let st = match (header_name(&req), space.builtin || !base_edit.allow) {
+        (Some(n), false) => view_for(ctx, &space_id, &space.dir, &spaces_root, st, &n),
+        _ => st,
+    };
 
     let ont = &st.ont;
     let mcp = McpServer::with_data(ont, st.data()).with_history(if space.builtin { None } else { Some(spaces_root.clone()) });
@@ -1823,6 +2217,25 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 },
             }
         }
+        (Method::Get, "/api/git/branches") | (Method::Get, "/api/git/branch") if space.builtin => json_response(403, &json!({ "error": SHIPPED_READ_ONLY, "builtin": true, "history": SHIPPED_HISTORY })),
+        (Method::Get, "/api/git/branches") => match crate::branch::Repo::of(&st.dir, &spaces_root) {
+            Ok(Some(repo)) => match crate::branch::listing(&repo, &proposals::list(&st.dir), header_name(&req).as_deref()) {
+                Ok(mut j) => {
+                    j["on"] = json!(true);
+                    json_response(200, &j)
+                }
+                Err(e) => json_response(200, &json!({ "on": true, "unknown": true, "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
+            },
+            Ok(None) => json_response(200, &json!({ "on": false, "history": edit::home(&st.dir, &spaces_root).word(), "branches": [] })),
+            Err(_) => json_response(200, &json!({ "on": false, "unknown": true, "history": edit::HISTORY_UNKNOWN, "branches": [] })),
+        },
+        (Method::Get, "/api/git/branch") => match crate::branch::Repo::of(&st.dir, &spaces_root) {
+            Ok(Some(repo)) => match crate::branch::diff(&repo, params.get("name").map(|n| n.as_str()).unwrap_or("")) {
+                Ok(j) => json_response(200, &j),
+                Err(e) => json_response(404, &json!({ "error": e })),
+            },
+            _ => json_response(404, &json!({ "error": "this space has no branches: its history is not its own" })),
+        },
         (Method::Get, "/api/git/show") => match edit::git_show(&st.dir, params.get("hash").map(|h| h.as_str()).unwrap_or("")) {
             Ok(j) => json_response(200, &j),
             Err(e) => json_response(404, &json!({ "error": e })),
@@ -1842,7 +2255,12 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             match proposals::get(&st.dir, &id) {
                 Some(prop) => {
                     let ctx = review::Ctx { editable: base_edit.allow, history_on: space_edit().commit, space: &space_id, all: &all };
-                    json_response(200, &review::review(ont, &st.report, &prop, &ctx))
+                    let mut j = review::review(ont, &st.report, &prop, &ctx);
+                    // Accept merges its branch into main, the branch agents read
+                    if let Some(b) = &prop.branch {
+                        j["branch"] = json!(b);
+                    }
+                    json_response(200, &j)
                 }
                 None => json_response(404, &json!({ "error": format!("There is no proposal {} in {}.", id, space_id), "missing": true, "id": id })),
             }
@@ -1964,9 +2382,13 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
             }
         }
     };
-    let (can_propose, via) = match who {
-        Caller::Owner => (true, crate::mcp::VIA.to_string()),
-        Caller::Connection(g) => (g.can_propose(), g.label()),
+    // an agent on the login token that said its name in `initialize` keeps it for its session
+    let session = header_value(req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let known = session.as_ref().and_then(|sid| ctx.mcp_clients.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| k == sid).map(|(_, n)| n.clone()));
+    let (can_propose, via) = match (who, &known) {
+        (Caller::Owner, Some(n)) => (true, crate::mcp::named_via(n)),
+        (Caller::Owner, None) => (true, crate::mcp::VIA.to_string()),
+        (Caller::Connection(g), _) => (g.can_propose(), g.label()),
     };
     // a connection set to "wait for me" never writes, whatever --allow-edit says; the owner's own agents keep the flag
     let edit = match who {
@@ -1974,8 +2396,20 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         _ => ctx.edit,
     };
     // the hub holds the registry only to find a space, never while a tool runs
-    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base };
+    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base, client: known };
+    let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
     match hub.handle_body(&msg) {
+        // a new session for an agent that said its name: proposals and history carry it
+        Some(reply) if initialize && matches!(who, Caller::Owner) && hub.client.is_some() => {
+            let sid = new_token().unwrap_or_default();
+            let mut list = ctx.mcp_clients.lock().unwrap_or_else(|e| e.into_inner());
+            list.push_back((sid.clone(), hub.client.clone().unwrap_or_default()));
+            while list.len() > 10_000 {
+                list.pop_front();
+            }
+            drop(list);
+            json_response(200, &reply).with_header(header("Mcp-Session-Id", &sid))
+        }
         Some(reply) => json_response(200, &reply),
         // notifications only: accepted, nothing to answer
         None => Response::from_string(String::new()).with_status_code(StatusCode(202)),
