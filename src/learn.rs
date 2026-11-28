@@ -1804,7 +1804,11 @@ mod tests {
     }
 
     fn blank_space(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("lorefile-learn-{}-{}", tag, std::process::id()));
+        // one folder per call: tests run in parallel, and two tests that both use
+        // learn_space_with_shape used to share (and delete) one folder
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("lorefile-learn-{}-{}-{}", tag, std::process::id(), n));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("types")).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: branda\ndomains:\n  - name: Core\n    types: []\n").unwrap();
