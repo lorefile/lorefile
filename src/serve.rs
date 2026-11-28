@@ -646,7 +646,7 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
         return json_response_private(200, &reply);
     }
     // a person's decision on a proposal: Accept, Not now, Look again, Take it back
-    if matches!(path, "/api/proposals/accept" | "/api/proposals/dismiss" | "/api/proposals/reopen" | "/api/proposals/take_back" | "/api/proposals/sign") {
+    if matches!(path, "/api/proposals/accept" | "/api/proposals/accept_group" | "/api/proposals/dismiss" | "/api/proposals/reopen" | "/api/proposals/take_back" | "/api/proposals/sign") {
         return decide(st, edit, spaces_root, path, body);
     }
     if !edit.allow {
@@ -1121,6 +1121,7 @@ fn decide(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, path: &str, 
         }
         "/api/proposals/take_back" => take_back(st, edit, spaces_root, &p, &by, &name),
         "/api/proposals/sign" => sign_proposal(st, edit, &p, &by, &name),
+        "/api/proposals/accept_group" => accept_group(st, edit, spaces_root, &p, body, &by, &name),
         _ => accept(st, edit, spaces_root, &p, body, &by, &name),
     }
 }
@@ -1334,6 +1335,153 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
         j["by"] = json!(by);
     }
     json_response_private(out.status(), &j)
+}
+
+/// Accept by group (readiness spec, Part 7 and Part 8): one area, or one kind of thing, out of a
+/// large proposal. Its files (whole, or main's text with only its items laid in) go through the
+/// save gate as one merge into main, graded accepted by the person in the same write; the rest
+/// waits on its branch, rebased onto the new main. When the group points at something that sits
+/// in another group, nothing is written: the answer names it and the groups to take together.
+#[allow(clippy::too_many_arguments)] // the space, the decision and who made it; a struct would only rename them
+fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposals::Proposal, body: &Json, by: &str, name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    if p.status != "pending" {
+        return json_response_private(409, &json!({ "error": format!("{} is {}.", p.id, p.state_words()), "state": p.status }));
+    }
+    if p.check.is_some() {
+        return json_response_private(400, &json!({ "error": "A reported check has no groups to accept." }));
+    }
+    let mut groups: Vec<String> = match body.get("groups").and_then(|g| g.as_array()) {
+        Some(a) => a.iter().filter_map(|g| g.as_str()).map(|g| g.trim().to_string()).filter(|g| !g.is_empty()).collect(),
+        None => vec![str_field(body, "group").trim().to_string()].into_iter().filter(|g| !g.is_empty()).collect(),
+    };
+    groups.dedup();
+    if groups.is_empty() {
+        return json_response_private(400, &json!({ "error": "Say which group: an area (`area:Stands`) or a kind of thing (`kind:rule`)." }));
+    }
+    // what Accept writes, as proposed: a bundle carries no ops to make it again on newer files
+    let files = match review::prepare(&st.ont, p) {
+        review::Prepared::Fresh { files, .. } => files,
+        review::Prepared::Replayed { .. } => return json_response_private(409, &json!({ "error": "The space changed since this was proposed, so it can only be accepted whole, from a fresh review.", "stale": true })),
+        review::Prepared::Stale { why } => return json_response_private(409, &json!({ "error": why, "stale": true })),
+    };
+    if str_field(body, "seen") != review::fingerprint(&files) {
+        return json_response_private(409, &json!({ "error": "The space changed while you were looking. Review it again.", "stale": true }));
+    }
+    let version = format!("{:?}", st.fp);
+    let big = review::big::get(&st.ont, &st.report, &version, p);
+    if let Some(g) = groups.iter().find(|g| !big.knows_group(g)) {
+        return json_response_private(400, &json!({ "error": format!("{} has no group `{}`.", p.id, g) }));
+    }
+    if !big.errors.is_empty() {
+        return json_response_private(409, &json!({ "error": "This can't be accepted as it is: it leaves errors in the space." }));
+    }
+    let dir = st.dir.clone();
+    let plan = match big.plan(&groups, &|f| std::fs::read_to_string(dir.join(f)).ok()) {
+        Ok(plan) => plan,
+        Err(needs) => {
+            let asked: Vec<String> = groups.iter().map(|g| g.trim_start_matches("area:").trim_start_matches("kind:").to_string()).collect();
+            let said: Vec<String> = needs.direct.iter().map(|(_, n, why)| if why.is_empty() { n.clone() } else { format!("{}: {}", n, why) }).collect();
+            let error = if needs.closure.is_empty() {
+                said.join("; ")
+            } else {
+                format!("{} needs what sits in another group first ({}). Take them together, or accept the other group first.", asked.join(" and "), said.join("; "))
+            };
+            return json_response_private(409, &json!({ "error": error, "needs": needs.direct.iter().map(|(k, n, why)| json!({ "key": k, "name": n, "why": why })).collect::<Vec<_>>(), "take": needs.closure }));
+        }
+    };
+    if plan.files.is_empty() {
+        return json_response_private(409, &json!({ "error": "Nothing of that group is left in this proposal." }));
+    }
+    // a proposal on its own branch: the group's files are a merge commit of that branch into main
+    let branch_tip = match (&p.branch, edit.commit && edit.own) {
+        (Some(b), true) => crate::branch::Repo::of(&st.dir, spaces_root).ok().flatten().and_then(|r| {
+            let kind = if b.starts_with("imports/") { crate::branch::Kind::Import } else { crate::branch::Kind::Proposal };
+            r.refname(kind, &p.id).ok().and_then(|rf| r.tip(&rf).ok().flatten())
+        }),
+        _ => None,
+    };
+    let what = { let t = review::big::title(p); if t.is_empty() { big.headline.clone() } else { t } };
+    let line = format!("Accept {}: {}", plan.words, what);
+    let reason = p.reason.clone();
+    let owners_as_teams = p.kind == crate::bundle::IMPORT && plan.files.iter().any(|(f, _)| edit::is_people_file(f));
+    let errors_before: Vec<proposals::KnownError> = st.report.diags.iter().filter(|d| d.level == crate::validate::Level::Error).map(|d| proposals::KnownError { code: d.code.to_string(), file: d.file.clone(), message: d.message.clone() }).collect();
+    let mut out = {
+        let note = match (&branch_tip, &p.branch) {
+            (Some(tip), Some(b)) => Note { via: by, summary: &line, reason: &reason, accepted_by: Some(by), merge: Some((b.as_str(), tip.as_str())), people: owners_as_teams, loaded: Some(&st.ont), ..Default::default() },
+            _ => Note { via: if p.via.trim().is_empty() { "agent" } else { p.via.as_str() }, summary: &line, reason: &reason, accepted_by: Some(by), people: owners_as_teams, loaded: Some(&st.ont), ..Default::default() },
+        };
+        edit::apply_many(&st.dir, edit, &st.report, &plan.files, &note, None)
+    };
+    let mut j = out.to_json();
+    j["proposal_id"] = json!(p.id);
+    if !out.written {
+        // errors that name what sits in another group: say which, and the groups to take together
+        let errors: Vec<String> = out.diagnostics.iter().filter(|d| d.level == crate::validate::Level::Error).map(|d| d.message.clone()).collect();
+        if let Some(needs) = big.needs_from_errors(&groups, &errors) {
+            let said: Vec<String> = needs.direct.iter().map(|(_, n, why)| format!("{}: {}", n, why)).collect();
+            j["error"] = json!(format!("{} needs what sits in another group first ({}). Take them together.", plan.words, said.join("; ")));
+            j["needs"] = json!(needs.direct.iter().map(|(k, n, why)| json!({ "key": k, "name": n, "why": why })).collect::<Vec<_>>());
+            j["take"] = json!(needs.closure);
+            return json_response_private(409, &j);
+        }
+        return json_response_private(out.status(), &j);
+    }
+    let kept = out.state.take();
+    // the rest waits on: each file still waiting with main's text now as its `before`
+    let done: HashSet<&str> = plan.done.iter().map(|f| f.as_str()).collect();
+    let summaries: HashMap<String, String> = p.files.iter().map(|f| (f.file.clone(), f.summary.clone())).collect();
+    let rest: Vec<proposals::ProposedFile> = p
+        .parts()
+        .into_iter()
+        .filter(|(f, _, _)| !done.contains(f.as_str()))
+        .map(|(f, t, _)| proposals::ProposedFile { before: std::fs::read_to_string(st.dir.join(&f)).unwrap_or_default(), summary: summaries.get(&f).cloned().unwrap_or_default(), file: f, content: t })
+        .collect();
+    let left = big.changes.len().saturating_sub(plan.things);
+    let record = proposals::GroupAccepted { groups: groups.clone(), words: plan.words.clone(), by: by.to_string(), at: proposals::now(), commit: out.commit.clone(), files: plan.files.len(), things: plan.things };
+    let mut moved: Option<String> = None;
+    if rest.is_empty() {
+        let _ = proposals::keep_rest(&st.dir, &p.id, None, None, record);
+        let _ = proposals::mark_accepted(&st.dir, &p.id, by, vec![], None, out.commit.clone(), errors_before);
+        if branch_tip.is_some() {
+            if let Err(e) = proposals::close_branch(&st.dir, spaces_root, p) {
+                eprintln!("warn  {} was merged, but its branch stays: {}", p.id, e);
+            }
+        }
+    } else {
+        // the branch: what is left, rebased onto the new main, by whoever made it
+        if let (Some(b), Some(tip)) = (&p.branch, &branch_tip) {
+            if let Ok(Some(repo)) = crate::branch::Repo::of(&st.dir, spaces_root) {
+                let kind = if b.starts_with("imports/") { crate::branch::Kind::Import } else { crate::branch::Kind::Proposal };
+                let set: Vec<(String, Option<String>)> = rest.iter().map(|f| (f.file.clone(), Some(f.content.clone()))).collect();
+                let via = if p.via.trim().is_empty() { "agent" } else { p.via.as_str() };
+                let message = format!("{}\n\nWhat is left after {} was accepted, on {} as it is now.", what, plan.words, repo.main);
+                match crate::branch::rebase_rest(&repo, kind, &p.id, tip, &set, via, &message) {
+                    Ok(t) => moved = Some(t),
+                    Err(e) => eprintln!("warn  {} keeps its branch where it was: {}", p.id, e),
+                }
+            }
+        }
+        if let Err(e) = proposals::keep_rest(&st.dir, &p.id, Some(rest.clone()), moved.clone(), record) {
+            j["proposal_error"] = json!(e);
+        }
+    }
+    let from = review::big::from_words(&p.via);
+    let said = if rest.is_empty() { "nothing is left waiting".to_string() } else { format!("{} still wait", review::big::thousands(left)) };
+    proposals::log(&st.dir, by, &format!("{} accepted {} out of {}'s {} ({})", name, plan.words, from, if p.kind == crate::bundle::IMPORT { "import" } else { "bundle" }, said), &out.file);
+    st.take_saved(kept);
+    let rest_words = match (&p.branch, rest.is_empty()) {
+        (_, true) => "Nothing of it is left waiting.".to_string(),
+        (Some(b), false) => format!("{} of its changes still wait on {}, on main as it is now.", review::big::thousands(left), b),
+        (None, false) => format!("{} of its changes still wait.", review::big::thousands(left)),
+    };
+    j["summary"] = json!(format!("Accepted {}. {}", plan.words, rest_words));
+    j["accepted"] = json!({ "groups": groups, "words": plan.words, "files": plan.files.len(), "things": plan.things, "partial": plan.partial });
+    j["rest"] = json!({ "files": rest.len(), "things": left, "branch": p.branch, "tip": moved.as_deref().map(|t| &t[..t.len().min(7)]) });
+    j["git"] = edit::git_status(&st.dir).unwrap_or(Json::Null);
+    j["stats"] = json!(st.ont.stats());
+    j["trust"] = trust_json(&st.ont);
+    j["by"] = json!(by);
+    json_response_private(200, &j)
 }
 
 /// Take it back: history off puts the snapshot's texts back; history on is that commit's Undo.
@@ -2113,7 +2261,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     // a time; requests that only read go on with the space as it was until the write lands.
     let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file" | "propose_bundle");
     let is_write = as_tool
-        || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people"))
+        || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/accept_group" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people"))
         || (method == Method::Delete && path == "/api/file");
     if is_write {
         drop(st);
@@ -2366,7 +2514,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             },
             _ => json_response(404, &json!({ "error": "this space has no branches: its history is not its own" })),
         },
-        (Method::Get, "/api/git/show") => match edit::git_show(&st.dir, params.get("hash").map(|h| h.as_str()).unwrap_or("")) {
+        (Method::Get, "/api/git/show") => match edit::git_show_page(&st.dir, params.get("hash").map(|h| h.as_str()).unwrap_or(""), params.get("offset").and_then(|o| o.parse().ok()).unwrap_or(0), params.get("file").map(|f| f.as_str())) {
             Ok(j) => json_response(200, &j),
             Err(e) => json_response(404, &json!({ "error": e })),
         },
@@ -2375,9 +2523,16 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             let all = proposals::list(&st.dir);
             let history_on = space_edit().commit;
             let ctx = review::Ctx { editable: base_edit.allow, history_on, space: &space_id, all: &all };
-            // the short cards: what each waiting proposal adds, in words (decided ones keep their line)
-            let cards: serde_json::Map<String, Json> = all.iter().filter(|p| p.status == "pending" && p.check.is_none()).take(50).map(|p| (p.id.clone(), review::card(ont, &st.report, p, &ctx))).collect();
-            json_response(200, &json!({ "proposals": all, "cards": cards, "activity": proposals::activity(&st.dir, 50), "editable": base_edit.allow, "history_on": history_on }))
+            // the short cards: what each waiting proposal adds, in words (decided ones keep their line);
+            // a large one (readiness WP 10) is never compiled for its card, and is listed without its texts
+            let cards: serde_json::Map<String, Json> = all
+                .iter()
+                .filter(|p| p.status == "pending" && p.check.is_none())
+                .take(50)
+                .map(|p| (p.id.clone(), if review::big::large_by_shape(p) { review::big::card(p) } else { review::card(ont, &st.report, p, &ctx) }))
+                .collect();
+            let listed: Vec<Json> = all.iter().map(|p| if review::big::large_by_shape(p) { review::big::slim(p) } else { serde_json::to_value(p).unwrap_or(Json::Null) }).collect();
+            json_response(200, &json!({ "proposals": listed, "cards": cards, "activity": proposals::activity(&st.dir, 50), "editable": base_edit.allow, "history_on": history_on }))
         }
         (Method::Get, p) if p.starts_with("/api/proposals/") && p.ends_with("/review") => {
             let id = percent_decode(p.trim_start_matches("/api/proposals/").trim_end_matches("/review"));
@@ -2385,12 +2540,43 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             match proposals::get(&st.dir, &id) {
                 Some(prop) => {
                     let ctx = review::Ctx { editable: base_edit.allow, history_on: space_edit().commit, space: &space_id, all: &all };
-                    let mut j = review::review(ont, &st.report, &prop, &ctx);
+                    // a bundle, an import, or anything over about 50 changes opens on a summary,
+                    // checked once per version of the proposal and the space (readiness WP 10)
+                    let large = review::big::large_by_shape(&prop);
+                    let mut j = if large { Json::Null } else { review::review(ont, &st.report, &prop, &ctx) };
+                    if large || j["changes"].as_array().map(|c| c.len() >= review::big::LARGE_CHANGES).unwrap_or(false) {
+                        let b = review::big::get(ont, &st.report, &format!("{:?}", st.fp), &prop);
+                        j = review::big::summary(&b, &prop, &ctx);
+                    }
                     // Accept merges its branch into main, the branch agents read
                     if let Some(b) = &prop.branch {
                         j["branch"] = json!(b);
                     }
                     json_response(200, &j)
+                }
+                None => json_response(404, &json!({ "error": format!("There is no proposal {} in {}.", id, space_id), "missing": true, "id": id })),
+            }
+        }
+        // a large review's cards, 50 at a time, grouped by entity: all, or one group's (readiness WP 10)
+        (Method::Get, p) if p.starts_with("/api/proposals/") && p.ends_with("/changes") => {
+            let id = percent_decode(p.trim_start_matches("/api/proposals/").trim_end_matches("/changes"));
+            match proposals::get(&st.dir, &id) {
+                Some(prop) => {
+                    let b = review::big::get(ont, &st.report, &format!("{:?}", st.fp), &prop);
+                    let n = |k: &str, d: usize| params.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d);
+                    json_response(200, &review::big::page(&b, params.get("group").map(|g| g.as_str()), n("offset", 0), n("limit", review::big::CARDS)))
+                }
+                None => json_response(404, &json!({ "error": format!("There is no proposal {} in {}.", id, space_id), "missing": true, "id": id })),
+            }
+        }
+        // a proposal's files, 200 at a time, and one file's texts when asked: never all of them at once
+        (Method::Get, p) if p.starts_with("/api/proposals/") && p.ends_with("/files") => {
+            let id = percent_decode(p.trim_start_matches("/api/proposals/").trim_end_matches("/files"));
+            match proposals::get(&st.dir, &id) {
+                Some(prop) => {
+                    let offset = params.get("offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                    let j = review::big::files_page(&st.dir, &prop, offset, params.get("file").map(|f| f.as_str()));
+                    json_response(if j.get("error").is_some() { 404 } else { 200 }, &j)
                 }
                 None => json_response(404, &json!({ "error": format!("There is no proposal {} in {}.", id, space_id), "missing": true, "id": id })),
             }

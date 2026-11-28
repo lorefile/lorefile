@@ -20,6 +20,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+pub mod big;
+
 // ---------------------------------------------------------------------------
 // Words
 // ---------------------------------------------------------------------------
@@ -1524,6 +1526,9 @@ pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json 
 
 /// Whether an accepted proposal can be taken back now, and why not.
 pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool, Option<String>) {
+    if !p.accepted_groups.is_empty() {
+        return (false, Some("It was accepted area by area: undo each group's merge from History.".into()));
+    }
     if let Some(s) = &p.snapshot {
         for f in &s.files {
             let now = std::fs::read_to_string(ont.root.join(&f.file)).ok();
@@ -1648,6 +1653,14 @@ pub fn card(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
 /// together with that one, or after a person accepts it.
 pub fn waiting_hint(ont: &Ontology, text: &str) -> Option<String> {
     for p in crate::proposals::list(&ont.root).into_iter().filter(|p| p.status == "pending" && p.check.is_none()) {
+        // a large one is never compiled again for a hint: the names it was queued with, if any
+        if big::large_by_shape(&p) {
+            let new = |n: &&String| ont.type_(n).is_none() && !ont.metrics.contains_key(*n) && !ont.sources.contains_key(*n) && !ont.relationships.iter().any(|r| &r.name == *n);
+            if let Some(n) = p.names.iter().filter(new).find(|n| word_in(text, n)) {
+                return Some(format!("{} is waiting for review in {}; send this together with it (one propose_patch with all the ops), or after a person accepts it.", n, p.id));
+            }
+            continue;
+        }
         let files: Vec<(String, Option<String>)> = p.parts().into_iter().map(|(f, t, _)| (f, Some(t))).collect();
         let Some((after, _)) = overlay(&ont.root, &files) else { continue };
         let mut names: Vec<String> = after.types.keys().filter(|n| ont.type_(n).is_none()).cloned().collect();

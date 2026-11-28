@@ -504,6 +504,21 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .rv-qs{display:flex;flex-direction:column;gap:var(--sp-4)}.rv-q{display:flex;flex-direction:column;gap:var(--sp-2)}
 .rv-actions{position:sticky;bottom:calc(-1 * var(--page-pad));background:var(--paper);padding:var(--sp-4) 0;display:flex;gap:var(--sp-4);align-items:center;flex-wrap:wrap;border-top:var(--hair) solid var(--rule)}
 .rv-bar{position:sticky;top:0;left:0;z-index:var(--z-sticky);background:var(--card);border-bottom:var(--hair) solid var(--rule);padding:var(--sp-3) var(--sp-4)}
+/* a large review (readiness WP 10): the summary first, its areas, then the cards a page at a time */
+.bg-stats{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-5);align-items:baseline;padding:var(--sp-3) 0;border-top:var(--hair) solid var(--rule);border-bottom:var(--hair) solid var(--rule)}
+.bg-line{font:var(--fw-strong) var(--fs-read)/var(--lh-read) var(--serif);overflow-wrap:anywhere}
+.bg-sect{display:flex;flex-direction:column;gap:var(--sp-1)}
+.bg-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2) var(--sp-3);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule)}
+.bg-row.open{background:var(--accent-soft)}
+.bg-name{font:var(--fw-strong) var(--fs-read)/var(--lh-ui) var(--serif);min-width:0;overflow-wrap:anywhere}
+.bg-btns{display:flex;gap:var(--sp-2);margin-left:auto;flex-wrap:wrap}
+.bg-need{flex-basis:100%;color:var(--warn);font-size:var(--fs-small)}
+.bg-first{margin:0;padding-left:var(--sp-5);display:flex;flex-direction:column;gap:var(--sp-1)}
+.bg-cards{display:flex;flex-direction:column;gap:var(--sp-4);border-top:var(--hair) solid var(--rule-strong);padding-top:var(--sp-4)}
+.bg-ent{display:flex;flex-direction:column;gap:var(--sp-2)}
+.bg-pager{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap}
+.bg-top{display:contents}
+.bg-file{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap;padding:var(--sp-1) 0;border-bottom:var(--hair) solid var(--rule)}.bg-file .mono{font-size:var(--fs-small);overflow-wrap:anywhere;min-width:0}
 /* people */
 .pp-row{display:grid;grid-template-columns:minmax(140px,1.2fr) 70px minmax(160px,2fr) minmax(120px,1.2fr) auto;gap:var(--sp-3);align-items:start;padding:var(--sp-3) var(--sp-2);border-bottom:var(--hair) solid var(--rule)}
 .pp-row .also{grid-column:1/-1;color:var(--ink-2);font-size:var(--fs-small);padding-left:var(--sp-1)}
@@ -514,6 +529,8 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .chiplist{display:flex;flex-wrap:wrap;gap:var(--sp-2)}.movelist{max-height:220px;overflow:auto;display:flex;flex-direction:column;gap:var(--sp-1);border:var(--hair) solid var(--rule);border-radius:var(--r-card);padding:var(--sp-2)}
 @media (width < 720px){
   .rv-count{flex-direction:column;gap:var(--sp-1)}.rv-count-l{flex:none}
+  .bg-btns{margin-left:0;flex-basis:100%}
+  .rv-actions .bg-top{display:none}
   .rv-fields tr{display:flex;flex-wrap:wrap;gap:var(--sp-1) var(--sp-3);border-bottom:var(--hair) solid var(--rule);padding:var(--sp-2) 0}.rv-fields td{border:none;padding:0}
   .rv-actions{bottom:0}
   .pp-row{grid-template-columns:1fr auto}.pp-row > :nth-child(3),.pp-row > :nth-child(4){grid-column:1/-1}
@@ -4257,8 +4274,11 @@ async function renderHistory(v){
   else if (L.error) state = `<div class="banner">${esc(L.error)}</div>`;
   const row = (c) => {
     const open = ui.histShow === c.hash;
-    const files = (c.files || []).slice(0, 3).join(', ') + ((c.files || []).length > 3 ? ` +${c.files.length - 3} more` : '');
-    const diff = open ? `<div class="diff">${ui.histDiff[c.hash] === undefined ? '…' : gitDiffHtml(ui.histDiff[c.hash])}</div>` : '';
+    const nFiles = c.files_total || (c.files || []).length;
+    const files = (c.files || []).slice(0, 3).join(', ') + (nFiles > 3 ? ` +${fmtN(nFiles - 3)} more` : '');
+    const dv = ui.histDiff[c.hash];
+    // a commit of many files (readiness WP 10): its files first, a page at a time, each file's diff on click
+    const diff = !open ? '' : dv === undefined ? '<div class="diff">…</div>' : typeof dv === 'object' ? histFilesHtml(c.hash, dv) : `<div class="diff">${gitDiffHtml(dv)}</div>`;
     const undo = c.first ? '' : `<button class="small" ${ro()?'disabled':''} title="${ro()?'start with --allow-edit':'Put these files back as they were before this change'}" onclick="histUndo(${jq(c.hash)})">Undo</button>`;
     const merged = c.merged ? `<div class="hint">Merged <span class="mono">${esc(c.merged)}</span> · ${c.merged.startsWith('drafts/') ? 'Published' : 'Accepted'} by ${esc(whoSaid(c.author))}</div>` : '';
     return `<div class="card hist"><div class="row"><span class="when" title="${esc(c.at)}">${esc(when(c.at))}</span>${tag(c.kind === 'agent' ? 'agent' : 'person', c.kind === 'agent' ? 'warn' : 'plain', 'small')}<span class="hint">${esc(c.author)}</span><span class="push"></span><button class="small" onclick="histShow(${jq(c.hash)})">${open ? 'Hide' : 'Show'}</button>${undo}</div><b class="title-s">${esc(c.message)}</b>${merged}<div class="mono hint">${esc(c.short)}${files ? ' · ' + esc(files) : ''}</div>${diff}</div>`;
@@ -4270,15 +4290,36 @@ async function histShow(hash){
   ui.histShow = ui.histShow === hash ? null : hash; render();
   if (ui.histShow && ui.histDiff[hash] === undefined) {
     const r = await api(B + '/api/git/show?hash=' + encodeURIComponent(hash));
-    ui.histDiff[hash] = r.error ? '' : r.diff; if (r.error) toast({ error: r.error });
+    ui.histDiff[hash] = r.error ? '' : (r.paged ? r : r.diff); if (r.error) toast({ error: r.error });
     if (route.screen === 'history') render();
   }
 }
+// a large commit's files, 200 at a time: name, what happened to it, lines added and removed, and Show for its diff
+function histFilesHtml(hash, r){
+  ui.histFile = ui.histFile || {};
+  const from = r.offset || 0, list = r.files || [];
+  const rows = list.map(f => { const k = hash + '|' + f.file, t = ui.histFile[k]; return `<div class="bg-file"><span class="mono grow">${esc(f.file)}</span>${f.status !== 'changed' ? tag(f.status, f.status === 'added' ? 'ok' : 'stop', 'small') : ''}<span class="hint">${f.added !== null && f.added !== undefined ? '+' + fmtN(f.added) : ''} ${f.removed !== null && f.removed !== undefined ? '−' + fmtN(f.removed) : ''}</span><button class="small" onclick="histFile(${jq(hash)},${jq(f.file)})">${t !== undefined ? 'Hide' : 'Show'}</button></div>${t !== undefined ? `<div class="diff">${t === true ? '…' : gitDiffHtml(t)}</div>` : ''}`; }).join('');
+  const pager = `<div class="bg-pager">${from > 0 ? `<button class="small" onclick="histFiles(${jq(hash)},${Math.max(0, from - 200)})">‹ Previous 200</button>` : ''}<span class="hint">Files ${fmtN(from + 1)}–${fmtN(from + list.length)} of ${fmtN(r.files_total)}</span>${r.next !== null && r.next !== undefined ? `<button class="small" onclick="histFiles(${jq(hash)},${r.next})">Next 200 ›</button>` : ''}</div>`;
+  return `<div class="bg-sect"><div class="hint">${fmtN(r.files_total)} files changed: too many to show at once. Show a file to see its lines.</div>${pager}${rows}${list.length > 20 ? pager : ''}</div>`;
+}
+async function histFiles(hash, offset){
+  const r = await api(B + '/api/git/show?hash=' + encodeURIComponent(hash) + '&offset=' + offset);
+  if (r.error) { toast({ error: r.error }); return; }
+  ui.histDiff[hash] = r; if (route.screen === 'history') render();
+}
+async function histFile(hash, file){
+  ui.histFile = ui.histFile || {}; const k = hash + '|' + file;
+  if (ui.histFile[k] !== undefined) { delete ui.histFile[k]; render(); return; }
+  ui.histFile[k] = true; render();
+  const r = await api(B + '/api/git/show?hash=' + encodeURIComponent(hash) + '&file=' + encodeURIComponent(file));
+  if (r.error) { delete ui.histFile[k]; toast({ error: r.error }); } else ui.histFile[k] = r.diff;
+  if (route.screen === 'history') render();
+}
 async function histUndo(hash){
   const c = (ui.hist || []).find(x => x.hash === hash); if (!c) return;
-  const files = c.files || [];
-  const what = files.length === 1 ? files[0] + ' back as it was' : (files.length ? files.length + ' files back as they were' : 'things back as they were');
-  if (!confirm(`Put ${what} before '${c.message}'?\n\nThe space is compiled with ${files.length === 1 ? 'that file' : 'those files'} put back first, like any save; if that leaves an error, nothing changes. The undo is a new change in History, so it can be undone too.`)) return;
+  const files = c.files || [], n = c.files_total || files.length;
+  const what = n === 1 ? files[0] + ' back as it was' : (n ? fmtN(n) + ' files back as they were' : 'things back as they were');
+  if (!confirm(`Put ${what} before '${c.message}'?\n\nThe space is compiled with ${n === 1 ? 'that file' : 'those files'} put back first, like any save; if that leaves an error, nothing changes. The undo is a new change in History, so it can be undone too.`)) return;
   const r = await post(B + '/api/git/undo', { hash });
   ui.histShow = null;
   await afterWrite(r);
@@ -4447,6 +4488,8 @@ async function renderReview(v){
   if (r.missing || r.error) { v.innerHTML = main(`${useHead('Review', '')}<div class="card"><b>${esc(r.error || ('There is no proposal ' + id))}</b><div class="hint">It may be in another space, or the link is wrong.</div><button class="small self-start" onclick="go('agents')">Go to Agents</button></div>`); return; }
   const fresh = !(ui.rv && ui.rv.id === r.id);
   RV = r; ui.rv = fresh ? { id: r.id, all: {}, files: false, why: null, fixes: {}, confirmRemove: false } : ui.rv;
+  // a bundle, an import, or anything over about 50 changes: the summary first (readiness WP 10)
+  if (r.large) { if (fresh || !ui.bg || ui.bg.id !== r.id) ui.bg = { id: r.id, open: null, offset: 0, page: null, files: null, file: {}, needs: null, warn: false }; v.innerHTML = main(bigHtml(r)); if (ui.bg.open) bgLoad(); return; }
   // who owns a new metric: a picker, never filled in for you (Part 1, decision 7)
   if (fresh) loadPeople();
   v.innerHTML = main(reviewHtml(r));
@@ -4495,7 +4538,143 @@ function questionHtml(q, i, editable){
   return `<div class="rv-q"><label for="fx-${i}"><b>? ${esc(q.ask)}</b> <span class="hint">(optional)</span></label><input id="fx-${i}" ${editable ? '' : 'disabled'} placeholder="${esc(field)}" value="${esc(val.text || '')}" oninput="setFix(${i},'text',this.value)" class="w-mid"></div>`;
 }
 function setFix(i, k, v){ ui.rv.fixes[i] = Object.assign(ui.rv.fixes[i] || {}, { [k]: v }); }
-function renderReviewAgain(){ if (RV) $('view').innerHTML = main(reviewHtml(RV)); }
+function renderReviewAgain(){
+  if (!RV) return;
+  if (!RV.large) { $('view').innerHTML = main(reviewHtml(RV)); return; }
+  // a large review is long: drawing it again keeps the place it was read at
+  const sc = document.querySelector('#view .main'), top = sc ? sc.scrollTop : 0;
+  $('view').innerHTML = main(bigHtml(RV));
+  const sc2 = document.querySelector('#view .main'); if (sc2) sc2.scrollTop = top;
+}
+// --- a large proposal (readiness spec Part 7): what it adds, by area, what to look at first, and Accept by group ---
+const fmtN = (n) => Number(n || 0).toLocaleString('en-US');
+const pluralN = (n, word, many) => `${fmtN(n)} ${n === 1 ? word : (many || word + 's')}`;
+function bigHtml(r){
+  const c = r.context || {}, can = r.can || {}, d = r.decided || {}, b = ui.bg, id = r.id;
+  const pending = r.status === 'pending';
+  const meta = [c.agent ? 'from ' + c.agent : '', localWhen(c.at), plural(c.files || 0, 'file'), r.branch && pending ? 'on its own branch ' + r.branch : ''].filter(Boolean).map(esc).join(' · ');
+  const says = (c.says || '').trim();
+  const quote = says && !(r.title || '').includes(says.replace(/\.$/, '')) ? `<div class="rv-says"><span class="hint">${esc(c.agent)} says:</span> “${esc(says.length > 400 && !ui.rv.more ? says.slice(0, 400) + '…' : says)}”${says.length > 400 ? ` <button type="button" class="lnk" onclick="ui.rv.more=!ui.rv.more;renderReviewAgain()">${ui.rv.more ? 'less' : 'more'}</button>` : ''}</div>` : '';
+  let state = '';
+  if (r.status === 'accepted') state = `<div class="rv-state ok">✓ Accepted by ${esc(d.accepted_by || 'a person')} ${esc(localWhen(d.at))}</div>`;
+  else if (r.status === 'set_aside') state = `<div class="rv-state">– Set aside by ${esc(d.decided_by || 'a person')} ${esc(localWhen(d.at))}${d.why ? `: “${esc(d.why)}”` : ''}</div>${can.reopen ? `<div class="row">${nameBtn('Look again', 'Type your name first', `reopenP(${jq(id)})`)}</div>` : ''}`;
+  else if (r.status === 'replaced') state = `<div class="rv-state">↷ Replaced by a newer version from the same chat.</div>`;
+  const done = (r.accepted_groups || []).length ? `<div class="bg-sect"><span class="caps">Accepted so far</span>${r.accepted_groups.map(g => `<div class="hint">✓ ${esc(g.words)} · by ${esc(whoSaid(g.by))} ${esc(localWhen(g.at))}${g.commit ? ` · <span class="mono">${esc(g.commit)}</span>` : ''}</div>`).join('')}</div>` : '';
+  const notes = (r.notes || []).map(n => `<div class="rv-note ${n.kind === 'stale' ? 'bad' : ''}"><span aria-hidden="true">${n.kind === 'stale' ? '✗' : '⟳'}</span> <span>${esc(n.text)}${n.copy ? `<div class="row mt-1"><code class="block grow">${esc(n.copy)}</code><button class="small" onclick="copyText(${jq(n.copy)})">Copy</button></div>` : ''}</span></div>`).join('');
+  // the counts: one line, errors and warnings at its right
+  const warnBtn = r.warnings ? `<button type="button" class="lnk" aria-expanded="${b.warn}" onclick="ui.bg.warn=!ui.bg.warn;renderReviewAgain()">${esc(pluralN(r.warnings, 'warning'))}</button>` : '0 warnings';
+  const stats = `<div class="bg-stats"><span class="bg-line">${esc(r.line || 'Nothing changes in meaning')}</span><span class="push"></span><span class="hint">${esc(pluralN(r.errors_count || 0, 'error'))} · ${warnBtn}</span></div>`;
+  const warns = b.warn ? `<div class="bg-sect">${(r.warnings_by_code || []).map(w => `<div class="hint"><b class="mono">${esc(w.code)}</b> × ${fmtN(w.count)}: ${esc((w.first || [])[0] || '')}${w.count > 1 ? ' …' : ''}</div>`).join('')}${r.other_warnings ? `<div class="hint">The space has ${plural(r.other_warnings, 'other warning')} this proposal did not cause (see Problems).</div>` : ''}</div>` : '';
+  const errors = (r.errors || []).length ? `<div class="rv-note bad"><span aria-hidden="true">✗</span> <span><b>This can't be accepted as it is</b>${r.errors.map(e => `<div>${esc(e.text)}</div>`).join('')}${r.errors_count > r.errors.length ? `<div>… and ${fmtN(r.errors_count - r.errors.length)} more</div>` : ''}</span></div>` : '';
+  // a group by the name the summary gives it: "Runways", "Entities and their links"
+  const gname = (k) => ((r.areas || []).concat(r.kinds || []).find(g => g.key === k) || {}).name || k.replace(/^(area|kind):/, '');
+  const takeWords = (g) => (g.take || []).length > 1 ? 'Accept with ' + g.take.slice(1).map(gname).join(', ') : 'Accept';
+  const groupRow = (g) => {
+    const open = b.open === g.key, key = g.key;
+    const need = (g.needs || []).length ? `<div class="bg-need">Needs ${esc(g.needs.map(n => n.name).join(', '))}: ${esc(g.needs.map(n => n.why).join('; '))}.</div>` : '';
+    const accept = pending && can.groups ? nameBtn(takeWords(g), 'Type your name to accept', `bgAccept(${jq(JSON.stringify(g.take && g.take.length ? g.take : [key]))})`) : '';
+    return `<div class="bg-row${open ? ' open' : ''}"><span class="bg-name">${esc(g.name)}</span><span class="hint">${g.entities ? esc(pluralN(g.entities, 'entity', 'entities')) + ' · ' : ''}${esc(pluralN(g.things, 'change'))}</span><span class="bg-btns"><button type="button" class="small" id="bg-open-${esc(key.replace(/[^A-Za-z0-9]/g, '_'))}" aria-expanded="${open}" onclick="bgOpen(${jq(key)})">${open ? 'Close' : 'Open'}</button>${accept}</span>${need}</div>`;
+  };
+  const areas = (r.areas || []).length ? `<div class="bg-sect"><span class="caps">By area</span>${r.areas.map(groupRow).join('')}<div class="bg-row${b.open === 'all' ? ' open' : ''}"><span class="bg-name">Everything</span><span class="hint">${esc(pluralN(r.total, 'change'))}</span><span class="bg-btns"><button type="button" class="small" id="bg-open-all" aria-expanded="${b.open === 'all'}" onclick="bgOpen('all')">${b.open === 'all' ? 'Close' : 'Open'}</button></span></div></div>` : '';
+  const kinds = (r.kinds || []).length > 1 ? `<details class="bg-sect" ${b.kinds ? 'open' : ''} ontoggle="ui.bg.kinds=this.open"><summary class="caps">Or by kind of thing</summary>${r.kinds.map(groupRow).join('')}</details>` : '';
+  const first = (r.first || []).length ? `<div class="bg-sect"><span class="caps">Look at these first</span><ul class="bg-first">${r.first.map(f => `<li><b>${esc(f.text)}</b>${(f.names || []).length ? `: <span class="hint">${esc(f.names.join(', '))}${f.count > f.names.length ? ', …' : ''}</span>` : ''}</li>`).join('')}</ul></div>` : (pending ? `<div class="hint">Nothing stands out: no blocking guardrail without a rationale, no entity without a key, no name close to an existing one.</div>` : '');
+  // what a group needs, when the server said so on Accept
+  const needs = b.needs ? `<div class="rv-note"><span aria-hidden="true">!</span> <span>${esc(b.needs.error || '')}${(b.needs.take || []).length > 1 ? `<div class="row mt-1">${nameBtn('Take both: ' + b.needs.take.map(gname).join(' and '), 'Type your name to accept', `bgAccept(${jq(JSON.stringify(b.needs.take))})`, 'small primary')}<button class="small" onclick="ui.bg.needs=null;renderReviewAgain()">Not now</button></div>` : ''}</span></div>` : '';
+  // the cards of the open group, a page at a time, grouped by entity
+  let cards = '';
+  if (b.open) {
+    const pg = b.page, name = b.open === 'all' ? 'Everything' : ((r.areas || []).concat(r.kinds || []).find(g => g.key === b.open) || {}).name || b.open;
+    const pager = (where) => pg ? `<div class="bg-pager"><button class="small" id="bg-prev-${where}" ${pg.prev === null || pg.prev === undefined ? 'disabled' : ''} onclick="bgPage(${pg.prev ?? 0},this.id)">‹ Previous</button><span class="hint">Cards ${fmtN(pg.cards_from)}–${fmtN(pg.cards_to)} of ${fmtN(pg.cards_total)} · ${esc(pluralN(pg.entities_total, 'entity', 'entities'))}</span><button class="small" id="bg-next-${where}" ${pg.next === null || pg.next === undefined ? 'disabled' : ''} onclick="bgPage(${pg.next ?? 0},this.id)">Next ›</button></div>` : '';
+    const body = !pg ? loadingHtml('Loading the cards…') : pg.groups.map(gr => `<div class="bg-ent"><span class="caps">${esc(gr.label)}${gr.area && b.open === 'all' ? ' · ' + esc(gr.area) : ''}</span>${gr.changes.map(changeHtml).join('')}</div>`).join('');
+    cards = `<section class="bg-cards" id="bg-cards" tabindex="-1" aria-label="${esc(name)}: the changes"><div class="row"><b class="title-s">${esc(name)}</b><span class="push"></span><button type="button" class="small" onclick="bgOpen(${jq(b.open)})">Close</button></div>${pager('top')}${body}${pg && pg.groups.length > 2 ? pager('end') : ''}</section>`;
+  }
+  // the files, 200 at a time, a file's texts when asked
+  let files = '';
+  if (b.files) {
+    const F = b.files;
+    files = `<div class="bg-sect"><span class="caps">Files ${fmtN(F.offset + 1)}–${fmtN(F.offset + F.files.length)} of ${fmtN(F.total)}</span>${F.files.map(f => { const t = b.file[f.file]; return `<div class="bg-file"><span class="mono grow">${esc(f.file)}</span>${f.new ? tag('new', 'ok', 'small') : ''}<button class="small" onclick="bgFile(${jq(f.file)})">${t ? 'Hide' : 'Show'}</button></div>${t ? `<div class="diff">${t === true ? '…' : diffHtml(t.before, t.after)}</div>` : ''}`; }).join('')}<div class="bg-pager">${F.offset > 0 ? `<button class="small" onclick="bgFiles(${Math.max(0, F.offset - 200)})">‹ Previous 200</button>` : ''}${F.next !== null && F.next !== undefined ? `<button class="small" onclick="bgFiles(${F.next})">Next 200 ›</button>` : ''}</div></div>`;
+  }
+  const top = (r.areas || []).find(g => g.entities > 0);
+  let actions = '';
+  if (pending) {
+    const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; the agent sees this)</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn('Set aside', 'Type your name to set aside', `dismissP(${jq(id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
+    const topBtn = top && can.groups ? nameBtn(`Accept ${top.name} (${plural(top.entities, 'entity', 'entities')} and what belongs to them)${(top.take || []).length > 1 ? ' with ' + top.take.slice(1).map(gname).join(', ') : ''}`, 'Type your name to accept', `bgAccept(${jq(JSON.stringify(top.take && top.take.length ? top.take : [top.key]))})`, 'small') : '';
+    const topSlot = topBtn ? `<span class="bg-top">${topBtn}</span>` : '';
+    actions = `${whyBox}<div class="rv-actions">${nameBtn('Accept all ' + fmtN(r.total), 'Type your name to accept', `bgAcceptAll(${jq(id)})`, 'primary', !can.accept)}${topSlot}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${r.branch ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept all merges it into main, which agents read; accepting an area merges that area's files and leaves the rest waiting on the branch, rebased onto the new main.</div>` : ''}`;
+  } else {
+    actions = `<div class="rv-actions"><button type="button" class="lnk" onclick="go('agents')">Back to Agents</button><span class="grow"></span><button type="button" class="lnk" aria-expanded="${!!b.files}" onclick="bgFiles(${b.files ? -1 : 0})">${b.files ? 'Hide' : 'Show'} the files</button></div>`;
+  }
+  const nameBox = (pending && (can.accept || can.dismiss)) || (r.status === 'set_aside' && can.reopen) ? nameBoxHtml('rv-name') : '';
+  return `<div class="rv bg-summary"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.title || r.headline)}</h1><div class="hint">${meta}</div>${quote}${state}${notes}${done}${stats}${warns}${errors}${areas}${kinds}${first}${needs}${cards}${nameBox}${files}${actions}</div>`;
+}
+// draw again, keeping the focus on the control that had it (a whole-screen redraw would drop it)
+function bgDraw(focusId){
+  const a = focusId || (document.activeElement && document.activeElement.id); renderReviewAgain();
+  let el = a && $(a);
+  // a page button that is now off (the last page): the other one of the pair
+  if (el && el.disabled) el = $(a.replace(/-(prev|next)-/, (m, w) => w === 'prev' ? '-next-' : '-prev-'));
+  if (el && !el.disabled) el.focus();
+}
+async function bgOpen(key){
+  const b = ui.bg; if (!b) return;
+  const btn = 'bg-open-' + (key === 'all' ? 'all' : key.replace(/[^A-Za-z0-9]/g, '_'));
+  if (b.open === key) { b.open = null; b.page = null; bgDraw(btn); return; }
+  b.open = key; b.offset = 0; b.page = null; bgDraw(btn);
+  await bgLoad();
+  // the cards sit under the summary: go there, and Tab goes on into them (Esc comes back)
+  const el = $('bg-cards'); if (el && ui.bg === b && b.open === key) { el.scrollIntoView({ block: 'start' }); el.focus({ preventScroll: true }); }
+}
+async function bgLoad(focusId){
+  const b = ui.bg, key = b.open, id = RV.id;
+  const r = await api(B + '/api/proposals/' + encodeURIComponent(id) + '/changes?group=' + encodeURIComponent(key) + '&offset=' + b.offset);
+  if (ui.bg !== b || b.open !== key || route.screen !== 'review') return;
+  b.page = r.error ? { groups: [], cards_total: 0, cards_from: 0, cards_to: 0, entities_total: 0, next: null, prev: null } : r;
+  bgDraw(focusId);
+}
+async function bgPage(offset, fid){
+  ui.bg.offset = offset; await bgLoad(fid);
+  // a new page reads from its top, with the focus on the page button that was pressed
+  const el = $('bg-cards'); if (el) el.scrollIntoView({ block: 'start' });
+}
+async function bgFiles(offset){
+  const b = ui.bg; if (offset < 0) { b.files = null; bgDraw(); return; }
+  const r = await api(B + '/api/proposals/' + encodeURIComponent(RV.id) + '/files?offset=' + offset);
+  if (r.error) { toast(r); return; }
+  b.files = r; bgDraw();
+}
+async function bgFile(file){
+  const b = ui.bg; if (b.file[file]) { delete b.file[file]; bgDraw(); return; }
+  b.file[file] = true; bgDraw();
+  const r = await api(B + '/api/proposals/' + encodeURIComponent(RV.id) + '/files?file=' + encodeURIComponent(file));
+  if (r.error) { delete b.file[file]; toast(r); } else b.file[file] = r;
+  bgDraw();
+}
+async function bgAccept(keysJson){
+  if (!decideName()) return;
+  const r = RV, keys = JSON.parse(keysJson);
+  const res = await post(B + '/api/proposals/accept_group', { id: r.id, groups: keys, seen: r.fingerprint || '' });
+  if (res.written) { toast(res); ui.bg = null; await loadSummary(); renderReview($('view')); return; }
+  if ((res.take || []).length > 1) { ui.bg.needs = { error: res.error, take: res.take }; bgDraw(); return; }
+  toast(res.error ? res : { ...res, error: res.error || 'Not accepted' });
+  if (res.stale) renderReview($('view'));
+}
+async function bgAcceptAll(id){
+  const r = RV; if (!r || r.id !== id) return;
+  const rm = ((r.counts || {}).removes) || {}, gone = Object.entries(rm).map(([k, n]) => plural(n, k)).join(', ');
+  if (gone && !confirm(`Accepting all of it also removes ${gone}. Accept all ${fmtN(r.total)} changes?`)) return;
+  if (!decideName()) return;
+  const res = await post(B + '/api/proposals/accept', { id, seen: r.fingerprint || '', fixes: [] });
+  if (res.written) { toast(res); ui.bg = null; ui.rv = null; await loadSummary(); renderReview($('view')); return; }
+  toast(res.error ? res : { ...res, error: res.error || 'Not accepted' });
+  if (res.stale) renderReview($('view'));
+}
+// Esc closes the open area's cards and puts the focus back on its Open button; what Esc closed before comes first
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape' || ev.defaultPrevented || route.screen !== 'review' || !ui.bg || !ui.bg.open) return;
+  if (ev.target && ev.target.closest && ev.target.closest('input, textarea, select, .sheet, #jump, [role="dialog"]')) return;
+  if (($('h-menu') && !$('h-menu').hidden) || ($('ft-pop') && !$('ft-pop').hidden)) return;
+  ev.preventDefault(); bgOpen(ui.bg.open);
+});
 function reviewHtml(r){
   const c = r.context || {}, d = r.decided || {}, can = r.can || {};
   const says = (c.says || '').trim(), long = says.length > 400;

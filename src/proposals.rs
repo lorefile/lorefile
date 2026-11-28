@@ -88,6 +88,31 @@ pub struct Proposal {
     /// That branch's commit, so Take it back can open the branch again after Accept merged it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_commit: Option<String>,
+    /// What a bundle or an import adds, by name (entities, metrics, sources, links), so an agent's
+    /// error that names one is told it waits here without compiling the whole proposal again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// The groups a person accepted out of it (an area, a kind of thing), oldest first: each a
+    /// merge into `main`; the files that are left wait on, rebased onto the new `main`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_groups: Vec<GroupAccepted>,
+}
+
+/// One group accepted out of a large proposal (readiness spec, Part 7 "Accept by group").
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GroupAccepted {
+    /// The group keys: `area:Stands`, `kind:rule`.
+    pub groups: Vec<String>,
+    /// "Stands (88 entities and what belongs to them)".
+    pub words: String,
+    pub by: String,
+    pub at: String,
+    /// The merge commit on main, when history is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Files merged, and changes taken.
+    pub files: usize,
+    pub things: usize,
 }
 
 /// How a proposal made from ops is made again when the files moved on since.
@@ -442,6 +467,30 @@ pub fn mark_accepted(root: &Path, id: &str, by: &str, fixes: Vec<String>, snapsh
     p.commit = commit;
     p.errors_before = errors_before;
     p.taken_back_by = None;
+    write(root, &p)?;
+    Ok(p)
+}
+
+/// Accept by group: what is left of the proposal waits on, as `rest` (each file's `before` is
+/// main's text now), on its branch's new tip, with the group recorded. `None` keeps the files
+/// as they are (the last group: the caller marks it accepted next). Nothing else changes.
+pub fn keep_rest(root: &Path, id: &str, rest: Option<Vec<ProposedFile>>, tip: Option<String>, done: GroupAccepted) -> Result<Proposal, String> {
+    let mut p = get(root, id).ok_or_else(|| format!("there is no proposal {}", id))?;
+    if p.status != "pending" {
+        return Err(format!("{} is {}", p.id, p.state_words()));
+    }
+    if let Some(rest) = rest {
+        let first = rest.first().cloned().unwrap_or_default();
+        p.file = first.file;
+        p.content = first.content;
+        p.before = first.before;
+        p.name = format!("{} files", rest.len());
+        p.files = rest;
+    }
+    if tip.is_some() {
+        p.branch_commit = tip;
+    }
+    p.accepted_groups.push(done);
     write(root, &p)?;
     Ok(p)
 }

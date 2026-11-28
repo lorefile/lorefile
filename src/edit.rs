@@ -604,6 +604,8 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     }
     let all_existed = fulls.iter().all(|f| f.is_file());
     let trust_was_there = stamp.is_some() && trust_is_there(root);
+    // another process reading the space waits until every file is written (`being_written`)
+    let writing = Writing::start(root);
     // trust.yaml first: a crash between the two leaves a harmless orphan grade (W114), never an unflagged fact
     let trust_full = match write_stamp(root, &stamp) {
         Ok(p) => p,
@@ -624,6 +626,7 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
             return out;
         }
     }
+    drop(writing);
     out.written = true;
     if cfg.commit {
         let fallback = match (label, rels.len()) {
@@ -1047,6 +1050,45 @@ impl Drop for SpaceLock {
         if !self.0.as_os_str().is_empty() {
             let _ = std::fs::remove_file(&self.0);
         }
+    }
+}
+
+/// The file a save holds in `.lorefile/` while it writes a space's files: a reader in another
+/// process (an agent's `lorefile mcp`) waits for it to go, so it reads every file from before the
+/// save or every file from after it, never half of each (readiness WP 10).
+const WRITING: &str = "writing";
+
+struct Writing(PathBuf);
+
+impl Writing {
+    fn start(root: &Path) -> Writing {
+        let p = crate::spaces::lorefile_dir(root).join(WRITING);
+        match std::fs::write(&p, std::process::id().to_string()) {
+            Ok(()) => Writing(p),
+            Err(_) => Writing(PathBuf::new()),
+        }
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
+/// A save is writing this space's files right now (one that stopped half way, over 30 seconds
+/// ago, counts as done).
+pub fn being_written(root: &Path) -> bool {
+    std::fs::metadata(root.join(".lorefile").join(WRITING)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|age| age.as_secs() < 30).unwrap_or(false)
+}
+
+/// Wait, up to 10 seconds, until no save is writing this space's files.
+pub fn wait_for_writes(root: &Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while being_written(root) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
@@ -2301,10 +2343,16 @@ pub fn git_log(root: &Path, limit: usize, file: Option<&str>) -> Result<Json, St
             .filter(|l| !l.is_empty())
             .filter_map(|l| repo.join(l).strip_prefix(&root_c).ok().map(|p| p.to_string_lossy().replace('\\', "/")))
             .collect();
+        // a commit of thousands of files lists its first ones and how many there are (readiness WP 10)
+        let n_files = files.len();
+        let files: Vec<String> = files.into_iter().take(LOG_FILES).collect();
         let mut c = json!({
             "hash": f[0], "short": f[1], "author": f[2], "email": f[3], "kind": kind_of(f[2]),
             "at": f[4], "ago": f[5], "first": f[6].trim().is_empty(), "message": f[7], "files": files,
         });
+        if n_files > LOG_FILES {
+            c["files_total"] = json!(n_files);
+        }
         // a merge says which branch it brought in: "Merged proposals/p-…", "Merged drafts/vinay"
         if f[6].split_whitespace().count() > 1 {
             if let Some(b) = f.get(8).and_then(|body| crate::branch::merged_line(body)) {
@@ -2320,15 +2368,24 @@ pub fn git_log(root: &Path, limit: usize, file: Option<&str>) -> Result<Json, St
     Ok(json!({ "commits": commits, "total": total }))
 }
 
+/// The files one commit in History lists before cutting the list short (`files_total` says how many).
+pub const LOG_FILES: usize = 50;
+/// A commit of more files than this is shown file by file: its files first, each file's diff on click.
+pub const SHOW_INLINE: usize = 50;
+/// Files on one page of a large commit.
+pub const SHOW_FILES: usize = 200;
+/// git's tree with nothing in it: what the first commit is compared with.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 /// What one change did: its message and author, and the unified diff,
 /// limited to the space folder with paths relative to it.
+#[cfg(test)]
 pub fn git_show(root: &Path, hash: &str) -> Result<Json, String> {
-    let repo = git_root(root).map_err(|_| silent_read())?.ok_or_else(|| "this space has no history yet".to_string())?;
-    let full = resolve_commit(&repo, hash, ask)?;
-    let meta = ask(&repo, &["log", "-1", "--format=%h%x1f%an%x1f%aI%x1f%ar%x1f%s", &full]).unwrap_or_default();
-    let m: Vec<&str> = meta.split('\u{1f}').collect();
-    let at = |i: usize| m.get(i).copied().unwrap_or("");
-    let mut diff = ask_raw(&canon(root), &["-c", "core.quotePath=false", "show", "--no-color", "--no-ext-diff", "--format=", "--relative", &full, "--", "."]).map_err(|e| if is_silent(&e) { silent_read() } else { e })?;
+    git_show_page(root, hash, 0, None)
+}
+
+/// A diff cut to 400 KB at most, saying so.
+fn capped(mut diff: String) -> String {
     const MAX: usize = 400 * 1024;
     if diff.len() > MAX {
         let mut cut = MAX;
@@ -2338,7 +2395,83 @@ pub fn git_show(root: &Path, hash: &str) -> Result<Json, String> {
         diff.truncate(cut);
         diff.push_str("\n… (the rest is cut off here; run git show in a terminal for all of it)\n");
     }
-    Ok(json!({ "hash": full, "short": at(0), "author": at(1), "kind": kind_of(at(1)), "at": at(2), "ago": at(3), "message": at(4), "diff": diff }))
+    diff
+}
+
+/// `git_show` for a commit of any size (readiness WP 10, "History of a big commit"). Up to
+/// `SHOW_INLINE` files, the whole diff as before. More, and the answer lists the files instead,
+/// `SHOW_FILES` at a time from `offset`, each with how many lines it adds and removes; `file`
+/// asks for one file's diff. A merge is shown as what it brought into the branch it is on (its
+/// diff against its first parent). Never one `git show` of thousands of files.
+pub fn git_show_page(root: &Path, hash: &str, offset: usize, file: Option<&str>) -> Result<Json, String> {
+    let repo = git_root(root).map_err(|_| silent_read())?.ok_or_else(|| "this space has no history yet".to_string())?;
+    let full = resolve_commit(&repo, hash, ask)?;
+    let quiet = |e: String| if is_silent(&e) { silent_read() } else { e };
+    let meta = ask(&repo, &["log", "-1", "--format=%h%x1f%an%x1f%aI%x1f%ar%x1f%s%x1f%P", &full]).unwrap_or_default();
+    let m: Vec<&str> = meta.split('\u{1f}').collect();
+    let at = |i: usize| m.get(i).copied().unwrap_or("");
+    let parents: Vec<&str> = at(5).split_whitespace().collect();
+    let parent = parents.first().map(|p| p.to_string()).unwrap_or_else(|| EMPTY_TREE.to_string());
+    let here = canon(root);
+    let mut j = json!({ "hash": full, "short": at(0), "author": at(1), "kind": kind_of(at(1)), "at": at(2), "ago": at(3), "message": at(4) });
+    if let Some(f) = file.map(str::trim).filter(|f| !f.is_empty()) {
+        // any file of the space a commit touched (rows under data/ too), never one outside it
+        let f = f.replace('\\', "/");
+        if f.starts_with('/') || f.split('/').any(|p| p == ".." || p.is_empty()) {
+            return Err(format!("`{}` is not a file of this space", f));
+        }
+        let spec = format!(":(literal){}", f);
+        let diff = ask_raw(&here, &["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--relative", &parent, &full, "--", &spec]).map_err(quiet)?;
+        j["file"] = json!(f);
+        j["diff"] = json!(capped(diff));
+        return Ok(j);
+    }
+    let names = ask_raw(&here, &["-c", "core.quotePath=false", "diff-tree", "-r", "--no-renames", "--name-status", "-z", "--relative", &parent, &full, "--", "."]).map_err(quiet)?;
+    let parts: Vec<&str> = names.split('\0').filter(|p| !p.is_empty()).collect();
+    let listed: Vec<(String, &str)> = parts.chunks(2).filter_map(|c| match c {
+        [st, path] => Some((path.to_string(), match st.chars().next() { Some('A') => "added", Some('D') => "removed", _ => "changed" })),
+        _ => None,
+    }).collect();
+    if listed.len() <= SHOW_INLINE {
+        // as before: the whole diff in one answer (a merge: what it brought in)
+        let diff = if parents.len() > 1 {
+            ask_raw(&here, &["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--relative", &parent, &full, "--", "."])
+        } else {
+            ask_raw(&here, &["-c", "core.quotePath=false", "show", "--no-color", "--no-ext-diff", "--format=", "--relative", &full, "--", "."])
+        }
+        .map_err(quiet)?;
+        j["diff"] = json!(capped(diff));
+        return Ok(j);
+    }
+    // a large commit: its files first, a page at a time, with each one's added and removed lines
+    let page: Vec<&(String, &str)> = listed.iter().skip(offset).take(SHOW_FILES).collect();
+    let mut counts: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+    if !page.is_empty() {
+        let mut args: Vec<String> = ["-c", "core.quotePath=false", "diff-tree", "-r", "--no-renames", "--numstat", "-z", "--relative", &parent, &full, "--"].iter().map(|s| s.to_string()).collect();
+        args.extend(page.iter().map(|(p, _)| format!(":(literal){}", p)));
+        let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        if let Ok(raw) = ask_raw(&here, &a) {
+            for rec in raw.split('\0').filter(|r| !r.is_empty()) {
+                let f: Vec<&str> = rec.splitn(3, '\t').collect();
+                if let [add, del, path] = f[..] {
+                    counts.insert(path.to_string(), (add.to_string(), del.to_string()));
+                }
+            }
+        }
+    }
+    let rows: Vec<Json> = page
+        .iter()
+        .map(|(p, st)| {
+            let (a, d) = counts.get(p).cloned().unwrap_or_default();
+            json!({ "file": p, "status": st, "added": a.parse::<u64>().ok(), "removed": d.parse::<u64>().ok() })
+        })
+        .collect();
+    j["paged"] = json!(true);
+    j["files_total"] = json!(listed.len());
+    j["offset"] = json!(offset);
+    j["next"] = if offset + SHOW_FILES < listed.len() { json!(offset + SHOW_FILES) } else { Json::Null };
+    j["files"] = json!(rows);
+    Ok(j)
 }
 
 /// Three-way merge of one file with git merge-file: `ours` with the change
