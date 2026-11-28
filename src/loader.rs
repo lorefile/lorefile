@@ -28,6 +28,9 @@ pub struct Raw {
     pub files: Vec<String>,
     /// Problems found while loading (bad YAML, unrecognised files).
     pub problems: Vec<String>,
+    /// The files that did not load, each with the names its text seems to define: what the
+    /// errors about unknown names that follow from it are about.
+    pub failed: Vec<(String, Vec<String>)>,
     /// `format:` in ontology.yaml, read before anything else is parsed.
     pub format: Option<u32>,
     /// The space needs a newer Lorefile: its format is above `schema::FORMAT`. The
@@ -111,6 +114,7 @@ fn ingest(raw: &mut Raw, rel: &str, text: &str) {
         Ok(v) => v,
         Err(e) => {
             raw.problems.push(format!("{}: invalid YAML: {}", rel, e));
+            raw.failed.push((rel.to_string(), names_in(text)));
             return;
         }
     };
@@ -120,7 +124,29 @@ fn ingest(raw: &mut Raw, rel: &str, text: &str) {
     if let Err(e) = classify(raw, rel, value) {
         // keep the cause: "parsing constraints: unknown field `severty`, expected one of …"
         raw.problems.push(format!("{}: {:#}", rel, e));
+        raw.failed.push((rel.to_string(), names_in(text)));
     }
+}
+
+/// The names a file that did not load looks like it defines, read from its text: a top-level
+/// `type:`, `connection:`, `metric:`, `function:`, `action:` or `relationship:`, and the same
+/// keys (and `id:`, `term:`) at the start of a list item.
+fn names_in(text: &str) -> Vec<String> {
+    static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let Some(re) = RE.get_or_init(|| regex::Regex::new(r#"(?m)^(?:\s*-\s*\{?\s*)?(type|connection|metric|function|action|relationship|id|term)\s*:\s*["']?([A-Za-z0-9_.\-]+)"#).ok()).as_ref() else { return vec![] };
+    let mut out: Vec<String> = Vec::new();
+    for c in re.captures_iter(text) {
+        let whole = c.get(0).map(|m| m.as_str()).unwrap_or("");
+        // `id:` and `term:` name something only as a list item
+        if matches!(&c[1], "id" | "term") && !whole.trim_start().starts_with('-') {
+            continue;
+        }
+        let name = c[2].to_string();
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 fn has(value: &Yaml, key: &str) -> bool {

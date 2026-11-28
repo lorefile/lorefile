@@ -56,17 +56,12 @@ pub fn compile(rule: &str) -> Result<Program, String> {
     Program::compile(&desugar(rule)).map_err(|e| e.to_string())
 }
 
-/// Top-level variable names a rule references.
-pub fn variables(rule: &str) -> Vec<String> {
-    match compile(rule) {
-        Ok(p) => {
-            let mut v: Vec<String> = p.references().variables().into_iter().map(|s| s.to_string()).collect();
-            v.sort();
-            v.dedup();
-            v
-        }
-        Err(_) => vec![],
-    }
+/// Top-level variable names a compiled rule references.
+pub fn variables_of(p: &Program) -> Vec<String> {
+    let mut v: Vec<String> = p.references().variables().into_iter().map(|s| s.to_string()).collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 pub fn json_to_cel(v: &Json) -> Value {

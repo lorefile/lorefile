@@ -8,6 +8,7 @@
 use crate::ontology::Ontology;
 use crate::schema::{PeopleFile, Person};
 use indexmap::IndexMap;
+use std::collections::HashMap;
 use serde_json::{json, Value as Json};
 
 /// The people file, at the root of the space. Written by Lorefile only.
@@ -366,18 +367,29 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// `describe` uses): `(main, team)`. The main name is the people.yaml entry, else the spelling the
 /// owner fields use most for that person.
 pub fn person_of(ont: &Ontology, name: &str) -> (String, bool) {
+    person_with(ont, name, &spellings_by_fold(&owners(ont)))
+}
+
+/// Every owner spelling under its `fold`, with how often it is written, in the order `owners`
+/// lists them: what `person_of` counts, worked out once for all names.
+type Spellings = HashMap<String, IndexMap<String, usize>>;
+
+/// `Spellings` from the list `owners` gives.
+fn spellings_by_fold(all: &[(&'static str, String, String, String)]) -> Spellings {
+    let mut out: Spellings = HashMap::new();
+    for (_, _, who, _) in all {
+        *out.entry(fold(who)).or_default().entry(who.clone()).or_default() += 1;
+    }
+    out
+}
+
+/// `person_of`, with the spellings already counted.
+fn person_with(ont: &Ontology, name: &str, spellings: &Spellings) -> (String, bool) {
     let file = ont.people.as_ref();
     if let Some(p) = entry_for(file, name) {
         return (p.name.trim().to_string(), is_team(file, &p.name));
     }
-    let k = fold(name);
-    let mut counts: IndexMap<String, usize> = IndexMap::new();
-    for (_, _, who, _) in owners(ont) {
-        if fold(&who) == k {
-            *counts.entry(who).or_default() += 1;
-        }
-    }
-    let mut v: Vec<(String, usize)> = counts.into_iter().collect();
+    let mut v: Vec<(String, usize)> = spellings.get(&fold(name)).map(|m| m.iter().map(|(s, n)| (s.clone(), *n)).collect()).unwrap_or_default();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let main = v.first().map(|(s, _)| s.clone()).unwrap_or_else(|| name.trim().to_string());
     let team = is_team(file, &main);
@@ -399,10 +411,14 @@ pub fn describe_owner(ont: &Ontology, j: &mut Json, owner: &str) {
 /// The one "Owners" line of `summary`: up to 12 names, then "and N more".
 pub fn owners_line(ont: &Ontology) -> Option<String> {
     let mut by: IndexMap<String, (bool, IndexMap<&'static str, usize>)> = IndexMap::new();
-    for (kind, _, who, _) in owners(ont) {
-        let (main, team) = person_of(ont, &who);
+    // each spelling's person worked out once (not by counting every owner again for each owner)
+    let all = owners(ont);
+    let spellings = spellings_by_fold(&all);
+    let mut person: HashMap<&str, (String, bool)> = HashMap::new();
+    for (kind, _, who, _) in &all {
+        let (main, team) = person.entry(who.as_str()).or_insert_with(|| person_with(ont, who, &spellings)).clone();
         let e = by.entry(main).or_insert((team, IndexMap::new()));
-        *e.1.entry(kind).or_default() += 1;
+        *e.1.entry(*kind).or_default() += 1;
     }
     if by.is_empty() {
         return None;

@@ -49,6 +49,20 @@ pub struct DataLayer<'a> {
     cache: RefCell<HashMap<String, Vec<Record>>>,
     #[cfg(feature = "duckdb")]
     db: OnceCell<std::result::Result<Arc<Db>, String>>,
+    /// The server's place for this space's DuckDB: the first layer that opens it leaves it there
+    /// for the requests after (see `Shared`).
+    #[cfg(feature = "duckdb")]
+    shared: Option<Shared<'a>>,
+}
+
+/// Where a loaded space keeps its DuckDB once a request has opened it: the database itself, and
+/// whether opening it failed (then each later request tries on its own, and the warning has
+/// been printed once).
+#[cfg(feature = "duckdb")]
+pub struct Shared<'a> {
+    pub db: &'a OnceCell<Arc<Db>>,
+    pub failed: &'a std::cell::Cell<bool>,
+    pub dir: &'a std::path::Path,
 }
 
 fn yaml_to_json(v: &serde_yaml::Value) -> Json {
@@ -152,7 +166,16 @@ impl<'a> DataLayer<'a> {
             cache: RefCell::new(HashMap::new()),
             #[cfg(feature = "duckdb")]
             db: OnceCell::new(),
+            #[cfg(feature = "duckdb")]
+            shared: None,
         }
+    }
+
+    /// A layer that opens the space's DuckDB only when a question needs it, and leaves it in
+    /// `shared` for the requests after: loading a space no longer opens a database nobody asks.
+    #[cfg(feature = "duckdb")]
+    pub fn sharing(ont: &'a Ontology, shared: Shared<'a>) -> Self {
+        DataLayer { shared: Some(shared), ..Self::new(ont) }
     }
 
     /// Reuse an already opened DuckDB (the web server shares one across requests).
@@ -168,7 +191,21 @@ impl<'a> DataLayer<'a> {
     #[cfg(feature = "duckdb")]
     pub fn db(&self) -> Result<Arc<Db>> {
         self.db
-            .get_or_init(|| Db::open(self.ont).map(Arc::new).map_err(|e| format!("{:#}", e)))
+            .get_or_init(|| {
+                let opened = Db::open(self.ont).map(Arc::new).map_err(|e| format!("{:#}", e));
+                if let Some(sh) = &self.shared {
+                    match &opened {
+                        Ok(db) => {
+                            let _ = sh.db.set(db.clone());
+                        }
+                        Err(e) => {
+                            eprintln!("warn  DuckDB could not open for {}: {}", sh.dir.display(), e);
+                            sh.failed.set(true);
+                        }
+                    }
+                }
+                opened
+            })
             .clone()
             .map_err(|e| anyhow!("DuckDB is unavailable: {}", e))
     }

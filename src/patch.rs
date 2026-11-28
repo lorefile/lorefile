@@ -90,7 +90,7 @@ pub fn plan_many_over(ont: &Ontology, start: &[(String, String)], ops: &[Json]) 
         None
     } else {
         let ov: Overrides = pending.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect();
-        Some(edit::check_many(&ont.root, &ov).map_err(|e| format!("{:#}", e))?.0)
+        Some(edit::compile_many(&ont.root, &ov).map_err(|e| format!("{:#}", e))?)
     };
     // `make_parent` stands for several ops, planned one after another; an area op may write
     // several files at once. Both are worked out when their turn comes, against what came before.
@@ -122,8 +122,7 @@ pub fn plan_many_over(ont: &Ontology, start: &[(String, String)], ops: &[Json]) 
         }
         // the next op sees the ontology with everything so far in place
         let ov: Overrides = pending.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect();
-        let (o, _) = edit::check_many(&ont.root, &ov).map_err(|e| format!("op {}: {:#}", i + 1, e))?;
-        current = Some(o);
+        current = Some(edit::compile_many(&ont.root, &ov).map_err(|e| format!("op {}: {:#}", i + 1, e))?);
     }
     let files = order.into_iter().map(|f| { let t = pending.remove(&f).unwrap_or_default(); (f, t) }).collect();
     Ok(BatchPlan { files, summaries, kinds, op_files })

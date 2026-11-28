@@ -67,33 +67,28 @@ pub struct Loaded {
     pub report: Report,
     /// What the YAML files looked like when this was loaded (count, bytes, newest change).
     pub fp: Fingerprint,
+    /// The space's DuckDB, opened by the first request that asks a question of the rows (not
+    /// when the space loads: a load, or the reload after a save, opens no database nobody uses).
     #[cfg(feature = "duckdb")]
-    pub db: Option<Arc<Db>>,
+    db: std::cell::OnceCell<Arc<Db>>,
+    /// Opening DuckDB failed once (and said so): each request after opens its own.
+    #[cfg(feature = "duckdb")]
+    db_failed: std::cell::Cell<bool>,
     with_db: bool,
 }
 
 impl Loaded {
     pub fn open(dir: &Path, with_db: bool) -> Result<Loaded> {
         let (ont, report) = load_ontology(dir)?;
-        #[cfg(feature = "duckdb")]
-        let db = if with_db {
-            match Db::open(&ont) {
-                Ok(db) => Some(Arc::new(db)),
-                Err(e) => {
-                    eprintln!("warn  DuckDB could not open for {}: {:#}", dir.display(), e);
-                    None
-                }
-            }
-        } else {
-            None
-        };
         Ok(Loaded {
             dir: dir.to_path_buf(),
             fp: fingerprint(dir),
             ont,
             report,
             #[cfg(feature = "duckdb")]
-            db,
+            db: std::cell::OnceCell::new(),
+            #[cfg(feature = "duckdb")]
+            db_failed: std::cell::Cell::new(false),
             with_db,
         })
     }
@@ -111,10 +106,33 @@ impl Loaded {
 
     pub fn data(&self) -> DataLayer<'_> {
         #[cfg(feature = "duckdb")]
-        if let Some(db) = &self.db {
-            return DataLayer::with_db(&self.ont, db.clone());
+        if self.with_db {
+            if let Some(db) = self.db.get() {
+                return DataLayer::with_db(&self.ont, db.clone());
+            }
+            if !self.db_failed.get() {
+                return DataLayer::sharing(&self.ont, crate::data::Shared { db: &self.db, failed: &self.db_failed, dir: &self.dir });
+            }
         }
         DataLayer::new(&self.ont)
+    }
+
+    /// After a written save: take the space its check compiled (`Outcome::state`) as the new
+    /// state, which is what reading the files again would give; with none, read them again.
+    pub fn take_saved(&mut self, saved: Option<crate::edit::Kept>) {
+        let Some(kept) = saved else { return self.reload() };
+        let (ont, report) = *kept.0;
+        *self = Loaded {
+            dir: self.dir.clone(),
+            fp: fingerprint(&self.dir),
+            ont,
+            report,
+            #[cfg(feature = "duckdb")]
+            db: std::cell::OnceCell::new(),
+            #[cfg(feature = "duckdb")]
+            db_failed: std::cell::Cell::new(false),
+            with_db: self.with_db,
+        };
     }
 
     /// Re-read the folder after a write. Keeps the old state if the reload fails.
@@ -371,10 +389,9 @@ impl Registry {
         let mut out: Vec<String> = Vec::new();
         for id in ids {
             if self.spaces[&id].owners.is_none() {
-                let names = match self.loaded.get(&id) {
-                    Some(l) => owner_names(&l.ont),
-                    None => load_ontology(&self.spaces[&id].dir).map(|(o, _)| owner_names(&o)).unwrap_or_default(),
-                };
+                // what is loaded to work this out is kept: the next request for that space uses it
+                let _ = self.keep_loaded(&id);
+                let names = self.loaded.get(&id).map(|l| owner_names(&l.ont)).unwrap_or_default();
                 self.spaces.get_mut(&id).unwrap().owners = Some(names);
             }
             // an address can't be a new owner anywhere else: names only
@@ -387,6 +404,17 @@ impl Registry {
         out
     }
 
+    /// Load a space that is not loaded yet and keep it. A space loaded earlier is used as it is,
+    /// as before. The error is the load's, in words.
+    fn keep_loaded(&mut self, id: &str) -> Result<(), String> {
+        if self.loaded.contains_key(id) {
+            return Ok(());
+        }
+        let l = Loaded::open(&self.spaces[id].dir, self.with_db).map_err(|e| e.to_string())?;
+        self.loaded.insert(id.to_string(), l);
+        Ok(())
+    }
+
     /// Every space with its manifest title, counts and validity, for the picker.
     pub fn summaries(&mut self) -> Vec<Json> {
         let ids: Vec<String> = self.spaces.keys().cloned().collect();
@@ -394,12 +422,11 @@ impl Registry {
         for id in ids {
             if self.spaces[&id].stats.is_none() {
                 let builtin = self.spaces[&id].builtin;
-                let (stats, names) = match self.loaded.get(&id) {
-                    Some(l) => (Some(stats_json(&l.ont, &l.report)), (!builtin).then(|| owner_names(&l.ont))),
-                    None => match load_ontology(&self.spaces[&id].dir) {
-                        Ok((o, r)) => (Some(stats_json(&o, &r)), (!builtin).then(|| owner_names(&o))),
-                        Err(e) => (Some(json!({ "title": self.spaces[&id].name, "description": "", "types": 0, "rules": 0, "ok": false, "error": e.to_string() })), None),
-                    },
+                // the space loaded to count it is kept, so the page's next request does not load it again
+                let failed = self.keep_loaded(&id).err();
+                let (stats, names) = match (self.loaded.get(&id), failed) {
+                    (Some(l), _) => (Some(stats_json(&l.ont, &l.report)), (!builtin).then(|| owner_names(&l.ont))),
+                    (None, e) => (Some(json!({ "title": self.spaces[&id].name, "description": "", "types": 0, "rules": 0, "ok": false, "error": e.unwrap_or_default() })), None),
                 };
                 let sp = self.spaces.get_mut(&id).unwrap();
                 sp.stats = stats;
@@ -550,7 +577,7 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
 }
 
 /// Validate every space of yours; the exit code of `validate` on a spaces folder.
-pub fn validate_all(reg: &mut Registry) -> Result<bool> {
+pub fn validate_all(reg: &mut Registry, all: bool) -> Result<bool> {
     let ids: Vec<String> = reg.user_spaces().iter().map(|s| s.id.clone()).collect();
     if ids.is_empty() {
         bail!("{} holds no space yet. Create one in the web page, or validate a shipped example with --space @supply-chain", reg.root.display());
@@ -559,7 +586,7 @@ pub fn validate_all(reg: &mut Registry) -> Result<bool> {
     for id in ids {
         let l = reg.get(&id)?;
         eprintln!("── {} ({})", id, l.dir.display());
-        crate::print_report(&l.ont, &l.report);
+        crate::print_report(&l.ont, &l.report, all);
         all_ok &= l.report.ok();
     }
     Ok(all_ok)

@@ -15,7 +15,14 @@ use crate::trust::{self, Kind as TKind};
 use crate::validate::{Diag, Level, Report};
 use regex::Regex;
 use serde_json::{json, Value as Json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
+
+/// A regex compiled once (the patterns here are fixed; compiling one per call cost more than
+/// the matching).
+fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pattern).unwrap())
+}
 
 // ---------------------------------------------------------------------------
 // Lights
@@ -240,16 +247,19 @@ fn sources_of(m: &MetricDef) -> Vec<&MetricSource> {
 pub fn metric_entities(m: &MetricDef, ont: &Ontology) -> Vec<String> {
     let mut out = Vec::new();
     for s in sources_of(m) {
-        for t in ont.types.values() {
-            if let Some(b) = &t.source {
-                let same = b.connection == s.connection && ((!s.table.is_empty() && b.table == s.table) || (s.table.is_empty() && !s.tool.is_empty() && b.tool == s.tool));
-                if same {
-                    // over Sale's table with every equality of a `where` kind in its filter: the kind's
-                    let name = deepest_kind_for(ont, &t.name, &s.filter);
-                    if !out.contains(&name) {
-                        out.push(name);
-                    }
-                }
+        // the entities bound to the same table (or, with no table, the same tool), in file order
+        let bound: &[String] = if !s.table.is_empty() {
+            ont.bound_to_table(&s.connection, &s.table)
+        } else if !s.tool.is_empty() {
+            ont.bound_to_tool(&s.connection, &s.tool)
+        } else {
+            &[]
+        };
+        for t in bound {
+            // over Sale's table with every equality of a `where` kind in its filter: the kind's
+            let name = deepest_kind_for(ont, t, &s.filter);
+            if !out.contains(&name) {
+                out.push(name);
             }
         }
     }
@@ -263,8 +273,10 @@ fn deepest_kind_for(ont: &Ontology, entity: &str, filter: &str) -> String {
     if kinds.is_empty() || filter.trim().is_empty() {
         return entity.to_string();
     }
-    let eq = Regex::new(r#"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*==?\s*['"]?([^'"]*?)['"]?\s*$"#).unwrap();
-    let and = Regex::new(r"(?i)\s+and\s+").unwrap();
+    static EQ: OnceLock<Regex> = OnceLock::new();
+    static AND: OnceLock<Regex> = OnceLock::new();
+    let eq = re(&EQ, r#"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*==?\s*['"]?([^'"]*?)['"]?\s*$"#);
+    let and = re(&AND, r"(?i)\s+and\s+");
     let terms: Vec<(String, String)> = and.split(filter).filter_map(|p| eq.captures(p).map(|c| (c[1].to_lowercase(), c[2].to_lowercase()))).collect();
     let mut best = entity.to_string();
     let mut depth = 0;
@@ -287,10 +299,11 @@ const SQL_WORDS: [&str; 24] = ["sum", "count", "avg", "min", "max", "distinct", 
 
 /// The identifiers of an expression that are not SQL words, with quoted strings left out.
 fn identifiers(expr: &str) -> Vec<String> {
-    let unquoted = Regex::new(r#"'[^']*'|"[^"]*""#).map(|r| r.replace_all(expr, " ").to_string()).unwrap_or_default();
-    let re = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").unwrap();
+    static QUOTED: OnceLock<Regex> = OnceLock::new();
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    let unquoted = re(&QUOTED, r#"'[^']*'|"[^"]*""#).replace_all(expr, " ").to_string();
     let mut out: Vec<String> = Vec::new();
-    for m in re.find_iter(&unquoted) {
+    for m in re(&WORD, r"[A-Za-z_][A-Za-z0-9_]*").find_iter(&unquoted) {
         let w = m.as_str();
         if !SQL_WORDS.contains(&w.to_ascii_lowercase().as_str()) && !out.iter().any(|o| o == w) {
             out.push(w.to_string());
@@ -304,7 +317,8 @@ fn identifiers(expr: &str) -> Vec<String> {
 pub fn metric_uses(m: &MetricDef, ont: &Ontology, entities: &[String]) -> Vec<(String, &'static str)> {
     let fields: Vec<&String> = entities.iter().filter_map(|e| ont.type_(e)).flat_map(|t| t.properties.keys()).collect();
     let mut out: Vec<(String, &'static str)> = Vec::new();
-    let and = Regex::new(r"(?i)\s+and\s+").unwrap();
+    static AND: OnceLock<Regex> = OnceLock::new();
+    let and = re(&AND, r"(?i)\s+and\s+");
     let mut push = |f: String, how: &'static str| {
         if fields.iter().any(|x| **x == f) && !out.iter().any(|(o, _)| *o == f) {
             out.push((f, how));
@@ -573,12 +587,22 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
         let base = if stands_behind(ont, TKind::Guardrail, &c.id) { Light::Green } else { Light::None };
         guard_light.insert(c.id.clone(), (light_of(&rs, base), rs));
     }
+    // the guardrails on an entity, or on a link that starts or ends at it, in file order: found
+    // through what each guardrail applies to (not every guardrail against every link)
+    let guard_ids: Vec<&String> = ont.constraints.values().map(|c| &c.id).collect();
+    let mut applied: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, c) in ont.constraints.values().enumerate() {
+        applied.entry(c.applies_to.as_str()).or_default().push(i);
+    }
     let guards_of = |name: &str| -> Vec<String> {
-        ont.constraints
-            .values()
-            .filter(|c| c.applies_to == name || ont.relationships.iter().any(|r| (c.applies_to == r.name || c.applies_to == r.qualified()) && (r.from == name || r.to == name)))
-            .map(|c| c.id.clone())
-            .collect()
+        let mut at: Vec<usize> = applied.get(name).cloned().unwrap_or_default();
+        for r in ont.links_at(name) {
+            at.extend(applied.get(r.name.as_str()).into_iter().flatten());
+            at.extend(applied.get(r.qualified().as_str()).into_iter().flatten());
+        }
+        at.sort_unstable();
+        at.dedup();
+        at.into_iter().map(|i| guard_ids[i].clone()).collect()
     };
 
     // the W106 of each entity, found once (not once per source and entity)
@@ -644,6 +668,18 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
         for t in &d.types {
             listed.entry(t.as_str()).or_insert(d.name.as_str());
         }
+    }
+    // the actions that take each entity, and the words for it, gathered once (not once per entity)
+    let mut action_count: HashMap<&str, usize> = HashMap::new();
+    for a in ont.actions.values() {
+        let takes: HashSet<&str> = a.inputs.values().map(|ty| ty.as_str()).collect();
+        for ty in takes {
+            *action_count.entry(ty).or_insert(0) += 1;
+        }
+    }
+    let mut words_for: HashMap<&str, Vec<String>> = HashMap::new();
+    for g in &ont.glossary {
+        words_for.entry(g.means.as_str()).or_default().push(g.term.clone());
     }
     // links in or out of each entity, counted once (not once per entity)
     let mut link_count: HashMap<&str, usize> = HashMap::new();
@@ -762,11 +798,11 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
             j["guardrails"] = json!(guards.len());
             j["guardrail_names"] = json!(guards.iter().take(3).collect::<Vec<_>>());
         }
-        let actions = ont.actions.values().filter(|a| a.inputs.values().any(|ty| *ty == t.name)).count();
+        let actions = action_count.get(t.name.as_str()).copied().unwrap_or(0);
         if actions > 0 {
             j["actions"] = json!(actions);
         }
-        let also: Vec<String> = ont.glossary.iter().filter(|g| g.means == t.name).map(|g| g.term.clone()).collect();
+        let also: Vec<String> = words_for.get(t.name.as_str()).cloned().unwrap_or_default();
         if !also.is_empty() {
             j["also_called"] = json!(also);
         }
@@ -798,15 +834,20 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
 
     // --- areas, in the manifest's order, then Other ---
     let mut area_names: Vec<String> = ont.manifest.domains.iter().map(|d| d.name.clone()).collect();
+    let mut named: HashSet<String> = area_names.iter().cloned().collect();
     for (a, _) in &area_of {
-        if !area_names.contains(a) {
+        if named.insert(a.clone()) {
             area_names.push(a.clone());
         }
+    }
+    let mut lights_in: HashMap<&str, Vec<Light>> = HashMap::new();
+    for (a, l) in &area_of {
+        lights_in.entry(a.as_str()).or_default().push(*l);
     }
     let areas: Vec<Json> = area_names
         .iter()
         .filter_map(|a| {
-            let ls: Vec<Light> = area_of.iter().filter(|(x, _)| x == a).map(|(_, l)| *l).collect();
+            let ls: Vec<Light> = lights_in.get(a.as_str()).cloned().unwrap_or_default();
             let listed = ont.manifest.domains.iter().position(|d| &d.name == a);
             // an area ontology.yaml lists is drawn even when it is empty (decision 28): "+ New area" shows
             if ls.is_empty() && listed.is_none() {
