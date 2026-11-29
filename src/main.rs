@@ -298,15 +298,22 @@ enum TrustCmd {
     /// Every metric, data binding, glossary word and guardrail, grouped by grade (the default).
     List,
     /// Say you stand behind a definition: proposed or changed becomes accepted.
-    /// `--all` vouches for every ungraded one in one change.
+    /// `--all` vouches for every ungraded one in one change; `--area` accepts one area you read.
     Accept {
         /// A metric, an entity (for its data binding), a glossary word or a guardrail id.
-        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        #[arg(required_unless_present_any = ["all", "area"], conflicts_with_all = ["all", "area"])]
         name: Option<String>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "area")]
         all: bool,
+        /// An area you read, e.g. "Baggage" or "Baggage / Screening": what is proposed or
+        /// ungraded there becomes accepted by you, in one change. Needs --by.
+        #[arg(long, value_name = "AREA")]
+        area: Option<String>,
+        /// With --area: say what it would accept and leave, and write nothing.
+        #[arg(long, requires = "area")]
+        dry_run: bool,
         /// metric, binding, word or guardrail, when the name is used by more than one.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "area")]
         kind: Option<String>,
         /// Your name, shown on what you accept.
         #[arg(long)]
@@ -804,6 +811,29 @@ fn trust_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root:
             }
             return Ok(());
         }
+        TrustCmd::Accept { area: Some(area), dry_run, by, .. } => {
+            if builtin {
+                bail!("this is a shipped example and stays read-only; copy it into a space of your own to grade it");
+            }
+            // the preview reads the space as loaded; the write works it out again under the lock
+            let plan = trust::area_plan(ont, area).map_err(|e| anyhow::anyhow!(e))?;
+            if *dry_run {
+                if as_json {
+                    // with every name it would accept, so a script can compare
+                    let mut j = plan.to_json();
+                    j["names"] = json!(plan.take.iter().map(|(k, n)| json!({ "kind": k, "name": n })).collect::<Vec<_>>());
+                    print_json(&j);
+                } else {
+                    print_area_plan(&plan, by.as_deref());
+                }
+                return Ok(());
+            }
+            let by_words = trust::by_words(by.as_deref(), "CLI");
+            if trust::who_said(&by_words) == "a person" {
+                bail!("say who you are first: accepting an area records who read it, so pass --by <your name>");
+            }
+            (edit::GradeOp::AcceptArea { area: plan.area.clone() }, by_words)
+        }
         TrustCmd::Accept { all: true, by, .. } => (edit::GradeOp::VouchAll, trust::by_words(by.as_deref(), "CLI")),
         TrustCmd::Accept { name, kind, by, .. } => {
             let (k, n) = edit::find_graded(ont, kind_of(kind)?, name.as_deref().unwrap_or("")).map_err(|e| anyhow::anyhow!(e))?;
@@ -836,12 +866,51 @@ fn trust_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root:
             edit::GradeOp::Accept { kind, name } => format!("{} is accepted, by {}", kind.name_words(name), by),
             edit::GradeOp::Check { kind, name, against, .. } => format!("{} is checked against {}, by {}", kind.name_words(name), against, by),
             edit::GradeOp::VouchAll => format!("vouched for {} definitions, by {}", out.name, by),
+            edit::GradeOp::AcceptArea { .. } => {
+                let a = out.area.clone().unwrap_or_default();
+                let mut s = format!("accepted {} in {}, by {}: {}", a["take_words"].as_str().unwrap_or("definitions"), out.name, by, a["line"].as_str().unwrap_or(""));
+                for w in [&a["left_words"], &a["kept_words"]] {
+                    if let Some(w) = w.as_str() {
+                        s.push_str(&format!("\n  {}", w));
+                    }
+                }
+                s
+            }
             edit::GradeOp::Sign { .. } => format!("{} signed, by {}", out.stamped.join(", "), by),
             edit::GradeOp::Distinct { a, b, .. } => format!("{} and {} are different on purpose, by {}", a, b, by),
         };
         eprintln!("✓ {}{}", what, out.commit.as_ref().map(|h| format!(" (saved to history as {})", h)).unwrap_or_else(|| " (trust.yaml written, not committed)".into()));
     }
     Ok(())
+}
+
+/// `lorefile trust accept --area … --dry-run`: what it would accept, keep and leave, in words.
+fn print_area_plan(plan: &trust::AreaPlan, by: Option<&str>) {
+    let who = trust::who_said(&trust::by_words(by, "CLI"));
+    let who = if who == "a person" { "you (pass --by <your name>)".to_string() } else { who };
+    match plan.refusal() {
+        Some(why) => println!("Nothing to accept: {}.", why),
+        None => println!("Accept {} in {} as read by {}: {}.", plan.take_words(), plan.area, who, plan.line()),
+    }
+    if !plan.subs.is_empty() {
+        println!("  It covers {}.", plan.subs.join(", "));
+    }
+    if let Some(w) = plan.kept_words() {
+        println!("  {}", w);
+    }
+    if let Some(w) = plan.left_words() {
+        println!("  {}", w);
+        for (k, n, r) in &plan.changed {
+            println!("    {} (changed since {} {} it on {})", k.name_words(n), trust::who_said(&r.by), r.grade.word(), trust::short_date(&r.at));
+        }
+    }
+    if let Some(w) = plan.also_words() {
+        println!("  {}", w);
+    }
+    if let Some(w) = plan.outside_words() {
+        println!("  {}", w);
+    }
+    println!("Nothing was written (--dry-run).");
 }
 
 /// `lorefile export --ossie`: three documents, printed or written.
