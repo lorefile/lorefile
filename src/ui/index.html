@@ -245,6 +245,8 @@ kbd{display:inline-block;font:var(--fw-mid) var(--fs-micro)/1.4 var(--mono);bord
 .lg-rows > .lg{padding:var(--sp-3) 0;border-top:var(--hair) solid var(--rule)}
 .lg-rows > .lg:last-child{border-bottom:var(--hair) solid var(--rule)}
 .lg.flash{background:var(--accent-soft);transition:background var(--ease)}
+/* the row a search hit opened: "you are here" (design system Part 9) */
+[data-li].found{background:var(--accent-soft)}
 .lg-intro{margin:var(--sp-2) 0 0}
 .lg-h{padding:0!important;margin-top:var(--sp-5)!important}.lg-h .hint{text-transform:none;letter-spacing:0;font-weight:var(--fw-normal)}
 .lg-after{display:flex;gap:var(--sp-3)}
@@ -412,6 +414,7 @@ body.jumping .jump-box{outline:2px solid var(--accent);outline-offset:0}
 .jl-main{display:flex;align-items:baseline;gap:var(--sp-3);min-width:0;white-space:nowrap;overflow:hidden}
 .jl-line{display:inline-flex;align-items:baseline;gap:var(--sp-3);flex:0 0 auto;min-width:0}.jl-name{flex:0 0 auto}.jl-main .serif,.jl-name.serif{font:var(--fw-strong) var(--fs-read)/1.3 var(--serif)}.jl-name.mono,.jl-snip .mono{font-family:var(--mono)}
 .jl-snip{color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;min-width:0;font-size:var(--fs-small)}
+.jl-line.cut{flex:0 1 auto}.jl-line.cut .jl-name.serif{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .jl-end{color:var(--ink-2);font-size:var(--fs-small);white-space:nowrap}
 .jl-open{visibility:hidden}.jl-row.sel .jl-open{visibility:visible}
 .jl-more .jl-main{color:var(--accent);font-weight:var(--fw-strong)}
@@ -1365,7 +1368,7 @@ const JUMP_GROUPS = [['recent', 'Opened lately'], ['action', 'Actions'], ['const
 const JUMP_GLYPH = { type: 'cube', field: 'field', constraint: 'shield', action: 'bolt', relationship: 'link', metric: 'chart', function: 'chart', source: 'cylinder', term: 'tag' };
 const recentKey = () => 'lorefile-recent:' + (SPACE || 'space');
 const recents = () => (store(recentKey(), []) || []).filter(r => r && r.kind && r.name).slice(0, 5);
-function remember(h){ const list = recents().filter(r => !(r.kind === h.kind && r.name === h.name)); list.unshift({ kind: h.kind, name: h.name, snippet: h.snippet || '', entity: h.entity, property: h.property }); keep(recentKey(), list.slice(0, 5)); }
+function remember(h){ const list = recents().filter(r => !(r.kind === h.kind && r.name === h.name)); list.unshift({ kind: h.kind, name: h.name, snippet: h.snippet || '', entity: h.entity, property: h.property, title: h.title, severity: h.severity, area: h.area }); keep(recentKey(), list.slice(0, 5)); }
 // the matched letters, underlined in oxblood (every word of the query, without accents or case)
 function marked(text, q){
   const s = String(text || ''), words = fold(q).split(/\s+/).filter(Boolean); if (!words.length) return esc(s);
@@ -1397,20 +1400,23 @@ function jumpCommands(q){
   out.forEach(c => { c.kind = 'command'; });
   return f ? out.filter(c => c.always || fold(c.label).includes(f) || f.split(/\s+/).every(w => fold(c.label).includes(w))) : out;
 }
+// a large space knows a grade only once a list or a search has sent it: an unknown one shows no stamp, never a wrong "Ungraded"
+const jumpStamp = (k, n) => !PAGED() || GRADES[k + ':' + n] ? stamp(TR(k, n), { small: true, oneLine: true }) : '';
 // one row's look: the kind's glyph, the name (serif for what people named, mono for ids, fields and sources), a snippet,
 // and at the right a stamp when it has a grade, or a guardrail's severity
 function jumpRow(x, q){
   const kind = x.kind === 'recent' ? x.was : x.kind;
   if (kind === 'command') return { glyph: x.glyph, name: `<span class="jl-name">${marked(x.label, x.mark ? '' : q).replace(esc(x.mark || '\u0000'), `<span class="serif">${marked(x.mark || '', q)}</span>`)}</span>`, snip: '', end: '' };
-  let name = '', snip = esc(x.snippet || ''), end = '';
-  if (kind === 'type') { const t = (O.types || []).find(y => y.name === x.name) || {}; name = `<span class="jl-name serif">${marked(x.name, q)}</span>`; snip = marked(x.snippet || '', q); end = esc(t.domain || ''); }
+  let name = '', snip = esc(x.snippet || ''), end = '', cut = false;
+  // the server's own row (/api/search?fields=1): a large space's lists are not in the page; a recent one may predate it
+  if (kind === 'type') { const t = (O.types || []).find(y => y.name === x.name) || {}; name = `<span class="jl-name serif">${marked(x.name, q)}</span>`; snip = marked(x.snippet || '', q); end = esc(x.area || t.domain || ''); }
   else if (kind === 'field') { name = `<span class="jl-name mono">${marked(x.property || x.name, q)}</span>`; snip = `<span class="mono">${marked(x.snippet || '', q)}</span>`; end = 'on ' + esc(x.entity || ''); }
-  else if (kind === 'constraint') { const c = (O.constraints || []).find(y => y.id === x.name) || {}; name = `<span class="jl-name mono">${marked(x.name, q)}</span> <span class="jl-name serif">${marked(c.name || '', q)}</span> ${c.severity ? tag(sevLabel[c.severity] || c.severity, c.severity === 'block' ? 'stop' : c.severity === 'warn' ? 'warn' : 'plain', 'caps') : ''}`; snip = ''; end = stamp(TR('guardrail', x.name), { small: true, oneLine: true }); }
+  else if (kind === 'constraint') { const c0 = (O.constraints || []).find(y => y.id === x.name) || {}, c = { name: x.title || c0.name, severity: x.severity || c0.severity }; name = `<span class="jl-name mono">${marked(x.name, q)}</span> ${c.severity ? tag(sevLabel[c.severity] || c.severity, c.severity === 'block' ? 'stop' : c.severity === 'warn' ? 'warn' : 'plain', 'caps') : ''} <span class="jl-name serif">${marked(c.name || '', q)}</span>`; snip = ''; end = jumpStamp('guardrail', x.name); cut = true; }
   else if (kind === 'action') { name = `<span class="jl-name serif">${marked(human(x.name), q)}</span>`; snip = marked(x.snippet || '', q); }
-  else if (kind === 'metric') { name = `<span class="jl-name serif">${marked(labelOf(x.name), q)}</span>`; snip = marked(x.snippet || '', q); end = stamp(TR('metric', x.name), { small: true, oneLine: true }); }
-  else if (kind === 'term') { name = `<span class="jl-name serif">“${marked(x.name, q)}”</span>`; snip = marked(x.snippet || '', q); end = stamp(TR('term', x.name), { small: true, oneLine: true }); }
+  else if (kind === 'metric') { name = `<span class="jl-name serif">${marked(labelOf(x.name), q)}</span>`; snip = marked(x.snippet || '', q); end = jumpStamp('metric', x.name); }
+  else if (kind === 'term') { name = `<span class="jl-name serif">“${marked(x.name, q)}”</span>`; snip = marked(x.snippet || '', q); end = jumpStamp('term', x.name); }
   else name = `<span class="jl-name mono">${marked(x.name, q)}</span>`, snip = marked(x.snippet || '', q);
-  return { glyph: JUMP_GLYPH[kind] || 'document', name, snip, end };
+  return { glyph: JUMP_GLYPH[kind] || 'document', name, snip, end, cut };
 }
 function jumpRender(){
   const el = $('jump-list'); if (!el || !J.open) return;
@@ -1426,7 +1432,7 @@ function jumpRender(){
     html += `<div class="jl-group" role="group" aria-label="${esc(title)}"><div class="jl-head" aria-hidden="true"><span>${esc(title)}</span><span>${list.length}</span></div>`;
     for (const x of shown) {
       const i = J.flat.length; J.flat.push(x); const r = jumpRow(x, q);
-      html += `<div class="jl-row" role="option" id="jo-${i}" aria-selected="false" onmousedown="event.preventDefault()" onclick="jumpPick(${i})" onmousemove="jumpHover(${i})">${icon(r.glyph)}<span class="jl-main"><span class="jl-line">${r.name}</span>${r.snip ? `<span class="jl-snip">${r.snip}</span>` : ''}</span><span class="jl-end">${r.end}</span><kbd class="jl-open">↵ open</kbd></div>`;
+      html += `<div class="jl-row" role="option" id="jo-${i}" aria-selected="false" onmousedown="event.preventDefault()" onclick="jumpPick(${i})" onmousemove="jumpHover(${i})">${icon(r.glyph)}<span class="jl-main"><span class="jl-line${r.cut ? ' cut' : ''}">${r.name}</span>${r.snip ? `<span class="jl-snip">${r.snip}</span>` : ''}</span><span class="jl-end">${r.end}</span><kbd class="jl-open">↵ open</kbd></div>`;
     }
     if (list.length > shown.length) { const i = J.flat.length; J.flat.push({ kind: 'more', group: k }); html += `<div class="jl-row jl-more" role="option" id="jo-${i}" aria-selected="false" onmousedown="event.preventDefault()" onclick="jumpPick(${i})" onmousemove="jumpHover(${i})"><span></span><span class="jl-main">+${list.length - shown.length} more</span><span></span><kbd class="jl-open">↵ show</kbd></div>`; }
     html += '</div>';
@@ -1482,7 +1488,7 @@ async function jumpSearch(){
   let hits = [];
   try { hits = await api(B + '/api/search?q=' + encodeURIComponent(q) + '&limit=30&fields=1'); } catch (e) { hits = []; }
   if (seq !== J.seq) return;
-  J.hits = Array.isArray(hits) ? hits : []; J.searched = q; jumpRender();
+  J.hits = Array.isArray(hits) ? hits : []; noteGrades(J.hits); J.searched = q; jumpRender();
 }
 function jumpPick(i, graph){
   const x = J.flat[i]; if (!x) return;
@@ -1544,13 +1550,39 @@ function renderNav(){
   const hb = n.querySelector('.panel-btn');
   if (hb && document.getElementById('app').classList.contains('navfold')) { hb.setAttribute('aria-expanded', 'false'); hb.setAttribute('aria-label', 'Show contents ( [ )'); hb.title = 'Show contents ( [ )'; hb.setAttribute('onclick', "setPanel('nav',false)"); }
 }
+// a search hit for a metric, function, link or source opens its chapter on the page of the list it sits on,
+// scrolled to it and marked: [screen, list]
+const SEEK = { metric: ['logic', 'metrics'], function: ['logic', 'fns'], relationship: ['links', 'links'], source: ['sources', 'sources'] };
+const seekKey = (list, r) => !r ? '' : list === 'links' ? r.from + '.' + r.name : list === 'sources' ? r.connection : r.name;
+// a list opened at the row a search hit named (ui.found): the server says where the row sits in the list as
+// filtered and sorted, and the page loaded is the one around it, the row near its middle
+async function lstOpenAt(id, url, max){
+  const L = await lstOpen(id, url, max), f = ui.found;
+  if (!f || f.list !== id || f.at !== undefined) return L;
+  let at = null;
+  try { const r = await api(url + '&count=1&at=' + encodeURIComponent(f.name)); at = r && Number.isInteger(r.at) ? r.at : null; } catch (e) {}
+  f.at = at;
+  const half = Math.floor(L.page / 2);
+  if (at !== null && (at < L.start || at >= L.start + L.rows.length - half) && L.total > L.page) await lstFetch(L, Math.max(0, Math.min(at - half, L.total - L.page)), 'replace');
+  return L;
+}
+// the row stays marked while its screen is drawn again; the first time it is scrolled to and given focus
+function foundShow(){
+  const f = ui.found; if (!f) return;
+  if (f.screen !== route.screen) { ui.found = null; return; }
+  const L = LISTS[f.list]; if (!L) return;
+  const i = L.rows.findIndex(r => seekKey(f.list, r) === f.name); if (i < 0) return;
+  const el = document.querySelector(`[data-li="${CSS.escape(f.list + ':' + (L.start + i))}"]`); if (!el) return;
+  el.classList.add('found'); el.setAttribute('aria-current', 'true');
+  if (!f.shown) { f.shown = true; el.setAttribute('tabindex', '-1'); el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); }
+}
 // a hit from the jump list, or a recent one: open where it lives
 function openHit(kind, name, hit){
   const x = hit || {};
   if (kind === 'type') go('entities', name);
   else if (kind === 'field') { ui.typeTab = 'fields'; ui.focusField = x.property || String(name).split('.').slice(1).join('.'); go('entities', x.entity || String(name).split('.')[0]); }
   else if (kind === 'constraint') go('rules', name); else if (kind === 'action') go('actions', name);
-  else if (kind === 'metric' || kind === 'function') go('logic'); else if (kind === 'relationship') go('links'); else if (kind === 'source') go('sources');
+  else if (SEEK[kind]) { const [screen, list] = SEEK[kind]; delete LQ[list]; ui.found = { screen, list, name }; go(screen); }
   else if (kind === 'term') { const g = (O.glossary||[]).find(t => t.term === name); if (g) go('entities', g.means); else if (PAGED()) rowOf('word', name).then(w => { if (w) go('entities', w.means); }); }
 }
 // the footer: one line that never wraps (UI-20). The MCP command lives behind "Connect an agent", its folder path shortened.
@@ -1601,6 +1633,7 @@ async function render(){
   RENDERED = here; applyPanels();
   if (same) { const m2 = v.querySelector('.main'); if (m2 && top) m2.scrollTop = top; if (wtop) window.scrollTo(0, wtop); }
   if (itop) { const i2 = v.querySelector('.list .panel-scroll'); if (i2) i2.scrollTop = itop; }
+  foundShow();
   wireLists();
 }
 // every screen's page is the reading column (design system Part 5); Home and the Graph are plates instead
@@ -2984,6 +3017,16 @@ function cardWords(from, to, card){
   return `many ${pluralWord(x)} → one ${y}`;
 }
 const linkWords = (n) => String(n || '').replace(/_/g, ' ');
+// the guardrails an action checks, as the Actions screen lists them: those on the action itself and those its
+// `checks:` names (a large space: the centre's row has them; a small one: worked out here, the same order)
+const SEV_RANK = { block: 3, warn: 2, info: 1 };
+function actionChecks(a, X){
+  const name = a.action || a.name || '';
+  if (X) return (X.action_rules || {})[name] || [];
+  const own = (O.constraints || []).filter(c => String(c.applies_to).toLowerCase() === name.toLowerCase()), ids = (a.checks || []).map(id => String(id).toLowerCase());
+  const named = (O.constraints || []).filter(c => ids.includes(String(c.id).toLowerCase()) && !own.includes(c));
+  return own.concat(named).sort((x, y) => ((SEV_RANK[y.severity] || 0) - (SEV_RANK[x.severity] || 0)) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+}
 // what the Graph draws for one centre, from what the page already has
 function graphModel(name){
   const e = entOf(name); if (!e) return null;
@@ -3003,7 +3046,7 @@ function graphModel(name){
   const fns = X ? (X.functions || []) : (O.functions || []).filter(f => Object.values(f.inputs || {}).some(t => t === name || (e.extends && t === e.extends)));
   const guards = d ? d.constraints : [];
   const acts = d ? (d.actions || []).map(a => (X ? X.actions || [] : O.actions || []).find(x => (x.action || x.name) === a) || { action: a }) : [];
-  const actRules = (a) => X ? ((X.action_rules || {})[a.action || a.name] || []).length : rules.filter(c => c.applies_to === (a.action || a.name)).length;
+  const actRules = (a) => actionChecks(a, X).length;
   return { e, d, out, inn, metrics, fns, guards, acts, actRules, kinds: e.kinds || [], parent: e.extends || null };
 }
 // the address says the centre; else the selection, the last centre, the most important entity
@@ -3047,7 +3090,7 @@ function graphRows(M){
     ...(off('metrics') ? [] : M.metrics).map(m => row(`<span class="sig">Σ</span> <button type="button" class="lnk" onclick="selectGraph('m:'+${jq(m.name)})">${esc(m.label)}</button> <span class="hint">${esc(m.sentence || 'counted by its own recipe')}</span>`)),
     ...(off('functions') ? [] : M.fns).map(f => row(`<span class="sig">ƒ</span> ${esc(labelOf(f.name))} <span class="hint">· ${esc((f.runs || {}).kind || 'runs where?')}</span>`)),
     ...(off('guardrails') ? [] : M.guards).map(c => row(`<span class="sig">⛉</span> <button type="button" class="lnk" onclick="go('rules',${jq(c.id)})">${esc(c.id)}</button> ${esc(c.name || '')} ${sev(c.severity)}${c.from ? ` <span class="hint">· from ${esc(c.from)}</span>` : ''}`)),
-    ...(off('actions') ? [] : M.acts).map(a => row(`<span class="sig">ϟ</span> ${esc(human(a.action || a.name || ''))}${M.actRules(a) ? ` <span class="hint">⛉${M.actRules(a)}</span>` : ''}`))
+    ...(off('actions') ? [] : M.acts).map(a => row(`<span class="sig">ϟ</span> <button type="button" class="lnk" onclick="selectGraph('ga:'+${jq(a.action || a.name || '')})">${esc(human(a.action || a.name || ''))}</button>${M.actRules(a) ? ` <span class="hint">⛉ checks ${M.actRules(a)}</span>` : ''}`))
   ];
   const src = e.where && e.extends ? `${esc(labelOf(e.extends))}'s rows where ${esc(e.where)}` : e.source ? `${esc(e.source.name)}: ${esc(srcWords(e.source.kind))}` : `No data yet${PL.space.editable ? ` · <button type="button" class="lnk" onclick="ui.typeTab='data';go('entities',${jq(e.name)})">Bind a table</button>` : ''}`;
   const fam = [...(off('sources') ? [] : [row(`<span class="sig">⛁</span> ${src}`)]), ...(M.parent && !off('kinds') ? [row(`a kind of ${ent(M.parent)}`)] : []), ...(off('kinds') ? [] : M.kinds).map(k => row(`kind: ${ent(k)}`))];
@@ -3323,7 +3366,7 @@ function drawGraphSvg(M){
     if (LYR.metrics) group(M.metrics, 'metrics', (m) => ({ key: 'm:' + m.name, glyph: 'Σ', label: m.label, sub: m.sentence ? m.sentence : 'counted by its own recipe', light: m.light, also: m.entities.filter(x => x !== name), dim: m.dim }));
     if (LYR.functions) group(M.fns, 'functions', (f) => ({ key: 'gf:' + f.name, glyph: 'ƒ', label: labelOf(f.name), sub: 'runs: ' + ((f.runs || {}).kind || 'where?'), dim: f.dim }));
     if (LYR.guardrails) group(M.guards, 'guardrails', (c) => ({ key: 'gr:' + c.id, glyph: '⛉', label: `${c.id} ${c.name || ''}`, sub: (sevLabel[c.severity] || c.severity) + (c.from ? ' · from ' + c.from : ''), sev: c.severity, dim: c.dim, light: (() => { const t = TR('guardrail', c.id); return t.grade === 'proposed' || t.changed_since ? 'amber' : t.grade === 'checked' || t.grade === 'accepted' ? 'green' : 'none'; })() }));
-    if (LYR.actions) group(M.acts, 'actions', (a) => ({ key: 'ga:' + (a.action || a.name), glyph: 'ϟ', label: human(a.action || a.name || ''), sub: M.actRules(a) ? `⛉${M.actRules(a)} guardrail${M.actRules(a) === 1 ? '' : 's'} on it` : 'an action', dim: a.dim }));
+    if (LYR.actions) group(M.acts, 'actions', (a) => ({ key: 'ga:' + (a.action || a.name), glyph: 'ϟ', label: human(a.action || a.name || ''), sub: M.actRules(a) ? `⛉ checks ${M.actRules(a)} guardrail${M.actRules(a) === 1 ? '' : 's'}` : 'an action', dim: a.dim }));
     // as many to a row as the columns below are wide, at most 6, so the logic never sets the drawing's width
     const gap = 14, colsW = LYR.links ? GW.cw + 2 * (GW.lane + GW.box) : Math.max(GW.cw, fitW), per = Math.max(2, Math.min(6, Math.floor((colsW + gap) / (GW.chip + gap)))), rows = Math.ceil(chips.length / per);
     chips.forEach((c, i) => {
@@ -3484,8 +3527,8 @@ function graphCardHtml(key, editable){
   if (key.startsWith('ga:')) {
     const X = PAGED() ? GX[GR.centre] || {} : null;
     const a = (X ? X.actions || [] : O.actions || []).find(x => (x.action || x.name) === key.slice(3)) || { action: key.slice(3) };
-    const rules = X ? (X.action_rules || {})[a.action || a.name] || [] : (O.constraints || []).filter(c => c.applies_to === (a.action || a.name));
-    return `<div class="pl-card"><h2>ϟ ${esc(human(a.action || a.name || ''))}</h2>${a.description ? `<div>${esc(a.description)}</div>` : ''}${a.requires_approval_from ? `<div class="hint">Approval: ${esc(a.requires_approval_from)}</div>` : ''}${rules.length ? `<h4>Guardrails on it</h4>${rules.map(c => `<div>${sev(c.severity)} ${esc(c.id)} ${esc(c.name || '')}</div>`).join('')}` : ''}<div class="row"><button class="primary small" onclick="go('actions',${jq(a.action || a.name)})">Open in Actions</button>${close}</div></div>`;
+    const rules = actionChecks(a, X);
+    return `<div class="pl-card"><h2>ϟ ${esc(human(a.action || a.name || ''))}</h2>${a.description ? `<div>${esc(a.description)}</div>` : ''}${a.requires_approval_from ? `<div class="hint">Approval: ${esc(a.requires_approval_from)}</div>` : ''}${rules.length ? `<h4>Checks before it happens</h4>${rules.map(c => `<div>${sev(c.severity)} ${esc(c.id)} ${esc(c.name || '')}</div>`).join('')}` : ''}<div class="row"><button class="primary small" onclick="go('actions',${jq(a.action || a.name)})">Open in Actions</button>${close}</div></div>`;
   }
   if (key.startsWith('gf:')) {
     const f = (PAGED() ? ((GX[GR.centre] || {}).functions || []).map(x => ({ ...x, name: x.name || x.function })) : O.functions || []).find(x => x.name === key.slice(3)); if (!f) return '';
@@ -3784,11 +3827,17 @@ async function renderSources(v){
   const f = facts();
   const readable = (k) => ['csv', 'parquet', 'duckdb'].includes(String(k).toLowerCase());
   // the sources, a page at a time; what each one serves comes from the server
-  const SL = await lstOpen('sources', listUrl('source', { q: LQ.sources }), 100);
+  const SL = await lstOpenAt('sources', listUrl('source', { q: LQ.sources }), 100);
+  // the first names, then "N more": the server sends at most 30 of each
+  const firstOf = (names, count) => (names || []).concat((count || 0) > (names || []).length ? [`${grouped(count - names.length)} more`] : []);
   const rows = SL.rows.map((s, i) => {
-    const used = (s.used_by || []).concat((s.used_count || 0) > (s.used_by || []).length ? [`${grouped(s.used_count - s.used_by.length)} more`] : []);
+    const used = firstOf(s.used_by, s.used_count), samples = firstOf(s.sample_for, s.sample_count);
     const where = s.kind === 'from_user' ? 'files people give agents' : (readable(s.kind) ? 'readable here' : 'declared · agents fetch rows');
-    return `<div class="src-row" ${lstAt(SL, i)}><div class="f-line"><span class="f-name">${esc(s.connection)}</span>${tag(s.kind)}<span class="f-kind">${esc(where)}</span><span class="push">${yamlBtn(s.file, s.connection, 'source')}</span></div>${s.description ? `<p class="say-ro">${esc(s.description)}</p>` : `<p class="say-ro none">No description yet.</p>`}${s.kind === 'from_user' ? '<div class="hint">Rows come from a file a person gives the agent. Lorefile keeps the meaning, not the rows.</div>' : ''}<div class="hint">${used.length ? 'Used by ' + esc(used.join(', ')) : 'Not used by anything yet'}</div></div>`;
+    // what it feeds as the real system, and what only takes sample rows from it, told apart
+    // (the server's words: "feeds 55 entities and 1 link · sample rows for 99 entities")
+    const parts = String(s.used || '').split(' · '), feedsWords = used.length ? parts[0] : '', sampleWords = used.length ? parts[1] : parts[0];
+    const uses = samples.length ? `${used.length ? `<div class="hint"><b>${esc(cap(feedsWords || ''))}</b>: ${esc(used.join(', '))}</div>` : ''}<div class="hint"><b>${esc(cap(sampleWords || ''))}</b>: ${esc(samples.join(', '))}. Rows to try a rule on, not the real system's.</div>` : `<div class="hint">${used.length ? 'Used by ' + esc(used.join(', ')) : 'Not used by anything yet'}</div>`;
+    return `<div class="src-row" ${lstAt(SL, i)}><div class="f-line"><span class="f-name">${esc(s.connection)}</span>${tag(s.kind)}<span class="f-kind">${esc(where)}</span><span class="push">${yamlBtn(s.file, s.connection, 'source')}</span></div>${s.description ? `<p class="say-ro">${esc(s.description)}</p>` : `<p class="say-ro none">No description yet.</p>`}${s.kind === 'from_user' ? '<div class="hint">Rows come from a file a person gives the agent. Lorefile keeps the meaning, not the rows.</div>' : ''}${uses}</div>`;
   }).join('');
   const named = f.unbound.filter(Boolean), ubWords = named.length < f.unbound.length ? plural(f.unbound.length, 'entity', 'entities') : f.unbound.map(t => t.name).join(' and ');
   const unbound = f.unbound.length ? `<div class="card need"><b>${esc(ubWords)} ${f.unbound.length === 1 ? 'has' : 'have'} no data behind ${f.unbound.length === 1 ? 'it' : 'them'}</b><div class="muted">Described, but no table is bound, so agents can read the rules and not the rows.</div><div class="row">${named.map(t => `<button class="small" onclick="ui.typeTab='data';go('entities',${jq(t.name)})">Bind ${esc(t.name)}</button>`).join('')}</div></div>` : '';
@@ -4024,16 +4073,29 @@ async function renderThings(v){
   // arriving from the jump list on a field: bring it into view
   if (ui.focusField) { const row = $('fr-' + skey(ui.focusField)); ui.focusField = null; if (row) { row.scrollIntoView({ block: 'center' }); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 1600); } }
 }
+// up to 25 rows of an entity, as /api/instances gives them; sample rows (format 3) are headed as samples,
+// with the server's sentence saying where the real ones are
+async function rowsTable(name){
+  const rows = await api(B + `/api/instances?name=${encodeURIComponent(name)}&limit=25`); const cols = rows.rows && rows.rows.length ? Object.keys(rows.rows[0]) : [];
+  const head = rows.from_sample ? `<h4 class="lg-h">Sample rows <span class="hint">${rows.total ?? ''}</span></h4><div class="hint">${esc(rows.from_sample)}</div>` : `<h4 class="lg-h">Rows <span class="hint">${rows.total ?? ''}</span></h4>`;
+  return head + `<div class="scroll-x"><table><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${(rows.rows||[]).map(r => `<tr>${cols.map(c => `<td class="mono">${esc(typeof r[c]==='object'?JSON.stringify(r[c]):r[c])}</td>`).join('')}</tr>`).join('')}</table></div>`;
+}
 async function dataTab(d){
   const w = await api(B + '/api/where?name=' + encodeURIComponent(d.name));
-  if (w.rows_of) return `<div class="card"><div class="row"><b>Rows: ${esc(w.rows_of)}'s rows where ${esc(Object.entries(w.where || {}).map(([f, vs]) => f + ' is ' + [].concat(vs).join(' or ')).join(' and '))}</b></div>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div><div>${esc(w.hint || '')}</div>${w.row_count !== undefined ? `<div class="hint">${plural(w.row_count, 'row')} match today.</div>` : ''}<div class="hint">A kind that picks its parent's rows has no source of its own: change ${esc(w.rows_of)}'s, or edit \`where:\` in the YAML.</div></div>`;
+  // sample rows beside the real system (format 3): where_is answers with the real system and says the sample is readable
+  const sample = w.sample && w.sample.readable_here ? w.sample : null;
+  const sampleLine = sample ? `<div class="hint">Sample rows here: ${esc(sample.connection)} · ${esc(sample.table)}${sample.row_count !== undefined ? ` · ${plural(sample.row_count, 'row')}` : ''}.</div>` : '';
+  if (w.rows_of) return `<div class="card"><div class="row"><b>Rows: ${esc(w.rows_of)}'s rows where ${esc(Object.entries(w.where || {}).map(([f, vs]) => f + ' is ' + [].concat(vs).join(' or ')).join(' and '))}</b></div>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div><div>${esc(w.hint || '')}</div>${w.row_count !== undefined ? `<div class="hint">${plural(w.row_count, 'row')} match today.</div>` : ''}${sampleLine}<div class="hint">A kind that picks its parent's rows has no source of its own: change ${esc(w.rows_of)}'s, or edit \`where:\` in the YAML.</div></div>` + (sample && !w.readable_here ? await rowsTable(d.name) : '');
   let h = '';
   if (w.connection) {
     const fromUser = w.kind === 'from_user';
     const said = fromUser ? `Rows come from a file a person gives the agent (usually called ${esc(w.table)}…). Lorefile keeps the meaning, not the rows: the agent reads the file with its own tools.` : (w.readable_here ? `Rows are read directly, so guardrails can be checked against a real ${esc(d.name)}.` : `Not readable here. An agent calls where_is(${esc(d.name)}), fetches the row it needs with its own ${esc(w.kind)} connector, and passes it inline to validate.`);
     const detail = fromUser ? `columns ${(w.columns || []).join(', ')}` : (w.hint || ('key ' + (w.key || '')));
-    h += `<div class="card"><div class="row"><b>${fromUser ? 'From a file people give agents' : (w.readable_here ? 'Readable here' : 'Lives in')} · ${esc(w.connection)} · ${esc(w.table)}</b></div>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div><div>${said}</div><div class="mono hint">${esc(detail)}</div></div>`;
-    if (w.readable_here) { const rows = await api(`/api/instances?name=${encodeURIComponent(d.name)}&limit=25`); const cols = rows.rows && rows.rows.length ? Object.keys(rows.rows[0]) : []; h += `<h4 class="lg-h">Rows <span class="hint">${rows.total ?? ''}</span></h4><div class="scroll-x"><table><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${(rows.rows||[]).map(r => `<tr>${cols.map(c => `<td class="mono">${esc(typeof r[c]==='object'?JSON.stringify(r[c]):r[c])}</td>`).join('')}</tr>`).join('')}</table></div>`; }
+    h += `<div class="card"><div class="row"><b>${fromUser ? 'From a file people give agents' : (w.readable_here ? 'Readable here' : 'Lives in')} · ${esc(w.connection)} · ${esc(w.table)}</b></div>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div><div>${said}</div><div class="mono hint">${esc(detail)}</div>${sampleLine}</div>`;
+    if (w.readable_here || sample) h += await rowsTable(d.name);
+  } else if (sample) {
+    // sample rows and no real source named yet
+    h += `<div class="card need"><b>Sample rows only</b><div>${esc(w.hint || '')}</div>${sampleLine}</div>` + await rowsTable(d.name);
   } else {
     h += `<div class="card need"><b>No data bound yet</b><div>Agents can read the rules for ${esc(d.name)} but cannot check a real row. ${w.row_count ? `${w.row_count} inline rows are defined in the file.` : ''}</div></div>`;
   }
@@ -4051,7 +4113,7 @@ async function saveNewType(){ const n = ui.newType; if (!n.name.trim()) { toast(
 // --- links ---
 async function renderLinks(v){
   const f = facts();
-  const LL = await lstOpen('links', listUrl('link', { q: LQ.links }), 120);
+  const LL = await lstOpenAt('links', listUrl('link', { q: LQ.links }), 120);
   // the builder picks from every entity in a small space; a large one types a name and picks from what matches
   const names = PAGED() ? [] : f.types.map(t => t.name);
   if (PAGED()) { if (!ui.lf.from) ui.lf.from = SAMPLE('first') || ''; if (!ui.lf.to) ui.lf.to = ui.lf.from; }
@@ -4101,7 +4163,7 @@ async function renderLogic(v){
   const f = facts();
   // metrics and functions, a page at a time from the server
   // a metric's card is about 36 elements: 30 metrics and 15 functions stay under 2,000 together
-  const ML = await lstOpen('metrics', listUrl('metric', { q: LQ.metrics }), 30), FL = await lstOpen('fns', listUrl('function', { q: LQ.fns }), 15);
+  const ML = await lstOpenAt('metrics', listUrl('metric', { q: LQ.metrics }), 30), FL = await lstOpenAt('fns', listUrl('function', { q: LQ.fns }), 15);
   ui.open = ui.open || {};
   const det = (key, inner) => `<details ${ui.open[key] ? 'open' : ''} ontoggle="ui.open[${jq(key)}]=this.open"><summary>Details</summary><div class="details">${inner}</div></details>`;
   const drow = (k, val) => `<div class="drow"><span class="hint">${k}</span><span>${val}</span></div>`;
@@ -4898,14 +4960,17 @@ async function renderData(v){
   const sources = (O.sources||[]).map(s => `<span class="chip"><b>${esc(s.connection)}</b> · ${esc(s.kind)}</span>`).join('');
   const tq = (LQ.tables || '').toLowerCase(), tabs = TABLES && !TABLES.error ? (TABLES.tables||[]).filter(n => !tq || String(n).toLowerCase().includes(tq)) : [], views = TABLES && !TABLES.error ? (TABLES.views||[]).filter(x => !tq || String(x.view).toLowerCase().includes(tq)) : [];
   const many = TABLES && !TABLES.error && (TABLES.tables||[]).length + (TABLES.views||[]).length > LIST_PAGE, tShown = tabs.slice(0, LIST_PAGE), vShown = views.slice(0, Math.max(0, LIST_PAGE - tShown.length)), hidden = tabs.length + views.length - tShown.length - vShown.length;
-  const chips = TABLES && !TABLES.error ? (many ? lstBox('tables', 'Filter tables and views', { total: LIST_PAGE + 1 }) : '') + tShown.map(n => `<span class="chip pick" onclick="useSql('select * from ${n} limit 20')">${n}</span>`).join('') + vShown.map(x => `<span class="chip pick" title="${esc(x.source)}" onclick="useSql('select * from ${esc(x.view)} limit 20')">${esc(x.view)}</span>`).join('') + (hidden > 0 ? `<span class="hint">+${grouped(hidden)} more: filter to find one</span>` : '') : '<span class="muted">SQL is unavailable in this build.</span>';
+  const chips = TABLES && !TABLES.error ? (many ? lstBox('tables', 'Filter tables and views', { total: LIST_PAGE + 1 }) : '') + tShown.map(n => `<span class="chip pick" onclick="useSql('select * from ${n} limit 20')">${n}</span>`).join('') + vShown.map(x => `<span class="chip pick" title="${esc(x.sample || x.source)}" onclick="useSql('select * from &quot;${esc(x.view)}&quot; limit 20')">${esc(x.view)}${x.sample ? ' · sample' : ''}</span>`).join('') + (hidden > 0 ? `<span class="hint">+${grouped(hidden)} more: filter to find one</span>` : '') : '<span class="muted">SQL is unavailable in this build.</span>';
   const skipped = TABLES ? Object.entries(TABLES.skipped||{}).map(([k, w]) => `<div class="hint">✗ <b>${esc(k)}</b>: ${esc(w)}</div>`).join('') + Object.entries(TABLES.not_readable||{}).map(([k, w]) => `<div class="hint">– <b>${esc(k)}</b>: ${esc(w)} is not read here</div>`).join('') : '';
   let out = '';
-  if (ui.sqlOut) { const r = ui.sqlOut; out = r.error ? `<div class="verdict fail">${esc(r.error)}</div>` : `<div class="scroll-x"><table><tr>${r.columns.map(c => `<th title="${esc(c.type)}">${esc(c.name)}</th>`).join('')}</tr>${r.rows.map(row => `<tr>${r.columns.map(c => `<td class="mono">${row[c.name]===null||row[c.name]===undefined?'<span class="muted">∅</span>':esc(typeof row[c.name]==='object'?JSON.stringify(row[c.name]):row[c.name])}</td>`).join('')}</tr>`).join('')}</table></div><div class="hint">${r.row_count} row${r.row_count===1?'':'s'}${r.truncated?` (truncated at ${r.limit})`:''} · ${r.elapsed_ms} ms · DuckDB, read-only</div>`; }
+  // rows from a view over sample rows (format 3) are headed as samples, with where the real ones are
+  const samples = ui.sqlOut && !ui.sqlOut.error && (ui.sqlOut.from_sample || []).length ? `<div class="card"><b>Sample rows, not the real system's</b>${ui.sqlOut.from_sample.map(n => `<div class="hint">${esc(n)}</div>`).join('')}<div class="hint">Use them to try a rule, never as the truth.</div></div>` : '';
+  if (ui.sqlOut) { const r = ui.sqlOut; out = r.error ? `<div class="verdict fail">${esc(r.error)}</div>` : samples + `<div class="scroll-x"><table><tr>${r.columns.map(c => `<th title="${esc(c.type)}">${esc(c.name)}</th>`).join('')}</tr>${r.rows.map(row => `<tr>${r.columns.map(c => `<td class="mono">${row[c.name]===null||row[c.name]===undefined?'<span class="muted">∅</span>':esc(typeof row[c.name]==='object'?JSON.stringify(row[c.name]):row[c.name])}</td>`).join('')}</tr>`).join('')}</table></div><div class="hint">${r.row_count} row${r.row_count===1?'':'s'}${r.truncated?` (truncated at ${r.limit})`:''} · ${r.elapsed_ms} ms · DuckDB, read-only</div>`; }
   v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Data &amp; SQL', desc: `One SQL door across the ontology and every readable source. Read-only. The ontology is in <span class="mono">nodes, properties, edges, constraints, actions, sources</span>; every readable entity is a view named after it.` })}<div>${sources}</div><div>${chips}</div>${skipped}<textarea id="sql-in" class="autogrow mono" rows="4" spellcheck="false">${esc(ui.sql)}</textarea><div class="row"><button class="primary" onclick="runSql()">Run</button><span class="hint">⌘/Ctrl+Enter runs</span></div>${out}`);
   const t = $('sql-in'); t.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') runSql(); });
 }
-function useSql(q){ ui.sql = q; runSql(); }
+// a table's chip runs its own query (a view's name quoted: an entity may be called Order): put it in the box first, as runSql reads the box
+function useSql(q){ ui.sql = q; const t = $('sql-in'); if (t) t.value = q; runSql(); }
 async function runSql(){ const t = $('sql-in'); if (t) ui.sql = t.value; ui.sqlOut = await post(B + '/api/query', { sql: ui.sql }); render(); }
 
 // --- diagnostics ---

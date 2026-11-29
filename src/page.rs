@@ -305,7 +305,9 @@ fn param<'a>(p: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
 /// (see `Narrow`), `name` (exact names, comma-separated), `not_area`
 /// (entities outside one area), `level` and `code` (diagnostics), `review=1` (graded things
 /// that need a person). `sort`: the screen's own order when left out, or `name`. `offset`,
-/// `limit` (100, at most 500); `count=1` answers the total alone. `detail=1` on entities adds
+/// `limit` (100, at most 500); `count=1` answers the total alone. `at=<name>` adds where that
+/// name sits in the list as filtered and sorted (`at`, or null), for a search hit to open the
+/// page it is on. `detail=1` on entities adds
 /// what one entity's page needs besides `describe`.
 /// `marks`: what only the plane knows, for the Layers' `light=` and `changed=1`.
 pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> Result<Json, String> {
@@ -316,6 +318,8 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
     let only_count = param(p, "count") == Some("1");
     let detail = param(p, "detail") == Some("1");
     let q = param(p, "q").map(|s| s.to_lowercase());
+    // where one named thing sits in the list as filtered and sorted, so the page can open the page of it
+    let mut at: Option<Option<usize>> = None;
 
     let (kind, total, rows): (String, usize, Vec<Json>) = match word.as_str() {
         "file" | "files" => {
@@ -365,6 +369,9 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
                 names.retain(|n| areas.word(n) != out);
             }
             sort(ont, k, &areas, &mut names, param(p, "sort"));
+            if let Some(want) = param(p, "at") {
+                at = Some(names.iter().position(|n| n == want));
+            }
             let n = names.len();
             let area_counts = if k == Listed::Area { ont.area_counts() } else { HashMap::new() };
             let rows = names.iter().skip(offset).take(limit).filter_map(|name| row(ont, k, &areas, &area_counts, name, detail)).collect();
@@ -372,10 +379,17 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
         }
     };
     if only_count {
-        return Ok(json!({ "kind": kind, "total": total }));
+        let mut j = json!({ "kind": kind, "total": total });
+        if let Some(at) = at {
+            j["at"] = json!(at);
+        }
+        return Ok(j);
     }
     let next = (offset + rows.len() < total).then_some(offset + rows.len());
     let mut j = json!({ "kind": kind, "total": total, "offset": offset, "limit": limit, "next": next, "rows": rows });
+    if let Some(at) = at {
+        j["at"] = json!(at);
+    }
     if kind == "guardrail" {
         // the Guardrails screen's chips count every guardrail by severity, whatever the filter
         let mut by = serde_json::Map::new();
@@ -439,20 +453,6 @@ fn group_words(ont: &Ontology, applies_to: &str) -> String {
     applies_to.to_string()
 }
 
-/// What a source's rows serve: the entities bound to it, the metrics counted from it, the
-/// functions that call its server.
-fn used_by(ont: &Ontology, s: &crate::schema::SourceDef) -> Vec<String> {
-    let mut out: Vec<String> = ont.types.values().filter(|t| t.source.as_ref().map(|x| x.connection == s.connection).unwrap_or(false)).map(|t| t.name.clone()).collect();
-    out.extend(ont.metrics.values().filter(|m| m.source.as_ref().map(|x| x.connection == s.connection).unwrap_or(false) || m.variants.iter().any(|v| v.source.connection == s.connection)).map(|m| format!("metric {}", m.name)));
-    out.extend(
-        ont.functions
-            .values()
-            .filter(|f| f.runs.as_ref().map(|r| r.kind == "mcp" && (r.server == s.connection || s.server.as_deref() == Some(r.server.as_str()))).unwrap_or(false))
-            .map(|f| format!("function {}", f.name)),
-    );
-    out
-}
-
 /// One row, in the shape the page's lists have always drawn from `/api/summary`, plus what a
 /// row needs once the whole list is no longer in the page (a grade, a heading, who uses it).
 fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [usize; 3]>, name: &str, detail: bool) -> Option<Json> {
@@ -486,11 +486,15 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
         }
         Listed::Function => json!(ont.functions.get(name)?),
         Listed::Source => {
+            // what it feeds as the real system, and what only takes its sample rows from it
             let s = ont.sources.get(name)?;
-            let used = used_by(ont, s);
+            let uses = ont.source_uses(s);
             let mut j = json!(s);
-            j["used_count"] = json!(used.len());
-            j["used_by"] = json!(used.into_iter().take(30).collect::<Vec<_>>());
+            j["used"] = json!(uses.words());
+            j["used_count"] = json!(uses.feeds.len());
+            j["used_by"] = json!(uses.feeds.iter().take(30).collect::<Vec<_>>());
+            j["sample_count"] = json!(uses.samples.len());
+            j["sample_for"] = json!(uses.samples.iter().take(30).collect::<Vec<_>>());
             j
         }
         Listed::Word => {
@@ -511,6 +515,31 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
     })
 }
 
+/// The page's jump list (`/api/search?fields=1`): each hit with what its row shows, so a large
+/// space, whose lists are not in the page, draws the same row as a small one: a guardrail's
+/// sentence, severity and grade, an entity's area, a metric's or a word's grade.
+pub fn search_rows(ont: &Ontology, hits: Vec<Json>) -> Vec<Json> {
+    hits.into_iter()
+        .map(|mut h| {
+            let name = h["name"].as_str().unwrap_or("").to_string();
+            match h["kind"].as_str().unwrap_or("") {
+                "constraint" => {
+                    if let Some(c) = ont.constraints.get(&name) {
+                        h["title"] = json!(c.name);
+                        h["severity"] = json!(c.severity);
+                        h["grade"] = grade(ont, TKind::Guardrail, &c.id);
+                    }
+                }
+                "type" => h["area"] = json!(ont.domain_of(&name)),
+                "metric" => h["grade"] = grade(ont, TKind::Metric, &name),
+                "term" => h["grade"] = grade(ont, TKind::Term, &name),
+                _ => {}
+            }
+            h
+        })
+        .collect()
+}
+
 /// One area as the first answer lists it: a top area with its colour, or a sub-area with `top`.
 fn area_json(ont: &Ontology, name: &str, count: usize) -> Json {
     match ont.manifest.domains.iter().find(|d| d.name == name) {
@@ -529,8 +558,9 @@ fn entity_detail(ont: &Ontology, t: &TypeDef, j: &mut Json) {
     grades.extend(terms.iter().map(|g| grade(ont, TKind::Term, &g.term)));
     grades.extend(guards.iter().map(|c| grade(ont, TKind::Guardrail, &c.id)));
     let acts = ont.actions_involving(&t.name);
-    // the guardrails checked on each action: the Graph counts them beside the action and lists them on its card
-    let action_rules: serde_json::Map<String, Json> = acts.iter().map(|a| (a.name.clone(), json!(ont.constraints.values().filter(|c| c.applies_to == a.name).collect::<Vec<_>>()))).collect();
+    // the guardrails checked on each action (its own, and those its `checks:` names), as the
+    // Actions screen lists them: the Graph counts them beside the action and lists them on its card
+    let action_rules: serde_json::Map<String, Json> = acts.iter().map(|a| (a.name.clone(), json!(ont.constraints_for(&a.name)))).collect();
     let parent = t.parent.clone();
     let fns: Vec<&crate::schema::FunctionDef> = ont.functions.values().filter(|f| f.inputs.values().any(|x| *x == t.name || parent.as_deref() == Some(x.as_str()))).collect();
     j["terms"] = json!(terms);

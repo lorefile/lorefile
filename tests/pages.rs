@@ -129,6 +129,11 @@ fn a_large_space_answers_small_first_and_lists_in_pages() {
     let out = json(port, &format!("/api/list?kind=entity&not_area={}&limit=500", area.replace(' ', "%20")));
     assert_eq!(in_area["total"].as_u64().unwrap() + out["total"].as_u64().unwrap(), 240);
     assert_eq!(json(port, "/api/list?kind=entity&count=1"), serde_json::json!({ "kind": "entity", "total": 240 }));
+    // a search hit opens the page a row is on (screen gaps B5): where it sits, as listed
+    let far = all[173]["name"].as_str().unwrap();
+    assert_eq!(json(port, &format!("/api/list?kind=entity&count=1&at={}", far))["at"], 173);
+    let around = json(port, &format!("/api/list?kind=entity&offset=123&at={}", far));
+    assert_eq!(around["rows"][50]["name"], far, "the page from at - 50 has it at its middle");
     let by_name = json(port, "/api/list?kind=entity&sort=name&limit=500");
     let ns = names(&by_name, "name");
     assert!(ns.windows(2).all(|w| w[0].to_lowercase() <= w[1].to_lowercase()), "sort=name");
@@ -157,6 +162,14 @@ fn a_large_space_answers_small_first_and_lists_in_pages() {
     assert_eq!(sev["block"].as_u64().unwrap() + sev["warn"].as_u64().unwrap() + sev["info"].as_u64().unwrap(), made.guardrails as u64);
     let blocks = json(port, "/api/list?kind=guardrail&severity=block&count=1");
     assert_eq!(blocks["total"], sev["block"]);
+    // the jump list's rows come from the search answer, not from lists the page no longer holds (screen gaps B4)
+    let id = r0["id"].as_str().unwrap();
+    let hits = json(port, &format!("/api/search?q={}&limit=30&fields=1", id));
+    let hit = hits.as_array().unwrap().iter().find(|h| h["kind"] == "constraint" && h["name"] == id).unwrap();
+    assert_eq!((&hit["title"], &hit["severity"], &hit["grade"]["kind"]), (&r0["name"], &r0["severity"], &serde_json::json!("guardrail")), "{}", hit);
+    let ehits = json(port, &format!("/api/search?q={}&limit=30&fields=1", made.typical));
+    let ehit = ehits.as_array().unwrap().iter().find(|h| h["kind"] == "type" && h["name"] == made.typical.as_str()).unwrap();
+    assert!(ehit["area"].is_string(), "{}", ehit);
 
     // files, root first; problems; sources with who uses them
     let files = json(port, "/api/list?kind=file&limit=500");

@@ -754,6 +754,7 @@ impl Db {
             limit,
             elapsed_ms: started.elapsed().as_millis(),
             warnings: Vec::new(),
+            from_sample: Vec::new(),
         })
     }
 

@@ -42,6 +42,10 @@ pub struct QueryResult {
     pub elapsed_ms: u128,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// For each view the statement names whose rows are sample rows (format 3 `sample:`), the
+    /// sentence that says so: try a rule on them, never take them for the real system's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub from_sample: Vec<String>,
 }
 
 pub struct DataLayer<'a> {
@@ -257,17 +261,33 @@ impl<'a> DataLayer<'a> {
     /// data views. Rows come back as JSON objects, at most `MAX_QUERY_ROWS`.
     #[cfg(feature = "duckdb")]
     pub fn query(&self, sql: &str, limit: usize) -> Result<QueryResult> {
-        self.db()?.query(sql, limit).map_err(|e| match self.user_file_named(sql) {
+        let db = self.db()?;
+        let mut res = db.query(sql, limit).map_err(|e| match self.user_file_named(sql) {
             // asked for rows that only ever arrive as a person's file: say so, not "table not found"
             Some(h) => anyhow!("{}", h),
             None => e,
-        })
+        })?;
+        // the views it names that hold sample rows (format 3) say so beside the rows
+        let words = Self::sql_words(sql);
+        res.from_sample = db
+            .views()
+            .into_iter()
+            .filter(|(_, view, _)| words.iter().any(|w| w.eq_ignore_ascii_case(view)))
+            .filter_map(|(name, _, _)| self.sample_note(&name))
+            .collect();
+        Ok(res)
+    }
+
+    /// The words of a statement, as names could be in it.
+    #[cfg(feature = "duckdb")]
+    fn sql_words(sql: &str) -> Vec<&str> {
+        sql.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect()
     }
 
     /// The from_user sentence for the first entity the SQL names whose rows come from a person's file.
     #[cfg(feature = "duckdb")]
     fn user_file_named(&self, sql: &str) -> Option<String> {
-        let words: Vec<&str> = sql.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+        let words = Self::sql_words(sql);
         self.ont.types.values().find(|t| words.iter().any(|w| w.eq_ignore_ascii_case(&t.name))).and_then(|t| self.user_file_hint(&t.name))
     }
 
@@ -737,7 +757,18 @@ impl<'a> DataLayer<'a> {
     #[cfg(feature = "duckdb")]
     pub fn sql_catalog(&self) -> Result<Json> {
         let db = self.db()?;
-        let views: Vec<Json> = db.views().into_iter().map(|(name, view, source)| json!({ "name": name, "view": view, "source": source })).collect();
+        // a view over sample rows (format 3) says so, as `instances` does
+        let views: Vec<Json> = db
+            .views()
+            .into_iter()
+            .map(|(name, view, source)| {
+                let mut v = json!({ "name": name, "view": view, "source": source });
+                if let Some(note) = self.sample_note(&name) {
+                    v["sample"] = json!(note);
+                }
+                v
+            })
+            .collect();
         Ok(json!({
             "duckdb": db.version(),
             "fenced": db.fenced,

@@ -2436,7 +2436,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 all.extend(ont.field_hits(&q, limit));
                 all.sort_by(|a, b| b["score"].as_u64().cmp(&a["score"].as_u64()).then(a["name"].as_str().cmp(&b["name"].as_str())));
                 all.truncate(limit.max(1));
-                json_response(200, &json!(all))
+                json_response(200, &json!(crate::page::search_rows(ont, all)))
             } else {
                 json_response(200, &json!(ont.search(&q, limit)))
             }
