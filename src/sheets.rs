@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 pub const SHEETS: &[(&str, &[&str])] = &[
     ("space", &["name", "version", "description", "namespace"]),
     ("areas", &["area", "sub_area", "description", "owner", "color"]),
-    ("sources", &["connection", "kind", "description", "server", "path", "tool", "database", "schema", "topic", "project", "dataset", "account", "warehouse", "region", "catalog", "auth"]),
+    ("sources", &["connection", "kind", "description", "server", "path", "tool", "database", "schema", "topic", "project", "dataset", "account", "warehouse", "region", "catalog", "auth", "owner", "authority", "sensitivity", "retention"]),
     ("field_sets", &["set", "field", "type", "description", "unit", "values"]),
     ("entities", &["name", "area", "kind_of", "where", "description", "owner", "source", "table", "tool", "key", "params", "sample", "sample_table", "includes", "tags", "iri"]),
     ("fields", &["entity", "field", "type", "description", "values", "unit", "key", "required", "column", "tags", "iri"]),
@@ -472,7 +472,7 @@ fn read_workbook(path: &Path, _book: &mut Book) -> Result<()> {
 // ===========================================================================
 
 /// Why a source column's name says it holds a secret, if it does.
-fn secret_column(col: &str) -> Option<&'static str> {
+pub fn secret_column(col: &str) -> Option<&'static str> {
     let c = col.to_ascii_lowercase();
     let words: Vec<&str> = c.split(|ch: char| !ch.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let has = |w: &str| words.contains(&w) || c.contains(w);
@@ -1079,6 +1079,20 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         for s in SOURCE_SETTINGS {
             if r.has(s) {
                 m.insert(s.to_string(), json!(r.get(s)));
+            }
+        }
+        // who owns it, how far its rows are the truth, who may see them, how long they are kept: a
+        // known word in the format's spelling (`System of record` → system_of_record); another word
+        // is kept as written, and validate warns about it (W129)
+        for k in ["owner", "authority", "sensitivity", "retention"] {
+            if r.has(k) {
+                let v = r.get(k).to_string();
+                let v = match k {
+                    "authority" => crate::sources::authority_of(&v).map(|x| x.0.to_string()).unwrap_or(v),
+                    "sensitivity" => crate::sources::sensitivity_of(&v).map(|x| x.0.to_string()).unwrap_or(v),
+                    _ => v,
+                };
+                m.insert(k.to_string(), json!(v));
             }
         }
         if sources.contains_key(&conn) {
@@ -2551,7 +2565,7 @@ fn example(sheet: &str) -> &'static [(&'static str, &'static str)] {
     match sheet {
         "space" => &[("name", "my-space"), ("version", "0.1.0"), ("description", "What this space is about, in one or two sentences.")],
         "areas" => &[("area", "Operations"), ("sub_area", "Gates"), ("description", "Where passengers board."), ("owner", "Gate operations lead")],
-        "sources" => &[("connection", "ops_db"), ("kind", "postgres"), ("description", "The operations database. Agents query it with their own access; no password goes here."), ("database", "ops"), ("schema", "public"), ("auth", "env")],
+        "sources" => &[("connection", "ops_db"), ("kind", "postgres"), ("description", "The operations database. Agents query it with their own access; no password goes here."), ("database", "ops"), ("schema", "public"), ("auth", "env"), ("owner", "Gate operations lead"), ("authority", "system_of_record"), ("sensitivity", "internal"), ("retention", "2 years")],
         "field_sets" => &[("set", "audit"), ("field", "recorded_at"), ("type", "datetime"), ("description", "When the record was written")],
         "entities" => &[("name", "Gate"), ("area", "Operations / Gates"), ("description", "A door from the terminal to an aircraft: one row per gate."), ("owner", "Gate operations lead"), ("source", "ops_db"), ("table", "gates"), ("key", "gate_code"), ("includes", "audit")],
         "fields" => &[("entity", "Gate"), ("field", "gate_code"), ("type", "string"), ("description", "The gate's code, e.g. A12"), ("key", "true")],
@@ -2646,7 +2660,15 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
     }
     for s in ont.sources.values() {
         let mut c = vec![("connection", s.connection.clone()), ("kind", s.kind.clone()), ("description", s.description.clone()), ("server", s.server.clone().unwrap_or_default()), ("path", s.path.clone().unwrap_or_default())];
+        for (k, v) in [("owner", &s.owner), ("authority", &s.authority), ("sensitivity", &s.sensitivity), ("retention", &s.retention)] {
+            c.push((k, v.clone().unwrap_or_default()));
+        }
         for (k, v) in &s.config {
+            // a setting that could be a secret is never written out (screen-gaps batch 3)
+            if crate::sources::could_be_secret(k, v).is_some() {
+                lost.push(format!("source {} setting {} (it could be a secret)", s.connection, k));
+                continue;
+            }
             let v = match v { serde_yaml::Value::String(x) => x.clone(), other => serde_yaml::to_string(other).unwrap_or_default().trim().to_string() };
             match SOURCE_SETTINGS.iter().chain(["tool"].iter()).find(|x| **x == k.as_str()) {
                 Some(col) => c.push((col, v)),

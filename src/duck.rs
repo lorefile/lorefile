@@ -409,7 +409,7 @@ impl<'c> Builder<'c> {
              CREATE TABLE edges (relationship VARCHAR, qualified VARCHAR, from_type VARCHAR, to_type VARCHAR, cardinality VARCHAR, description VARCHAR, connection VARCHAR, source_kind VARCHAR, source_table VARCHAR, from_key VARCHAR, to_key VARCHAR, view_name VARCHAR, file VARCHAR, properties {j});
              CREATE TABLE constraints (id VARCHAR, name VARCHAR, applies_to VARCHAR, applies_to_kind VARCHAR, rule VARCHAR, severity VARCHAR, rationale VARCHAR, description VARCHAR, owner VARCHAR, tags VARCHAR[], sql VARCHAR, file VARCHAR);
              CREATE TABLE actions (name VARCHAR, description VARCHAR, inputs {j}, effects {j}, checks VARCHAR[], requires_approval_from VARCHAR, side_effects VARCHAR, tags VARCHAR[], file VARCHAR);
-             CREATE TABLE sources (connection VARCHAR, kind VARCHAR, path VARCHAR, description VARCHAR, readable_here BOOLEAN, config {j}, file VARCHAR);"
+             CREATE TABLE sources (connection VARCHAR, kind VARCHAR, path VARCHAR, description VARCHAR, readable_here BOOLEAN, config {j}, file VARCHAR, server VARCHAR, owner VARCHAR, authority VARCHAR, sensitivity VARCHAR, retention VARCHAR);"
         ))?;
 
         let mut nodes = Vec::new();
@@ -556,15 +556,22 @@ impl<'c> Builder<'c> {
             .sources
             .values()
             .map(|s| {
+                // a setting's value that could be a secret is never in the table (screen-gaps batch 3)
+                let opt = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(lit).unwrap_or_else(|| "NULL".into());
                 format!(
-                    "({}, {}, {}, {}, {}, {}, {})",
+                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                     lit(&s.connection),
                     lit(&s.kind),
                     s.path.as_deref().map(lit).unwrap_or_else(|| "NULL".into()),
                     lit(s.description.trim()),
                     is_duck_kind(&s.kind),
-                    self.json_lit(&serde_json::to_value(&s.config).unwrap_or(Json::Null)),
+                    self.json_lit(&Json::Object(crate::sources::safe_config(s))),
                     lit(&s.file),
+                    opt(&s.server),
+                    opt(&s.owner),
+                    opt(&s.authority.as_deref().map(|a| crate::sources::authority_of(a).map(|x| x.0.to_string()).unwrap_or_else(|| a.trim().to_string()))),
+                    opt(&s.sensitivity.as_deref().map(|a| crate::sources::sensitivity_of(a).map(|x| x.0.to_string()).unwrap_or_else(|| a.trim().to_string()))),
+                    opt(&s.retention),
                 )
             })
             .collect();

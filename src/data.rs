@@ -206,6 +206,125 @@ fn normalise(rec: Record, props: &IndexMap<String, Property>) -> Record {
     out
 }
 
+/// 1240 → "1,240".
+fn grouped(n: u64) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The kinds an agent reads with SQL: their recipe names the query to run.
+const SQL_KINDS: [&str; 19] = ["postgres", "postgresql", "mysql", "mariadb", "snowflake", "bigquery", "sqlserver", "mssql", "oracle", "redshift", "databricks", "duckdb", "sqlite", "clickhouse", "trino", "presto", "athena", "synapse", "sql"];
+
+/// The ontology tables' names: an entity called one of these gets no view (`duck.rs`).
+const ONTOLOGY_TABLES: [&str; 6] = ["nodes", "properties", "edges", "constraints", "actions", "sources"];
+
+/// A name as SQL writes it: as it is when it is a plain lower-case word, else in double quotes.
+fn sql_ident(s: &str) -> String {
+    let plain = !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && !s.starts_with(|c: char| c.is_ascii_digit());
+    if plain { s.to_string() } else { format!("\"{}\"", s.replace('"', "\"\"")) }
+}
+
+/// A table as SQL writes it, each dotted part on its own (`ops.public.bags`).
+fn sql_table(t: &str) -> String {
+    t.split('.').map(sql_ident).collect::<Vec<_>>().join(".")
+}
+
+/// The query that opens an entity's rows in Data & SQL: its view (named after it, quoted), 20 rows.
+/// `None` when it can have no view (an ontology table's name) or SQL is not in this build.
+pub fn view_query(entity: &str) -> Option<String> {
+    if !cfg!(feature = "duckdb") || ONTOLOGY_TABLES.iter().any(|r| r.eq_ignore_ascii_case(entity)) {
+        return None;
+    }
+    Some(format!("select * from \"{}\" limit 20", entity.replace('"', "\"\"")))
+}
+
+/// How an agent reads a binding's rows when they are not read here, in the words `where_is` gives
+/// and the page shows (screen-gaps theme B): the tool to call on another MCP server, the query to
+/// run with its own connector, or the system to fetch from. Lorefile runs none of them.
+pub fn agent_recipe(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
+    let src = ont.sources.get(&b.connection);
+    let kind = src.map(|s| s.kind.to_ascii_lowercase()).unwrap_or_else(|| "unknown".into());
+    let key = if b.key.is_empty() { t.key_property().unwrap_or_default() } else { b.key.clone() };
+    if kind == "mcp" || !b.tool.is_empty() {
+        let server = src.and_then(|s| s.server.clone()).unwrap_or_default();
+        let params = serde_json::to_string(&b.params).unwrap_or_else(|_| "{}".into());
+        return json!({
+            "how": "call", "connection": b.connection, "server": server, "tool": b.tool, "params": b.params, "key": key,
+            "query": format!("{} {}", b.tool, params),
+            "words": format!("Call tool `{}` on the `{}` MCP server with params {}; that server returns the rows, this ontology says what they mean.", b.tool, server, params),
+        });
+    }
+    if crate::learn::is_from_user(&kind) {
+        return json!({ "how": "file", "connection": b.connection, "table": b.table, "key": key, "words": crate::learn::hint(&t.name, &b.table) });
+    }
+    let at = format!("{}.{}", b.connection, b.table);
+    let keyed = if key.is_empty() { String::new() } else { format!(" (key {})", key) };
+    if SQL_KINDS.contains(&kind.as_str()) {
+        let query = if key.is_empty() { format!("select * from {} limit 20", sql_table(&b.table)) } else { format!("select * from {} where {} = :{}", sql_table(&b.table), sql_ident(&key), key) };
+        return json!({
+            "how": "query", "connection": b.connection, "kind": kind, "table": b.table, "key": key, "query": query,
+            "words": format!("Query {}{} with your own {} connector; the ontology only holds the binding.", at, keyed, kind),
+        });
+    }
+    json!({
+        "how": "fetch", "connection": b.connection, "kind": kind, "table": b.table, "key": key,
+        "words": format!("Fetch the rows of {}{} with your own {} connector; the ontology only holds the binding.", at, keyed, kind),
+    })
+}
+
+/// The recipe for rows read here: `instances`, or the SQL that opens them in Data & SQL.
+pub fn read_here_recipe(entity: &str, sample: bool) -> Json {
+    let sql = view_query(entity);
+    let what = if sample { "Sample rows, read here" } else { "Readable here" };
+    let words = match &sql {
+        Some(q) => format!("{}: instances(type=\"{}\") lists them, and query runs SQL on them: {}", what, entity, q),
+        None => format!("{}: instances(type=\"{}\") lists them.", what, entity),
+    };
+    let mut j = json!({ "how": "read_here", "words": words });
+    if let Some(q) = sql {
+        j["sql"] = json!(q);
+    }
+    if sample {
+        j["sample"] = json!(true);
+    }
+    j
+}
+
+/// Which column holds each field: `{bag_id: "brs.bags.bag_id"}`, or for a tool `{passenger_id:
+/// "list_passengers → passenger_id"}`. A field with no `columns:` entry is read from the column of
+/// its own name.
+pub fn field_columns(t: &TypeDef, b: &TypeSource) -> serde_json::Map<String, Json> {
+    t.properties
+        .keys()
+        .map(|p| {
+            let col = b.columns.get(p).cloned().unwrap_or_else(|| p.clone());
+            let at = if b.table.is_empty() && !b.tool.is_empty() { format!("{} → {}", b.tool, col) } else { format!("{}.{}.{}", b.connection, b.table, col) };
+            (p.clone(), json!(at))
+        })
+        .collect()
+}
+
+/// For the List's "Query these rows": the SQL that opens an entity's rows in Data & SQL when they
+/// are read here (its own file or table, its sample's, or its parent's for a kind that picks the
+/// parent's rows), and whether they are sample rows. `None` for rows an agent fetches elsewhere.
+pub fn query_for(ont: &Ontology, entity: &str) -> Option<Json> {
+    let t = ont.type_(entity)?;
+    let base = if t.is_where_kind() { t.rows_of.as_ref().and_then(|b| ont.types.get(b))? } else { t };
+    let here = !base.instances.is_empty() || base.rows_binding().and_then(|b| ont.sources.get(&b.connection)).map(|s| crate::sources::readable_kind(&s.kind)).unwrap_or(false);
+    if !here {
+        return None;
+    }
+    let sql = view_query(&t.name)?;
+    Some(json!({ "sql": sql, "sample": base.sample.is_some() }))
+}
+
 impl<'a> DataLayer<'a> {
     pub fn new(ont: &'a Ontology) -> Self {
         DataLayer {
@@ -606,7 +725,7 @@ impl<'a> DataLayer<'a> {
             j["kind_of"] = json!(t.parent);
             j["rows_of"] = json!(base);
             j["where"] = json!(t.where_all);
-            for k in ["connection", "kind", "table", "readable_here", "path", "sample"] {
+            for k in ["connection", "kind", "table", "readable_here", "path", "sample", "recipe"] {
                 if let Some(v) = parent.get(k) {
                     j[k] = v.clone();
                 }
@@ -616,6 +735,9 @@ impl<'a> DataLayer<'a> {
             }
             if self.ont.graded.has_file {
                 j["trust"] = self.ont.grade_of(crate::trust::Kind::Binding, &t.name).to_json(crate::trust::Kind::Binding);
+            }
+            if parent["readable_here"] == true || parent["sample"]["readable_here"] == true {
+                j["recipe"] = read_here_recipe(&t.name, parent["readable_here"] != true);
             }
             if parent["readable_here"] == true {
                 j["row_count"] = json!(self.instances(&t.name)?.len());
@@ -639,6 +761,12 @@ impl<'a> DataLayer<'a> {
                 j["table"] = json!(b.table);
                 j["key_column"] = json!(b.key);
                 j["columns"] = json!(b.columns);
+                j["field_columns"] = json!(field_columns(t, b));
+                j["recipe"] = agent_recipe(self.ont, t, b);
+                // the real system's settings an agent's query needs, never one that could be a secret
+                if let Some(s) = src.filter(|s| !s.config.is_empty() && !s.kind.eq_ignore_ascii_case("mcp")) {
+                    j["config"] = json!(crate::sources::safe_config(s));
+                }
                 if !b.tool.is_empty() {
                     j["tool"] = json!(b.tool);
                     j["params"] = json!(b.params);
@@ -662,7 +790,9 @@ impl<'a> DataLayer<'a> {
             }
             if readable {
                 sj["row_count"] = json!(self.instances(&t.name).map(|r| r.len()).unwrap_or(0));
+                sj["recipe"] = read_here_recipe(&t.name, true);
             }
+            sj["field_columns"] = json!(field_columns(t, sm));
             j["sample"] = sj;
             let real = t.source.as_ref().map(|b| format!("The real rows are in {} ({}): query them with your own connector.", b.connection, if b.table.is_empty() { b.tool.as_str() } else { b.table.as_str() })).unwrap_or_else(|| "No real source is named yet.".to_string());
             j["hint"] = json!(format!("{} `instances` and `validate` read the sample rows in {}.{} instead, and say so: use them to try a rule, never as the truth.", real, sm.connection, if sm.table.is_empty() { sm.tool.as_str() } else { sm.table.as_str() }));
@@ -676,6 +806,7 @@ impl<'a> DataLayer<'a> {
                 j["table"] = json!(b.table);
                 j["key_column"] = json!(b.key);
                 j["columns"] = json!(b.columns);
+                j["field_columns"] = json!(field_columns(t, b));
                 // who stands behind this binding: an agent's guess at a table is not a fact yet
                 if self.ont.graded.has_file {
                     j["trust"] = self.ont.grade_of(crate::trust::Kind::Binding, &t.name).to_json(crate::trust::Kind::Binding);
@@ -690,16 +821,25 @@ impl<'a> DataLayer<'a> {
                         }
                         j["readable_here"] = json!(false);
                         j["hint"] = json!(crate::learn::hint(&t.name, &b.table));
+                        j["recipe"] = agent_recipe(self.ont, t, b);
                     } else if s.kind.eq_ignore_ascii_case("csv") {
                         j["path"] = json!(self.file_path(s, &b.table).display().to_string());
                         j["readable_here"] = json!(true);
-                        j["row_count"] = json!(self.instances(&t.name)?.len());
+                        j["recipe"] = read_here_recipe(&t.name, false);
+                        // a file that is not there, or does not read, says so instead of failing the answer
+                        match self.instances(&t.name) {
+                            Ok(rows) => j["row_count"] = json!(rows.len()),
+                            Err(e) => {
+                                j["loaded"] = json!(false);
+                                j["hint"] = json!(format!("Its file did not load: {:#}", e));
+                            }
+                        }
                         #[cfg(feature = "duckdb")]
                         {
                             j["sql"] = json!(format!("select * from {} limit 10", t.name));
                         }
                     } else if duck_kind(&s.kind) {
-                        j["config"] = json!(s.config);
+                        j["config"] = json!(crate::sources::safe_config(s));
                         #[cfg(feature = "duckdb")]
                         match self.db() {
                             Ok(db) => match db.view(&t.name) {
@@ -709,6 +849,7 @@ impl<'a> DataLayer<'a> {
                                     j["row_count"] = json!(db.count(&t.name)?);
                                     j["sql"] = json!(format!("select * from {} limit 10", v.view));
                                     j["hint"] = json!(format!("Readable here through DuckDB ({}): use `query` or `instances`.", s.kind));
+                                    j["recipe"] = read_here_recipe(&t.name, false);
                                 }
                                 None => {
                                     j["readable_here"] = json!(false);
@@ -729,10 +870,14 @@ impl<'a> DataLayer<'a> {
                         j["readable_here"] = json!(false);
                         let params = serde_json::to_string(&b.params).unwrap_or_else(|_| "{}".into());
                         j["hint"] = json!(format!("Call tool `{}` on the `{}` MCP server with params {}; that server returns the rows, this ontology says what they mean.", b.tool, server, params));
+                        j["recipe"] = agent_recipe(self.ont, t, b);
                     } else {
+                        // the same words the page's "How an agent reads this" shows
+                        let recipe = agent_recipe(self.ont, t, b);
                         j["readable_here"] = json!(false);
-                        j["config"] = json!(s.config);
-                        j["hint"] = json!(format!("Query {} with your own {} connector; the ontology only holds the binding.", b.table, s.kind));
+                        j["config"] = json!(crate::sources::safe_config(s));
+                        j["hint"] = recipe["words"].clone();
+                        j["recipe"] = recipe;
                     }
                 }
             }
@@ -747,10 +892,88 @@ impl<'a> DataLayer<'a> {
                     {
                         j["sql"] = json!(format!("select * from {} limit 10", t.name));
                     }
+                    j["recipe"] = read_here_recipe(&t.name, false);
                 }
             }
         }
         Ok(j)
+    }
+
+    /// Whether a source read here loaded: each table its bindings name (an entity's rows, a sample,
+    /// a link's edge rows), its rows, and the ones that did not load and why. A csv file is opened
+    /// and counted here, as `instances` reads it; a parquet or duckdb table is the view DuckDB made
+    /// for it (what `tables` lists, or why it was skipped). `None` for a source not read here.
+    pub fn source_loaded(&self, s: &SourceDef) -> Option<Json> {
+        if !crate::sources::readable_kind(&s.kind) {
+            return None;
+        }
+        // table → the entities and links reading it, in file order
+        let mut tables: IndexMap<String, Vec<String>> = IndexMap::new();
+        for t in self.ont.types.values() {
+            for b in [t.source.as_ref(), t.sample.as_ref()].into_iter().flatten().filter(|b| b.connection == s.connection && !b.table.is_empty()) {
+                let names = tables.entry(b.table.clone()).or_default();
+                if !names.contains(&t.name) {
+                    names.push(t.name.clone());
+                }
+            }
+        }
+        for r in self.ont.relationships.iter() {
+            if let Some(b) = r.source.as_ref().filter(|b| b.connection == s.connection) {
+                tables.entry(b.table.clone()).or_default().push(r.qualified());
+            }
+        }
+        let csv = s.kind.eq_ignore_ascii_case("csv");
+        let rel = |p: &std::path::Path| p.strip_prefix(&self.ont.root).map(|r| r.display().to_string()).unwrap_or_else(|_| p.display().to_string());
+        let (mut loaded, mut rows) = (0usize, 0u64);
+        let mut missing: Vec<Json> = Vec::new();
+        for (table, names) in &tables {
+            let got: std::result::Result<u64, String> = if csv {
+                let path = self.file_path(s, table);
+                if !path.exists() {
+                    Err(format!("not found: {}", rel(&path)))
+                } else {
+                    csv::ReaderBuilder::new().flexible(true).from_path(&path).map_err(|e| e.to_string()).and_then(|mut r| r.records().try_fold(0u64, |n, x| x.map(|_| n + 1)).map_err(|e| format!("{} does not read as CSV: {}", rel(&path), e)))
+                }
+            } else {
+                self.duck_count(names)
+            };
+            match got {
+                Ok(n) => {
+                    loaded += 1;
+                    rows += n;
+                }
+                Err(why) => missing.push(json!({ "table": table, "used_by": names, "why": why })),
+            }
+        }
+        let n = tables.len();
+        let row_words = format!("{} {}", grouped(rows), if rows == 1 { "row" } else { "rows" });
+        let words = if n == 0 {
+            "no table is bound to it yet".to_string()
+        } else if missing.is_empty() {
+            format!("{} · {}", crate::people::plural(n, "table"), row_words)
+        } else if loaded == 0 {
+            format!("✗ not found: {} of {}", missing.len(), crate::people::plural(n, "table"))
+        } else {
+            format!("{} of {} loaded · {} · ✗ {} not found", loaded, crate::people::plural(n, "table"), row_words, missing.len())
+        };
+        Some(json!({ "tables": loaded, "of": n, "rows": rows, "missing": missing, "words": words }))
+    }
+
+    /// The rows of the first of these views DuckDB made, or why none was made.
+    #[cfg(feature = "duckdb")]
+    fn duck_count(&self, names: &[String]) -> std::result::Result<u64, String> {
+        let db = self.db().map_err(|e| e.to_string())?;
+        for n in names {
+            if db.view(n).is_some() {
+                return db.count(n).map_err(|e| e.to_string());
+            }
+        }
+        Err(names.iter().find_map(|n| db.skipped.get(n).cloned()).unwrap_or_else(|| "no view was made for it".into()))
+    }
+
+    #[cfg(not(feature = "duckdb"))]
+    fn duck_count(&self, _names: &[String]) -> std::result::Result<u64, String> {
+        Err("this binary was built without DuckDB".into())
     }
 
     /// Everything SQL can see: ontology tables plus one view per readable type/relationship.
@@ -769,6 +992,8 @@ impl<'a> DataLayer<'a> {
                 v
             })
             .collect();
+        // each source read here: whether its files loaded (the Sources screen's "4 tables · 1,240 rows")
+        let loaded: serde_json::Map<String, Json> = self.ont.sources.values().filter_map(|s| self.source_loaded(s).map(|l| (s.connection.clone(), l))).collect();
         Ok(json!({
             "duckdb": db.version(),
             "fenced": db.fenced,
@@ -776,6 +1001,7 @@ impl<'a> DataLayer<'a> {
             "views": views,
             "skipped": db.skipped,
             "not_readable": db.unreadable,
+            "sources_loaded": loaded,
             "max_rows": MAX_QUERY_ROWS,
         }))
     }

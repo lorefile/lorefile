@@ -478,6 +478,15 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .stack-form.wide{max-width:var(--measure)}.stack-form .val{width:110px}
 .rule-dl{grid-template-columns:130px minmax(0,1fr);border-top:none;padding-top:0}
 .src-rows{display:flex;flex-direction:column}.src-row{display:flex;flex-direction:column;gap:var(--sp-2);padding:var(--sp-4) 0;border-top:var(--hair) solid var(--rule)}.src-row:last-child{border-bottom:var(--hair) solid var(--rule)}
+/* a source's facts, settings, holdings and recipe (screen-gaps batch 3) */
+.src-facts{font-size:var(--fs-ui);color:var(--ink)}.src-set .mono{font-size:var(--fs-small);overflow-wrap:anywhere}
+.src-holds{display:flex;flex-direction:column;gap:var(--sp-1)}.src-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp-1) var(--sp-3);padding:var(--sp-1) 0;border-bottom:var(--hair) solid var(--rule);font-size:var(--fs-ui)}.src-h .mono{font-size:var(--fs-small);overflow-wrap:anywhere}.src-h .stamp{align-self:center}
+.src-loaded.ok{color:var(--ok)}.src-loaded.bad{color:var(--stop)}
+.reads{display:flex;flex-direction:column;gap:var(--sp-2);padding:var(--sp-3) var(--sp-4);border-left:var(--stamp-line) solid var(--rule-strong);background:var(--card)}.reads .mono{font-size:var(--fs-small);overflow-wrap:anywhere;white-space:pre-wrap}
+.src-pv{display:flex;flex-direction:column;gap:var(--sp-2)}
+.cols{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);column-gap:var(--sp-4);row-gap:var(--sp-1);font-size:var(--fs-ui)}.cols .mono{font-size:var(--fs-small);overflow-wrap:anywhere}.cols .diff{color:var(--warn)}
+.used-in{display:flex;flex-direction:column;gap:var(--sp-1)}.used-in .row{gap:var(--sp-1) var(--sp-3)}
+@media (width < 720px){.cols{grid-template-columns:minmax(0,1fr)}.cols > span:nth-child(2n){padding-left:var(--sp-4);margin-bottom:var(--sp-1)}}
 .add-card summary{cursor:pointer}.add-card[open] summary{margin-bottom:var(--sp-3)}.link-ends{align-items:flex-end}.link-ends > span{display:flex;flex-direction:column;gap:var(--sp-2);flex:1 1 140px;min-width:0}
 .m-row .lg-say{gap:var(--sp-2)}
 .list .add-btn{display:flex;align-items:center;justify-content:center;gap:var(--sp-2);width:100%;margin-bottom:var(--sp-2)}
@@ -2935,7 +2944,7 @@ async function planeList(){
   L.rows.forEach(r => { if (r.key) pl.rows[r.key] = r; });
   const th = (k, t) => `<th><button type="button" class="lnk" onclick="pl.sort=${jq(k)};planeList()" aria-sort="${sort === k ? 'ascending' : 'none'}">${t}${sort === k ? ' ▴' : ''}</button></th>`;
   const empty = LQ.plist ? 'Nothing matches.' : !kinds.length ? 'The layers show nothing: tick a kind of thing under Layers.' : lyNarrowed(s) ? `Nothing ${esc(lyNarrowWords(s).join(' · '))}.` : 'Nothing here.';
-  $('pl-list').innerHTML = `${lstBox('plist', 'Filter by name', L)}${lstHead(L)}<table class="pl-table"><thead><tr>${th('name', 'Name')}${th('kind', 'Kind')}${th('area', 'Area')}${th('light', 'Light')}<th>Why</th><th></th></tr></thead><tbody>${L.rows.map((r, i) => `<tr ${lstAt(L, i)}><td>${r.key ? `<button type="button" class="lnk" onclick="selectItem(${jq(r.key)},{fly:true})">${esc(r.name)}</button>` : esc(r.name)}</td><td class="hint">${esc(r.kind)}${r.severity ? ' ' + sev(r.severity) : ''}</td><td class="hint">${esc(r.area)}</td><td>${r.light !== 'none' ? `<span class="lb ${r.light}" aria-hidden="true">${lightIcon(r.light)}</span> ` : ''}${esc(r.light === 'none' ? 'nothing to fix' : LIGHTS[r.light][1])}</td><td class="hint">${esc((r.reasons || []).map(x => x.text).join('; '))}${r.waiting ? ` <button class="small" onclick="go('review',${jq(r.waiting)})">Review</button>` : ''}</td><td>${r.key ? `<button class="small" onclick="openItem(${jq(r.key)})">Open</button>` : ''}</td></tr>`).join('')}</tbody></table>${L.rows.length || L.failed ? '' : `<div class="hint">${empty}</div>`}${lstFoot(L)}`;
+  $('pl-list').innerHTML = `${lstBox('plist', 'Filter by name', L)}${lstHead(L)}<table class="pl-table"><thead><tr>${th('name', 'Name')}${th('kind', 'Kind')}${th('area', 'Area')}${th('light', 'Light')}<th>Why</th><th></th></tr></thead><tbody>${L.rows.map((r, i) => `<tr ${lstAt(L, i)}><td>${r.key ? `<button type="button" class="lnk" onclick="selectItem(${jq(r.key)},{fly:true})">${esc(r.name)}</button>` : esc(r.name)}</td><td class="hint">${esc(r.kind)}${r.severity ? ' ' + sev(r.severity) : ''}</td><td class="hint">${esc(r.area)}</td><td>${r.light !== 'none' ? `<span class="lb ${r.light}" aria-hidden="true">${lightIcon(r.light)}</span> ` : ''}${esc(r.light === 'none' ? 'nothing to fix' : LIGHTS[r.light][1])}</td><td class="hint">${esc((r.reasons || []).map(x => x.text).join('; '))}${r.waiting ? ` <button class="small" onclick="go('review',${jq(r.waiting)})">Review</button>` : ''}</td><td>${r.key ? `<button class="small" onclick="openItem(${jq(r.key)})">Open</button>` : ''}${r.query ? ` <button class="small" title="${esc(r.query.sample ? 'Sample rows, not the truth' : 'Rows read here')}" onclick="openSql(${jq(r.query.sql)})">Query these rows</button>` : ''}</td></tr>`).join('')}</tbody></table>${L.rows.length || L.failed ? '' : `<div class="hint">${empty}</div>`}${lstFoot(L)}`;
   wireLists();
 }
 LIST_REDRAW.plist = planeList;
@@ -3834,19 +3843,121 @@ async function renderSources(v){
   const firstOf = (names, count) => (names || []).concat((count || 0) > (names || []).length ? [`${grouped(count - names.length)} more`] : []);
   const rows = SL.rows.map((s, i) => {
     const used = firstOf(s.used_by, s.used_count), samples = firstOf(s.sample_for, s.sample_count);
-    const where = s.kind === 'from_user' ? 'files people give agents' : (readable(s.kind) ? 'readable here' : 'declared · agents fetch rows');
+    SRC[s.connection] = s;
+    // where its rows are: read here (and whether its files loaded, from the files themselves), or in the system itself
+    const where = s.kind === 'from_user' ? 'files people give agents' : s.reach === 'readable' || (!s.reach && readable(s.kind)) ? 'readable here' : 'lives in its own system · not readable here';
     // what it feeds as the real system, and what only takes sample rows from it, told apart
     // (the server's words: "feeds 55 entities and 1 link · sample rows for 99 entities")
     const parts = String(s.used || '').split(' · '), feedsWords = used.length ? parts[0] : '', sampleWords = used.length ? parts[1] : parts[0];
     const uses = samples.length ? `${used.length ? `<div class="hint"><b>${esc(cap(feedsWords || ''))}</b>: ${esc(used.join(', '))}</div>` : ''}<div class="hint"><b>${esc(cap(sampleWords || ''))}</b>: ${esc(samples.join(', '))}. Rows to try a rule on, not the real system's.</div>` : `<div class="hint">${used.length ? 'Used by ' + esc(used.join(', ')) : 'Not used by anything yet'}</div>`;
-    return `<div class="src-row" ${lstAt(SL, i)}><div class="f-line"><span class="f-name">${esc(s.connection)}</span>${tag(s.kind)}<span class="f-kind">${esc(where)}</span><span class="push">${yamlBtn(s.file, s.connection, 'source')}</span></div>${s.description ? `<p class="say-ro">${esc(s.description)}</p>` : `<p class="say-ro none">No description yet.</p>`}${s.kind === 'from_user' ? '<div class="hint">Rows come from a file a person gives the agent. Lorefile keeps the meaning, not the rows.</div>' : ''}${uses}</div>`;
+    return `<div class="src-row" ${lstAt(SL, i)}><div class="f-line"><span class="f-name">${esc(s.connection)}</span>${tag(s.kind)}<span class="f-kind">${esc(where)}</span><span class="push">${yamlBtn(s.file, s.connection, 'source')}</span></div>${s.description ? `<p class="say-ro">${esc(s.description)}</p>` : `<p class="say-ro none">No description yet.</p>`}${srcFacts(s)}${s.kind === 'from_user' ? '<div class="hint">Rows come from a file a person gives the agent. Lorefile keeps the meaning, not the rows.</div>' : ''}${srcDetail(s)}${uses}</div>`;
   }).join('');
   const named = f.unbound.filter(Boolean), ubWords = named.length < f.unbound.length ? plural(f.unbound.length, 'entity', 'entities') : f.unbound.map(t => t.name).join(' and ');
   const unbound = f.unbound.length ? `<div class="card need"><b>${esc(ubWords)} ${f.unbound.length === 1 ? 'has' : 'have'} no data behind ${f.unbound.length === 1 ? 'it' : 'them'}</b><div class="muted">Described, but no table is bound, so agents can read the rules and not the rows.</div><div class="row">${named.map(t => `<button class="small" onclick="ui.typeTab='data';go('entities',${jq(t.name)})">Bind ${esc(t.name)}</button>`).join('')}</div></div>` : '';
   const empty = (O.sources||[]).length ? '' : `<div class="empty-st"><p>No sources yet. A source says where rows live, like <span class="serif">a Shopify export, a Postgres database or an MCP server</span>.</p></div>`;
   const tools = `<button class="small" ${ro()?'disabled':''} onclick="startNew('source')">${icon('plus', 'sm')} New source</button>` + lstBox('sources', 'Filter sources', SL, 'ph-find');
-  v.innerHTML = main(roBanner() + stepHead(1, 'Where the data lives', 'Rows stay in these systems. The ontology only knows what they are and where to look.', tools) + unbound + empty + lstHead(SL) + (rows ? `<div class="src-rows">${rows}</div>` : '') + lstFoot(SL) + `<p class="hint">A source is a few lines of YAML: a name, a kind (csv, parquet, duckdb, postgres, s3, bigquery, snowflake, mcp) and where it is. Credentials come from environment variables, never from the file.</p>`, '', 'reading');
+  v.innerHTML = main(roBanner() + stepHead(1, 'Where the data lives', 'Rows stay in these systems. The ontology only knows what they are and where to look.', tools) + unbound + empty + lstHead(SL) + (rows ? `<div class="src-rows">${rows}</div>` : '') + lstFoot(SL) + `<p class="hint">A source is a few lines of YAML: a name, a kind (csv, parquet, duckdb, postgres, s3, bigquery, snowflake, mcp) and where it is, and if you like who owns it, how far its rows are the truth, who may see them and how long they are kept. Credentials come from environment variables, never from the file, and this page shows a setting by its name only.</p>`, '', 'reading');
 }
+// the sources this page has drawn, by connection: what "Show all" and "Look" start from
+const SRC = {};
+// a source's owner, authority, sensitivity and retention; where it is (its MCP server, its folder) and its
+// settings by name (an environment variable's name, never a value); and whether its files loaded
+function srcFacts(s){
+  let h = s.facts ? `<div class="src-facts">${esc(s.facts)}</div>` : '';
+  const set = [];
+  if (s.server) set.push(`MCP server <span class="mono">${esc(s.server)}</span> (the name in each agent's own MCP settings)`);
+  if (s.path) set.push(`files in <span class="mono">${esc(s.path)}</span>`);
+  if ((s.config_keys || []).length) set.push(`settings ${s.config_keys.map(k => `<span class="mono">${esc(k.key)}</span>${k.env ? ` from <span class="mono">$${esc(k.env)}</span>` : ''}`).join(', ')} <span class="hint">(names only: a value is never shown here)</span>`);
+  if (set.length) h += `<div class="hint src-set">${set.join(' · ')}</div>`;
+  const l = s.loaded;
+  if (l) {
+    const bad = (l.missing || []).length > 0;
+    h += `<div class="small src-loaded ${bad ? 'bad' : 'ok'}">${icon(bad ? 'stop' : 'ok', 'sm')} ${esc(l.words)}</div>`;
+    h += (l.missing || []).slice(0, 5).map(m => `<div class="hint">Not loaded: <span class="mono">${esc(m.table)}</span> (${esc((m.used_by || []).join(', '))}): ${esc(m.why)}</div>`).join('');
+    if ((l.missing || []).length > 5) h += `<div class="hint">and ${grouped(l.missing.length - 5)} more not loaded</div>`;
+  }
+  return h;
+}
+// one line of what a source holds: table → entity · key · grade (tool → entity for an MCP server)
+function holdsLine(h, conn){
+  const ent = (n) => `<button type="button" class="lnk" onclick="go('entities',${jq(n)})">${esc(n)}</button>`;
+  const look = (n) => `<button class="small" onclick="srcLook(${jq(conn)},${jq(n)})">Look</button>`;
+  if (h.role === 'rows') return `<div class="src-h"><span class="mono">${esc(h.table || h.tool)}</span><span aria-hidden="true">→</span>${ent(h.entity)}<span class="hint">key <span class="mono">${esc(h.key || 'none')}</span></span>${stamp({ grade: h.grade || 'ungraded', by: h.by, at: h.at }, { small: true, oneLine: true })}${h.sample ? `<span class="hint">sample rows in <span class="mono">${esc(h.sample)}</span></span>` : ''}${look(h.entity)}</div>`;
+  if (h.role === 'sample') return `<div class="src-h"><span class="mono">${esc(h.table)}</span><span aria-hidden="true">→</span>${ent(h.entity)}<span class="hint">sample rows · key <span class="mono">${esc(h.key || 'none')}</span>${h.real ? ` · the real rows are in <span class="mono">${esc(h.real)}</span>` : ''}</span>${look(h.entity)}</div>`;
+  if (h.role === 'link') return `<div class="src-h"><span class="mono">${esc(h.table)}</span><span aria-hidden="true">→</span><span>link <span class="mono">${esc(h.link)}</span></span><span class="hint">keys <span class="mono">${esc(h.key)}</span></span></div>`;
+  return `<div class="src-h"><span>tool <span class="mono">${esc(h.tool)}</span></span><span aria-hidden="true">←</span><span>function <button type="button" class="lnk" onclick="openHit('function',${jq(h.function)})">${esc(h.function)}</button></span></div>`;
+}
+// what a source holds, how much of it a person reviewed, how an agent reads it, and the rows to look at
+function srcDetail(s){
+  const c = s.connection, k = skey(c), n = s.holds_count || 0, hs = s.holds || [], rv = s.reviewed || {};
+  let h = '';
+  if (n) {
+    const tools = hs.length && hs.every(x => x.tool && !x.table);
+    h += `<div class="src-holds"><div class="small"><b>Holds ${grouped(n)}</b>${s.holds_words ? ': ' + esc(s.holds_words) : ''} <span class="hint">· ${tools ? 'tool → entity · key · grade' : 'table → entity · key · grade'}</span></div><div id="srch-${k}">${hs.map(x => holdsLine(x, c)).join('')}</div>${n > hs.length ? `<div class="row"><button class="small" onclick="srcHolds(${jq(c)},'all')">Show all ${grouped(n)}</button></div>` : ''}</div>`;
+  }
+  if (rv.bindings) {
+    const left = (rv.unreviewed || []).length;
+    h += `<div class="row small"><span>Reviewed: ${esc(rv.words)}</span>${left && left < rv.bindings || (left && n > hs.length) ? `<button class="small" onclick="srcHolds(${jq(c)},'unreviewed')">Show the ${grouped(left)} unreviewed</button>` : ''}</div>`;
+  }
+  if (s.recipe && s.recipe.how !== 'read_here') h += readsBlock(s.recipe, { title: 'How an agent reads it' });
+  const p = s.preview;
+  if (p) {
+    const what = p.sample ? `Sample rows: <span class="mono">${esc(p.at)}</span> (${esc(p.entity)}${p.rows !== undefined ? ', ' + plural(p.rows, 'row') : ''}), to try a rule on, not the truth` : `Rows: <span class="mono">${esc(p.at)}</span> (${esc(p.entity)}${p.rows !== undefined ? ', ' + plural(p.rows, 'row') : ''}), read here`;
+    h += `<div class="row small"><span>${what}</span><button class="small" onclick="srcLook(${jq(c)},${jq(p.entity)})">Preview</button>${p.sql ? `<button class="small" onclick="openSql(${jq(p.sql)})">Open in Data &amp; SQL</button>` : ''}</div>`;
+  }
+  return h + `<div class="src-pv" id="srcpv-${k}"></div>`;
+}
+// "Show all" or "Show the unreviewed": every line of what it holds, from describe (the same as MCP's)
+async function srcHolds(conn, which){
+  const el = $('srch-' + skey(conn)); if (!el) return;
+  const d = await describe(conn).catch(() => null);
+  if (!d || !d.holds) { el.insertAdjacentHTML('beforeend', '<div class="hint">Could not load the rest.</div>'); return; }
+  const left = new Set((d.reviewed && d.reviewed.unreviewed) || []);
+  const hs = which === 'unreviewed' ? d.holds.filter(x => x.role === 'rows' && left.has(x.entity)) : d.holds;
+  el.innerHTML = (which === 'unreviewed' ? `<div class="hint">The ${grouped(hs.length)} bindings nobody has accepted or checked yet. <button type="button" class="lnk" onclick="srcHolds(${jq(conn)},'all')">Show all</button></div>` : '') + hs.map(x => holdsLine(x, conn)).join('');
+  const more = el.parentElement && el.parentElement.querySelector('.row'); if (more) more.remove();
+}
+// one entity of a source, looked at: how an agent reads it and, when they are read here, its first 10 rows
+async function srcLook(conn, entity){
+  const el = $('srcpv-' + skey(conn)); if (!el) return;
+  el.innerHTML = '<div class="hint">Loading…</div>';
+  const w = await api(B + '/api/where?name=' + encodeURIComponent(entity)).catch(e => ({ error: String(e) }));
+  el.innerHTML = `<div class="row"><b>${esc(entity)}</b><button class="small" onclick="$('srcpv-${skey(conn)}').innerHTML=''">Close</button></div>` + (w.error ? `<div class="hint">${esc(w.error)}</div>` : await readsHtml(w, entity, { rows: 10, open: 'Open in Data & SQL' }));
+}
+
+// --- how an agent reads this (screen-gaps theme B): one block, the same words as MCP `where_is`, on a source,
+// an entity's Data tab and Data & SQL. Rows where they are read here or a sample; otherwise the recipe and its query. ---
+const QUERIES = [];
+const keepQ = (t) => { QUERIES.push(String(t)); return QUERIES.length - 1; };
+async function copyQ(i){
+  const text = QUERIES[i] || '';
+  try { await navigator.clipboard.writeText(text); note('Copied the query: give it to your agent'); return; } catch (_) {}
+  const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(t); t.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch (_) {}
+  t.remove();
+  note(ok ? 'Copied the query: give it to your agent' : 'The browser blocked the clipboard: select the query instead', !ok);
+}
+// a recipe from where_is (or a source's first binding): its words, and the query to copy when the rows are elsewhere
+function readsBlock(rc, o){
+  o = o || {};
+  const q = rc.how === 'read_here' ? '' : (rc.query || rc.words || '');
+  return `<div class="reads"><b class="small">${esc(o.title || 'How an agent reads this')}</b><div class="mono">${esc(rc.words || '')}</div>${q && rc.query ? `<div class="mono hint">${esc(rc.query)}</div>` : ''}${q ? `<div class="row"><button class="small" onclick="copyQ(${keepQ(q)})">Copy the query</button><span class="hint">Lorefile never runs it: your agent does, with its own access.</span></div>` : ''}</div>`;
+}
+// where_is's answer as the block: the recipe, the sample's line, and "Query these rows" (or the source's
+// "Open in Data & SQL") with up to `rows` rows when they are read here or a sample
+async function readsHtml(w, name, o){
+  o = o || {};
+  const sample = w.sample && w.sample.readable_here ? w.sample : null, here = w.readable_here === true;
+  const rc = w.recipe || (sample && sample.recipe) || { how: here ? 'read_here' : 'fetch', words: w.hint || '' };
+  const sql = (w.recipe && w.recipe.how === 'read_here' && w.recipe.sql) || (sample && sample.recipe && sample.recipe.sql) || '';
+  let h = readsBlock(here || !w.connection ? rc : (w.recipe || rc));
+  if (sample) h += `<div class="hint">Sample rows, not the truth: <span class="mono">${esc(sample.connection)}.${esc(sample.table)}</span>${sample.row_count !== undefined ? ` · ${plural(sample.row_count, 'row')}` : ''}. Use them to try a rule; the real rows stay in ${esc(w.connection || 'their own system')}.</div>`;
+  if (sql) h += `<div class="row"><button class="small" onclick="openSql(${jq(sql)})">${esc(o.open || 'Query these rows')}</button><span class="hint mono">${esc(sql)}</span></div>`;
+  if (o.rows && (here || sample)) h += await rowsTable(name, o.rows);
+  return h;
+}
+// Data & SQL with a query in the box, run (a readable or sample view only)
+function openSql(q){ ui.sql = q; ui.sqlOut = null; ui.sqlRun = true; go('data'); }
 
 // --- things: the entity page, in Ledger (design system Parts 3, 4, 8 and the stamps of Part 9) ---
 // one page head for every screen (Part 5): eyebrow, serif title, one sans sentence, tools at the right
@@ -3973,10 +4084,25 @@ function entityNotes(d, ft, own, undesc){
   if (!src && !rowsOf) look.push(['No data behind it', '']);
   if (!d.owner) look.push(['Nobody owns it yet', '']);
   h += `<div class="nt-sec"><div class="nt-sec-h">Look at</div>${look.length ? look.map(([t, b]) => `<div class="nt-look"><b>${esc(t)}</b>${b}</div>`).join('') : '<div class="hint">Nothing here: every field has words and it has data behind it.</div>'}</div>`;
+  // the waiting proposals that touch it, each with its review (describe's `waiting`, as MCP gives it)
+  if ((d.waiting || []).length) h += `<div class="nt-sec"><div class="nt-sec-h">Waiting for review</div>${d.waiting.map(x => `<div class="nt-look"><span>${esc(x.words)}${(x.what || []).length ? `: <span class="mono">${esc(x.what.slice(0, 4).join(', '))}${x.what.length > 4 ? ', …' : ''}</span>` : ''}</span><button class="small" onclick="go('review',${jq(x.id)})">Review</button></div>`).join('')}</div>`;
+  // what uses it: the actions that take it, the metrics that count it, the functions that use it
+  const used = usedInHtml(d);
+  if (used) h += `<div class="nt-sec"><div class="nt-sec-h">Used in</div>${used}</div>`;
   const advice = ft.advice || (O.advice || []).filter(x => (x.entities || []).includes(d.name));
   if (advice.length) h += `<div class="nt-sec"><div class="nt-sec-h">A suggestion, not a problem</div>${advice.map(x => `<div>${esc(x.text)}</div>`).join('')}<div class="hint">A common parent is made with the make_parent op, by an agent or in the YAML.</div></div>`;
   if (!ro() && !shipped()) h += `<div class="nt-sec">${nameBoxHtml('nb-name')}</div>`;
   return h;
+}
+// an entity's "Used in" (describe's actions, metrics and functions, the same lists as MCP `list(about=…)`)
+function usedInHtml(d){
+  const all = ui.usedAll === d.name;
+  const list = (names, open, noun) => { const shown = all ? names : names.slice(0, 8); return `<div><div class="hint">${esc(plural(names.length, noun))}</div><div class="row">${shown.map(n => `<button type="button" class="lnk" onclick="${open(n)}">${esc(n)}</button>`).join('')}${names.length > shown.length ? `<button class="small" onclick="ui.usedAll=${jq(d.name)};render()">Show all ${grouped(names.length)}</button>` : ''}</div></div>`; };
+  const parts = [];
+  if ((d.actions || []).length) parts.push(list(d.actions, n => `go('actions',${jq(n)})`, 'action'));
+  if ((d.metrics || []).length) parts.push(list(d.metrics, n => `openHit('metric',${jq(n)})`, 'metric'));
+  if ((d.functions || []).length) parts.push(list(d.functions, n => `openHit('function',${jq(n)})`, 'function'));
+  return parts.length ? `<div class="used-in">${parts.join('')}</div>` : '';
 }
 // "Add words": open the first sentence that has none, wherever it is on the page
 function addWords(id){
@@ -4077,9 +4203,11 @@ async function renderThings(v){
 }
 // up to 25 rows of an entity, as /api/instances gives them; sample rows (format 3) are headed as samples,
 // with the server's sentence saying where the real ones are
-async function rowsTable(name){
-  const rows = await api(B + `/api/instances?name=${encodeURIComponent(name)}&limit=25`); const cols = rows.rows && rows.rows.length ? Object.keys(rows.rows[0]) : [];
-  const head = rows.from_sample ? `<h4 class="lg-h">Sample rows <span class="hint">${rows.total ?? ''}</span></h4><div class="hint">${esc(rows.from_sample)}</div>` : `<h4 class="lg-h">Rows <span class="hint">${rows.total ?? ''}</span></h4>`;
+async function rowsTable(name, limit){
+  const n = limit || 25;
+  const rows = await api(B + `/api/instances?name=${encodeURIComponent(name)}&limit=${n}`); const cols = rows.rows && rows.rows.length ? Object.keys(rows.rows[0]) : [];
+  const first = rows.total > n ? `<span class="hint">the first ${n} of ${grouped(rows.total)}</span>` : `<span class="hint">${rows.total ?? ''}</span>`;
+  const head = rows.from_sample ? `<h4 class="lg-h">Sample rows, not the truth ${first}</h4><div class="hint">${esc(rows.from_sample)}</div>` : `<h4 class="lg-h">Rows ${first}</h4>`;
   return head + `<div class="scroll-x"><table><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${(rows.rows||[]).map(r => `<tr>${cols.map(c => `<td class="mono">${esc(typeof r[c]==='object'?JSON.stringify(r[c]):r[c])}</td>`).join('')}</tr>`).join('')}</table></div>`;
 }
 async function dataTab(d){
@@ -4087,22 +4215,32 @@ async function dataTab(d){
   // sample rows beside the real system (format 3): where_is answers with the real system and says the sample is readable
   const sample = w.sample && w.sample.readable_here ? w.sample : null;
   const sampleLine = sample ? `<div class="hint">Sample rows here: ${esc(sample.connection)} · ${esc(sample.table)}${sample.row_count !== undefined ? ` · ${plural(sample.row_count, 'row')}` : ''}.</div>` : '';
-  if (w.rows_of) return `<div class="card"><div class="row"><b>Rows: ${esc(w.rows_of)}'s rows where ${esc(Object.entries(w.where || {}).map(([f, vs]) => f + ' is ' + [].concat(vs).join(' or ')).join(' and '))}</b></div>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div><div>${esc(w.hint || '')}</div>${w.row_count !== undefined ? `<div class="hint">${plural(w.row_count, 'row')} match today.</div>` : ''}${sampleLine}<div class="hint">A kind that picks its parent's rows has no source of its own: change ${esc(w.rows_of)}'s, or edit \`where:\` in the YAML.</div></div>` + (sample && !w.readable_here ? await rowsTable(d.name) : '');
+  if (w.rows_of) return `<div class="card"><div class="row"><b>Rows: ${esc(w.rows_of)}'s rows where ${esc(Object.entries(w.where || {}).map(([f, vs]) => f + ' is ' + [].concat(vs).join(' or ')).join(' and '))}</b></div>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div><div>${esc(w.hint || '')}</div>${w.row_count !== undefined ? `<div class="hint">${plural(w.row_count, 'row')} match today.</div>` : ''}${sampleLine}<div class="hint">A kind that picks its parent's rows has no source of its own: change ${esc(w.rows_of)}'s, or edit \`where:\` in the YAML.</div></div>` + (w.recipe ? readsBlock(w.recipe) + (w.recipe.sql ? `<div class="row"><button class="small" onclick="openSql(${jq(w.recipe.sql)})">Query these rows</button><span class="hint mono">${esc(w.recipe.sql)}</span></div>` : '') : '') + (sample && !w.readable_here ? await rowsTable(d.name) : '');
   let h = '';
   if (w.connection) {
     const fromUser = w.kind === 'from_user';
     const said = fromUser ? `Rows come from a file a person gives the agent (usually called ${esc(w.table)}…). Lorefile keeps the meaning, not the rows: the agent reads the file with its own tools.` : (w.readable_here ? `Rows are read directly, so guardrails can be checked against a real ${esc(d.name)}.` : `Not readable here. An agent calls where_is(${esc(d.name)}), fetches the row it needs with its own ${esc(w.kind)} connector, and passes it inline to validate.`);
     const detail = fromUser ? `columns ${(w.columns || []).join(', ')}` : (w.hint || ('key ' + (w.key || '')));
-    h += `<div class="card"><div class="row"><b>${fromUser ? 'From a file people give agents' : (w.readable_here ? 'Readable here' : 'Lives in')} · ${esc(w.connection)} · ${esc(w.table)}</b></div>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div><div>${said}</div><div class="mono hint">${esc(detail)}</div>${sampleLine}</div>`;
-    if (w.readable_here || sample) h += await rowsTable(d.name);
+    h += `<div class="card"><div class="row"><b>${fromUser ? 'From a file people give agents' : (w.readable_here ? 'Readable here' : 'Lives in')} · ${esc(w.connection)} · ${esc(w.table || w.tool || '')}</b></div>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div><div>${said}</div>${fromUser ? `<div class="mono hint">${esc(detail)}</div>` : ''}</div>`;
+    // how an agent reads it (the words of where_is), "Query these rows" when they are read here or a sample, and the rows
+    h += await readsHtml(w, d.name, { rows: 25 }) + colsBlock(d, w);
   } else if (sample) {
     // sample rows and no real source named yet
-    h += `<div class="card need"><b>Sample rows only</b><div>${esc(w.hint || '')}</div>${sampleLine}</div>` + await rowsTable(d.name);
+    h += `<div class="card need"><b>Sample rows only</b><div>${esc(w.hint || '')}</div>${sampleLine}</div>` + await readsHtml(w, d.name, { rows: 25 }) + colsBlock(d, w);
   } else {
     h += `<div class="card need"><b>No data bound yet</b><div>Agents can read the rules for ${esc(d.name)} but cannot check a real row. ${w.row_count ? `${w.row_count} inline rows are defined in the file.` : ''}</div></div>`;
   }
   h += `<h4 class="lg-h">${w.connection ? 'Change the binding' : 'Bind a table'}</h4><div class="stack-form"><label class="label" for="bind-conn">Connection</label><select id="bind-conn" ${ro()?'disabled':''}>${(O.sources||[]).map(s => `<option value="${esc(s.connection)}" ${w.connection===s.connection?'selected':''}>${esc(s.connection)} (${esc(s.kind)})</option>`).join('')}</select><label class="label" for="bind-table">Table</label><input id="bind-table" class="mono" value="${esc(w.table||'')}" placeholder="e.g. ${esc(snake(d.name))}s" ${ro()?'disabled':''}><label class="label" for="bind-key">Identified by</label><select id="bind-key" ${ro()?'disabled':''}>${d.properties.map(p => `<option value="${esc(p.name)}" ${(d.key===p.name)?'selected':''}>${esc(p.name)}</option>`).join('')}</select><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="patch({op:'set_source',type:${jq(d.name)},connection:$('bind-conn').value,table:$('bind-table').value,key:$('bind-key').value})">Save binding</button></div></div>`;
   return h;
+}
+// which column holds each field (where_is's field_columns): `Bag.bag_id ← brs.bags.bag_id`, a field read from a
+// column of another name marked, and the sample's column when it differs
+function colsBlock(d, w){
+  const fc = w.field_columns || (w.sample && w.sample.field_columns); if (!fc || !Object.keys(fc).length) return '';
+  const sc = w.field_columns && w.sample && w.sample.field_columns ? w.sample.field_columns : null;
+  const colOf = (at) => String(at).split(/→|\./).pop().trim();
+  const rows = Object.entries(fc).map(([f, at]) => { const diff = colOf(at) !== f; const s2 = sc && sc[f] && colOf(sc[f]) !== colOf(at) ? sc[f] : ''; return `<span class="mono">${esc(d.name)}.${esc(f)}</span><span><span class="mono">← ${esc(at)}</span>${diff ? ' <span class="diff small">named differently</span>' : ''}${s2 ? ` <span class="hint">sample: <span class="mono">${esc(s2)}</span></span>` : ''}</span>`; }).join('');
+  return `<h4 class="lg-h">Which column holds each field</h4><div class="hint">What an agent selects when it reads ${esc(d.name)}. A field with no <span class="mono">columns:</span> entry is read from the column of its own name.</div><div class="cols">${rows}</div>`;
 }
 function newTypeForm(extendsName){ const p = extendsName && ((O.types || []).find(t => t.name === extendsName) || DC[extendsName]); ui.newType = { name: '', domain: (p && p.domain) || ((O.manifest.domains || [])[0] || {}).name || '', desc: '', extends: extendsName || '', newArea: (O.manifest.domains || []).length ? null : '' }; if (route.screen !== 'entities') go('entities'); render(); }
 function newTypeHtml(){
@@ -5019,17 +5157,30 @@ async function runTool(){ let args = {}; try { args = JSON.parse($('tool-args').
 // --- data & sql ---
 async function renderData(v){
   TABLES = await api(B + '/api/tables').catch(() => null);
-  const sources = (O.sources||[]).map(s => `<span class="chip"><b>${esc(s.connection)}</b> · ${esc(s.kind)}</span>`).join('');
+  // each source, and for one read here whether its files loaded ("4 tables · 1,240 rows")
+  const loadedOf = (TABLES && TABLES.sources_loaded) || {};
+  const sources = (O.sources||[]).map(s => { const l = loadedOf[s.connection]; return `<span class="chip"><b>${esc(s.connection)}</b> · ${esc(s.kind)}${l ? ` · ${(l.missing || []).length ? icon('stop', 'sm') : icon('ok', 'sm')} ${esc(l.words)}` : ''}</span>`; }).join('');
   const tq = (LQ.tables || '').toLowerCase(), tabs = TABLES && !TABLES.error ? (TABLES.tables||[]).filter(n => !tq || String(n).toLowerCase().includes(tq)) : [], views = TABLES && !TABLES.error ? (TABLES.views||[]).filter(x => !tq || String(x.view).toLowerCase().includes(tq)) : [];
   const many = TABLES && !TABLES.error && (TABLES.tables||[]).length + (TABLES.views||[]).length > LIST_PAGE, tShown = tabs.slice(0, LIST_PAGE), vShown = views.slice(0, Math.max(0, LIST_PAGE - tShown.length)), hidden = tabs.length + views.length - tShown.length - vShown.length;
   const chips = TABLES && !TABLES.error ? (many ? lstBox('tables', 'Filter tables and views', { total: LIST_PAGE + 1 }) : '') + tShown.map(n => `<span class="chip pick" onclick="useSql('select * from ${n} limit 20')">${n}</span>`).join('') + vShown.map(x => `<span class="chip pick" title="${esc(x.sample || x.source)}" onclick="useSql('select * from &quot;${esc(x.view)}&quot; limit 20')">${esc(x.view)}${x.sample ? ' · sample' : ''}</span>`).join('') + (hidden > 0 ? `<span class="hint">+${grouped(hidden)} more: filter to find one</span>` : '') : '<span class="muted">SQL is unavailable in this build.</span>';
-  const skipped = TABLES ? Object.entries(TABLES.skipped||{}).map(([k, w]) => `<div class="hint">✗ <b>${esc(k)}</b>: ${esc(w)}</div>`).join('') + Object.entries(TABLES.not_readable||{}).map(([k, w]) => `<div class="hint">– <b>${esc(k)}</b>: ${esc(w)} is not read here</div>`).join('') : '';
+  // what is not read here: each with how an agent reads it instead (the same block as on Sources and an entity's Data tab)
+  const nr = TABLES ? Object.entries(TABLES.not_readable||{}) : [];
+  const skipped = TABLES ? Object.entries(TABLES.skipped||{}).map(([k, w]) => `<div class="hint">✗ <b>${esc(k)}</b>: ${esc(w)}</div>`).join('') + (nr.length ? `<details class="add-card"><summary class="small">${esc(plural(nr.length, 'entity or link', 'entities and links'))} not read here: an agent reads them with its own access</summary>${nr.slice(0, 300).map(([k, w]) => `<div class="hint row">– <b>${esc(k)}</b>: ${esc(w)}${k.includes('.') ? '' : ` <button class="small" onclick="sqlRecipe(this,${jq(k)})">How an agent reads it</button>`}</div>`).join('')}${nr.length > 300 ? `<div class="hint">and ${grouped(nr.length - 300)} more</div>` : ''}</details>` : '') : '';
   let out = '';
   // rows from a view over sample rows (format 3) are headed as samples, with where the real ones are
   const samples = ui.sqlOut && !ui.sqlOut.error && (ui.sqlOut.from_sample || []).length ? `<div class="card"><b>Sample rows, not the real system's</b>${ui.sqlOut.from_sample.map(n => `<div class="hint">${esc(n)}</div>`).join('')}<div class="hint">Use them to try a rule, never as the truth.</div></div>` : '';
   if (ui.sqlOut) { const r = ui.sqlOut; out = r.error ? `<div class="verdict fail">${esc(r.error)}</div>` : samples + `<div class="scroll-x"><table><tr>${r.columns.map(c => `<th title="${esc(c.type)}">${esc(c.name)}</th>`).join('')}</tr>${r.rows.map(row => `<tr>${r.columns.map(c => `<td class="mono">${row[c.name]===null||row[c.name]===undefined?'<span class="muted">∅</span>':esc(typeof row[c.name]==='object'?JSON.stringify(row[c.name]):row[c.name])}</td>`).join('')}</tr>`).join('')}</table></div><div class="hint">${r.row_count} row${r.row_count===1?'':'s'}${r.truncated?` (truncated at ${r.limit})`:''} · ${r.elapsed_ms} ms · DuckDB, read-only</div>`; }
   v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Data &amp; SQL', desc: `One SQL door across the ontology and every readable source. Read-only. The ontology is in <span class="mono">nodes, properties, edges, constraints, actions, sources</span>; every readable entity is a view named after it.` })}<div>${sources}</div><div>${chips}</div>${skipped}<textarea id="sql-in" class="autogrow mono" rows="4" spellcheck="false">${esc(ui.sql)}</textarea><div class="row"><button class="primary" onclick="runSql()">Run</button><span class="hint">⌘/Ctrl+Enter runs</span></div>${out}`);
   const t = $('sql-in'); t.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') runSql(); });
+  // arrived from "Query these rows" or "Open in Data & SQL": run what was put in the box
+  if (ui.sqlRun) { ui.sqlRun = false; runSql(); }
+}
+// on Data & SQL, an entity not read here: how an agent reads it, under its line
+async function sqlRecipe(btn, name){
+  const w = await api(B + '/api/where?name=' + encodeURIComponent(name)).catch(e => ({ error: String(e) }));
+  const box = document.createElement('div'); box.className = 'full-row';
+  box.innerHTML = w.error ? `<div class="hint">${esc(w.error)}</div>` : await readsHtml(w, name, {});
+  btn.replaceWith(box);
 }
 // a table's chip runs its own query (a view's name quoted: an entity may be called Order): put it in the box first, as runSql reads the box
 function useSql(q){ ui.sql = q; const t = $('sql-in'); if (t) t.value = q; runSql(); }

@@ -491,7 +491,7 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
         "actions": ont.actions.values().collect::<Vec<_>>(),
         // the guardrails each action's check runs, by id (the Graph's action card lists them)
         "action_rules": ont.actions.values().map(|a| (a.name.clone(), json!(ont.check_plan(a).runs.iter().map(|p| p.rule.id.clone()).collect::<Vec<_>>()))).collect::<serde_json::Map<String, Json>>(),
-        "sources": ont.sources.values().collect::<Vec<_>>(),
+        "sources": ont.sources.values().map(crate::sources::safe_json).collect::<Vec<_>>(),
         "glossary": ont.glossary,
         "metrics": ont.metrics.values().map(|m| metric_json(m, ont)).collect::<Vec<_>>(),
         "functions": ont.functions.values().collect::<Vec<_>>(),
@@ -2425,7 +2425,11 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         (Method::Get, "/api/describe") => {
             let name = params.get("name").cloned().unwrap_or_default();
             match ont.describe(&name) {
-                Some(j) => json_response(200, &j),
+                Some(mut j) => {
+                    // what only the rows and the proposals know, as MCP `describe` adds it (screen-gaps batch 3)
+                    crate::sources::describe_more(ont, &st.data(), &crate::proposals::list(&st.dir), &mut j);
+                    json_response(200, &j)
+                }
                 None => json_response(404, &json!({ "error": format!("nothing named {}", name) })),
             }
         }

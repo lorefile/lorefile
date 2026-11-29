@@ -28,6 +28,7 @@ mod rules;
 mod schema;
 mod serve;
 mod sheets;
+mod sources;
 mod spaces;
 mod trust;
 mod validate;
@@ -613,7 +614,18 @@ fn main() -> Result<()> {
         }
         Cmd::Summary => print!("{}", ont.summary_markdown()),
         Cmd::Describe { name } => match (ont.describe(&name), ont.describe_markdown(&name)) {
-            (Some(j), Some(md)) => {
+            (Some(mut j), Some(mut md)) => {
+                // a source's recipe and an entity's waiting proposals, as MCP `describe` adds them; whether a
+                // source's files loaded is `lorefile tables` here, so describe says what the files define
+                sources::describe_more(ont, &DataLayer::new(ont), &proposals::list(&ont.root), &mut j);
+                if let Some(o) = j.as_object_mut() {
+                    o.remove("loaded");
+                }
+                if j["kind"] == "source" {
+                    md = format!("```json\n{}\n```\n", serde_json::to_string_pretty(&j).unwrap_or_default());
+                } else if let Some(w) = j["waiting"].as_array().filter(|w| !w.is_empty()) {
+                    md.push_str(&format!("\n## Waiting for review\n\n{}\n", w.iter().map(|x| format!("- {} ({})", x["words"].as_str().unwrap_or(""), x["id"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")));
+                }
                 if cli.json { print_json(&j) } else { print!("{}", md) }
             }
             _ => {

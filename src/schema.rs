@@ -528,12 +528,38 @@ pub struct SourceDef {
     /// For file kinds: folder (relative to the ontology root) holding the tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Who answers for the system: a person or a team, written as owners are elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// How far its rows are the truth: `system_of_record`, `copy`, `feed` or `model_output`
+    /// (`SOURCE_AUTHORITY`). Another word is kept and warned about (W129).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
+    /// Who may see its rows: `public`, `internal`, `restricted` or `personal`
+    /// (`SOURCE_SENSITIVITY`). Another word is kept and warned about (W129).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitivity: Option<String>,
+    /// How long it keeps rows, in words: `90 days`, `7 years`, `until the flight closes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<String>,
     /// Everything else (account, database, host…). Secrets stay in env vars.
     #[serde(flatten)]
     pub config: IndexMap<String, Yaml>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
+
+/// A source's `authority:` words, each with how the page says it. Optional and not a format
+/// change: an older Lorefile reads these four fields as plain settings (`config`).
+pub const SOURCE_AUTHORITY: [(&str, &str); 4] = [
+    ("system_of_record", "System of record"),
+    ("copy", "A copy"),
+    ("feed", "A feed"),
+    ("model_output", "Model output"),
+];
+
+/// A source's `sensitivity:` words (`personal` as fields are tagged), each with the page's words.
+pub const SOURCE_SENSITIVITY: [(&str, &str); 4] = [("public", "Public"), ("internal", "Internal"), ("restricted", "Restricted"), ("personal", "Personal data")];
 
 /// `glossary.yaml`
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

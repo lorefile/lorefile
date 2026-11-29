@@ -269,7 +269,7 @@ pub fn first_answer(st: &Loaded, pending: usize) -> Json {
         "constraints": [],
         "constraint_files": constraint_files.iter().take(300).collect::<Vec<_>>(),
         "actions": [],
-        "sources": ont.sources.values().take(200).collect::<Vec<_>>(),
+        "sources": ont.sources.values().take(200).map(crate::sources::safe_json).collect::<Vec<_>>(),
         "glossary": [],
         "metrics": [],
         "functions": [],
@@ -396,6 +396,25 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
         }
         return Ok(j);
     }
+    // each source with what it holds, how much is reviewed, whether its files loaded, how an agent
+    // reads it and the rows to preview (screen-gaps batch 3)
+    if kind == "source" && !rows.is_empty() {
+        let data = st.data();
+        for r in rows.iter_mut() {
+            if let Some(s) = r["connection"].as_str().and_then(|c| ont.sources.get(c)) {
+                source_extra(ont, &data, s, r);
+            }
+        }
+    }
+    // an entity's page: the waiting proposals that touch it (screen-gaps batch 3)
+    if kind == "entity" && detail && !rows.is_empty() {
+        let all = crate::proposals::list(&st.dir);
+        for r in rows.iter_mut() {
+            if let Some(n) = r["name"].as_str().map(str::to_string) {
+                r["waiting"] = json!(crate::review::waiting_on(&all, &n));
+            }
+        }
+    }
     // each guardrail with the actions whose check runs it (or skips it, and why), or none
     if kind == "guardrail" && !rows.is_empty() {
         let by = ont.checked_by_all();
@@ -448,6 +467,52 @@ fn sort(ont: &Ontology, k: Listed, areas: &Areas, names: &mut Vec<String>, by: O
         }
         _ => {}
     }
+}
+
+/// How many of a source's holdings a list row carries; the rest come from `describe`.
+const HOLDS_SHOWN: usize = 8;
+
+/// What a source's row on the Sources screen shows besides its own fields: the first of what it
+/// holds and how many, how many of those bindings a person reviewed, whether its files loaded (a
+/// source read here), how an agent reads it (the first binding's recipe, in `where_is`'s words),
+/// and the rows to preview: its own when it is read here, else the first entity's sample rows.
+fn source_extra(ont: &Ontology, data: &crate::data::DataLayer, s: &crate::schema::SourceDef, r: &mut Json) {
+    let holds = crate::sources::holds(ont, s);
+    r["reach"] = json!(crate::sources::reach(s));
+    r["reviewed"] = crate::sources::reviewed(ont, &holds);
+    r["holds_count"] = json!(holds.len());
+    r["holds_words"] = json!(crate::sources::holds_words(&holds));
+    if let Some(l) = data.source_loaded(s) {
+        r["loaded"] = l;
+    }
+    // the first binding of an entity's real rows: how an agent reads it
+    if let Some(rc) = crate::sources::first_recipe(ont, s) {
+        r["recipe"] = rc;
+    }
+    // the rows a person can look at: the source's own when it is read here, else a sample's
+    let readable = crate::sources::readable_kind(&s.kind);
+    let pick = holds.iter().filter(|h| h["entity"].is_string()).find(|h| {
+        let Some(t) = h["entity"].as_str().and_then(|e| ont.types.get(e)) else { return false };
+        if readable {
+            // read through this source (a sample's entity, or one whose rows are here and not a sample's elsewhere)
+            t.rows_binding().map(|b| b.connection == s.connection).unwrap_or(false)
+        } else {
+            t.sample.as_ref().and_then(|sm| ont.sources.get(&sm.connection)).map(|x| crate::sources::readable_kind(&x.kind)).unwrap_or(false)
+        }
+    });
+    if let Some(t) = pick.and_then(|h| h["entity"].as_str()).and_then(|e| ont.types.get(e)) {
+        let b = t.rows_binding();
+        let sample = t.sample.is_some();
+        let mut pv = json!({ "entity": t.name, "sample": sample, "at": b.map(|b| format!("{}.{}", b.connection, b.table)).unwrap_or_default() });
+        if let Ok(rows) = data.instances(&t.name) {
+            pv["rows"] = json!(rows.len());
+        }
+        if let Some(q) = crate::data::view_query(&t.name) {
+            pv["sql"] = json!(q);
+        }
+        r["preview"] = pv;
+    }
+    r["holds"] = json!(holds.into_iter().take(HOLDS_SHOWN).collect::<Vec<_>>());
 }
 
 /// When an action's check runs a guardrail, in the page's words: "when an action links Order
@@ -518,7 +583,8 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
             // what it feeds as the real system, and what only takes its sample rows from it
             let s = ont.sources.get(name)?;
             let uses = ont.source_uses(s);
-            let mut j = json!(s);
+            // its settings by name, never a value (screen-gaps batch 3)
+            let mut j = crate::sources::safe_json(s);
             j["used"] = json!(uses.words());
             j["used_count"] = json!(uses.feeds.len());
             j["used_by"] = json!(uses.feeds.iter().take(30).collect::<Vec<_>>());

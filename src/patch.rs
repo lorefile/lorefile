@@ -280,7 +280,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_constraint" => (&["applies_to", "name", "rule"], &["id", "severity", "rationale", "owner", "file"]),
         "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "side_effects", "tags", "file"]),
         "set_source" => (&["type", "connection"], &["table", "tool", "params", "key", "columns"]),
-        "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url"]),
+        "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url", "owner", "authority", "sensitivity", "retention"]),
+        "set_source_info" => (&["connection"], &["owner", "authority", "sensitivity", "retention"]),
         "add_term" => (&["term", "means"], &["description", "file"]),
         "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "sql", "owner", "caveats", "basis", "variants", "file"]),
         "set_metric" => (&["metric"], &["owner", "description", "caveats", "grain", "basis"]),
@@ -702,6 +703,56 @@ fn set_line(text: &str, list: &str, id_key: &str, id: &str, fld: &str, value: &s
         out.push('\n');
     }
     Some(out)
+}
+
+/// The `owner`, `authority`, `sensitivity` and `retention` an op gives, checked: an owner is a
+/// name, an authority and a sensitivity are one of the format's words (`System of record` is taken
+/// as `system_of_record`), a retention is a short phrase. An empty value is kept (it removes one).
+fn source_info(body: &Json) -> Result<Vec<(&'static str, String)>, String> {
+    let mut out = Vec::new();
+    for k in ["owner", "authority", "sensitivity", "retention"] {
+        let Some(v) = body.get(k) else { continue };
+        let v = v.as_str().ok_or_else(|| format!("`{}` is text", k))?.split_whitespace().collect::<Vec<_>>().join(" ");
+        let v = if v.is_empty() {
+            v
+        } else {
+            match k {
+                "owner" => crate::people::owner_ok(&v)?,
+                "authority" => crate::sources::authority_of(&v).map(|x| x.0.to_string()).ok_or_else(|| format!("authority is one of system_of_record, copy, feed, model_output (not `{}`)", v))?,
+                "sensitivity" => crate::sources::sensitivity_of(&v).map(|x| x.0.to_string()).ok_or_else(|| format!("sensitivity is one of public, internal, restricted, personal (not `{}`)", v))?,
+                _ => {
+                    if v.chars().count() > 80 {
+                        return Err("retention is a short phrase, like `90 days` (80 characters at most)".into());
+                    }
+                    v
+                }
+            }
+        };
+        out.push((k, v));
+    }
+    Ok(out)
+}
+
+/// A source file's text with one of its fields set (or removed when empty): the line where it can
+/// be, keeping the file's comments, else through the mapping.
+fn set_source_line(text: &str, connection: &str, fld: &str, value: &str) -> Result<String, String> {
+    let says = |t: &str| -> Option<String> {
+        let mut doc: Yaml = serde_yaml::from_str(t).ok()?;
+        find_item(&mut doc, "sources", "connection", connection).map(|m| m.get(key(fld)).and_then(|v| v.as_str()).unwrap_or("").to_string())
+    };
+    if let Some(t) = set_line(text, "sources", "connection", connection, fld, value, false) {
+        if says(&t).as_deref() == Some(value) {
+            return Ok(t);
+        }
+    }
+    let mut doc: Yaml = serde_yaml::from_str(text).map_err(|e| format!("the file does not parse: {}", e))?;
+    let m = find_item(&mut doc, "sources", "connection", connection).ok_or_else(|| format!("could not find the source `{}` in its file", connection))?;
+    if value.is_empty() {
+        m.remove(key(fld));
+    } else {
+        insert_after(m, "description", fld, Yaml::String(value.to_string()));
+    }
+    serde_yaml::to_string(&doc).map_err(|e| e.to_string())
 }
 
 /// `set_line` for `owner:`, a new line at the item's end.
@@ -1514,6 +1565,12 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
                 m.insert(key("server"), Yaml::String(server.to_string()));
             }
             m.insert(key("description"), Yaml::String(field(body, "description").to_string()));
+            // who owns it, how far its rows are the truth, who may see them, how long they are kept
+            for (k, v) in source_info(body)? {
+                if !v.is_empty() {
+                    m.insert(key(k), Yaml::String(v));
+                }
+            }
             for k in ["path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url"] {
                 let v = field(body, k);
                 if !v.is_empty() {
@@ -1989,6 +2046,34 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             let how = match kind { "mcp" => format!("tool {} on {}", tool, server), "http" => url.to_string(), _ => "done by a person".to_string() };
             Ok(Patch { file: rel, text, kind: "function".into(), name: name.clone(), summary: format!("added function {} ({})", name, how) })
         }
+        "set_source_info" => {
+            // a source's owner, authority, sensitivity and retention (screen-gaps batch 3); an empty one goes
+            let connection = field(body, "connection").to_string();
+            let s = ont.sources.get(&connection).ok_or_else(|| {
+                let near = crate::ontology::nearest(&connection, ont.sources.keys().map(|k| k.as_str()), 5);
+                format!("no source named `{}`{}", connection, if near.is_empty() { String::new() } else { format!("; nearest: {}", near.join(", ")) })
+            })?;
+            let set = source_info(body)?;
+            if set.is_empty() {
+                return Err("set_source_info needs at least one of owner, authority, sensitivity, retention (an empty one removes it)".into());
+            }
+            let mut text = ws.read(&s.file)?;
+            let mut said = Vec::new();
+            for (k, v) in &set {
+                text = set_source_line(&text, &connection, k, v)?;
+                said.push(if v.is_empty() { format!("no {}", k) } else { format!("{} {}", k, v) });
+            }
+            Ok(Patch { file: s.file.clone(), text, kind: "source".into(), name: connection.clone(), summary: format!("set {} on the source {}", said.join(", "), connection) })
+        }
+        "set_owner" if matches!(field(body, "kind"), "source") => {
+            let connection = field(body, "name").to_string();
+            let s = ont.sources.get(&connection).ok_or_else(|| format!("no source named `{}`", connection))?;
+            let given = body.get("owner").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let owner = if given.is_empty() { String::new() } else { crate::people::owner_ok(&given)? };
+            let text = set_source_line(&ws.read(&s.file)?, &connection, "owner", &owner)?;
+            let summary = if owner.is_empty() { format!("removed the owner of source {}", connection) } else { format!("made {} the owner of source {}", crate::people::shown(&owner), connection) };
+            Ok(Patch { file: s.file.clone(), text, kind: "source".into(), name: connection, summary })
+        }
         "set_owner" => {
             // who owns an entity, metric, function or guardrail (decision 8): one line where it can be
             let kind = field(body, "kind");
@@ -2011,7 +2096,7 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
                     let c = ont.constraint(&name).ok_or_else(|| format!("no guardrail with id `{}`", name))?;
                     (c.file.clone(), "constraints", "id", "constraint", c.id.clone())
                 }
-                other => return Err(format!("set_owner's kind is entity, metric, function or guardrail, not `{}`", other)),
+                other => return Err(format!("set_owner's kind is entity, metric, function, guardrail or source, not `{}`", other)),
             };
             // a name already in the space (an existing team address included) is used as written;
             // a new one must pass the owner name rule
@@ -2102,7 +2187,7 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             Ok(ps.remove(0))
         }
         "record_check" => Err("record_check reports a check, it changes no file; send it on its own, not in `ops`".into()),
-        other => Err(format!("unknown op `{}`; one of add_type, add_property, set_type_description, set_metric, set_owner, add_area, rename_area, describe_area, move_to_area, order_areas, delete_area, set_property_description, add_relationship, set_relationship_description, add_constraint, set_source, add_source, add_term, add_metric, add_function, add_skip, remove_skip, record_check", other)),
+        other => Err(format!("unknown op `{}`; one of add_type, add_property, set_type_description, set_metric, set_owner, set_source_info, add_area, rename_area, describe_area, move_to_area, order_areas, delete_area, set_property_description, add_relationship, set_relationship_description, add_constraint, set_source, add_source, add_term, add_metric, add_function, add_skip, remove_skip, record_check", other)),
     }
 }
 
