@@ -16,8 +16,8 @@ constraints:
 
   - id: QS-001
     name: Minimum delivery performance to qualify
-    applies_to: Supplier
-    rule: on_time_rate >= 0.85
+    applies_to: qualify_supplier
+    rule: supplier.on_time_rate >= 0.85
     severity: block
     rationale: Below 85% on-time we do not qualify suppliers for new parts; fix delivery first.
     owner: quality@acme.example

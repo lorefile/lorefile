@@ -209,7 +209,11 @@ fn json_ld_n_triples_and_rdf_xml_carry_the_same_graph() {
     assert!(turtle.contains(":Order.placed_by a owl:ObjectProperty , owl:FunctionalProperty"), "a many-to-one link is functional");
     assert!(turtle.contains("skos:altLabel \"basket\""), "glossary words are SKOS alternative labels");
     assert!(turtle.contains(":EC-001 a sh:NodeShape") && turtle.contains("sh:deactivated true") && turtle.contains("lorefile:action :cancel_order"), "a guardrail an action checks is a switched-off SHACL shape naming the action");
-    assert!(turtle.contains("sh:in ( \"placed\" \"paid\" \"packing\" )"), "a simple rule has its native SHACL form");
+    // EC-001 is a condition for cancelling, written on cancel_order: it travels as CEL. A simple
+    // rule on an entity (INV-001, "Inventory cannot go negative") has its native SHACL form.
+    let shape = |id: &str| turtle.split("\n\n").find(|b| b.contains(&format!(":{} a sh:NodeShape", id))).unwrap_or("").to_string();
+    assert!(shape("EC-001").contains("lorefile:celOnly true") && shape("EC-001").contains("lorefile:appliesTo \"cancel_order\""), "a rule on an action is carried as CEL: {}", shape("EC-001"));
+    assert!(shape("INV-001").contains("sh:path :Inventory.on_hand") && shape("INV-001").contains("sh:minInclusive 0"), "a simple rule has its native SHACL form: {}", shape("INV-001"));
     for ext in ["jsonld", "nt", "rdf"] {
         let f = work.join(format!("space.{}", ext));
         export(&space, &f);

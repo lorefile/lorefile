@@ -6,12 +6,7 @@ description: >
 inputs:
   opportunity: Opportunity
   proposal: Proposal
-checks: [CW-001, CW-002, CW-005]
-skips:
-  - id: PD-004
-    reason: "A deal a partner registered closes too; only registering it needs no partner yet."
-  - id: PD-005
-    reason: "Deals close after Proposal; it says when a partner may register a deal."
+checks: [CW-002]
 requires_approval_from: Sales Ops; Finance above $500k
 side_effects: Sets the stage to Closed Won, books the amount against the rep's quota, opens the onboarding project, triggers the partner fee if sourced.
 tags: [pipeline]

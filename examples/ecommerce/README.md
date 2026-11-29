@@ -71,8 +71,8 @@ ORD-1012 is a $2,450 first order. The promotion itself is fine; the order trips 
   ok   PR-002   Promotion must be live — holds for promotion=PROMO-SPRING15
   ok   PR-003   Promotion valid on the order date — holds for order=ORD-1012, promotion=PROMO-SPRING15
   ok   PR-005   First-order codes only on first orders — holds for order=ORD-1012, promotion=PROMO-SPRING15
-  ok   PR-006   Promotions apply to unpaid orders only — holds for order=ORD-1012
- warn  EC-003   Large first orders need fraud review — violated for order=ORD-1012
+  ok   PR-006   Promotions apply to unpaid orders only — holds for order=ORD-1012, promotion=PROMO-SPRING15
+ warn  EC-003   Large first orders need fraud review — violated for order=ORD-1012, promotion=PROMO-SPRING15
          why: A first order above $2,000 is the classic card-testing and refund-fraud pattern. Risk reviews it before any discount or refund is applied.
 
   ok   PR-007   Promotion budget nearly used up — holds for promotion=PROMO-SPRING15
@@ -110,12 +110,12 @@ Refunding ORD-1007 needs the card it was paid with. PaymentMethod lives in the p
  FAIL  PM-002   Payment method must be active — could not evaluate for payment_method=PM-88213
          error: Undeclared reference to 'status'
          why: Refunds to expired or removed cards bounce; Support issues store credit or asks for a new card.
-  ok   EC-004   Refunds need a paid order — holds for order=ORD-1007
+  ok   EC-004   Refunds need a paid order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
   ok   PM-001   Refund to the original payment method — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
   ok   RT-001   30-day return window — holds for rma=RET-501
   ok   RT-002   Return must be received before refunding — holds for rma=RET-501
   ok   RT-004   Return must belong to the order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007
+  ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
   ok   RT-003   Opened changed-mind returns get store credit — holds for rma=RET-501
 approval: Support Lead above $500; Risk if the customer is fraud-flagged
 note: `payment_method` = PM-88213 could not be loaded (PaymentMethod data is not readable here); fetch the row with your own connector and pass it inline, e.g. {"kind": "card", "status": "active"}
@@ -165,13 +165,13 @@ The agent fetches the row with its own BigQuery connector and passes it inline:
 
 ```
 ✓ refund_order may proceed: all 8 rules hold.
-  ok   EC-004   Refunds need a paid order — holds for order=ORD-1007
+  ok   EC-004   Refunds need a paid order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
   ok   PM-001   Refund to the original payment method — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
   ok   PM-002   Payment method must be active — holds for payment_method=PM-88213
   ok   RT-001   30-day return window — holds for rma=RET-501
   ok   RT-002   Return must be received before refunding — holds for rma=RET-501
   ok   RT-004   Return must belong to the order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007
+  ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
   ok   RT-003   Opened changed-mind returns get store credit — holds for rma=RET-501
 approval: Support Lead above $500; Risk if the customer is fraud-flagged
 ```

@@ -10,9 +10,6 @@ inputs:
   campaign: Campaign
   readout: Readout
 checks: [GA-002, GA-003, GA-005, GA-006, GA-007, GA-011]
-skips:
-  - id: GA-012
-    reason: "A read changes nothing; a running experiment freezes changes, not reads."
 requires_approval_from: none
 side_effects: None. Read-only.
 tags: [read, analysis]

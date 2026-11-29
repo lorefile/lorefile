@@ -1,8 +1,8 @@
 constraints:
   - id: CW-001
     name: Closed-won needs a signed order form
-    applies_to: Opportunity
-    rule: order_form_signed == true
+    applies_to: close_won
+    rule: opportunity.order_form_signed == true
     severity: block
     rationale: Revenue recognition and commission both start from the countersigned order form; a verbal yes is not a booking.
     owner: finance@meridian.example
@@ -34,8 +34,8 @@ constraints:
 
   - id: CW-005
     name: Closed-won needs a named economic buyer
-    applies_to: Opportunity
-    rule: economic_buyer_contact_id != null && economic_buyer_contact_id != ""
+    applies_to: close_won
+    rule: opportunity.economic_buyer_contact_id != null && opportunity.economic_buyer_contact_id != ""
     severity: block
     rationale: Every won deal records who owned the budget; it is the first thing Customer Success asks for.
     owner: sales-ops@meridian.example
@@ -66,16 +66,16 @@ constraints:
 
   - id: PD-004
     name: One partner per deal
-    applies_to: Opportunity
-    rule: partner_id == null || partner_id == ""
+    applies_to: register_partner_deal
+    rule: opportunity.partner_id == null || opportunity.partner_id == ""
     severity: block
     rationale: Two partners claiming one deal is a fee dispute; Channel resolves conflicts before anything is registered.
     owner: channel@meridian.example
 
   - id: PD-005
     name: Register before Proposal
-    applies_to: Opportunity
-    rule: stage_id in ["ST-01", "ST-02", "ST-03"]
+    applies_to: register_partner_deal
+    rule: opportunity.stage_id in ["ST-01", "ST-02", "ST-03"]
     severity: block
     rationale: A partner registering a deal that is already at Proposal did not source it; late registrations are influence, not sourcing.
     owner: channel@meridian.example
