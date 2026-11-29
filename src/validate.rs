@@ -301,6 +301,11 @@ pub fn validate(ont: &Ontology) -> Report {
             r.err_on("E011", &s.file, ("source", &s.connection), format!("source `{}` is `kind: mcp` but has no `server` (the MCP server name agents call)", s.connection));
         }
     }
+    // its authority, sensitivity and owner as the format knows them (W129), and no setting that
+    // could be a secret (W130)
+    for (code, file, conn, msg) in crate::sources::warnings(ont) {
+        r.warn_on(code, &file, ("source", &conn), msg);
+    }
 
     // relationships
     for rel in &ont.relationships {

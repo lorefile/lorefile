@@ -1459,6 +1459,10 @@ pub fn list_rows(full: &Json, ont: &Ontology, marks: Option<&Marks>, show: Optio
             if let Some(w) = e.get("waiting") {
                 j["waiting"] = w.clone();
             }
+            // rows read here open in Data & SQL from the List (screen-gaps batch 3)
+            if let Some(q) = e["name"].as_str().and_then(|n| crate::data::query_for(ont, n)) {
+                j["query"] = q;
+            }
             rows.push(j);
         }
     }

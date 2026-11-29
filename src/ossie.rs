@@ -938,7 +938,8 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
     insert_if(&mut manifest, "namespace", json!(ont.manifest.namespace));
     insert_if(&mut manifest, "prefixes", to_json(&ont.manifest.prefixes)?);
     insert_if(&mut root_ext, "manifest", Json::Object(manifest));
-    insert_if(&mut root_ext, "sources", Json::Array(ont.sources.values().map(to_json).collect::<Result<_>>()?));
+    // a setting's value that could be a secret never leaves in an export (screen-gaps batch 3)
+    insert_if(&mut root_ext, "sources", Json::Array(ont.sources.values().map(|s| to_json(s).map(|mut j| { for (k, v) in crate::sources::safe_config(s) { j[k] = v; } j })).collect::<Result<_>>()?));
     insert_if(&mut root_ext, "entities", Json::Array(ont.types.values().filter(|t| !dataset_names.contains(&t.name)).map(type_json).collect::<Result<_>>()?));
     let standalone: Vec<Json> = ont
         .relationships

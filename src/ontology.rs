@@ -1319,6 +1319,14 @@ impl Ontology {
             .collect()
     }
 
+    /// The metrics that count an entity and the functions that take it, give it or write it back:
+    /// what `list(kind="metric" | "function", about=…)` gives, for an entity's "Used in".
+    pub fn used_in(&self, type_name: &str) -> (Vec<String>, Vec<String>) {
+        let metrics = self.metrics.keys().filter(|m| self.entities_of(Listed::Metric, m).iter().any(|e| e == type_name)).cloned().collect();
+        let functions = self.functions.keys().filter(|f| self.entities_of(Listed::Function, f).iter().any(|e| e == type_name)).cloned().collect();
+        (metrics, functions)
+    }
+
     // ---------- graph ----------
 
     pub fn neighbors(&self, name: &str, depth: usize) -> Option<Subgraph> {
@@ -1607,7 +1615,9 @@ impl Ontology {
             crate::people::describe_owner(self, &mut j, &m.owner);
             return Some(j);
         }
-        if let Some(t) = self.type_(name) {
+        // a source named exactly this beats an also-called word for an entity (`brs` the source, not
+        // the word "BRS" for LoadAuthorisation); an entity of exactly this name still wins
+        if let Some(t) = self.type_(name).filter(|t| t.name == name || !self.sources.contains_key(name)) {
             let props: Vec<Json> = t
                 .properties
                 .iter()
@@ -1655,6 +1665,7 @@ impl Ontology {
                 })
                 .collect();
             let acts: Vec<String> = self.actions_involving(&t.name).iter().map(|a| a.name.clone()).collect();
+            let (metrics_of, functions_of) = self.used_in(&t.name);
             let mut j = json!({
                 "kind": "type",
                 "name": t.name,
@@ -1668,6 +1679,8 @@ impl Ontology {
                 "incoming": inc,
                 "constraints": cons,
                 "actions": acts,
+                "metrics": metrics_of,
+                "functions": functions_of,
                 "owner": t.owner,
                 "tags": t.tags,
                 "file": t.file,
@@ -1789,9 +1802,9 @@ impl Ontology {
             return Some(j);
         }
         if let Some(s) = self.sources.get(name) {
+            // its settings by name only (never a value), what it holds, how much of it is reviewed
             let uses = self.source_uses(s);
-            let mut j = serde_json::to_value(s).unwrap_or(Json::Null);
-            j["kind"] = json!("source");
+            let mut j = crate::sources::describe(self, s);
             j["iri"] = json!(self.iri_source(&s.connection));
             j["used"] = json!(uses.words());
             j["used_by"] = json!(uses.feeds);
@@ -1928,6 +1941,11 @@ impl Ontology {
                 if let Some(acts) = j["actions"].as_array() {
                     if !acts.is_empty() {
                         md.push_str(&format!("\n## Actions\n\n{}\n", acts.iter().map(|a| format!("- {}", a.as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")));
+                    }
+                }
+                for (key, head) in [("metrics", "Metrics that count it"), ("functions", "Functions that use it")] {
+                    if let Some(v) = j[key].as_array().filter(|v| !v.is_empty()) {
+                        md.push_str(&format!("\n## {}\n\n{}\n", head, v.iter().map(|a| format!("- {}", a.as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")));
                     }
                 }
                 if j.get("source").is_some() && !j["source"].is_null() {
@@ -2724,6 +2742,7 @@ impl Ontology {
                 Listed::Guardrail => self.constraint(name).map(|c| c.owner.as_str()),
                 Listed::Metric => self.metrics.get(name).map(|x| x.owner.as_str()),
                 Listed::Function => self.functions.get(name).map(|x| x.owner.as_str()),
+                Listed::Source => self.sources.get(name).map(|x| x.owner.as_deref().unwrap_or("")),
                 _ => None,
             };
             if !owner.map(|w| w.to_lowercase().contains(o.as_str())).unwrap_or(false) {
@@ -2738,7 +2757,7 @@ impl Ontology {
                 Listed::Action => self.action(name).map(|a| format!("{} {}", a.name, a.description)),
                 Listed::Metric => self.metrics.get(name).map(|x| format!("{} {}", x.name, x.description)),
                 Listed::Function => self.functions.get(name).map(|x| format!("{} {}", x.name, x.description)),
-                Listed::Source => self.sources.get(name).map(|s| format!("{} {} {}", s.connection, s.kind, s.description)),
+                Listed::Source => self.sources.get(name).map(|s| format!("{} {} {} {}", s.connection, s.kind, s.description, crate::sources::facts_words(s).unwrap_or_default())),
                 Listed::Word => self.glossary.iter().find(|g| g.term == name).map(|g| format!("{} {} {}", g.term, g.means, g.description)),
                 Listed::Area => Some(format!("{} {}", name, self.area_description(name).unwrap_or(""))),
             };
@@ -2805,7 +2824,7 @@ impl Ontology {
                     None => format!("- {}", n),
                 },
                 Listed::Source => match self.sources.get(n) {
-                    Some(s) => format!("- {} ({}): {}", s.connection, s.kind, truncate(&s.description, 100)),
+                    Some(s) => format!("- {} ({}): {}{}", s.connection, s.kind, truncate(&s.description, 100), crate::sources::facts_words(s).map(|f| format!(" [{}]", f)).unwrap_or_default()),
                     None => format!("- {}", n),
                 },
                 Listed::Word => match self.glossary.iter().find(|g| &g.term == n) {
@@ -3124,8 +3143,8 @@ impl Matcher {
         if self.severity.is_some() && kind != Listed::Guardrail {
             return Err(format!("severity applies to guardrails, not to {}", kind.plural()));
         }
-        if self.owner.is_some() && !matches!(kind, Listed::Entity | Listed::Guardrail | Listed::Metric | Listed::Function) {
-            return Err(format!("owner applies to entities, guardrails, metrics and functions, not to {}", kind.plural()));
+        if self.owner.is_some() && !matches!(kind, Listed::Entity | Listed::Guardrail | Listed::Metric | Listed::Function | Listed::Source) {
+            return Err(format!("owner applies to entities, guardrails, metrics, functions and sources, not to {}", kind.plural()));
         }
         if self.kind_of.is_some() && kind == Listed::Area {
             return Err("kind_of applies to every kind but areas".into());

@@ -193,11 +193,11 @@ fn tool_list() -> Json {
         },
         {
             "name": "describe",
-            "description": "Full detail of one item: an entity (fields, links, guardrails, source, actions), a link, an action (inputs, effects, every guardrail its check runs and why, what it skips and why, approval), a guardrail (with `checked_by`: the actions whose check runs it, or none), a metric (what counts and the recipe for where the number comes from), a function (what an agent can run: inputs, outputs, which tool), or a source. Accepts also-called words like 'vendor'.",
+            "description": "Full detail of one item: an entity (fields, links, guardrails, source, actions), a link, an action (inputs, effects, every guardrail its check runs and why, what it skips and why, approval), a guardrail (with `checked_by`: the actions whose check runs it, or none), a metric (what counts and the recipe for where the number comes from), a function (what an agent can run: inputs, outputs, which tool), or a source (what it holds: each table or tool and the entity it feeds, its key and grade; how many bindings a person reviewed; owner, authority, sensitivity, retention; settings by name, never a value; whether its files loaded; how an agent reads it). An entity also lists the metrics and functions that use it, and the waiting proposals that touch it. Accepts also-called words like 'vendor'.",
             "inputSchema": { "type": "object", "properties": {
                 "name": { "type": "string", "description": "Exact name, e.g. 'Supplier', 'supplies', 'switch_supplier', 'SC-041'" },
-                "offset": { "type": "integer", "description": "An entity with many links shows 30, most linked first: skip this many for the next page" },
-                "limit": { "type": "integer", "description": "How many links a page shows (30)" }
+                "offset": { "type": "integer", "description": "An entity with many links shows 30, most linked first, and a source what it holds 50 at a time: skip this many for the next page" },
+                "limit": { "type": "integer", "description": "How many links (30) or a source's holdings (50) a page shows" }
             }, "required": ["name"] }
         },
         {
@@ -239,7 +239,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "where_is",
-            "description": "Where a type's rows live: connection, kind (csv, parquet, duckdb, postgres, s3, snowflake, mcp…), table, key column, column mapping, and whether it is readable here. Readable kinds can be read with `instances` or joined in SQL with `query`. For `kind: mcp` the answer names the server, tool and params to call on another MCP server; for the rest, use your own connector.",
+            "description": "Where a type's rows live: connection, kind (csv, parquet, duckdb, postgres, s3, snowflake, mcp…), table, key column, column mapping (`field_columns`: which column holds each field), how to read them (`recipe`: the query, tool call or system to use, in the words the web page shows), and whether it is readable here. Readable kinds can be read with `instances` or joined in SQL with `query`. For `kind: mcp` the answer names the server, tool and params to call on another MCP server; for the rest, use your own connector.",
             "inputSchema": { "type": "object", "properties": {
                 "type": { "type": "string" }
             }, "required": ["type"] }
@@ -272,7 +272,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "tables",
-            "description": "What `query` can see: the ontology tables, one row per data view (type or relationship → view name and where it reads from), and any binding that could not be attached and why.",
+            "description": "What `query` can see: the ontology tables, one row per data view (type or relationship → view name and where it reads from), any binding that could not be attached and why, and for each source read here whether its files loaded (`sources_loaded`: tables, rows, and the ones not found).",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -287,7 +287,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "propose_patch",
-            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description} · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from, side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental, variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp…), server (for mcp), description, project, dataset, path} · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists.",
+            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description} · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from, side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental, variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention} · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\")}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept; an empty one removes it · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists.",
             "inputSchema": { "type": "object", "properties": {
                 "op": { "type": "string", "enum": ["add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check"] },
                 "ops": { "type": "array", "description": "Several ops as one change, in the order they depend on each other; each item has the same fields as a single call", "items": { "type": "object", "additionalProperties": true } },
@@ -776,6 +776,32 @@ impl<'a> Server<'a> {
     /// `describe` of an entity whose answer would pass the ceiling, or that was asked for a page:
     /// its fields in full, then a page of its links (30 unless `limit` says), most linked first,
     /// with counts by area; at most 30 guardrails and actions. A later page has the links only.
+    /// `describe` of a source: what it holds 50 lines a page (fewer when they do not fit), with
+    /// the call for the next page.
+    fn source_page(&self, j: &Json, args: &Json) -> String {
+        let all = j["holds"].as_array().cloned().unwrap_or_default();
+        let offset = Self::arg_usize(args, "offset").unwrap_or(0);
+        let mut limit = Self::arg_usize(args, "limit").unwrap_or(50).max(1);
+        loop {
+            let page: Vec<Json> = all.iter().skip(offset).take(limit).cloned().collect();
+            let shown = page.len();
+            let mut out = j.clone();
+            out["holds"] = json!(page);
+            if offset > 0 || offset + shown < all.len() {
+                out["holds_total"] = json!(all.len());
+                out["holds_offset"] = json!(offset);
+            }
+            if offset + shown < all.len() {
+                out["more"] = json!(format!("… {} more of what it holds. Next: {}", all.len() - offset - shown, self.next_call("describe", &Self::with_limit(args, limit, 50), offset + shown)));
+            }
+            let text = Self::pretty(&out);
+            if text.len() <= CEILING || limit == 1 {
+                return text;
+            }
+            limit = (limit * CEILING / text.len()).clamp(1, limit - 1);
+        }
+    }
+
     fn describe_page(&self, j: &Json, args: &Json, limit: usize) -> Json {
         let ont = self.ont;
         let offset = Self::arg_usize(args, "offset").unwrap_or(0);
@@ -816,14 +842,15 @@ impl<'a> Server<'a> {
                         out.insert(k.clone(), json!(ins));
                         out.insert("links".into(), links.clone());
                     }
-                    "constraints" | "actions" if v.as_array().map(|a| a.len() > 30).unwrap_or(false) => {
+                    "constraints" | "actions" | "metrics" | "functions" if v.as_array().map(|a| a.len() > 30).unwrap_or(false) => {
                         let a = v.as_array().cloned().unwrap_or_default();
                         out.insert(k.clone(), json!(a[..30]));
                         out.insert(format!("{}_total", k), json!(a.len()));
-                        more.push(if k == "constraints" {
-                            format!("… {} more guardrails: {}", a.len() - 30, self.next_call("constraints_for", &named, 30))
-                        } else {
-                            format!("… {} more actions: {}", a.len() - 30, self.next_call("list", &json!({ "kind": "action", "about": name }), 30))
+                        more.push(match k.as_str() {
+                            "constraints" => format!("… {} more guardrails: {}", a.len() - 30, self.next_call("constraints_for", &named, 30)),
+                            "actions" => format!("… {} more actions: {}", a.len() - 30, self.next_call("list", &json!({ "kind": "action", "about": name }), 30)),
+                            "metrics" => format!("… {} more metrics: {}", a.len() - 30, self.next_call("list", &json!({ "kind": "metric", "about": name }), 30)),
+                            _ => format!("… {} more functions: {}", a.len() - 30, self.next_call("list", &json!({ "kind": "function", "about": name }), 30)),
                         });
                     }
                     _ => {
@@ -1044,7 +1071,12 @@ impl<'a> Server<'a> {
                 let n = Self::arg_str(args, &["name", "type"]).unwrap_or_default();
                 let paged = Self::given(args, "offset") || Self::given(args, "limit");
                 match ont.describe(&n) {
-                    Some(j) => {
+                    Some(mut j) => {
+                        // a source's files loaded and recipe, an entity's waiting proposals (screen-gaps batch 3)
+                        crate::sources::describe_more(ont, &self.data, &crate::proposals::list(&ont.root), &mut j);
+                        if j["kind"] == "source" {
+                            return Self::text(self.source_page(&j, args), false);
+                        }
                         let text = Self::pretty(&j);
                         if j["kind"] == "type" && (paged || text.len() > CEILING) {
                             // a page of links that fits: fewer links when long names or descriptions take the room

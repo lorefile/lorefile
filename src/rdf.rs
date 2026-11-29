@@ -843,7 +843,19 @@ pub fn export(ont: &Ontology) -> Graph {
         b.add(rdf_type.clone(), iri_o(&v(LF, "Source")));
         b.add(v(RDFS, "label"), lit(&s.connection));
         b.text(v(RDFS, "comment"), &s.description);
-        b.add(v(LF, "definition"), json_lit(&definition(s)));
+        // a setting's value that could be a secret never leaves in an export (screen-gaps batch 3)
+        let mut def = definition(s);
+        for (k, val) in crate::sources::safe_config(s) {
+            def[k] = val;
+        }
+        b.add(v(LF, "definition"), json_lit(&def));
+        // who owns it, how far its rows are the truth, who may see them, how long they are kept
+        // (screen-gaps batch 3): plain literals beside the definition, which carries them back
+        for (k, val) in [("owner", &s.owner), ("authority", &s.authority), ("sensitivity", &s.sensitivity), ("retention", &s.retention)] {
+            if let Some(x) = val.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+                b.text(v(LF, k), x);
+            }
+        }
         b.add(v(LF, "file"), lit(&s.file));
         b.add(v(LF, "order"), int(i as i64));
         blocks.push(b);

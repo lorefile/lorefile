@@ -644,8 +644,15 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
                 diffs.extend(diff_text("kind", &words::source_sentence(&b.kind, b.server.as_deref()), &sentence));
                 diffs.extend(diff_text("description", &b.description, &s.description));
                 diffs.extend(diff_text("path", b.path.as_deref().unwrap_or(""), s.path.as_deref().unwrap_or("")));
+                diffs.extend(diff_text("server", b.server.as_deref().unwrap_or(""), s.server.as_deref().unwrap_or("")));
+                diffs.extend(diff_text("owner", b.owner.as_deref().unwrap_or(""), s.owner.as_deref().unwrap_or("")));
+                diffs.extend(diff_text("authority", b.authority.as_deref().unwrap_or(""), s.authority.as_deref().unwrap_or("")));
+                diffs.extend(diff_text("sensitivity", b.sensitivity.as_deref().unwrap_or(""), s.sensitivity.as_deref().unwrap_or("")));
+                diffs.extend(diff_text("retention", b.retention.as_deref().unwrap_or(""), s.retention.as_deref().unwrap_or("")));
                 if !same(&b.config, &s.config) {
-                    diffs.push(json!({ "what": "settings", "before": serde_json::to_string(&b.config).unwrap_or_default(), "after": serde_json::to_string(&s.config).unwrap_or_default() }));
+                    // a value that could be a secret is never shown, not even in a review
+                    let shown = |x: &crate::schema::SourceDef| serde_json::to_string(&crate::sources::safe_config(x)).unwrap_or_default();
+                    diffs.push(json!({ "what": "settings", "before": shown(b), "after": shown(s) }));
                 }
                 let graded: Vec<String> = before
                     .types
@@ -1550,9 +1557,9 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 56] = [
+const CODES: [&str; 58] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130",
 ];
 
 /// An error remembered at Accept, as the diagnostic it was.
@@ -1648,6 +1655,77 @@ pub fn card(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
     }
     let asks = r["questions"].as_array().map(|q| q.iter().filter(|x| x.get("ask").is_some()).count()).unwrap_or(0);
     json!({ "headline": r["headline"], "line": line.join(" · "), "questions": asks, "chips": chips, "agent": r["context"]["agent"] })
+}
+
+/// The waiting proposals that touch an entity (screen-gaps batch 3): for each, who sent it, how
+/// many of its items are about the entity (the entity itself, a guardrail on it or on one of its
+/// links, a link from it, an action that takes it, a word for it) and their names, with the review
+/// to open. Read from the proposal's own texts, never by compiling the space; a bundle or an import
+/// counts when it adds the entity by name.
+pub fn waiting_on(all: &[Proposal], entity: &str) -> Vec<Json> {
+    let mut out = Vec::new();
+    for p in all.iter().filter(|p| p.status == "pending" && p.check.is_none()) {
+        // the agent by the name its tool gave ("ChatGPT", "Claude Code"), as History tells them apart
+        let who = if big::is_agent(&p.via) { agent_label(&p.via) } else { crate::trust::who_said(&p.via) };
+        let who_words = if who == "An agent" { "An agent".to_string() } else { who.clone() };
+        if big::large_by_shape(p) {
+            if p.names.iter().any(|n| n == entity) {
+                out.push(json!({ "id": p.id, "by": who, "changes": Json::Null, "what": [entity], "words": format!("{}'s {} adds {}", who_words, if p.kind == crate::bundle::IMPORT { "import" } else { "bundle" }, entity) }));
+            }
+            continue;
+        }
+        let mut what: Vec<String> = Vec::new();
+        for (_, after, before) in p.parts() {
+            let items = |text: &str| -> Vec<(String, Json)> { about_items(text, entity) };
+            let (a, b) = (items(&after), items(&before));
+            for (id, v) in &a {
+                if b.iter().find(|(x, _)| x == id).map(|(_, w)| w != v).unwrap_or(true) && !what.contains(id) {
+                    what.push(id.clone());
+                }
+            }
+            for (id, _) in &b {
+                if !a.iter().any(|(x, _)| x == id) && !what.contains(id) {
+                    what.push(id.clone());
+                }
+            }
+        }
+        if !what.is_empty() {
+            let n = what.len();
+            out.push(json!({ "id": p.id, "by": who, "changes": n, "what": what, "words": format!("{} proposed {} to {}", who_words, plural(n, "change"), entity) }));
+        }
+    }
+    out
+}
+
+/// The items of one YAML text that are about an entity, each by an id that is the same before and
+/// after: `entity:Bag`, `guardrail:BAG-001`, `link:Bag.departs_on`, `action:load_bag`, `word:bag`.
+/// Shown by their names.
+fn about_items(text: &str, entity: &str) -> Vec<(String, Json)> {
+    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(text) else { return vec![] };
+    let doc = serde_json::to_value(&doc).unwrap_or(Json::Null);
+    let mut items: Vec<&Json> = vec![&doc];
+    for list in ["types", "constraints", "relationships", "actions", "terms"] {
+        if let Some(a) = doc.get(list).and_then(|v| v.as_array()) {
+            items.extend(a.iter());
+        }
+    }
+    let on = |v: &Json| v.as_str().map(|s| s == entity || s.starts_with(&format!("{}.", entity))).unwrap_or(false);
+    let mut out = Vec::new();
+    for it in items {
+        let s = |k: &str| it.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if it.get("type").map(|v| v == entity).unwrap_or(false) {
+            out.push((entity.to_string(), it.clone()));
+        } else if it.get("applies_to").map(on).unwrap_or(false) && it.get("id").is_some() {
+            out.push((s("id"), it.clone()));
+        } else if it.get("relationship").is_some() && it.get("from").map(|v| v == entity).unwrap_or(false) {
+            out.push((format!("{}.{}", entity, s("relationship")), it.clone()));
+        } else if it.get("action").is_some() && it.get("inputs").and_then(|i| i.as_object()).map(|i| i.values().any(|v| v == entity)).unwrap_or(false) {
+            out.push((s("action"), it.clone()));
+        } else if it.get("term").is_some() && it.get("means").map(|v| v == entity).unwrap_or(false) {
+            out.push((format!("\"{}\"", s("term")), it.clone()));
+        }
+    }
+    out
 }
 
 /// When an error names something only a waiting proposal adds, say so: the agent sends this

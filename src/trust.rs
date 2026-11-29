@@ -208,13 +208,15 @@ pub fn things(ont: &Ontology, k: Kind) -> IndexMap<String, Json> {
     let mut out = IndexMap::new();
     // The sources a metric or binding reads are part of what was graded: the
     // same recipe over another project, dataset or MCP server is another
-    // number. Each connection's definition rides along (its words left out),
-    // so re-pointing a source stops the grades of everything that reads it.
+    // number. Each connection's definition rides along (its words left out, and
+    // who owns it, its authority, sensitivity and retention: saying those
+    // changes no row), so re-pointing a source stops the grades of everything
+    // that reads it.
     let reads = |conns: Vec<&str>| -> Json {
         let mut m = Map::new();
         for c in conns {
             if let Some(s) = ont.sources.get(c) {
-                m.insert(c.to_string(), without(serde_json::to_value(s).unwrap_or(Json::Null), &["file", "description"]));
+                m.insert(c.to_string(), without(serde_json::to_value(s).unwrap_or(Json::Null), &["file", "description", "owner", "authority", "sensitivity", "retention"]));
             }
         }
         Json::Object(m)
