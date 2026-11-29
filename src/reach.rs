@@ -188,11 +188,7 @@ impl Ontology {
                         let words = if on == t.name { format!("`{}` is {}", input, a_an(&t.name)) } else { format!("`{}` is {}, a kind of {}", input, a_an(&t.name), on) };
                         add(&mut found, c, Because { how: if on == t.name { "input" } else { "parent" }, inputs: vec![input.clone()], words });
                     }
-                    Some(Kind::Relationship) => {
-                        if !link_rules.iter().any(|x| x.id == c.id) {
-                            link_rules.push(c);
-                        }
-                    }
+                    Some(Kind::Relationship) if !link_rules.iter().any(|x| x.id == c.id) => link_rules.push(c),
                     _ => {}
                 }
             }
