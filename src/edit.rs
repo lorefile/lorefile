@@ -459,8 +459,8 @@ fn uses_kinds(text: &str) -> bool {
 }
 
 /// The file format a file's text needs on its own (readiness spec, Part 6): 3 for a field set, a
-/// type that says `includes:` or `sample:`, sub-areas in `ontology.yaml`, or a file of both
-/// metrics and functions; 2 for kinds, `people.yaml` or an area colour; else 1.
+/// type that says `includes:` or `sample:`, sub-areas in `ontology.yaml`, a file of both
+/// metrics and functions, or an action that `skips:` a rule; 2 for kinds, `people.yaml` or an area colour; else 1.
 pub fn format_needed(file: &str, text: &str) -> u32 {
     let Ok(v) = serde_yaml::from_str::<Yaml>(text) else { return 1 };
     let on_type = |m: &Yaml| m.get("type").is_some() && (m.get("includes").is_some() || m.get("sample").is_some());
@@ -468,7 +468,9 @@ pub fn format_needed(file: &str, text: &str) -> u32 {
     let domains = v.get("domains").and_then(|d| d.as_sequence());
     let subs = domains.map(|ds| ds.iter().any(|d| d.get("areas").and_then(|a| a.as_sequence()).map(|a| !a.is_empty()).unwrap_or(false))).unwrap_or(false);
     let logic = v.get("metrics").is_some() && v.get("functions").is_some();
-    if types3 || subs || logic || v.get("field_set").is_some() || v.get("field_sets").is_some() {
+    let skips_on = |m: &Yaml| m.get("action").is_some() && m.get("skips").and_then(|s| s.as_sequence()).map(|s| !s.is_empty()).unwrap_or(false);
+    let skips = skips_on(&v) || v.get("actions").and_then(|t| t.as_sequence()).map(|l| l.iter().any(skips_on)).unwrap_or(false);
+    if types3 || subs || logic || skips || v.get("field_set").is_some() || v.get("field_sets").is_some() {
         return 3;
     }
     let colours = file == "ontology.yaml" && domains.map(|ds| ds.iter().any(|d| d.get("color").is_some())).unwrap_or(false);

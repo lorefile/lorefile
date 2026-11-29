@@ -8,6 +8,11 @@ inputs:
 effects:
   - create: { relationship: sourced_by, from: opportunity, to: partner }
 checks: [PD-001, PD-002, PD-003, PD-004, PD-005]
+skips:
+  - id: CW-001
+    reason: "A deal is registered long before it closes; close_won checks the order form."
+  - id: CW-005
+    reason: "A deal is registered long before it closes; close_won checks the economic buyer."
 requires_approval_from: Channel manager
 side_effects: Writes the registration, sets Opportunity.partner_id, notifies the account owner.
 tags: [channel]

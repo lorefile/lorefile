@@ -470,6 +470,16 @@ pub struct Effect {
     pub remove: Option<EdgeRef>,
 }
 
+/// A rule an action's check leaves out, and why. A skip with no reason is an error (E028).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Skip {
+    /// The guardrail's id.
+    pub id: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
 /// `actions/*.yaml` — the things an agent is allowed to do.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -483,9 +493,15 @@ pub struct ActionDef {
     pub inputs: IndexMap<String, String>,
     #[serde(default)]
     pub effects: Vec<Effect>,
-    /// Constraint IDs to evaluate. Constraints with `applies_to: <action>` are added automatically.
+    /// Constraint IDs to evaluate besides those its check runs by itself (the rules on the
+    /// action, on each input's entity, its parents and its links): a rule on something that is
+    /// not an input, say.
     #[serde(default)]
     pub checks: Vec<String>,
+    /// Rules its check would run that it leaves out, each with the written reason
+    /// (`skips: [{ id: BAG-020, reason: "offloading happens before screening" }]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skips: Vec<Skip>,
     #[serde(default)]
     pub requires_approval_from: String,
     #[serde(default)]

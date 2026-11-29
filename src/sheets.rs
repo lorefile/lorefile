@@ -43,7 +43,7 @@ pub const SHEETS: &[(&str, &[&str])] = &[
     ("links", &["from", "name", "to", "cardinality", "description", "source", "table", "from_key", "to_key", "iri"]),
     ("instances", &["entity", "row", "field", "value"]),
     ("guardrails", &["id", "applies_to", "name", "rule", "severity", "rationale", "owner", "tags", "description", "sql", "iri"]),
-    ("actions", &["name", "description", "inputs", "checks", "approval", "side_effects", "effects", "tags", "iri"]),
+    ("actions", &["name", "description", "inputs", "checks", "skips", "approval", "side_effects", "effects", "tags", "iri"]),
     ("words", &["term", "means", "description", "iri"]),
     ("metrics", &["name", "when", "description", "connection", "table_or_tool", "filter", "measure", "params", "grain", "basis", "owner", "caveats", "sql", "tags"]),
     ("functions", &["name", "description", "inputs", "outputs", "runs", "args", "writes_back", "owner", "caveats", "may_be_called_by", "tags"]),
@@ -1540,6 +1540,19 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         if !checks.is_empty() {
             m.insert("checks".into(), json!(checks));
         }
+        // `BAG-020: offloading happens before screening; BAG-021: …`, each with its reason
+        let mut skips: Vec<Json> = Vec::new();
+        for part in split_top(r.get("skips"), ';') {
+            let (id, why) = part.split_once(':').map(|(a, b)| (a.trim(), b.trim().trim_matches('"').trim())).unwrap_or((part.trim(), ""));
+            if id.is_empty() || why.is_empty() {
+                cx.errors.push(format!("{}: the skip `{}` of {} needs a guardrail and its reason: `ID: why it is left out`, several separated by `;`", r.at, part, name));
+                continue;
+            }
+            skips.push(json!({ "id": id, "reason": why }));
+        }
+        if !skips.is_empty() {
+            m.insert("skips".into(), Json::Array(skips));
+        }
         if r.has("approval") {
             m.insert("requires_approval_from".into(), json!(r.get("approval")));
         }
@@ -2696,7 +2709,7 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
     }
     for a in ont.actions.values() {
         let effects: Vec<String> = a.effects.iter().filter_map(|e| match (&e.create, &e.remove) { (Some(c), _) => Some(format!("create {} {} -> {}", c.relationship, c.from, c.to)), (_, Some(r)) => Some(format!("remove {} {} -> {}", r.relationship, r.from, r.to)), _ => None }).collect();
-        put("actions", vec![("name", a.name.clone()), ("description", a.description.clone()), ("inputs", a.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("checks", a.checks.join(", ")), ("approval", a.requires_approval_from.clone()), ("side_effects", a.side_effects.clone()), ("effects", effects.join("; ")), ("tags", a.tags.join(", ")), ("iri", a.iri.clone().unwrap_or_default())]);
+        put("actions", vec![("name", a.name.clone()), ("description", a.description.clone()), ("inputs", a.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("checks", a.checks.join(", ")), ("skips", a.skips.iter().map(|k| if k.reason.contains(';') { format!("{}: \"{}\"", k.id, k.reason.replace('"', "'")) } else { format!("{}: {}", k.id, k.reason) }).collect::<Vec<_>>().join("; ")), ("approval", a.requires_approval_from.clone()), ("side_effects", a.side_effects.clone()), ("effects", effects.join("; ")), ("tags", a.tags.join(", ")), ("iri", a.iri.clone().unwrap_or_default())]);
     }
     for g in &ont.glossary {
         put("words", vec![("term", g.term.clone()), ("means", g.means.clone()), ("description", g.description.clone()), ("iri", g.iri.clone().unwrap_or_default())]);

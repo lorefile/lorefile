@@ -163,6 +163,8 @@ fn diag_reason(d: &Diag, ont: &Ontology) -> Option<Reason> {
             Reason::new(Light::Amber, "W106", format!("Lorefile can't find {}", file))
         }
         ("W102", _) => Reason::new(Light::Amber, "W102", "stops actions but doesn't say why"),
+        // never checked: no action's check runs it (screen-gaps batch 2)
+        ("W127", _) => Reason::new(Light::Amber, "W127", "no action's check runs it"),
         // said twice: a person may say the two are different on purpose, right on the card
         ("W115", _) | ("W116", _) | ("W117", _) if d.pair.is_some() => {
             let p = d.pair.as_ref().unwrap();

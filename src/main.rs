@@ -23,6 +23,7 @@ mod plane;
 mod proposals;
 #[cfg(feature = "rdf")]
 mod rdf;
+mod reach;
 mod rules;
 mod schema;
 mod serve;

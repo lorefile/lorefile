@@ -7,6 +7,15 @@ inputs:
   plan: Plan
   account: Account
 checks: [IN-001, SP-007]
+skips:
+  - id: SP-003
+    reason: "Adding seats moves a subscription towards its plan's minimum; the minimum is checked when the plan is chosen."
+  - id: SP-004
+    reason: "A subscription already on a legacy plan may add seats; the rule stops new subscriptions."
+  - id: CN-003
+    reason: "It is about cancelling."
+  - id: CN-005
+    reason: "It is about cancelling; adding seats is growth, not churn."
 requires_approval_from: Nobody; Sales is notified when an account crosses 80% of its cap
 side_effects: Increments seats, issues a prorated invoice, raises the Seat cap in the product.
 tags: [billing, sales]

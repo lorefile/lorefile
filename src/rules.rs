@@ -4,6 +4,7 @@
 
 use crate::data::{DataLayer, Record};
 use crate::ontology::{snake, Kind, Ontology};
+use crate::reach::CheckPlan;
 use crate::schema::*;
 use anyhow::{anyhow, Result};
 use cel::{Context, Program, Value};
@@ -408,6 +409,18 @@ pub struct CheckReport {
     /// proposed (or that changed since a person graded them), and the data
     /// bindings rows were read through. The verdict is the same either way.
     pub unverified: Vec<String>,
+    /// Rules the check would run that the action skips, each with its written reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedRule>,
+}
+
+/// A rule an action's check leaves out, and the reason the action gives.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkippedRule {
+    pub id: String,
+    pub name: String,
+    pub severity: Severity,
+    pub reason: String,
 }
 
 /// A plausible inline record for a type, used in hints: `{"status": "open", "qty": 1}`.
@@ -565,25 +578,22 @@ fn checked_kinds(ont: &Ontology, declared: &str, said: Option<&str>, rec: &Recor
     hits
 }
 
-fn evaluate_all(ont: &Ontology, action: &ActionDef, inputs: &[ResolvedInput], notes: &mut Vec<String>) -> Vec<RuleResult> {
+/// Runs an action's plan (`Ontology::check_plan`) against its resolved inputs: every rule on the
+/// action, on each input's entity, its parents and its links, the rules of the kinds the inputs'
+/// rows were checked as, and what `checks` lists, less what it skips.
+fn evaluate_all(ont: &Ontology, action: &ActionDef, plan: &CheckPlan, inputs: &[ResolvedInput], notes: &mut Vec<String>) -> Vec<RuleResult> {
     let recs: IndexMap<String, &ResolvedInput> = inputs.iter().map(|i| (i.name.clone(), i)).collect();
     let mut results = Vec::new();
-    // the action's rules, plus the guardrails of every kind an input was checked as (and of that
-    // kind's parents below the type the action takes)
-    let mut rules: Vec<&crate::schema::Constraint> = ont.constraints_for(&action.name);
-    for ri in inputs {
-        for k in &ri.checked_as {
-            for n in ont.self_and_ancestors(k).into_iter().take_while(|n| n != &ri.type_name) {
-                for c in ont.constraints.values().filter(|c| c.applies_to.eq_ignore_ascii_case(&n)) {
-                    if !rules.iter().any(|x| x.id == c.id) {
-                        rules.push(c);
-                    }
-                }
+    for p in &plan.runs {
+        let c = p.rule;
+        // a kind's rule runs on a row of that kind: an input checked as it, or as a kind of it
+        // (one `checks` lists goes on, and says why it does not apply when no row is one)
+        if p.conditional() && !p.listed {
+            let on = ont.type_(&c.applies_to).map(|t| t.name.clone()).unwrap_or_default();
+            if !inputs.iter().any(|ri| ri.checked_as.iter().any(|k| ont.is_a(k, &on))) {
+                continue;
             }
         }
-    }
-
-    for c in rules {
         let program = match compile(&c.rule) {
             Ok(p) => p,
             Err(e) => {
@@ -656,7 +666,30 @@ fn evaluate_all(ont: &Ontology, action: &ActionDef, inputs: &[ResolvedInput], no
                         }
                     }
                 }
+                // no effect makes it, but both its ends are inputs: those two rows (and every input by name)
                 if bindings.is_empty() {
+                    if let Some(b) = plan.both_ends.get(&c.id) {
+                        if let (Some(f), Some(t)) = (recs.get(&b.from), recs.get(&b.to)) {
+                            let fj = Json::Object(f.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+                            let tj = Json::Object(t.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+                            let mut vars: IndexMap<String, Json> = recs.iter().map(|(n, ri)| (n.clone(), Json::Object(ri.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect()))).collect();
+                            vars.insert("action".into(), json!(action.name));
+                            vars.insert(snake(&b.link.from), fj.clone());
+                            vars.insert(snake(&b.link.to), tj.clone());
+                            vars.insert("from".into(), fj);
+                            vars.insert("to".into(), tj);
+                            vars.insert("edge".into(), json!({}));
+                            bindings.push((vec![b.from.clone(), b.to.clone()], vars));
+                        }
+                    }
+                }
+                if bindings.is_empty() {
+                    if !p.listed {
+                        // found through an input's link, but the link the action makes is another
+                        // (the rows' kinds said so): never "could not evaluate"
+                        notes.push(format!("{} is a rule on the link `{}`, and `{}` makes no such link between its inputs, so it does not apply here", c.id, c.applies_to, action.name));
+                        continue;
+                    }
                     notes.push(format!("{} applies to relationship `{}` but `{}` creates no such edge; evaluated with action inputs instead", c.id, c.applies_to, action.name));
                 }
             }
@@ -718,7 +751,13 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     let mut notes = Vec::new();
     let mut read = Vec::new();
     let inputs = resolve_inputs(ont, data, action, raw, kinds, &mut notes, &mut read)?;
-    let mut results = evaluate_all(ont, action, &inputs, &mut notes);
+    let plan = ont.check_plan(action);
+    let mut results = evaluate_all(ont, action, &plan, &inputs, &mut notes);
+    // what the action skips, each with its reason, said in the answer
+    let skipped: Vec<SkippedRule> = plan.skipped.iter().map(|(p, why)| SkippedRule { id: p.rule.id.clone(), name: p.rule.name.clone(), severity: p.rule.severity, reason: why.clone() }).collect();
+    for s in &skipped {
+        notes.push(format!("skipped {}: {}", s.id, s.reason));
+    }
     // what a person stands behind: each result's grade, and what was relied on unreviewed
     let mut unverified: Vec<String> = Vec::new();
     let mut unreviewed_rules: Vec<String> = Vec::new();
@@ -801,7 +840,7 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
                     slot.resolved = true;
                 }
                 let mut scratch = Vec::new();
-                let alt_results = evaluate_all(ont, action, &alt, &mut scratch);
+                let alt_results = evaluate_all(ont, action, &plan, &alt, &mut scratch);
                 if verdict_of(&alt_results) != "fail" {
                     suggestions.push(Suggestion { input: input.clone(), replace_with: ck, label: label_of(&cand, t) });
                     found += 1;
@@ -865,6 +904,7 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
         suggestions,
         notes,
         unverified,
+        skipped,
     })
 }
 

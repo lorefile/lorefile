@@ -1369,7 +1369,7 @@ fn tidy(kind: FileKind, mut v: Json) -> Json {
             prune(&mut v, &["cardinality", "description", "properties", "source"]);
         }
         FileKind::Constraints => prune(&mut v, &["description", "sql", "rationale", "owner", "tags"]),
-        FileKind::Actions => prune(&mut v, &["description", "inputs", "effects", "checks", "requires_approval_from", "side_effects", "tags"]),
+        FileKind::Actions => prune(&mut v, &["description", "inputs", "effects", "checks", "skips", "requires_approval_from", "side_effects", "tags"]),
         FileKind::Sources => prune(&mut v, &["description", "server", "path"]),
         FileKind::Metrics => prune(&mut v, &[]),
         FileKind::Functions => prune(&mut v, &["description", "inputs", "outputs"]),
