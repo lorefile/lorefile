@@ -34,8 +34,8 @@ constraints:
 
   - id: PR-006
     name: Promotions apply to unpaid orders only
-    applies_to: Order
-    rule: status == "placed"
+    applies_to: apply_promotion
+    rule: order.status == "placed"
     severity: block
     rationale: Once charged, the total is fixed; Support refunds the difference instead of re-pricing.
     owner: payments@lumen.example

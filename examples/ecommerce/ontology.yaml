@@ -1,6 +1,5 @@
 name: lumen-ecommerce
 version: 0.1.0
-format: 3
 description: >
   Lumen Home sells lighting, kitchen and outdoor goods online from three
   warehouses. Some products ship as hazardous goods (lithium batteries,

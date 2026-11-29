@@ -10,24 +10,24 @@ constraints:
 
   - id: SP-002
     name: Seats cannot exceed the plan cap
-    applies_to: on_plan
-    rule: plan.unlimited_seats == true || subscription.seats <= plan.seat_cap
+    applies_to: upgrade_plan
+    rule: to.unlimited_seats == true || subscription.seats <= to.seat_cap
     severity: block
     rationale: The cap is enforced in the product; moving a subscription with more seats than the cap locks users out.
     owner: product@northstar.example
 
   - id: SP-003
     name: Plan minimum seats
-    applies_to: on_plan
-    rule: subscription.seats >= plan.min_seats
+    applies_to: upgrade_plan
+    rule: subscription.seats >= to.min_seats
     severity: block
     rationale: The minimum is part of the plan's price; fewer seats means a different plan.
     owner: pricing@northstar.example
 
   - id: SP-004
     name: Legacy plans take no new subscriptions
-    applies_to: Plan
-    rule: status == "active"
+    applies_to: upgrade_plan
+    rule: to.status == "active"
     severity: block
     rationale: Legacy plans exist only for grandfathered customers; nobody moves onto one.
     owner: pricing@northstar.example

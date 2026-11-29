@@ -2,12 +2,7 @@ action: cancel_order
 description: Cancel an order before it ships and release its reserved stock. No refund is needed if payment is still pending.
 inputs:
   order: Order
-checks: [EC-001]
-skips:
-  - id: EC-004
-    reason: "An unpaid order is cancelled without a refund: the authorisation is voided."
-  - id: PR-006
-    reason: "It is about promotions; a paid or packing order can still be cancelled (EC-001)."
+checks: []
 requires_approval_from: Nobody below $1,000; Support Lead above
 side_effects: Sets status=cancelled, voids the authorisation or refunds the charge, releases reserved inventory.
 tags: [support]

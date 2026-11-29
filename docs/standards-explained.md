@@ -44,8 +44,8 @@ metrics:
 constraints:
   - id: EC-001
     name: Only unshipped orders can be cancelled
-    applies_to: Order
-    rule: status in ["placed", "paid", "packing"]
+    applies_to: cancel_order      # a condition for one step, so it is on the action
+    rule: order.status in ["placed", "paid", "packing"]
     severity: block
     owner: support@lumen.example
 ```
@@ -152,14 +152,11 @@ The same Order, its Customer link, the word "basket" and guardrail EC-001, as `l
     lorefile:id "EC-001" ;
     sh:message "Only unshipped orders can be cancelled" ;   # the guardrail in words
     sh:severity sh:Violation ;                        # "block" in Lorefile is a Violation in SHACL
-    sh:targetClass :Order ;                           # … about Orders
     sh:deactivated true ;                             # … switched off for SHACL tools (section 3)
     lorefile:action :cancel_order ;                   # … because it is checked before cancel_order
-    sh:property [
-        sh:path :Order.status ;                       # … looking at status
-        sh:in ( "placed" "paid" "packing" )           # … which must be one of these three
-    ] ;
-    lorefile:cel 'status in ["placed", "paid", "packing"]' ;   # the original CEL rule, word for word
+    lorefile:celOnly true ;                           # … a check on a step, which SHACL has no word for
+    lorefile:cel 'order.status in ["placed", "paid", "packing"]' ;   # the original CEL rule, word for word
+    lorefile:appliesTo "cancel_order" ;               # … and what it is on
     lorefile:owner "support@lumen.example" .          # who owns the rule
 ```
 
@@ -186,7 +183,7 @@ When the space has grades, the graded thing says so and a small record says who,
 
 A data binding's grade sits on the entity as `lorefile:bindingTrust`, with `lorefile:aspect "binding"` on its record; an agent's proposal is a `prov:SoftwareAgent` and the proposed thing also gets `prov:wasAttributedTo` it. Coming back in, grades start ungraded whatever the file says (a grade is this team's statement about this copy), the report counts what was claimed, and `--keep-grades` restores them for a team's own export where each still matches. PROV statements another tool wrote are counted and never read as grades.
 
-EC-001 has a real SHACL form because "one of these values" is something SHACL can say natively. Section 3 shows a guardrail that has none, and why this one is switched off.
+EC-001 is a condition for one step, cancelling, so it is written on `cancel_order` and travels as CEL: SHACL checks things, not steps. A rule that is true of the thing, in a simple shape, gets a real SHACL form: INV-001, "Inventory cannot go negative" (`on_hand >= 0 && reserved >= 0` on Inventory), becomes `sh:minInclusive 0` on both fields. Section 3 says why a guardrail an action checks is switched off.
 
 ## 3. How export and import work, step by step
 
@@ -241,8 +238,8 @@ EC-001 has a real SHACL form because "one of these values" is something SHACL ca
 What is lossy, said plainly:
 
 - **Lorefile to Ossie.** Ossie has no glossary, so "basket" becomes a synonym in the dataset's `ai_context`: a hint another tool's AI may read, not a word it can look up. Guardrails, actions, owners, caveats, the metric's daily grain and metrics fetched from an MCP (such as `paid_performance`, spend from the Meta and Google Ads MCPs) ride in the `lorefile` box: carried, not used. An entity with no table becomes a concept with no dataset.
-- **Lorefile to SHACL.** Only simple rules become real SHACL checks: allowed values, required, a number range, a fixed value. EC-003, "a first order above $2,000 needs fraud review" (`total_usd > 2000.0 implies is_first_order == false`), stays as a `lorefile:cel` note, marked `lorefile:celOnly`, that a SHACL tool will not run. In the ecommerce example 10 of the 25 guardrails get a native form.
-- **One mismatch, settled.** A Lorefile guardrail is checked before an action: EC-001 runs when an agent wants to cancel an order. SHACL checks every row at any time, so a SHACL tool running EC-001 over all orders would flag every delivered one. So a guardrail that belongs to an action (it applies to the action, or the action lists it) is exported switched off for SHACL (`sh:deactivated true`), with `lorefile:action` naming the action. Tried with pyshacl on two sample orders: the delivered one passes, and the one with a status outside the field's allowed values is flagged by the entity's own shape.
+- **Lorefile to SHACL.** Only simple rules become real SHACL checks: allowed values, required, a number range, a fixed value. RT-003, "opened changed-mind returns get store credit" (`reason == "changed_mind" implies condition == "unopened"`, on Return), stays as a `lorefile:cel` note, marked `lorefile:celOnly`, that a SHACL tool will not run. In the ecommerce example 7 of the 25 guardrails get a native form.
+- **One mismatch, settled.** A Lorefile guardrail is checked before an action; SHACL checks every row at any time. A condition for one step is written on its action (EC-001 on `cancel_order`), so it has no SHACL target at all. A rule on an entity that an action lists still has one: RT-002, "Return must be received before refunding", which `refund_order` lists, would flag every return still on its way back if a SHACL tool ran it over all returns. So a guardrail that belongs to an action (it applies to the action, or the action lists it) is exported switched off for SHACL (`sh:deactivated true`), with `lorefile:action` naming the action. Tried with pyshacl on two sample orders, when EC-001 was still written on Order: the delivered one passed, and the one with a status outside the field's allowed values was flagged by the entity's own shape.
 - **Coming in.** An OWL hierarchy ("Order is a kind of Transaction") becomes the tag `subclass-of:Transaction` and a note, because Lorefile has no sub-kinds yet. Statements that exist only for reasoning engines are counted and dropped. SHACL property constraints (`sh:minCount`, `sh:in`, ranges, lengths, patterns) become guardrails in CEL that `validate` enforces; SHACL written as database queries (`sh:sparql`), or with `sh:or` and friends, is listed for a person. From Ossie, the source kind is guessed from the dotted prefix (bigquery, snowflake, postgres when the prefix says so, else `kind: sql` with a note), and the portable SQL is kept as written; a dialect form is used only when there is no portable one, with a note.
 - **The round trip.** Lorefile to file to Lorefile is lossless, and the tests check it for every shipped folder in both formats. Through another tool it stays lossless only if that tool keeps what it was told to keep; if a tool throws the `lorefile` box (or the `lorefile:` statements) away, what comes back is only what that tool understood.
 

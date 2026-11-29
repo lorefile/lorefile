@@ -42,13 +42,12 @@ SUB-3011 is 8 seats on Starter, billed monthly, with no contract. Enterprise fai
 ✗ upgrade_plan is blocked by SP-001 (block), SP-003 (block), SP-008 (block).
  FAIL  SP-001   Enterprise plans need annual billing — violated for subscription=SUB-3011, to=PLAN-ENT
          why: Enterprise pricing assumes a one-year commitment; monthly enterprise is not a product we sell.
- FAIL  SP-003   Plan minimum seats — violated for subscription=SUB-3011, to=PLAN-ENT
+ FAIL  SP-003   Plan minimum seats — violated for subscription=SUB-3011, from=PLAN-STARTER, to=PLAN-ENT
          why: The minimum is part of the plan's price; fewer seats means a different plan.
  FAIL  SP-008   Enterprise plans need a signed contract — violated for subscription=SUB-3011, from=PLAN-STARTER, to=PLAN-ENT
          why: Enterprise terms (SLA, DPA, liability) only exist on signed paper; billing cannot invent them.
-  ok   SP-002   Seats cannot exceed the plan cap — holds for subscription=SUB-3011, to=PLAN-ENT
-  ok   SP-004   Legacy plans take no new subscriptions — holds for from=PLAN-STARTER
-  ok   SP-004   Legacy plans take no new subscriptions — holds for to=PLAN-ENT
+  ok   SP-002   Seats cannot exceed the plan cap — holds for subscription=SUB-3011, from=PLAN-STARTER, to=PLAN-ENT
+  ok   SP-004   Legacy plans take no new subscriptions — holds for subscription=SUB-3011, from=PLAN-STARTER, to=PLAN-ENT
   ok   SP-005   Changing to the same plan is a no-op — holds for subscription=SUB-3011, from=PLAN-STARTER, to=PLAN-ENT
   ok   SP-007   Subscription must be live — holds for subscription=SUB-3011
   ok   SP-006   Downgrades take effect at period end — holds for subscription=SUB-3011, from=PLAN-STARTER, to=PLAN-ENT
@@ -94,8 +93,8 @@ Copperline's contract expired in January, so cancelling at the end of the curren
   ok   CN-001   No cancellation inside an active contract term — holds for subscription=SUB-3007, contract=CT-507
   ok   CN-002   Contract must govern the subscription — holds for subscription=SUB-3007, contract=CT-507
   ok   SP-007   Subscription must be live — holds for subscription=SUB-3007
-  ok   CN-005   Large churn goes to the save desk first — holds for subscription=SUB-3007
-  ok   CN-003   Cancellation takes effect at period end — holds for subscription=SUB-3007
+  ok   CN-005   Large churn goes to the save desk first — holds for subscription=SUB-3007, contract=CT-507
+  ok   CN-003   Cancellation takes effect at period end — holds for subscription=SUB-3007, contract=CT-507
 approval: CSM save desk above $5,000 MRR
 ```
 
@@ -191,7 +190,7 @@ Quill & Co is still on trial and already at Starter's 10-seat cap. Adding seats 
 ✗ add_seats is blocked by AS-003 (block), IN-001 (block).
  FAIL  AS-003   Seat cap not yet reached — violated for subscription=SUB-3002, plan=PLAN-STARTER, account=ACC-1002
          why: Seats cannot exceed the plan cap; upgrade the plan first, then add seats.
- FAIL  IN-001   Trial accounts cannot be invoiced — violated for account=ACC-1002
+ FAIL  IN-001   Trial accounts cannot be invoiced — violated for subscription=SUB-3002, plan=PLAN-STARTER, account=ACC-1002
          why: Trial accounts have no payment method on file; adding seats or anything else that bills needs the trial converted first.
   ok   AS-001   Subscription must belong to the account — holds for subscription=SUB-3002, plan=PLAN-STARTER, account=ACC-1002
   ok   AS-002   Plan must be the subscription's current plan — holds for subscription=SUB-3002, plan=PLAN-STARTER, account=ACC-1002

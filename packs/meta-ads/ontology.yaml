@@ -1,6 +1,5 @@
 name: meta-ads
 version: 0.1.0
-format: 3
 description: >
   What Meta (Facebook and Instagram) advertising data means. The Meta Ads MCP
   server returns rows: campaigns, ad sets, insights, conversions. This pack says

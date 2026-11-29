@@ -419,20 +419,20 @@ The agent reads `summary`, sees the metric and its recipe, fetches the rows thro
 
 ### 9. Put a guardrail in
 
-Guardrails are what an agent checks before it acts. The builder writes the expression for you; the sentence comes first.
+Guardrails are what an agent checks before it acts. The sentence comes first, then where it goes: always true of the thing → on the entity; a condition for one step → on the action; a skip is for a real exception, with its reason. "Only unshipped orders can be cancelled" is a condition for cancelling, so it goes on `cancel_order` and reads the order by its input's name:
 
 ```
-┌ Guardrails · new ───────────────────────────────────────────────────────────┐
-│ About which entity   [ Order ▾ ]                                             │
-│ Field  [ status ▾ ]  is  [ in ▾ ]  [ placed, paid, packing ]                 │
-│ Expression   status in ["placed", "paid", "packing"]            (editable)   │
+┌ Guardrails · new ────────────────────────────────────────────────────────────┐
+│ Say it       Only unshipped orders can be cancelled                          │
+│ About which entity, link or action   [ cancel_order ▾ ]                      │
+│ Expression   order.status in ["placed", "paid", "packing"]      (editable)   │
 │ Severity     (•) stop  ( ) warn  ( ) note                                    │
 │ Why          Shipped orders are returns, not cancellations.                  │
 │ Who signs    support-lead@brand-one                              [ Save ]    │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Now every action that takes an Order runs it, without naming it, against real rows:
+On an entity the builder writes the expression for you from a field and a value, and every action that takes that entity runs it without naming it. This one only `cancel_order` runs, against real rows, so refunding a delivered order never meets it:
 
 ```bash
 lorefile check cancel_order order=ORD-1007 --dir spaces/brand-one
@@ -445,7 +445,7 @@ lorefile check cancel_order order=ORD-1007 --dir spaces/brand-one
 approval: support-lead@brand-one
 ```
 
-An agent gets the same answer from `validate`, with the reason and the approver, and tells the user "no" before anything is touched. A key that matches no row answers `unknown`, never "blocked". The guardrail's page says which actions check it ("Checked by"), and an action whose check should leave it out says so with a reason ([An action](#an-action)).
+An agent gets the same answer from `validate`, with the reason and the approver, and tells the user "no" before anything is touched. A key that matches no row answers `unknown`, never "blocked". The guardrail's page says which actions check it ("Checked by"), and an action that is the real exception to a rule on an entity says so with a reason ([An action](#an-action)).
 
 ### 10. Add the numbers and the operations
 
@@ -675,7 +675,7 @@ Next: lorefile import --from-sheets sheets --into <space> --report
 | `metrics` | a metric, or one variant of it | name, when, description, connection, table_or_tool, filter, measure, params, grain, basis, owner, caveats, sql, tags |
 | `functions` | a function | name, description, inputs, outputs, runs, args, writes_back, owner, caveats, may_be_called_by, tags |
 
-The example rows are one small space: an entity `Gate` in `Operations / Gates`, its key field, a guardrail `OPS-001`, an action `close_gate`, a word, a metric and a function. A list in a cell is written `a, b`; an input is `name: Type`; an effect is `create <link> <from input> -> <to input>`, several separated by `;`; a skip is `ID: reason`, several separated by `;` (`EC-004: An unpaid order is cancelled without a refund; PR-006: It is about promotions`), and a skip with no reason stops the import. Missing optional columns and empty sheets are fine; an unknown column or sheet is reported and left out. A workbook works too: one `.xlsx` with one tab per sheet (the full build reads it; the slim build reads a folder of CSV files only and says so in words).
+The example rows are one small space: an entity `Gate` in `Operations / Gates`, its key field, a guardrail `OPS-001`, an action `close_gate`, a word, a metric and a function. A list in a cell is written `a, b`; an input is `name: Type`; an effect is `create <link> <from input> -> <to input>`, several separated by `;`; a skip is `ID: reason`, several separated by `;` (`OR-002: This is how an order without a customer gets one`), and a skip with no reason stops the import. Missing optional columns and empty sheets are fine; an unknown column or sheet is reported and left out. A workbook works too: one `.xlsx` with one tab per sheet (the full build reads it; the slim build reads a folder of CSV files only and says so in words).
 
 **2. Fill in two rows**, in a spreadsheet or a text editor. Give Gate a status: add this line at the end of `sheets/fields.csv`:
 
@@ -689,7 +689,7 @@ and a guardrail on the action `close_gate`, with the id left empty, at the end o
 ,close_gate,Only an open gate can be closed,"gate.status == ""open""",block,A closed gate cannot be closed twice.,Gate operations lead,,,,
 ```
 
-(In a spreadsheet the rule's cell reads `gate.status == "open"`; the doubled quotes are how a CSV file writes it. A rule on an action sees each input by name, here `gate`.)
+(In a spreadsheet the rule's cell reads `gate.status == "open"`; the doubled quotes are how a CSV file writes it. A rule on an action sees each input by name, here `gate`.) It goes on the action because it is a condition for closing, not something true of every gate: always true of the thing → on the entity; a condition for one step → on the action; a skip is for a real exception, with its reason.
 
 **3. Import it.**
 
@@ -889,7 +889,7 @@ Above the screens, the header carries your name ("Sam · Change") and, while you
 | How sure are you about that ROAS? | `describe("blended_roas")` | `trust.say`: "Unverified: an agent proposed this definition on 24 Nov and no person has reviewed it." |
 | Shopify says 412 too; note that we checked it | `propose_patch(record_check)` | Queued; a person confirms it in the page and it becomes checked in their name |
 | Where does Campaign data live? | `where_is("Campaign")` | Server, tool and params, or warehouse and table, and whether it is readable here |
-| Can I cancel order ORD-1007? | `constraints_for`, `validate` | pass, warn, blocked or unknown, with reasons and the approver; a rule the action skips is named with its reason ("skipped EC-004: An unpaid order is cancelled without a refund") |
+| Can I cancel order ORD-1007? | `constraints_for`, `validate` | pass, warn, blocked or unknown, with reasons and the approver; a rule the action skips is named with its reason ("skipped OR-002: …") |
 | Which actions check EC-001? | `describe("EC-001")` | `checked_by`: each action whose check runs it and why, the ones that skip it with their reason, or "Checked by none" |
 | What does cancel_order check? | `describe("cancel_order")` | `checks`: every guardrail its check runs and why (an input's entity, a parent, a link, a kind, listed); `skips`, each with its reason; `not_run`: rules on its inputs' links it leaves out, and why |
 | Which rules does no action check? | `list(kind="guardrail", coverage="unreached")` | The coverage list the Guardrails screen shows; `coverage="no_rule"` for entities no guardrail is on, `"checks_nothing"` for actions whose check runs nothing; each narrows by `area` |
@@ -1106,6 +1106,8 @@ What a rule can see depends on `applies_to`:
 | a relationship, e.g. `supplies` | `supplier`, `part` (snake_case of the two type names), plus `from`, `to`; when the action takes both ends instead of creating the link, each input by name too |
 | an action, e.g. `switch_supplier` | each action input by name (`part`, `from`, `to`) |
 
+Where a rule goes: always true of the thing → on the entity; a condition for one step → on the action; a skip is for a real exception, with its reason ([An action](#an-action)).
+
 ### A metric
 
 ```yaml
@@ -1167,18 +1169,17 @@ requires_approval_from: Procurement Lead
 - a kind's rule when the input's row is of that kind (its `where` matched, or the agent said so with `kinds`);
 - every rule `checks` names, which still adds to the set: a rule on something that is not an input, say.
 
-So `checks: [SC-041, SC-042, SC-043]` above is needed only for rules on neither the action, a Part nor a Supplier. **An action skips a rule only with a written reason**, when the rule is about another action:
+So `checks: [SC-041, SC-042, SC-043]` above is needed only for rules on neither the action, a Part nor a Supplier. **Where a rule goes:** always true of the thing → on the entity; a condition for one step → on the action; a skip is for a real exception, with its reason. "Refunds need a paid order" is a condition for refunding, so the ecommerce example writes it on `refund_order` (`order.payment_status == "paid"`), and cancelling an unpaid order never meets it. **An action skips a rule only with a written reason**, when it is the real exception to a rule that is true of the thing, such as the one action that repairs what the rule forbids:
 
 ```yaml
-action: cancel_order
-inputs: { order: Order }
-checks: [EC-001]
+action: assign_customer
+inputs: { order: Order, customer: Customer }
 skips:
-  - id: EC-004              # "Refunds need a paid order", a rule on Order
-    reason: "An unpaid order is cancelled without a refund: the authorisation is voided."
+  - id: OR-002              # "Every order has a customer", a rule on Order
+    reason: "This is how an order without a customer gets one."
 ```
 
-The answer says so ("skipped EC-004: An unpaid order is cancelled without a refund…"), and so do the action's page, the guardrail's Checked by, and MCP `describe`. A skip with no reason is an error (E028) and skips nothing; one naming a rule the check would not run anyway, or no rule, or one `checks` also lists (it still runs), is a warning (W128). A person adds or takes back a skip on the action's page (Skip…, Run it again), an agent with `propose_patch` (`add_skip {action, id, reason}`, `remove_skip {action, id}`), and a sheet in the actions sheet's `skips` column. A space that uses `skips:` says `format: 3`. A guardrail no action's check runs at all gets W127, and the Guardrails screen's Coverage lists it.
+The answer says so ("skipped OR-002: This is how an order without a customer gets one."), and so do the action's page, the guardrail's Checked by, and MCP `describe`. A skip with no reason is an error (E028) and skips nothing; one naming a rule the check would not run anyway, or no rule, or one `checks` also lists (it still runs), is a warning (W128). A person adds or takes back a skip on the action's page (Skip…, Run it again), an agent with `propose_patch` (`add_skip {action, id, reason}`, `remove_skip {action, id}`), and a sheet in the actions sheet's `skips` column. A space that uses `skips:` says `format: 3`. A guardrail no action's check runs at all gets W127, and the Guardrails screen's Coverage lists it.
 
 - **A link name two entities declare** (`offloaded_from` on PassengerOffload and on CargoOffload) is the one whose start the effect's `from` input is, so each area's action reads its own link and adding a folder never changes how another's action reads. When the inputs can't tell (they fit neither, or both), `validate` names both entities (W107): write the one you mean, `PassengerOffload.offloaded_from`, in the effect. A guardrail's `applies_to` written with the bare name can't tell either (W125); `check` still finds it through the link the action makes.
 - **A kind's guardrail** (AnnualLeave's, on an action that takes any Absence), found by itself or listed in `checks`, applies only to an input row of that kind: for a row of another kind it is skipped, and the answer's notes say why, never "could not evaluate". If none of the action's inputs can ever hold that kind's rows, `validate` warns (W126).
@@ -1388,7 +1389,7 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 | E025 | An area that doesn't fit two levels: a third level, a sub-area named twice, a sub-area name holding ` / `, or an area with sub-areas whose own name holds ` / ` |
 | E026 | A field set that can't work: unknown, used twice under one prefix, a key in a set, a bad prefix, a set with no fields, named like another thing, or written twice |
 | E027 | One field from two places: two field sets, a set and a parent, or a set's field whose type the entity changes |
-| E028 | An action skips a rule without a reason (or without an id), so its check still runs it: `skips: [{ id: EC-004, reason: "…" }]` |
+| E028 | An action skips a rule without a reason (or without an id), so its check still runs it: `skips: [{ id: OR-002, reason: "…" }]` |
 | W101 | Missing description |
 | W109 | Metric has no owner |
 | W111 | Function does not say where it runs |

@@ -90,11 +90,11 @@ Halden's $180k rollout has an accepted, legally reviewed proposal, a named econo
 
 ```
 ✓ close_won may proceed: all 5 rules hold.
-  ok   CW-001   Closed-won needs a signed order form — holds for opportunity=OPP-5001
+  ok   CW-001   Closed-won needs a signed order form — holds for opportunity=OPP-5001, proposal=PRP-901
   ok   CW-002   Closed-won needs an accepted proposal — holds for proposal=PRP-901
   ok   CW-003   Legal reviews deals above $100k — holds for opportunity=OPP-5001, proposal=PRP-901
   ok   CW-004   Proposal must belong to the opportunity — holds for opportunity=OPP-5001, proposal=PRP-901
-  ok   CW-005   Closed-won needs a named economic buyer — holds for opportunity=OPP-5001
+  ok   CW-005   Closed-won needs a named economic buyer — holds for opportunity=OPP-5001, proposal=PRP-901
 approval: Sales Ops; Finance above $500k
 ```
 
@@ -199,8 +199,8 @@ Atlas Field Services is suspended. The engine lists the active partners whose ag
  FAIL  PD-001   Partner must be active — violated for partner=PTR-03
          why: Suspended partners are in a compliance or payment dispute; no new registrations until Channel clears them.
   ok   PD-002   Partner must cover the deal's region — holds for opportunity=OPP-5006, partner=PTR-03
-  ok   PD-004   One partner per deal — holds for opportunity=OPP-5006
-  ok   PD-005   Register before Proposal — holds for opportunity=OPP-5006
+  ok   PD-004   One partner per deal — holds for opportunity=OPP-5006, partner=PTR-03
+  ok   PD-005   Register before Proposal — holds for opportunity=OPP-5006, partner=PTR-03
  warn  PD-003   Large deals prefer gold partners — violated for opportunity=OPP-5006, partner=PTR-03
          why: Deals above $250k need a partner with enterprise delivery capacity; Channel reviews exceptions.
 suggestions:

@@ -1,8 +1,8 @@
 constraints:
   - id: IN-001
     name: Trial accounts cannot be invoiced
-    applies_to: Account
-    rule: status != "trial"
+    applies_to: add_seats
+    rule: account.status != "trial"
     severity: block
     rationale: Trial accounts have no payment method on file; adding seats or anything else that bills needs the trial converted first.
     owner: billing@northstar.example
