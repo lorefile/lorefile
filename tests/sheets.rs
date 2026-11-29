@@ -205,7 +205,7 @@ fn a_persons_import_is_worded_as_theirs_and_the_same_sheets_again_propose_no_gua
     assert!(!out.contains("by an agent") && !out.contains("an agent proposed"), "{}", out);
     let (ok, out, _) = lorefile(&["trust", "--dir", dir]);
     assert!(ok);
-    assert!(out.contains("imported by a person, not reviewed (5)") && !out.contains("proposed by an agent"), "{}", out);
+    assert!(out.contains("imported, not reviewed (5)") && !out.contains("proposed by an agent"), "{}", out);
     assert!(out.contains("Unverified: Priya imported this guardrail on"), "{}", out);
     let (ok, out, _) = lorefile(&["describe", "OPS-001", "--dir", dir, "--json"]);
     assert!(ok);
@@ -247,6 +247,39 @@ fn a_persons_import_is_worded_as_theirs_and_the_same_sheets_again_propose_no_gua
         let w = &plane["waiting"][0];
         assert_eq!((w["agent"].as_str(), w["monogram"].as_str(), w["by_person"].as_bool()), (Some("Priya"), Some("P"), Some(true)), "{}", w);
     }
+    let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
+fn the_name_given_with_by_is_who_the_grades_say_imported_it_even_an_agents() {
+    let s = scratch("by");
+    let sheets = s.join("sheets");
+    let (ok, _, err) = lorefile(&["import", "--template", "sheets", "--into", sheets.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    // into a new folder, by an agent that names itself: the grades carry that name
+    let into = s.join("space");
+    let (ok, _, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", into.to_str().unwrap(), "--by", "assets drafting agent"]);
+    assert!(ok, "{}", err);
+    let trust = fs::read_to_string(into.join("trust.yaml")).unwrap();
+    assert!(trust.contains("by: \"assets drafting agent via CLI\"") && !trust.contains("person via CLI"), "{}", trust);
+    let dir = into.to_str().unwrap();
+    let (ok, out, err) = lorefile(&["check", "close_gate", "gate=A12", "--dir", dir, "--no-examples"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("rule OPS-001: imported by assets drafting agent (") && out.contains("Gate rows were read through a data binding nobody has reviewed (imported by assets drafting agent,"), "{}", out);
+    assert!(!out.contains("imported by a person"), "{}", out);
+    let (ok, out, _) = lorefile(&["trust", "--dir", dir]);
+    assert!(ok);
+    assert!(out.contains("Unverified: assets drafting agent imported this guardrail on"), "{}", out);
+    let (ok, out, _) = lorefile(&["summary", "--dir", dir]);
+    assert!(ok);
+    assert!(out.contains("imported by assets drafting agent and not reviewed"), "{}", out);
+    // a person's name, as before; a name that is not a short plain one is set aside, and said so
+    let (ok, _, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", s.join("p").to_str().unwrap(), "--by", "Priya"]);
+    assert!(ok, "{}", err);
+    assert!(fs::read_to_string(s.join("p/trust.yaml")).unwrap().contains("by: \"Priya via CLI\""));
+    let (ok, _, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", s.join("q").to_str().unwrap(), "--by", "Priya via Slack"]);
+    assert!(ok, "{}", err);
+    assert!(err.contains("is not a short plain name") && fs::read_to_string(s.join("q/trust.yaml")).unwrap().contains("by: \"person via CLI\""), "{}", err);
     let _ = fs::remove_dir_all(&s);
 }
 

@@ -1269,6 +1269,9 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         if e.links.insert(name.clone(), m).is_some() {
             cx.errors.push(format!("{}: {} has the link {} twice", r.at, from, name));
         }
+        // a guardrail may name the link with its entity (`EbsStay.stored_in`), as it must when
+        // two entities declare a link of that name (W125): it is filed with that entity
+        link_from.insert(format!("{}.{}", from, name), from.clone());
         link_from.entry(name).or_insert(from);
     }
     for r in link_fields {

@@ -325,11 +325,12 @@ pub fn who_said(by: &str) -> String {
     }
 }
 
-/// A definition graded proposed by a person's own import (`lorefile import … --by Priya`, or
-/// "person via CLI"), not by an agent. The grade is the same, as nobody has reviewed it; only the
-/// words say who wrote it.
+/// A definition graded proposed by an import from the command line (`lorefile import … --by
+/// Priya`, "person via CLI", or "assets drafting agent via CLI" when an agent ran it and named
+/// itself), or by a person: worded as that import, by the name it was given. The grade is the
+/// same, as nobody has reviewed it; only the words say who wrote it.
 pub fn imported_by_person(r: &TrustRecord) -> bool {
-    r.grade == Grade::Proposed && !r.by.trim().is_empty() && Who::of(&r.by) == Who::Person
+    r.grade == Grade::Proposed && !r.by.trim().is_empty() && (Who::of(&r.by) == Who::Person || r.by.trim_end().ends_with(" via CLI"))
 }
 
 /// Who wrote some definitions graded proposed: how many an agent proposed, how many a person
@@ -733,6 +734,23 @@ pub fn by_words(name: Option<&str>, channel: &str) -> String {
         format!("{} via {}", n, channel)
     } else {
         format!("person via {}", channel)
+    }
+}
+
+/// The `by` words for an import (`lorefile import … --by NAME`): "NAME via CLI" for a short
+/// plain name, as `by_words` takes one, and also one that says agent ("assets drafting agent"):
+/// whoever runs an import, what it brings is graded proposed, so the name only says who drafted
+/// it. Else "person via CLI", and `false` when a name was given and set aside.
+pub fn import_by_words(name: Option<&str>) -> (String, bool) {
+    let n = name.unwrap_or("").trim();
+    let plain = !n.is_empty()
+        && n.chars().count() <= 60
+        && n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '\'' | '_'))
+        && !n.to_lowercase().split_whitespace().any(|w| w == "via");
+    if plain {
+        (format!("{} via CLI", n), true)
+    } else {
+        ("person via CLI".to_string(), n.is_empty())
     }
 }
 
@@ -1147,5 +1165,14 @@ mod tests {
         assert_eq!(by_words(Some("Priya"), "page"), "Priya via page");
         assert_eq!(by_words(Some("an agent"), "page"), "person via page", "a typed name never makes it an agent");
         assert_eq!(by_words(None, "CLI"), "person via CLI");
+        // an import keeps the name it is given, an agent's included, and is worded as that import
+        assert_eq!(import_by_words(Some("assets drafting agent")), ("assets drafting agent via CLI".to_string(), true));
+        assert_eq!(import_by_words(Some("Priya")), ("Priya via CLI".to_string(), true));
+        assert_eq!(import_by_words(None), ("person via CLI".to_string(), true));
+        assert_eq!(import_by_words(Some("x via y")), ("person via CLI".to_string(), false));
+        let rec = |by: &str| TrustRecord { grade: Grade::Proposed, by: by.into(), at: "2026-11-29".into(), of: "x".into(), against: None, note: None };
+        assert!(imported_by_person(&rec("assets drafting agent via CLI")));
+        assert_eq!(who_said("assets drafting agent via CLI"), "assets drafting agent");
+        assert!(!imported_by_person(&rec("agent via MCP")), "an agent's proposal over MCP is worded as before");
     }
 }
