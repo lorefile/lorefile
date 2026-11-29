@@ -389,3 +389,108 @@ fn the_airport_shape_in_format_3_compiles_clean() {
     let s = cli(&ap.dir, &["export", "--ossie"]);
     assert!(s["semantic_model"]["datasets"].as_array().unwrap().len() > 10);
 }
+
+#[test]
+fn a_source_tells_what_it_feeds_from_what_takes_its_sample_rows() {
+    // the screen-gaps list, B1: `sample:` counts too, apart from `source:`, and so do edge rows
+    let sp = Space::new("uses", &[]);
+    synth::copy_dir(&fixture(), &sp.0);
+    let bag = sp.read("types/baggage/bags/bag.yaml").replace(
+        "parked_near: { to: Stand, cardinality: many-to-one, description: \"The stand its flight is on\" }",
+        "parked_near: { to: Stand, cardinality: many-to-one, description: \"The stand its flight is on\", source: { connection: aodb, table: bag_stands, from_key: bag_id, to_key: stand_code } }",
+    );
+    sp.write("types/baggage/bags/bag.yaml", &bag);
+    // CLI describe
+    let sample = cli(&sp.0, &["describe", "sample_day"]);
+    assert_eq!(sample["used_by"], json!([]), "{}", sample);
+    assert_eq!(sample["sample_for"], json!(["Bag"]), "{}", sample);
+    assert_eq!(sample["used"], "sample rows for 1 entity");
+    let aodb = cli(&sp.0, &["describe", "aodb"]);
+    assert_eq!(aodb["used_by"], json!(["Stand", "TurnaroundTask", "link Bag.parked_near"]), "{}", aodb);
+    assert_eq!(aodb["used"], "feeds 2 entities and 1 link");
+    let brs = cli(&sp.0, &["describe", "brs"]);
+    assert_eq!(brs["used_by"], json!(["Bag", "metric bags_accepted"]), "{}", brs);
+    assert_eq!(brs["sample_for"], json!([]));
+    assert_eq!(brs["used"], "feeds 1 entity and 1 metric");
+    let port = 7925;
+    let _srv = serve(&sp.0, port);
+    // MCP describe, through the tool door the page uses
+    let r = http(port, "POST", "/api/tool", &json!({ "name": "describe", "arguments": { "name": "sample_day" } }).to_string());
+    let said: Json = serde_json::from_str(r["content"][0]["text"].as_str().unwrap_or("")).unwrap_or(Json::Null);
+    assert_eq!(said["sample_for"], json!(["Bag"]), "{}", r);
+    assert_eq!(said["used"], "sample rows for 1 entity");
+    // the Sources screen's rows
+    let rows = get(port, "/api/list?kind=source")["rows"].as_array().cloned().unwrap_or_default();
+    let row = |c: &str| rows.iter().find(|s| s["connection"] == c).cloned().unwrap_or(Json::Null);
+    let s = row("sample_day");
+    assert_eq!((s["used_count"].as_u64(), s["sample_count"].as_u64()), (Some(0), Some(1)), "{}", s);
+    assert_eq!(s["sample_for"], json!(["Bag"]));
+    assert_eq!(s["used"], "sample rows for 1 entity");
+    let a = row("aodb");
+    assert_eq!((a["used_count"].as_u64(), a["sample_count"].as_u64()), (Some(3), Some(0)), "{}", a);
+    assert_eq!(a["used"], "feeds 2 entities and 1 link");
+}
+
+#[test]
+fn sample_rows_reach_the_data_tab_and_data_and_sql_labelled() {
+    // B2: what the entity Data tab and the Data & SQL screen read for an entity with `sample:`
+    let port = 7926;
+    let sp = Space::new("rows", &[]);
+    synth::copy_dir(&fixture(), &sp.0);
+    let _srv = serve(&sp.0, port);
+    let w = get(port, "/api/where?name=Bag");
+    assert_eq!(w["readable_here"], false, "{}", w);
+    assert_eq!((w["sample"]["readable_here"].as_bool(), w["sample"]["row_count"].as_u64()), (Some(true), Some(4)), "{}", w);
+    let rows = get(port, "/api/instances?name=Bag&limit=25");
+    assert_eq!(rows["total"], 4, "{}", rows);
+    assert!(rows["from_sample"].as_str().unwrap_or("").contains("not from brs"), "{}", rows);
+    let kind = get(port, "/api/where?name=TransferBag");
+    assert_eq!((kind["sample"]["readable_here"].as_bool(), kind["readable_here"].as_bool()), (Some(true), Some(false)), "{}", kind);
+    assert!(get(port, "/api/instances?name=TransferBag")["from_sample"].is_string());
+    // Data & SQL: the view over sample rows says so, and so does a query that reads it
+    let tables = get(port, "/api/tables");
+    let views = tables["views"].as_array().cloned().unwrap_or_default();
+    let bag = views.iter().find(|v| v["name"] == "Bag").cloned().unwrap_or(Json::Null);
+    assert!(bag["sample"].as_str().unwrap_or("").contains("sample_day.bags"), "{}", tables);
+    let q = http(port, "POST", "/api/query", &json!({ "sql": "select bag_id from Bag order by bag_id" }).to_string());
+    assert_eq!(q["row_count"], 4, "{}", q);
+    let notes = q["from_sample"].as_array().cloned().unwrap_or_default();
+    assert_eq!(notes.len(), 1, "{}", q);
+    assert!(notes[0].as_str().unwrap().contains("not from brs"), "{}", q);
+    let plain = http(port, "POST", "/api/query", &json!({ "sql": "select count(*) as n from nodes" }).to_string());
+    assert!(plain.get("from_sample").is_none(), "only views over sample rows are named: {}", plain);
+}
+
+#[test]
+fn search_rows_list_positions_and_action_checks_come_from_the_server() {
+    // B4, B5 and B6 as the server answers them (the page parts are checked in a browser)
+    let sp = Space::new("rowsof", &[]);
+    synth::copy_dir(&fixture(), &sp.0);
+    sp.write("actions/hold_bag.yaml", "action: hold_bag\ndescription: Hold a bag back from loading.\ninputs:\n  bag: Bag\nchecks: [BAG-001]\nrequires_approval_from: Baggage control\n");
+    let port = 7927;
+    let _srv = serve(&sp.0, port);
+    // the jump list's rows: a guardrail's sentence, severity and grade; an entity's area
+    let hits = get(port, "/api/search?q=BAG-0&limit=30&fields=1").as_array().cloned().unwrap_or_default();
+    let g = hits.iter().find(|h| h["kind"] == "constraint" && h["name"] == "BAG-001").cloned().unwrap_or(Json::Null);
+    assert_eq!((g["title"].as_str(), g["severity"].as_str()), (Some("A bag says who recorded it"), Some("block")), "{:?}", hits);
+    assert_eq!((g["grade"]["kind"].as_str(), g["grade"]["name"].as_str()), (Some("guardrail"), Some("BAG-001")), "{}", g);
+    let bags = get(port, "/api/search?q=bag&limit=30&fields=1").as_array().cloned().unwrap_or_default();
+    let e = bags.iter().find(|h| h["kind"] == "type" && h["name"] == "Bag").cloned().unwrap_or(Json::Null);
+    assert_eq!(e["area"], "Baggage / Bags", "{:?}", bags);
+    let m = bags.iter().find(|h| h["kind"] == "metric").cloned().unwrap_or(Json::Null);
+    assert_eq!(m["grade"]["kind"], "metric", "{:?}", bags);
+    // MCP's search is unchanged
+    let plain = get(port, "/api/search?q=BAG-0&limit=30").as_array().cloned().unwrap_or_default();
+    assert!(plain.iter().all(|h| h.get("title").is_none() && h.get("grade").is_none()), "{:?}", plain);
+    // where one named thing sits in a list, as filtered and sorted
+    assert_eq!(get(port, "/api/list?kind=metric&count=1&at=bags_accepted"), json!({ "kind": "metric", "total": 1, "at": 0 }));
+    assert_eq!(get(port, "/api/list?kind=metric&count=1&at=nothing_like_it")["at"], Json::Null);
+    assert_eq!(get(port, "/api/list?kind=entity&sort=name&count=1&at=Stand")["at"], 2, "Bag, OutOfGaugeBag, Stand… by name: Stand is third");
+    assert!(get(port, "/api/list?kind=metric&count=1").get("at").is_none(), "only when asked");
+    // the Graph's action card: the guardrails the action's `checks:` names, as the Actions screen has them
+    let d = get(port, "/api/list?kind=entity&name=Bag&detail=1");
+    let ids: Vec<&str> = d["rows"][0]["action_rules"]["hold_bag"].as_array().map(|a| a.iter().filter_map(|c| c["id"].as_str()).collect()).unwrap_or_default();
+    assert_eq!(ids, vec!["BAG-001"], "{}", d["rows"][0]["action_rules"]);
+    let checks: Vec<String> = get(port, "/api/describe?name=hold_bag")["checks"].as_array().map(|a| a.iter().filter_map(|c| c["id"].as_str().map(String::from)).collect()).unwrap_or_default();
+    assert_eq!(checks, vec!["BAG-001".to_string()]);
+}

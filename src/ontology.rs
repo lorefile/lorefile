@@ -58,6 +58,37 @@ pub struct Hit {
     pub file: String,
 }
 
+/// What reads one source (`Ontology::source_uses`): `feeds` are the entities first, then
+/// "link From.name", "metric …" and "function …"; `samples` are entities that only take their
+/// sample rows from it.
+#[derive(Debug, Clone, Default)]
+pub struct SourceUses {
+    pub feeds: Vec<String>,
+    pub samples: Vec<String>,
+    /// How many of `feeds` are entities, links, metrics and functions.
+    pub counts: [usize; 4],
+}
+
+impl SourceUses {
+    /// "feeds 55 entities and 1 link · sample rows for 99 entities", or "not used by anything yet".
+    pub fn words(&self) -> String {
+        let fed: Vec<String> = self.counts.iter().zip(["entity", "link", "metric", "function"]).filter(|(n, _)| **n > 0).map(|(n, w)| plural(*n, w)).collect();
+        let mut parts = Vec::new();
+        if !fed.is_empty() {
+            let last = fed.len() - 1;
+            parts.push(format!("feeds {}", if last == 0 { fed[0].clone() } else { format!("{} and {}", fed[..last].join(", "), fed[last]) }));
+        }
+        if !self.samples.is_empty() {
+            parts.push(format!("sample rows for {}", plural(self.samples.len(), "entity")));
+        }
+        if parts.is_empty() {
+            "not used by anything yet".to_string()
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct NodeInfo {
     pub name: String,
@@ -1719,26 +1750,13 @@ impl Ontology {
             return Some(j);
         }
         if let Some(s) = self.sources.get(name) {
-            let mut used_by: Vec<String> = self
-                .types
-                .values()
-                .filter(|t| t.source.as_ref().map(|x| x.connection == s.connection).unwrap_or(false))
-                .map(|t| t.name.clone())
-                .collect();
-            for m in self.metrics.values() {
-                if m.source.as_ref().map(|x| x.connection == s.connection).unwrap_or(false) || m.variants.iter().any(|v| v.source.connection == s.connection) {
-                    used_by.push(format!("metric {}", m.name));
-                }
-            }
-            for f in self.functions.values() {
-                if f.runs.as_ref().map(|r| r.kind == "mcp" && (r.server == s.connection || Some(r.server.as_str()) == s.server.as_deref())).unwrap_or(false) {
-                    used_by.push(format!("function {}", f.name));
-                }
-            }
+            let uses = self.source_uses(s);
             let mut j = serde_json::to_value(s).unwrap_or(Json::Null);
             j["kind"] = json!("source");
             j["iri"] = json!(self.iri_source(&s.connection));
-            j["used_by"] = json!(used_by);
+            j["used"] = json!(uses.words());
+            j["used_by"] = json!(uses.feeds);
+            j["sample_for"] = json!(uses.samples);
             j["file"] = json!(s.file);
             return Some(j);
         }
@@ -1746,6 +1764,28 @@ impl Ontology {
             return Some(self.describe_field_set(fs));
         }
         None
+    }
+
+    /// What reads a source: what it feeds as the real system (entities bound to it, links whose
+    /// edge rows are in it, metrics counted from it, functions that call its server), and the
+    /// entities that take only their sample rows from it (format 3 `sample:`), told apart.
+    pub fn source_uses(&self, s: &SourceDef) -> SourceUses {
+        let here = |c: &str| c == s.connection;
+        let mut feeds: Vec<String> = self.types.values().filter(|t| t.source.as_ref().map(|x| here(&x.connection)).unwrap_or(false)).map(|t| t.name.clone()).collect();
+        let entities = feeds.len();
+        feeds.extend(self.relationships.iter().filter(|r| r.source.as_ref().map(|x| here(&x.connection)).unwrap_or(false)).map(|r| format!("link {}", r.qualified())));
+        let links = feeds.len() - entities;
+        feeds.extend(self.metrics.values().filter(|m| m.source.as_ref().map(|x| here(&x.connection)).unwrap_or(false) || m.variants.iter().any(|v| here(&v.source.connection))).map(|m| format!("metric {}", m.name)));
+        let metrics = feeds.len() - entities - links;
+        feeds.extend(
+            self.functions
+                .values()
+                .filter(|f| f.runs.as_ref().map(|r| r.kind == "mcp" && (here(&r.server) || s.server.as_deref() == Some(r.server.as_str()))).unwrap_or(false))
+                .map(|f| format!("function {}", f.name)),
+        );
+        let functions = feeds.len() - entities - links - metrics;
+        let samples = self.types.values().filter(|t| t.sample.as_ref().map(|x| here(&x.connection)).unwrap_or(false)).map(|t| t.name.clone()).collect();
+        SourceUses { feeds, samples, counts: [entities, links, metrics, functions] }
     }
 
     /// A field set by name, any case.
