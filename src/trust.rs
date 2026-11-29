@@ -764,8 +764,33 @@ pub fn import_by_words(name: Option<&str>) -> (String, bool) {
 /// (the big review's order of kinds).
 const AREA_ORDER: [Kind; 4] = [Kind::Binding, Kind::Guardrail, Kind::Metric, Kind::Term];
 
+/// Where a definition stands in an area's review: what Accept this area takes (proposed, or
+/// ungraded, which includes what changed since an agent proposed it), what it leaves for a look
+/// each (changed since a person accepted or checked it), and what is done. `area_plan` and the
+/// review board (`areas::board`) both read it, so the board counts what the accept would take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AreaClass {
+    Checked,
+    Accepted,
+    Proposed,
+    Changed,
+    Ungraded,
+}
+
+pub fn area_class(st: &Status) -> AreaClass {
+    match (st.grade, &st.record) {
+        (Some(Grade::Checked), _) => AreaClass::Checked,
+        (Some(Grade::Accepted), _) => AreaClass::Accepted,
+        (Some(Grade::Proposed), Some(_)) => AreaClass::Proposed,
+        // changed since a person stood behind it: their word no longer counts, and the new
+        // version needs its own look (as Vouch for all leaves it)
+        (None, Some(r)) if st.changed && r.grade >= Grade::Accepted => AreaClass::Changed,
+        _ => AreaClass::Ungraded,
+    }
+}
+
 /// The kind as the big review names a thing of it, for its area (`review::big::areas_of_thing`).
-fn review_kind(k: Kind) -> &'static str {
+pub fn review_kind(k: Kind) -> &'static str {
     match k {
         Kind::Binding => "entity",
         Kind::Guardrail => "rule",
@@ -786,7 +811,7 @@ fn area_count_words(k: Kind, n: usize) -> String {
 }
 
 /// "1 definition", "412 definitions".
-fn definitions(n: usize) -> String {
+pub fn definitions(n: usize) -> String {
     format!("{} definition{}", crate::ontology::grouped(n), if n == 1 { "" } else { "s" })
 }
 
@@ -854,17 +879,17 @@ pub fn area_plan(ont: &Ontology, wanted: &str) -> Result<AreaPlan, String> {
             seen_subs.push(a.clone());
         }
         let st = ont.grade_of(*k, name);
-        match (st.grade, &st.record) {
-            (Some(Grade::Checked), _) => p.checked.push((*k, name.clone())),
-            (Some(Grade::Accepted), _) => p.accepted.push((*k, name.clone())),
-            (Some(Grade::Proposed), Some(r)) => {
-                p.authors.add(r);
+        match area_class(&st) {
+            AreaClass::Checked => p.checked.push((*k, name.clone())),
+            AreaClass::Accepted => p.accepted.push((*k, name.clone())),
+            AreaClass::Proposed => {
+                if let Some(r) = &st.record {
+                    p.authors.add(r);
+                }
                 take.entry(*k).or_default().push(name.clone());
             }
-            // changed since a person stood behind it: their word no longer counts, and the new
-            // version needs its own look (as Vouch for all leaves it)
-            (None, Some(r)) if st.changed && r.grade >= Grade::Accepted => p.changed.push((*k, name.clone(), r.clone())),
-            _ => {
+            AreaClass::Changed => p.changed.extend(st.record.iter().map(|r| (*k, name.clone(), r.clone()))),
+            AreaClass::Ungraded => {
                 p.ungraded += 1;
                 take.entry(*k).or_default().push(name.clone());
             }

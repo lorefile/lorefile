@@ -1,6 +1,7 @@
 //! lorefile: a lightweight, file-based, agent-first ontology graph.
 //! YAML folder in → compiled graph → CLI, MCP server, web UI out.
 
+mod areas;
 mod branch;
 mod bundle;
 mod data;
@@ -628,10 +629,15 @@ fn main() -> Result<()> {
                 }
                 if cli.json { print_json(&j) } else { print!("{}", md) }
             }
-            _ => {
-                let hits = ont.search(&name, 5);
-                bail!("nothing named `{}`. Did you mean: {}", name, hits.iter().map(|h| h.name.clone()).collect::<Vec<_>>().join(", "));
-            }
+            // an area by its name, when nothing else has it, as MCP describe answers (screen-gaps batch 4)
+            _ => match areas::card(ont, &name, &proposals::activity(&ont.root, 2000)).filter(|j| j["name"].as_str().map(|n| n.eq_ignore_ascii_case(name.trim())).unwrap_or(false)) {
+                Some(j) if cli.json => print_json(&j),
+                Some(j) => print!("```json\n{}\n```\n", serde_json::to_string_pretty(&j).unwrap_or_default()),
+                None => {
+                    let hits = ont.search(&name, 5);
+                    bail!("nothing named `{}`. Did you mean: {}", name, hits.iter().map(|h| h.name.clone()).collect::<Vec<_>>().join(", "));
+                }
+            },
         },
         Cmd::Search { query, limit } => {
             let hits = ont.search(&query.join(" "), limit);

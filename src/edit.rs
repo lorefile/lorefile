@@ -467,10 +467,13 @@ pub fn format_needed(file: &str, text: &str) -> u32 {
     let types3 = on_type(&v) || v.get("types").and_then(|t| t.as_sequence()).map(|l| l.iter().any(on_type)).unwrap_or(false);
     let domains = v.get("domains").and_then(|d| d.as_sequence());
     let subs = domains.map(|ds| ds.iter().any(|d| d.get("areas").and_then(|a| a.as_sequence()).map(|a| !a.is_empty()).unwrap_or(false))).unwrap_or(false);
+    // an area's owner or reviewer (screen-gaps batch 4): 0.2.0 refuses an unknown key on an area
+    let named = |m: &Yaml| ["owner", "reviewer"].iter().any(|k| m.get(*k).map(|v| !v.is_null()).unwrap_or(false));
+    let stewards = file == "ontology.yaml" && domains.map(|ds| ds.iter().any(|d| named(d) || d.get("areas").and_then(|a| a.as_sequence()).map(|a| a.iter().any(named)).unwrap_or(false))).unwrap_or(false);
     let logic = v.get("metrics").is_some() && v.get("functions").is_some();
     let skips_on = |m: &Yaml| m.get("action").is_some() && m.get("skips").and_then(|s| s.as_sequence()).map(|s| !s.is_empty()).unwrap_or(false);
     let skips = skips_on(&v) || v.get("actions").and_then(|t| t.as_sequence()).map(|l| l.iter().any(skips_on)).unwrap_or(false);
-    if types3 || subs || logic || skips || v.get("field_set").is_some() || v.get("field_sets").is_some() {
+    if types3 || subs || stewards || logic || skips || v.get("field_set").is_some() || v.get("field_sets").is_some() {
         return 3;
     }
     let colours = file == "ontology.yaml" && domains.map(|ds| ds.iter().any(|d| d.get("color").is_some())).unwrap_or(false);

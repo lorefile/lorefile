@@ -2430,7 +2430,11 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     crate::sources::describe_more(ont, &st.data(), &crate::proposals::list(&st.dir), &mut j);
                     json_response(200, &j)
                 }
-                None => json_response(404, &json!({ "error": format!("nothing named {}", name) })),
+                // an area by its name, when nothing else has it, as MCP describe answers
+                None => match crate::areas::card(ont, &name, &proposals::activity(&st.dir, 2000)).filter(|j| j["name"].as_str().map(|n| n.eq_ignore_ascii_case(name.trim())).unwrap_or(false)) {
+                    Some(j) => json_response(200, &j),
+                    None => json_response(404, &json!({ "error": format!("nothing named {}", name) })),
+                },
             }
         }
         (Method::Get, "/api/search") => {
@@ -2554,6 +2558,17 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             Err(e) => json_response(404, &json!({ "error": e })),
         },
         (Method::Get, "/api/trust") => json_response(200, &trust_json(ont)),
+        // the review board: every area's counts by grade, who accepted it and when, what is left,
+        // its owner and reviewer (screen-gaps batch 4); the same rows MCP list(kind="area") says
+        (Method::Get, "/api/areas") => json_response(200, &crate::areas::board_json(ont, &proposals::activity(&st.dir, 2000))),
+        // one area's card: what it holds, its links in and out, its stewards and its review (MCP describe)
+        (Method::Get, "/api/area") => {
+            let area = params.get("area").map(|s| s.as_str()).unwrap_or("");
+            match crate::areas::card(ont, area, &proposals::activity(&st.dir, 2000)) {
+                Some(j) => json_response(200, &j),
+                None => json_response(404, &json!({ "error": match ont.resolve_area(area) { Ok(_) => format!("there is no area named '{}'", area.trim()), Err(near) => format!("there is no area named '{}'; the nearest are {}", area.trim(), near.join(", ")) } })),
+            }
+        }
         (Method::Get, "/api/proposals") => {
             let all = proposals::list(&st.dir);
             let history_on = space_edit().commit;

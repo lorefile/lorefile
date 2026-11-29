@@ -1996,7 +1996,7 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
         }
         let three = root.get("field_sets").and_then(|f| f.as_array()).map(|f| !f.is_empty()).unwrap_or(false)
             || entities.values().any(|e| e.json.get("includes").is_some() || e.json.get("sample").is_some())
-            || manifest["domains"].as_array().map(|ds| ds.iter().any(|d| d["areas"].as_array().map(|a| !a.is_empty()).unwrap_or(false))).unwrap_or(false)
+            || manifest["domains"].as_array().map(|ds| ds.iter().any(|d| d["areas"].as_array().map(|a| !a.is_empty()).unwrap_or(false) || d.get("owner").is_some() || d.get("reviewer").is_some())).unwrap_or(false)
             || logic_shared(&root);
         if three {
             manifest["format"] = json!(3);

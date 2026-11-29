@@ -536,6 +536,21 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .pp-row{display:grid;grid-template-columns:minmax(140px,1.2fr) 70px minmax(160px,2fr) minmax(120px,1.2fr) auto;gap:var(--sp-3);align-items:start;padding:var(--sp-3) var(--sp-2);border-bottom:var(--hair) solid var(--rule)}
 .pp-row .also{grid-column:1/-1;color:var(--ink-2);font-size:var(--fs-small);padding-left:var(--sp-1)}
 .pp-menu{display:flex;flex-direction:column;gap:var(--sp-2);padding:var(--sp-2) 0}
+/* the review board and "In use, not reviewed" by area (screen-gaps batch 4) */
+.bd-sum{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-4);align-items:baseline}
+.bd-tools{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);align-items:center}
+.bd-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp-1) var(--sp-3)}
+.bd-name{font-weight:var(--fw-strong);text-align:left}
+.lg-rows > .lg.bd-sub{padding-left:var(--sp-5);background:var(--tint)}
+.bd-count{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:var(--fw-strong);white-space:nowrap}
+.bd-bar{appearance:none;-webkit-appearance:none;display:block;width:100%;max-width:360px;height:var(--sp-2);border:none;border-radius:var(--r-control);background:var(--rule);overflow:hidden;margin:var(--sp-1) 0}
+.bd-bar::-webkit-progress-bar{background:var(--rule)}.bd-bar::-webkit-progress-value{background:var(--accepted)}.bd-bar::-moz-progress-bar{background:var(--accepted)}
+.bd-acts{margin-top:var(--sp-1)}
+.stamp.part{border-color:var(--accepted);color:var(--accepted);border-style:dashed}
+.iu{display:flex;flex-direction:column;gap:var(--sp-2)}
+.iu-grp{display:flex;flex-direction:column;gap:var(--sp-2);border-bottom:var(--hair) solid var(--rule);padding-bottom:var(--sp-2)}
+.iu-head{gap:var(--sp-2) var(--sp-3)}.iu select{max-width:320px}.ic.flip{transform:rotate(180deg)}.iu-rows{display:flex;flex-direction:column;gap:var(--sp-2);padding-left:var(--sp-4)}
+.pl-svg text.rvw{fill:var(--agent)}.pl-svg text.rvw.done{fill:var(--accepted)}
 /* areas */
 .pl-areaname{cursor:pointer}.pl-areaname:hover{text-decoration:underline}
 .swatch{display:inline-block;width:14px;height:14px;border-radius:var(--r-control);vertical-align:-2px;margin-right:var(--sp-2)}
@@ -1548,7 +1563,7 @@ function renderNav(){
     ['rules', 'Guardrails', 'shield', f.rules.length ? `${f.rules.length} · ${f.noOwner.length ? f.noOwner.length + ' with no sign-off' : 'every one signed off'}` : 'none yet', f.noOwner.length],
     ['actions', 'Actions', 'bolt', (PAGED() ? PCOUNT('actions') : (O.actions||[]).length) ? `${plural(PAGED() ? PCOUNT('actions') : (O.actions||[]).length, 'thing')} agents may do` : 'none yet', 0]
   ];
-  const use = [['usage', 'How to use it', 'chat', 'what agents can answer now', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], ['people', 'People', 'people', 'who owns and decides', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'Files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
+  const use = [['usage', 'How to use it', 'chat', 'what agents can answer now', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], ['areas', 'Review board', 'ok', 'area by area: what is accepted', 0], ['people', 'People', 'people', 'who owns and decides', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'Files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
   const row = (k, t, g, s, count, lead, active, done) => `<button type="button" class="step${active ? ' active' : ''}" ${active ? 'aria-current="page"' : ''} title="${esc(t + ': ' + s)}" aria-label="${esc(t + ': ' + s + (count ? ` (${count} to look at)` : ''))}" onclick="go('${k}')"><span class="lead">${lead ? `<span class="num">${lead}</span>` : ''}${icon(g, 'ng' + (lead ? ' folded-only' : ''))}</span><span class="t">${esc(t)}</span><span class="st">${count ? tag(String(count), 'warn') : (done ? `<span class="done">${icon('check', 'sm')}</span>` : '')}</span></button>`;
   let h = panelHead('nav', 'Contents') + '<div class="nav-scroll">';
   h += row('home', 'Home', 'home', 'how things are', 0, '', HOME_SCREENS.includes(route.screen), false);
@@ -1639,7 +1654,7 @@ async function render(){
   const v = $('view'), here = route.screen + '/' + route.arg, m = v.querySelector('.main');
   const same = here === RENDERED, top = same && m ? m.scrollTop : 0, wtop = same ? window.scrollY : 0;
   const idx = v.querySelector('.list .panel-scroll'), itop = idx && RENDERED.split('/')[0] === route.screen ? idx.scrollTop : 0;
-  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, review: renderReview, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, usage: renderUsage, files: renderFiles, settings: renderSettings, history: renderHistory }[route.screen] || renderHome;
+  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, usage: renderUsage, files: renderFiles, settings: renderSettings, history: renderHistory }[route.screen] || renderHome;
   await fn(v);
   RENDERED = here; applyPanels();
   if (same) { const m2 = v.querySelector('.main'); if (m2 && top) m2.scrollTop = top; if (wtop) window.scrollTo(0, wtop); }
@@ -2232,7 +2247,11 @@ function drawIso(L, S, ghosts, B0, shown, dim, filt, keys, empty){
       const tot = ba ? [[LY.entities, ba[0], 'entity', 'entities'], [LY.guardrails, ba[1], 'guardrail'], [LY.actions, ba[2], 'action'], [LY.metrics, ba[3], 'metric']].filter(x => x[0] && x[1]).map(x => plural(x[1], x[2], x[3])).join(' · ') : '';
       const cnt = ba ? tot || 'nothing shown here' : `${plural(a.entities, 'entity', 'entities')}${subs ? ' · ' + plural(subs, 'sub-area') : ''}${a.lights.red ? ' · ✗ ' + a.lights.red : ''}${a.lights.amber ? ' · ! ' + a.lights.amber : ''}`;
       if (ba && !tot && pl.lv.s.hide) continue;
-      tiles += `<g class="pl-item pl-areatile${ba && !tot ? ' faint' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${f.name}: ${ba ? cnt : `${plural(a.entities, 'entity', 'entities')}${subs ? ' in ' + plural(subs, 'sub-area') : ''}, ${a.lights.red || 0} wrong, ${a.lights.amber || 0} to look at`}`)}" transform="translate(${x},${y})"><polygon points="0,-60 120,0 0,60 -120,0" class="top"/><polyline points="-120,0 0,-60 120,0" fill="none" stroke="${domainColor(f.name)}" stroke-width="4"/>${top.map((ic, i) => `<use href="#g-${ic}" x="${-46 + i * 32}" y="-30" width="28" height="28" style="color:${domainColor(f.name)}"/>`).join('')}<text y="18" text-anchor="middle" class="lbl big">${esc(f.name)}</text><text y="38" text-anchor="middle" class="sub cnt">${esc(fitText(cnt, 220, drawFont('--fs-small', TOKEN('--fw-normal'))))}</text></g>`;
+      // its review, when the space keeps grades (screen-gaps batch 4): "0 of 186 accepted", the area as Accept this area holds it
+      const rv = !ba && ((PL.areas.find(x => x.name === f.name) || {}).review);
+      const rvw = rv && rv.total ? `${fmtN(rv.done)} of ${fmtN(rv.total)} accepted` : '';
+      const dy = rvw ? -12 : 0;
+      tiles += `<g class="pl-item pl-areatile${ba && !tot ? ' faint' : ''}" data-key="${esc(key)}" role="button" tabindex="-1" aria-label="${esc(`${f.name}: ${ba ? cnt : `${plural(a.entities, 'entity', 'entities')}${subs ? ' in ' + plural(subs, 'sub-area') : ''}, ${a.lights.red || 0} wrong, ${a.lights.amber || 0} to look at`}${rvw ? ', ' + rvw : ''}`)}" transform="translate(${x},${y})"><polygon points="0,-60 120,0 0,60 -120,0" class="top"/><polyline points="-120,0 0,-60 120,0" fill="none" stroke="${domainColor(f.name)}" stroke-width="4"/>${top.map((ic, i) => `<use href="#g-${ic}" x="${-46 + i * 32}" y="${-30 + dy}" width="28" height="28" style="color:${domainColor(f.name)}"/>`).join('')}<text y="${18 + dy}" text-anchor="middle" class="lbl big">${esc(f.name)}</text><text y="${38 + dy}" text-anchor="middle" class="sub cnt">${esc(fitText(cnt, 220, drawFont('--fs-small', TOKEN('--fw-normal'))))}</text>${rvw ? `<text y="${44}" text-anchor="middle" class="sub cnt rvw${rv.done === rv.total ? ' done' : ''}">${esc(fitText(rvw, 200, drawFont('--fs-small', TOKEN('--fw-normal'))))}</text>` : ''}</g>`;
     }
   }
   const pos = (n) => { const c = L.cells[n]; return c ? proj(c[0], c[1]) : null; };
@@ -2949,7 +2968,7 @@ async function planeList(){
 }
 LIST_REDRAW.plist = planeList;
 // --- the screens ---
-async function renderHome(v){ pl.overlay = null; await renderPlaneShell(v); }
+async function renderHome(v){ pl.overlay = null; await renderPlaneShell(v); if (ui.openArea && PL) { const a = ui.openArea; ui.openArea = null; selectItem('area:' + a); } }
 async function renderListTab(v){ pl.overlay = null; await renderPlaneShell(v); }
 async function renderReviewMap(v, id){
   v.innerHTML = main(loadingHtml('Drawing what this proposal would change…'));
@@ -3567,7 +3586,9 @@ function ownerShown(written){
   const p = personOf(written), main = p ? p.name : written;
   return { text: owner(main) + (p && p.left ? ' (left)' : ''), title: main !== written ? `written as ${written}` : '' };
 }
-const ownerWhat = (kind, name) => kind === 'metric' ? labelOf(name) : kind === 'function' ? labelOf(name) : name;
+const ownerWhat = (kind, name) => kind === 'metric' ? labelOf(name) : kind === 'function' ? labelOf(name) : kind === 'area' || kind === 'reviewer' ? 'the area ' + name : name;
+// an area has an owner and a reviewer (screen-gaps batch 4); everything else an owner
+const pickRole = (kind) => kind === 'reviewer' ? 'reviewer' : 'owner';
 const ownerSlug = (key) => 'ow-' + key.replace(/[^\w-]/g, '_');
 // The owner line: "Owner Vinay Karode · Change", or "no one named yet [Name an owner ▾]". mode 'review' and
 // 'batch' pick without saving (the choice goes with Accept, or with "Save N owners").
@@ -3576,9 +3597,10 @@ function ownerPicker(kind, name, written, mode, idx){
   const open = ui.pick && ui.pick.id === id;
   if (open) return `<div class="ownerl" id="${id}">${pickerInner()}</div>`;
   const sh = written ? ownerShown(written) : null;
-  if (ro() || shipped()) return `<span class="ownerl" id="${id}"><span class="hint">Owner</span> ${sh ? `<b title="${esc(sh.title)}">${esc(sh.text)}</b>` : 'no one named yet'}</span>`;
+  const role = cap(pickRole(kind));
+  if (ro() || shipped()) return `<span class="ownerl" id="${id}"><span class="hint">${role}</span> ${sh ? `<b title="${esc(sh.title)}">${esc(sh.text)}</b>` : 'no one named yet'}</span>`;
   const args = `${jq(kind)},${jq(name)},${jq(written || '')},${jq(mode || '')},${idx === undefined ? 'null' : Number(idx)}`;
-  return `<span class="ownerl" id="${id}"><span class="hint">Owner</span> ${sh ? `<b title="${esc(sh.title)}">${esc(sh.text)}</b> · <button type="button" class="lnk" onclick="openPick(${args})">Change</button>` : `no one named yet <button class="small" onclick="openPick(${args})">Name an owner ${icon('chevron-down', 'sm')}</button>`}</span>`;
+  return `<span class="ownerl" id="${id}"><span class="hint">${role}</span> ${sh ? `<b title="${esc(sh.title)}">${esc(sh.text)}</b> · <button type="button" class="lnk" onclick="openPick(${args})" aria-label="${esc('Change the ' + pickRole(kind) + ' of ' + ownerWhat(kind, name))}">Change</button>` : `no one named yet <button class="small" onclick="openPick(${args})">Name ${kind === 'reviewer' ? 'a reviewer' : 'an owner'} ${icon('chevron-down', 'sm')}</button>`}</span>`;
 }
 async function openPick(kind, name, written, mode, idx){
   const id = ownerSlug(kind + ':' + name + (mode ? ':' + mode : ''));
@@ -3595,9 +3617,9 @@ function pickChoices(){
   const groups = [];
   if (me && !(meP && meP.kind === 'team') && hit(me)) groups.push(['You', [{ name: me, sub: '(you)' }]]);
   const persons = all.filter(x => x.kind === 'person' && x.name !== me && (!x.left || q) && hit(x.name)).sort((a, b) => (b.owns_count || 0) - (a.owns_count || 0) || a.name.localeCompare(b.name));
-  if (persons.length) groups.push(['People here', persons.slice(0, 30).map(x => ({ name: x.name, sub: x.left ? '(left)' : (x.owns_count ? 'owns ' + x.owns_words : '') }))]);
+  if (persons.length) groups.push(['People here', persons.slice(0, 30).map(x => ({ name: x.name, sub: x.left ? '(left)' : (x.does_words || '') }))]);
   const teams = all.filter(x => x.kind === 'team' && hit(x.name) && hit(x.name)).sort((a, b) => (b.owns_count || 0) - (a.owns_count || 0) || a.name.localeCompare(b.name));
-  if (teams.length) groups.push(['Teams here', teams.slice(0, 30).map(x => ({ name: x.name, label: x.shown, sub: x.owns_count ? 'owns ' + x.owns_words : '' }))]);
+  if (teams.length) groups.push(['Teams here', teams.slice(0, 30).map(x => ({ name: x.name, label: x.shown, sub: x.does_words || '' }))]);
   const other = ((PEOPLE && PEOPLE.other_spaces) || []).filter(hit);
   if (other.length) groups.push(['From your other spaces', other.slice(0, 30).map(n => ({ name: n, sub: '' }))]);
   return groups;
@@ -3609,7 +3631,8 @@ function pickerInner(){
     const t = graded ? TR(p.kind, p.name) : null;
     const accepts = t && (t.grade === 'proposed' || !!t.changed_since || t.grade === 'ungraded');
     const noun = p.kind === 'metric' ? 'metric' : 'guardrail';
-    const q = p.removing ? `Remove the owner of ${esc(what)}?` : `Make ${esc(owner(p.chosen))} the owner of ${esc(what)}?`;
+    const role = pickRole(p.kind);
+    const q = p.removing ? `Remove the ${role} of ${esc(what)}?` : `Make ${esc(owner(p.chosen))} the ${role} of ${esc(what)}?`;
     if (p.mode === 'review' || p.mode === 'batch') return `<div class="pk-save"><div>${p.removing ? q : `${esc(owner(p.chosen))} will own ${esc(what)}.`}</div><div class="row"><button class="small primary pk-go" onclick="usePick()">Use ${esc(owner(p.chosen || ''))}</button><button class="small" onclick="ui.pick.chosen=null;rePick()">Back</button><button class="small" onclick="closePick()">Cancel</button></div></div>`;
     return `<div class="pk-save"><div><b>${q}</b></div>${accepts ? `<div>Saving also accepts this ${noun} as it is now, in your name.</div>` : ''}${nameReady() ? '' : nameBoxHtml('pk-name')}<div class="row">${nameBtn(p.removing ? 'Remove as {n}' : 'Save as {n}', 'Type your name to save', 'savePick()', 'small primary pk-go')}<button class="small" onclick="closePick()">Cancel</button></div></div>`;
   }
@@ -3621,7 +3644,7 @@ function pickerInner(){
   const opts = groups.map(([g, list]) => `<div class="pk-g">${esc(g)}</div>${list.map(o => { const n = i++; return `<button type="button" class="pk-o${n === p.hi ? ' on' : ''}" data-i="${n}" onclick="pickName(${jq(o.name)})"><span>${esc(o.label || owner(o.name))}${o.label && o.label !== o.name ? ` <span class="hint mono">${esc(o.name)}</span>` : ''}</span>${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</button>`; }).join('')}`).join('');
   const typed = p.q.trim(), known = groups.some(([, l]) => l.some(o => foldName(o.name) === foldName(typed)));
   const add = typed && !known ? `<button type="button" class="pk-o" onclick="pickNew()">+ Add “${esc(typed)}”</button>` : `<button type="button" class="pk-o" onclick="ui.pick.adding=true;rePick()">+ Someone new…</button>`;
-  return `<div class="picker" role="dialog" aria-label="Pick the owner of ${esc(what)}"><input class="pk-find" placeholder="Find a person or team…" aria-label="Find a person or team" value="${esc(p.q)}" oninput="ui.pick.q=this.value;ui.pick.hi=0;const s=this.selectionStart;rePick();const f=document.querySelector('.pk-find');if(f){f.setSelectionRange(s,s)}" onkeydown="pickKeys(event)">${opts || (typed ? '' : '<div class="hint pad">Nobody here owns anything yet.</div>')}${add}${p.written ? `<button type="button" class="pk-o" onclick="ui.pick.removing=true;rePick()"><span class="warnc">Remove owner</span></button>` : ''}<div class="row"><button class="small" onclick="closePick()">Cancel</button></div></div>`;
+  return `<div class="picker" role="dialog" aria-label="Pick the ${pickRole(p.kind)} of ${esc(what)}"><input class="pk-find" placeholder="Find a person or team…" aria-label="Find a person or team" value="${esc(p.q)}" oninput="ui.pick.q=this.value;ui.pick.hi=0;const s=this.selectionStart;rePick();const f=document.querySelector('.pk-find');if(f){f.setSelectionRange(s,s)}" onkeydown="pickKeys(event)">${opts || (typed ? '' : '<div class="hint pad">Nobody here owns anything yet.</div>')}${add}${p.written ? `<button type="button" class="pk-o" onclick="ui.pick.removing=true;rePick()"><span class="warnc">Remove ${pickRole(p.kind)}</span></button>` : ''}<div class="row"><button class="small" onclick="closePick()">Cancel</button></div></div>`;
 }
 function pickKeys(ev){
   const p = ui.pick; if (!p) return;
@@ -3648,10 +3671,129 @@ async function savePick(){
   const p = ui.pick; if (!p || !decideName()) return;
   // closed first: the save draws the screen again, and it should show the new owner
   ui.pick = null; PEOPLE_AT = 0;
-  const r = await patch({ op: 'set_owner', kind: p.kind, name: p.name, owner: p.removing ? '' : p.chosen });
+  const who = p.removing ? '' : p.chosen;
+  const r = await patch(p.kind === 'reviewer' ? { op: 'set_area_steward', area: p.name, reviewer: who } : p.kind === 'area' ? { op: 'set_area_steward', area: p.name, owner: who } : { op: 'set_owner', kind: p.kind, name: p.name, owner: who });
   if (!r || !r.written) { ui.pick = p; rePick(); }
 }
 
+// ---------- the review board (screen-gaps batch 4, Inbox #1): each area's review, from GET /api/areas ----------
+// An area holds what Accept this area takes in it, counted the same way, so a row's numbers are its preview's. Agents
+// ask the same with list(kind="area"), summary(area=…) and describe(<area>).
+let BOARD = null;
+ui.bd = { open: {}, q: '', show: 'all' };
+// an area narrowed in the Layers (the Overview opens on it, with its Accept this area), or its card on the Overview
+function openInLayers(area){ location.hash = '#home?area=' + encodeURIComponent(area).replace(/%20/g, '+').replace(/%2F/g, '/'); }
+function openAreaCard(area){ ui.openArea = area; if (HOME_SCREENS.includes(route.screen) && PL) { ui.openArea = null; selectItem('area:' + area); } else go('home'); }
+async function renderBoard(v){
+  if (!BOARD) v.innerHTML = main(loadingHtml('Counting each area’s grades…'), '', 'reading');
+  let r = null; try { r = await api(B + '/api/areas'); } catch (e) { r = { error: 'the server did not answer' }; }
+  BOARD = r || { error: 'the server did not answer' };
+  if (route.screen === 'areas') v.innerHTML = main(boardHtml(), '', 'reading');
+}
+function renderBoardAgain(){
+  if (route.screen !== 'areas') return;
+  const f = document.activeElement && document.activeElement.id;
+  $('view').innerHTML = main(boardHtml(), '', 'reading');
+  if (f && $(f)) { const el = $(f); el.focus(); if (el.setSelectionRange && typeof el.value === 'string') el.setSelectionRange(el.value.length, el.value.length); }
+}
+// a row's stamp: accepted (or checked) when a person stands behind all of it, part-read, not reviewed, or ungraded
+function areaStamp(a){
+  const t = a.total || 0, d = a.done || 0, last = a.last || {};
+  if (!t) return `<span class="stamp ungraded small" role="img" aria-label="Nothing here carries a grade">Nothing graded</span>`;
+  if (d === t) return stamp({ grade: a.checked === t ? 'checked' : 'accepted', by: last.by, at: last.at, against: 'rows' }, { small: true });
+  if (d > 0) { const pc = Math.floor(100 * d / t); return `<span class="stamp part small" role="img" aria-label="${esc(`${fmtN(d)} of ${fmtN(t)} accepted: part read`)}"><span>Part read · ${pc}%</span></span>`; }
+  if (a.proposed) return `<span class="stamp proposed small" role="img" aria-label="${esc(`Nobody has reviewed it: ${fmtN(a.proposed)} ${a.imported === a.proposed ? 'imported' : 'proposed'}, not reviewed`)}"><span>${a.imported === a.proposed ? 'Imported' : 'Agent wrote'}</span><span>Not reviewed</span></span>`;
+  return `<span class="stamp ungraded small" role="img" aria-label="Ungraded: nobody has said who stands behind it">Ungraded</span>`;
+}
+const areaStewardsLine = (a) => [a.owner ? `Owner <b>${esc(owner(a.owner))}</b>${a.owner_from ? ` <span class="hint">(${esc(a.owner_from)}’s)</span>` : ''}` : '', a.reviewer ? `Reviewer <b>${esc(owner(a.reviewer))}</b>${a.reviewer_from ? ` <span class="hint">(${esc(a.reviewer_from)}’s)</span>` : ''}` : ''].filter(Boolean).join(' · ') || '<span class="hint">No owner or reviewer named yet</span>';
+function boardRow(a, sub, subs, open){
+  const left = [a.proposed ? `${fmtN(a.proposed)} ${a.imported === a.proposed ? 'imported' : a.imported ? 'proposed or imported' : 'proposed by an agent'}, not reviewed` : '', a.ungraded ? `${fmtN(a.ungraded)} ungraded` : '', a.changed ? `${fmtN(a.changed)} changed since a person graded ${a.changed === 1 ? 'it' : 'them'}` : '', a.checked ? `${fmtN(a.checked)} checked against rows` : ''].filter(Boolean).join(' · ');
+  const by = a.by_words ? `Accepted ${esc(a.by_words)}` : '';
+  const asArea = a.accepted_as_area ? `Accepted as an area by ${esc(a.accepted_as_area.by)} ${esc(localWhen(a.accepted_as_area.at) || shortDate(a.accepted_as_area.at))}` : '';
+  const toggle = subs ? `<button type="button" class="lnk quiet small" aria-expanded="${open}" aria-label="${esc((open ? 'Hide ' : 'Show ') + subs + ' sub-areas of ' + a.area)}" onclick="ui.bd.open[${jq(a.area)}]=!ui.bd.open[${jq(a.area)}];renderBoardAgain()">${icon(open ? 'chevron-down' : 'chevron-left', open ? 'sm' : 'sm flip')} ${plural(subs, 'sub-area')}</button>` : '';
+  const accept = canAcceptArea() && a.take ? `<button type="button" class="small" data-aa onclick="acceptAreaOpen(${jq(a.area)},this)" aria-label="${esc('Accept this area, ' + a.area + ': see what it would accept first')}">Accept this area…</button>` : '';
+  return `<div class="lg bd-row${sub ? ' bd-sub' : ''}" data-area="${esc(a.area)}"><span class="lg-stamp">${areaStamp(a)}</span>
+    <div class="lg-line bd-line"><button type="button" class="lnk bd-name" onclick="openAreaCard(${jq(a.area)})" title="Open its card on the Overview">${esc(sub ? areaSub(a.area) : a.area)}</button><span class="hint">${esc(pluralN(a.entities || 0, 'entity', 'entities'))}</span>${toggle}<span class="bd-count">${a.total ? `${fmtN(a.done)} of ${fmtN(a.total)} accepted` : 'nothing graded'}</span></div>
+    <div class="lg-say">${a.total ? `<progress class="bd-bar" max="${a.total}" value="${a.done}" aria-label="${esc(`${a.area}: ${fmtN(a.done)} of ${fmtN(a.total)} accepted`)}"></progress>` : ''}
+      ${left ? `<div class="hint">${esc(left)}</div>` : ''}
+      <div class="small">${areaStewardsLine(a)}</div>${by || asArea ? `<div class="hint">${[by, asArea].filter(Boolean).join(' · ')}</div>` : ''}
+      <div class="row bd-acts"><button type="button" class="small" onclick="openInLayers(${jq(a.area)})" aria-label="${esc('Show ' + a.area + ' in the Layers')}">Show in Layers</button>${accept}</div></div></div>`;
+}
+function boardHtml(){
+  const r = BOARD || {};
+  const head = useHead('Review board', `Area by area: how much of ${esc(O.manifest.name)} a person has read and accepted, who stands behind it, and what is left. Agents ask the same with <code>list(kind="area")</code>.`, `<input id="bd-find" class="ph-find" placeholder="Find an area…" aria-label="Find an area" value="${esc(ui.bd.q)}" oninput="ui.bd.q=this.value;renderBoardAgain()">`);
+  if (r.error) return head + `<div class="failed">Couldn’t count the areas: ${esc(r.error)} <button class="small" onclick="BOARD=null;renderBoard($('view'))">Retry</button></div>`;
+  const rows = r.areas || [], c = r.counts || {};
+  const total = (c.checked || 0) + (c.accepted || 0) + (c.proposed || 0) + (c.ungraded || 0), done = (c.checked || 0) + (c.accepted || 0);
+  if (!rows.length) return head + `<div class="empty-st"><p>No areas yet. An area groups entities, like <span class="serif">Baggage</span>; add one from the Overview.</p></div>`;
+  const q = foldName(ui.bd.q), show = ui.bd.show;
+  const keepRow = (a) => (!q || foldName(a.area).includes(q) || foldName(a.owner || '').includes(q) || foldName(a.reviewer || '').includes(q)) && (show === 'all' || (show === 'left' ? a.left > 0 : show === 'done' ? a.total > 0 && a.left === 0 : a.done === 0 && a.total > 0));
+  const tops = rows.filter(a => !a.sub), subsOf = (t) => rows.filter(a => a.sub && a.top === t.area);
+  const narrowed = !!q || show !== 'all';
+  let body = '';
+  for (const t of tops) {
+    const subs = subsOf(t), shownSubs = subs.filter(keepRow), open = narrowed ? shownSubs.length > 0 : !!ui.bd.open[t.area];
+    if (!keepRow(t) && !shownSubs.length) continue;
+    body += boardRow(t, false, subs.length, open);
+    if (open) body += shownSubs.map(s => boardRow(s, true, 0, false)).join('');
+  }
+  const sum = `<div class="bd-sum"><span><b>${fmtN(done)} of ${fmtN(total)}</b> definitions accepted by a person</span>${r.has_file ? '' : '<span class="hint">No grades yet: nobody has accepted anything here.</span>'}${r.outside ? `<span class="hint">${fmtN(r.outside)} in no area (Looks right takes them one at a time)</span>` : ''}</div>`;
+  const opts = [['all', 'Every area'], ['left', 'With something left'], ['none', 'Not started'], ['done', 'Done']].map(([k, w]) => `<option value="${k}" ${show === k ? 'selected' : ''}>${w}</option>`).join('');
+  const allOpen = tops.every(t => !subsOf(t).length || ui.bd.open[t.area]);
+  const tools = `<div class="bd-tools"><label class="hint" for="bd-show">Show</label><select id="bd-show" onchange="ui.bd.show=this.value;renderBoardAgain()">${opts}</select>${tops.some(t => subsOf(t).length) && !narrowed ? `<button type="button" class="lnk quiet small" onclick="bdOpenAll(${!allOpen})">${allOpen ? 'Hide the sub-areas' : 'Show every sub-area'}</button>` : ''}</div>`;
+  return roBanner() + head + sum + tools + `<div class="lg-rows">${body || `<div class="hint">No area matches.</div>`}</div>`;
+}
+function bdOpenAll(on){ ui.bd.open = {}; if (on) (BOARD.areas || []).filter(a => !a.sub).forEach(a => { ui.bd.open[a.area] = true; }); renderBoardAgain(); }
+// ---------- "In use, not reviewed", by area (screen-gaps batch 4, Agents #2) ----------
+// One row per graded thing that waits for a person; grouped by area as Accept this area counts them, with an area
+// filter and Accept this area per group (GET /api/list?kind=graded&review=1&groups=1, then &area=… a page at a time).
+const iuGoTo = (x) => x.kind === 'metric' ? `openHit('metric',${jq(x.name)})` : x.kind === 'guardrail' ? `go('rules',${jq(x.name)})` : x.kind === 'binding' ? `ui.typeTab='data';go('entities',${jq(x.name)})` : `openHit('term',${jq(x.name)})`;
+// the same words as the sidebar: Metric, an entity's source, Also called, Guardrail
+const iuTitle = (x) => x.kind === 'metric' ? `Metric: ${esc(labelOf(x.name))}` : x.kind === 'binding' ? `${esc(labelOf(x.name))}’s source` : x.kind === 'term' ? `Also called: “${esc(x.name)}”` : `Guardrail: <span class="mono">${esc(x.name)}</span>`;
+const iuRow = (x) => `<div class="card need rv-card"><div class="row"><b>${iuTitle(x)}</b>${gradeChip(x.kind, x.name)}<span class="push"></span><button class="small" onclick="${iuGoTo(x)}">Show</button></div>${gradeLine(x.kind, x.name)}${x.changed_since ? '<div class="hint">Edited outside Lorefile, so the grade stopped counting.</div>' : ''}</div>`;
+let IU = null;
+ui.iu = { area: '', open: {} };
+const IU_NONE = '__none';
+const iuKey = (area) => 'iu:' + area;
+// the whole section, or null when the space has no areas to group by (then the one list, as before)
+async function inUseHtml(){
+  let g = null; try { g = await api(listUrl('graded', { review: 1, groups: 1, limit: 1 })); } catch (e) { g = null; }
+  IU = g && !g.error ? g : null;
+  if (!IU) return null;
+  const groups = IU.groups || [];
+  if (!IU.total) return '';
+  if (groups.length < 2 && !IU.outside) return null;
+  const sel = ui.iu.area, tops = groups.filter(x => !x.area.includes(' / ') || !groups.some(t => t.area === areaTop(x.area)));
+  const opts = `<option value="">Every area (${fmtN(IU.total)})</option>` + groups.map(x => `<option value="${esc(x.area)}" ${sel === x.area ? 'selected' : ''}>${x.area.includes(' / ') && groups.some(t => t.area === areaTop(x.area)) ? '— ' + esc(areaSub(x.area)) : esc(x.area)} (${fmtN(x.count)})</option>`).join('') + (IU.outside ? `<option value="${IU_NONE}" ${sel === IU_NONE ? 'selected' : ''}>In no area (${fmtN(IU.outside)})</option>` : '');
+  let body = '';
+  if (sel) body = await iuGroup(sel, sel === IU_NONE ? IU.outside : ((groups.find(x => x.area === sel) || {}).count || 0), true);
+  else {
+    for (const t of tops) body += await iuGroup(t.area, t.count, !!ui.iu.open[t.area]);
+    if (IU.outside) body += await iuGroup(IU_NONE, IU.outside, !!ui.iu.open[IU_NONE]);
+  }
+  return `<div id="iu" class="iu"><div class="row mt-1"><span class="hint strong">In use, not reviewed · ${fmtN(IU.total)}</span><button type="button" class="lnk quiet small" onclick="go('areas')">The review board, area by area</button><span class="push"></span><label class="hint" for="iu-area">Area</label><select id="iu-area" onchange="ui.iu.area=this.value;redrawInUse('iu-area')">${opts}</select></div>${gradeMeaning()}${body}</div>`;
+}
+async function iuGroup(area, count, open){
+  const none = area === IU_NONE, name = none ? 'In no area' : area;
+  const accept = !none && canAcceptArea() ? `<button type="button" class="small" data-aa onclick="acceptAreaOpen(${jq(area)},this)" aria-label="${esc('Accept this area, ' + area + ': see what it would accept first')}">Accept this area…</button>` : '';
+  const layers = none ? '' : `<button type="button" class="small" onclick="openInLayers(${jq(area)})" aria-label="${esc('Show ' + area + ' in the Layers')}">Show in Layers</button>`;
+  const id = 'iu-t-' + skey(area);
+  let list = '';
+  if (open) {
+    const L = await lstOpen(iuKey(area), listUrl('graded', none ? { review: 1, outside: 1 } : { review: 1, area }), 200);
+    LIST_REDRAW[iuKey(area)] = () => redrawInUse();
+    list = `<div class="iu-rows">${none ? `<div class="hint">A metric that counts no entity, a word that means none: no area’s accept takes them, so each needs its own Looks right.</div>` : ''}${lstHead(L)}${L.rows.map(iuRow).join('')}${lstFoot(L)}</div>`;
+  }
+  return `<div class="iu-grp"><div class="row iu-head"><button type="button" id="${id}" class="lnk bd-name" aria-expanded="${open}" onclick="iuToggle(${jq(area)},this.id)">${icon(open ? 'chevron-down' : 'chevron-left', open ? 'sm' : 'sm flip')} ${esc(name)}</button><span class="hint">${esc(pluralN(count, 'not reviewed', 'not reviewed'))}</span><span class="push"></span>${layers}${accept}</div>${list}</div>`;
+}
+function iuToggle(area, focus){ if (ui.iu.area) ui.iu.area = ''; ui.iu.open[area] = !ui.iu.open[area]; redrawInUse(focus); }
+async function redrawInUse(focus){
+  const el = $('iu'); if (!el) { render(); return; }
+  const h = await inUseHtml(); const now = $('iu'); if (!now) return;
+  now.outerHTML = h || '';
+  wireLists();
+  if (focus && $(focus)) $(focus).focus();
+}
 // ---------- the People screen ----------
 ui.pp = { q: '', open: null, renaming: null, to: '', plan: null, page: 0, give: false, choices: {}, sees: {} };
 async function renderPeople(v){
@@ -3659,6 +3801,7 @@ async function renderPeople(v){
   await loadPeople(true);
   if (route.screen === 'people') v.innerHTML = main(peopleHtml(), '', 'reading');
 }
+function openApprovals(name){ ui.actApprover = name; go('actions'); }
 function renderPeopleAgain(){ if (route.screen === 'people') { const f = document.activeElement && document.activeElement.id; $('view').innerHTML = main(peopleHtml(), '', 'reading'); if (f && $(f)) { const el = $(f); el.focus(); if (el.setSelectionRange && el.value !== undefined) el.setSelectionRange(el.value.length, el.value.length); } } }
 async function peopleDo(body){
   const r = await post(B + '/api/people', body);
@@ -3677,8 +3820,10 @@ function peopleHtml(){
   const q = foldName(ui.pp.q);
   const list = P.people.filter(p => !q || foldName(p.name).includes(q) || (p.also || []).some(a => foldName(a).includes(q)));
   const page = list.slice(ui.pp.page * 100, ui.pp.page * 100 + 100);
-  const kinds = { metric: ['metric', 'logic'], guardrail: ['guardrail', 'rules'], entity: ['entity', 'entities'], function: ['function', 'logic'] };
-  const ownsList = (p) => Object.entries(p.owns || {}).flatMap(([k, items]) => items.map(n => `<button type="button" class="lnk" onclick="${k === 'entity' ? `go('entities',${jq(n)})` : k === 'guardrail' ? `go('rules',${jq(n)})` : `go('logic')`}">${esc(k === 'metric' || k === 'function' ? labelOf(n) : n)}</button> <span class="hint">${kinds[k][0]}</span>`)).join(' · ');
+  const kinds = { metric: ['metric', 'logic'], guardrail: ['guardrail', 'rules'], entity: ['entity', 'entities'], function: ['function', 'logic'], area: ['area owner', 'home'], reviews: ['area reviewer', 'home'] };
+  const ownsList = (p) => Object.entries(p.owns || {}).flatMap(([k, items]) => items.map(n => `<button type="button" class="lnk" onclick="${k === 'entity' ? `go('entities',${jq(n)})` : k === 'guardrail' ? `go('rules',${jq(n)})` : k === 'area' || k === 'reviews' ? `openAreaCard(${jq(n)})` : `openHit(${jq(k)},${jq(n)})`}">${esc(k === 'metric' || k === 'function' ? labelOf(n) : n)}</button> <span class="hint">${(kinds[k] || [k])[0]}</span>`)).concat((p.approves || []).map(n => `<button type="button" class="lnk" onclick="go('actions',${jq(n)})">${esc(human(n))}</button> <span class="hint">approves</span>`)).join(' · ');
+  // everything they answer for: owns, reviews areas, approves actions (People #1 and #3); the approvals open Actions narrowed to them
+  const does = (p) => { const parts = []; if (p.owns_words && p.owns_words !== 'nothing') parts.push('owns ' + esc(p.owns_words)); if ((p.owns || {}).reviews) parts.push('reviews ' + esc(plural(p.owns.reviews.length, 'area'))); if ((p.approves || []).length) parts.push(`<button type="button" class="lnk" onclick="openApprovals(${jq(p.name)})" aria-label="${esc('Show the ' + plural(p.approves.length, 'action') + ' ' + p.name + ' approves')}">approves ${esc(plural(p.approves.length, 'action'))}</button>`); return parts.join(' · ') || '<span class="hint">owns nothing</span>'; };
   const rows = page.map(p => {
     const menu = editable && ui.pp.open === p.name ? `<div class="menu pp-menu" role="menu">
         <button class="mi" role="menuitem" onclick="ui.pp.renaming=${jq(p.name)};ui.pp.to='';ui.pp.plan=null;ui.pp.open=null;renderPeopleAgain()">Rename or merge…</button>
@@ -3688,12 +3833,12 @@ function peopleHtml(){
     const ren = ui.pp.renaming === p.name ? `<div class="also"><div class="row"><label for="pp-to">Rename ${esc(p.name)} to</label><input id="pp-to" value="${esc(ui.pp.to)}" placeholder="e.g. Vinay Karode" oninput="planRename(${jq(p.name)}, this.value)" class="w-name"><button class="small" onclick="ui.pp.renaming=null;renderPeopleAgain()">Cancel</button></div>${ui.pp.plan ? (ui.pp.plan.error ? `<div class="d error">✗ ${esc(ui.pp.plan.error)}</div>` : `<div>${ui.pp.plan.merge ? `Merge ${esc(ui.pp.plan.from)} into ${esc(ui.pp.plan.to)}` : `Rename ${esc(ui.pp.plan.from)} to ${esc(ui.pp.plan.to)}`}: ${esc(ui.pp.plan.counts_words)}. History and trust.yaml stay as written.</div>${(ui.pp.plan.lossy || []).length ? `<div class="hint">${esc(ui.pp.plan.lossy.join(', '))} ${ui.pp.plan.lossy.length === 1 ? 'is' : 'are'} rewritten whole and will lose ${ui.pp.plan.lossy.length === 1 ? 'its' : 'their'} comments (owners written inside { … }).</div>` : ''}<div><button class="small primary" onclick="peopleDo({op:'rename',from:${jq(ui.pp.plan.from)},to:${jq(ui.pp.to.trim())}})">${ui.pp.plan.merge ? 'Merge' : 'Rename'}</button></div>`) : ''}</div>` : '';
     const notes = (p.notes || []).map(n => `<div class="hint warnc">${esc(n)}</div>`).join('');
     const seen = [p.decided ? `decided ${p.decided}` : '', p.last_seen ? `last ${shortDate(p.last_seen)}` : ''].filter(Boolean).join(' · ');
-    return `<div class="pp-row"><div><b>${esc(p.shown || p.name)}${p.left ? ' (left)' : ''}</b>${p.shown && p.shown !== p.name ? `<div class="hint mono">written ${esc(p.name)}</div>` : ''}${notes}</div><div>${tag(p.kind)}</div><div>${p.owns_count ? 'owns ' + esc(p.owns_words) : '<span class="hint">owns nothing</span>'}</div><div class="hint">${esc(seen)}</div><div>${editable ? `<button class="small" aria-expanded="${ui.pp.open === p.name}" aria-label="More for ${esc(p.name)}" onclick="ui.pp.open=ui.pp.open===${jq(p.name)}?null:${jq(p.name)};renderPeopleAgain()">${icon('more')}</button>` : ''}</div>${(p.also || []).length ? `<div class="also">also written: ${esc(p.also.join(', '))}</div>` : ''}${menu ? `<div class="also">${menu}</div>` : ''}${ui.pp.sees[p.name] ? `<div class="also">${ownsList(p) || 'Nothing yet.'}</div>` : ''}${ren}</div>`;
+    return `<div class="pp-row"><div><b>${esc(p.shown || p.name)}${p.left ? ' (left)' : ''}</b>${p.shown && p.shown !== p.name ? `<div class="hint mono">written ${esc(p.name)}</div>` : ''}${notes}</div><div>${tag(p.kind)}</div><div>${does(p)}</div><div class="hint">${esc(seen)}</div><div>${editable ? `<button class="small" aria-expanded="${ui.pp.open === p.name}" aria-label="More for ${esc(p.name)}" onclick="ui.pp.open=ui.pp.open===${jq(p.name)}?null:${jq(p.name)};renderPeopleAgain()">${icon('more')}</button>` : ''}</div>${(p.also || []).length ? `<div class="also">also written: ${esc(p.also.join(', '))}</div>` : ''}${menu ? `<div class="also">${menu}</div>` : ''}${ui.pp.sees[p.name] ? `<div class="also">${ownsList(p) || 'Nothing yet.'}</div>` : ''}${ren}</div>`;
   }).join('');
   const same = (P.same_person || []).map(([a, b]) => `<div class="card row-card"><span>Same person? “${esc(a)}” and “${esc(b)}”</span>${editable ? `<button class="small" onclick="peopleDo({op:'rename',from:${jq(a)},to:${jq(b)}})">Yes, merge</button><button class="small" onclick="peopleDo({op:'not_same',name:${jq(a)},other:${jq(b)}})">No, two people</button>` : ''}</div>`).join('');
   const un = P.unowned || {}, unM = (un.metric || []).length, unG = (un.guardrail || []).length;
   const unLine = unM + unG ? `<div class="card"><div class="row"><span>Nobody owns ${[unM ? plural(unM, 'metric') : '', unG ? plural(unG, 'guardrail') : ''].filter(Boolean).join(' and ')}.</span>${editable ? `<button class="small" onclick="ui.pp.give=!ui.pp.give;renderPeopleAgain()">${ui.pp.give ? 'Hide' : 'Give them owners'}</button>` : ''}</div>${ui.pp.give ? giveHtml(un) : ''}</div>` : '';
-  const spell = (O.diagnostics || []).filter(d => d.code === 'W119').map(d => { const m = /^(\w+) (.+): owner `(.+)` is another spelling of (.+) \(people\.yaml\)$/.exec(d.message || ''); return m ? `<div class="gline"><span class="lb amber">${lightIcon('amber')}</span><span>${esc(d.message)}${editable ? ` <button class="small" onclick="patch({op:'set_owner',kind:${jq(m[1])},name:${jq(m[2])},owner:${jq(m[4])}}).then(()=>loadPeople(true)).then(renderPeopleAgain)">Use ${esc(m[4])}</button>` : ''}</span></div>` : ''; }).join('');
+  const spell = (O.diagnostics || []).filter(d => d.code === 'W119').map(d => { const m = /^(\w+) (.+): (owner|reviewer) `(.+)` is another spelling of (.+) \(people\.yaml\)$/.exec(d.message || ''); const fix = !m ? null : m[1] === 'area' ? { op: 'set_area_steward', area: m[2], [m[3]]: m[5] } : { op: 'set_owner', kind: m[1], name: m[2], owner: m[5] }; return m ? `<div class="gline"><span class="lb amber">${lightIcon('amber')}</span><span>${esc(d.message)}${editable ? ` <button class="small" onclick="patch(${esc(JSON.stringify(fix))}).then(()=>loadPeople(true)).then(renderPeopleAgain)">Use ${esc(m[5])}</button>` : ''}</span></div>` : ''; }).join('');
   const pager = list.length > 100 ? `<div class="row"><button class="small" ${ui.pp.page ? '' : 'disabled'} onclick="ui.pp.page--;renderPeopleAgain()">‹ Previous</button><span class="hint">${ui.pp.page * 100 + 1}–${Math.min(list.length, ui.pp.page * 100 + 100)} of ${list.length}</span><button class="small" ${(ui.pp.page + 1) * 100 < list.length ? '' : 'disabled'} onclick="ui.pp.page++;renderPeopleAgain()">Next ›</button></div>` : '';
   return roBanner() + useHead('People', `Who owns and decides things in ${esc(O.manifest.name)}. Names only: Lorefile never asks for emails or logins. This list fills itself from owners, grades and history.`, `<input id="pp-find" class="ph-find" placeholder="Find a person…" aria-label="Find a person" value="${esc(ui.pp.q)}" oninput="ui.pp.q=this.value;ui.pp.page=0;renderPeopleAgain()">`) + `
     ${spell}${rows ? `<div>${rows}</div>` : `<div class="empty-st"><p>${q ? 'Nobody by that name. Try fewer letters.' : 'Nobody owns or has decided anything here yet. Name an owner on a metric, a guardrail or an entity, like <span class="serif">Payments team</span>, and they show here.'}</p></div>`}${pager}${same}${unLine}`;
@@ -3738,6 +3883,7 @@ function areaCardHtml(name, editable){
     ${ed ? `<div class="row"><label class="sr" for="ar-name">Area name</label><input id="ar-name" value="${esc(name)}" class="grow-input"><button class="small" onclick="const v=$('ar-name').value.trim();if(v&&v!==${jq(name)})areaOp({op:'rename_area',area:${jq(name)},to:v},()=>{pl.sel='area:'+v;renderPlaneScreen()})">Rename</button></div>${O.manifest.namespace ? `<div class="hint">This space sets its own namespace, so a rename changes the area's IRI (…/domain.<i>new-name</i>).</div>` : ''}
       <label class="sr" for="ar-desc">What the area holds</label><textarea id="ar-desc" class="autogrow" rows="2" placeholder="What belongs here, in plain words">${esc(a.description || '')}</textarea><div><button class="small" onclick="areaOp({op:'describe_area',area:${jq(name)},text:$('ar-desc').value},()=>{pl.sel='area:'+${jq(name)};renderPlaneScreen()})">Save the words</button></div>` : (a.description ? `<div>${esc(a.description)}</div>` : '')}
     <div class="hint">Colour: ${colourName ? esc(colourName) : 'the colour of its place in the list'}</div>
+    ${areaStewardsHtml(a, name, ed)}${areaFactsHtml(name)}
     <div class="drow"><span class="hint">Entities</span><span>${ents.length ? ents.slice(0, 20).map(e => `<button type="button" class="lnk" onclick="selectItem('e:'+${jq(e.name)},{fly:true})">${esc(e.label)}</button>`).join(', ') + (ents.length > 20 ? ` <span class="hint">+${ents.length - 20} more</span>` : '') : 'no entities yet'}</span></div>
     ${editable && canAcceptArea() && ents.length ? `<div class="aa-offer"><button type="button" class="small" data-aa onclick="acceptAreaOpen(${jq(name)},this)" aria-label="${esc('Accept this area, ' + name + ': see what it would accept first')}">Accept this area…</button><span class="hint">Read it? Stand behind what is not yet accepted here, in one change.</span></div>` : ''}
     ${ed ? (move ? `<div class="hint">Move here: pick up to 40.</div>${PL.partial ? lstBox('movehere', 'Find an entity', LISTS.movehere) : ''}<div class="movelist">${others === null ? loadingHtml('Finding entities…') : others.length ? others.map(e => `<label class="chk"><input type="checkbox" ${ui.area.pick && ui.area.pick[e.name] ? 'checked' : ''} onchange="ui.area.pick[${jq(e.name)}]=this.checked"> ${esc(e.label)} <span class="hint">${esc(e.area)}</span></label>`).join('') + (PL.partial ? lstFoot(LISTS.movehere) : '') : (PL.partial && LQ.movehere ? '<div class="hint">Nothing matches.</div>' : '<div class="hint">Every entity is here already.</div>')}</div><div class="row"><button class="small primary" onclick="moveHere(${jq(name)})">Move them here</button><button class="small" onclick="ui.area=null;planeAside()">Cancel</button></div>` : `<div class="row"><button class="small" onclick="ui.area={moving:${jq(name)},pick:{}};planeAside()">Move here…</button>
@@ -3745,6 +3891,38 @@ function areaCardHtml(name, editable){
       <button class="small danger" ${ents.length ? 'disabled' : ''} onclick="if(confirm('Delete the empty area '+${jq(name)}+'?'))areaOp({op:'delete_area',area:${jq(name)}},()=>{pl.sel=null;renderPlaneScreen()})">Delete area</button></div>${ents.length ? `<div class="hint">Delete is for an empty area: move its ${plural(ents.length, 'entity', 'entities')} to another area first.</div>` : ''}`) : ''}
     ${w120.map(d => `<div class="gline"><span class="lb amber">${lightIcon('amber')}</span><span>${esc(d.message)}</span></div>`).join('')}
     <div class="row">${close}</div></div>`;
+}
+// who answers for the area and who reads it (format 3): a sub-area without its own has its area's
+function areaStewardsHtml(a, name, ed){
+  const one = (kind, role, own, from) => {
+    const inherited = !own && from ? `<span class="hint">${esc(from)}’s: ${esc(owner(a[role]))}</span>` : '';
+    if (ed && !shipped()) return `<div class="col">${ownerPicker(kind, name, own, '')}${inherited}</div>`;
+    return `<div class="ownerl"><span class="hint">${role === 'owner' ? 'Owner' : 'Reviewer'}</span> ${a[role] ? `<b>${esc(owner(a[role]))}</b>${from ? ` <span class="hint">(${esc(from)}’s)</span>` : ''}` : 'no one named yet'}</div>`;
+  };
+  return `<div class="col">${one('area', 'owner', a.owner_from ? '' : (a.owner || ''), a.owner_from)}${one('reviewer', 'reviewer', a.reviewer_from ? '' : (a.reviewer || ''), a.reviewer_from)}</div>`;
+}
+// what the area holds, its links in and out, and its review, from GET /api/area (MCP describe(<area>) says the same)
+const AREA_INFO = {};
+function areaInfo(name){
+  const k = name + '|' + ((PL && PL.version) || '') + '|' + ((O && O.space && O.space.id) || '');
+  if (AREA_INFO[k]) return AREA_INFO[k];
+  AREA_INFO[k] = { loading: true };
+  api(B + '/api/area?area=' + encodeURIComponent(name)).then(j => { AREA_INFO[k] = j || { error: 'the server did not answer' }; if (pl.sel === 'area:' + name) planeAside(); }).catch(() => { AREA_INFO[k] = { error: 'the server did not answer' }; if (pl.sel === 'area:' + name) planeAside(); });
+  return AREA_INFO[k];
+}
+const layersShow = (area, show) => `location.hash='#list?show=${show}&area='+encodeURIComponent(${jq(area)})`;
+function areaFactsHtml(name){
+  const i = areaInfo(name);
+  if (i.loading) return loadingHtml('Counting what it holds…');
+  if (i.error) return `<div class="hint">Couldn’t count what it holds: ${esc(i.error)}</div>`;
+  const holds = [[i.guardrails, 'guardrail', 'guardrails', i.blocking ? ` (${fmtN(i.blocking)} stop)` : ''], [i.actions, 'action', 'actions', ''], [i.metrics, 'metric', 'metrics', '']].map(([n, w, show, extra]) => n ? `<button type="button" class="lnk" onclick="${layersShow(name, show)}">${esc(pluralN(n, w))}</button>${esc(extra)}` : '').filter(Boolean);
+  if (i.words) holds.push(esc(pluralN(i.words, 'word')));
+  const lk = i.links || {}, side = (list) => (list || []).slice(0, 4).map(x => `<button type="button" class="lnk" onclick="selectItem('area:'+${jq(x.area)})">${esc(x.area)}</button> <span class="hint">${fmtN(x.links)}</span>`).join(', ') + ((list || []).length > 4 ? ` <span class="hint">+${(list || []).length - 4} more</span>` : '');
+  const r = i.review || {};
+  const review = r.total ? `<span class="col"><progress class="bd-bar" max="${r.total}" value="${r.done}" aria-label="${esc(`${name}: ${fmtN(r.done)} of ${fmtN(r.total)} accepted`)}"></progress><span>${esc(fmtN(r.done))} of ${esc(fmtN(r.total))} accepted${r.by_words ? ' ' + esc(r.by_words) : ''}</span><span class="hint">${esc((r.words || '').split(' · ').slice(1).join(' · '))}</span><button type="button" class="lnk self-start" onclick="go('areas')">Open the review board</button></span>` : '<span class="hint">nothing here carries a grade</span>';
+  return `<div class="drow"><span class="hint">Holds</span><span>${holds.join(' · ') || '<span class="hint">no guardrails, actions, metrics or words yet</span>'}</span></div>
+    <div class="drow"><span class="hint">Links</span><span>${esc(pluralN(lk.within || 0, 'link'))} within it</span></div>${(lk.out || []).length ? `<div class="drow"><span class="hint">Out to</span><span>${side(lk.out)}</span></div>` : ''}${(lk.in || []).length ? `<div class="drow"><span class="hint">In from</span><span>${side(lk.in)}</span></div>` : ''}
+    <div class="drow"><span class="hint">Review</span>${review}</div>`;
 }
 async function moveHere(area){
   const names = Object.entries((ui.area && ui.area.pick) || {}).filter(([, v]) => v).map(([k]) => k).slice(0, 40);
@@ -4732,9 +4910,11 @@ async function addRule(){
 // --- actions ---
 async function renderActions(v){
   // one page of actions at a time from the server
-  const AL = await lstOpen('acts', listUrl('action', { q: LQ.acts }), 400);
+  const AL = await lstOpen('acts', listUrl('action', { q: LQ.acts, approver: ui.actApprover || '' }), 400);
   const acts = AL.rows, first = (AL.start === 0 && acts[0]) || (SAMPLE('actions') || O.actions || [])[0]; const name = route.arg || (first && first.action);
-  const list = `<button class="small add-btn" ${ro()?'disabled':''} onclick="startNew('action')">${icon('plus', 'sm')} New action</button>${lstBox('acts', 'Filter actions', AL)}<h4>What agents may do</h4>` + lstHead(AL) + acts.map((a, i) => `<button class="item ${name===a.action?'active':''}" ${name===a.action?'aria-current="page"':''} ${lstAt(AL, i)} onclick="go('actions',${jq(a.action)})"><span>${esc(human(a.action))}</span></button>`).join('') + (acts.length || !LQ.acts ? '' : '<div class="hint idx-foot">No actions match.</div>') + lstFoot(AL);
+  // narrowed to what one person or team approves (People #3), as MCP list(kind="action", approver=…)
+  const appr = ui.actApprover ? `<div class="row"><span class="chip">Approved by ${esc(ui.actApprover)} · ${esc(plural(AL.total, 'action'))}</span><button type="button" class="lnk quiet small" onclick="ui.actApprover='';render()" aria-label="Show every action">Show all</button></div>` : '';
+  const list = `<button class="small add-btn" ${ro()?'disabled':''} onclick="startNew('action')">${icon('plus', 'sm')} New action</button>${lstBox('acts', 'Filter actions', AL)}${appr}<h4>What agents may do</h4>` + lstHead(AL) + acts.map((a, i) => `<button class="item ${name===a.action?'active':''}" ${name===a.action?'aria-current="page"':''} ${lstAt(AL, i)} onclick="go('actions',${jq(a.action)})"><span>${esc(human(a.action))}</span></button>`).join('') + (acts.length || !LQ.acts ? '' : '<div class="hint idx-foot">No actions match.</div>') + lstFoot(AL);
   if (!name) { v.innerHTML = listCol(list, '', 'Actions') + main(stepHead(6, 'Actions', 'What agents may do, and what is checked first.') + `<div class="empty-st"><p>No actions yet. An action is something an agent may do, like <span class="serif">refund an order</span>, with the guardrails checked first.</p></div>`, '', 'reading'); return; }
   const d = await describe(name);
   if (ui.editor && ui.editor.file === d.file) { v.innerHTML = listCol(list, '', 'Actions') + main(editorHtml()); wireEditor(); return; }
@@ -4828,19 +5008,20 @@ async function renderAgents(v){
     const groups = {}; pending.forEach(p => { (groups[senderOf(p.via)] = groups[senderOf(p.via)] || []).push(p); });
     waiting = Object.entries(groups).map(([a, list]) => `<div class="hint strong">From ${esc(a)} (${list.length})</div>` + list.map(card).join('')).join('');
   } else waiting = pending.map(card).join('');
-  const IL = PAGED() ? await lstOpen('review', listUrl('graded', { review: 1 }), 200) : null;
-  const items = IL ? IL.rows : ((O.trust && O.trust.items) || []).filter(x => x.grade === 'proposed' || x.changed_since);
-  const goTo = (x) => x.kind === 'metric' ? "go('logic')" : x.kind === 'guardrail' ? `go('rules',${jq(x.name)})` : x.kind === 'binding' ? `ui.typeTab='data';go('entities',${jq(x.name)})` : `openHit('term',${jq(x.name)})`;
-  // the same words as the sidebar: Metric, an entity's source, Also called, Guardrail
-  const kindTitle = (x) => x.kind === 'metric' ? `Metric: ${esc(labelOf(x.name))}` : x.kind === 'binding' ? `${esc(labelOf(x.name))}’s source` : x.kind === 'term' ? `Also called: “${esc(x.name)}”` : `Guardrail: <span class="mono">${esc(x.name)}</span>`;
-  const row = (x) => `<div class="card need rv-card"><div class="row"><b>${kindTitle(x)}</b>${gradeChip(x.kind, x.name)}<span class="push"></span><button class="small" onclick="${goTo(x)}">Show</button></div>${gradeLine(x.kind, x.name)}${x.changed_since ? '<div class="hint">Edited outside Lorefile, so the grade stopped counting.</div>' : ''}</div>`;
-  const inUse = items.length ? `<div class="hint strong mt-1">In use, not reviewed</div>` + hintLine(items.map(x => ({ metric: 'metric', binding: 'source', term: 'word', guardrail: 'guardrail' })[x.kind])) + gradeMeaning() + items.map(row).join('') + (IL ? lstFoot(IL) : '') : '';
+  // by area when the space has areas (screen-gaps batch 4): a group per area, with Accept this area; else one list
+  const grouped = await inUseHtml();
+  let inUse = grouped, items = [];
+  if (grouped === null) {
+    const IL = PAGED() ? await lstOpen('review', listUrl('graded', { review: 1 }), 200) : null;
+    items = IL ? IL.rows : ((O.trust && O.trust.items) || []).filter(x => x.grade === 'proposed' || x.changed_since);
+    inUse = items.length ? `<div class="hint strong mt-1">In use, not reviewed</div>` + hintLine(items.map(x => ({ metric: 'metric', binding: 'source', term: 'word', guardrail: 'guardrail' })[x.kind])) + gradeMeaning() + items.map(iuRow).join('') + (IL ? lstFoot(IL) : '') : '';
+  }
   const tools = `<div class="card"><b>What an agent can ask</b>${TOOLS.map(t => `<div class="kv"><span class="mono kv-k">${esc(t.name)}</span><span class="muted">${esc(t.description.split('.')[0])}.</span></div>`).join('')}<div class="row mt-1"><select id="tool-name" onchange="toolTemplate()">${TOOLS.map(t => `<option>${esc(t.name)}</option>`).join('')}</select><button class="small" onclick="runTool()">Call it from here</button></div><textarea id="tool-args" class="autogrow mono" rows="3" spellcheck="false">{"query": "lead time"}</textarea><pre id="tool-out" class="is-hidden"></pre></div>`;
   const spaceNote = O.single ? '' : `<div class="hint">One server holds every space here. Agents pass <code>space: "${esc(O.space.id)}"</code> in each tool call (the tool list names the spaces); add <code>--space ${esc(O.space.id)}</code> to the command instead for a server that only ever sees this one.</div>`;
   const connect = `<div class="card"><b>Connect</b><div class="hint">Claude Code, on this machine</div>${cmdRow(`claude mcp add lorefile -- ${stdioCmd()}`, 'claude')}<div class="hint">Claude Desktop (claude_desktop_config.json)</div><code class="block">${esc(JSON.stringify({ mcpServers: { 'lorefile': { command: 'lorefile', args: ['mcp', '--dir', O.root].concat(O.editable ? ['--allow-edit'] : []) } } }, null, 2))}</code><div class="hint">Desktop needs the full path to the binary if it is not on your PATH (<code>which lorefile</code>).</div><div class="hint">Claude Code, to a container or a server (HTTP)</div>${cmdRow(httpCmd(MASK), 'http')}${spaceNote}<div class="hint">${esc(DESKTOP_HTTPS)}</div>${connectorRecipes()}</div>`;
   const activity = (PR.activity||[]).length ? PR.activity.slice(0, 30).map(a => `<div class="kv"><i class="act-dot ${/agent/.test(a.who) ? 'agent' : 'person'}"></i><span>${esc(a.text)} <span class="muted">· ${esc(whoSaid(a.who) === 'a person' || /agent/.test(a.who) ? a.who : whoSaid(a.who))} · ${esc(localWhen(a.at))}</span></span></div>`).join('') : '<div class="muted">No activity recorded yet.</div>';
   const roNote = ro() ? `<div class="banner">This Lorefile server is read-only (started without --allow-edit), so nobody can accept or set aside here. You can still read each review.</div>` : '';
-  v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Agents', desc: `Claude, ChatGPT and your own agents read this ontology over MCP. The chat happens there; what they learn and propose shows up here.` })}${roNote}${pending.length || items.length || done.some(p => p.status === 'set_aside') ? nameBar() : ''}<h4>To review</h4><div class="hint strong">Waiting for you</div>${waiting}${inUse}${done.length?`<h4>Recently decided</h4>`+done.map(doneCard).join(''):''}<div class="row top"><div class="grow-input">${connect}</div><div class="grow-input">${tools}</div></div><h4>Activity</h4>${activity}`);
+  v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Agents', desc: `Claude, ChatGPT and your own agents read this ontology over MCP. The chat happens there; what they learn and propose shows up here.` })}${roNote}${pending.length || items.length || (IU && IU.total) || done.some(p => p.status === 'set_aside') ? nameBar() : ''}<h4>To review</h4><div class="hint strong">Waiting for you</div>${waiting}${inUse}${done.length?`<h4>Recently decided</h4>`+done.map(doneCard).join(''):''}<div class="row top"><div class="grow-input">${connect}</div><div class="grow-input">${tools}</div></div><h4>Activity</h4>${activity}`);
   toolTemplate();
 }
 async function reopenP(id){ if (!decideName()) return; const r = await post(B + '/api/proposals/reopen', { id }); if (r.error) { note(r.error, true); return; } note('Waiting for review again'); if (route.screen === 'review') renderReview($('view')); else render(); }
