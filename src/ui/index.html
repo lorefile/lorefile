@@ -248,6 +248,7 @@ kbd{display:inline-block;font:var(--fw-mid) var(--fs-micro)/1.4 var(--mono);bord
 /* the row a search hit opened: "you are here" (design system Part 9) */
 [data-li].found{background:var(--accent-soft)}
 .lg-intro{margin:var(--sp-2) 0 0}
+.lg-sub{margin:var(--sp-4) 0 var(--sp-1)}.cb-list{display:flex;flex-direction:column;gap:var(--sp-1)}.tk{font-family:var(--mono)}
 .lg-h{padding:0!important;margin-top:var(--sp-5)!important}.lg-h .hint{text-transform:none;letter-spacing:0;font-weight:var(--fw-normal)}
 .lg-after{display:flex;gap:var(--sp-3)}
 .f-line{display:flex;align-items:baseline;gap:var(--sp-2) var(--sp-3);flex-wrap:wrap;line-height:1.5}
@@ -734,7 +735,7 @@ const SPACE = SP ? decodeURIComponent(SP) : null;
 const B = SP ? '/s/' + SP : '';
 const spaceUrl = (id, hash) => '/s/' + encodeURIComponent(id) + '/' + (hash || '#home');
 let route = { screen: 'home', arg: '' };
-const ui = { mapSel: null, typeTab: 'fields', ruleFilter: 'all', ruleQuery: '', search: '', lf: { from: '', name: '', to: '', card: 'many-to-one', desc: '' }, rf: { name: '', applies: '', field: '', op: '==', value: '', rule: '', sev: 'block', why: '', who: '' }, tryInputs: {}, tryResult: null, sql: "select n.name, n.source_kind, count(c.id) as rules\nfrom nodes n left join constraints c on c.applies_to = n.name\ngroup by all order by rules desc", sqlOut: null, editor: null, newType: null, showProposal: null };
+const ui = { mapSel: null, typeTab: 'fields', ruleFilter: 'all', ruleQuery: '', search: '', lf: { from: '', name: '', to: '', card: 'many-to-one', desc: '' }, rf: { name: '', applies: '', field: '', op: '==', value: '', rule: '', sev: 'block', why: '', who: '' }, tryInputs: {}, tryResult: null, cov: { tab: 'unreached', area: '' }, skipAt: null, skipWhy: '', sql: "select n.name, n.source_kind, count(c.id) as rules\nfrom nodes n left join constraints c on c.applies_to = n.name\ngroup by all order by rules desc", sqlOut: null, editor: null, newType: null, showProposal: null };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // a value written into a click handler is a JS string inside an HTML attribute, and the browser undoes the HTML
@@ -1023,7 +1024,8 @@ function facts(){
   return { types, rels, rules, metrics, metricsNoOwner, fns, gapTypes, unbound, relsNoDesc, noOwner, ready, pending: O.proposals_pending || 0 };
 }
 const rulesFor = (name) => (O.constraints || []).filter(c => c.applies_to === name || (O.relationships || []).some(r => r.name === c.applies_to && (r.from === name || r.to === name)));
-const whenOf = (c) => { const rel = (O.relationships || []).find(r => r.name === c.applies_to || `${r.from}.${r.name}` === c.applies_to); const act = (O.actions || []).find(a => a.action === c.applies_to); return rel ? `when linking ${rel.from} to ${rel.to}` : (act ? `when running ${human(act.action).toLowerCase()}` : `whenever an action touches a ${c.applies_to}`); };
+const aAn = (n) => (/^[aeiou]/i.test(String(n || '')) ? 'an ' : 'a ') + n;
+const whenOf = (c) => { const rels = (O.relationships || []).filter(r => r.name === c.applies_to || `${r.from}.${r.name}` === c.applies_to); const act = (O.actions || []).find(a => a.action === c.applies_to); const t = (O.types || []).find(x => x.name === c.applies_to); if (rels.length === 1 || (rels.length && String(c.applies_to).includes('.'))) { const r = rels[0]; return `when an action creates the link ${r.from} ${linkWords(r.name)} ${r.to}, or takes both ${aAn(r.from)} and ${aAn(r.to)}`; } if (rels.length) return `only when an action that lists it in checks creates a \`${c.applies_to}\` link (two entities declare one, so it can't say which it guards)`; if (act) return `when running ${human(act.action).toLowerCase()}`; return t && t.extends ? `whenever an action takes ${aAn(c.applies_to)}, or ${aAn(t.extends)} whose row is one` : `whenever an action takes ${aAn(c.applies_to)}`; };
 
 // ---------- a large space loads in pages (readiness spec, work package 5) ----------
 // Over 150 entities /api/summary is a small first answer: O.paged holds the counts, the facts and a
@@ -3017,15 +3019,15 @@ function cardWords(from, to, card){
   return `many ${pluralWord(x)} → one ${y}`;
 }
 const linkWords = (n) => String(n || '').replace(/_/g, ' ');
-// the guardrails an action checks, as the Actions screen lists them: those on the action itself and those its
-// `checks:` names (a large space: the centre's row has them; a small one: worked out here, the same order)
+// the guardrails an action's check runs, as the Actions screen lists them: those on the action, on each input's
+// entity, its parents and its links, and those its `checks:` names, less what it skips (worked out by the
+// server: a large space's centre row has them, a small one's summary has each action's ids)
 const SEV_RANK = { block: 3, warn: 2, info: 1 };
 function actionChecks(a, X){
   const name = a.action || a.name || '';
   if (X) return (X.action_rules || {})[name] || [];
-  const own = (O.constraints || []).filter(c => String(c.applies_to).toLowerCase() === name.toLowerCase()), ids = (a.checks || []).map(id => String(id).toLowerCase());
-  const named = (O.constraints || []).filter(c => ids.includes(String(c.id).toLowerCase()) && !own.includes(c));
-  return own.concat(named).sort((x, y) => ((SEV_RANK[y.severity] || 0) - (SEV_RANK[x.severity] || 0)) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+  const ids = (O.action_rules || {})[name] || [];
+  return ids.map(id => (O.constraints || []).find(c => c.id === id)).filter(Boolean);
 }
 // what the Graph draws for one centre, from what the page already has
 function graphModel(name){
@@ -4505,21 +4507,53 @@ async function renderRules(v){
   const tone = (s) => s === 'block' ? 'stop' : s === 'warn' ? 'warn' : 'plain';
   // the Index: filters at its top, guardrails grouped by what they are checked on
   const filters = [['all', `All ${f.rules.length}`], ['block', `Stop ${count('block')}`], ['warn', `Warn ${count('warn')}`], ['info', `Note ${count('info')}`]].map(([k, l]) => `<button type="button" class="chip pick ${ui.ruleFilter===k?'on':''}" aria-pressed="${ui.ruleFilter===k}" onclick="ui.ruleFilter='${k}';render()">${l}</button>`).join('');
-  const adding = route.arg === 'new';
-  const selId = adding ? '' : (route.arg || (rules[0] && rules[0].id));
-  let list = `<button class="small add-btn" ${ro()?'disabled':''} onclick="go('rules','new')">${icon('plus', 'sm')} New guardrail</button><div class="idx-filters">${filters}</div><label class="sr" for="rule-q">Filter guardrails</label><input id="rule-q" class="idx-q" placeholder="Filter by entity or words…" value="${esc(ui.ruleQuery)}" oninput="ui.ruleQuery=this.value;ruleTyped()">` + lstHead(RL);
+  const adding = route.arg === 'new', covering = route.arg === 'coverage';
+  const selId = adding || covering ? '' : (route.arg || (rules[0] && rules[0].id));
+  let list = `<div class="row"><button class="small add-btn" ${ro()?'disabled':''} onclick="go('rules','new')">${icon('plus', 'sm')} New guardrail</button><button type="button" class="small ${covering ? 'on' : ''}" ${covering ? 'aria-current="page"' : ''} onclick="go('rules','coverage')">Coverage</button></div><div class="idx-filters">${filters}</div><label class="sr" for="rule-q">Filter guardrails</label><input id="rule-q" class="idx-q" placeholder="Filter by entity or words…" value="${esc(ui.ruleQuery)}" oninput="ui.ruleQuery=this.value;ruleTyped()">` + lstHead(RL);
   let g = null, rowsHtml = '';
   rules.forEach((c, i) => { if (c.applies_to !== g) { g = c.applies_to; rowsHtml += `<h4>${esc(c.group || g)}</h4>`; } rowsHtml += `<button class="item two ${selId===c.id?'active':''}" ${selId===c.id?'aria-current="page"':''} ${lstAt(RL, i)} title="${esc(c.id + ': ' + c.name)}" onclick="go('rules',${jq(c.id)})">${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps small')}<span>${esc(c.name)}</span>${c.owner ? '' : `<span class="gap" title="no one signs off yet">!</span>`}</button>`; });
   list += (rowsHtml || (RL.failed ? '' : '<div class="hint idx-foot">No guardrails match.</div>')) + lstFoot(RL);
   const at = adding || route.arg ? 'item' : 'list';
   const back = phoneBack('Guardrails', "go('rules')");
   if (adding) { v.innerHTML = listCol(list, 'item', 'Guardrails') + main(back + roBanner() + await newRuleHtml(), '', 'reading'); return; }
+  if (covering) { v.innerHTML = listCol(list, 'item', 'Guardrails') + main(back + await coverageHtml(), '', 'reading'); return; }
   const c = rules.find(x => x.id === selId) || (selId ? await rowOf('guardrail', selId) : null);
   if (!c) { v.innerHTML = listCol(list, at, 'Guardrails') + main(roBanner() + stepHead(5, 'Guardrails', 'What agents check before they act. Each one is a sentence first and an expression second.') + `<div class="empty-st"><p>No guardrails yet. A guardrail is a rule agents check before acting, like <span class="serif">only unshipped orders can be cancelled</span>.</p>${ro() ? '' : `<button class="small" onclick="go('rules','new')">${icon('plus', 'sm')} New guardrail</button>`}</div>`, '', 'reading'); return; }
   const head = pageHead({ eyebrow: `<span class="caps">Chapter 5 of 6 · Build</span> · <span class="mono">${esc(c.id)}</span>`, title: esc(c.name), desc: `${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps')} ${esc(cap(c.when || whenOf(c)))}`, tools: yamlBtn(c.file, c.id, 'constraint', 'Edit in ' + c.file, 'View in ' + c.file) });
   const why = `<div class="lg no-line"><span class="lg-stamp">${stamp(TR('guardrail', c.id))}</span><div class="lg-say">${c.rationale ? `<p class="say-ro">${esc(c.rationale)}</p>` : `<p class="say-ro none">No reason written down yet. Why does this guardrail exist?</p>`}${gradeActs('guardrail', c.id) ? `<div class="gr-act mt-1">${gradeActs('guardrail', c.id)}</div>` : ''}</div></div>`;
-  const facts2 = `<dl class="notes-dl rule-dl"><dt>Signs off</dt><dd>${ownerPicker('guardrail', c.id, c.owner || '')}${c.owner ? '' : '<span class="warnc small">Nobody signs off on it yet.</span>'}</dd><dt>Checked</dt><dd>${esc(cap(c.when || whenOf(c)))}</dd><dt>How it is written</dt><dd><code class="block">${esc(c.rule)}</code></dd>${c.rationale ? '' : ''}</dl>`;
+  // the actions whose check runs it, or none; those that skip it, with their reason
+  const by = c.checked_by ? c : await describe(c.id);
+  const facts2 = `<dl class="notes-dl rule-dl"><dt>Signs off</dt><dd>${ownerPicker('guardrail', c.id, c.owner || '')}${c.owner ? '' : '<span class="warnc small">Nobody signs off on it yet.</span>'}</dd><dt>Checked</dt><dd>${esc(cap(c.when || whenOf(c)))}</dd><dt>Checked by</dt><dd>${checkedByHtml(by.checked_by || [])}</dd><dt>How it is written</dt><dd><code class="block">${esc(c.rule)}</code></dd>${c.rationale ? '' : ''}</dl>`;
   v.innerHTML = listCol(list, at, 'Guardrails') + main(back + roBanner() + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${head}</div></div>` + why + facts2 + nameBar(), '', 'reading');
+}
+// the server's words mark names with backticks (for agents); the page sets them in mono
+const ticks = (s) => esc(s).replace(/`([^`]+)`/g, '<span class="tk">$1</span>');
+// "Checked by" on a guardrail: each action whose check runs it, why, and those that skip it with their reason
+function checkedByHtml(by){
+  const runs = by.filter(b => !b.skipped), skips = by.filter(b => b.skipped);
+  if (!runs.length && !skips.length) return `<span class="warnc">None: no action's check runs it.</span><span class="hint">Give an action an input it is about, list it in an action's checks, or see Coverage.</span>`;
+  const act = (b) => `<button type="button" class="lnk" onclick="go('actions',${jq(b.action)})">${esc(human(b.action))}</button>`;
+  return (runs.length ? `<div class="cb-list">${runs.map(b => `<div>${act(b)} <span class="hint">${ticks(b.because || '')}</span></div>`).join('')}</div>` : `<span class="warnc">None runs it: every action that would skips it.</span>`)
+    + (skips.length ? `<div class="cb-list">${skips.map(b => `<div>${act(b)} ${tag('skipped', 'warn', 'small')} <span class="hint">${ticks(b.skipped)}</span></div>`).join('')}</div>` : '');
+}
+// the coverage view: entities with no guardrail, actions that check nothing, guardrails no action runs; by area
+const COVERAGE = [['unreached', 'guardrail', 'Guardrails no action runs'], ['checks_nothing', 'action', 'Actions that check nothing'], ['no_rule', 'entity', 'Entities with no guardrail']];
+async function coverageHtml(){
+  const area = ui.cov.area;
+  const got = await Promise.all(COVERAGE.map(([k, kind]) => api(listUrl(kind, { coverage: k, area, limit: 200 })).catch(() => null)));
+  got.forEach(r => noteGrades((r && r.rows) || []));
+  const tab = ui.cov.tab, at = COVERAGE.findIndex(([k]) => k === tab), [, kind] = COVERAGE[at], r = got[at] || {};
+  const areas = (O.domains || []).map(d => d.name);
+  const picker = `<label class="label" for="cov-area">Area</label><select id="cov-area" onchange="ui.cov.area=this.value;render()"><option value="">Every area</option>${areas.map(n => `<option value="${esc(n)}" ${n === area ? 'selected' : ''}>${esc((O.domains || []).find(d => d.name === n && d.top) ? '   ' + n : n)}</option>`).join('')}</select>`;
+  const tabs = COVERAGE.map(([k, , label], i) => `<button role="tab" data-tab="${k}" aria-selected="${tab === k}" aria-controls="cov-panel" class="${tab === k ? 'on' : ''}" onclick="ui.cov.tab='${k}';render()">${label} · ${grouped((got[i] || {}).total || 0)}</button>`).join('');
+  const rows = r.rows || [];
+  const line = (x) => kind === 'guardrail' ? `<div class="lg g-row"><span class="lg-stamp">${stamp(TR('guardrail', x.id))}</span><div class="lg-line f-line">${tag(sevLabel[x.severity] || x.severity, x.severity === 'block' ? 'stop' : x.severity === 'warn' ? 'warn' : 'plain', 'caps')}<button type="button" class="lnk g-name" onclick="go('rules',${jq(x.id)})">${esc(x.name)}</button><span class="f-kind mono">${esc(x.id)}</span><span class="f-kind">on ${esc(x.applies_to)}</span></div><div class="lg-say"><p class="hint">${ticks(x.checked_by_words || '')}</p></div></div>`
+    : kind === 'action' ? `<div class="lg g-row no-line"><span class="lg-stamp"></span><div class="lg-say"><button type="button" class="lnk g-name" onclick="go('actions',${jq(x.action)})">${esc(human(x.action))}</button> <span class="f-kind">takes ${esc(Object.entries(x.inputs || {}).map(([k, t]) => k + ': ' + t).join(', ') || 'nothing')}</span></div></div>`
+    : `<div class="lg g-row no-line"><span class="lg-stamp"></span><div class="lg-say"><button type="button" class="lnk g-name" onclick="go('entities',${jq(x.name)})">${esc(x.name)}</button> <span class="f-kind">${esc(x.group || x.domain || '')}</span></div></div>`;
+  const why = { unreached: 'No action\'s check runs these: no action takes what they are about, none creates (or takes both ends of) their link, and none lists them in checks. Validate warns about each (W127).', checks_nothing: 'Their check runs no guardrail at all: nothing is on what they take, and they list nothing in checks.', no_rule: 'No guardrail is on these, their parents or their links.' }[tab];
+  const more = r.total > rows.length ? `<div class="hint idx-foot">${grouped(rows.length)} of ${grouped(r.total)} shown. Narrow by area, or ask an agent: list(kind="${kind}", coverage="${tab}"${area ? `, area="${area}"` : ''}).</div>` : '';
+  return pageHead({ eyebrow: '<span class="caps">Chapter 5 of 6 · Build</span>', title: 'Coverage', desc: 'What no guardrail guards, and what no action checks. An agent asks the same with list(coverage=…).' })
+    + `<div class="stack-form">${picker}</div><div class="tabs" id="cov-tabs" role="tablist" aria-label="Coverage">${tabs}</div><div id="cov-panel" role="tabpanel"><p class="hint">${esc(why)}</p>${r.error ? `<div class="failed">${esc(r.error)}</div>` : rows.length ? `<div class="lg-rows">${rows.map(line).join('')}</div>` : `<div class="hint">None${area ? ' in ' + esc(area) : ''}.</div>`}${more}</div>`;
 }
 let RULE_T = null;
 function ruleTyped(){ clearTimeout(RULE_T); RULE_T = setTimeout(async () => { await render(); const i = $('rule-q'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 220); }
@@ -4568,18 +4602,46 @@ async function renderActions(v){
   if (ui.editor && ui.editor.file === d.file) { v.innerHTML = listCol(list, '', 'Actions') + main(editorHtml()); wireEditor(); return; }
   const inputs = Object.entries(d.inputs || {});
   const tone = (s) => s === 'block' ? 'stop' : s === 'warn' ? 'warn' : 'plain';
-  const checks = (d.checks || []).map(c => `<div class="lg g-row"><span class="lg-stamp">${stamp(TR('guardrail', c.id))}</span><div class="lg-line f-line">${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps')}<button type="button" class="lnk g-name" onclick="go('rules',${jq(c.id)})">${esc(c.name)}</button><span class="f-kind mono">${esc(c.id)}</span></div></div>`).join('');
+  const checks = actionRulesHtml(d, tone);
   const form = inputs.map(([k, t]) => `<label class="label" for="try-${esc(k)}"><span class="mono">${esc(k)}</span> · ${esc(t)}</label><input id="try-${esc(k)}" class="mono" value="${esc(ui.tryInputs[name+'.'+k] || '')}" placeholder="${esc(t)} key, or inline JSON like {&quot;status&quot;:&quot;open&quot;}" oninput="ui.tryInputs['${esc(name)}.${esc(k)}']=this.value">`).join('');
   let result = '';
   const R = ui.tryResult && ui.tryResult.action === name ? ui.tryResult.rep : null;
   const mark = (x) => x.passed ? `<span class="res-i ok">${icon('ok', 'sm')}</span>` : x.severity === 'block' ? `<span class="res-i bad">${icon('stop', 'sm')}</span>` : `<span class="res-i warn">${icon('warn', 'sm')}</span>`;
-  if (R) result = `<div class="verdict ${R.verdict}" role="status">${esc(R.summary)}</div>` + (R.results||[]).map(x => `<div class="res">${mark(x)}<span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">${esc(x.message)}${x.error?' · '+esc(x.error):''}</span></span></div>`).join('') + (R.suggestions && R.suggestions.length ? `<h4>Would pass instead</h4>` + R.suggestions.map(s => `<div><span class="mono">${esc(s.input)}</span> → ${esc(s.label)}</div>`).join('') : '') + (R.requires_approval_from ? `<div class="mt-1"><span class="muted">Sign-off:</span> ${esc(R.requires_approval_from)}</div>` : '') + (R.notes||[]).map(n => `<div class="hint">${esc(n)}</div>`).join('');
+  if (R) result = `<div class="verdict ${R.verdict}" role="status">${esc(R.summary)}</div>` + (R.results||[]).map(x => `<div class="res">${mark(x)}<span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">${esc(x.message)}${x.error?' · '+esc(x.error):''}</span></span></div>`).join('') + (R.skipped||[]).map(x => `<div class="res"><span class="res-i">${icon('minus', 'sm')}</span><span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">skipped: ${esc(x.reason)}</span></span></div>`).join('') + (R.suggestions && R.suggestions.length ? `<h4>Would pass instead</h4>` + R.suggestions.map(s => `<div><span class="mono">${esc(s.input)}</span> → ${esc(s.label)}</div>`).join('') : '') + (R.requires_approval_from ? `<div class="mt-1"><span class="muted">Sign-off:</span> ${esc(R.requires_approval_from)}</div>` : '') + (R.notes||[]).map(n => `<div class="hint">${esc(n)}</div>`).join('');
   const head = pageHead({ eyebrow: `<span class="caps">Chapter 6 of 6 · Build</span> · <span class="mono">${esc(d.file)}</span>`, title: esc(human(d.name)), tools: yamlBtn(d.file, d.name, 'action') });
   const effects = (d.effects||[]).length ? d.effects.map(e => e.create ? `creates ${esc(e.create.relationship)}` : (e.remove ? `removes ${esc(e.remove.relationship)}` : '')).filter(Boolean).join(', ') : '';
   const facts2 = `<dl class="notes-dl rule-dl"><dt>Sign-off</dt><dd>${esc(d.requires_approval_from || 'nobody named')}</dd><dt>Then</dt><dd>${esc(d.side_effects || 'nothing written down')}</dd>${effects ? `<dt>Links it changes</dt><dd>${effects}</dd>` : ''}</dl>`;
   const tryCard = `<div class="card try-card"><b class="title-s">Try it, exactly as an agent would</b><div class="hint">Nothing runs: Lorefile checks the guardrails against what you type and says what would happen.</div><div class="stack-form wide">${form || '<div class="hint">It takes no inputs.</div>'}<div class="row"><button class="primary" onclick="runTry(${jq(name)})">Run the checks</button></div></div>${result}</div>`;
-  v.innerHTML = listCol(list, '', 'Actions') + main(phoneBack('Actions', "go('actions')") + roBanner() + head + (d.description ? `<p class="say-ro">${esc(d.description)}</p>` : '') + `<h4 class="lg-h">Checks before it happens</h4>` + (checks ? `<div class="lg-rows">${checks}</div>` : '<div class="hint">None.</div>') + facts2 + tryCard, '', 'reading');
+  v.innerHTML = listCol(list, '', 'Actions') + main(phoneBack('Actions', "go('actions')") + roBanner() + head + (d.description ? `<p class="say-ro">${esc(d.description)}</p>` : '') + `<h4 class="lg-h">Checks before it happens</h4>` + (checks || '<div class="hint">None: nothing is on what it takes, and it lists nothing in checks.</div>') + facts2 + tryCard, '', 'reading');
 }
+// every guardrail an action's check runs: from its inputs (their entities, parents and links), when a row is of a
+// kind, listed in checks; then what it skips, with the reason, and the rules on its inputs' links it leaves out
+function actionRulesHtml(d, tone){
+  const all = d.checks || [], skips = d.skips || [], notRun = d.not_run || [];
+  if (!all.length && !skips.length && !notRun.length) return '';
+  noteGrades(all.concat(skips).map(c => ({ grade: c.graded })));
+  const canEdit = !ro();
+  const row = (c, extra, act) => `<div class="lg g-row"><span class="lg-stamp">${stamp(TR('guardrail', c.id))}</span><div class="lg-line f-line">${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps')}<button type="button" class="lnk g-name" onclick="go('rules',${jq(c.id)})">${esc(c.name)}</button><span class="f-kind mono">${esc(c.id)}</span>${act || ''}</div><div class="lg-say">${extra}</div></div>`;
+  const skipForm = (c) => ui.skipAt === c.id ? `<div class="stack-form wide mt-1"><label class="label" for="skip-why">Why does this check leave ${esc(c.id)} out?</label><input id="skip-why" value="${esc(ui.skipWhy)}" placeholder="e.g. offloading happens before screening" oninput="ui.skipWhy=this.value" onkeydown="if(event.key==='Enter')skipRule(${jq(d.name)},${jq(c.id)})"><div class="row"><button class="primary small" onclick="skipRule(${jq(d.name)},${jq(c.id)})">Skip it</button><button class="small" onclick="ui.skipAt=null;render()">Cancel</button></div></div>` : '';
+  const because = (c) => `<p class="hint">${ticks(c.because || '')}${c.listed && (c.how || []).some(h => h !== 'listed') ? ' (it would run without being listed)' : ''}</p>`;
+  const skipBtn = (c) => canEdit && !c.listed && !(c.how || []).includes('action') ? `<button type="button" class="lnk quiet small push" onclick="ui.skipAt=${jq(c.id)};ui.skipWhy='';render()">Skip…</button>` : '';
+  const groups = [
+    ['On the action and what it takes', all.filter(c => !c.when_kind && (c.how || []).some(h => h !== 'listed'))],
+    ['When a row is of a kind', all.filter(c => c.when_kind)],
+    ['Listed in checks', all.filter(c => !c.when_kind && (c.how || []).every(h => h === 'listed'))],
+  ];
+  let h = groups.filter(([, cs]) => cs.length).map(([label, cs]) => `<div class="hint lg-sub">${esc(label)} · ${cs.length}</div><div class="lg-rows">${cs.map(c => row(c, because(c) + skipForm(c), skipBtn(c))).join('')}</div>`).join('');
+  if (skips.length) h += `<div class="hint lg-sub">Skipped, each with its reason · ${skips.length}</div><div class="lg-rows">${skips.map(c => row(c, `<p class="say-ro">${ticks(c.reason)}</p><p class="hint">It would run because ${ticks(c.would_run_because || '')}.</p>`, tag('skipped', 'warn', 'small') + (canEdit ? `<button type="button" class="lnk quiet small push" onclick="unskipRule(${jq(d.name)},${jq(c.id)})">Run it again</button>` : ''))).join('')}</div>`;
+  if (notRun.length) h += `<details class="mt-1"><summary class="hint">Not run here · ${notRun.length} rule${notRun.length === 1 ? '' : 's'} on its inputs' links</summary><div class="lg-rows">${notRun.map(c => row(c, `<p class="hint">${ticks(c.why)}</p>`)).join('')}</div></details>`;
+  return h;
+}
+async function skipRule(action, id){
+  const why = (ui.skipWhy || '').trim();
+  if (!why) { toast({ error: 'Say why this check leaves it out: a skip needs its reason.' }); return; }
+  const r = await patch({ op: 'add_skip', action, id, reason: why });
+  if (r && r.written) { ui.skipAt = null; ui.skipWhy = ''; }
+}
+async function unskipRule(action, id){ await patch({ op: 'remove_skip', action, id }); }
 async function runTry(name){
   const d = await describe(name); const inputs = {};
   for (const k of Object.keys(d.inputs || {})) { let v = (ui.tryInputs[name+'.'+k] || '').trim(); if (!v) continue; if (v.startsWith('{')) { try { v = JSON.parse(v); } catch (e) {} } inputs[k] = v; }

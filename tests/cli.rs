@@ -23,6 +23,12 @@ fn every_example_and_pack_validates_with_no_errors_or_warnings() {
             let out = bin().args(["validate", "--no-examples", "--dir"]).arg(&dir).output().unwrap();
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(out.status.success(), "{} has errors:\n{}", dir.display(), err);
+            // the one rule in a shipped folder that no action runs (W127, screen-gaps batch 2): the
+            // Shopify pack's SH-007 is about a LineItem, and no action takes one. True, so it stays.
+            if dir.ends_with("packs/shopify") {
+                assert!(err.contains("W127: guardrail SH-007 is checked by no action") && err.contains("1 warnings"), "{} warns of more:\n{}", dir.display(), err);
+                continue;
+            }
             assert!(err.contains("0 warnings"), "{} has warnings:\n{}", dir.display(), err);
         }
     }

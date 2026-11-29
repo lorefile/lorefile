@@ -7,6 +7,15 @@ inputs:
   quote: Quote
   opportunity: Opportunity
 checks: [QT-001, QT-002, QT-003, QT-005]
+skips:
+  - id: CW-001
+    reason: "A quote comes before closing; close_won checks the order form."
+  - id: CW-005
+    reason: "A quote comes before closing; close_won checks the economic buyer."
+  - id: PD-004
+    reason: "A deal a partner registered gets quotes too."
+  - id: PD-005
+    reason: "Quotes go out at and after Proposal; it says when a partner may register a deal."
 requires_approval_from: Deal Desk above $250k; VP Sales above 20% discount
 side_effects: Sets the quote to submitted in CPQ, emails the PDF to the champion, starts the validity clock.
 tags: [pipeline, pricing]

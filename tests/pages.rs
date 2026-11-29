@@ -175,7 +175,8 @@ fn a_large_space_answers_small_first_and_lists_in_pages() {
     let files = json(port, "/api/list?kind=file&limit=500");
     let fs_: Vec<String> = files["rows"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect();
     assert!(!fs_[0].contains('/') && fs_.iter().skip_while(|f| !f.contains('/')).all(|f| f.contains('/')), "root files first");
-    assert_eq!(json(port, "/api/list?kind=diagnostic")["total"], 0);
+    // nothing but W127: the synthetic space has rules no action's check runs (screen-gaps batch 2)
+    assert_eq!(json(port, "/api/list?kind=diagnostic")["total"], json(port, "/api/list?kind=diagnostic&code=W127")["total"]);
     let src = json(port, "/api/list?kind=source&limit=1");
     assert!(src["rows"][0]["used_count"].as_u64().unwrap() > 0);
     let (status, _, body) = get(port, "/api/list?kind=frog", &[]);

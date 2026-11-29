@@ -299,6 +299,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "order_areas" => (&["order"], &[]),
         "delete_area" => (&["area"], &[]),
         "record_check" => (&["name", "against", "note"], &["kind"]),
+        "add_skip" => (&["action", "id", "reason"], &[]),
+        "remove_skip" => (&["action", "id"], &[]),
         _ => return None,
     })
 }
@@ -309,6 +311,7 @@ fn op_aliases(op: &str) -> &'static [(&'static str, &'static str)] {
         "add_action" => &[("name", "action"), ("approval", "requires_approval_from")],
         "describe_area" => &[("description", "text")],
         "record_check" => &[("metric", "name")],
+        "add_skip" | "remove_skip" => &[("guardrail", "id")],
         _ => &[],
     }
 }
@@ -512,6 +515,25 @@ fn edit_type_file(ws: &Workspace, type_name: &str, f: impl FnOnce(&mut Mapping) 
     f(m)?;
     let out = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
     Ok((t.file.clone(), out))
+}
+
+/// Change one action where its file has it: a file of one action, or one item of an `actions:` list.
+fn edit_action_file(ws: &Workspace, name: &str, f: impl FnOnce(&mut Mapping) -> Result<(), String>) -> Result<(String, String), String> {
+    let a = ws.ont.action(name).ok_or_else(|| format!("no action named `{}`", name))?;
+    let text = ws.read(&a.file)?;
+    let mut doc: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{} does not parse: {}", a.file, e))?;
+    let root = doc.as_mapping_mut().ok_or_else(|| format!("{} is not a mapping", a.file))?;
+    let found = if let Some(Yaml::Sequence(items)) = root.get_mut(key("actions")) {
+        items.iter_mut().filter_map(|i| i.as_mapping_mut()).find(|m| m.get(key("action")).and_then(|v| v.as_str()) == Some(&a.name))
+    } else if root.get(key("action")).and_then(|v| v.as_str()) == Some(&a.name) {
+        Some(root)
+    } else {
+        None
+    };
+    let m = found.ok_or_else(|| format!("could not find `{}` inside {}", a.name, a.file))?;
+    f(m)?;
+    let out = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
+    Ok((a.file.clone(), out))
 }
 
 fn severity_ok(s: &str) -> Result<String, String> {
@@ -2012,6 +2034,66 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             let summary = if owner.is_empty() { format!("removed the owner of {} {}", noun, item) } else { format!("made {} the owner of {} {}", crate::people::shown(&owner), noun, item) };
             Ok(Patch { file, text: new, kind: pk.into(), name: item, summary })
         }
+        "add_skip" => {
+            // an action's check leaves out one rule it would run, with the reason written down
+            let name = field(body, "action").to_string();
+            let a = ont.action(&name).ok_or_else(|| format!("no action named `{}`", name))?;
+            let wanted = { let i = field(body, "id"); if i.is_empty() { field(body, "guardrail") } else { i } }.to_string();
+            let c = ont.constraint(&wanted).ok_or_else(|| format!("no guardrail with id `{}`", wanted))?;
+            let reason = field(body, "reason").split_whitespace().collect::<Vec<_>>().join(" ");
+            if reason.is_empty() {
+                return Err(format!("a skip needs its reason: say why `{}`'s check leaves {} out", a.name, c.id));
+            }
+            if reason.chars().count() > 300 {
+                return Err("a skip's reason is one or two sentences (300 characters at most)".into());
+            }
+            if a.checks.iter().any(|x| x.eq_ignore_ascii_case(&c.id)) {
+                return Err(format!("`{}` lists {} in `checks`; take it out of `checks` before skipping it", a.name, c.id));
+            }
+            let plan = ont.check_plan(a);
+            let before = a.skips.iter().find(|k| k.id.eq_ignore_ascii_case(&c.id)).map(|k| k.reason.clone());
+            if before.is_none() && plan.planned(&c.id).is_none() {
+                let why = plan.not_run.iter().find(|(x, _)| x.id == c.id).map(|(_, w)| w.clone()).unwrap_or_else(|| format!("{} is on {}, which is not one of its inputs' entities, their parents or their links", c.id, c.applies_to));
+                return Err(format!("`{}`'s check would not run {} anyway: {}", a.name, c.id, why));
+            }
+            let id = c.id.clone();
+            let (file, out) = edit_action_file(ws, &a.name, |m| {
+                let mut list: Vec<Yaml> = m.get(key("skips")).and_then(|v| v.as_sequence()).cloned().unwrap_or_default();
+                list.retain(|i| !i.get("id").and_then(|v| v.as_str()).map(|x| x.eq_ignore_ascii_case(&id)).unwrap_or(false));
+                let mut one = Mapping::new();
+                one.insert(key("id"), Yaml::String(id.clone()));
+                one.insert(key("reason"), Yaml::String(reason.clone()));
+                list.push(Yaml::Mapping(one));
+                m.insert(key("skips"), Yaml::Sequence(list));
+                Ok(())
+            })?;
+            let summary = match before {
+                Some(_) => format!("changed why {} skips {}: {}", a.name, id, reason),
+                None => format!("{} skips {}: {}", a.name, id, reason),
+            };
+            Ok(Patch { file, text: out, kind: "action".into(), name: a.name.clone(), summary })
+        }
+        "remove_skip" => {
+            // the action's check runs the rule again
+            let name = field(body, "action").to_string();
+            let a = ont.action(&name).ok_or_else(|| format!("no action named `{}`", name))?;
+            let wanted = { let i = field(body, "id"); if i.is_empty() { field(body, "guardrail") } else { i } }.to_string();
+            let Some(k) = a.skips.iter().find(|k| k.id.eq_ignore_ascii_case(&wanted)) else {
+                return Err(format!("`{}` skips no `{}`{}", a.name, wanted, if a.skips.is_empty() { String::new() } else { format!(" (it skips {})", a.skips.iter().map(|k| k.id.as_str()).collect::<Vec<_>>().join(", ")) }));
+            };
+            let id = k.id.clone();
+            let (file, out) = edit_action_file(ws, &a.name, |m| {
+                let mut list: Vec<Yaml> = m.get(key("skips")).and_then(|v| v.as_sequence()).cloned().unwrap_or_default();
+                list.retain(|i| i.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
+                if list.is_empty() {
+                    m.remove(key("skips"));
+                } else {
+                    m.insert(key("skips"), Yaml::Sequence(list));
+                }
+                Ok(())
+            })?;
+            Ok(Patch { file, text: out, kind: "action".into(), name: a.name.clone(), summary: format!("{} runs {} again", a.name, id) })
+        }
         a if AREA_OPS.contains(&a) => {
             let mut ps = plan_area(ws, body)?;
             if ps.len() != 1 {
@@ -2020,7 +2102,7 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             Ok(ps.remove(0))
         }
         "record_check" => Err("record_check reports a check, it changes no file; send it on its own, not in `ops`".into()),
-        other => Err(format!("unknown op `{}`; one of add_type, add_property, set_type_description, set_metric, set_owner, add_area, rename_area, describe_area, move_to_area, order_areas, delete_area, set_property_description, add_relationship, set_relationship_description, add_constraint, set_source, add_source, add_term, add_metric, add_function, record_check", other)),
+        other => Err(format!("unknown op `{}`; one of add_type, add_property, set_type_description, set_metric, set_owner, add_area, rename_area, describe_area, move_to_area, order_areas, delete_area, set_property_description, add_relationship, set_relationship_description, add_constraint, set_source, add_source, add_term, add_metric, add_function, add_skip, remove_skip, record_check", other)),
     }
 }
 

@@ -9,6 +9,9 @@ inputs:
   campaign: Campaign
   conversion: Conversion
 checks: [MA-002, MA-003, MA-004, MA-005, MA-007]
+skips:
+  - id: MA-010
+    reason: "A read changes nothing; a running lift study freezes changes, not reads."
 requires_approval_from: none
 side_effects: None. Read-only.
 tags: [read, analysis]

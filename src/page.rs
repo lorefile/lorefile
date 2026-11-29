@@ -23,6 +23,8 @@ pub const PAGE: usize = 100;
 pub const MOST: usize = 500;
 /// The diagnostics a large space's first answer carries (errors first); the rest are a list.
 const FIRST_DIAGS: usize = 200;
+/// At most this many of its W127 lines (a rule no action runs).
+const FIRST_UNREACHED: usize = 20;
 
 /// A space the page loads in pages: the same line as MCP's map (readiness spec, decision 4).
 pub fn paged(ont: &Ontology) -> bool {
@@ -238,7 +240,16 @@ pub fn first_answer(st: &Loaded, pending: usize) -> Json {
     let diags = &st.report.diags;
     let errors = diags.iter().filter(|d| d.level == crate::validate::Level::Error).count();
     let mut first: Vec<&crate::validate::Diag> = diags.iter().filter(|d| d.level == crate::validate::Level::Error).collect();
-    first.extend(diags.iter().filter(|d| d.level != crate::validate::Level::Error));
+    // the warnings after the errors; of "a rule no action runs" (W127), one line per unreached
+    // rule, only the first few, so it leaves room for the others (Problems pages them all)
+    let mut unreached = 0;
+    first.extend(diags.iter().filter(|d| d.level != crate::validate::Level::Error).filter(|d| {
+        if d.code == "W127" {
+            unreached += 1;
+            return unreached <= FIRST_UNREACHED;
+        }
+        true
+    }));
     first.truncate(FIRST_DIAGS);
     let mut constraint_files: Vec<&str> = ont.constraints.values().map(|c| c.file.as_str()).collect();
     constraint_files.sort();
@@ -321,7 +332,7 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
     // where one named thing sits in the list as filtered and sorted, so the page can open the page of it
     let mut at: Option<Option<usize>> = None;
 
-    let (kind, total, rows): (String, usize, Vec<Json>) = match word.as_str() {
+    let (kind, total, mut rows): (String, usize, Vec<Json>) = match word.as_str() {
         "file" | "files" => {
             let mut files: Vec<&String> = ont.files.iter().filter(|f| q.as_ref().map(|q| f.to_lowercase().contains(q)).unwrap_or(true)).collect();
             // the files at the root first, then by name
@@ -385,6 +396,16 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
         }
         return Ok(j);
     }
+    // each guardrail with the actions whose check runs it (or skips it, and why), or none
+    if kind == "guardrail" && !rows.is_empty() {
+        let by = ont.checked_by_all();
+        for r in rows.iter_mut() {
+            let Some(c) = r["id"].as_str().and_then(|id| ont.constraints.get(id)) else { continue };
+            let list = by.get(&c.id).cloned().unwrap_or_default();
+            r["checked_by_words"] = json!(Ontology::checked_by_words(c, &list));
+            r["checked_by"] = json!(list);
+        }
+    }
     let next = (offset + rows.len() < total).then_some(offset + rows.len());
     let mut j = json!({ "kind": kind, "total": total, "offset": offset, "limit": limit, "next": next, "rows": rows });
     if let Some(at) = at {
@@ -429,17 +450,25 @@ fn sort(ont: &Ontology, k: Listed, areas: &Areas, names: &mut Vec<String>, by: O
     }
 }
 
-/// "when linking Order to Customer", "when running refund order", or "whenever an action
-/// touches a Order": when a guardrail is checked, in the page's words.
-fn when_words(ont: &Ontology, applies_to: &str) -> String {
-    let rel = ont.relationships.iter().find(|r| r.name == applies_to || r.qualified() == applies_to);
-    if let Some(r) = rel {
-        return format!("when linking {} to {}", r.from, r.to);
+/// When an action's check runs a guardrail, in the page's words: "when an action links Order
+/// to Customer, or takes both", "when running refund order", or "whenever an action takes an
+/// Order". The guardrail's "Checked by" names the actions that do.
+fn when_words(ont: &Ontology, c: &crate::schema::Constraint) -> String {
+    let applies_to = c.applies_to.as_str();
+    if !ont.relationship(applies_to).is_empty() {
+        return match ont.links_guarded(c).first() {
+            Some(r) => format!("when an action creates the link {} {} {}, or takes both {} and {}", r.from, r.name.replace('_', " "), r.to, crate::ontology::a_an(&r.from), crate::ontology::a_an(&r.to)),
+            None => format!("only when an action that lists it in checks creates a `{}` link (two entities declare one, so it can't say which it guards)", applies_to),
+        };
     }
-    if let Some(a) = ont.actions.get(applies_to) {
+    if let Some(a) = ont.action(applies_to) {
         return format!("when running {}", human(&a.name).to_lowercase());
     }
-    format!("whenever an action touches a {}", applies_to)
+    match ont.type_(applies_to) {
+        Some(t) if t.parent.is_some() => format!("whenever an action takes {}, or {} whose row is one", crate::ontology::a_an(&t.name), crate::ontology::a_an(&t.parent.clone().unwrap_or_default())),
+        Some(t) => format!("whenever an action takes {}", crate::ontology::a_an(&t.name)),
+        None => format!("whenever an action takes {}", crate::ontology::a_an(applies_to)),
+    }
 }
 
 /// The heading a guardrail sits under on the Guardrails screen.
@@ -473,7 +502,7 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
             let c = ont.constraints.get(name)?;
             let mut j = json!(c);
             j["grade"] = grade(ont, TKind::Guardrail, &c.id);
-            j["when"] = json!(when_words(ont, &c.applies_to));
+            j["when"] = json!(when_words(ont, c));
             j["group"] = json!(group_words(ont, &c.applies_to));
             j
         }
@@ -558,9 +587,10 @@ fn entity_detail(ont: &Ontology, t: &TypeDef, j: &mut Json) {
     grades.extend(terms.iter().map(|g| grade(ont, TKind::Term, &g.term)));
     grades.extend(guards.iter().map(|c| grade(ont, TKind::Guardrail, &c.id)));
     let acts = ont.actions_involving(&t.name);
-    // the guardrails checked on each action (its own, and those its `checks:` names), as the
-    // Actions screen lists them: the Graph counts them beside the action and lists them on its card
-    let action_rules: serde_json::Map<String, Json> = acts.iter().map(|a| (a.name.clone(), json!(ont.constraints_for(&a.name)))).collect();
+    // the guardrails each action's check runs (on the action, its inputs' entities, parents and
+    // links, and what `checks:` names, less what it skips), as the Actions screen lists them: the
+    // Graph counts them beside the action and lists them on its card
+    let action_rules: serde_json::Map<String, Json> = acts.iter().map(|a| (a.name.clone(), json!(ont.check_plan(a).runs.iter().map(|p| p.rule).collect::<Vec<_>>()))).collect();
     let parent = t.parent.clone();
     let fns: Vec<&crate::schema::FunctionDef> = ont.functions.values().filter(|f| f.inputs.values().any(|x| *x == t.name || parent.as_deref() == Some(x.as_str()))).collect();
     j["terms"] = json!(terms);
@@ -595,7 +625,7 @@ impl Narrow {
     pub fn from_params(p: &HashMap<String, String>) -> Narrow {
         let s = |k: &str| param(p, k).map(str::to_string);
         Narrow {
-            filter: Filter { area: s("area"), owner: s("owner"), grade: s("grade"), severity: s("severity"), about: s("about"), q: s("q"), kind_of: s("kind_of") },
+            filter: Filter { area: s("area"), owner: s("owner"), grade: s("grade"), severity: s("severity"), about: s("about"), q: s("q"), kind_of: s("kind_of"), coverage: s("coverage") },
             on: s("on"),
             light: s("light").map(|l| l.to_ascii_lowercase()),
             changed: matches!(param(p, "changed"), Some("1") | Some("true") | Some("week")),
@@ -611,7 +641,7 @@ impl Narrow {
     /// space itself, agents) then drop out.
     pub fn narrows_more_than_light(&self) -> bool {
         let f = &self.filter;
-        [&f.area, &f.owner, &f.grade, &f.severity, &f.about, &f.q, &f.kind_of, &self.on].iter().any(|v| v.is_some()) || self.changed
+        [&f.area, &f.owner, &f.grade, &f.severity, &f.about, &f.q, &f.kind_of, &f.coverage, &self.on].iter().any(|v| v.is_some()) || self.changed
     }
 
     /// The plane's marks are needed to answer.

@@ -189,6 +189,9 @@ struct Index {
     /// Entities bound to a (connection, table), and to a (connection, tool).
     by_table: HashMap<(String, String), Vec<String>>,
     by_tool: HashMap<(String, String), Vec<String>>,
+    /// Guardrails by what they apply to, ASCII lower-cased: positions into `constraints`. A rule
+    /// written on an entity in another case, or by one of its words, is filed under the entity.
+    rules_on: HashMap<String, Vec<usize>>,
 }
 
 /// One problem with a kind: the code, the file, the entity it is about, and the sentence.
@@ -202,6 +205,12 @@ pub struct KindProblem {
 
 /// How deep `extends` may go.
 pub const MAX_KIND_DEPTH: usize = 6;
+
+/// "a Bag", "an Order": the article an entity's name takes, by its first letter.
+pub fn a_an(name: &str) -> String {
+    let vowel = name.chars().next().map(|c| "AEIOUaeiou".contains(c)).unwrap_or(false);
+    format!("{} {}", if vowel { "an" } else { "a" }, name)
+}
 
 /// `PurchaseOrder` → `purchase_order`. Used for CEL variable names.
 pub fn snake(name: &str) -> String {
@@ -482,6 +491,12 @@ impl Ontology {
             idx.words.entry(g.term.to_lowercase()).or_insert_with(|| g.means.clone());
         }
         ont.idx = idx;
+        let mut rules_on: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, c) in ont.constraints.values().enumerate() {
+            let on = ont.type_(&c.applies_to).map(|t| t.name.to_ascii_lowercase()).unwrap_or_else(|| c.applies_to.to_ascii_lowercase());
+            rules_on.entry(on).or_default().push(i);
+        }
+        ont.idx.rules_on = rules_on;
         ont.iris = ont.resolve_iris();
         ont.graded = trust::resolve(&ont);
         ont
@@ -950,6 +965,9 @@ impl Ontology {
         if !self.logic_files.is_empty() {
             out.push("metrics and functions in one file");
         }
+        if self.actions.values().any(|a| !a.skips.is_empty()) {
+            out.push("an action's `skips:`");
+        }
         out
     }
 
@@ -1244,42 +1262,46 @@ impl Ontology {
 
     // ---------- constraints ----------
 
-    /// Constraints that apply to a type, relationship, or action, including the
-    /// action's explicit `checks` list and, for a type, rules on its relationships.
+    /// The guardrails whose `applies_to` is this name (any case; an entity's words count as the entity).
+    pub fn rules_on(&self, name: &str) -> Vec<&Constraint> {
+        let key = self.type_(name).map(|t| t.name.to_ascii_lowercase()).unwrap_or_else(|| name.to_ascii_lowercase());
+        self.idx.rules_on.get(&key).into_iter().flatten().filter_map(|&i| self.constraints.get_index(i).map(|(_, c)| c)).collect()
+    }
+
+    /// Constraints that apply to a type, relationship, or action. For a type: its own, its
+    /// parents' and its links' rules, which is what an action's check runs on an input of that
+    /// type, except the rules on its links whose other end the action does not take
+    /// (`check_plan` says which). For an action: every rule its check runs.
     pub fn constraints_for(&self, name: &str) -> Vec<&Constraint> {
         let mut out: Vec<&Constraint> = Vec::new();
-        let mut seen: HashSet<&str> = HashSet::new();
-        let direct: Vec<&Constraint> = self
-            .constraints
-            .values()
-            .filter(|c| c.applies_to.eq_ignore_ascii_case(name))
-            .collect();
-        for c in direct {
-            if seen.insert(&c.id) {
-                out.push(c);
-            }
-        }
+        let mut seen: HashSet<usize> = HashSet::new();
+        // the names it is written on: this one, and for an entity its parents and its links (plain and qualified)
+        let mut keys: Vec<String> = vec![name.to_ascii_lowercase()];
         if let Some(t) = self.type_(name) {
             // rules on its parents apply to a kind too, never the other way round
             let chain = self.self_and_ancestors(&t.name);
-            for c in self.constraints.values().filter(|c| chain.iter().any(|n| c.applies_to.eq_ignore_ascii_case(n))) {
-                if seen.insert(&c.id) {
-                    out.push(c);
-                }
+            keys.extend(chain.iter().map(|n| n.to_ascii_lowercase()));
+            for r in self.links_touching(&chain) {
+                keys.push(r.name.to_ascii_lowercase());
+                keys.push(r.qualified().to_ascii_lowercase());
             }
-            // the names of its links, plain and qualified, as `eq_ignore_ascii_case` compares them
-            let rel_names: HashSet<String> = self.links_touching(&chain).iter().flat_map(|r| [r.name.to_ascii_lowercase(), r.qualified().to_ascii_lowercase()]).collect();
-            for c in self.constraints.values() {
-                if rel_names.contains(&c.applies_to.to_ascii_lowercase()) && seen.insert(&c.id) {
-                    out.push(c);
+        }
+        for key in &keys {
+            for &i in self.idx.rules_on.get(key).into_iter().flatten() {
+                if seen.insert(i) {
+                    if let Some((_, c)) = self.constraints.get_index(i) {
+                        out.push(c);
+                    }
                 }
             }
         }
-        if let Some(a) = self.action(name) {
-            for id in &a.checks {
-                if let Some(c) = self.constraint(id) {
-                    if seen.insert(&c.id) {
-                        out.push(c);
+        // an action: everything its check runs (`check_plan`): the rules on it, on its inputs'
+        // entities, parents and links, its inputs' kinds', and what `checks` lists, less its skips
+        if let Some(a) = self.action(name).filter(|_| self.type_(name).is_none()) {
+            for p in self.check_plan(a).runs {
+                if let Some(i) = self.constraints.get_index_of(&p.rule.id) {
+                    if seen.insert(i) {
+                        out.push(p.rule);
                     }
                 }
             }
@@ -1727,15 +1749,28 @@ impl Ontology {
             return Some(if items.len() == 1 { items[0].clone() } else { json!({ "kind": "relationships", "matches": items }) });
         }
         if let Some(a) = self.action(name) {
-            let checks: Vec<Json> = self.constraints_for(&a.name).iter().map(|c| self.constraint_brief(c)).collect();
-            return Some(json!({
+            // every rule its check runs and why (its inputs' entities, parents and links, the
+            // kinds their rows may be, what `checks` lists), what it skips and why, and the rules
+            // on its inputs' links it leaves out
+            let plan = self.plan_json(a);
+            let mut j = json!({
                 "kind": "action", "name": a.name, "iri": self.iri_action(&a.name), "description": a.description,
-                "inputs": a.inputs, "effects": a.effects, "checks": checks,
+                "inputs": a.inputs, "effects": a.effects, "checks": plan["checks"],
                 "requires_approval_from": a.requires_approval_from, "side_effects": a.side_effects,
                 "tags": a.tags, "file": a.file,
                 "how_to_validate": format!("call validate(action=\"{}\", inputs={{{}}}) with key values or inline records", a.name,
                     a.inputs.keys().map(|k| format!("\"{}\": \"<{} key>\"", k, a.inputs[k])).collect::<Vec<_>>().join(", ")),
-            }));
+            });
+            if !a.checks.is_empty() {
+                j["listed_in_checks"] = json!(a.checks);
+            }
+            if plan["skips"].as_array().map(|v| !v.is_empty()).unwrap_or(false) {
+                j["skips"] = plan["skips"].clone();
+            }
+            if plan["not_run"].as_array().map(|v| !v.is_empty()).unwrap_or(false) {
+                j["not_run"] = plan["not_run"].clone();
+            }
+            return Some(j);
         }
         if let Some(c) = self.constraint(name) {
             let mut j = serde_json::to_value(c).unwrap_or(Json::Null);
@@ -1746,6 +1781,10 @@ impl Ontology {
             }
             j["applies_to_kind"] = json!(self.kind_of(&c.applies_to));
             j["file"] = json!(c.file);
+            // the actions whose check runs it (or skips it, with the reason), or none
+            let by = self.checked_by(&c.id);
+            j["checked_by_words"] = json!(Ontology::checked_by_words(c, &by));
+            j["checked_by"] = json!(by);
             crate::people::describe_owner(self, &mut j, &c.owner);
             return Some(j);
         }
@@ -2574,7 +2613,9 @@ impl Ontology {
                 })
             }
         };
-        Ok(self.names_of(kind).into_iter().filter(|n| near.as_ref().map(|s| s.contains(n)).unwrap_or(true) && self.passes(&m, kind, n)).collect())
+        // a coverage list: the entities no rule is on, the actions that check nothing, the rules no action runs
+        let covered: Option<HashSet<String>> = m.coverage.map(|c| self.coverage(c).into_iter().collect());
+        Ok(self.names_of(kind).into_iter().filter(|n| near.as_ref().map(|s| s.contains(n)).unwrap_or(true) && covered.as_ref().map(|s| s.contains(n)).unwrap_or(true) && self.passes(&m, kind, n)).collect())
     }
 
     /// Every name of one kind, in the order of the files (links as `From.name`, areas as `area_groups`).
@@ -2644,7 +2685,11 @@ impl Ontology {
             Some(s) => return Err(format!("severity is block, warn or info; not '{}'", s)),
             None => None,
         };
-        Ok(Matcher { area, about, grade, severity, owner: some(&f.owner).map(|o| o.to_lowercase()), q: some(&f.q).map(|q| q.to_lowercase()), kind_of })
+        let coverage = match some(&f.coverage) {
+            Some(c) => Some(crate::reach::Coverage::parse(&c).ok_or_else(|| format!("coverage is {}; not '{}'", crate::reach::Coverage::WORDS, c))?),
+            None => None,
+        };
+        Ok(Matcher { area, about, grade, severity, owner: some(&f.owner).map(|o| o.to_lowercase()), q: some(&f.q).map(|q| q.to_lowercase()), kind_of, coverage })
     }
 
     /// Whether one thing passes a filter's area, owner, grade, severity and words (not `about`,
@@ -3050,6 +3095,8 @@ pub struct Filter {
     pub q: Option<String>,
     /// An entity and its kinds at any depth: what is about any of them (readiness spec, Part 5).
     pub kind_of: Option<String>,
+    /// One coverage list: no_rule (entities), checks_nothing (actions), unreached (guardrails).
+    pub coverage: Option<String>,
 }
 
 /// A `Filter` checked against the space once (`Ontology::matcher`): names resolved, words read.
@@ -3064,6 +3111,8 @@ pub struct Matcher {
     pub q: Option<String>,
     /// The entity `kind_of` names and every kind of it.
     pub kind_of: Option<HashSet<String>>,
+    /// Only the names on this coverage list.
+    pub coverage: Option<crate::reach::Coverage>,
 }
 
 impl Matcher {
@@ -3080,6 +3129,12 @@ impl Matcher {
         }
         if self.kind_of.is_some() && kind == Listed::Area {
             return Err("kind_of applies to every kind but areas".into());
+        }
+        if let Some(c) = self.coverage {
+            if c.kind_word() != kind.word() {
+                let theirs = Listed::parse(c.kind_word()).map(|k| k.plural()).unwrap_or("them");
+                return Err(format!("coverage={} lists {} (kind={}), not {}", c.word(), theirs, c.kind_word(), kind.plural()));
+            }
         }
         Ok(())
     }

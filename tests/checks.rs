@@ -121,7 +121,10 @@ fn a_link_name_two_entities_declare_is_read_through_each_actions_inputs() {
 fn a_declared_field_with_no_column_in_the_csv_reads_as_null() {
     let sp = Space::new("nulls", BASE);
     sp.write("constraints/flights.yaml", "constraints:\n  - { id: FLT-001, name: Gate not closed, applies_to: Flight, rule: 'gate_status != \"closed\"', severity: block, rationale: Boarding. }\n  - { id: FLT-002, name: No column and an empty cell read alike, applies_to: Flight, rule: gate_status == null && remarks == null, severity: warn, rationale: Both null. }\n  - { id: FLT-003, name: A field nobody declared, applies_to: Flight, rule: nosuch == 1, severity: warn, rationale: Not declared. }\n");
-    sp.write("actions/board.yaml", "action: board\ndescription: Start boarding.\ninputs: { flight: Flight }\nchecks: [FLT-001, FLT-002]\n");
+    // every Flight rule runs on an action that takes a Flight (screen-gaps batch 2): `board` skips
+    // FLT-003, the broken one, with its reason; skips need format 3
+    sp.write("ontology.yaml", "name: offloads\nversion: 0.1.0\nformat: 3\n");
+    sp.write("actions/board.yaml", "action: board\ndescription: Start boarding.\ninputs: { flight: Flight }\nchecks: [FLT-001, FLT-002]\nskips:\n  - { id: FLT-003, reason: board reads only declared fields; board_strictly shows the undeclared one }\n");
     sp.write("actions/board_strictly.yaml", "action: board_strictly\ndescription: Start boarding, reading a field nobody declared.\ninputs: { flight: Flight }\nchecks: [FLT-003]\n");
     // a field the entity declares but flights.csv lacks, as an empty cell: null either way
     let (v, r, _) = check(&sp.0, "board", &["flight=XD010"]);
@@ -134,7 +137,8 @@ fn a_declared_field_with_no_column_in_the_csv_reads_as_null() {
     // a field that isn't declared at all stays an error, and W104 says so
     let (v, r, _) = check(&sp.0, "board_strictly", &["flight=XD010"]);
     assert_eq!(v, "unknown");
-    assert!(r[0].2.as_deref().unwrap_or("").contains("nosuch"), "{:?}", r);
+    let flt3 = r.iter().find(|x| x.0 == "FLT-003").cloned().unwrap_or_default();
+    assert!(flt3.2.as_deref().unwrap_or("").contains("nosuch"), "{:?}", r);
     assert!(warned(&diags(&sp.0), "W104").iter().any(|m| m.contains("`nosuch`")));
 }
 

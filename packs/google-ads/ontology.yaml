@@ -1,5 +1,6 @@
 name: google-ads
 version: 0.1.0
+format: 3
 description: >
   What Google Ads data means. The Google Ads MCP server runs GAQL and returns
   rows: campaigns, ad groups, keywords, conversion actions, metrics. This pack

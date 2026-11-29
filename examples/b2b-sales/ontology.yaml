@@ -1,5 +1,6 @@
 name: meridian-b2b-sales
 version: 0.1.0
+format: 3
 description: >
   Meridian Systems sells industrial-maintenance software through a direct sales
   team and channel partners, with six-to-nine-month sales cycles. This ontology

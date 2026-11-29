@@ -9,6 +9,11 @@ inputs:
   rma: Return
   payment_method: PaymentMethod
 checks: [EC-003, EC-004, RT-001, RT-002, RT-003, PM-002]
+skips:
+  - id: EC-001
+    reason: "Refunds come after shipping, for returns; this one is about cancelling."
+  - id: PR-006
+    reason: "It is about promotions; a refund is for a paid order (EC-004)."
 requires_approval_from: Support Lead above $500; Risk if the customer is fraud-flagged
 side_effects: Creates a refund in the payments gateway, sets payment_status=refunded, closes the RMA.
 tags: [support]

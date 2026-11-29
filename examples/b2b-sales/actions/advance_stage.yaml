@@ -10,6 +10,15 @@ effects:
   - remove: { relationship: at_stage, from: opportunity, to: from }
   - create: { relationship: at_stage, from: opportunity, to: to }
 checks: [ST-001, ST-002, ST-003]
+skips:
+  - id: CW-001
+    reason: "An order form is signed at closing; close_won checks it."
+  - id: CW-005
+    reason: "The economic buyer is named by closing; close_won checks it."
+  - id: PD-004
+    reason: "A deal a partner registered moves through the stages too; only registering it needs no partner yet."
+  - id: PD-005
+    reason: "It says when a partner may register a deal, not when a deal may move."
 requires_approval_from: Nobody; the sales manager is notified when a stage is skipped
 side_effects: Updates the stage and probability in the CRM, recalculates the weighted forecast.
 tags: [pipeline]

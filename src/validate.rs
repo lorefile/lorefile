@@ -441,8 +441,37 @@ pub fn validate(ont: &Ontology) -> Report {
 
     // actions
     for a in ont.actions.values() {
+        let plan = ont.check_plan(a);
         if a.description.trim().is_empty() {
             r.warn_on("W101", &a.file, ("action", &a.name), format!("action `{}` has no description", a.name));
+        }
+        // a skip needs its reason (E028); one that skips nothing is said (W128)
+        let mut skipped_ids: Vec<String> = Vec::new();
+        for s in &a.skips {
+            if s.id.trim().is_empty() {
+                r.err_on("E028", &a.file, ("action", &a.name), format!("action `{}` has a skip with no guardrail id: write `skips: [{{ id: <guardrail>, reason: \"…\" }}]`", a.name));
+                continue;
+            }
+            if s.reason.trim().is_empty() {
+                r.err_on("E028", &a.file, ("action", &a.name), format!("action `{}` skips {} without a reason, so its check still runs it: say why it leaves it out, `{{ id: {}, reason: \"…\" }}`", a.name, s.id, s.id));
+                continue;
+            }
+            if skipped_ids.iter().any(|x| x.eq_ignore_ascii_case(&s.id)) {
+                r.warn_on("W128", &a.file, ("action", &a.name), format!("action `{}` skips {} twice", a.name, s.id));
+                continue;
+            }
+            skipped_ids.push(s.id.clone());
+            match ont.constraint(&s.id) {
+                None => r.warn_on("W128", &a.file, ("action", &a.name), format!("action `{}` skips {}, which is no guardrail here, so the skip does nothing", a.name, s.id)),
+                Some(c) => {
+                    if a.checks.iter().any(|x| x.eq_ignore_ascii_case(&c.id)) {
+                        r.warn_on("W128", &a.file, ("action", &a.name), format!("action `{}` skips {} and lists it in `checks` too, so it still runs: take it out of one", a.name, c.id));
+                    } else if !plan.skipped.iter().any(|(p, _)| p.rule.id == c.id) {
+                        let why = plan.not_run.iter().find(|(x, _)| x.id == c.id).map(|(_, w)| w.clone()).unwrap_or_else(|| format!("it is on {}, which is not one of its inputs' entities, their parents or their links", c.applies_to));
+                        r.warn_on("W128", &a.file, ("action", &a.name), format!("action `{}` skips {}, which its check would not run anyway ({}), so the skip does nothing", a.name, c.id, why));
+                    }
+                }
+            }
         }
         for (input, ty) in &a.inputs {
             if !ont.types.contains_key(ty) {
@@ -479,10 +508,11 @@ pub fn validate(ont: &Ontology) -> Report {
                         Err(_) => rels.iter().any(|x| x.name.eq_ignore_ascii_case(&edge.relationship) || x.qualified().eq_ignore_ascii_case(&edge.relationship)),
                     }
                 });
-                if !creates {
+                // its two ends are also known when both are inputs, one each
+                if !creates && !plan.both_ends.contains_key(&c.id) {
                     // with its entity when two entities declare a link of that name
                     let link = rels.first().map(|x| if ont.relationship(&x.name).len() > 1 { x.qualified() } else { x.name.clone() }).unwrap_or_else(|| c.applies_to.clone());
-                    r.warn_on("W123", &a.file, ("action", &a.name), format!("action `{}` checks {}, a guardrail on the link `{}`, but creates no `{}` link, so `validate` can't tell which inputs are its two ends and can't evaluate it: add `effects: [{{create: {{relationship: {}, from: …, to: …}}}}]`, or write the rule on the action", a.name, c.id, link, link, link));
+                    r.warn_on("W123", &a.file, ("action", &a.name), format!("action `{}` checks {}, a guardrail on the link `{}`, but creates no `{}` link and does not take both its ends, so `validate` can't tell which inputs are its two ends and can't evaluate it: add `effects: [{{create: {{relationship: {}, from: …, to: …}}}}]`, or write the rule on the action", a.name, c.id, link, link, link));
                 }
             }
         }
@@ -532,6 +562,44 @@ pub fn validate(ont: &Ontology) -> Report {
                     }
                 }
             }
+        }
+    }
+
+    // W127: a guardrail no action's check runs (option B of airport decision 14): it is never
+    // checked, so "agents check before they act" is not true of it. A space with no actions at all
+    // (a vocabulary, an import of shapes) checks nothing yet: one line each would say only that.
+    if !ont.constraints.is_empty() && !ont.actions.is_empty() {
+        let by = ont.checked_by_all();
+        for c in ont.constraints.values() {
+            let Some(kind) = ont.kind_of(&c.applies_to) else { continue };
+            let reached = by.get(&c.id).map(|v| v.as_slice()).unwrap_or(&[]);
+            if reached.iter().any(|b| b.skipped.is_none()) {
+                continue;
+            }
+            let skips: Vec<String> = reached.iter().filter_map(|b| b.skipped.as_ref().map(|w| format!("{} ({})", b.action, w))).collect();
+            let why = if !skips.is_empty() {
+                format!("every action that would run it skips it: {}", skips.join("; "))
+            } else {
+                match kind {
+                    Kind::Type => {
+                        let t = ont.type_(&c.applies_to).map(|t| t.name.clone()).unwrap_or_else(|| c.applies_to.clone());
+                        let parent = ont.type_(&t).and_then(|x| x.parent.clone());
+                        match parent {
+                            Some(p) => format!("no action takes {} or {} (whose rows may be {}), and none lists it in `checks`", crate::ontology::a_an(&t), crate::ontology::a_an(&p), t),
+                            None => format!("no action takes {} (or a kind of it), and none lists it in `checks`", crate::ontology::a_an(&t)),
+                        }
+                    }
+                    Kind::Relationship => {
+                        let g = ont.links_guarded(c);
+                        match g.first() {
+                            Some(l) => format!("no action creates the link `{}` or takes both its ends ({} and {}), and none lists it in `checks`", l.qualified(), l.from, l.to),
+                            None => format!("it names `{}`, a link two entities declare, so only an action that lists it in `checks` runs it (W125), and none does", c.applies_to),
+                        }
+                    }
+                    _ => "no action's check runs it".to_string(),
+                }
+            };
+            r.warn_on("W127", &c.file, ("guardrail", &c.id), format!("guardrail {} is checked by no action: {}", c.id, why));
         }
     }
 

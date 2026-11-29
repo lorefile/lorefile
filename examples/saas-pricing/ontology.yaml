@@ -1,5 +1,6 @@
 name: northstar-saas-pricing
 version: 0.1.0
+format: 3
 description: >
   Northstar Analytics sells a product-analytics platform on four plans, from a
   free tier to enterprise contracts. This ontology is what our billing, sales

@@ -352,9 +352,12 @@ fn an_action_that_checks_a_link_rule_without_making_the_link_warns() {
         ("constraints/belts.yaml", "constraints:\n  - { id: BAG-070, name: Belt big enough, applies_to: allocates_belt, rule: flight.bags <= reclaim_belt.capacity, severity: block, rationale: Overflow. }\n"),
         ("actions/allocate.yaml", "action: allocate_reclaim_belt\ndescription: Give a flight a belt.\ninputs: { flight: Flight, belt: ReclaimBelt }\nchecks: [BAG-070]\n"),
         ("actions/allocate2.yaml", "action: allocate_belt_properly\ndescription: Give a flight a belt, making the link.\ninputs: { flight: Flight, belt: ReclaimBelt }\nchecks: [BAG-070]\neffects:\n  - create: { relationship: allocates_belt, from: flight, to: belt }\n"),
+        ("actions/allocate3.yaml", "action: plan_reclaim\ndescription: Plan a flight's reclaim, belt unknown.\ninputs: { flight: Flight }\nchecks: [BAG-070]\n"),
     ]);
     let ds = diags(&sp.0, &[]);
-    assert!(has(&ds, "W123", "action `allocate_reclaim_belt` checks BAG-070, a guardrail on the link `allocates_belt`, but creates no `allocates_belt` link"), "{:?}", ds);
+    // both its ends are inputs (screen-gaps batch 2): the check reads them, so no warning
+    assert!(!has(&ds, "W123", "action `allocate_reclaim_belt`"), "{:?}", ds);
+    assert!(has(&ds, "W123", "action `plan_reclaim` checks BAG-070, a guardrail on the link `allocates_belt`, but creates no `allocates_belt` link and does not take both its ends"), "{:?}", ds);
     assert_eq!(ds.iter().filter(|d| d["code"] == "W123").count(), 1, "the action that makes the link is fine: {:?}", ds);
 }
 
