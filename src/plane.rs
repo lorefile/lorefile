@@ -898,6 +898,8 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
     for (a, l) in &area_of {
         lights_in.entry(a.as_str()).or_default().push(*l);
     }
+    // each area's review, when the space keeps grades (screen-gaps batch 4): the tiles' "0 of 412 accepted"
+    let review: HashMap<String, crate::areas::Row> = if ont.graded.has_file { crate::areas::board(ont, inp.activity).into_iter().map(|r| (r.area.clone(), r)).collect() } else { HashMap::new() };
     let areas: Vec<Json> = area_names
         .iter()
         .filter_map(|a| {
@@ -921,6 +923,11 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
                 j["top"] = json!(crate::ontology::area_top(a));
                 j["listed"] = json!(declared.contains(a));
                 j["description"] = json!(ont.area_description(a).unwrap_or(""));
+            }
+            // its owner and reviewer (a sub-area's own, else its area's), and how far its review has come
+            crate::areas::stewards(ont, a).add_json(&mut j);
+            if let Some(r) = review.get(a.as_str()) {
+                j["review"] = json!({ "total": r.total(), "done": r.done(), "accepted": r.accepted, "checked": r.checked, "proposed": r.proposed, "ungraded": r.ungraded, "changed": r.changed, "take": r.take(), "left": r.left() });
             }
             Some(j)
         })

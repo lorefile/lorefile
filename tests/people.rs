@@ -177,11 +177,14 @@ fn naming_an_owner_keeps_a_grade_a_person_gave_and_accepts_the_rest() {
     ] }));
     assert_eq!(b["written"], true, "{}", b);
     assert_eq!(b["summaries"].as_array().unwrap().len(), 2);
-    // approvers are sentences with conditions, never people
+    // approvers are counted (screen-gaps batch 4, People #3): the names their sentences give, conditions
+    // cut ("Vinay above $10k; Finance otherwise"), approving, never owning
     let people = get(port, "/api/people");
     let names: Vec<&str> = people["people"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"Priya") && names.contains(&"Sam"), "{:?}", names);
-    assert!(!names.iter().any(|n| n.contains("above") || n.contains("Finance")), "approvers aren't people: {:?}", names);
+    assert!(!names.iter().any(|n| n.contains("above") || n.contains("otherwise")), "a condition is no name: {:?}", names);
+    let finance = people["people"].as_array().unwrap().iter().find(|p| p["name"] == "Finance").cloned().unwrap_or_else(|| panic!("{:?}", names));
+    assert_eq!((finance["approves"].clone(), finance["owns_count"].clone()), (json!(["refund_order"]), json!(0)), "{}", finance);
     assert!(!names.iter().any(|n| n.to_lowercase().contains("agent")), "{:?}", names);
     assert_eq!(people["editable"], true);
 }

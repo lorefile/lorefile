@@ -28,8 +28,9 @@ pub struct Manifest {
     pub prefixes: IndexMap<String, String>,
     /// The file format this space is written in. Absent is format 1; Lorefile writes `2` the
     /// first time a space uses `extends`, `where` or `distinct:`, and `3` the first time it uses
-    /// sub-areas, field sets, `sample:` or a file of both metrics and functions, so an older
-    /// binary refuses it in words instead of misreading it.
+    /// sub-areas, field sets, `sample:`, a file of both metrics and functions, an action's
+    /// `skips:` or an area's owner or reviewer, so an older binary refuses it in words instead of
+    /// misreading it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<u32>,
 }
@@ -76,6 +77,12 @@ pub struct Domain {
     /// `domain: Airside / Stands`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub areas: Vec<SubArea>,
+    /// Who answers for the area, and who reads it and accepts it: a person or a team by name,
+    /// never an address (screen-gaps batch 4, format 3). A sub-area without its own has its area's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
 }
 
 /// An area inside an area. It has a name and words; its colour is its area's, and its entities
@@ -86,6 +93,11 @@ pub struct SubArea {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// Its own owner and reviewer, when they are not its area's (format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
 }
 
 /// The fourteen area colours, in palette order (people-areas-graph decision 26; the airport

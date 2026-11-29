@@ -17,6 +17,11 @@ pub const FILE: &str = "people.yaml";
 /// The kinds of thing that have an owner, in the order the page lists them.
 pub const OWNED: [&str; 4] = ["metric", "guardrail", "entity", "function"];
 
+/// An area's owner and its reviewer (screen-gaps batch 4) also count as owning: kinds of their own
+/// in `owners`, `One::owns` and a rename's counts, and keys of `owns` only when someone has one.
+pub const AREA_OWNER: &str = "area";
+pub const AREA_REVIEWER: &str = "reviews";
+
 /// The owner name rule (decision 13 and Part 1): the page's name rule plus `&` and `/`, up to 60
 /// characters, never "agent" or the word "via", and no `@` (addresses keep working where they are
 /// written, but a new owner is a name). Returns the trimmed name.
@@ -131,7 +136,70 @@ pub fn owners(ont: &Ontology) -> Vec<(&'static str, String, String, String)> {
     for f in ont.functions.values().filter(|f| !f.owner.trim().is_empty()) {
         out.push(("function", f.name.clone(), f.owner.trim().to_string(), f.file.clone()));
     }
+    // each area's own owner and reviewer, as ontology.yaml writes them (a sub-area's, by its path)
+    for (area, owner, reviewer) in crate::areas::written(ont) {
+        if let Some(o) = owner {
+            out.push((AREA_OWNER, area.clone(), o, "ontology.yaml".to_string()));
+        }
+        if let Some(r) = reviewer {
+            out.push((AREA_REVIEWER, area, r, "ontology.yaml".to_string()));
+        }
+    }
     out
+}
+
+/// The names an action's `requires_approval_from` gives, as a person reads them: each clause
+/// (split at `;`) up to its condition ("Deal Desk above $250k" → Deal Desk, "the VP Sales for
+/// strategic accounts" → VP Sales). Only what reads as a name counts: at most six words, and no
+/// sentence ("the tower decides", "Sales is notified when…", "with the data protection officer").
+/// A clause that says nobody names nobody.
+pub fn approver_names(text: &str) -> Vec<String> {
+    const CUT: [&str; 22] = [" above ", " below ", " over ", " under ", " if ", " for ", " up to ", " when ", " unless ", " except ", " otherwise ", " within ", " in its ", " in their ", " (", ",", ". ", " beyond ", " out of hours", " outside ", " at night", " instead "];
+    const NOT_A_NAME: [&str; 52] = [
+        "is", "are", "was", "be", "may", "must", "can", "does", "do", "it", "them", "as", "only", "first", "whose", "who", "which", "that", "then", "answers",
+        "decides", "records", "confirms", "told", "notified", "publishes", "cancels", "applies", "grants", "refuses", "issues", "agrees", "closes", "takes",
+        "asks", "sends", "signs", "accepts", "plans", "raises", "declares", "gives", "sets", "opens", "starts", "hands", "logs", "reports", "scans", "proposes", "overrides", "approves",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    // "the operating airline or its ground handler" is two who may approve: each its own clause
+    for part in text.split(';').flat_map(|c| c.split(" or ")) {
+        // a space after it, so a condition at the very end ("Support Lead below") is cut too
+        let p = format!("{} ", part.split_whitespace().collect::<Vec<_>>().join(" "));
+        let low = p.to_lowercase();
+        if low.trim().is_empty() || ["nobody", "none", "no one", "n/a", "-"].iter().any(|w| low.trim() == *w || low.starts_with(&format!("{} ", w)) || low.starts_with(&format!("{}:", w))) {
+            continue;
+        }
+        let mut end = p.len();
+        for c in CUT {
+            if let Some(i) = low.find(c) {
+                end = end.min(i);
+            }
+        }
+        let mut name = p[..end].trim().trim_end_matches('.').trim().to_string();
+        for article in ["the ", "The "] {
+            if let Some(rest) = name.strip_prefix(article) {
+                name = rest.to_string();
+            }
+        }
+        let words: Vec<String> = name.split_whitespace().map(|w| w.to_lowercase()).collect();
+        let opens = |w: &str| ["on", "at", "in", "by", "for", "with", "out", "its", "their", "whoever", "anyone", "both", "if", "when", "otherwise"].contains(&w);
+        // a possessive alone ("the airline's, through its own system") names no one
+        let possessive = words.last().map(|w| w.ends_with("'s") || w.ends_with("’s")).unwrap_or(false);
+        if words.is_empty() || words.len() > 6 || possessive || opens(&words[0]) || words.iter().any(|w| NOT_A_NAME.contains(&w.as_str())) {
+            continue;
+        }
+        if let Ok(n) = owner_ok(&name) {
+            if !out.iter().any(|x| fold(x) == fold(&n)) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+/// Every action and the names that approve it, in the order of the files.
+pub fn approvals(ont: &Ontology) -> Vec<(String, Vec<String>)> {
+    ont.actions.values().map(|a| (a.name.clone(), approver_names(&a.requires_approval_from))).filter(|(_, n)| !n.is_empty()).collect()
 }
 
 /// One person (or team) as the page and `describe` show them.
@@ -143,6 +211,8 @@ pub struct One {
     pub also: Vec<String>,
     pub left: Option<String>,
     pub owns: IndexMap<&'static str, Vec<String>>,
+    /// The actions whose `requires_approval_from` names them (People #3).
+    pub approves: Vec<String>,
     pub decided: usize,
     pub last_seen: Option<String>,
     pub seen_in: Vec<&'static str>,
@@ -156,19 +226,49 @@ impl One {
         self.owns.values().map(|v| v.len()).sum()
     }
 
-    /// "1 metric · 2 guardrails", or "nothing".
+    /// "1 metric · 2 guardrails · 1 area", or "nothing" (the areas they review are said apart).
     pub fn owns_words(&self) -> String {
-        let parts: Vec<String> = OWNED.iter().filter_map(|k| self.owns.get(k).filter(|v| !v.is_empty()).map(|v| plural(v.len(), k))).collect();
+        let parts: Vec<String> = OWNED.iter().chain(std::iter::once(&AREA_OWNER)).filter_map(|k| self.owns.get(k).filter(|v| !v.is_empty()).map(|v| plural(v.len(), k))).collect();
         if parts.is_empty() { "nothing".into() } else { parts.join(" · ") }
     }
 
+    /// Everything they answer for, with its verbs: "owns 1 metric · reviews 2 areas · approves
+    /// 14 actions"; `None` when nothing.
+    pub fn does_words(&self) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        let owns = self.owns_words();
+        if owns != "nothing" {
+            parts.push(format!("owns {}", owns));
+        }
+        if let Some(r) = self.owns.get(AREA_REVIEWER).filter(|v| !v.is_empty()) {
+            parts.push(format!("reviews {}", plural(r.len(), "area")));
+        }
+        if !self.approves.is_empty() {
+            parts.push(format!("approves {}", plural(self.approves.len(), "action")));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
     pub fn to_json(&self) -> Json {
-        let owns: serde_json::Map<String, Json> = OWNED.iter().map(|k| (k.to_string(), json!(self.owns.get(k).cloned().unwrap_or_default()))).collect();
-        json!({
+        let mut owns: serde_json::Map<String, Json> = OWNED.iter().map(|k| (k.to_string(), json!(self.owns.get(k).cloned().unwrap_or_default()))).collect();
+        // an area they own or review: only when there is one, so a space without stewards reads as before
+        for k in [AREA_OWNER, AREA_REVIEWER] {
+            if let Some(v) = self.owns.get(k).filter(|v| !v.is_empty()) {
+                owns.insert(k.to_string(), json!(v));
+            }
+        }
+        let mut j = json!({
             "name": self.name, "kind": if self.team { "team" } else { "person" }, "also": self.also, "left": self.left,
             "owns": owns, "owns_words": self.owns_words(), "owns_count": self.owns_count(), "decided": self.decided,
             "last_seen": self.last_seen, "seen_in": self.seen_in, "notes": self.notes, "shown": shown(&self.name),
-        })
+        });
+        if !self.approves.is_empty() {
+            j["approves"] = json!(self.approves);
+        }
+        if let Some(w) = self.does_words() {
+            j["does_words"] = json!(w);
+        }
+        j
     }
 }
 
@@ -281,6 +381,17 @@ pub fn derive(ont: &Ontology, extra: &[Seen]) -> Derived {
     for s in extra {
         see(&mut map, &s.name, s.source, false, s.at.as_deref());
     }
+    // who approves which actions (People #3): named in `requires_approval_from`
+    for (action, names) in approvals(ont) {
+        for n in names {
+            see(&mut map, &n, "approval", false, None);
+            if let Some(e) = map.get_mut(&key_of(&n)) {
+                if !e.approves.contains(&action) {
+                    e.approves.push(action.clone());
+                }
+            }
+        }
+    }
     let mut people: Vec<One> = map
         .into_values()
         .map(|mut e| {
@@ -313,7 +424,7 @@ pub fn derive(ont: &Ontology, extra: &[Seen]) -> Derived {
         })
         .filter(|e| !e.name.is_empty())
         .collect();
-    people.sort_by(|a, b| b.owns_count().cmp(&a.owns_count()).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    people.sort_by(|a, b| b.owns_count().cmp(&a.owns_count()).then(b.approves.len().cmp(&a.approves.len())).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     let same_person = same_person(&people, file);
     Derived { people, unowned, same_person }
 }
@@ -427,7 +538,10 @@ pub fn owners_line(ont: &Ontology) -> Option<String> {
         .into_iter()
         .map(|(name, (_, kinds))| {
             let n: usize = kinds.values().sum();
-            let words: Vec<String> = OWNED.iter().filter_map(|k| kinds.get(k).map(|c| plural(*c, k))).collect();
+            let mut words: Vec<String> = OWNED.iter().chain(std::iter::once(&AREA_OWNER)).filter_map(|k| kinds.get(k).map(|c| plural(*c, k))).collect();
+            if let Some(c) = kinds.get(AREA_REVIEWER) {
+                words.push(format!("reviews {}", plural(*c, "area")));
+            }
             (shown(&name), n, words.join(", "))
         })
         .collect();
@@ -523,17 +637,23 @@ pub struct RenamePlan {
 impl RenamePlan {
     /// "1 metric, 2 guardrails", or "no owner fields".
     pub fn counts_words(&self) -> String {
-        let parts: Vec<String> = OWNED.iter().filter_map(|k| self.counts.get(k).filter(|n| **n > 0).map(|n| plural(*n, k))).collect();
+        let mut parts: Vec<String> = OWNED.iter().filter_map(|k| self.counts.get(k).filter(|n| **n > 0).map(|n| plural(*n, k))).collect();
+        for (k, word) in [(AREA_OWNER, "area owner"), (AREA_REVIEWER, "area reviewer")] {
+            if let Some(n) = self.counts.get(k).filter(|n| **n > 0) {
+                parts.push(plural(*n, word));
+            }
+        }
         if parts.is_empty() { "no owner fields".into() } else { parts.join(", ") }
     }
 }
 
-/// The value of an `owner:` line, unquoted, or `None` when the line isn't a plain owner line.
-fn owner_line_value(line: &str) -> Option<(usize, String)> {
+/// The value of an `owner:` line (or `reviewer:`, an area's, for `key`), unquoted, or `None` when
+/// the line isn't a plain one.
+fn owner_line_value(line: &str, key: &str) -> Option<(usize, String)> {
     let indent = line.len() - line.trim_start().len();
     let rest = line.trim_start();
     let rest = rest.strip_prefix("- ").unwrap_or(rest);
-    let v = rest.strip_prefix("owner:")?;
+    let v = rest.strip_prefix(key)?.strip_prefix(':')?;
     let v = match v.find(" #") {
         Some(i) => &v[..i],
         None => v,
@@ -557,16 +677,22 @@ pub fn yaml_scalar(s: &str) -> String {
     if plain { s.to_string() } else { serde_json::to_string(s).unwrap_or_default() }
 }
 
+/// The keys a file's owner lines use: an area has an owner and a reviewer (`ontology.yaml`).
+fn owner_keys(file: &str) -> &'static [&'static str] {
+    if file == "ontology.yaml" { &["owner", "reviewer"] } else { &["owner"] }
+}
+
 /// Set every owner line of `text` whose value is one of `names` (by `fold`) to `to`, keeping the
 /// rest of each line. Returns the new text and how many lines changed.
-fn rewrite_owner_lines(text: &str, names: &[String], to: &str) -> (String, usize) {
+fn rewrite_owner_lines(text: &str, names: &[String], to: &str, fields: &[&str]) -> (String, usize) {
     let keys: Vec<String> = names.iter().map(|n| fold(n)).collect();
     let mut n = 0;
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {
-        match owner_line_value(line) {
-            Some((_, v)) if keys.contains(&fold(&v)) => {
-                let head_len = line.find("owner:").unwrap_or(0) + "owner:".len();
+        match fields.iter().find_map(|f| owner_line_value(line, f).map(|v| (*f, v))) {
+            Some((field, (_, v))) if keys.contains(&fold(&v)) => {
+                let tag = format!("{}:", field);
+                let head_len = line.find(&tag).unwrap_or(0) + tag.len();
                 let comment = line.find(" #").filter(|i| *i > head_len).map(|i| line[line[..i].trim_end().len()..].to_string()).unwrap_or_default();
                 out.push(format!("{} {}{}", &line[..head_len], yaml_scalar(to), comment));
                 n += 1;
@@ -587,23 +713,37 @@ fn rewrite_owner_mapping(text: &str, names: &[String], to: &str) -> Result<(Stri
     let keys: Vec<String> = names.iter().map(|n| fold(n)).collect();
     let mut doc: serde_yaml::Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
     let mut n = 0;
-    let mut fix = |m: &mut serde_yaml::Mapping| {
-        if let Some(serde_yaml::Value::String(v)) = m.get(serde_yaml::Value::String("owner".into())) {
-            if keys.contains(&fold(v)) {
-                m.insert(serde_yaml::Value::String("owner".into()), serde_yaml::Value::String(to.to_string()));
-                n += 1;
+    let mut fix = |m: &mut serde_yaml::Mapping, fields: &[&str]| {
+        for k in fields {
+            let key = serde_yaml::Value::String((*k).into());
+            if let Some(serde_yaml::Value::String(v)) = m.get(&key) {
+                if keys.contains(&fold(v)) {
+                    m.insert(key, serde_yaml::Value::String(to.to_string()));
+                    n += 1;
+                }
             }
         }
     };
     if let Some(root) = doc.as_mapping_mut() {
         let single = ["type", "metric", "function"].iter().any(|k| root.contains_key(serde_yaml::Value::String((*k).into())));
         if single {
-            fix(root);
+            fix(root, &["owner"]);
+        }
+        // ontology.yaml: each area's and sub-area's owner and reviewer
+        if let Some(serde_yaml::Value::Sequence(ds)) = root.get_mut(serde_yaml::Value::String("domains".into())) {
+            for d in ds.iter_mut().filter_map(|d| d.as_mapping_mut()) {
+                fix(d, &["owner", "reviewer"]);
+                if let Some(serde_yaml::Value::Sequence(subs)) = d.get_mut(serde_yaml::Value::String("areas".into())) {
+                    for a in subs.iter_mut().filter_map(|a| a.as_mapping_mut()) {
+                        fix(a, &["owner", "reviewer"]);
+                    }
+                }
+            }
         }
         for list in ["types", "metrics", "functions", "constraints"] {
             if let Some(serde_yaml::Value::Sequence(items)) = root.get_mut(serde_yaml::Value::String(list.into())) {
                 for it in items.iter_mut().filter_map(|i| i.as_mapping_mut()) {
-                    fix(it);
+                    fix(it, &["owner"]);
                 }
             }
         }
@@ -644,7 +784,7 @@ pub fn rename_plan(ont: &Ontology, from: &str, to: &str) -> Result<RenamePlan, S
         if serde_yaml::from_str::<serde_yaml::Value>(&text).is_err() {
             return Err(format!("{} doesn't parse; fix it first, then rename", file));
         }
-        let (new, n) = rewrite_owner_lines(&text, &names, &to);
+        let (new, n) = rewrite_owner_lines(&text, &names, &to, owner_keys(file));
         // the line edit has to have changed exactly the owner fields, and nothing else
         let lines_ok = n == *want && owners_after(&new, &keys) == 0;
         if lines_ok {
@@ -700,6 +840,16 @@ fn owners_after(text: &str, keys: &[String]) -> usize {
     for list in ["types", "metrics", "functions", "constraints"] {
         for it in doc.get(list).and_then(|l| l.as_sequence()).into_iter().flatten() {
             count(it);
+        }
+    }
+    // ontology.yaml: an area's and a sub-area's owner and reviewer
+    for d in doc.get("domains").and_then(|l| l.as_sequence()).into_iter().flatten() {
+        for a in std::iter::once(d).chain(d.get("areas").and_then(|l| l.as_sequence()).into_iter().flatten()) {
+            for k in ["owner", "reviewer"] {
+                if a.get(k).and_then(|o| o.as_str()).map(|o| keys.contains(&fold(o))).unwrap_or(false) {
+                    n += 1;
+                }
+            }
         }
     }
     n
@@ -856,5 +1006,25 @@ mod tests {
         assert!(p.iter().any(|x| x.contains("Sam is listed as another spelling of Priya")), "{:?}", p);
         assert!(p.iter().any(|x| x.contains("not_same names Vinay twice")), "{:?}", p);
         assert!(serde_yaml::from_str::<PeopleFile>("people:\n  - name: A\n    email: a@b.c\n").is_err(), "no emails");
+    }
+
+    #[test]
+    fn approvers_are_read_from_requires_approval_from_up_to_their_condition() {
+        let n = |t: &str| approver_names(t);
+        assert_eq!(n("Deal Desk above $250k; VP Sales above 20% discount"), vec!["Deal Desk", "VP Sales"]);
+        assert_eq!(n("Finance above $5,000; Support Lead below"), vec!["Finance", "Support Lead"], "a condition at the very end");
+        assert_eq!(n("Sales Ops; the VP Sales for strategic accounts"), vec!["Sales Ops", "VP Sales"]);
+        assert_eq!(n("Vinay above $10k; Finance otherwise"), vec!["Vinay", "Finance"]);
+        assert_eq!(n("Procurement Lead (policy PR-007)"), vec!["Procurement Lead"]);
+        assert_eq!(n("Engineering compliance manager."), vec!["Engineering compliance manager"]);
+        assert_eq!(n("Pass office manager; the Head of security out of hours."), vec!["Pass office manager", "Head of security"]);
+        assert_eq!(n("Training and competence manager"), vec!["Training and competence manager"], "\"and\" inside a role stays");
+        assert_eq!(n("The operating airline or its ground handler; Airline station manager or the Terminal duty manager"), vec!["operating airline", "Airline station manager", "Terminal duty manager"], "either of two");
+        assert!(n("The airline's, through its own system").is_empty(), "a possessive alone");
+        // nobody, being told, a sentence, a clause that opens with a preposition: no name
+        for none in ["none", "Nobody", "Nobody; Sales is notified when an account crosses 80% of its cap", "Nobody: whoever finds it records it.", "The aircraft's commander decides", "with the data protection officer", "Customs accepts the transit"] {
+            assert!(n(none).is_empty(), "{} → {:?}", none, n(none));
+        }
+        assert_eq!(n("The aircraft's commander decides; the De-icing coordinator plans the slot; Winter operations lead"), vec!["Winter operations lead"]);
     }
 }

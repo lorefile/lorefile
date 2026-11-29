@@ -315,7 +315,8 @@ fn param<'a>(p: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
 /// `severity`, `about`, `kind_of`, `q` (as `list`), the Layers' `on`, `light` and `changed`
 /// (see `Narrow`), `name` (exact names, comma-separated), `not_area`
 /// (entities outside one area), `level` and `code` (diagnostics), `review=1` (graded things
-/// that need a person). `sort`: the screen's own order when left out, or `name`. `offset`,
+/// that need a person) with `area`, `outside=1` and `groups=1` (by area, as Accept this area
+/// counts them; each row then says its `areas`), `approver` (actions). `sort`: the screen's own order when left out, or `name`. `offset`,
 /// `limit` (100, at most 500); `count=1` answers the total alone. `at=<name>` adds where that
 /// name sits in the list as filtered and sorted (`at`, or null), for a search hit to open the
 /// page it is on. `detail=1` on entities adds
@@ -331,6 +332,8 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
     let q = param(p, "q").map(|s| s.to_lowercase());
     // where one named thing sits in the list as filtered and sorted, so the page can open the page of it
     let mut at: Option<Option<usize>> = None;
+    // graded things by area: how many each area has (`groups=1`)
+    let mut groups_out: Option<Json> = None;
 
     let (kind, total, mut rows): (String, usize, Vec<Json>) = match word.as_str() {
         "file" | "files" => {
@@ -357,7 +360,15 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
         "graded" | "grade" | "grades" => {
             let review = param(p, "review") == Some("1");
             let want = param(p, "grade").map(|s| s.to_ascii_lowercase());
-            let items: Vec<Json> = ont
+            // by area (screen-gaps batch 4): `area` (a top area takes its sub-areas, as Accept this
+            // area does), `outside=1` for what is in no area, `groups=1` for how many each area has
+            let area = match param(p, "area") {
+                Some(a) => Some(ont.find_area(a)?),
+                None => None,
+            };
+            let outside = param(p, "outside") == Some("1");
+            let by_area = area.is_some() || outside || param(p, "groups") == Some("1");
+            let mut items: Vec<Json> = ont
                 .graded
                 .list()
                 .into_iter()
@@ -365,6 +376,32 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
                 .filter(|j| want.as_ref().map(|g| j["grade"].as_str() == Some(g.as_str())).unwrap_or(true))
                 .filter(|j| q.as_ref().map(|q| j["name"].as_str().unwrap_or("").to_lowercase().contains(q)).unwrap_or(true))
                 .collect();
+            if by_area {
+                for j in items.iter_mut() {
+                    let k = j["kind"].as_str().and_then(TKind::parse).unwrap_or(TKind::Metric);
+                    j["areas"] = json!(crate::review::big::areas_of_thing(ont, crate::trust::review_kind(k), j["name"].as_str().unwrap_or("")));
+                }
+                if param(p, "groups") == Some("1") {
+                    let mut names = ont.area_names();
+                    for a in ont.area_groups().keys() {
+                        if !names.iter().any(|n| n.eq_ignore_ascii_case(a)) {
+                            names.push(a.clone());
+                        }
+                    }
+                    let in_it = |j: &Json, a: &str| j["areas"].as_array().map(|v| v.iter().any(|x| crate::ontology::in_area(x.as_str().unwrap_or(""), a))).unwrap_or(false);
+                    let groups: Vec<Json> = names.iter().map(|a| json!({ "area": a, "count": items.iter().filter(|j| in_it(j, a)).count() })).filter(|g| g["count"].as_u64().unwrap_or(0) > 0).collect();
+                    let none = items.iter().filter(|j| j["areas"].as_array().map(|v| v.is_empty()).unwrap_or(true)).count();
+                    groups_out = Some(json!({ "groups": groups, "outside": none }));
+                }
+                items.retain(|j| {
+                    let areas: Vec<&str> = j["areas"].as_array().map(|v| v.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+                    match (&area, outside) {
+                        (Some(a), _) => areas.iter().any(|x| crate::ontology::in_area(x, a)),
+                        (None, true) => areas.is_empty(),
+                        _ => true,
+                    }
+                });
+            }
             let n = items.len();
             ("graded".into(), n, items.into_iter().skip(offset).take(limit).collect())
         }
@@ -427,6 +464,10 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
     }
     let next = (offset + rows.len() < total).then_some(offset + rows.len());
     let mut j = json!({ "kind": kind, "total": total, "offset": offset, "limit": limit, "next": next, "rows": rows });
+    if let Some(g) = groups_out {
+        j["groups"] = g["groups"].clone();
+        j["outside"] = g["outside"].clone();
+    }
     if let Some(at) = at {
         j["at"] = json!(at);
     }
@@ -605,6 +646,7 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
             if d.is_none() && name.contains(crate::schema::AREA_SEP) {
                 j["top"] = json!(crate::ontology::area_top(name));
             }
+            crate::areas::stewards(ont, name).add_json(&mut j);
             j
         }
     })
@@ -691,7 +733,7 @@ impl Narrow {
     pub fn from_params(p: &HashMap<String, String>) -> Narrow {
         let s = |k: &str| param(p, k).map(str::to_string);
         Narrow {
-            filter: Filter { area: s("area"), owner: s("owner"), grade: s("grade"), severity: s("severity"), about: s("about"), q: s("q"), kind_of: s("kind_of"), coverage: s("coverage") },
+            filter: Filter { area: s("area"), owner: s("owner"), grade: s("grade"), severity: s("severity"), about: s("about"), q: s("q"), kind_of: s("kind_of"), coverage: s("coverage"), approver: s("approver") },
             on: s("on"),
             light: s("light").map(|l| l.to_ascii_lowercase()),
             changed: matches!(param(p, "changed"), Some("1") | Some("true") | Some("week")),

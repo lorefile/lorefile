@@ -144,8 +144,19 @@ pub fn validate(ont: &Ontology) -> Report {
     }
     // people: owners written as another spelling (W119), and people.yaml contradicting itself (W121)
     for (kind, item, written, main, file) in crate::people::other_spellings(ont) {
-        let on: (&'static str, &str) = match kind { "entity" => ("entity", &item), "guardrail" => ("guardrail", &item), "function" => ("function", &item), _ => ("metric", &item) };
-        r.warn_on("W119", &file, on, format!("{} {}: owner `{}` is another spelling of {} (people.yaml)", kind, item, written, main));
+        let on: (&'static str, &str) = match kind { "entity" => ("entity", &item), "guardrail" => ("guardrail", &item), "function" => ("function", &item), crate::people::AREA_OWNER | crate::people::AREA_REVIEWER => ("area", &item), _ => ("metric", &item) };
+        let (noun, role) = match kind { crate::people::AREA_OWNER => ("area", "owner"), crate::people::AREA_REVIEWER => ("area", "reviewer"), k => (k, "owner") };
+        r.warn_on("W119", &file, on, format!("{} {}: {} `{}` is another spelling of {} (people.yaml)", noun, item, role, written, main));
+    }
+    // W131: an area's owner or reviewer is a person's or a team's name, never an address or an agent
+    for (area, owner, reviewer) in crate::areas::written(ont) {
+        for (role, name) in [("owner", owner), ("reviewer", reviewer)] {
+            if let Some(n) = name {
+                if let Err(why) = crate::people::owner_ok(&n) {
+                    r.warn_on("W131", "ontology.yaml", ("area", &area), format!("area {}: {} `{}`: {}", area, role, n, why));
+                }
+            }
+        }
     }
     if let Some(f) = &ont.people {
         for m in crate::people::problems(f) {

@@ -497,9 +497,15 @@ pub fn export(ont: &Ontology) -> Graph {
         if let Some(c) = &d.color {
             b.add(v(LF, "color"), lit(c));
         }
-        // its sub-areas (format 3), as written
+        // its sub-areas (format 3), as written, each with its own owner and reviewer
         if !d.areas.is_empty() {
             b.add(v(LF, "areas"), json_lit(&to_json(&d.areas)));
+        }
+        // who answers for the area and who reads it (format 3): names, as a source's owner is
+        for (k, val) in [("owner", &d.owner), ("reviewer", &d.reviewer)] {
+            if let Some(n) = val.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                b.add(v(LF, k), lit(n));
+            }
         }
         blocks.push(b);
     }
@@ -2773,6 +2779,11 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
                 if let Some(a) = g.json(&d, &v(LF, "areas")) {
                     dj["areas"] = a;
                 }
+                for k in ["owner", "reviewer"] {
+                    if let Some(n) = g.text(&d, &v(LF, k)) {
+                        dj[k] = json!(n);
+                    }
+                }
                 domains.push((g.int(&d, &v(LF, "order")).unwrap_or(0), dj));
             }
         }
@@ -2790,7 +2801,7 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
         };
         let three = !field_sets.is_empty()
             || entities.values().any(|e| e.json.get("includes").is_some() || e.json.get("sample").is_some())
-            || m["domains"].as_array().map(|ds| ds.iter().any(|d| d["areas"].as_array().map(|a| !a.is_empty()).unwrap_or(false))).unwrap_or(false)
+            || m["domains"].as_array().map(|ds| ds.iter().any(|d| d["areas"].as_array().map(|a| !a.is_empty()).unwrap_or(false) || d.get("owner").is_some() || d.get("reviewer").is_some())).unwrap_or(false)
             || logic_shared;
         if three {
             m["format"] = json!(3);

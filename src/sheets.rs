@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 /// Every sheet the importer reads, in the template's order, each with the columns it reads.
 pub const SHEETS: &[(&str, &[&str])] = &[
     ("space", &["name", "version", "description", "namespace"]),
-    ("areas", &["area", "sub_area", "description", "owner", "color"]),
+    ("areas", &["area", "sub_area", "description", "owner", "reviewer", "color"]),
     ("sources", &["connection", "kind", "description", "server", "path", "tool", "database", "schema", "topic", "project", "dataset", "account", "warehouse", "region", "catalog", "auth", "owner", "authority", "sensitivity", "retention"]),
     ("field_sets", &["set", "field", "type", "description", "unit", "values"]),
     ("entities", &["name", "area", "kind_of", "where", "description", "owner", "source", "table", "tool", "key", "params", "sample", "sample_table", "includes", "tags", "iri"]),
@@ -52,6 +52,46 @@ pub const SHEETS: &[(&str, &[&str])] = &[
 /// The settings a source may carry besides its connection, kind, words, server and path: names
 /// of things, never secrets (the source schema keeps everything else in its free `config`).
 const SOURCE_SETTINGS: [&str; 10] = ["database", "schema", "topic", "project", "dataset", "account", "warehouse", "region", "catalog", "auth"];
+
+/// One top area as the areas sheet gives it: its words, colour, owner and reviewer (names), and
+/// its sub-areas.
+#[derive(Debug, Default, Clone)]
+struct AreaRow {
+    description: String,
+    color: String,
+    owner: String,
+    reviewer: String,
+    subs: IndexMap<String, SubRow>,
+}
+
+/// One sub-area as the areas sheet gives it.
+#[derive(Debug, Default, Clone)]
+struct SubRow {
+    description: String,
+    owner: String,
+    reviewer: String,
+}
+
+impl AreaRow {
+    /// It or one of its sub-areas names an owner or a reviewer (format 3).
+    fn has_steward(&self) -> bool {
+        !self.owner.is_empty() || !self.reviewer.is_empty() || self.subs.values().any(|s| !s.owner.is_empty() || !s.reviewer.is_empty())
+    }
+}
+
+impl SubRow {
+    /// As ontology.yaml's `areas:` lists it.
+    fn to_json(&self, name: &str) -> Json {
+        let mut m = Map::new();
+        m.insert("name".into(), json!(name));
+        for (k, v) in [("description", &self.description), ("owner", &self.owner), ("reviewer", &self.reviewer)] {
+            if !v.is_empty() {
+                m.insert(k.into(), json!(v));
+            }
+        }
+        Json::Object(m)
+    }
+}
 
 /// The biggest sheets input read: a folder of CSV files together, or one workbook file.
 pub const MAX_INPUT_BYTES: u64 = 50 * 1024 * 1024;
@@ -1103,7 +1143,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         sources.insert(conn, (r.clone(), Json::Object(m)));
     }
 
-    // ---- areas: two levels, owners become teams ----
+    // ---- areas: two levels, each with its owner and reviewer; owners become teams ----
     let mut owners: Vec<String> = Vec::new();
     let add_owner = |o: &str, owners: &mut Vec<String>| {
         let o = o.trim();
@@ -1111,9 +1151,8 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
             owners.push(o.to_string());
         }
     };
-    // top area → (description, colour, sub-areas → description)
-    let mut domains: IndexMap<String, (String, String, IndexMap<String, String>)> = IndexMap::new();
-    let mut area_owner_notes = 0usize;
+    // top area → its words, colour, stewards and sub-areas (each with its words and stewards)
+    let mut domains: IndexMap<String, AreaRow> = IndexMap::new();
     for r in book.rows("areas") {
         let Some((top, sub0)) = area_path(r.get("area"), &r.at, &mut cx.errors) else {
             if r.has("sub_area") || r.has("description") {
@@ -1122,30 +1161,52 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
             continue;
         };
         let sub = if r.has("sub_area") { Some(r.get("sub_area").split_whitespace().collect::<Vec<_>>().join(" ")) } else { sub0 };
-        let d = domains.entry(top.clone()).or_insert_with(|| (String::new(), String::new(), IndexMap::new()));
+        let d = domains.entry(top.clone()).or_default();
+        // an owner and a reviewer are names (format 3); one that isn't is said and left out
+        let mut steward = |k: &str| -> String {
+            if !r.has(k) {
+                return String::new();
+            }
+            match crate::people::owner_ok(r.get(k)) {
+                Ok(n) => {
+                    add_owner(&n, &mut owners);
+                    n
+                }
+                Err(why) => {
+                    cx.notes.dropped.push(format!("{}: the {} {} ({})", r.at, k, r.get(k), why));
+                    String::new()
+                }
+            }
+        };
+        let (owner, reviewer) = (steward("owner"), steward("reviewer"));
         match &sub {
             Some(s) => {
-                let e = d.2.entry(s.clone()).or_default();
-                if e.is_empty() {
-                    *e = r.get("description").to_string();
+                let e = d.subs.entry(s.clone()).or_default();
+                if e.description.is_empty() {
+                    e.description = r.get("description").to_string();
+                }
+                if !owner.is_empty() {
+                    e.owner = owner;
+                }
+                if !reviewer.is_empty() {
+                    e.reviewer = reviewer;
                 }
             }
             None => {
-                if d.0.is_empty() {
-                    d.0 = r.get("description").to_string();
+                if d.description.is_empty() {
+                    d.description = r.get("description").to_string();
                 }
                 if r.has("color") {
-                    d.1 = r.get("color").to_ascii_lowercase();
+                    d.color = r.get("color").to_ascii_lowercase();
+                }
+                if !owner.is_empty() {
+                    d.owner = owner;
+                }
+                if !reviewer.is_empty() {
+                    d.reviewer = reviewer;
                 }
             }
         }
-        if r.has("owner") {
-            add_owner(r.get("owner"), &mut owners);
-            area_owner_notes += 1;
-        }
-    }
-    if area_owner_notes > 0 {
-        cx.notes.guessed.push(format!("{} area owners have no place in ontology.yaml (an area has a name and words); each is a team in people.yaml", area_owner_notes));
     }
 
     // ---- field sets ----
@@ -1194,17 +1255,17 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
     for e in ents.values() {
         if let Some((top, sub)) = &e.area {
             let fresh_top = !domains.contains_key(top) && !existing.map(|o| o.manifest.domains.iter().any(|d| d.name == *top)).unwrap_or(false);
-            let d = domains.entry(top.clone()).or_insert_with(|| (String::new(), String::new(), IndexMap::new()));
+            let d = domains.entry(top.clone()).or_default();
             if fresh_top && !book.rows("areas").is_empty() {
                 cx.notes.guessed.push(format!("the area {} is not in the areas sheet; added with no words", top));
             }
             if let Some(s) = sub {
                 let have = existing.and_then(|o| o.manifest.domains.iter().find(|d| d.name == *top)).map(|d| d.areas.iter().any(|a| a.name == *s)).unwrap_or(false);
-                if !d.2.contains_key(s) && !have {
+                if !d.subs.contains_key(s) && !have {
                     if !book.rows("areas").is_empty() {
                         cx.notes.guessed.push(format!("the sub-area {} is not in the areas sheet; added with no words", area_name(top, Some(s))));
                     }
-                    d.2.insert(s.clone(), String::new());
+                    d.subs.insert(s.clone(), SubRow::default());
                 }
             }
         }
@@ -2021,7 +2082,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
     }
 
     // ---- the files ----
-    let uses3 = !sets.is_empty() || domains.values().any(|d| !d.2.is_empty()) || ents.values().any(|e| !e.includes.is_empty() || e.row.has("sample"));
+    let uses3 = !sets.is_empty() || domains.values().any(|d| !d.subs.is_empty() || d.has_steward()) || ents.values().any(|e| !e.includes.is_empty() || e.row.has("sample"));
     for (conn, (_, doc)) in &sources {
         let have = existing.and_then(|o| o.sources.get(conn)).map(|s| s.file.clone());
         cx.single("source", conn, have, &format!("sources/{}.yaml", edit::file_slug(conn)), doc)?;
@@ -2074,17 +2135,22 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
     let people_text = if teams > 0 { Some(crate::people::render(&people)) } else { None };
 
     // ---- ontology.yaml: the areas and sub-areas, no `types:` lists ----
-    let domain_json = |top: &str, d: &(String, String, IndexMap<String, String>)| -> Json {
+    let domain_json = |top: &str, d: &AreaRow| -> Json {
         let mut m = Map::new();
         m.insert("name".into(), json!(top));
-        if !d.0.is_empty() {
-            m.insert("description".into(), json!(d.0));
+        if !d.description.is_empty() {
+            m.insert("description".into(), json!(d.description));
         }
-        if !d.1.is_empty() {
-            m.insert("color".into(), json!(d.1));
+        if !d.color.is_empty() {
+            m.insert("color".into(), json!(d.color));
         }
-        if !d.2.is_empty() {
-            m.insert("areas".into(), Json::Array(d.2.iter().map(|(s, desc)| if desc.is_empty() { json!({ "name": s }) } else { json!({ "name": s, "description": desc }) }).collect()));
+        for (k, v) in [("owner", &d.owner), ("reviewer", &d.reviewer)] {
+            if !v.is_empty() {
+                m.insert(k.into(), json!(v));
+            }
+        }
+        if !d.subs.is_empty() {
+            m.insert("areas".into(), Json::Array(d.subs.iter().map(|(s, sr)| sr.to_json(s)).collect()));
         }
         Json::Object(m)
     };
@@ -2142,19 +2208,37 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
                             }
                             Some(i) => {
                                 let item = &mut seq[i];
-                                for (s, desc) in &d.2 {
-                                    let has = item.get("areas").and_then(|a| a.as_sequence()).map(|a| a.iter().any(|x| x.get("name").and_then(|n| n.as_str()) == Some(s.as_str()))).unwrap_or(false);
-                                    if !has {
-                                        if let Some(im) = item.as_mapping_mut() {
-                                            let ak = serde_yaml::Value::String("areas".into());
-                                            if !im.contains_key(&ak) {
-                                                im.insert(ak.clone(), serde_yaml::Value::Sequence(vec![]));
-                                            }
-                                            if let Some(a) = im.get_mut(&ak).and_then(|a| a.as_sequence_mut()) {
-                                                a.push(serde_yaml::to_value(if desc.is_empty() { json!({ "name": s }) } else { json!({ "name": s, "description": desc }) }).unwrap_or_default());
-                                                changed = true;
-                                            }
-                                        }
+                                // the sheet's owner and reviewer of an area the space has: the sheet's say
+                                let set = |m: &mut serde_yaml::Mapping, k: &str, v: &str| -> bool {
+                                    let key = serde_yaml::Value::String(k.into());
+                                    if v.is_empty() || m.get(&key).and_then(|x| x.as_str()) == Some(v) {
+                                        return false;
+                                    }
+                                    m.insert(key, serde_yaml::Value::String(v.to_string()));
+                                    true
+                                };
+                                if let Some(im) = item.as_mapping_mut() {
+                                    changed |= set(im, "owner", &d.owner);
+                                    changed |= set(im, "reviewer", &d.reviewer);
+                                }
+                                for (s, sr) in &d.subs {
+                                    let Some(im) = item.as_mapping_mut() else { continue };
+                                    let ak = serde_yaml::Value::String("areas".into());
+                                    if !im.contains_key(&ak) {
+                                        im.insert(ak.clone(), serde_yaml::Value::Sequence(vec![]));
+                                    }
+                                    let Some(a) = im.get_mut(&ak).and_then(|a| a.as_sequence_mut()) else { continue };
+                                    // a sub-area the space has takes the sheet's owner and reviewer; a new one is added
+                                    let at = a.iter().position(|x| x.get("name").and_then(|n| n.as_str()) == Some(s.as_str()));
+                                    let sm = at.and_then(|j| a.get_mut(j)).and_then(|x| x.as_mapping_mut());
+                                    let found = sm.is_some();
+                                    if let Some(sm) = sm {
+                                        changed |= set(sm, "owner", &sr.owner);
+                                        changed |= set(sm, "reviewer", &sr.reviewer);
+                                    }
+                                    if !found {
+                                        a.push(serde_yaml::to_value(sr.to_json(s)).unwrap_or_default());
+                                        changed = true;
                                     }
                                 }
                             }
@@ -2194,7 +2278,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
     counts.insert("functions", seen_fn.len());
     counts.insert("sources", sources.len());
     counts.insert("field_sets", sets.len());
-    counts.insert("areas", domains.len() + domains.values().map(|d| d.2.len()).sum::<usize>());
+    counts.insert("areas", domains.len() + domains.values().map(|d| d.subs.len()).sum::<usize>());
     counts.insert("teams", teams);
     Ok(Plan { files, counts, notes: cx.notes, unchanged: cx.unchanged })
 }
@@ -2564,7 +2648,7 @@ pub fn schema_book(path: &Path, opts: &SchemaOptions) -> Result<Book> {
 fn example(sheet: &str) -> &'static [(&'static str, &'static str)] {
     match sheet {
         "space" => &[("name", "my-space"), ("version", "0.1.0"), ("description", "What this space is about, in one or two sentences.")],
-        "areas" => &[("area", "Operations"), ("sub_area", "Gates"), ("description", "Where passengers board."), ("owner", "Gate operations lead")],
+        "areas" => &[("area", "Operations"), ("sub_area", "Gates"), ("description", "Where passengers board."), ("owner", "Gate operations lead"), ("reviewer", "Terminal duty manager")],
         "sources" => &[("connection", "ops_db"), ("kind", "postgres"), ("description", "The operations database. Agents query it with their own access; no password goes here."), ("database", "ops"), ("schema", "public"), ("auth", "env"), ("owner", "Gate operations lead"), ("authority", "system_of_record"), ("sensitivity", "internal"), ("retention", "2 years")],
         "field_sets" => &[("set", "audit"), ("field", "recorded_at"), ("type", "datetime"), ("description", "When the record was written")],
         "entities" => &[("name", "Gate"), ("area", "Operations / Gates"), ("description", "A door from the terminal to an aircraft: one row per gate."), ("owner", "Gate operations lead"), ("source", "ops_db"), ("table", "gates"), ("key", "gate_code"), ("includes", "audit")],
@@ -2653,9 +2737,9 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
         lost.push("prefixes".into());
     }
     for d in &m.domains {
-        put("areas", vec![("area", d.name.clone()), ("description", d.description.clone()), ("color", d.color.clone().unwrap_or_default())]);
+        put("areas", vec![("area", d.name.clone()), ("description", d.description.clone()), ("owner", d.owner.clone().unwrap_or_default()), ("reviewer", d.reviewer.clone().unwrap_or_default()), ("color", d.color.clone().unwrap_or_default())]);
         for s in &d.areas {
-            put("areas", vec![("area", d.name.clone()), ("sub_area", s.name.clone()), ("description", s.description.clone())]);
+            put("areas", vec![("area", d.name.clone()), ("sub_area", s.name.clone()), ("description", s.description.clone()), ("owner", s.owner.clone().unwrap_or_default()), ("reviewer", s.reviewer.clone().unwrap_or_default())]);
         }
     }
     for s in ont.sources.values() {
@@ -2896,8 +2980,10 @@ mod tests {
         glossary_a.sort();
         glossary_b.sort();
         assert_eq!(glossary_a, glossary_b, "{}: the words", label);
-        type Areas = Vec<(String, String, Vec<(String, String)>)>;
-        let areas = |o: &Ontology| -> Areas { o.manifest.domains.iter().map(|d| (d.name.clone(), d.description.clone(), d.areas.iter().map(|s| (s.name.clone(), s.description.clone())).collect())).collect() };
+        // each area with its words, owner and reviewer, and its sub-areas with theirs
+        type Areas = Vec<(String, String, String, Vec<(String, String, String)>)>;
+        let st = |o: &Option<String>, r: &Option<String>| format!("{:?} {:?}", o, r);
+        let areas = |o: &Ontology| -> Areas { o.manifest.domains.iter().map(|d| (d.name.clone(), d.description.clone(), st(&d.owner, &d.reviewer), d.areas.iter().map(|s| (s.name.clone(), s.description.clone(), st(&s.owner, &s.reviewer))).collect())).collect() };
         assert_eq!(areas(a), areas(b), "{}: the areas", label);
         assert_eq!((a.manifest.name.as_str(), a.manifest.description.trim_end()), (b.manifest.name.as_str(), b.manifest.description.trim_end()), "{}", label);
         assert_eq!(ra.ok(), rb.ok(), "{}", label);
@@ -2956,7 +3042,9 @@ mod tests {
         assert_eq!(ont.graded.get(crate::trust::Kind::Guardrail, "OPS-001").grade, Some(crate::schema::Grade::Proposed), "everything imported is proposed");
         assert_eq!(ont.graded.get(crate::trust::Kind::Binding, "Gate").record.map(|r| r.by), Some("Priya via CLI".into()));
         let people = ont.people.clone().unwrap();
-        assert_eq!(people.people.iter().map(|p| (p.name.as_str(), p.team)).collect::<Vec<_>>(), vec![("Gate operations lead", Some(true))], "owners are teams, once");
+        assert_eq!(people.people.iter().map(|p| (p.name.as_str(), p.team)).collect::<Vec<_>>(), vec![("Gate operations lead", Some(true)), ("Terminal duty manager", Some(true))], "owners are teams, once (the area's reviewer too)");
+        let ops = ont.manifest.domains.iter().find(|d| d.name == "Operations").unwrap();
+        assert_eq!((ops.areas[0].owner.as_deref(), ops.areas[0].reviewer.as_deref()), (Some("Gate operations lead"), Some("Terminal duty manager")), "the sub-area's owner and reviewer");
         assert!(validate::layout(&ont).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&into);
@@ -3288,6 +3376,39 @@ mod tests {
         let ex = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format3");
         let lost = round_trip(&ex, "format3", true);
         assert!(lost.is_empty(), "{:?}", lost);
+    }
+
+    #[test]
+    fn the_round_trip_keeps_each_areas_owner_and_reviewer() {
+        // the format-3 fixture with stewards: an area's own, and a sub-area's own reviewer
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format3");
+        let dir = scratch("stewards-src");
+        copy_tree(&src, &dir);
+        let y = std::fs::read_to_string(dir.join("ontology.yaml")).unwrap();
+        let y = y.replace("    description: Bags from check-in to the aircraft and back.\n", "    description: Bags from check-in to the aircraft and back.\n    owner: Baggage operations manager\n    reviewer: Baggage lead\n").replace("        description: Bags changing flights here.\n", "        description: Bags changing flights here.\n        reviewer: Transfer desk lead\n");
+        std::fs::write(dir.join("ontology.yaml"), &y).unwrap();
+        let (o, _) = load(&dir);
+        assert_eq!(o.manifest.domains[1].owner.as_deref(), Some("Baggage operations manager"));
+        let mut lost = Vec::new();
+        let sheets = export(&o, &mut lost);
+        let areas = sheets.iter().find(|(f, _)| f == "areas.csv").map(|(_, t)| t.clone()).unwrap();
+        assert!(areas.lines().next().unwrap().contains("owner,reviewer"), "{}", areas);
+        assert!(areas.contains("Baggage operations manager,Baggage lead") && areas.contains("Transfer desk lead"), "{}", areas);
+        let lost = round_trip(&dir, "stewards", true);
+        assert!(lost.is_empty(), "{:?}", lost);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn copy_tree(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for e in std::fs::read_dir(src).unwrap() {
+            let e = e.unwrap();
+            if e.path().is_dir() {
+                copy_tree(&e.path(), &dst.join(e.file_name()));
+            } else {
+                std::fs::copy(e.path(), dst.join(e.file_name())).unwrap();
+            }
+        }
     }
 
     #[test]

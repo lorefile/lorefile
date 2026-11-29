@@ -950,7 +950,8 @@ impl Ontology {
     }
 
     /// What this space uses that format 3 brought (sub-areas, field sets, `sample:`, a file of both
-    /// metrics and functions), in words; empty when nothing. Lorefile 0.2.0 reads none of it.
+    /// metrics and functions, `skips:`, an area's owner or reviewer), in words; empty when nothing.
+    /// Lorefile 0.2.0 reads none of it.
     pub fn format_3_uses(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.manifest.domains.iter().any(|d| !d.areas.is_empty()) {
@@ -967,6 +968,9 @@ impl Ontology {
         }
         if self.actions.values().any(|a| !a.skips.is_empty()) {
             out.push("an action's `skips:`");
+        }
+        if crate::areas::any_steward(self) {
+            out.push("an area's owner or reviewer");
         }
         out
     }
@@ -2035,6 +2039,9 @@ impl Ontology {
                 md.push_str(&format!("One area of the ontology: {} of its {} entities. `summary` with no area gives the map of every area.\n\n", types.len(), st.types));
                 let links = types.iter().map(|t| self.idx.from.get(&t.name).map(|v| v.len()).unwrap_or(0)).sum::<usize>();
                 md.push_str(&format!("{} types · {} relationships · {} rules · {} actions · {} data sources\n\n", types.len(), links, guards.len(), actions.len(), sources.len()));
+                if !s.said.is_empty() {
+                    md.push_str(&format!("{}\n", s.said));
+                }
             }
         }
         md.push_str("Use `describe(name)` for full detail, `constraints_for(name)` for rules, `validate(action, inputs)` before acting, `where_is(type)` to find the data.\n\n");
@@ -2483,10 +2490,12 @@ impl Ontology {
         tail.push_str("\n## How to go deeper\n");
         tail.push_str("- summary(area=\"…\"): one area in full, as a small space's summary reads; a top area with many sub-areas lists them.\n");
         tail.push_str("- search(query, kind?, area?, offset?): find by words; kind is entity, link, guardrail, action, metric, function, source or word.\n");
-        tail.push_str("- list(kind, area?, owner?, grade?, severity?, about?, q?, offset?): every item of one kind, 50 a page; `about` names an entity.\n");
+        tail.push_str("- list(kind, area?, owner?, grade?, severity?, about?, q?, offset?): every item of one kind, 50 a page; `about` names an entity. list(kind=\"area\") gives each area's owner, reviewer and how much of it a person accepted; list(kind=\"action\", approver=\"…\") what someone approves.\n");
         tail.push_str("- describe(name, offset?) · neighbors(name, depth?, area?, link?, offset?) · constraints_for(name) · validate(action, inputs) before acting · where_is(type) for the rows.\n");
         tail.push_str("- No answer is longer than about 6,000 tokens. One that stops early ends with \"Next:\" and the exact call for the rest.\n");
 
+        // each top area's review, when the space keeps grades: "0 of 412 accepted" (screen-gaps batch 4)
+        let review: HashMap<String, crate::areas::Row> = if self.graded.has_file { crate::areas::board(self, &[]).into_iter().map(|r| (r.area.clone(), r)).collect() } else { HashMap::new() };
         let line = |top: &str, areas: &[String], names: usize| -> String {
             let (mut e, mut g) = (0, 0);
             for a in areas {
@@ -2497,6 +2506,9 @@ impl Ontology {
             let members: Vec<&TypeDef> = areas.iter().flat_map(|a| groups.get(a).into_iter().flatten().copied()).collect();
             let sub = if areas.len() > 1 || areas.iter().any(|a| a.contains(" / ")) { format!(" in {} sub-areas", areas.len()) } else { String::new() };
             let mut l = format!("- **{}** ({}{}, {})", top, plural(e, "entity"), sub, plural(g, "guardrail"));
+            if let Some(r) = review.get(top).filter(|r| r.total() > 0) {
+                l.push_str(&format!(" · {} of {} accepted", grouped(r.done()), grouped(r.total())));
+            }
             if names > 0 {
                 let best: Vec<&str> = self.most_linked(&members, names).iter().map(|t| t.name.as_str()).collect();
                 l.push_str(&format!(": {}{}", best.join(", "), if members.len() > best.len() { ", …" } else { "" }));
@@ -2535,7 +2547,8 @@ impl Ontology {
         let groups = self.area_groups();
         let members: Vec<&String> = groups.keys().filter(|a| in_area(a, &area)).collect();
         let entities: HashSet<String> = members.iter().flat_map(|a| groups[*a].iter().map(|t| t.name.clone())).collect();
-        let scope = Scope { area: area.clone(), entities };
+        let said = self.area_said(&area);
+        let scope = Scope { area: area.clone(), entities, said };
         let mut caps = WHOLE;
         caps[ACTIONS] = 60;
         caps[SOURCES] = 40;
@@ -2564,6 +2577,22 @@ impl Ontology {
         Ok(cut_lines(&md, budget, &format!("list(kind=\"entity\", area={})", json!(area))))
     }
 
+    /// Who answers for an area and how far its review has come, for `summary(area=…)`: "Who
+    /// answers for it: owner … · reviewer …." and "Review of Baggage: 0 of 412 accepted · …",
+    /// each on its line, when the space says them (stewards) or keeps grades.
+    fn area_said(&self, area: &str) -> String {
+        let mut said = String::new();
+        if let Some(w) = crate::areas::stewards(self, area).words() {
+            said.push_str(&format!("Who answers for it: {}.\n", w));
+        }
+        if self.graded.has_file {
+            if let Some(r) = crate::areas::row(self, area, &crate::proposals::activity(&self.root, 2000)) {
+                said.push_str(&format!("Review of {}: {}. Only a person accepts an area, in the web page (Accept this area).\n", area, r.words()));
+            }
+        }
+        said
+    }
+
     /// A top area too big for one answer: its sub-areas, each with its most linked entities.
     fn sub_area_map(&self, area: &str, members: &[&String], budget: usize) -> String {
         let groups = self.area_groups();
@@ -2579,7 +2608,12 @@ impl Ontology {
         if let Some(d) = self.manifest.domains.iter().find(|d| d.name.eq_ignore_ascii_case(area)).filter(|d| !d.description.trim().is_empty()) {
             head.push_str(&format!("{}\n\n", d.description.trim()));
         }
-        head.push_str(&format!("{} · {} · {} in this area. In full it is longer than one answer, so here are its sub-areas.\n\n## Sub-areas\n", plural(all.len(), "entity"), plural(g, "guardrail"), plural(a, "action")));
+        head.push_str(&format!("{} · {} · {} in this area. In full it is longer than one answer, so here are its sub-areas.\n\n", plural(all.len(), "entity"), plural(g, "guardrail"), plural(a, "action")));
+        let said = self.area_said(area);
+        if !said.is_empty() {
+            head.push_str(&format!("{}\n", said));
+        }
+        head.push_str("## Sub-areas\n");
         let best: Vec<String> = self.most_linked(&all, 10).iter().map(|t| format!("{} ({})", t.name, plural(self.link_count(&t.name), "link"))).collect();
         let tail = format!(
             "\n## Start here\n- The most linked entities here: {}\n- Blocking guardrails here: list(kind=\"guardrail\", severity=\"block\", area={})\n- Every entity here, 50 a page: list(kind=\"entity\", area={})\n",
@@ -2588,10 +2622,14 @@ impl Ontology {
             json!(area)
         );
         let room = budget.saturating_sub(head.len() + tail.len());
+        let review: HashMap<String, crate::areas::Row> = if self.graded.has_file { crate::areas::board(self, &[]).into_iter().map(|r| (r.area.clone(), r)).collect() } else { HashMap::new() };
         let line = |sub: &String, names: usize| -> String {
             let c = counts.get(sub).copied().unwrap_or_default();
             let list: Vec<&TypeDef> = groups[sub].to_vec();
             let mut l = format!("- **{}** ({}, {})", sub, plural(c[0], "entity"), plural(c[1], "guardrail"));
+            if let Some(r) = review.get(sub.as_str()).filter(|r| r.total() > 0) {
+                l.push_str(&format!(" · {} of {} accepted", grouped(r.done()), grouped(r.total())));
+            }
             if names > 0 {
                 let best: Vec<&str> = self.most_linked(&list, names).iter().map(|t| t.name.as_str()).collect();
                 l.push_str(&format!(": {}{}", best.join(", "), if list.len() > best.len() { ", …" } else { "" }));
@@ -2707,7 +2745,7 @@ impl Ontology {
             Some(c) => Some(crate::reach::Coverage::parse(&c).ok_or_else(|| format!("coverage is {}; not '{}'", crate::reach::Coverage::WORDS, c))?),
             None => None,
         };
-        Ok(Matcher { area, about, grade, severity, owner: some(&f.owner).map(|o| o.to_lowercase()), q: some(&f.q).map(|q| q.to_lowercase()), kind_of, coverage })
+        Ok(Matcher { area, about, grade, severity, owner: some(&f.owner).map(|o| o.to_lowercase()), q: some(&f.q).map(|q| q.to_lowercase()), kind_of, coverage, approver: some(&f.approver).map(|o| o.to_lowercase()) })
     }
 
     /// Whether one thing passes a filter's area, owner, grade, severity and words (not `about`,
@@ -2738,14 +2776,25 @@ impl Ontology {
         }
         if let Some(o) = &m.owner {
             let owner = match kind {
-                Listed::Entity => self.types.get(name).map(|t| t.owner.as_str()),
-                Listed::Guardrail => self.constraint(name).map(|c| c.owner.as_str()),
-                Listed::Metric => self.metrics.get(name).map(|x| x.owner.as_str()),
-                Listed::Function => self.functions.get(name).map(|x| x.owner.as_str()),
-                Listed::Source => self.sources.get(name).map(|x| x.owner.as_deref().unwrap_or("")),
+                Listed::Entity => self.types.get(name).map(|t| t.owner.clone()),
+                Listed::Guardrail => self.constraint(name).map(|c| c.owner.clone()),
+                Listed::Metric => self.metrics.get(name).map(|x| x.owner.clone()),
+                Listed::Function => self.functions.get(name).map(|x| x.owner.clone()),
+                Listed::Source => self.sources.get(name).map(|x| x.owner.clone().unwrap_or_default()),
+                // an area's owner or its reviewer, its own or (a sub-area's) its area's
+                Listed::Area => {
+                    let st = crate::areas::stewards(self, name);
+                    Some([st.owner, st.reviewer].into_iter().flatten().map(|s| s.name).collect::<Vec<_>>().join("\n"))
+                }
                 _ => None,
             };
             if !owner.map(|w| w.to_lowercase().contains(o.as_str())).unwrap_or(false) {
+                return false;
+            }
+        }
+        if let Some(o) = &m.approver {
+            let names = self.action(name).filter(|_| kind == Listed::Action).map(|a| crate::people::approver_names(&a.requires_approval_from)).unwrap_or_default();
+            if !names.iter().any(|n| n.to_lowercase().contains(o.as_str())) {
                 return false;
             }
         }
@@ -2771,6 +2820,8 @@ impl Ontology {
     /// One line per name for `list`: what it is, in a few words.
     pub fn list_lines(&self, kind: Listed, names: &[String]) -> Vec<String> {
         let counts = if kind == Listed::Area { self.area_counts() } else { HashMap::new() };
+        // each area's review, once for all of them, when the space keeps grades (screen-gaps batch 4)
+        let review: HashMap<String, String> = if kind == Listed::Area && self.graded.has_file { crate::areas::board(self, &[]).into_iter().map(|r| (r.area.clone(), r.words())).collect() } else { HashMap::new() };
         let mark = |k: TKind, n: &str| -> String {
             if !self.graded.has_file {
                 return String::new();
@@ -2834,7 +2885,9 @@ impl Ontology {
                 Listed::Area => {
                     let c = counts.get(n).copied().unwrap_or_default();
                     let d = self.area_description(n).map(|d| truncate(d, 80)).filter(|d| !d.is_empty()).map(|d| format!(": {}", d)).unwrap_or_default();
-                    format!("- {} ({}, {}, {}){} → summary(area={})", n, plural(c[0], "entity"), plural(c[1], "guardrail"), plural(c[2], "action"), d, json!(n))
+                    let st = crate::areas::stewards(self, n).words().map(|w| format!(" · {}", w)).unwrap_or_default();
+                    let rv = review.get(n).map(|w| format!(" · review: {}", w)).unwrap_or_default();
+                    format!("- {} ({}, {}, {}){}{}{} → summary(area={})", n, plural(c[0], "entity"), plural(c[1], "guardrail"), plural(c[2], "action"), d, st, rv, json!(n))
                 }
             })
             .collect()
@@ -2904,6 +2957,8 @@ const WHOLE: Caps = [usize::MAX, 40, usize::MAX, usize::MAX, usize::MAX, 40, 40,
 struct Scope {
     area: String,
     entities: HashSet<String>,
+    /// Who answers for the area and how far its review has come, in lines (or nothing).
+    said: String,
 }
 
 /// `Airside / Stands`: an area's path from its top area and its sub-area.
@@ -3116,6 +3171,8 @@ pub struct Filter {
     pub kind_of: Option<String>,
     /// One coverage list: no_rule (entities), checks_nothing (actions), unreached (guardrails).
     pub coverage: Option<String>,
+    /// Part of a name an action's `requires_approval_from` gives: actions only (People #3).
+    pub approver: Option<String>,
 }
 
 /// A `Filter` checked against the space once (`Ontology::matcher`): names resolved, words read.
@@ -3132,6 +3189,7 @@ pub struct Matcher {
     pub kind_of: Option<HashSet<String>>,
     /// Only the names on this coverage list.
     pub coverage: Option<crate::reach::Coverage>,
+    pub approver: Option<String>,
 }
 
 impl Matcher {
@@ -3143,8 +3201,11 @@ impl Matcher {
         if self.severity.is_some() && kind != Listed::Guardrail {
             return Err(format!("severity applies to guardrails, not to {}", kind.plural()));
         }
-        if self.owner.is_some() && !matches!(kind, Listed::Entity | Listed::Guardrail | Listed::Metric | Listed::Function | Listed::Source) {
-            return Err(format!("owner applies to entities, guardrails, metrics, functions and sources, not to {}", kind.plural()));
+        if self.owner.is_some() && !matches!(kind, Listed::Entity | Listed::Guardrail | Listed::Metric | Listed::Function | Listed::Source | Listed::Area) {
+            return Err(format!("owner applies to entities, guardrails, metrics, functions, sources and areas, not to {}", kind.plural()));
+        }
+        if self.approver.is_some() && kind != Listed::Action {
+            return Err(format!("approver applies to actions, not to {}", kind.plural()));
         }
         if self.kind_of.is_some() && kind == Listed::Area {
             return Err("kind_of applies to every kind but areas".into());

@@ -296,6 +296,7 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_area" => (&["name"], &["description"]),
         "rename_area" => (&["area", "to"], &[]),
         "describe_area" => (&["area", "?text"], &[]),
+        "set_area_steward" => (&["area"], &["owner", "reviewer"]),
         "move_to_area" => (&["type", "area"], &[]),
         "order_areas" => (&["order"], &[]),
         "delete_area" => (&["area"], &[]),
@@ -791,8 +792,19 @@ fn set_owner_mapping(text: &str, list: &str, id_key: &str, id: &str, owner: &str
 // Areas (specs/2026-11-27-people-areas-graph.md, Part 3)
 // ---------------------------------------------------------------------------
 
-/// The six area ops. All may write `ontology.yaml`; a rename or a move may write entity files too.
-pub const AREA_OPS: [&str; 6] = ["add_area", "rename_area", "describe_area", "move_to_area", "order_areas", "delete_area"];
+/// The area ops. All may write `ontology.yaml`; a rename or a move may write entity files too.
+pub const AREA_OPS: [&str; 7] = ["add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area"];
+
+/// An owner or reviewer as an area op is given it: absent (`None`, left as it is), empty (removed),
+/// or a person's or a team's name by the owner rule (never an address, never an agent).
+fn steward_given(body: &Json, k: &str) -> Result<Option<String>, String> {
+    match body.get(k) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(v)) if v.trim().is_empty() => Ok(Some(String::new())),
+        Some(Json::String(v)) => crate::people::owner_ok(v).map(Some).map_err(|e| format!("{}: {}", k, e)),
+        Some(_) => Err(format!("{} is a name: a person (\"Priya\") or a team (\"Baggage team\")", k)),
+    }
+}
 
 /// An area's name: 1 to 60 characters of letters, digits, spaces and `& - ' . / ( ) ,`, trimmed.
 fn area_name_ok(name: &str) -> Result<String, String> {
@@ -916,12 +928,22 @@ fn with_domains(text: &str, domains: &[Domain]) -> String {
             if let Some(c) = &d.color {
                 block.push(format!("{}  color: {}", p, c));
             }
+            for (k, v) in [("owner", &d.owner), ("reviewer", &d.reviewer)] {
+                if let Some(v) = v.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                    block.push(format!("{}  {}: {}", p, k, crate::people::yaml_scalar(v)));
+                }
+            }
             if !d.areas.is_empty() {
                 block.push(format!("{}  areas:", p));
                 for a in &d.areas {
                     block.push(format!("{}    - name: {}", p, crate::people::yaml_scalar(&a.name)));
                     if !a.description.trim().is_empty() {
                         block.push(format!("{}      description: {}", p, crate::people::yaml_scalar(a.description.trim())));
+                    }
+                    for (k, v) in [("owner", &a.owner), ("reviewer", &a.reviewer)] {
+                        if let Some(v) = v.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                            block.push(format!("{}      {}: {}", p, k, crate::people::yaml_scalar(v)));
+                        }
                     }
                 }
             }
@@ -1041,7 +1063,7 @@ pub fn plan_area(ws: &Workspace, body: &Json) -> Result<Vec<Patch>, String> {
                     if let Some(a) = domains[i].areas.iter().find(|a| a.name.eq_ignore_ascii_case(&sub)) {
                         return Err(format!("{} already has a sub-area called {}", top, a.name));
                     }
-                    domains[i].areas.push(SubArea { name: sub.clone(), description });
+                    domains[i].areas.push(SubArea { name: sub.clone(), description, ..SubArea::default() });
                     let path = crate::ontology::area_path(&top, &sub);
                     Ok(vec![manifest_patch(&text, &domains, format!("added the sub-area {}", path), &path)])
                 }
@@ -1059,6 +1081,39 @@ pub fn plan_area(ws: &Workspace, body: &Json) -> Result<Vec<Patch>, String> {
                 Some(j) => domains[at.0].areas[j].description = t,
             }
             Ok(vec![manifest_patch(&text, &domains, format!("described the area {}", name), &name)])
+        }
+        "set_area_steward" => {
+            // who answers for an area and who reads it (screen-gaps batch 4): names, never addresses
+            let at = find_path(&domains, field(body, "area")).ok_or_else(|| missing(field(body, "area")))?;
+            let (owner, reviewer) = (steward_given(body, "owner")?, steward_given(body, "reviewer")?);
+            if owner.is_none() && reviewer.is_none() {
+                return Err("set_area_steward needs `owner`, `reviewer` or both (an empty one removes it)".into());
+            }
+            let name = path_of(&domains, at);
+            let (o, r) = match at.1 {
+                None => {
+                    let d = &mut domains[at.0];
+                    (&mut d.owner, &mut d.reviewer)
+                }
+                Some(j) => {
+                    let a = &mut domains[at.0].areas[j];
+                    (&mut a.owner, &mut a.reviewer)
+                }
+            };
+            let mut said: Vec<String> = Vec::new();
+            for (slot, given, role) in [(o, owner, "owner"), (r, reviewer, "reviewer")] {
+                let Some(v) = given else { continue };
+                let before = slot.clone().unwrap_or_default();
+                if before == v {
+                    continue;
+                }
+                said.push(if v.is_empty() { format!("removed the {} of the area {}", role, name) } else { format!("made {} the {} of the area {}", crate::people::shown(&v), role, name) });
+                *slot = (!v.is_empty()).then_some(v);
+            }
+            if said.is_empty() {
+                return Err(format!("{} already has that owner and reviewer", name));
+            }
+            Ok(vec![manifest_patch(&text, &domains, said.join("; "), &name)])
         }
         "rename_area" => {
             let at = find_path(&domains, field(body, "area")).ok_or_else(|| missing(field(body, "area")))?;
@@ -2065,6 +2120,12 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             }
             Ok(Patch { file: s.file.clone(), text, kind: "source".into(), name: connection.clone(), summary: format!("set {} on the source {}", said.join(", "), connection) })
         }
+        "set_owner" if matches!(field(body, "kind"), "area") => {
+            // an area's owner, as set_area_steward sets it (the People screen's "Use …" sends this)
+            let given = body.get("owner").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let mut ps = plan_area(ws, &json!({ "op": "set_area_steward", "area": field(body, "name"), "owner": given }))?;
+            Ok(ps.remove(0))
+        }
         "set_owner" if matches!(field(body, "kind"), "source") => {
             let connection = field(body, "name").to_string();
             let s = ont.sources.get(&connection).ok_or_else(|| format!("no source named `{}`", connection))?;
@@ -2096,7 +2157,7 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
                     let c = ont.constraint(&name).ok_or_else(|| format!("no guardrail with id `{}`", name))?;
                     (c.file.clone(), "constraints", "id", "constraint", c.id.clone())
                 }
-                other => return Err(format!("set_owner's kind is entity, metric, function, guardrail or source, not `{}`", other)),
+                other => return Err(format!("set_owner's kind is entity, metric, function, guardrail, source or area, not `{}`", other)),
             };
             // a name already in the space (an existing team address included) is used as written;
             // a new one must pass the owner name rule
@@ -2187,7 +2248,7 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             Ok(ps.remove(0))
         }
         "record_check" => Err("record_check reports a check, it changes no file; send it on its own, not in `ops`".into()),
-        other => Err(format!("unknown op `{}`; one of add_type, add_property, set_type_description, set_metric, set_owner, set_source_info, add_area, rename_area, describe_area, move_to_area, order_areas, delete_area, set_property_description, add_relationship, set_relationship_description, add_constraint, set_source, add_source, add_term, add_metric, add_function, add_skip, remove_skip, record_check", other)),
+        other => Err(format!("unknown op `{}`; one of add_type, add_property, set_type_description, set_metric, set_owner, set_source_info, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, set_property_description, add_relationship, set_relationship_description, add_constraint, set_source, add_source, add_term, add_metric, add_function, add_skip, remove_skip, record_check", other)),
     }
 }
 
