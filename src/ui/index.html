@@ -584,6 +584,9 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .ly-foot{display:flex;justify-content:space-between;align-items:center;gap:var(--sp-4);margin-top:var(--sp-3);padding-top:var(--sp-2);border-top:var(--hair) solid var(--rule)}
 .ly-line{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-4);padding:var(--sp-2) var(--sp-3);background:var(--accent-soft);border-bottom:var(--hair) solid var(--rule);font-size:var(--fs-ui)}
 .ly-line[hidden]{display:none}.ly-line .ly-what{min-width:0}.ly-line button.lnk{flex:0 0 auto;font-weight:var(--fw-strong)}
+.ly-line .ly-acts{display:flex;align-items:center;gap:var(--sp-3);flex:0 0 auto}
+.aa-offer{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-1)}.aa-left{display:flex;flex-direction:column;gap:var(--sp-1)}
+@media (width < 720px){.ly-line{flex-wrap:wrap}.ly-line .ly-acts{margin-left:auto}}
 .ly-li{display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:baseline;padding:var(--sp-1) 0;font-size:var(--fs-ui)}
 @media (width < 720px){.layers > summary,.ly-row,.ly-opts .chk{min-height:var(--h-touch)}.ly-grid,.ly-f2{grid-template-columns:minmax(0,1fr)}}
 .pl-views{display:flex;gap:var(--sp-1);border-bottom:var(--hair) solid var(--rule-strong)}.pl-views button{border:none;border-bottom:3px solid transparent;border-radius:0;background:transparent;color:var(--ink-2);font-weight:var(--fw-strong);padding:0 var(--sp-4)}.pl-views button:hover:not(:disabled){background:transparent;color:var(--ink)}.pl-views button.on{color:var(--ink);border-color:var(--accent)}
@@ -686,6 +689,7 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
   .gr-stage{display:none}
   .pl-wrap{overflow:visible}.pl-stage{flex:none;aspect-ratio:4/3;min-height:0;height:auto}
   .pl-aside.up{position:fixed;left:0;right:0;bottom:0;height:60vh;z-index:var(--z-drawer);box-shadow:var(--shadow-modal);border-radius:var(--r-card) var(--r-card) 0 0;border-top:var(--hair) solid var(--rule)}
+  #app .pl-aside.up{overflow-y:auto;overscroll-behavior:contain}
   .pl-item .top{stroke-width:1.2}
 }
 @media (prefers-reduced-motion: reduce){.pl-item.tile:hover .lift,.pl-item.tile:focus-visible .lift{transform:none;filter:none}}
@@ -761,7 +765,7 @@ const nameReady = () => { const n = ME(); return !!n && nameOk(n); };
 const nameLabel = (label, ok) => label.replace('{n}', ok ? ME() : 'you');
 const nameHint = (wait) => String(wait || '').replace(/^Type your name( first)?/, 'Add your name') || 'Add your name';
 const nameBtn = (label, wait, js, cls, off) => { const ok = nameReady(); return `<button class="${cls || 'small'}" data-needs-name data-label="${esc(label)}" ${off ? 'data-off' : ''} ${!ok || off ? 'disabled' : ''} onclick="${js}">${esc(nameLabel(label, ok))}</button><button type="button" class="lnk quiet" data-name-hint ${ok ? 'hidden' : ''} onclick="focusName()">${esc(nameHint(wait))}</button>`; };
-function syncNameButtons(){ const ok = nameReady(); document.querySelectorAll('[data-needs-name]').forEach(b => { b.disabled = !ok || b.hasAttribute('data-off'); b.textContent = nameLabel(b.dataset.label, ok); }); document.querySelectorAll('[data-name-hint]').forEach(e => { e.hidden = ok; }); }
+function syncNameButtons(){ const ok = nameReady(); document.querySelectorAll('[data-needs-name]').forEach(b => { b.disabled = !ok || b.hasAttribute('data-off'); b.textContent = nameLabel(b.dataset.label, ok); }); document.querySelectorAll('[data-name-hint]').forEach(e => { e.hidden = ok; }); document.querySelectorAll('[data-me]').forEach(e => { e.textContent = ok ? ME() : 'you'; }); }
 function nameBoxHtml(id){
   const me = ME();
   return `<div class="rv-q namebox"><label for="${id}"><b>Your name</b> <span class="hint">kept in this browser, recorded with every decision</span></label><div class="row"><input id="${id}" value="${esc(me)}" placeholder="e.g. Vinay" class="w-name" autocomplete="name" list="people-names" oninput="nameTyped(this)">${peopleDatalist()}${me ? `<button type="button" class="lnk" onclick="notMe(${jq(id)})">not you?</button>` : ''}</div><div class="name-err"></div>${AUTH && !AUTH.required ? '<div class="hint">This server runs with --no-auth: anyone who can reach it can type any name.</div>' : ''}</div>`;
@@ -891,6 +895,95 @@ async function vouchAll(){
   const me = decideName(); if (!me) return;
   if (!confirm(`Vouch for ${n} ungraded definition${n===1?'':'s'}?\n\nEach metric, source choice, also-called word and guardrail nobody has graded yet is saved as accepted by ${me}, in one change. What an agent proposed or a person imported, and what changed since a person graded it, still need a look each.`)) return;
   const r = await post(B + '/api/trust', { op: 'vouch_all' }); await afterWrite({ ...r, summary: r.written ? `Vouched for ${r.name} definitions` : undefined });
+}
+// --- Accept this area (the airport spec's decision 11: an area is accepted when a named person has read it). Offered
+// where someone is looking at one area: Layers narrowed to it, its card on the Overview. The sheet says what the server
+// will write before anything is written (GET /api/trust/area), then one change graded accepted in their name. ---
+const canAcceptArea = () => !!O && !ro() && !shipped();
+const andList = (xs) => xs.length <= 1 ? (xs[0] || '') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
+let AA = null;
+async function acceptAreaOpen(area, from, via){
+  if (!canAcceptArea() || !area) return;
+  AA = { area, plan: null, from: from || document.activeElement, via: via || '', busy: false, err: '' };
+  renderAA();
+  let r = null; try { r = await api(B + '/api/trust/area?area=' + encodeURIComponent(area)); } catch (e) { r = { error: 'the server did not answer' }; }
+  if (!AA || AA.area !== area) return;
+  AA.plan = r || { error: 'the server did not answer' }; renderAA();
+}
+function aaClose(){ const back = AA && AA.from; AA = null; renderAA(); if (back && back.isConnected) back.focus(); }
+// the sheet keeps the focus while it is open: Tab goes round its controls, Esc closes it and goes back where it was opened
+function aaKeys(ev){
+  if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); aaClose(); return; }
+  if (ev.key !== 'Tab') return;
+  const f = [...$('aa-sheet').querySelectorAll('button:not([disabled]):not([hidden]), input, [href]')].filter(x => x.offsetParent !== null);
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1];
+  if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+  else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+}
+// what the layers narrow besides the area, which the accept does not follow: it takes the whole area
+function aaLayersWords(){
+  if (AA.via !== 'layers') return '';
+  const s = lyState(), other = [];
+  if (s.kind_of) other.push('kinds of ' + labelOf(s.kind_of));
+  if (s.owner) other.push('owned by ' + s.owner);
+  if (s.grade && s.grade !== 'not_accepted') other.push((LY_GRADES.find(g => g[0] === s.grade) || ['', s.grade])[1]);
+  if (s.light) other.push(LY_LIGHT[s.light] || s.light);
+  if (s.changed) other.push('changed this week');
+  return other.length ? `The layers show part of it now (${other.join(' · ')}); this takes everything in ${AA.plan.area} that is not accepted yet.` : '';
+}
+function renderAA(){
+  let el = $('aa-sheet');
+  if (!AA) { if (el) el.remove(); return; }
+  const fresh = !el;
+  if (!el) {
+    el = document.createElement('div'); el.id = 'aa-sheet'; el.className = 'sheet'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'aa-title');
+    el.addEventListener('keydown', aaKeys); el.addEventListener('mousedown', (e) => { if (e.target === el) aaClose(); });
+    document.body.appendChild(el);
+  }
+  const p = AA.plan, cancel = `<button type="button" onclick="aaClose()">Cancel</button>`;
+  let h;
+  if (!p) h = `<b class="title-s" id="aa-title">Accept ${esc(AA.area)}</b>${loadingHtml(`Working out what ${AA.area} holds…`)}<div class="row end">${cancel}</div>`;
+  else if (p.error) h = `<b class="title-s" id="aa-title">Accept ${esc(AA.area)}</b><div class="failed">Couldn’t work out what it holds: ${esc(p.error)}</div><div class="row end"><button type="button" onclick="aaClose()">Close</button><button type="button" onclick="acceptAreaOpen(${jq(AA.area)},AA.from,AA.via)">Retry</button></div>`;
+  else if (p.refused) h = `<b class="title-s" id="aa-title">Nothing to accept in ${esc(p.area)}</b><div>${esc(cap(p.refused))}.</div>${p.left_count ? `<div class="aa-left">${p.left.slice(0, 8).map(x => `<div class="hint">${esc(kindName(x.kind, x.name))}: ${esc(x.why)}</div>`).join('')}</div>` : ''}<div class="row end"><button type="button" class="primary" onclick="aaClose()">Close</button></div>`;
+  else {
+    const ok = nameReady(), who = ok ? ME() : 'you';
+    const kinds = p.kinds.filter(k => k.take).map(k => k.words);
+    const subs = p.subs && p.subs.length && !p.sub ? `<div class="hint">It covers ${p.subs.length === 1 ? 'its sub-area' : 'its ' + p.subs.length + ' sub-areas'}: ${esc(p.subs.map(areaSub).join(' · '))}.</div>` : '';
+    const wrote = p.wrote ? `${cap(p.wrote)} ${p.proposed === p.take ? (p.take === 1 ? 'it' : 'them') : fmtN(p.proposed) + ' of them'}${p.ungraded ? `; ${fmtN(p.ungraded)} had no grade` : ''}.` : `None of them had a grade.`;
+    const left = p.left_count ? `<div class="aa-left"><div class="warnc">${esc(p.left_words)}</div>${p.left.slice(0, 8).map(x => `<div class="hint">${esc(kindName(x.kind, x.name))}: ${esc(x.why)}</div>`).join('')}${p.left_count > 8 ? `<div class="hint">+${fmtN(p.left_count - 8)} more</div>` : ''}</div>` : '';
+    const lw = aaLayersWords();
+    h = `<b class="title-s" id="aa-title">Accept ${esc(p.area)}?</b>
+      <div>Accept ${esc(p.take_words)} in ${esc(p.area)} as read by <span data-me>${esc(who)}</span>: ${esc(andList(kinds))}.</div>${subs}
+      <div class="hint">${esc(wrote)} Each becomes accepted by <span data-me>${esc(who)}</span>, in one change you can undo from History.</div>
+      ${p.kept_words ? `<div class="hint">${esc(p.kept_words)}</div>` : ''}${left}
+      ${p.also_words ? `<div class="hint">${esc(p.also_words)}</div>` : ''}${lw ? `<div class="hint">${esc(lw)}</div>` : ''}
+      ${p.outside_words ? `<div class="hint">${esc(p.outside_words)}</div>` : ''}
+      ${ok ? '' : nameBoxHtml('aa-name')}${AA.err ? `<div class="d error">✗ ${esc(AA.err)}</div>` : ''}
+      <div class="row end">${cancel}${AA.busy ? `<button type="button" class="primary" disabled>Accepting…</button>` : nameBtn('Accept', 'Add your name to accept', 'acceptAreaGo()', 'primary')}</div>`;
+  }
+  el.innerHTML = `<div class="card">${h}</div>`;
+  if (fresh || !el.contains(document.activeElement)) { const b = el.querySelector('.namebox input') || el.querySelector('button.primary:not([disabled])') || el.querySelector('button'); if (b) b.focus(); }
+}
+async function acceptAreaGo(){
+  if (!AA || !AA.plan || AA.busy) return;
+  if (!decideName()) return;
+  AA.busy = true; AA.err = ''; renderAA();
+  const area = AA.plan.area, r = await post(B + '/api/trust', { op: 'accept_area', area });
+  if (!AA) return;
+  if (!r.written) { AA.busy = false; AA.err = r.error || (r.diagnostics || []).filter(d => d.level === 'error').map(d => d.message).join('; ') || 'Nothing was written.'; renderAA(); return; }
+  const back = AA.from; AA = null; renderAA(); lyForget();
+  await afterWrite({ ...r, summary: r.summary || `Accepted ${area}` });
+  announce(r.summary || `Accepted ${area}`);
+  // the screen is drawn again (the plane loads after the toast): the focus goes back to the offer in its place, unless
+  // the person has put it somewhere else meanwhile
+  const refocus = (tries) => {
+    const a = document.activeElement, idle = !a || a === document.body || (back && a === back && !back.isConnected);
+    const to = back && back.isConnected ? back : document.querySelector('[data-aa]');
+    if (idle && to) to.focus({ preventScroll: true });
+    if (tries > 0) setTimeout(() => refocus(tries - 1), 250);
+  };
+  refocus(8);
 }
 const snake = (s) => String(s).replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[-\s]+/g, '_').toLowerCase();
 const human = (s) => String(s).replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
@@ -2615,7 +2708,12 @@ function lyLine(){
   const dim = nar.length && view !== 'list' ? (s.hide ? ' · the rest hidden' : ' · the rest dimmed') : '';
   el.hidden = false;
   if (LY.err) { el.innerHTML = `<span class="ly-what warnc">Couldn't narrow: ${esc(LY.err)}</span><button type="button" class="lnk" onclick="lyApplyView('everything')">Show everything</button>`; return; }
-  el.innerHTML = `<span class="ly-what"><b>${esc(what)}</b>${nar.length ? ' · ' + esc(nar.join(' · ')) : ''}${esc(counted)}${esc(dim)}</span><button type="button" class="lnk" onclick="lyApplyView('everything')">Show everything</button>`;
+  // narrowed to one area or sub-area: the person reading it can stand behind it in one change
+  const accept = s.area && canAcceptArea() ? `<button type="button" class="small" data-aa onclick="acceptAreaOpen(lyState().area,this,'layers')" aria-label="${esc('Accept this area, ' + s.area + ': see what it would accept first')}">Accept this area…</button>` : '';
+  // the line is written again when its counts arrive: a button in it that had the focus keeps it
+  const had = el.contains(document.activeElement) ? (document.activeElement.hasAttribute('data-aa') ? '[data-aa]' : 'button.lnk') : null;
+  el.innerHTML = `<span class="ly-what"><b>${esc(what)}</b>${nar.length ? ' · ' + esc(nar.join(' · ')) : ''}${esc(counted)}${esc(dim)}</span><span class="ly-acts">${accept}<button type="button" class="lnk" onclick="lyApplyView('everything')">Show everything</button></span>`;
+  if (had) { const b = el.querySelector(had); if (b) b.focus({ preventScroll: true }); }
 }
 // Notes: the layers' set when nothing is selected, a page from /api/list (the same names the List and agents get)
 async function lyFill(id, url, draw){
@@ -3587,6 +3685,7 @@ function areaCardHtml(name, editable){
       <label class="sr" for="ar-desc">What the area holds</label><textarea id="ar-desc" class="autogrow" rows="2" placeholder="What belongs here, in plain words">${esc(a.description || '')}</textarea><div><button class="small" onclick="areaOp({op:'describe_area',area:${jq(name)},text:$('ar-desc').value},()=>{pl.sel='area:'+${jq(name)};renderPlaneScreen()})">Save the words</button></div>` : (a.description ? `<div>${esc(a.description)}</div>` : '')}
     <div class="hint">Colour: ${colourName ? esc(colourName) : 'the colour of its place in the list'}</div>
     <div class="drow"><span class="hint">Entities</span><span>${ents.length ? ents.slice(0, 20).map(e => `<button type="button" class="lnk" onclick="selectItem('e:'+${jq(e.name)},{fly:true})">${esc(e.label)}</button>`).join(', ') + (ents.length > 20 ? ` <span class="hint">+${ents.length - 20} more</span>` : '') : 'no entities yet'}</span></div>
+    ${editable && canAcceptArea() && ents.length ? `<div class="aa-offer"><button type="button" class="small" data-aa onclick="acceptAreaOpen(${jq(name)},this)" aria-label="${esc('Accept this area, ' + name + ': see what it would accept first')}">Accept this area…</button><span class="hint">Read it? Stand behind what is not yet accepted here, in one change.</span></div>` : ''}
     ${ed ? (move ? `<div class="hint">Move here: pick up to 40.</div>${PL.partial ? lstBox('movehere', 'Find an entity', LISTS.movehere) : ''}<div class="movelist">${others === null ? loadingHtml('Finding entities…') : others.length ? others.map(e => `<label class="chk"><input type="checkbox" ${ui.area.pick && ui.area.pick[e.name] ? 'checked' : ''} onchange="ui.area.pick[${jq(e.name)}]=this.checked"> ${esc(e.label)} <span class="hint">${esc(e.area)}</span></label>`).join('') + (PL.partial ? lstFoot(LISTS.movehere) : '') : (PL.partial && LQ.movehere ? '<div class="hint">Nothing matches.</div>' : '<div class="hint">Every entity is here already.</div>')}</div><div class="row"><button class="small primary" onclick="moveHere(${jq(name)})">Move them here</button><button class="small" onclick="ui.area=null;planeAside()">Cancel</button></div>` : `<div class="row"><button class="small" onclick="ui.area={moving:${jq(name)},pick:{}};planeAside()">Move here…</button>
       <button class="small" ${at > 0 ? '' : 'disabled'} aria-label="Move ${esc(name)} up" onclick="reorderArea(${jq(name)},-1)">↑</button><button class="small" ${at >= 0 && at < order.length - 1 ? '' : 'disabled'} aria-label="Move ${esc(name)} down" onclick="reorderArea(${jq(name)},1)">↓</button>
       <button class="small danger" ${ents.length ? 'disabled' : ''} onclick="if(confirm('Delete the empty area '+${jq(name)}+'?'))areaOp({op:'delete_area',area:${jq(name)}},()=>{pl.sel=null;renderPlaneScreen()})">Delete area</button></div>${ents.length ? `<div class="hint">Delete is for an empty area: move its ${plural(ents.length, 'entity', 'entities')} to another area first.</div>` : ''}`) : ''}

@@ -183,6 +183,8 @@ pub struct Outcome {
     pub state: Option<Kept>,
     /// Saved on this draft branch (`drafts/<name>`), not in the folder: only its author sees it until Publish.
     pub draft: Option<String>,
+    /// Accept this area: what it accepted, by kind, and what it left, as its preview says it.
+    pub area: Option<Json>,
 }
 
 /// The space a save left: the ontology and the report its check made.
@@ -257,6 +259,9 @@ impl Outcome {
         }
         if let Some(d) = &self.draft {
             j["draft"] = json!(d);
+        }
+        if let (true, Some(a)) = (self.written, &self.area) {
+            j["area"] = a.clone();
         }
         j
     }
@@ -1173,6 +1178,9 @@ pub enum GradeOp {
     Check { kind: TKind, name: String, against: String, note: String },
     /// "Vouch for all": every ungraded (or changed) thing becomes accepted.
     VouchAll,
+    /// "Accept this area": a named person read one area (or sub-area) and stands behind it: what
+    /// is proposed or ungraded there becomes accepted, in one write (`trust::area_plan`).
+    AcceptArea { area: String },
     /// "Put your name on it": grades saved with no name (`person via …`) get the name; the
     /// grade, date, fingerprint, source and note stay. A named, changed or missing record is
     /// refused: a name only fills in a missing one, on the version a person saw.
@@ -1223,8 +1231,11 @@ pub fn find_graded(ont: &Ontology, kind: Option<TKind>, name: &str) -> Result<(T
     }
 }
 
+/// Accept this area wants a name: what it records is that this person read the area.
+pub const AREA_NEEDS_NAME: &str = "Say who you are first: type your name; accepting an area records that you read it";
+
 /// Set a grade by a person's click (or `lorefile trust`): Looks right, Mark
-/// as checked, Vouch for all. `trust.yaml` only, through the same gate and
+/// as checked, Vouch for all, Accept this area. `trust.yaml` only, through the same gate and
 /// lock as any save, committed as one change in words.
 pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &str) -> Outcome {
     let label = |k: TKind, n: &str| (k.word().to_string(), n.to_string());
@@ -1251,10 +1262,20 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
     };
     let at = trust::today();
     let by = if by.trim().is_empty() { PAGE } else { by.trim() };
+    // every kind's things, compiled once: an area's accept stamps hundreds of them
+    let all: std::collections::HashMap<TKind, indexmap::IndexMap<String, Json>> = match op {
+        GradeOp::AcceptArea { .. } | GradeOp::VouchAll => TKind::ALL.iter().map(|k| (*k, trust::things(&ont, *k))).collect(),
+        _ => Default::default(),
+    };
     let record = |k: TKind, n: &str, grade: Grade, against: Option<String>, note: Option<String>| -> Option<TrustRecord> {
-        let v = trust::things(&ont, k).get(n).cloned()?;
+        let v = match all.get(&k) {
+            Some(m) => m.get(n).cloned()?,
+            None => trust::things(&ont, k).get(n).cloned()?,
+        };
         Some(TrustRecord { grade, by: by.to_string(), at: at.clone(), of: trust::fingerprint(&v), against, note })
     };
+    // the commit's body, when the op has more to say than its first line
+    let mut area_body = String::new();
     let summary = match op {
         GradeOp::Accept { kind, name } => {
             let st = ont.grade_of(*kind, name);
@@ -1307,6 +1328,29 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
             out.kind = "definitions".into();
             out.name = n.to_string();
             format!("Vouched for {} definition{}", n, if n == 1 { "" } else { "s" })
+        }
+        GradeOp::AcceptArea { area } => {
+            // the airport spec's decision 11: an area is accepted when a named person has read it
+            if matches!(trust::who_said(by).as_str(), "a person" | "an agent") {
+                return Outcome::refuse(trust::FILE, AREA_NEEDS_NAME);
+            }
+            let plan = match trust::area_plan(&ont, area) {
+                Ok(p) => p,
+                Err(e) => return Outcome::refuse(trust::FILE, e),
+            };
+            if let Some(why) = plan.refusal() {
+                return Outcome::refuse(trust::FILE, why);
+            }
+            for (k, name) in &plan.take {
+                if let Some(r) = record(*k, name, Grade::Accepted, None, None) {
+                    trust::entries_mut(&mut book, *k).insert(name.clone(), r);
+                }
+            }
+            out.kind = "area".into();
+            out.name = plan.area.clone();
+            out.area = Some(plan.to_json());
+            area_body = plan.body();
+            plan.summary()
         }
         GradeOp::Distinct { a, b, why } => {
             let (fa, fb) = match (trust::pair_fingerprint(&ont, a), trust::pair_fingerprint(&ont, b)) {
@@ -1393,7 +1437,7 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
     }
     out.written = true;
     if cfg.commit {
-        let note = Note { via: by, summary: &summary, ..Default::default() };
+        let note = Note { via: by, summary: &summary, reason: &area_body, ..Default::default() };
         match commit_many(root, &fulls, &message(&note, &summary), &note) {
             Ok(h) => out.commit = h,
             Err(e) => out.git_error = Some(e),

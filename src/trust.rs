@@ -335,7 +335,7 @@ pub fn imported_by_person(r: &TrustRecord) -> bool {
 
 /// Who wrote some definitions graded proposed: how many an agent proposed, how many a person
 /// imported, and who imported them.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Authors {
     pub agent: usize,
     pub imported: usize,
@@ -755,6 +755,300 @@ pub fn import_by_words(name: Option<&str>) -> (String, bool) {
 }
 
 // ---------------------------------------------------------------------------
+// Accept this area
+// ---------------------------------------------------------------------------
+
+/// The kinds in the order an area's counts are said: entities' sources, guardrails, metrics, words
+/// (the big review's order of kinds).
+const AREA_ORDER: [Kind; 4] = [Kind::Binding, Kind::Guardrail, Kind::Metric, Kind::Term];
+
+/// The kind as the big review names a thing of it, for its area (`review::big::areas_of_thing`).
+fn review_kind(k: Kind) -> &'static str {
+    match k {
+        Kind::Binding => "entity",
+        Kind::Guardrail => "rule",
+        Kind::Metric => "metric",
+        Kind::Term => "word",
+    }
+}
+
+/// How many of a kind, in an area's words: "60 entities’ sources", "1 guardrail", "140 words".
+fn area_count_words(k: Kind, n: usize) -> String {
+    let (one, many) = match k {
+        Kind::Binding => ("entity’s source", "entities’ sources"),
+        Kind::Guardrail => ("guardrail", "guardrails"),
+        Kind::Metric => ("metric", "metrics"),
+        Kind::Term => ("word", "words"),
+    };
+    format!("{} {}", crate::ontology::grouped(n), if n == 1 { one } else { many })
+}
+
+/// "1 definition", "412 definitions".
+fn definitions(n: usize) -> String {
+    format!("{} definition{}", crate::ontology::grouped(n), if n == 1 { "" } else { "s" })
+}
+
+/// What "Accept this area" does to one area or sub-area (the airport spec's decision 11: an area
+/// becomes accepted when a named person has read it), worked out from the space as loaded. The
+/// page's preview, `lorefile trust accept --area … --dry-run` and the write itself all read it, so
+/// the write grades exactly what the preview said.
+///
+/// An area holds what the big review's area group holds (`review::big::areas_of_thing`): an
+/// entity's source, guardrails on it (by entity, link or action), metrics counting it first,
+/// words meaning it; a top area holds its sub-areas. Links, actions, functions, sources and field
+/// sets carry no grade, so nothing of theirs is written.
+#[derive(Debug, Clone, Default)]
+pub struct AreaPlan {
+    /// The area as the space writes it: "Baggage", "Baggage / Screening".
+    pub area: String,
+    /// For a top area, its sub-areas that hold something graded, in the space's order.
+    pub subs: Vec<String>,
+    /// What it accepts, in the space's order: proposed (by an agent or an import) or ungraded,
+    /// including what changed since an agent proposed it (nobody reviewed either version).
+    pub take: Vec<(Kind, String)>,
+    /// Of `take`, how many carry no grade at all.
+    pub ungraded: usize,
+    /// Who wrote what it takes that is proposed.
+    pub authors: Authors,
+    /// Already accepted or checked: left as they are, per kind.
+    pub accepted: Vec<(Kind, String)>,
+    pub checked: Vec<(Kind, String)>,
+    /// Changed since a person accepted or checked it: left, for a look each (Looks right).
+    pub changed: Vec<(Kind, String, TrustRecord)>,
+    /// What the area also holds that carries no grade of its own: links and actions.
+    pub links: usize,
+    pub actions: usize,
+    /// Not yet accepted, and in no area at all (a metric that counts no entity, a word that means
+    /// none): no area's accept takes them, so the preview says how many there are in the space.
+    pub outside: Vec<(Kind, String)>,
+}
+
+/// The plan for `wanted` ("Baggage", "baggage / screening"): refused with the nearest names when
+/// the space has no such area.
+pub fn area_plan(ont: &Ontology, wanted: &str) -> Result<AreaPlan, String> {
+    if wanted.trim().is_empty() {
+        return Err("say which area: its name as the Overview shows it, e.g. Baggage, or Baggage / Screening for a sub-area".into());
+    }
+    let area = ont.resolve_area(wanted).map_err(|near| {
+        if near.is_empty() {
+            format!("there is no area named '{}'", wanted.trim())
+        } else {
+            format!("there is no area named '{}'; the nearest are {}", wanted.trim(), near.join(", "))
+        }
+    })?;
+    let mut p = AreaPlan { area: area.clone(), ..Default::default() };
+    let mut seen_subs: Vec<String> = Vec::new();
+    let mut take: HashMap<Kind, Vec<String>> = HashMap::new();
+    for (k, name) in &ont.graded.all {
+        let areas = crate::review::big::areas_of_thing(ont, review_kind(*k), name);
+        if areas.is_empty() {
+            if !matches!(ont.grade_of(*k, name).grade, Some(Grade::Accepted | Grade::Checked)) {
+                p.outside.push((*k, name.clone()));
+            }
+            continue;
+        }
+        let Some(a) = areas.iter().find(|a| crate::ontology::in_area(a, &area)) else { continue };
+        if a != &area && !seen_subs.contains(a) {
+            seen_subs.push(a.clone());
+        }
+        let st = ont.grade_of(*k, name);
+        match (st.grade, &st.record) {
+            (Some(Grade::Checked), _) => p.checked.push((*k, name.clone())),
+            (Some(Grade::Accepted), _) => p.accepted.push((*k, name.clone())),
+            (Some(Grade::Proposed), Some(r)) => {
+                p.authors.add(r);
+                take.entry(*k).or_default().push(name.clone());
+            }
+            // changed since a person stood behind it: their word no longer counts, and the new
+            // version needs its own look (as Vouch for all leaves it)
+            (None, Some(r)) if st.changed && r.grade >= Grade::Accepted => p.changed.push((*k, name.clone(), r.clone())),
+            _ => {
+                p.ungraded += 1;
+                take.entry(*k).or_default().push(name.clone());
+            }
+        }
+    }
+    for k in AREA_ORDER {
+        for n in take.remove(&k).unwrap_or_default() {
+            p.take.push((k, n));
+        }
+    }
+    let order = ont.area_names();
+    p.subs = order.into_iter().filter(|a| seen_subs.contains(a)).collect();
+    for s in seen_subs {
+        if !p.subs.contains(&s) {
+            p.subs.push(s);
+        }
+    }
+    let inside = |kind: &str, name: &str| crate::review::big::areas_of_thing(ont, kind, name).iter().any(|a| crate::ontology::in_area(a, &area));
+    p.links = ont.relationships.iter().filter(|r| inside("link", &r.qualified())).count();
+    p.actions = ont.actions.keys().filter(|a| inside("action", a)).count();
+    Ok(p)
+}
+
+impl AreaPlan {
+    /// How many of a kind it takes.
+    pub fn count(&self, k: Kind) -> usize {
+        self.take.iter().filter(|(x, _)| *x == k).count()
+    }
+
+    /// Everything in the area that carries a grade.
+    pub fn total(&self) -> usize {
+        self.take.len() + self.accepted.len() + self.checked.len() + self.changed.len()
+    }
+
+    /// What it takes by kind: "60 entities’ sources · 69 guardrails · 12 metrics · 140 words".
+    pub fn line(&self) -> String {
+        AREA_ORDER.iter().map(|k| (*k, self.count(*k))).filter(|(_, n)| *n > 0).map(|(k, n)| area_count_words(k, n)).collect::<Vec<_>>().join(" · ")
+    }
+
+    /// What it leaves, and why: "3 changed since a person graded them are left for a look each
+    /// (Looks right)." `None` when it leaves nothing.
+    pub fn left_words(&self) -> Option<String> {
+        match self.changed.len() {
+            0 => None,
+            1 => Some("1 changed since a person graded it is left for a look of its own (Looks right).".into()),
+            n => Some(format!("{} changed since a person graded them are left for a look each (Looks right).", crate::ontology::grouped(n))),
+        }
+    }
+
+    /// What stays as it is: "15 accepted or checked already stay as they are."
+    pub fn kept_words(&self) -> Option<String> {
+        match self.accepted.len() + self.checked.len() {
+            0 => None,
+            1 => Some("1 accepted or checked already stays as it is.".into()),
+            n => Some(format!("{} accepted or checked already stay as they are.", crate::ontology::grouped(n))),
+        }
+    }
+
+    /// What the area also holds that no grade covers: "Its 93 links and 14 actions carry no grade
+    /// of their own." `None` when it holds neither.
+    pub fn also_words(&self) -> Option<String> {
+        let n = |n: usize, one: &str, many: &str| format!("{} {}", crate::ontology::grouped(n), if n == 1 { one } else { many });
+        let parts: Vec<String> = [(self.links, "link", "links"), (self.actions, "action", "actions")].iter().filter(|(c, _, _)| *c > 0).map(|(c, o, m)| n(*c, o, m)).collect();
+        match parts.len() {
+            0 => None,
+            k => Some(format!("Its {} carr{} no grade of {} own.", parts.join(" and "), if k == 1 && (self.links + self.actions) == 1 { "ies" } else { "y" }, if k == 1 && (self.links + self.actions) == 1 { "its" } else { "their" })),
+        }
+    }
+
+    /// The definitions no area holds, in words: "57 definitions are in no area (28 metrics that
+    /// count no entity, 29 words that mean none): no area's accept takes them; Looks right grades
+    /// them one at a time." `None` when every one is in an area or accepted.
+    pub fn outside_words(&self) -> Option<String> {
+        if self.outside.is_empty() {
+            return None;
+        }
+        let of = |k: Kind| self.outside.iter().filter(|(x, _)| *x == k).count();
+        let mut why: Vec<String> = Vec::new();
+        for (k, one, many) in [(Kind::Metric, "metric that counts no entity", "metrics that count no entity"), (Kind::Term, "word that means no entity", "words that mean no entity"), (Kind::Guardrail, "guardrail on no entity", "guardrails on no entity"), (Kind::Binding, "source of no area", "sources of no area")] {
+            let n = of(k);
+            if n > 0 {
+                why.push(format!("{} {}", crate::ontology::grouped(n), if n == 1 { one } else { many }));
+            }
+        }
+        let n = self.outside.len();
+        Some(format!(
+            "{} in this space {} in no area ({}): no area’s accept takes {}; Looks right grades {} one at a time.",
+            definitions(n),
+            if n == 1 { "is" } else { "are" },
+            why.join(", "),
+            if n == 1 { "it" } else { "them" },
+            if n == 1 { "it" } else { "them" }
+        ))
+    }
+
+    /// How many it accepts, in words: "412 definitions".
+    pub fn take_words(&self) -> String {
+        definitions(self.take.len())
+    }
+
+    /// The history line: "Accepted 412 definitions in Baggage".
+    pub fn summary(&self) -> String {
+        format!("Accepted {} in {}", definitions(self.take.len()), self.area)
+    }
+
+    /// The commit body: what it took by kind, what it left and kept.
+    pub fn body(&self) -> String {
+        let mut parts = vec![format!("{}.", self.line())];
+        parts.extend(self.left_words());
+        parts.extend(self.kept_words());
+        parts.join(" ")
+    }
+
+    /// Why there is nothing to do, in words; `None` when it has something to accept.
+    pub fn refusal(&self) -> Option<String> {
+        if !self.take.is_empty() {
+            return None;
+        }
+        if self.total() == 0 {
+            return Some(format!("{} holds nothing that carries a grade: grades go on entities’ sources, guardrails, metrics and words", self.area));
+        }
+        let kept = self.accepted.len() + self.checked.len();
+        let mut s = format!("nothing in {} is left to accept", self.area);
+        if kept > 0 {
+            s.push_str(&format!(": {} accepted or checked already", definitions(kept)));
+        }
+        match self.changed.len() {
+            0 => {}
+            n => s.push_str(&format!(
+                "{} {} changed since a person graded {}, which need{} a look each (Looks right)",
+                if kept > 0 { ", and" } else { ":" },
+                crate::ontology::grouped(n),
+                if n == 1 { "it" } else { "them" },
+                if n == 1 { "s" } else { "" }
+            )),
+        }
+        Some(s)
+    }
+
+    /// The preview the page shows before anyone presses Accept.
+    pub fn to_json(&self) -> Json {
+        let (top, sub) = crate::ontology::split_area(&self.area);
+        let kinds: Vec<Json> = AREA_ORDER
+            .iter()
+            .map(|k| {
+                let of = |v: &[(Kind, String)]| v.iter().filter(|(x, _)| x == k).count();
+                json!({ "kind": k, "take": self.count(*k), "words": area_count_words(*k, self.count(*k)), "accepted": of(&self.accepted), "checked": of(&self.checked), "changed": self.changed.iter().filter(|(x, _, _)| x == k).count() })
+            })
+            .collect();
+        let counts: Map<String, Json> = AREA_ORDER.iter().map(|k| (serde_json::to_value(k).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(), json!(self.count(*k)))).collect();
+        let left: Vec<Json> = self
+            .changed
+            .iter()
+            .take(50)
+            .map(|(k, n, r)| json!({ "kind": k, "name": n, "why": format!("changed since {} {} it on {}", who_said(&r.by), r.grade.word(), short_date(&r.at)) }))
+            .collect();
+        json!({
+            "area": self.area,
+            "top": top,
+            "sub": sub,
+            "subs": self.subs,
+            "take": self.take.len(),
+            "take_words": definitions(self.take.len()),
+            "line": self.line(),
+            "counts": counts,
+            "kinds": kinds,
+            "proposed": self.take.len() - self.ungraded,
+            "ungraded": self.ungraded,
+            "agent": self.authors.agent,
+            "imported": self.authors.imported,
+            "wrote": if self.take.len() > self.ungraded { Json::String(self.authors.wrote()) } else { Json::Null },
+            "already": { "accepted": self.accepted.len(), "checked": self.checked.len() },
+            "kept_words": self.kept_words(),
+            "left": left,
+            "left_count": self.changed.len(),
+            "left_words": self.left_words(),
+            "also": { "links": self.links, "actions": self.actions },
+            "also_words": self.also_words(),
+            "outside": self.outside.len(),
+            "outside_words": self.outside_words(),
+            "refused": self.refusal(),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The file
 // ---------------------------------------------------------------------------
 
@@ -1091,6 +1385,35 @@ pub fn keep_matching(ont: &Ontology, book: &TrustBook) -> (TrustBook, Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_areas_words_count_and_say_why() {
+        let rec = |g: Grade, by: &str| TrustRecord { grade: g, by: by.into(), at: "2026-11-28".into(), of: "x".into(), against: None, note: None };
+        let mut p = AreaPlan { area: "Baggage".into(), ..Default::default() };
+        assert_eq!(p.refusal().unwrap(), "Baggage holds nothing that carries a grade: grades go on entities\u{2019} sources, guardrails, metrics and words");
+        p.take = vec![(Kind::Binding, "Bag".into()), (Kind::Guardrail, "BAG-001".into()), (Kind::Guardrail, "BAG-002".into()), (Kind::Term, "tag".into())];
+        assert_eq!(p.line(), "1 entity\u{2019}s source \u{b7} 2 guardrails \u{b7} 1 word");
+        assert_eq!(p.summary(), "Accepted 4 definitions in Baggage");
+        assert_eq!(p.refusal(), None);
+        assert_eq!((p.left_words(), p.kept_words()), (None, None));
+        p.changed = vec![(Kind::Guardrail, "BAG-003".into(), rec(Grade::Accepted, "Priya via page"))];
+        p.checked = vec![(Kind::Metric, "bags".into())];
+        assert_eq!(p.body(), "1 entity\u{2019}s source \u{b7} 2 guardrails \u{b7} 1 word. 1 changed since a person graded it is left for a look of its own (Looks right). 1 accepted or checked already stays as it is.");
+        let j = p.to_json();
+        assert_eq!(j["left"][0]["why"], "changed since Priya accepted it on 28 Nov");
+        assert_eq!(j["counts"]["guardrail"], 2);
+        p.take.clear();
+        assert_eq!(p.refusal().unwrap(), "nothing in Baggage is left to accept: 1 definition accepted or checked already, and 1 changed since a person graded it, which needs a look each (Looks right)");
+        p.checked.clear();
+        p.changed.push((Kind::Term, "belt".into(), rec(Grade::Checked, "Sam via page")));
+        assert_eq!(p.refusal().unwrap(), "nothing in Baggage is left to accept: 2 changed since a person graded them, which need a look each (Looks right)");
+        p.links = 1;
+        assert_eq!(p.also_words().unwrap(), "Its 1 link carries no grade of its own.");
+        p.actions = 2;
+        assert_eq!(p.also_words().unwrap(), "Its 1 link and 2 actions carry no grade of their own.");
+        p.outside = vec![(Kind::Metric, "forecast".into())];
+        assert_eq!(p.outside_words().unwrap(), "1 definition in this space is in no area (1 metric that counts no entity): no area\u{2019}s accept takes it; Looks right grades it one at a time.");
+    }
 
     #[test]
     fn the_fingerprint_ignores_key_order_and_is_stable() {

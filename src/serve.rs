@@ -662,12 +662,13 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
         }
         let op = match str_field(body, "op") {
             "vouch_all" => Ok(edit::GradeOp::VouchAll),
+            "accept_area" => Ok(edit::GradeOp::AcceptArea { area: str_field(body, "area").to_string() }),
             "accept" => edit::find_graded(&st.ont, kind, str_field(body, "name")).map(|(kind, name)| edit::GradeOp::Accept { kind, name }),
             "check" => edit::find_graded(&st.ont, kind, str_field(body, "name")).map(|(kind, name)| edit::GradeOp::Check { kind, name, against: str_field(body, "against").to_string(), note: str_field(body, "note").to_string() }),
             "sign" => edit::find_graded(&st.ont, kind, str_field(body, "name")).map(|(kind, name)| edit::GradeOp::Sign { items: vec![(kind, name)] }),
             "distinct" if crate::trust::who_said(&by) == "a person" => Err("type your name first: saying two things differ on purpose needs one".into()),
             "distinct" => Ok(edit::GradeOp::Distinct { a: str_field(body, "a").to_string(), b: str_field(body, "b").to_string(), why: str_field(body, "why").to_string() }),
-            other => Err(format!("op is accept, check, sign, distinct or vouch_all, not `{}`", other)),
+            other => Err(format!("op is accept, check, sign, distinct, vouch_all or accept_area, not `{}`", other)),
         };
         match op {
             Ok(op) => {
@@ -677,6 +678,11 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
                         edit::GradeOp::Accept { kind, name } => format!("accepted {}", kind.name_words(name)),
                         edit::GradeOp::Check { kind, name, against, .. } => format!("checked {} against {}", kind.name_words(name), against),
                         edit::GradeOp::VouchAll => format!("vouched for {} definitions", out.name),
+                        edit::GradeOp::AcceptArea { .. } => {
+                            let said = out.area.as_ref().map(|a| format!("Accepted {} in {}", a["take_words"].as_str().unwrap_or("definitions"), out.name)).unwrap_or_else(|| format!("Accepted {}", out.name));
+                            extra["summary"] = json!(said);
+                            said.replacen("Accepted", "accepted", 1)
+                        }
                         edit::GradeOp::Sign { .. } => format!("{} put their name on {}", edit::sentence(&crate::trust::who_said(&by)), out.stamped.join(" and ")),
                         edit::GradeOp::Distinct { a, b, why } => format!("{} said {} and {} are different on purpose{}", edit::sentence(&crate::trust::who_said(&by)), crate::trust::side_words(a), crate::trust::side_words(b), if why.trim().is_empty() { String::new() } else { format!(": \"{}\"", why.trim()) }),
                     };
@@ -2296,6 +2302,29 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 (Ok(mut w), None) => mutate(&mut w, space.builtin, cfg, &spaces_root, &method, &path, &params, &body, as_tool),
                 (Err(e), _) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
             }
+        };
+        touched();
+        let _ = req.respond(resp);
+        return;
+    }
+
+    // Accept this area's preview: what the write would grade, worked out on main, which is where
+    // grades are written (a person's draft is never part of it), with nothing written
+    if method == Method::Get && path == "/api/trust/area" {
+        let area = params.get("area").map(|s| s.as_str()).unwrap_or("");
+        let resp = match crate::trust::area_plan(&st.ont, area) {
+            Ok(plan) => {
+                let mut j = plan.to_json();
+                // whether edits are on, without asking git: the write asks when it is made
+                j["editable"] = json!(base_edit.allow && !space.builtin);
+                if space.builtin {
+                    j["refused"] = json!(SHIPPED_READ_ONLY);
+                } else if !base_edit.allow {
+                    j["refused"] = json!("edit mode is off; start the server with --allow-edit");
+                }
+                json_response_private(200, &j)
+            }
+            Err(e) => json_response_private(400, &json!({ "error": e })),
         };
         touched();
         let _ = req.respond(resp);

@@ -148,10 +148,11 @@ fn owners(o: &Ontology, kind: &str, name: &str) -> Vec<String> {
         "rule" => match o.constraints.get(name) {
             Some(c) => {
                 let target = c.applies_to.trim();
-                if o.type_(target).is_some() {
-                    vec![target.to_string()]
-                } else if let Some((f, _)) = target.split_once('.').filter(|(f, _)| o.type_(f).is_some()) {
-                    vec![f.to_string()]
+                // the entity as the space spells it, so its area is found however the rule wrote it
+                if let Some(t) = o.type_(target) {
+                    vec![t.name.clone()]
+                } else if let Some(t) = target.split_once('.').and_then(|(f, _)| o.type_(f)) {
+                    vec![t.name.clone()]
                 } else if o.actions.contains_key(target) {
                     owners(o, "action", target)
                 } else {
@@ -192,16 +193,26 @@ fn kind_group(kind: &str) -> &'static str {
     }
 }
 
-/// The groups of a thing in `o`: (area groups, kind groups).
-fn groups_of(o: &Ontology, kind: &str, name: &str) -> (Vec<String>, Vec<String>) {
-    let ents = owners(o, kind, name);
-    let mut area: Vec<String> = Vec::new();
-    for e in &ents {
-        let k = area_key(&area_of(o, e));
-        if !area.contains(&k) {
-            area.push(k);
+/// The areas a thing of `o` belongs to (`Baggage / Screening`, "Other" for an entity with
+/// none), through the entities it is about: an entity itself, a link's or a relationship's start,
+/// what a guardrail applies to (by entity, link or action), an action's input, what a word means,
+/// what a metric counts first, what a source or a field set serves. Empty for a thing about no
+/// entity (a function, a metric that counts none). What "Baggage" holds, said once: the big
+/// review's area groups and Accept this area (`trust::area_plan`) both read it.
+pub fn areas_of_thing(o: &Ontology, kind: &str, name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in owners(o, kind, name) {
+        let a = area_of(o, &e);
+        if !out.contains(&a) {
+            out.push(a);
         }
     }
+    out
+}
+
+/// The groups of a thing in `o`: (area groups, kind groups).
+fn groups_of(o: &Ontology, kind: &str, name: &str) -> (Vec<String>, Vec<String>) {
+    let area: Vec<String> = areas_of_thing(o, kind, name).iter().map(|a| area_key(a)).collect();
     let kinds = match kind {
         // a source travels with what reads it
         "source" => {

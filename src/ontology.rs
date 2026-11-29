@@ -2165,6 +2165,11 @@ impl Ontology {
     /// An area's name as the space writes it, from what an agent typed: an area, or the top of
     /// sub-areas written `Top / Sub` ("Airside" holds "Airside / Stands"). Else the nearest names.
     pub fn find_area(&self, wanted: &str) -> Result<String, String> {
+        self.resolve_area(wanted).map_err(|near| format!("No area named '{}'. Nearest: {}. `list(kind=\"area\")` lists every area.", wanted.trim(), near.join(", ")))
+    }
+
+    /// `find_area` without the words: the area's name as the space writes it, or the nearest names.
+    pub fn resolve_area(&self, wanted: &str) -> Result<String, Vec<String>> {
         let wanted = wanted.trim();
         let mut names: Vec<String> = self.area_names();
         for a in self.area_groups().keys() {
@@ -2175,12 +2180,11 @@ impl Ontology {
         if let Some(n) = names.iter().find(|n| n.eq_ignore_ascii_case(wanted)) {
             return Ok(n.clone());
         }
-        if let Some(n) = names.iter().find(|n| in_area(n, wanted)) {
+        if let Some(n) = names.iter().find(|n| !wanted.is_empty() && in_area(n, wanted)) {
             return Ok(n.split(" / ").next().unwrap_or(n).to_string());
         }
         let tops: Vec<String> = names.iter().map(|n| n.split(" / ").next().unwrap_or(n).to_string()).collect();
-        let near = nearest(wanted, names.iter().chain(tops.iter()).map(|s| s.as_str()), 8);
-        Err(format!("No area named '{}'. Nearest: {}. `list(kind=\"area\")` lists every area.", wanted, near.join(", ")))
+        Err(nearest(wanted, names.iter().chain(tops.iter()).map(|s| s.as_str()), 8))
     }
 
     /// Every area ontology.yaml names, in its order, each top area followed by its sub-areas as
