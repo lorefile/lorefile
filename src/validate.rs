@@ -334,6 +334,15 @@ pub fn validate(ont: &Ontology) -> Report {
         if c.severity == Severity::Block && c.rationale.trim().is_empty() {
             r.warn_on("W102", &c.file, ("guardrail", &c.id), format!("blocking rule {} has no rationale", c.id));
         }
+        // W125: a link name two entities declare, written without the entity: an action's check
+        // finds it through the link the action makes, but describe, its area and W104 can't
+        if kind == Some(Kind::Relationship) && !c.applies_to.contains('.') {
+            let rels = ont.relationship(&c.applies_to);
+            if rels.len() > 1 {
+                let names: Vec<String> = rels.iter().map(|x| format!("`{}`", x.qualified())).collect();
+                r.warn_on("W125", &c.file, ("guardrail", &c.id), format!("rule {} applies to `{}`, which is a link of {}{}, so it can't tell which one it guards: write the one it means, {}", c.id, c.applies_to, if rels.len() == 2 { "both " } else { "" }, crate::ontology::Ontology::link_owners_words(&rels), names.join(" or ")));
+            }
+        }
         match rules::compile(&c.rule) {
             Err(e) => r.err_on("E009", &c.file, ("guardrail", &c.id), format!("rule {} does not parse: {}", c.id, e)),
             Ok(program) => {
@@ -445,13 +454,34 @@ pub fn validate(ont: &Ontology) -> Report {
                 r.err_on("E006", &a.file, ("action", &a.name), format!("action `{}` checks unknown rule `{}`", a.name, id));
                 continue;
             };
+            // W126: a kind's guardrail is checked on an input whose rows can be of that kind (the
+            // input takes the kind, its parent, or a kind of it); for no input it never applies
+            if ont.kind_of(&c.applies_to) == Some(Kind::Type) {
+                if let Some(t) = ont.type_(&c.applies_to).filter(|t| t.parent.is_some()) {
+                    let can = a.inputs.values().any(|ty| ont.is_a(&t.name, ty) || ont.is_a(ty, &t.name));
+                    if !can && !a.inputs.is_empty() {
+                        let ins: Vec<String> = a.inputs.iter().map(|(n, ty)| format!("{}: {}", n, ty)).collect();
+                        let parent = t.parent.clone().unwrap_or_default();
+                        r.warn_on("W126", &a.file, ("action", &a.name), format!("action `{}` checks {}, a guardrail on {} (a kind of {}), but none of its inputs ({}) can hold {} rows, so it never applies: give it an input of type {} or {}, or leave {} out of `checks`", a.name, c.id, t.name, parent, ins.join(", "), t.name, t.name, parent, c.id));
+                    }
+                }
+            }
             // W123: a guardrail on a link is checked with the link's two ends, which only an
             // effect that creates that link names; without one `validate` cannot evaluate it
             if ont.kind_of(&c.applies_to) == Some(Kind::Relationship) {
                 let rels = ont.relationship(&c.applies_to);
-                let creates = a.effects.iter().filter_map(|e| e.create.as_ref()).any(|edge| rels.iter().any(|x| x.name.eq_ignore_ascii_case(&edge.relationship) || x.qualified().eq_ignore_ascii_case(&edge.relationship)));
+                // the link each effect makes, found through its inputs' types; an effect whose
+                // link can't be told (W107 says so) counts by its name
+                let creates = a.effects.iter().filter_map(|e| e.create.as_ref()).any(|edge| {
+                    let ty = |input: &str| a.inputs.get(input).map(|t| t.as_str()).unwrap_or("");
+                    match ont.link_for(&edge.relationship, &[ty(&edge.from)], &[ty(&edge.to)]) {
+                        Ok(made) => rels.iter().any(|x| std::ptr::eq(*x, made)),
+                        Err(_) => rels.iter().any(|x| x.name.eq_ignore_ascii_case(&edge.relationship) || x.qualified().eq_ignore_ascii_case(&edge.relationship)),
+                    }
+                });
                 if !creates {
-                    let link = rels.first().map(|x| x.name.clone()).unwrap_or_else(|| c.applies_to.clone());
+                    // with its entity when two entities declare a link of that name
+                    let link = rels.first().map(|x| if ont.relationship(&x.name).len() > 1 { x.qualified() } else { x.name.clone() }).unwrap_or_else(|| c.applies_to.clone());
                     r.warn_on("W123", &a.file, ("action", &a.name), format!("action `{}` checks {}, a guardrail on the link `{}`, but creates no `{}` link, so `validate` can't tell which inputs are its two ends and can't evaluate it: add `effects: [{{create: {{relationship: {}, from: …, to: …}}}}]`, or write the rule on the action", a.name, c.id, link, link, link));
                 }
             }
@@ -468,7 +498,24 @@ pub fn validate(ont: &Ontology) -> Report {
                             r.err_on("E007", &a.file, ("action", &a.name), format!("action `{}` effect refers to `{}`, which is not an input", a.name, side));
                         }
                     }
-                    if let (Some(rel), Some(ft), Some(tt)) = (rels.first(), a.inputs.get(&edge.from), a.inputs.get(&edge.to)) {
+                    let (Some(ft), Some(tt)) = (a.inputs.get(&edge.from), a.inputs.get(&edge.to)) else { continue };
+                    // two entities may declare a link of this name: the inputs' types say whose
+                    let rel = match ont.link_for(&edge.relationship, &[ft.as_str()], &[tt.as_str()]) {
+                        Ok(rel) => Some(rel),
+                        Err(all) if all.len() > 1 => {
+                            let fits_none = !all.iter().any(|r| ont.is_a(ft, &r.from));
+                            let (both, why) = match (all.len(), fits_none) {
+                                (2, true) => ("both ", "fit neither"),
+                                (_, true) => ("", "fit none of them"),
+                                _ => (if all.len() == 2 { "both " } else { "" }, "fit more than one"),
+                            };
+                            let names: Vec<String> = all.iter().map(|r| format!("`{}`", r.qualified())).collect();
+                            r.warn_on("W107", &a.file, ("action", &a.name), format!("action `{}`: `{}` is a link of {}{}, and inputs `{}`/`{}` ({} → {}) {}, so it can't tell which this effect makes: write the one it means, {}", a.name, edge.relationship, both, crate::ontology::Ontology::link_owners_words(&all), edge.from, edge.to, ft, tt, why, names.join(" or ")));
+                            None
+                        }
+                        Err(_) => None,
+                    };
+                    if let Some(rel) = rel {
                         // an input that is the link's end, or a kind of it, fits (producer extends)
                         let fits = |input: &str, end: &str| ont.is_a(input, end);
                         if !fits(ft, &rel.from) || !fits(tt, &rel.to) {

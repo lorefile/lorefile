@@ -515,6 +515,10 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
                             if let Some(kt) = ont.types.get(k) {
                                 let props: IndexMap<String, Property> = kt.properties.iter().map(|(n, p)| (n.clone(), p.normalize())).collect();
                                 crate::data::type_kind_fields(&mut rec, &props);
+                                // a field the kind declares that the file has no column for: null
+                                if data.rows_from_file(t) {
+                                    crate::data::null_missing(&mut rec, &props);
+                                }
                             }
                         }
                         out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: true, record: rec, checked_as })
@@ -592,9 +596,16 @@ fn evaluate_all(ont: &Ontology, action: &ActionDef, inputs: &[ResolvedInput], no
         match ont.kind_of(&c.applies_to) {
             Some(Kind::Type) => {
                 let t = ont.type_(&c.applies_to).unwrap();
+                // inputs whose rows are of another kind than the rule's: a kind's rule is about
+                // that kind's rows only, so for those it does not apply (never "could not evaluate")
+                let mut other_kind: Vec<String> = Vec::new();
                 for (name, ri) in &recs {
                     // a rule on Sale binds to an input that is a Sale, a kind of Sale, or was checked as one
                     let is = ri.type_name == t.name || ont.is_a(&ri.type_name, &t.name) || ri.checked_as.iter().any(|k| ont.is_a(k, &t.name));
+                    if !is && ri.resolved && ont.is_a(&t.name, &ri.type_name) {
+                        let what = if ri.checked_as.is_empty() { format!("it matched no kind of {}", ri.type_name) } else { format!("it was checked as {}", ri.checked_as.join(" and ")) };
+                        other_kind.push(format!("`{}` = {} is not one ({})", name, if ri.key.is_empty() { "?" } else { ri.key.as_str() }, what));
+                    }
                     if is {
                         let mut vars: IndexMap<String, Json> = ri.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                         let rec_json = Json::Object(ri.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
@@ -607,6 +618,10 @@ fn evaluate_all(ont: &Ontology, action: &ActionDef, inputs: &[ResolvedInput], no
                         bindings.push((vec![name.clone()], vars));
                     }
                 }
+                if bindings.is_empty() && !other_kind.is_empty() {
+                    notes.push(format!("{} is a rule on {} rows, and {}, so it does not apply here", c.id, t.name, other_kind.join("; ")));
+                    continue;
+                }
             }
             Some(Kind::Relationship) => {
                 let rels = ont.relationship(&c.applies_to);
@@ -617,7 +632,18 @@ fn evaluate_all(ont: &Ontology, action: &ActionDef, inputs: &[ResolvedInput], no
                             continue;
                         }
                         if let (Some(f), Some(t)) = (recs.get(&edge.from), recs.get(&edge.to)) {
-                            let rel = rels[0];
+                            // the link this effect makes, through its inputs' types (and the kinds
+                            // they were checked as): two entities may declare a link of one name
+                            let froms: Vec<&str> = std::iter::once(f.type_name.as_str()).chain(f.checked_as.iter().map(|k| k.as_str())).collect();
+                            let tos: Vec<&str> = std::iter::once(t.type_name.as_str()).chain(t.checked_as.iter().map(|k| k.as_str())).collect();
+                            let rel = match ont.link_for(&edge.relationship, &froms, &tos) {
+                                Ok(made) if rels.iter().any(|r| std::ptr::eq(*r, made)) => made,
+                                Ok(_) => continue,
+                                Err(all) => {
+                                    notes.push(format!("{}: `{}` makes `{}`, which is a link of {}, and its inputs `{}`/`{}` ({} → {}) don't say which", c.id, action.name, edge.relationship, crate::ontology::Ontology::link_owners_words(&all), edge.from, edge.to, f.type_name, t.type_name));
+                                    continue;
+                                }
+                            };
                             let fj = Json::Object(f.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
                             let tj = Json::Object(t.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
                             let mut vars = IndexMap::new();

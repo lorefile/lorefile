@@ -779,7 +779,7 @@ fn trust_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root:
                     (None, false) => 5,
                 }
             }
-            let titles = ["checked", "accepted", "proposed by an agent, not reviewed", "imported by a person, not reviewed", "changed since a person graded it", "ungraded"];
+            let titles = ["checked", "accepted", "proposed by an agent, not reviewed", "imported, not reviewed", "changed since a person graded it", "ungraded"];
             for (i, title) in titles.iter().enumerate() {
                 let test = |s: &trust::Status| group(s) == i;
                 let rows: Vec<String> = ont
@@ -988,7 +988,11 @@ fn import_sheets(source: SheetsSource, into: &Path, by: Option<&str>, reason: Op
         SheetsSource::Sheets(p) => (sheets::read(p)?, "sheets".to_string(), p.display().to_string()),
         SheetsSource::Schema(p, o) => (sheets::schema_book(p, o)?, "a schema export".to_string(), p.display().to_string()),
     };
-    let by = trust::by_words(by, "CLI");
+    let (by_name, kept) = trust::import_by_words(by);
+    if !kept {
+        eprintln!("note  --by {:?} is not a short plain name (letters, digits, spaces and . - ' _, at most 60, without \"via\"), so the import is graded as a person's", by.unwrap_or(""));
+    }
+    let by = by_name;
     let reason = reason.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).unwrap_or_else(|| format!("Imported from {} ({}).", from, label));
     let opts = sheets::Options { by, reason, spaces_root: spaces_root.map(|p| p.to_path_buf()), from };
     let done = sheets::import(&book, into, &opts)?;

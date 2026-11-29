@@ -1108,6 +1108,47 @@ impl Ontology {
         named(name).collect()
     }
 
+    /// The link an effect means when it runs `name` from a `from` to a `to`: link names are
+    /// global, so two entities may each declare one called `offloaded_from`, and the link is
+    /// found through the entity it belongs to, the one it starts at. A qualified name, or a name
+    /// only one entity declares, is that link. Else the one link of that name that starts at a
+    /// `from` type or a parent of it (narrowed by its end when several do), from the first of
+    /// `froms` that settles it. `Err` holds every link of the name when none or several
+    /// fit (empty when the name is unknown).
+    pub fn link_for(&self, name: &str, froms: &[&str], tos: &[&str]) -> Result<&Relationship, Vec<&Relationship>> {
+        let all = self.relationship(name);
+        if all.len() == 1 {
+            return Ok(all[0]);
+        }
+        if all.is_empty() {
+            return Err(all);
+        }
+        for from in froms {
+            let starts: Vec<&Relationship> = all.iter().copied().filter(|r| self.is_a(from, &r.from)).collect();
+            if starts.len() == 1 {
+                return Ok(starts[0]);
+            }
+            if starts.len() > 1 {
+                let ends: Vec<&Relationship> = starts.iter().copied().filter(|r| tos.iter().any(|t| self.is_a(t, &r.to))).collect();
+                if ends.len() == 1 {
+                    return Ok(ends[0]);
+                }
+            }
+        }
+        Err(all)
+    }
+
+    /// "EbsStay (→ EarlyBagStore) and StorageRecord (→ WarehouseLocation)": the entities that
+    /// declare links of one name, for a warning that has to name both.
+    pub fn link_owners_words(rels: &[&Relationship]) -> String {
+        let parts: Vec<String> = rels.iter().map(|r| format!("{} (→ {})", r.from, r.to)).collect();
+        match parts.len() {
+            0 => String::new(),
+            1 => parts[0].clone(),
+            n => format!("{} and {}", parts[..n - 1].join(", "), parts[n - 1]),
+        }
+    }
+
     pub fn action(&self, name: &str) -> Option<&ActionDef> {
         self.actions
             .get(name)

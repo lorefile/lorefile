@@ -132,6 +132,16 @@ pub fn type_kind_fields(rec: &mut Record, props: &IndexMap<String, Property>) {
     }
 }
 
+/// The fields a kind declares that its parent's row lacks (no such column in the parent's file),
+/// as null, as an empty cell is: what `csv_rows` does for the parent's own fields.
+pub fn null_missing(rec: &mut Record, props: &IndexMap<String, Property>) {
+    for p in props.keys() {
+        if !rec.keys().any(|k| k.eq_ignore_ascii_case(p)) {
+            rec.insert(p.clone(), Json::Null);
+        }
+    }
+}
+
 /// Align a typed value (from Parquet, DuckDB, Postgres…) with the property's
 /// declared kind so both data paths hand rules identical records: strings are
 /// coerced like CSV cells, `number` properties are always floats, `integer`
@@ -179,6 +189,9 @@ fn normalise(rec: Record, props: &IndexMap<String, Property>) -> Record {
         if let Some((k, v)) = rec.iter().find(|(k, _)| k.eq_ignore_ascii_case(p)) {
             out.insert(p.clone(), coerce_json(v.clone(), prop));
             used.push(k.clone());
+        } else {
+            // declared, but the table has no such column: null, as an empty cell is
+            out.insert(p.clone(), Json::Null);
         }
     }
     for (k, v) in rec {
@@ -334,6 +347,18 @@ impl<'a> DataLayer<'a> {
         }
     }
 
+    /// Are this type's rows read from a file or table (csv, or a kind DuckDB reads), where a
+    /// declared field with no column reads as null? Inline `instances:` are taken as written.
+    pub fn rows_from_file(&self, t: &TypeDef) -> bool {
+        if let Some(base) = t.rows_of.as_ref().filter(|_| t.is_where_kind()).and_then(|b| self.ont.types.get(b)) {
+            return self.rows_from_file(base);
+        }
+        match self.binding_of(t) {
+            Some((src, _)) => src.kind.eq_ignore_ascii_case("csv") || duck_kind(&src.kind),
+            None => false,
+        }
+    }
+
     fn inline_rows(t: &TypeDef) -> Vec<Record> {
         t.instances
             .iter()
@@ -362,9 +387,10 @@ impl<'a> DataLayer<'a> {
             };
             let mut rec = Record::new();
             for (p, col) in &col_for {
-                if let Some(raw) = get(col) {
-                    rec.insert(p.clone(), coerce(raw, &props[p]));
-                }
+                // a field the entity declares but the file has no column for reads as null, as an
+                // empty cell does: one area adding a field to another's entity breaks no rule
+                let v = get(col).map(|raw| coerce(raw, &props[p])).unwrap_or(Json::Null);
+                rec.insert(p.clone(), v);
             }
             // keep extra columns too, as strings, so rules can use them
             for (i, h) in headers.iter().enumerate() {
@@ -389,12 +415,16 @@ impl<'a> DataLayer<'a> {
         // a kind that picks its parent's rows: the parent's rows that match, never a union
         if t.is_where_kind() {
             let base = t.rows_of.clone().unwrap_or_default();
+            let from_file = self.ont.types.get(&base).map(|b| self.rows_from_file(b)).unwrap_or(false);
             let rows: Vec<Record> = if self.ont.types.contains_key(&base) { self.instances(&base)? } else { vec![] };
             let rows: Vec<Record> = rows
                 .into_iter()
                 .filter(|r| Self::where_matches(r, &t.where_all, &props))
                 .map(|mut r| {
                     type_kind_fields(&mut r, &props);
+                    if from_file {
+                        null_missing(&mut r, &props);
+                    }
                     r
                 })
                 .collect();
@@ -446,8 +476,12 @@ impl<'a> DataLayer<'a> {
                 return Ok(None);
             }
             let props = Self::props_of(t);
+            let from_file = self.ont.types.get(&base).map(|b| self.rows_from_file(b)).unwrap_or(false);
             return Ok(self.find(&base, key)?.filter(|r| Self::where_matches(r, &t.where_all, &props)).map(|mut r| {
                 type_kind_fields(&mut r, &props);
+                if from_file {
+                    null_missing(&mut r, &props);
+                }
                 r
             }));
         }
