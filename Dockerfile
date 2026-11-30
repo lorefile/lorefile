@@ -2,7 +2,7 @@
 # examples/ and packs/ are compiled in as the read-only shipped spaces.
 FROM rust:1.89-bookworm AS build
 WORKDIR /src
-COPY Cargo.toml Cargo.lock build.rs ./
+COPY Cargo.toml Cargo.lock build.rs examples.lock ./
 COPY src ./src
 COPY examples ./examples
 COPY packs ./packs
