@@ -1,7 +1,7 @@
 # Release: the binaries, the Docker image, the npm launcher and the crate.
 #
-# A tag like v0.2.0 makes a real release. Bump `version` in Cargo.toml first,
-# commit, then: git tag -a v0.2.0 -m "What changed" && git push origin v0.2.0
+# A tag like v0.3.0 makes a real release. Bump `version` in Cargo.toml first,
+# commit, then: git tag -a v0.3.0 -m "What changed" && git push origin v0.3.0
 #   - builds `lorefile` (with DuckDB) and `lorefile-slim` (without) for every
 #     target in the build matrix and attaches them, each with a .sha256 and one
 #     checksums.txt, to a GitHub Release whose notes are the tag's message;

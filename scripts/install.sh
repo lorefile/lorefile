@@ -8,7 +8,7 @@
 # ~/.local/bin (or /usr/local/bin when run as root, e.g. `| sudo sh`), and says
 # what it did. Optional settings, given before `sh`:
 #
-#   LOREFILE_VERSION=0.2.0            that version instead of the latest
+#   LOREFILE_VERSION=0.3.0            that version instead of the latest
 #   LOREFILE_INSTALL_DIR=/opt/bin     install there (asks sudo if the folder needs it)
 #   LOREFILE_SLIM=1                   the slim build: no DuckDB, about 10 MB instead of 70
 #   LOREFILE_REPO=someone/lorefile    download from another GitHub repository (a fork)

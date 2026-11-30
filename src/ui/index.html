@@ -1607,7 +1607,7 @@ const HOME_SCREENS = ['home', 'graph', 'list'];
 function renderNav(){
   ensureGlyphs(); applyPanels();
   const f = facts(); const n = $('nav');
-  // Build: six chapters. The status at the right is a drawn check when the chapter is complete, else the real count
+  // Build: seven chapters (Words is the fifth). The status at the right is a drawn check when the chapter is complete, else the real count
   // of things needing attention (decision 3); folded, the count sits at the icon's top right.
   const build = [
     ['sources', 'Sources', 'cylinder', !(O.sources||[]).length ? 'none yet' : `${plural((O.sources||[]).length, 'source')} · ${f.unbound.length ? plural(f.unbound.length, 'entity', 'entities') + ' without data' : (f.types.length ? 'every entity has data' : 'no entities yet')}`, f.unbound.length],
