@@ -115,6 +115,7 @@ claude mcp add --transport http lorefile http://127.0.0.1:7070/mcp --header "Aut
 | `XDG_CACHE_HOME` | where the downloaded binary is kept: `<it>/lorefile/<version>/` |
 | `LOREFILE_DOWNLOAD_URL` | a folder URL holding the release archives, for a mirror |
 | `LOREFILE_REPO` | download from another GitHub repository (a fork) |
+| `LOREFILE_CONNECT_TIMEOUT` | seconds to wait for a connection to open before trying once more and giving up (default 60) |
 
 Behind a proxy that Node cannot get through, download the archive for your computer from the releases page and set `LOREFILE_BINARY` to the `lorefile` binary inside it.
 

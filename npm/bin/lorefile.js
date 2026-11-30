@@ -78,9 +78,16 @@ function cacheDir() {
   return path.join(root, 'lorefile', VERSION);
 }
 
+// How long to wait for a connection to open before giving up (and trying once more). Some
+// networks take over half a minute to reach GitHub's download host, so the limit is generous;
+// what it stops is the wait of many minutes on an address that never answers.
+const CONNECT_SECONDS = Number(process.env.LOREFILE_CONNECT_TIMEOUT) > 0 ? Number(process.env.LOREFILE_CONNECT_TIMEOUT) : 60;
+// The errors that mean the connection never opened, worth one more try at another address.
+const CONNECT_FAILURES = new Set(['ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNREFUSED']);
+
 // GET a URL, following redirects (GitHub sends release downloads to a CDN).
 // Resolves with the response stream; rejects with err.status set on HTTP errors.
-function get(url, redirects = 0) {
+function get(url, redirects = 0, retried = false) {
   return new Promise((resolve, reject) => {
     const client = url.startsWith('http://') ? require('http') : require('https');
     const req = client.get(url, { headers: { 'User-Agent': `lorefile-npm/${VERSION}` } }, (res) => {
@@ -104,10 +111,29 @@ function get(url, redirects = 0) {
       resolve(res);
     });
     req.on('error', (err) => {
-      err.network = true; // no connection, DNS, TLS, a proxy in the way, or the timeout below
+      err.network = true; // no connection, DNS, TLS, a proxy in the way, or the timeouts below
       reject(err);
     });
+    // `setTimeout` counts only once the socket is connected. A connection that never opens (an
+    // address this network can't reach, a firewall dropping packets) would otherwise wait on the
+    // system's own TCP timeout, which has taken 27 minutes.
+    const connectTimer = setTimeout(() => {
+      const err = new Error(`could not connect within ${CONNECT_SECONDS} seconds fetching ${url}`);
+      err.connectTimeout = true;
+      req.destroy(err);
+    }, CONNECT_SECONDS * 1000);
+    req.on('socket', (socket) => {
+      if (!socket.connecting) return clearTimeout(connectTimer); // a kept-alive socket, already open
+      socket.once('connect', () => clearTimeout(connectTimer));
+    });
+    req.on('close', () => clearTimeout(connectTimer));
     req.setTimeout(60000, () => req.destroy(new Error(`no answer for 60 seconds fetching ${url}`)));
+  }).catch((err) => {
+    // One more try when the connection never opened: the next lookup often gives another address.
+    if ((err.connectTimeout || CONNECT_FAILURES.has(err.code)) && err.status === undefined && !retried) {
+      return get(url, redirects, true);
+    }
+    throw err;
   });
 }
 

@@ -581,7 +581,8 @@ fn history_of_a_2800_file_commit_answers_page_by_page() {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, format!("id,value\n{},{}\n", i, i * 7)).unwrap();
     }
-    git(&dir, &["add", "-A", "data"]);
+    // a new history leaves data/ out, so these are added on purpose, as someone sharing rows would
+    git(&dir, &["add", "-f", "-A", "data"]);
     let o = Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=Loader", "-c", "user.email=loader@localhost", "commit", "-q", "-m", "Load 2,800 files"]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let hash = git(&dir, &["rev-parse", "HEAD"]);
