@@ -272,42 +272,33 @@ pub(crate) fn html_escape(s: &str) -> String {
 const SIGN_IN_FIRST: &str = "sign in first: open the link the server printed (it ends in ?token=…), or send Authorization: Bearer <token>";
 pub(crate) const WRONG_TOKEN: &str = "That is not this server's token. Check for a missing character, or for a newer token if the server was started again with another one.";
 
-/// The login screen: one box, plain and light like the page.
+/// The login screen: one card, in the page's design system.
 fn login_page(next: &str, error: Option<&str>) -> Response<std::io::Cursor<Vec<u8>>> {
     let err = error.map(|e| format!("<div class=\"err\">{}</div>", html_escape(e))).unwrap_or_default();
-    let html = LOGIN_HTML.replace("{{style}}", PAGE_STYLE).replace("{{error}}", &err).replace("{{next}}", &html_escape(&local_path(next)));
+    let html = LOGIN_HTML.replace("{{style}}", PAGE_STYLE).replace("{{logo}}", BRAND).replace("{{error}}", &err).replace("{{next}}", &html_escape(&local_path(next)));
     text_response(401, "text/html; charset=utf-8", html)
 }
 
-/// The login screen's look, shared with the OAuth approval page: plain and light like the page.
-pub(crate) const PAGE_STYLE: &str = r##"
-:root{--bg:#f7f7f5;--panel:#fff;--ink:#1a1a1f;--muted:#6e6e78;--line:#e6e6e2;--line2:#d9d9d4;--accent:#2b5cff;--block:#b91c1c;--block-bg:#fde8e8;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
-*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:var(--bg);color:var(--ink);font:14px/1.5 var(--sans)}
-body{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}
-main{width:100%;max-width:440px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px 22px;display:flex;flex-direction:column;gap:12px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px}
-.logo{width:28px;height:28px;border-radius:8px;background:var(--accent);display:flex;align-items:center;justify-content:center}
-label{font-weight:600}
-.row{display:flex;gap:8px;margin-top:6px}
-input{flex:1;min-width:0;font:inherit;font-family:var(--mono);font-size:13px;padding:8px 10px;border:1px solid var(--line2);border-radius:9px;background:var(--panel);color:inherit}
-button{font:inherit;padding:7px 16px;border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:9px;cursor:pointer;min-height:36px}
-p{margin:0;font-size:13px;color:var(--muted)}code{font-family:var(--mono);font-size:12px}
-.err{background:var(--block-bg);color:var(--block);border-radius:10px;padding:8px 12px;font-size:13px}
-"##;
+/// The look of the server's own small pages (sign in, connect an app, a sign-in problem): the
+/// page's design system, from one file that tests/ui_tokens.rs checks against src/ui/index.html.
+pub(crate) const PAGE_STYLE: &str = include_str!("ui/pages.css");
+
+/// Lorefile's name as the page's header writes it: the book, then the serif wordmark.
+pub(crate) const BRAND: &str = r##"<div class="brand"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18H5z"/><path d="M9 3v18M12 8h4M12 12h4"/></svg><span class="wordmark">Lorefile</span></div>"##;
 
 const LOGIN_HTML: &str = r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">
 <title>Lorefile · sign in</title>
 <style>{{style}}</style></head>
 <body><main>
-<div class="brand"><div class="logo"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="20" r="2"/><path d="M7 7l3 3M17 7l-3 3M12 15v3"/></svg></div>Lorefile</div>
+{{logo}}
 {{error}}
 <form method="post" action="/api/login">
 <label for="token">Paste the token printed in the terminal</label>
-<div class="row"><input id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" autofocus required></div>
-<label for="me" style="display:block;margin-top:10px">Your name</label>
+<div class="row"><input id="token" class="secret" name="token" type="password" autocomplete="current-password" spellcheck="false" autofocus required></div>
+<label for="me" class="spaced">Your name</label>
 <p>So every change says who made it. Kept in this browser.</p>
-<div class="row"><input id="me" type="text" autocomplete="name" spellcheck="false" maxlength="60" placeholder="e.g. Vinay" required style="font-family:var(--sans)"><button type="submit">Go</button></div>
+<div class="row"><input id="me" type="text" autocomplete="name" spellcheck="false" maxlength="60" placeholder="e.g. Vinay" required><button type="submit">Go</button></div>
 <div class="err" id="me-err" hidden></div>
 <input type="hidden" name="next" value="{{next}}">
 </form>
