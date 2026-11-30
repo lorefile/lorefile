@@ -9,6 +9,9 @@ inputs:
   campaign: Campaign
   conversion: Conversion
 checks: [MA-002, MA-003, MA-004, MA-005, MA-007]
+skips:
+  - id: MA-010
+    reason: "Reading a campaign changes nothing in it, so it cannot spoil an experiment; reporting on a test cell is how the experiment gets its read-out."
 requires_approval_from: none
 side_effects: None. Read-only.
 tags: [read, analysis]

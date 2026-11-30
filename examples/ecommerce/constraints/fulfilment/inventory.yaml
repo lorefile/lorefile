@@ -26,8 +26,8 @@ constraints:
 
   - id: WH-001
     name: Warehouse must be active
-    applies_to: Warehouse
-    rule: status == "active"
+    applies_to: restock
+    rule: warehouse.status == "active"
     severity: block
     rationale: Closed sites still exist in the data for history; nothing new is booked into them.
     owner: fulfilment@lumen.example

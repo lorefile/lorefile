@@ -21,3 +21,11 @@ constraints:
     severity: block
     rationale: Below 85% on-time we do not qualify suppliers for new parts; fix delivery first.
     owner: quality@acme.example
+
+  - id: QS-002
+    name: A suspended supplier is not qualified
+    applies_to: qualify_supplier
+    rule: supplier.status != "suspended"
+    severity: block
+    rationale: Quality lifts a suspension as its own decision first; qualifying is for suppliers on probation or due for re-approval.
+    owner: quality@acme.example

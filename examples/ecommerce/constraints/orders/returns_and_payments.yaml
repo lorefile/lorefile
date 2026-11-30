@@ -1,8 +1,8 @@
 constraints:
   - id: RT-001
     name: 30-day return window
-    applies_to: Return
-    rule: reason == "defective" || timestamp(requested_on + "T00:00:00Z") - timestamp(delivered_on + "T00:00:00Z") <= duration("720h")
+    applies_to: refund_order
+    rule: rma.reason == "defective" || timestamp(rma.requested_on + "T00:00:00Z") - timestamp(rma.delivered_on + "T00:00:00Z") <= duration("720h")
     severity: block
     rationale: >
       Policy RP-12: changed-mind, wrong-item and transit-damage returns must be
@@ -13,16 +13,16 @@ constraints:
 
   - id: RT-002
     name: Return must be received before refunding
-    applies_to: Return
-    rule: status == "received"
+    applies_to: refund_order
+    rule: rma.status == "received"
     severity: block
     rationale: The warehouse inspects the goods first; refunding on request is how we lost $40k in 2025.
     owner: support@lumen.example
 
   - id: RT-003
     name: Opened changed-mind returns get store credit
-    applies_to: Return
-    rule: reason == "changed_mind" implies condition == "unopened"
+    applies_to: refund_order
+    rule: rma.reason == "changed_mind" implies rma.condition == "unopened"
     severity: warn
     rationale: Opened goods cannot be resold as new; Support offers store credit minus a restocking fee instead of a card refund.
     owner: support@lumen.example
@@ -45,8 +45,8 @@ constraints:
 
   - id: PM-002
     name: Payment method must be active
-    applies_to: PaymentMethod
-    rule: status == "active"
+    applies_to: refund_order
+    rule: payment_method.status == "active"
     severity: block
     rationale: Refunds to expired or removed cards bounce; Support issues store credit or asks for a new card.
     owner: payments@lumen.example

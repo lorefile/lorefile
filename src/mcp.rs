@@ -843,7 +843,7 @@ impl<'a> Server<'a> {
                         out.insert(k.clone(), json!(ins));
                         out.insert("links".into(), links.clone());
                     }
-                    "constraints" | "actions" | "metrics" | "functions" if v.as_array().map(|a| a.len() > 30).unwrap_or(false) => {
+                    "constraints" | "actions" | "metrics" | "functions" | "on_actions" if v.as_array().map(|a| a.len() > 30).unwrap_or(false) => {
                         let a = v.as_array().cloned().unwrap_or_default();
                         out.insert(k.clone(), json!(a[..30]));
                         out.insert(format!("{}_total", k), json!(a.len()));
@@ -851,6 +851,7 @@ impl<'a> Server<'a> {
                             "constraints" => format!("… {} more guardrails: {}", a.len() - 30, self.next_call("constraints_for", &named, 30)),
                             "actions" => format!("… {} more actions: {}", a.len() - 30, self.next_call("list", &json!({ "kind": "action", "about": name }), 30)),
                             "metrics" => format!("… {} more metrics: {}", a.len() - 30, self.next_call("list", &json!({ "kind": "metric", "about": name }), 30)),
+                            "on_actions" => format!("… {} more actions with rules of their own: {}", a.len() - 30, self.next_call("list", &json!({ "kind": "action", "about": name }), 30)),
                             _ => format!("… {} more functions: {}", a.len() - 30, self.next_call("list", &json!({ "kind": "function", "about": name }), 30)),
                         });
                     }
@@ -1152,7 +1153,12 @@ impl<'a> Server<'a> {
                 }
                 let cs = ont.constraints_for(&n);
                 let paged = Self::given(args, "offset") || Self::given(args, "limit");
-                let whole = json!({ "name": n, "count": cs.len(), "constraints": cs });
+                // an entity: the rules on the actions that take it, which sit on those actions (0.3.0 review, O5)
+                let on_actions = if ont.kind_of(&n) == Some(crate::ontology::Kind::Type) { ont.rules_on_actions_words(&n) } else { None };
+                let mut whole = json!({ "name": n, "count": cs.len(), "constraints": cs });
+                if let Some(w) = &on_actions {
+                    whole["on_actions"] = json!(w);
+                }
                 let text = Self::pretty(&whole);
                 if !paged && text.len() <= CEILING {
                     return Self::text(text, false);
@@ -1161,6 +1167,9 @@ impl<'a> Server<'a> {
                 let limit = Self::arg_usize(args, "limit").unwrap_or(50).max(1);
                 let page: Vec<_> = cs.iter().skip(offset).take(limit).collect();
                 let mut j = json!({ "name": n, "count": cs.len(), "offset": offset, "shown": page.len(), "constraints": page });
+                if let Some(w) = &on_actions {
+                    j["on_actions"] = json!(w);
+                }
                 if offset + page.len() < cs.len() {
                     j["more"] = json!(format!("… {} more guardrails not shown. Next: {}", cs.len() - offset - page.len(), self.next_call("constraints_for", args, offset + page.len())));
                 }

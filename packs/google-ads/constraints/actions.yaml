@@ -12,8 +12,8 @@ constraints:
 
   - id: GA-012
     name: Campaigns in a running experiment are frozen
-    applies_to: pause_campaign
-    rule: campaign.in_active_experiment == false && campaign.experiment_type == "BASE"
+    applies_to: Campaign
+    rule: in_active_experiment == false && experiment_type == "BASE"
     severity: block
     rationale: >
       Pausing, re-budgeting or re-targeting a test cell mid-flight changes the

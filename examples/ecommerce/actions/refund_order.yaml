@@ -8,7 +8,7 @@ inputs:
   order: Order
   rma: Return
   payment_method: PaymentMethod
-checks: [EC-003, RT-001, RT-002, RT-003, PM-002]
+checks: []
 requires_approval_from: Support Lead above $500; Risk if the customer is fraud-flagged
 side_effects: Creates a refund in the payments gateway, sets payment_status=refunded, closes the RMA.
 tags: [support]

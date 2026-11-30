@@ -10,8 +10,8 @@ constraints:
 
   - id: PR-002
     name: Promotion must be live
-    applies_to: Promotion
-    rule: status == "active"
+    applies_to: apply_promotion
+    rule: promotion.status == "active"
     severity: block
     rationale: Draft, paused and expired codes are not honoured, even if the customer has a screenshot.
     owner: marketing@lumen.example
@@ -42,8 +42,8 @@ constraints:
 
   - id: PR-007
     name: Promotion budget nearly used up
-    applies_to: Promotion
-    rule: redemptions < max_redemptions
+    applies_to: apply_promotion
+    rule: promotion.redemptions < promotion.max_redemptions
     severity: info
     rationale: Informational; Marketing approved a fixed number of redemptions and tops up the budget when it runs out.
     owner: marketing@lumen.example

@@ -214,7 +214,8 @@ impl Ontology {
         }
         // the rules on its inputs' other links: only when both ends are inputs, one each, and the
         // action does not remove the link. One whose other end is not an input is left out, never
-        // run as "could not evaluate": nothing tells the check which row is at that end.
+        // run as "could not evaluate": nothing tells the check which row is at that end. The check
+        // then runs it only when the two rows are linked, where the rows can say (`rules::linked`).
         for c in link_rules {
             if found.get(&c.id).map(|p| p.because.iter().any(|b| b.how == "link")).unwrap_or(false) {
                 continue;
@@ -236,7 +237,7 @@ impl Ontology {
                 let (froms, tos) = (ends(&r.from), ends(&r.to));
                 if froms.len() == 1 && tos.len() == 1 && froms[0] != tos[0] {
                     let (f, t) = (froms[0].clone(), tos[0].clone());
-                    add(&mut found, c, Because { how: "link", inputs: vec![f.clone(), t.clone()], words: format!("both ends of the link `{}` are its inputs (`{}` → `{}`)", r.qualified(), f, t) });
+                    add(&mut found, c, Because { how: "link", inputs: vec![f.clone(), t.clone()], words: format!("both ends of the link `{}` are its inputs (`{}` → `{}`), when their rows are linked", r.qualified(), f, t) });
                     plan.both_ends.insert(c.id.clone(), BothEnds { from: f, to: t, link: r });
                     why = None;
                     break;

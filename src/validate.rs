@@ -559,6 +559,20 @@ pub fn validate(ont: &Ontology) -> Report {
                 r.err_on("E006", &a.file, ("action", &a.name), format!("action `{}` checks unknown rule `{}`", a.name, id));
                 continue;
             };
+            // W134: a rule on another action, borrowed through `checks`, reads that action's input
+            // names; a name this action has no input for can't be evaluated here (0.3.0 review, O2)
+            if let Some(owner) = ont.action(&c.applies_to).filter(|o| o.name != a.name && ont.kind_of(&c.applies_to) == Some(Kind::Action)) {
+                let missing: Vec<String> = rules::compile(&c.rule)
+                    .map(|p| rules::variables_of(&p))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|v| owner.inputs.contains_key(v) && !a.inputs.contains_key(v))
+                    .collect();
+                if !missing.is_empty() {
+                    let names = missing.iter().map(|m| format!("`{}`", m)).collect::<Vec<_>>().join(", ");
+                    r.warn_on("W134", &a.file, ("action", &a.name), format!("action `{}` borrows {} through `checks`, a guardrail on the action `{}`, and it reads {}, which `{}` has no input for, so its check can't evaluate it: write the rule on the entity it is about, so every action that takes one runs it, or on `{}` in its own input names", a.name, c.id, owner.name, names, a.name, a.name));
+                }
+            }
             // W126: a kind's guardrail is checked on an input whose rows can be of that kind (the
             // input takes the kind, its parent, or a kind of it); for no input it never applies
             if ont.kind_of(&c.applies_to) == Some(Kind::Type) {
@@ -882,6 +896,12 @@ fn said_distinct(ont: &Ontology, a: &str, b: &str) -> Option<Result<(), String>>
     } else {
         Some(Err(format!(" (changed since {} said these were different, {})", crate::trust::who_said(&d.by), crate::trust::short_date(&d.at))))
     }
+}
+
+/// A pair a person said is different on purpose, and neither side changed since: W115–W117 stay
+/// quiet about it, and so does the Words list's flag.
+pub fn quiet_pair(ont: &Ontology, a: &str, b: &str) -> bool {
+    matches!(said_distinct(ont, a, b), Some(Ok(())))
 }
 
 fn twice(r: &mut Report, ont: &Ontology, code: &'static str, file: &str, on: (&'static str, &str), pair: [String; 2], msg: String) {

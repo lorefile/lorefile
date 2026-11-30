@@ -424,7 +424,8 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
             }
             sort(ont, k, &areas, &mut names, param(p, "sort"));
             if let Some(want) = param(p, "at") {
-                at = Some(names.iter().position(|n| n == want));
+                // a word with two meanings is listed as `word=Meaning`: a search hit names the word
+                at = Some(names.iter().position(|n| n == want).or_else(|| if k == Listed::Word { names.iter().position(|n| n.rsplit_once('=').map(|(t, _)| t == want).unwrap_or(false)) } else { None }));
             }
             if param(p, "choices") == Some("1") {
                 choices_out = Some(choices(ont, k, &Narrow::from_params(p), marks));
@@ -646,9 +647,17 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
             j
         }
         Listed::Word => {
-            let g = ont.glossary.iter().find(|g| g.term == name)?;
+            // each meaning its own row, by its name in the list (0.3.0 review, O4)
+            let g = ont.word_entry(name)?;
             let mut j = json!(g);
+            j["name"] = json!(name);
             j["grade"] = grade(ont, TKind::Term, &g.term);
+            // a word with two meanings is flagged, as W117 says it
+            let also = ont.word_also_means(g);
+            if !also.is_empty() {
+                j["also_means"] = json!(also);
+                j["two_meanings"] = json!(ont.word_flag(g));
+            }
             // the Words screen (screen-gaps batch 5): the entity's name as the space writes it, and its area
             let e = ont.type_(&g.means);
             j["entity"] = json!(e.map(|t| t.name.clone()));
@@ -749,7 +758,9 @@ pub fn choices(ont: &Ontology, kind: Listed, n: &Narrow, marks: Option<&Marks>) 
         Listed::Word => Some(TKind::Term),
         _ => None,
     } {
-        let mut g = count_by("grade", &|name| vec![ont.grade_of(gk, name).word().to_string()]);
+        // a word is graded by the word, every meaning counted (its rows are named `word=Meaning`)
+        let graded = |name: &str| -> String { if kind == Listed::Word { ont.word_entry(name).map(|g| g.term.clone()).unwrap_or_else(|| name.to_string()) } else { name.to_string() } };
+        let mut g = count_by("grade", &|name| vec![ont.grade_of(gk, &graded(name)).word().to_string()]);
         let rank = |w: &str| ["accepted", "checked", "proposed", "ungraded"].iter().position(|x| *x == w).unwrap_or(9);
         g.sort_by_key(|v| rank(v[0].as_str().unwrap_or("")));
         out.insert("grade".into(), json!(g));

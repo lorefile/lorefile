@@ -4,7 +4,7 @@
 //! DuckDB (`duck.rs`), opened lazily on first use and shared for the life of the
 //! process. The interface is the same whichever path a type takes.
 
-use crate::ontology::Ontology;
+use crate::ontology::{Ontology, Relationship};
 use crate::schema::*;
 use anyhow::{anyhow, Context, Result};
 use indexmap::IndexMap;
@@ -747,6 +747,51 @@ impl<'a> DataLayer<'a> {
             }
         }
         Ok(scan(&self.instances(&t.name)?))
+    }
+
+    /// Whether a link's own table, read here (a csv, parquet or duckdb table inside the space's
+    /// folder), has the pair `from` → `to` (keys compared as text, case ignored). `None` when it is
+    /// not read here (no `source:`, another kind of source, a file outside the folder or missing),
+    /// or when a parquet or duckdb table holds more rows than are read (`duck::MAX_INSTANCE_ROWS`)
+    /// and the pair is not among them: then a check can't say whether two rows are linked. The
+    /// table is read once per layer.
+    pub fn link_pair(&self, rel: &Relationship, from: &str, to: &str) -> Option<bool> {
+        let binding = rel.source.as_ref()?;
+        let src = self.ont.sources.get(&binding.connection)?;
+        if !(src.kind.eq_ignore_ascii_case("csv") || duck_kind(&src.kind)) {
+            return None;
+        }
+        if src.kind.eq_ignore_ascii_case("csv") && !self.readable_file(src, &binding.table).map(|p| p.is_file()).unwrap_or(false) {
+            return None;
+        }
+        let key = format!("link:{}", rel.qualified());
+        if !self.cache.borrow().contains_key(&key) {
+            let rows = self.edges(&rel.qualified()).ok()?;
+            self.cache.borrow_mut().insert(key.clone(), rows);
+        }
+        let cache = self.cache.borrow();
+        let rows = cache.get(&key)?;
+        let text = |v: Option<&Json>| -> String {
+            match v {
+                Some(Json::String(s)) => s.trim().to_string(),
+                Some(Json::Number(n)) => n.to_string(),
+                Some(Json::Bool(b)) => b.to_string(),
+                _ => String::new(),
+            }
+        };
+        let hit = rows.iter().any(|r| text(r.get("from")).eq_ignore_ascii_case(from.trim()) && text(r.get("to")).eq_ignore_ascii_case(to.trim()));
+        // a csv is read whole; a parquet or duckdb table up to the row cap
+        #[cfg(feature = "duckdb")]
+        let capped = duck_kind(&src.kind) && rows.len() >= duck::MAX_INSTANCE_ROWS;
+        #[cfg(not(feature = "duckdb"))]
+        let capped = false;
+        if hit {
+            Some(true)
+        } else if capped {
+            None
+        } else {
+            Some(false)
+        }
     }
 
     /// Rows for an edge table, if the relationship has a readable source.

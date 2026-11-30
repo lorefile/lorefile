@@ -424,6 +424,10 @@ pub struct RuleResult {
     /// "runs since 0.3.0 because `order` is an Order: move it onto the action or add a skip".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upgrade: Option<String>,
+    /// How this evaluation is to be read, when that is not plain: a link's rule run on two inputs
+    /// whose link could not be looked up here, "treated as linked; the link was not looked up".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -632,10 +636,59 @@ fn checked_kinds(ont: &Ontology, declared: &str, said: Option<&str>, rec: &Recor
     hits
 }
 
+/// What a check says on a link's rule it ran on two inputs whose link it could not look up.
+pub const NOT_LOOKED_UP: &str = "treated as linked; the link was not looked up";
+
+/// Whether two inputs' rows are linked, for a link's rule run on both its ends when no effect
+/// makes the link (0.3.0 review, O3).
+enum Linked {
+    Yes,
+    /// Not linked, and how the rows say so.
+    No(String),
+    /// Nothing here can say: the link's table is not read here, or neither row names the other.
+    NotLookedUp,
+}
+
+/// A value as a key: a string as it is, a number as written; nothing for null or empty.
+fn key_text(v: &Json) -> Option<String> {
+    match v {
+        Json::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Json::Number(n) => Some(n.to_string()),
+        Json::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Looks the link between two rows up. A link with its own table (`source:` with `from_key` and
+/// `to_key`) is linked when that table, read here, has the pair. A link with none is linked when
+/// one row names the other in a field called as the other entity's key (`subscription.plan_id`
+/// for `on_plan` to a Plan keyed by `plan_id`). Otherwise nothing here can say.
+fn linked(ont: &Ontology, data: &DataLayer, rel: &crate::ontology::Relationship, f: &ResolvedInput, t: &ResolvedInput) -> Linked {
+    if !f.resolved || !t.resolved || f.key.is_empty() || t.key.is_empty() {
+        return Linked::NotLookedUp;
+    }
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    if let Some(src) = &rel.source {
+        return match data.link_pair(rel, &f.key, &t.key) {
+            Some(true) => Linked::Yes,
+            Some(false) => Linked::No(format!("no row of `{}` has {} and {}", src.table, f.key, t.key)),
+            None => Linked::NotLookedUp,
+        };
+    }
+    // no table of its own: one row names the other by the other's key
+    let key_field = |ty: &str| ont.type_(ty).and_then(|x| x.key_property());
+    for (holder, other, other_ty) in [(f, t, &rel.to), (t, f, &rel.from)] {
+        let Some(kf) = key_field(other_ty) else { continue };
+        let Some(v) = holder.record.get(&kf).and_then(key_text) else { continue };
+        return if same(&v, &other.key) { Linked::Yes } else { Linked::No(format!("{}'s {} is {}", holder.key, kf, v)) };
+    }
+    Linked::NotLookedUp
+}
+
 /// Runs an action's plan (`Ontology::check_plan`) against its resolved inputs: every rule on the
 /// action, on each input's entity, its parents and its links, the rules of the kinds the inputs'
 /// rows were checked as, and what `checks` lists, less what it skips.
-fn evaluate_all(ont: &Ontology, action: &ActionDef, plan: &CheckPlan, inputs: &[ResolvedInput], notes: &mut Vec<String>) -> Vec<RuleResult> {
+fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &CheckPlan, inputs: &[ResolvedInput], notes: &mut Vec<String>) -> Vec<RuleResult> {
     let recs: IndexMap<String, &ResolvedInput> = inputs.iter().map(|i| (i.name.clone(), i)).collect();
     let mut results = Vec::new();
     for p in &plan.runs {
@@ -653,11 +706,13 @@ fn evaluate_all(ont: &Ontology, action: &ActionDef, plan: &CheckPlan, inputs: &[
             Err(e) => {
                 // a rule refused for its size is shown by its start: the answer stays readable
                 let rule = if too_big(&c.rule).is_some() { crate::ontology::truncate(&c.rule, 120) } else { c.rule.clone() };
-                results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to: vec![], rule, message: "rule does not parse".into(), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None });
+                results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to: vec![], rule, message: "rule does not parse".into(), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None, note: None });
                 continue;
             }
         };
         let mut bindings: Vec<(Vec<String>, IndexMap<String, Json>)> = Vec::new();
+        // said on each result of this rule (a link's rule on two inputs not looked up as linked)
+        let mut link_note: Option<String> = None;
 
         match ont.kind_of(&c.applies_to) {
             Some(Kind::Type) => {
@@ -722,10 +777,20 @@ fn evaluate_all(ont: &Ontology, action: &ActionDef, plan: &CheckPlan, inputs: &[
                         }
                     }
                 }
-                // no effect makes it, but both its ends are inputs: those two rows (and every input by name)
+                // no effect makes it, but both its ends are inputs: those two rows (and every input by
+                // name), when they are linked. Where the rows say they are not, the rule is about
+                // another pair and does not apply; where nothing here can say, it runs, and says so.
                 if bindings.is_empty() {
                     if let Some(b) = plan.both_ends.get(&c.id) {
                         if let (Some(f), Some(t)) = (recs.get(&b.from), recs.get(&b.to)) {
+                            match linked(ont, data, b.link, f, t) {
+                                Linked::No(why) => {
+                                    notes.push(format!("{} is a rule on the link `{}`, and `{}` = {} and `{}` = {} are not linked ({}), so it does not apply here", c.id, b.link.qualified(), b.from, f.key, b.to, t.key, why));
+                                    continue;
+                                }
+                                Linked::Yes => {}
+                                Linked::NotLookedUp => link_note = Some(NOT_LOOKED_UP.to_string()),
+                            }
                             let fj = Json::Object(f.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
                             let tj = Json::Object(t.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
                             let mut vars: IndexMap<String, Json> = recs.iter().map(|(n, ri)| (n.clone(), Json::Object(ri.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect()))).collect();
@@ -767,9 +832,9 @@ fn evaluate_all(ont: &Ontology, action: &ActionDef, plan: &CheckPlan, inputs: &[
                 .map(|b| recs.get(b).map(|ri| format!("{}={}", b, if ri.key.is_empty() { "?".into() } else { ri.key.clone() })).unwrap_or(b.clone()))
                 .collect();
             match eval(&program, &vars) {
-                Ok(true) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: true, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("holds for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None }),
-                Ok(false) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("violated for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None }),
-                Err(e) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None }),
+                Ok(true) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: true, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("holds for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None, note: link_note.clone() }),
+                Ok(false) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("violated for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None, note: link_note.clone() }),
+                Err(e) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None, note: link_note.clone() }),
             }
         }
     }
@@ -861,7 +926,7 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     let mut read = Vec::new();
     let inputs = resolve_inputs(ont, data, action, raw, kinds, &mut notes, &mut read)?;
     let plan = ont.check_plan(action);
-    let mut results = evaluate_all(ont, action, &plan, &inputs, &mut notes);
+    let mut results = evaluate_all(ont, data, action, &plan, &inputs, &mut notes);
     // why each rule ran; in a space written before format 3, the ones 0.2.0 did not run here
     let before_3 = ont.format < 3;
     for r in results.iter_mut() {
@@ -962,7 +1027,7 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
                     slot.resolved = true;
                 }
                 let mut scratch = Vec::new();
-                let alt_results = evaluate_all(ont, action, &plan, &alt, &mut scratch);
+                let alt_results = evaluate_all(ont, data, action, &plan, &alt, &mut scratch);
                 if verdict_of(&alt_results) != "fail" {
                     suggestions.push(Suggestion { input: input.clone(), replace_with: ck, label: label_of(&cand, t) });
                     found += 1;
@@ -1044,9 +1109,9 @@ mod tests {
 
     #[test]
     fn a_rule_that_cannot_run_is_unknown_unless_another_is_plainly_violated() {
-        let errored = RuleResult { id: "A".into(), name: "a".into(), severity: Severity::Block, passed: false, error: Some("no such key".into()), message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None };
-        let violated = RuleResult { id: "B".into(), name: "b".into(), severity: Severity::Block, passed: false, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None };
-        let fine = RuleResult { id: "C".into(), name: "c".into(), severity: Severity::Warn, passed: true, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None };
+        let errored = RuleResult { id: "A".into(), name: "a".into(), severity: Severity::Block, passed: false, error: Some("no such key".into()), message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None, note: None };
+        let violated = RuleResult { id: "B".into(), name: "b".into(), severity: Severity::Block, passed: false, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None, note: None };
+        let fine = RuleResult { id: "C".into(), name: "c".into(), severity: Severity::Warn, passed: true, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None, note: None };
         assert_eq!(verdict_of(&[errored.clone(), fine.clone()]), "unknown");
         assert_eq!(verdict_of(&[errored, violated]), "fail");
         assert_eq!(verdict_of(&[fine]), "pass");

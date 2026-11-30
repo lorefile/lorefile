@@ -45,9 +45,8 @@ Parcel SHP-3004 contains a lithium-battery lantern. Moving it to SkyParcel (air)
 
   ok   SH-002   Carrier must serve the destination — holds for shipment=SHP-3004, to=CAR-AIR
   ok   SH-003   Parcel within the carrier weight limit — holds for shipment=SHP-3004, to=CAR-AIR
-  ok   SH-006   Carrier must be active — holds for from=CAR-GRN
-  ok   SH-006   Carrier must be active — holds for to=CAR-AIR
-  ok   SH-007   Only unshipped parcels can be rerouted — holds for shipment=SHP-3004
+  ok   SH-006   Carrier must be active — holds for shipment=SHP-3004, from=CAR-GRN, to=CAR-AIR
+  ok   SH-007   Only unshipped parcels can be rerouted — holds for shipment=SHP-3004, from=CAR-GRN, to=CAR-AIR
   ok   SH-008   Rerouting to the same carrier is a no-op — holds for shipment=SHP-3004, from=CAR-GRN, to=CAR-AIR
 suggestions:
   to → SwiftPost (CAR-SWF)
@@ -68,14 +67,14 @@ ORD-1012 is a $2,450 first order. The promotion itself is fine; the order trips 
 ```
 ⚠ apply_promotion may proceed with warnings: EC-003 (warn).
   ok   PR-001   No promotion stacking above 40% off — holds for order=ORD-1012, promotion=PROMO-SPRING15
-  ok   PR-002   Promotion must be live — holds for promotion=PROMO-SPRING15
+  ok   PR-002   Promotion must be live — holds for order=ORD-1012, promotion=PROMO-SPRING15
   ok   PR-003   Promotion valid on the order date — holds for order=ORD-1012, promotion=PROMO-SPRING15
   ok   PR-005   First-order codes only on first orders — holds for order=ORD-1012, promotion=PROMO-SPRING15
   ok   PR-006   Promotions apply to unpaid orders only — holds for order=ORD-1012, promotion=PROMO-SPRING15
- warn  EC-003   Large first orders need fraud review — violated for order=ORD-1012, promotion=PROMO-SPRING15
-         why: A first order above $2,000 is the classic card-testing and refund-fraud pattern. Risk reviews it before any discount or refund is applied.
+ warn  EC-003   Large first orders need fraud review — violated for order=ORD-1012
+         why: A first order above $2,000 is the classic card-testing and refund-fraud pattern. Risk reviews it before anything changes the money on it: a discount, a refund, or a cancellation that voids or refunds the charge.
 
-  ok   PR-007   Promotion budget nearly used up — holds for promotion=PROMO-SPRING15
+  ok   PR-007   Promotion budget nearly used up — holds for order=ORD-1012, promotion=PROMO-SPRING15
 approval: Nobody; Marketing is notified when a code passes 90% of its budget
 ```
 
@@ -90,8 +89,9 @@ ORD-1003 has not shipped, so cancelling it needs nobody's approval.
 ```
 
 ```
-✓ cancel_order may proceed: all 1 rules hold.
+✓ cancel_order may proceed: all 2 rules hold.
   ok   EC-001   Only unshipped orders can be cancelled — holds for order=ORD-1003
+  ok   EC-003   Large first orders need fraud review — holds for order=ORD-1003
 approval: Nobody below $1,000; Support Lead above
 ```
 
@@ -107,16 +107,16 @@ Refunding ORD-1007 needs the card it was paid with. PaymentMethod lives in the p
 
 ```
 ✗ refund_order is blocked by PM-002 (block).
- FAIL  PM-002   Payment method must be active — could not evaluate for payment_method=PM-88213
-         error: Undeclared reference to 'status'
+ FAIL  PM-002   Payment method must be active — could not evaluate for order=ORD-1007, rma=RET-501, payment_method=PM-88213
+         error: No such key: status
          why: Refunds to expired or removed cards bounce; Support issues store credit or asks for a new card.
   ok   EC-004   Refunds need a paid order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
   ok   PM-001   Refund to the original payment method — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   RT-001   30-day return window — holds for rma=RET-501
-  ok   RT-002   Return must be received before refunding — holds for rma=RET-501
+  ok   RT-001   30-day return window — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
+  ok   RT-002   Return must be received before refunding — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
   ok   RT-004   Return must belong to the order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   RT-003   Opened changed-mind returns get store credit — holds for rma=RET-501
+  ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007
+  ok   RT-003   Opened changed-mind returns get store credit — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
 approval: Support Lead above $500; Risk if the customer is fraud-flagged
 note: `payment_method` = PM-88213 could not be loaded (PaymentMethod data is not readable here); fetch the row with your own connector and pass it inline, e.g. {"kind": "card", "status": "active"}
 ```
@@ -167,12 +167,12 @@ The agent fetches the row with its own BigQuery connector and passes it inline:
 ✓ refund_order may proceed: all 8 rules hold.
   ok   EC-004   Refunds need a paid order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
   ok   PM-001   Refund to the original payment method — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   PM-002   Payment method must be active — holds for payment_method=PM-88213
-  ok   RT-001   30-day return window — holds for rma=RET-501
-  ok   RT-002   Return must be received before refunding — holds for rma=RET-501
+  ok   PM-002   Payment method must be active — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
+  ok   RT-001   30-day return window — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
+  ok   RT-002   Return must be received before refunding — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
   ok   RT-004   Return must belong to the order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   RT-003   Opened changed-mind returns get store credit — holds for rma=RET-501
+  ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007
+  ok   RT-003   Opened changed-mind returns get store credit — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
 approval: Support Lead above $500; Risk if the customer is fraud-flagged
 ```
 
@@ -192,7 +192,7 @@ INV-2007 is a negative, hazardous stock record at a warehouse with no dangerous-
          why: A negative count means the system and the shelf disagree; the warehouse recounts before anything is booked against the record.
  FAIL  INV-004  Hazardous stock only in licensed warehouses — violated for inventory=INV-2007, warehouse=WH-SEA
          why: Fire code and the dangerous-goods storage licence; unlicensed sites may not hold lithium or aerosols.
-  ok   WH-001   Warehouse must be active — holds for warehouse=WH-SEA
+  ok   WH-001   Warehouse must be active — holds for inventory=INV-2007, warehouse=WH-SEA
  warn  INV-002  Reserved cannot exceed on hand — violated for inventory=INV-2007
          why: We have promised more units than we hold (oversold); Support has to warn the affected customers.
 approval: Nobody; Planning is notified when a record crosses its reorder point

@@ -27,8 +27,8 @@ constraints:
 
   - id: DS-004
     name: Discount must be active
-    applies_to: Discount
-    rule: status == "active"
+    applies_to: apply_discount
+    rule: discount.status == "active"
     severity: block
     rationale: Expired codes are not honoured; Marketing issues a new code if the campaign is extended.
     owner: marketing@northstar.example

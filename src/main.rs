@@ -689,6 +689,10 @@ fn main() -> Result<()> {
                 for c in cs {
                     println!("{:<8} {:<6} {} — {}  [{}]", c.id, c.severity, c.name, c.rule, c.applies_to);
                 }
+                // an entity: the rules on the actions that take it (0.3.0 review, O5)
+                if let Some(w) = ont.type_(&name).and_then(|t| ont.rules_on_actions_words(&t.name)) {
+                    println!("{}", w);
+                }
             }
         }
         Cmd::Where { name } => {
@@ -740,6 +744,9 @@ fn main() -> Result<()> {
                     }
                     if let Some(u) = &r.upgrade {
                         println!("         note: {}", u);
+                    }
+                    if let Some(n) = &r.note {
+                        println!("         note: {}", n);
                     }
                 }
                 if !rep.suggestions.is_empty() {

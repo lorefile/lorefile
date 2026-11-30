@@ -18,10 +18,12 @@ constraints:
 
   - id: SC-062
     name: Approved status required
-    applies_to: Supplier
-    rule: status == "approved"
+    applies_to: switch_supplier
+    rule: to.status == "approved"
     severity: warn
-    rationale: Suppliers on probation can keep existing business but new awards need Quality sign-off.
+    rationale: >
+      Suppliers on probation can keep existing business but new awards need
+      Quality sign-off, so the check reads `to`, the supplier the part moves to.
 
   - id: SC-063
     name: Safety-critical parts need IATF 16949
