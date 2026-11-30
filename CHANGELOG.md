@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (TBD)
+## 0.3.0 (2026-11-30)
 
 ### Upgrading from 0.2.0
 
@@ -48,7 +48,7 @@ Fixed before the tag, from the 0.3.0 release review:
 - **`describe` and `constraints_for` of an entity point at the rules on its actions**: "5 more on actions that take an Order: apply_promotion (PR-006), cancel_order (EC-001), refund_order (EC-004, PM-001, RT-004). Each action's own: constraints_for(\"apply_promotion\")." (`on_actions`, `on_actions_words`); the entity's Guardrails tab lists them by action, and Notes says it in one sentence.
 - **The SHACL export follows the placement**: only a rule on an action is switched off (`sh:deactivated`); a rule on an entity or a link stays on, since it is true of the thing at any time. Each shape names the actions whose check runs it (`lorefile:action`, from `checked_by`). [docs/standards-explained.md](docs/standards-explained.md) and the README's standards table say so, and what format 3 (sub-areas, field sets, samples, skips, an area's owner and reviewer) exports as in Turtle and in Ossie, and what another tool sees of it.
 
-The sweep of every action of every example and pack (101 checks) against the build before these fixes: 0 verdicts changed. A wider sweep (359 checks: every row up to 30, from and to different rows) changed 4: `reassign_account` of ACC-2006 from REP-15 (on leave) to REP-16, fail to warn (RP-001's territory warning remains), and of ACC-2011 from REP-20 (left) to REP-21, fail to pass, where the old answer blocked the very step the rule asks for; and `cancel_order` of ORD-1006 and ORD-1012, $2,890 and $2,450 first orders, pass to warn (EC-003, now on Order). 20 more answers name fewer failing rules with the same verdict (SC-043, SC-062 and SH-006 no longer on `from`; CT-005 and QS-002 in place of SC-043; SP-001 not on a plan the subscription is not on).
+The sweep of every action of every example and pack (101 checks) against the build before these fixes: 0 verdicts changed. A wider sweep (359 checks: every row up to 30, from and to different rows) changed 4: `reassign_account` of ACC-2006 from REP-15 (on leave) to REP-16, fail to warn (RP-001's territory warning remains), and of ACC-2011 from REP-20 (left) to REP-21, fail to pass, where the old answer blocked the very step the rule asks for; and `cancel_order` of ORD-1006 and ORD-1012, $2,890 and $2,450 first orders, pass to warn (EC-003, now on Order). Kept on purpose (Vinay, 2026-11-30): a large first order is worth a fraud look before it is cancelled too, so `cancel_order` warns and does not skip it. 20 more answers name fewer failing rules with the same verdict (SC-043, SC-062 and SH-006 no longer on `from`; CT-005 and QS-002 in place of SC-043; SP-001 not on a plan the subscription is not on).
 
 ### Known issues
 
