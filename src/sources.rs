@@ -101,6 +101,184 @@ pub fn safe_config(s: &SourceDef) -> Map<String, Json> {
     s.config.iter().map(|(k, v)| (k.clone(), if could_be_secret(k, v).is_some() { json!(HIDDEN) } else { serde_json::to_value(v).unwrap_or(Json::Null) })).collect()
 }
 
+/// A `server` or `path` as Lorefile shows it: a password in it (`postgres://app:s3cret@db/prod`,
+/// `app:s3cret@db:5432`) becomes `***`, so the page, `describe`, `where_is`, the SQL `sources`
+/// table, exports and review diffs never carry it. `validate` warns about it too (W130).
+pub fn mask_userinfo(v: &str) -> String {
+    let (scheme, rest) = match v.find("://") {
+        Some(i) => (&v[..i + 3], &v[i + 3..]),
+        None => ("", v),
+    };
+    // the part before the host: up to the last `@` before any `?` or `#` (a password may hold a
+    // `/` or an `@` written as it is; masking too much is only ever a display's loss)
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    let Some(at) = rest[..end].rfind('@') else { return v.to_string() };
+    let info = &rest[..at];
+    if info.is_empty() || info.chars().any(char::is_whitespace) {
+        return v.to_string();
+    }
+    match info.split_once(':') {
+        Some((user, _)) => format!("{}{}:***@{}", scheme, user, &rest[at + 1..]),
+        // a user alone is no password, except in an address where it stands for a token
+        // (`https://ghp_…@github.com`): masked when the secret check says it could be one
+        None if !scheme.is_empty() && crate::sheets::secret_value(info).is_some() => format!("{}***@{}", scheme, &rest[at + 1..]),
+        None => v.to_string(),
+    }
+}
+
+/// A file's text as a review shows it: each address's password masked (`scheme://user:***@host`),
+/// the rest as written. Only for showing: what is accepted is the proposal's own text.
+pub fn mask_text(text: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r#"(?i)\b([a-z][a-z0-9+.\-]*://)([^\s/@:'"]+):([^\s'"?#]*)@"#).unwrap());
+    re.replace_all(text, "${1}${2}:***@").into_owned()
+}
+
+/// `mask_userinfo` over an optional value.
+pub fn masked(v: &Option<String>) -> Option<String> {
+    v.as_deref().map(mask_userinfo)
+}
+
+/// A source written out whole (an export): its `server` and `path` with a password masked.
+pub fn mask_location(s: &SourceDef, j: &mut Json) {
+    for (k, v) in [("server", &s.server), ("path", &s.path)] {
+        if let (Some(m), Some(o)) = (masked(v), j.as_object_mut()) {
+            if o.contains_key(k) {
+                o.insert(k.to_string(), json!(m));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Where a file source may read: inside its space's folder, or a `--data-dir`
+// ---------------------------------------------------------------------------
+
+static DATA_DIRS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+/// The folders outside a space that its csv, parquet and duckdb sources may read (`--data-dir`),
+/// as real paths. Set once, at start-up, by the person who runs Lorefile: never from a file in
+/// the space, which an agent could propose. A folder that does not exist is refused.
+pub fn set_data_dirs(dirs: &[std::path::PathBuf]) -> Result<(), String> {
+    let mut out = Vec::new();
+    for d in dirs {
+        let real = std::fs::canonicalize(d).map_err(|e| format!("--data-dir {}: {}", d.display(), e))?;
+        if !real.is_dir() {
+            return Err(format!("--data-dir {}: not a folder", d.display()));
+        }
+        out.push(real);
+    }
+    let _ = DATA_DIRS.set(out);
+    Ok(())
+}
+
+pub fn data_dirs() -> &'static [std::path::PathBuf] {
+    DATA_DIRS.get().map(|v| v.as_slice()).unwrap_or(&[])
+}
+
+/// A file a source names, where it really is (`..` and links followed), when it may be read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fenced {
+    /// The real path; a glob keeps its pattern after the real folder.
+    pub path: std::path::PathBuf,
+    /// The folder it reads from: the only one DuckDB is let into for it.
+    pub dir: std::path::PathBuf,
+}
+
+/// Why a file a source names is not read here.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unfenced {
+    /// Outside the space's folder and every `--data-dir`, where it really is.
+    Outside(std::path::PathBuf),
+    /// Inside, but not there (nothing is let in for it).
+    Missing,
+}
+
+/// Is a real path inside the space's real folder or a `--data-dir`?
+fn within(real: &std::path::Path, root: &std::path::Path) -> bool {
+    real.starts_with(root) || data_dirs().iter().any(|d| real.starts_with(d))
+}
+
+/// Where a file a csv, parquet or duckdb source names really is, when it is inside the space's
+/// folder or a `--data-dir`: `..` and links are followed first, so neither leaves the folder. A
+/// glob (`orders_*.csv`) is judged by its folder and may not climb out with `..`. A file that is
+/// not there is judged by where it would be.
+pub fn fence(root: &std::path::Path, p: &std::path::Path) -> Result<Fenced, Unfenced> {
+    use std::path::{Component, PathBuf};
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let wild = |c: &Component| matches!(c, Component::Normal(n) if n.to_string_lossy().contains(['*', '?', '[']));
+    let parts: Vec<Component> = p.components().collect();
+    if let Some(at) = parts.iter().position(wild) {
+        // the folder before the first wildcard must be real; the pattern after it never climbs
+        let dir: PathBuf = parts[..at].iter().collect();
+        let pattern: PathBuf = parts[at..].iter().collect();
+        if parts[at..].iter().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(Unfenced::Outside(p.to_path_buf()));
+        }
+        return match std::fs::canonicalize(&dir) {
+            Ok(real) if within(&real, &root) => Ok(Fenced { path: real.join(pattern), dir: real }),
+            Ok(real) => Err(Unfenced::Outside(real.join(pattern))),
+            Err(_) => Err(if within(&lexical(&dir), &root) { Unfenced::Missing } else { Unfenced::Outside(lexical(&dir).join(pattern)) }),
+        };
+    }
+    match std::fs::canonicalize(p) {
+        Ok(real) if within(&real, &root) => {
+            let dir = real.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| real.clone());
+            Ok(Fenced { path: real, dir })
+        }
+        Ok(real) => Err(Unfenced::Outside(real)),
+        Err(_) => {
+            let would = lexical(p);
+            Err(if within(&would, &root) { Unfenced::Missing } else { Unfenced::Outside(would) })
+        }
+    }
+}
+
+/// Where a path that is not there would be: `..` taken off as written, then its nearest real
+/// ancestor followed (so `/tmp` and `/private/tmp` agree). Only ever used to say why a file is not
+/// read: a path that is there is judged by where it really is.
+fn lexical(p: &std::path::Path) -> std::path::PathBuf {
+    use std::path::{Component, PathBuf};
+    let mut norm = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                norm.pop();
+            }
+            Component::CurDir => {}
+            other => norm.push(other),
+        }
+    }
+    let mut base = norm.clone();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&base) {
+            let mut out = real;
+            for n in rest.into_iter().rev() {
+                out.push(n);
+            }
+            return out;
+        }
+        match (base.file_name().map(|n| n.to_os_string()), base.parent().map(|b| b.to_path_buf())) {
+            (Some(n), Some(parent)) => {
+                rest.push(n);
+                base = parent;
+            }
+            _ => return norm,
+        }
+    }
+}
+
+/// The words for a file a source names outside the space: in a `query` warning, `where_is`, the
+/// page and `validate` (W132).
+pub fn outside_words(connection: &str, real: &std::path::Path) -> String {
+    format!(
+        "source `{}` names {}, outside the space's folder, so it is not read here. Keep the file inside the space, or start Lorefile with --data-dir <folder> to let it read data kept elsewhere",
+        connection,
+        mask_userinfo(&real.display().to_string())
+    )
+}
+
 /// Is this kind read here (local files through Lorefile or DuckDB)?
 pub fn readable_kind(kind: &str) -> bool {
     let k = kind.to_ascii_lowercase();
@@ -164,10 +342,10 @@ fn put_fields(s: &SourceDef, j: &mut Json) {
 pub fn safe_json(s: &SourceDef) -> Json {
     let mut j = json!({ "connection": s.connection, "kind": s.kind, "description": s.description });
     if let Some(v) = &s.server {
-        j["server"] = json!(v);
+        j["server"] = json!(mask_userinfo(v));
     }
     if let Some(v) = &s.path {
-        j["path"] = json!(v);
+        j["path"] = json!(mask_userinfo(v));
     }
     put_fields(s, &mut j);
     let keys = config_keys(s);
@@ -366,6 +544,13 @@ pub fn warnings(ont: &Ontology) -> Vec<(&'static str, String, String, String)> {
                 w("W129", format!("source `{}`: owner `{}`: {}", s.connection, o, why));
             }
         }
+        // `server` and `path` are shown with a password masked (`mask_userinfo`), but it is still
+        // in the file and its history: said, like any setting that could be a secret
+        for (k, v) in [("server", &s.server), ("path", &s.path)] {
+            if let Some(why) = v.as_deref().and_then(crate::sheets::secret_value) {
+                w("W130", format!("source `{}`: `{}` {}. Lorefile shows it with the password masked, but it is in the file; keep the credential in an environment variable your agents' own tools read, and name only the host here", s.connection, k, why));
+            }
+        }
         for (k, v) in &s.config {
             if let Some(why) = could_be_secret(k, v) {
                 w("W130", format!("source `{}`: the setting `{}` {}. Lorefile never shows it; name an environment variable (`${{{}}}`) and keep the secret with your agents' own tools", s.connection, k, why, format!("{}_{}", s.connection, k).to_ascii_uppercase()));
@@ -400,6 +585,58 @@ mod tests {
         assert_eq!(safe["account"], "${SNOWFLAKE_ACCOUNT}");
         let j = safe_json(&s);
         assert!(!j.to_string().contains("hunter2") && !j.to_string().contains("REVOPS"), "{}", j);
+    }
+
+    #[test]
+    fn a_password_in_a_server_or_path_is_masked() {
+        assert_eq!(mask_userinfo("postgres://app:s3cret@db.example.com:5432/prod"), "postgres://app:***@db.example.com:5432/prod");
+        assert_eq!(mask_userinfo("app:s3cret@db.example.com:5432"), "app:***@db.example.com:5432");
+        assert_eq!(mask_userinfo("https://ghp_0123456789abcdefABCDEF0123@github.com/x"), "https://***@github.com/x");
+        assert_eq!(mask_userinfo("mongodb://u:p%40ss@h1,h2/db?x=1"), "mongodb://u:***@h1,h2/db?x=1");
+        assert_eq!(mask_userinfo("postgres://app:pa/ss@w0rd@db/prod"), "postgres://app:***@db/prod", "a password with / and @ in it");
+        assert_eq!(mask_text("  server: postgres://app:pa/ss@w0rd@db/prod # x\n"), "  server: postgres://app:***@db/prod # x\n");
+        // nothing to mask: a name, a folder, a user with no password, an `@` after the host
+        for v in ["crm-mcp", "data", "/Users/me/@archive/data", "ssh://git@github.com/x", "https://example.com/u/@me", ""] {
+            assert_eq!(mask_userinfo(v), v);
+        }
+        let s = src("connection: pg\nkind: postgres\nserver: postgres://app:s3cret@db/prod\npath: s3://k:v@bucket/x\n");
+        let j = safe_json(&s);
+        assert!(!j.to_string().contains("s3cret") && !j.to_string().contains(":v@"), "{}", j);
+        assert_eq!(mask_text("server: postgres://app:s3cret@db/prod\npath: data\n"), "server: postgres://app:***@db/prod\npath: data\n");
+    }
+
+    #[test]
+    fn a_file_is_inside_the_space_where_it_really_is() {
+        let base = std::env::temp_dir().join(format!("lorefile-fence-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (space, out) = (base.join("space"), base.join("out"));
+        std::fs::create_dir_all(space.join("data")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(space.join("data/a.csv"), "x\n").unwrap();
+        std::fs::write(out.join("b.csv"), "x\n").unwrap();
+        let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap();
+        // inside, there: its real path and folder
+        let f = fence(&space, &space.join("data/a.csv")).unwrap();
+        assert_eq!((f.path.clone(), f.dir.clone()), (real(&space.join("data/a.csv")), real(&space.join("data"))));
+        // a glob inside: judged by its folder
+        assert_eq!(fence(&space, &space.join("data/*.csv")).unwrap().dir, real(&space.join("data")));
+        // inside, not there: nothing let in
+        assert_eq!(fence(&space, &space.join("data/none.csv")), Err(Unfenced::Missing));
+        // outside: absolute, `..`, a glob climbing out, and a file not there outside
+        assert!(matches!(fence(&space, &out.join("b.csv")), Err(Unfenced::Outside(_))));
+        assert!(matches!(fence(&space, &space.join("data/../../out/b.csv")), Err(Unfenced::Outside(_))));
+        assert!(matches!(fence(&space, &space.join("data/../../*")), Err(Unfenced::Outside(_))));
+        assert!(matches!(fence(&space, &space.join("data/*/../../../out/b.csv")), Err(Unfenced::Outside(_))));
+        assert!(matches!(fence(&space, std::path::Path::new("/etc/nothing_here.csv")), Err(Unfenced::Outside(_))));
+        assert!(matches!(fence(&space, &space.join("nope/../../out/none.csv")), Err(Unfenced::Outside(_))));
+        // a link inside the space that points out is outside
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&out, space.join("data/link")).unwrap();
+            assert!(matches!(fence(&space, &space.join("data/link/b.csv")), Err(Unfenced::Outside(_))));
+            assert!(matches!(fence(&space, &space.join("data/link/*.csv")), Err(Unfenced::Outside(_))));
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

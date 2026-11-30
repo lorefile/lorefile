@@ -2743,7 +2743,7 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
         }
     }
     for s in ont.sources.values() {
-        let mut c = vec![("connection", s.connection.clone()), ("kind", s.kind.clone()), ("description", s.description.clone()), ("server", s.server.clone().unwrap_or_default()), ("path", s.path.clone().unwrap_or_default())];
+        let mut c = vec![("connection", s.connection.clone()), ("kind", s.kind.clone()), ("description", s.description.clone()), ("server", crate::sources::masked(&s.server).unwrap_or_default()), ("path", crate::sources::masked(&s.path).unwrap_or_default())];
         for (k, v) in [("owner", &s.owner), ("authority", &s.authority), ("sensitivity", &s.sensitivity), ("retention", &s.retention)] {
             c.push((k, v.clone().unwrap_or_default()));
         }

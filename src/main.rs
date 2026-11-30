@@ -59,6 +59,10 @@ struct Cli {
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
     json: bool,
+    /// A folder outside the space whose csv, parquet and duckdb files a source may read
+    /// (repeatable). Without it, a source reads only files inside its space's folder.
+    #[arg(long = "data-dir", value_name = "FOLDER", global = true)]
+    data_dir: Vec<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -171,6 +175,10 @@ enum Cmd {
         /// Allow --no-auth on an address other machines can reach (e.g. --host 0.0.0.0).
         #[arg(long, requires = "no_auth")]
         i_know: bool,
+        /// With --no-auth, one more name the server answers to as `Host` (repeatable): the name
+        /// a proxy or Docker sends. localhost, 127.0.0.1, [::1] and the --host address always pass.
+        #[arg(long = "allow-host", value_name = "NAME")]
+        allow_host: Vec<String>,
         /// Turn off the OAuth sign-in that ChatGPT's and Claude's connectors use. (It is on by
         /// itself with the login token, for requests that arrive over HTTPS through a tunnel or proxy.)
         #[arg(long)]
@@ -494,6 +502,9 @@ fn main() -> Result<()> {
         return first_run();
     }
     let cli = Cli::parse();
+    // the folders outside a space that its file sources may read: the person who runs Lorefile
+    // says so here, never a file in the space (which an agent could propose)
+    sources::set_data_dirs(&cli.data_dir).map_err(|e| anyhow::anyhow!(e))?;
 
     if let Cmd::Init { path } = &cli.cmd {
         let target = path.clone().unwrap_or_else(|| PathBuf::from("ontology"));
@@ -552,14 +563,15 @@ fn main() -> Result<()> {
             start_histories(&reg, edit, no_history);
             return mcp::run_stdio(reg, edit, cli.space);
         }
-        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, no_auth, no_oauth, public_url, oauth_redirect, .. } => {
+        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, .. } => {
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
                 off: no_oauth,
                 public_url: public_url.as_deref().map(oauth::pin).transpose().map_err(|e| anyhow::anyhow!(e))?,
                 redirects: oauth_redirect.iter().map(|u| oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?,
             };
-            let login = serve::resolve_login(&reg.root, token, no_auth)?;
+            let mut login = serve::resolve_login(&reg.root, token, no_auth)?;
+            login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
             return serve::run(reg, &host, port, edit, login, flags, None);

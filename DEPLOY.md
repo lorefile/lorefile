@@ -63,7 +63,9 @@ Open `http://127.0.0.1:7070` and paste the token into the login screen, or conne
 claude mcp add --transport http lorefile http://127.0.0.1:7070/mcp --header "Authorization: Bearer $LOREFILE_TOKEN"
 ```
 
-Without `LOREFILE_TOKEN` the container makes a token on its first start, saves it in the volume (`/spaces/.lorefile/auth.toml`) and prints it in `docker logs`. `--no-auth` is refused on `--host 0.0.0.0` unless `--i-know` is added, for the case where a proxy in front already signs people in.
+Without `LOREFILE_TOKEN` the container makes a token on its first start, saves it in the volume (`/spaces/.lorefile/auth.toml`) and prints it in `docker logs`. `--no-auth` is refused on `--host 0.0.0.0` unless `--i-know` is added, for the case where a proxy in front already signs people in. With no login the server answers only to `localhost`, `127.0.0.1` and `[::1]` as the `Host` (so a web page elsewhere cannot reach it by DNS rebinding): add `--allow-host <name>` for each name the proxy sends, e.g. `--no-auth --i-know --allow-host lorefile.internal.example`. `docker run -p 7070:7070` opened at `http://127.0.0.1:7070` needs no flag.
+
+Data files a source reads (csv, parquet, duckdb) must be inside the space's folder; a `path` outside it, or a link out of it, is not read. If the container keeps them elsewhere, mount that folder and name it: `--data-dir /data` (repeatable).
 
 Runs anywhere a container runs: Cloud Run, Fly.io, ECS, Kubernetes, a $5 VPS (Fly.io config and commands are in §3). State is files, so it restarts in a second; run one replica per spaces folder. The folder comes from a volume, a `git clone` at boot, or a bucket mount (S3 or GCS through a FUSE mount, or synced with `rclone`); the trade-offs and the recommended pattern are in [PRODUCTION.md](PRODUCTION.md). Warehouse credentials come from environment variables or your secret manager, never from the folder.
 

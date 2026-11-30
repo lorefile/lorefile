@@ -1174,6 +1174,73 @@ pub fn graded_overwrites_from(root: &Path, before: &Ontology, files: &[(String, 
     }
 }
 
+/// Does this YAML text say `skips` anywhere (a key, at any depth, escapes undone)? Text that does
+/// not parse is taken as yes: the compiled check then decides.
+fn says_skips(text: &str) -> bool {
+    fn walk(v: &Yaml) -> bool {
+        match v {
+            Yaml::Mapping(m) => m.iter().any(|(k, v)| k.as_str() == Some("skips") || walk(v)),
+            Yaml::Sequence(l) => l.iter().any(walk),
+            Yaml::Tagged(t) => walk(&t.value),
+            _ => false,
+        }
+    }
+    let mut any = false;
+    for doc in serde_yaml::Deserializer::from_str(text) {
+        match <Yaml as serde::Deserialize>::deserialize(doc) {
+            Ok(v) => any |= walk(&v),
+            Err(_) => return true,
+        }
+    }
+    any
+}
+
+/// The actions whose `skips:` these files would change, each as a sentence: a skip added, its
+/// reason changed, or one taken away. An agent's change that does is queued for a person, with
+/// edits on or off: a skip switches a guardrail off for an action, and an agent never does that
+/// by itself (B2). `before` is the space as the caller has it loaded. A person's own page edits
+/// do not come through here.
+pub fn skips_changed_from(root: &Path, before: &Ontology, files: &[(String, String)]) -> Vec<String> {
+    // only a file that says `skips`, or one that holds an action with skips now, can change them:
+    // the rest are not compiled again for this
+    let touches = files.iter().any(|(f, t)| {
+        let rel = safe_rel_path(f).ok();
+        says_skips(t) || before.actions.values().any(|a| !a.skips.is_empty() && rel.as_deref().map(|r| r == a.file).unwrap_or(true))
+    });
+    if !touches {
+        return vec![];
+    }
+    let ov: Overrides = files.iter().filter_map(|(f, t)| safe_rel_path(f).ok().map(|r| (r, Some(t.clone())))).collect();
+    match compile_many(root, &ov) {
+        Ok(after) => skips_changed(before, &after),
+        // it does not compile, so it is refused anyway; never written as it stands
+        Err(_) => vec!["it may change an action's skips".into()],
+    }
+}
+
+/// `skips_changed_from` on two compiled spaces.
+pub fn skips_changed(before: &Ontology, after: &Ontology) -> Vec<String> {
+    use std::collections::BTreeSet;
+    let of = |a: Option<&crate::schema::ActionDef>| -> BTreeSet<(String, String)> { a.map(|a| a.skips.iter().map(|k| (k.id.trim().to_ascii_uppercase(), k.reason.trim().to_string())).collect()).unwrap_or_default() };
+    let mut out = Vec::new();
+    for (name, a) in &after.actions {
+        let (was, now) = (of(before.actions.get(name)), of(Some(a)));
+        if was == now {
+            continue;
+        }
+        let added: Vec<&str> = now.iter().filter(|x| !was.iter().any(|w| w.0 == x.0)).map(|x| x.0.as_str()).collect();
+        let removed: Vec<&str> = was.iter().filter(|x| !now.iter().any(|n| n.0 == x.0)).map(|x| x.0.as_str()).collect();
+        let what = match (added.is_empty(), removed.is_empty()) {
+            (false, true) => format!("it makes `{}` skip {}", name, added.join(", ")),
+            (true, false) => format!("it makes `{}` run {} again", name, removed.join(", ")),
+            (true, true) => format!("it changes why `{}` skips a guardrail", name),
+            (false, false) => format!("it changes which guardrails `{}` skips", name),
+        };
+        out.push(format!("{} (only a person switches a guardrail off or on for an action)", what));
+    }
+    out
+}
+
 /// What a person does to a grade from the page or the CLI.
 #[derive(Debug, Clone)]
 pub enum GradeOp {

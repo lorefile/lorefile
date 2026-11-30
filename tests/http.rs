@@ -64,7 +64,9 @@ fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &st
 fn http_raw(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String, String) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let mut req = format!("{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {}\r\n", method, path, port, body.len());
+    // a test that names its own Host (DNS rebinding) sends that one instead
+    let host = if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("Host")) { String::new() } else { format!("Host: 127.0.0.1:{}\r\n", port) };
+    let mut req = format!("{} {} HTTP/1.1\r\n{}Connection: close\r\nContent-Length: {}\r\n", method, path, host, body.len());
     for (k, v) in headers { req.push_str(&format!("{}: {}\r\n", k, v)); }
     req.push_str("\r\n");
     req.push_str(body);
@@ -431,7 +433,8 @@ fn the_bearer_header_and_the_login_cookie_both_open_it() {
     assert_eq!(status, 200, "the page itself, once signed in");
     assert!(body.contains("renderSettings"));
     let (_, _, body) = http(srv.port, "GET", "/api/auth", &[("Cookie", &cookie)], "");
-    assert_eq!(j(&body)["token"], TOKEN, "the page shows it masked in Settings, with a copy button");
+    assert_eq!(j(&body)["signed_in"], true, "{}", body);
+    assert!(j(&body).get("token").is_none() && !body.contains(TOKEN), "a read any script on the page makes never carries the token: {}", body);
 
     // the link the terminal printed: cookie set, token out of the address bar
     let (status, head, _) = http_raw(srv.port, "GET", &format!("/s/supply-chain/?token={}", TOKEN), &[], "");
@@ -449,6 +452,38 @@ fn the_bearer_header_and_the_login_cookie_both_open_it() {
     let (status, head, _) = http_raw(srv.port, "POST", "/api/logout", &[JSON, ("Cookie", &cookie)], "{}");
     assert_eq!(status, 200);
     assert!(head.contains("Max-Age=0") && cookie_from(&head) == format!("lorefile-{}=", srv.port), "{}", head);
+}
+
+#[test]
+fn the_token_comes_only_from_an_explicit_reveal_with_the_page_header() {
+    let srv = start_with(7401, &["--no-examples", "--token", TOKEN]);
+    let cookie = format!("lorefile-{}={}", srv.port, TOKEN);
+    let origin = format!("http://127.0.0.1:{}", srv.port);
+    // GET /api/auth says whether this browser is signed in, never the token
+    let (_, _, body) = http(srv.port, "GET", "/api/auth", &[("Cookie", &cookie)], "");
+    assert!(!body.contains(TOKEN), "{}", body);
+    // the reveal: POST only, signed in, with the page's header and a matching Origin
+    let (status, _, body) = http(srv.port, "GET", "/api/auth/reveal", &[("Cookie", &cookie)], "");
+    assert!(status == 405 && !body.contains(TOKEN), "{} {}", status, body);
+    let (status, _, body) = http(srv.port, "POST", "/api/auth/reveal", &[JSON, PAGE], "{}");
+    assert!(status == 401 && !body.contains(TOKEN), "not signed in: {} {}", status, body);
+    let (status, _, body) = http(srv.port, "POST", "/api/auth/reveal", &[JSON, ("Cookie", &cookie)], "{}");
+    assert!(status == 403 && !body.contains(TOKEN), "no page header: {} {}", status, body);
+    let (status, _, body) = http(srv.port, "POST", "/api/auth/reveal", &[JSON, PAGE, ("Cookie", &cookie), ("Origin", "https://evil.example")], "{}");
+    assert!(status == 403 && !body.contains(TOKEN), "another site: {} {}", status, body);
+    let (status, head, body) = http(srv.port, "POST", "/api/auth/reveal", &[JSON, ("X-Lorefile", "page"), ("Cookie", &cookie), ("Origin", &origin)], "{}");
+    assert_eq!(status, 200, "{}", body);
+    assert_eq!(j(&body)["token"], TOKEN, "the person pressed Show the token: {}", body);
+    assert!(head.contains("cache-control: no-store"), "{}", head);
+    // the page asks for it only from the Show the token button
+    let page = include_str!("../src/ui/index.html");
+    assert!(!page.contains("AUTH.token") && page.matches("/api/auth/reveal").count() == 1, "one caller: showToken()");
+    // with --no-auth there is no token to give
+    drop(srv);
+    let open = start_with(7402, &["--no-examples", "--no-auth"]);
+    let (status, _, body) = http(open.port, "POST", "/api/auth/reveal", &[JSON, PAGE], "{}");
+    assert_eq!(status, 200, "{}", body);
+    assert_eq!((j(&body)["required"].as_bool(), j(&body)["token"].is_null()), (Some(false), true), "{}", body);
 }
 
 #[test]
@@ -487,6 +522,51 @@ fn no_auth_keeps_the_old_behaviour_and_is_refused_on_an_open_address() {
         .output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--i-know"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn with_no_login_only_this_machines_names_and_allowed_hosts_reach_it() {
+    // S3, DNS rebinding: a page on evil.example whose name now points at 127.0.0.1 is the same
+    // origin as itself, so it sends Host and Origin evil.example. With no token, that is refused.
+    let srv = start_with(7404, &["--no-examples", "--no-auth"]);
+    let port = srv.port;
+    let evil = format!("evil.example:{}", port);
+    let (status, _, body) = http(port, "GET", "/api/summary", &[("Host", &evil)], "");
+    assert!(status == 403 && body.contains("--allow-host evil.example") && !body.contains("\"manifest\""), "{} {}", status, body);
+    let (status, head, body) = http(port, "GET", "/", &[("Host", &evil)], "");
+    assert!(status == 403 && head.contains("text/plain") && !body.contains("renderSettings"), "{} {}", status, body);
+    let edit = r#"{"op":"set_type_description","type":"Supplier","text":"rebound"}"#;
+    let (status, _, body) = http(port, "POST", "/api/patch", &[JSON, PAGE, ("Host", &evil), ("Origin", &format!("http://{}", evil))], edit);
+    assert_eq!(status, 403, "{}", body);
+    assert!(!fs::read_to_string(srv.dir.join("types/supplier.yaml")).unwrap().contains("rebound"), "nothing written");
+    let (status, _, body) = http(port, "POST", "/mcp", &[JSON, ("Host", &evil)], r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    assert_eq!(status, 403, "{}", body);
+    // the health check answers anyone
+    assert_eq!(http(port, "GET", "/healthz", &[("Host", &evil)], "").0, 200);
+    // this machine's own names pass, with or without the port
+    for h in [format!("127.0.0.1:{}", port), format!("localhost:{}", port), "LOCALHOST".to_string(), format!("app.localhost:{}", port), format!("[::1]:{}", port), format!("127.0.0.2:{}", port)] {
+        let (status, _, body) = http(port, "GET", "/api/summary", &[("Host", &h)], "");
+        assert_eq!(status, 200, "{}: {}", h, body);
+    }
+    // a name that ends like localhost but is not one is refused
+    let (status, _, _) = http(port, "GET", "/api/summary", &[("Host", "localhost.evil.example")], "");
+    assert_eq!(status, 403);
+    drop(srv);
+    // --allow-host: the name a proxy or Docker sends
+    let srv = start_with(7405, &["--no-examples", "--no-auth", "--allow-host", "Lore.Example", "--allow-host", "http://10.0.0.7:8080/"]);
+    for h in ["lore.example", "lore.example:443", "10.0.0.7:7405"] {
+        let (status, _, body) = http(srv.port, "GET", "/api/summary", &[("Host", h)], "");
+        assert_eq!(status, 200, "{}: {}", h, body);
+    }
+    let (status, _, _) = http(srv.port, "GET", "/api/summary", &[("Host", "other.example")], "");
+    assert_eq!(status, 403);
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["serve", "--dir", srv.dir.to_str().unwrap(), "--port", "7406", "--no-examples", "--no-auth", "--allow-host", "bad name/x"]).output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("--allow-host"), "{}", String::from_utf8_lossy(&out.stderr));
+    drop(srv);
+    // with a login the token is the lock: a proxy's name needs no flag
+    let srv = start_with(7406, &["--no-examples", "--token", TOKEN]);
+    let (status, _, body) = http(srv.port, "GET", "/api/summary", &[("Host", "lore.example"), ("Authorization", &format!("Bearer {}", TOKEN))], "");
+    assert_eq!(status, 200, "{}", body);
 }
 
 /// Start a server with stderr captured, and return it with the lines it printed up to `Edit`.

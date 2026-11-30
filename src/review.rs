@@ -300,7 +300,7 @@ fn field_json(op: &str, name: &str, p: &Property) -> Json {
 
 fn binding_words(ont: &Ontology, t: &TypeDef) -> Option<String> {
     let s = t.source.as_ref()?;
-    let kind = ont.sources.get(&s.connection).map(|x| words::source_sentence(&x.kind, x.server.as_deref())).unwrap_or_else(|| "a source that is not declared".into());
+    let kind = ont.sources.get(&s.connection).map(|x| words::source_sentence(&x.kind, crate::sources::masked(&x.server).as_deref())).unwrap_or_else(|| "a source that is not declared".into());
     let what = if !s.tool.is_empty() { format!("tool {}", s.tool) } else { s.table.clone() };
     Some(format!("rows come from {} ({}){}", s.connection, kind, if what.is_empty() { String::new() } else { format!(", {}", what) }))
 }
@@ -635,16 +635,22 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
 
     // --- sources ---
     for s in after.sources.values() {
-        let sentence = words::source_sentence(&s.kind, s.server.as_deref());
+        let sentence = words::source_sentence(&s.kind, crate::sources::masked(&s.server).as_deref());
         match before.sources.get(&s.connection) {
             None => out.push(json!({ "kind": "source", "op": "add", "name": s.connection, "label": s.connection, "sentence": sentence, "description": s.description })),
             Some(b) if same(b, s) => {}
             Some(b) => {
                 let mut diffs = Vec::new();
-                diffs.extend(diff_text("kind", &words::source_sentence(&b.kind, b.server.as_deref()), &sentence));
+                diffs.extend(diff_text("kind", &words::source_sentence(&b.kind, crate::sources::masked(&b.server).as_deref()), &sentence));
                 diffs.extend(diff_text("description", &b.description, &s.description));
-                diffs.extend(diff_text("path", b.path.as_deref().unwrap_or(""), s.path.as_deref().unwrap_or("")));
-                diffs.extend(diff_text("server", b.server.as_deref().unwrap_or(""), s.server.as_deref().unwrap_or("")));
+                // a password in either is masked on both sides, so a review never shows one
+                diffs.extend(diff_text("path", &crate::sources::masked(&b.path).unwrap_or_default(), &crate::sources::masked(&s.path).unwrap_or_default()));
+                diffs.extend(diff_text("server", &crate::sources::masked(&b.server).unwrap_or_default(), &crate::sources::masked(&s.server).unwrap_or_default()));
+                for (what, x, y) in [("path", &b.path, &s.path), ("server", &b.server, &s.server)] {
+                    if x != y && crate::sources::masked(x) == crate::sources::masked(y) {
+                        diffs.push(json!({ "what": what, "before": "a password (not shown)", "after": "another password (not shown)" }));
+                    }
+                }
                 diffs.extend(diff_text("owner", b.owner.as_deref().unwrap_or(""), s.owner.as_deref().unwrap_or("")));
                 diffs.extend(diff_text("authority", b.authority.as_deref().unwrap_or(""), s.authority.as_deref().unwrap_or("")));
                 diffs.extend(diff_text("sensitivity", b.sensitivity.as_deref().unwrap_or(""), s.sensitivity.as_deref().unwrap_or("")));
@@ -1485,7 +1491,8 @@ pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json 
         if lost > 0 {
             notes.push(json!({ "kind": "comments", "text": format!("{} would lose {} (Lorefile rewrites these files and does not keep comments yet).", f, plural(lost, "comment")) }));
         }
-        files_out.push(json!({ "file": f, "summaries": summaries.get(f).map(|s| s.split("; ").map(|x| x.to_string()).collect::<Vec<_>>()).unwrap_or_default(), "before": base, "after": t, "comments_lost": lost }));
+        // shown as a diff: an address's password is masked on both sides (S5)
+        files_out.push(json!({ "file": f, "summaries": summaries.get(f).map(|s| s.split("; ").map(|x| x.to_string()).collect::<Vec<_>>()).unwrap_or_default(), "before": crate::sources::mask_text(&base), "after": crate::sources::mask_text(t), "comments_lost": lost }));
     }
     j["files"] = json!(files_out);
     if p.status == "pending" && !after_files.is_empty() {
@@ -1557,9 +1564,9 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 58] = [
-    "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130",
+const CODES: [&str; 60] = [
+    "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W132",
 ];
 
 /// An error remembered at Accept, as the diagnostic it was.

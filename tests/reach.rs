@@ -383,6 +383,9 @@ fn the_coverage_lists_are_the_same_on_the_page_and_over_mcp() {
 
 #[test]
 fn a_person_or_an_agent_adds_and_removes_a_skip_with_an_op() {
+    // B2: an agent never switches a guardrail off (or back on) for an action by itself. Its
+    // `add_skip`, `remove_skip`, or any change that alters `skips:`, waits for a person even on an
+    // --allow-edit server; a person's own edit from the page is written as before.
     let sp = Space::new("op", BAGS);
     sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 2\ndomains:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n");
     let r = mcp(
@@ -394,26 +397,96 @@ fn a_person_or_an_agent_adds_and_removes_a_skip_with_an_op() {
             ("propose_patch", json!({ "op": "add_skip", "action": "offload_bag", "id": "BAG-001" })),
             ("propose_patch", json!({ "op": "add_skip", "action": "offload_bag", "id": "STD-001", "reason": "no stand" })),
             ("propose_patch", json!({ "op": "add_skip", "action": "offload_bag", "id": "LNK-001", "reason": "it removes the link" })),
+            ("propose_patch", json!({ "ops": [{ "op": "set_type_description", "type": "Gate", "text": "A door to an aircraft, numbered." }, { "op": "add_skip", "action": "offload_bag", "id": "BAG-001", "reason": "offloading happens before screening" }] })),
         ],
     );
     assert_eq!(r[0]["result"]["isError"], true, "a field it does not read is refused: {}", text(&r[0]));
     assert!(text(&r[1]).contains("offload_bag skips BAG-001: offloading happens before screening"), "{}", text(&r[1]));
+    assert!(text(&r[1]).contains("queued as p-") && text(&r[1]).contains("only a person switches a guardrail off or on"), "an agent's skip waits for a person: {}", text(&r[1]));
     assert!(text(&r[2]).contains("reason") && r[2]["result"]["isError"] == true, "no reason, no skip: {}", text(&r[2]));
     assert!(text(&r[3]).contains("would not run STD-001 anyway") && r[3]["result"]["isError"] == true, "{}", text(&r[3]));
     assert!(text(&r[4]).contains("removes the link") && r[4]["result"]["isError"] == true, "{}", text(&r[4]));
+    assert!(text(&r[5]).contains("queued as p-"), "a batch with a skip in it waits as a whole: {}", text(&r[5]));
+    assert!(!sp.read("actions/offload_bag.yaml").contains("skips"), "nothing written: {}", sp.read("actions/offload_bag.yaml"));
+    assert!(!sp.read("types/gate.yaml").contains("numbered"), "nor the batch's other op");
+    let (v, _, failed, _) = check(&sp.0, "offload_bag", &["bag=B2", "flight=F1"]);
+    assert_eq!((v.as_str(), failed), ("fail", vec!["BAG-001".to_string()]), "the guardrail still runs");
+    // the same skip written as a whole file through propose_change waits too
+    let skipped = "action: offload_bag\ndescription: Take a bag off its flight.\ninputs: { bag: Bag, flight: Flight }\neffects:\n  - remove: { relationship: departs_on, from: bag, to: flight }\nskips:\n  - { id: BAG-001, reason: offloading happens before screening }\n";
+    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 3\ndomains:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n");
+    let escaped = skipped.replace("skips:", "\"\\x73kips\":");
+    let r = mcp(&sp.0, true, &[("propose_change", json!({ "file": "actions/offload_bag.yaml", "content": skipped, "reason": "r" })), ("propose_change", json!({ "file": "actions/offload_bag.yaml", "content": escaped, "reason": "r" }))]);
+    assert!(text(&r[0]).contains("queued as p-") && text(&r[0]).contains("it makes `offload_bag` skip BAG-001"), "{}", text(&r[0]));
+    assert!(text(&r[1]).contains("queued as p-"), "a key spelled with an escape is still `skips`: {}", text(&r[1]));
+    assert!(!sp.read("actions/offload_bag.yaml").contains("skips"));
+    // an agent's other edits are still written straight away
+    let r = mcp(&sp.0, true, &[("propose_patch", json!({ "op": "set_type_description", "type": "Gate", "text": "A door to an aircraft, numbered." }))]);
+    assert!(text(&r[0]).contains("written to types/gate.yaml"), "{}", text(&r[0]));
+
+    // a person adds it from the page: written, as before
+    let port = 7403;
+    let _srv = serve_edit(&sp.0, port);
+    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 2\ndomains:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n");
+    let w = post(port, "/api/patch", &json!({ "op": "add_skip", "action": "offload_bag", "id": "BAG-001", "reason": "offloading happens before screening" }));
+    assert_eq!(w["written"], true, "{}", w);
     let file = sp.read("actions/offload_bag.yaml");
     assert!(file.contains("skips:") && file.contains("id: BAG-001") && file.contains("reason: offloading happens before screening"), "{}", file);
     assert!(sp.read("ontology.yaml").contains("format: 3"), "a skip needs format 3, written in the same save");
     let (v, _, _, j) = check(&sp.0, "offload_bag", &["bag=B2", "flight=F1"]);
     assert_eq!(v, "pass", "{}", j);
     assert!(diags(&sp.0).iter().all(|d| d["level"] != "error"), "{:?}", diags(&sp.0));
-    // and back
-    let r = mcp(&sp.0, true, &[("propose_patch", json!({ "op": "remove_skip", "action": "offload_bag", "id": "BAG-001", "reason": "screening runs first after all" })), ("propose_patch", json!({ "op": "remove_skip", "action": "offload_bag", "id": "BAG-001", "reason": "again" }))]);
-    assert!(text(&r[0]).contains("offload_bag runs BAG-001 again"), "{}", text(&r[0]));
-    assert!(r[1]["result"]["isError"] == true && text(&r[1]).contains("skips no `BAG-001`"), "{}", text(&r[1]));
+    // the agent's remove_skip, and a rewrite that drops `skips:` or changes its reason, wait
+    let dropped = "action: offload_bag\ndescription: Take a bag off its flight.\ninputs: { bag: Bag, flight: Flight }\neffects:\n  - remove: { relationship: departs_on, from: bag, to: flight }\n";
+    let reworded = format!("{}skips:\n  - {{ id: BAG-001, reason: another reason }}\n", dropped);
+    let r = mcp(
+        &sp.0,
+        true,
+        &[
+            ("propose_patch", json!({ "op": "remove_skip", "action": "offload_bag", "id": "BAG-001", "reason": "screening runs first after all" })),
+            ("propose_change", json!({ "file": "actions/offload_bag.yaml", "content": dropped, "reason": "tidy" })),
+            ("propose_change", json!({ "file": "actions/offload_bag.yaml", "content": reworded, "reason": "tidy" })),
+        ],
+    );
+    assert!(text(&r[0]).contains("offload_bag runs BAG-001 again") && text(&r[0]).contains("it makes `offload_bag` run BAG-001 again") && text(&r[0]).contains("queued as p-"), "{}", text(&r[0]));
+    assert!(text(&r[1]).contains("queued as p-"), "{}", text(&r[1]));
+    assert!(text(&r[2]).contains("it changes why `offload_bag` skips a guardrail") && text(&r[2]).contains("queued as p-"), "{}", text(&r[2]));
+    assert!(sp.read("actions/offload_bag.yaml").contains("reason: offloading happens before screening"), "{}", sp.read("actions/offload_bag.yaml"));
+    // and the person takes it back
+    let w = post(port, "/api/patch", &json!({ "op": "remove_skip", "action": "offload_bag", "id": "BAG-001", "reason": "screening runs first after all" }));
+    assert_eq!(w["written"], true, "{}", w);
+    let w = post(port, "/api/patch", &json!({ "op": "remove_skip", "action": "offload_bag", "id": "BAG-001", "reason": "again" }));
+    assert!(w["written"] != true && w.to_string().contains("skips no `BAG-001`"), "{}", w);
     assert!(!sp.read("actions/offload_bag.yaml").contains("skips"), "{}", sp.read("actions/offload_bag.yaml"));
     let (v, _, failed, _) = check(&sp.0, "offload_bag", &["bag=B2", "flight=F1"]);
     assert_eq!((v.as_str(), failed), ("fail", vec!["BAG-001".to_string()]));
+}
+
+/// A server that writes (`--allow-edit`), with no login and no history, for a person's edits.
+fn serve_edit(dir: &Path, port: u16) -> Server {
+    let child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
+        .args(["serve", "--no-examples", "--no-auth", "--allow-edit", "--no-history", "--host", "127.0.0.1", "--port", &port.to_string(), "--dir"])
+        .arg(dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Server(child)
+}
+
+/// A write as a person's script makes it: the page's header, a JSON body.
+fn post(port: u16, path: &str, body: &Json) -> Json {
+    let body = body.to_string();
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    write!(s, "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nAccept-Encoding: identity\r\nX-Lorefile: write\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", path, port, body.len(), body).unwrap();
+    let mut raw = Vec::new();
+    let _ = s.read_to_end(&mut raw);
+    let at = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(raw.len());
+    serde_json::from_slice(raw.get(at + 4..).unwrap_or(&[])).unwrap_or(Json::Null)
 }
 
 #[test]

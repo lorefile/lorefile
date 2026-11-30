@@ -83,6 +83,23 @@ fn local_file(ont: &Ontology, src: &crate::schema::SourceDef, table: &str) -> Op
     }
 }
 
+/// A file a binding names outside the space's folder and every `--data-dir` (W132): where it
+/// really is. It is never read, so W106 is not said about it as well.
+fn outside(ont: &Ontology, path: &std::path::Path) -> Option<std::path::PathBuf> {
+    match crate::sources::fence(&ont.root, path) {
+        Err(crate::sources::Unfenced::Outside(real)) => Some(real),
+        _ => None,
+    }
+}
+
+/// A binding's `key:` that is neither one of its entity's fields nor a column its `columns:` reads
+/// a field from (E029): it names where the key is, and the copied query puts it there as a name.
+fn key_not_a_field(t: &crate::schema::TypeDef, b: &crate::schema::TypeSource) -> bool {
+    let k = b.key.trim();
+    // as the readers match a column: case aside (`ORDER_ID` is the column of `order_id`)
+    !k.is_empty() && !t.properties.keys().any(|p| p.eq_ignore_ascii_case(k)) && !b.columns.values().any(|c| c.trim().eq_ignore_ascii_case(k))
+}
+
 /// What a name in a rule stands for: a row of a type, or a link (`edge`).
 enum Owner {
     Type(String),
@@ -253,8 +270,13 @@ pub fn validate(ont: &Ontology) -> Report {
                     } else if s.table.trim().is_empty() {
                         r.err_on("E012", &t.file, ("entity", &t.name), format!("type `{}` binds to `{}` but names no `table`", t.name, s.connection));
                     }
+                    if key_not_a_field(t, s) {
+                        r.err_on("E029", &t.file, ("entity", &t.name), format!("type `{}`'s binding names `key: {}`, which is neither one of its fields nor a column its `columns:` reads one from: name the key field, or its column", t.name, s.key.trim()));
+                    }
                     if let Some(path) = local_file(ont, src, &s.table) {
-                        if !path.exists() {
+                        if let Some(real) = outside(ont, &path) {
+                            r.warn_on("W132", &t.file, ("entity", &t.name), format!("type `{}`: {}", t.name, crate::sources::outside_words(&src.connection, &real)));
+                        } else if !path.exists() {
                             r.warn_on("W106", &t.file, ("entity", &t.name), format!("type `{}`: {} file not found at {}", t.name, src.kind, path.display()));
                         }
                     }
@@ -276,8 +298,13 @@ pub fn validate(ont: &Ontology) -> Report {
                     } else if s.table.trim().is_empty() {
                         r.err_on("E012", &t.file, ("entity", &t.name), format!("type `{}`'s sample uses `{}` but names no `table`", t.name, s.connection));
                     }
+                    if key_not_a_field(t, s) {
+                        r.err_on("E029", &t.file, ("entity", &t.name), format!("type `{}`'s sample names `key: {}`, which is neither one of its fields nor a column its `columns:` reads one from: name the key field, or its column", t.name, s.key.trim()));
+                    }
                     if let Some(path) = local_file(ont, src, &s.table) {
-                        if !path.exists() {
+                        if let Some(real) = outside(ont, &path) {
+                            r.warn_on("W132", &t.file, ("entity", &t.name), format!("type `{}`'s sample: {}", t.name, crate::sources::outside_words(&src.connection, &real)));
+                        } else if !path.exists() {
                             r.warn_on("W106", &t.file, ("entity", &t.name), format!("type `{}`: sample {} file not found at {}", t.name, src.kind, path.display()));
                         }
                     }
@@ -331,7 +358,9 @@ pub fn validate(ont: &Ontology) -> Report {
                 None => r.err_on("E008", &rel.file, ("entity", &rel.from), format!("relationship `{}` uses unknown connection `{}`", rel.name, s.connection)),
                 Some(src) => {
                     if let Some(path) = local_file(ont, src, &s.table) {
-                        if !path.exists() {
+                        if let Some(real) = outside(ont, &path) {
+                            r.warn_on("W132", &rel.file, ("entity", &rel.from), format!("relationship `{}`: {}", rel.name, crate::sources::outside_words(&src.connection, &real)));
+                        } else if !path.exists() {
                             r.warn_on("W106", &rel.file, ("entity", &rel.from), format!("relationship `{}`: {} file not found at {}", rel.name, src.kind, path.display()));
                         }
                     }

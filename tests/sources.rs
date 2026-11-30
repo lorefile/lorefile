@@ -531,3 +531,164 @@ fn saying_who_owns_a_source_keeps_the_grades_of_what_reads_it() {
     sp.write("sources/files.yaml", &sp.read("sources/files.yaml").replace("path: data", "path: other"));
     assert!(!coded(&sp.0, "W113").is_empty(), "a source pointed elsewhere is another binding");
 }
+
+/// The CLI with extra arguments before `--json --no-examples --dir`: (ok, stdout, stderr).
+fn cli_with(dir: &Path, args: &[&str]) -> (bool, String, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(args).args(["--json", "--no-examples", "--dir"]).arg(dir).output().unwrap();
+    (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+}
+
+#[test]
+fn a_file_source_reads_only_inside_its_space_unless_lorefile_is_started_with_data_dir() {
+    // S2: a source's `path` once let DuckDB into any folder it named (`path: /etc`, and then any SQL
+    // could read /etc/hosts; on Docker, /proc/self/environ holds the token). Now a file outside the
+    // space is never read, `validate` says so (W132), and only the person running Lorefile lets a
+    // folder in, with --data-dir.
+    let elsewhere = Space::new("elsewhere", &[("rows.csv", "id,total\nR1,5\nR2,7\n"), ("secret.txt", "a token\n")]);
+    let real = fs::canonicalize(&elsewhere.0).unwrap();
+    let sp = Space::new("fence", &[
+        ("ontology.yaml", "name: fence\nversion: 0.1.0\n"),
+        ("sources/far.yaml", &format!("connection: far\nkind: csv\npath: '{}'\ndescription: Files kept elsewhere.\n", real.display())),
+        ("sources/up.yaml", &format!("connection: up\nkind: csv\npath: '../{}'\ndescription: The same, by climbing.\n", elsewhere.0.file_name().unwrap().to_string_lossy())),
+        ("sources/etc.yaml", "connection: etc\nkind: csv\npath: /etc\ndescription: A folder with no such file.\n"),
+        ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Our own.\n"),
+        ("data/own.csv", "id\nO1\n"),
+        ("types/far.yaml", "type: Far\ndescription: Rows kept elsewhere.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  total: { type: number, description: The total. }\nsource: { connection: far, table: rows, key: id }\n"),
+        ("types/up.yaml", "type: Up\ndescription: The same rows.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: up, table: rows, key: id }\n"),
+        ("types/ghost.yaml", "type: Ghost\ndescription: Nothing.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: etc, table: nothing_here, key: id }\n"),
+        ("types/own.yaml", "type: Own\ndescription: Ours.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: own, key: id }\n"),
+    ]);
+    // validate: W132 for each, and no "file not found" (W106) for a file it will never read
+    let w = coded(&sp.0, "W132");
+    assert_eq!(w.len(), 3, "{:?}", w);
+    assert!(w.iter().all(|m| m.contains("outside the space's folder") && m.contains("--data-dir")), "{:?}", w);
+    assert!(coded(&sp.0, "W106").is_empty(), "{:?}", coded(&sp.0, "W106"));
+    // the rows are not read, and the answer says why
+    let (ok, _, err) = cli_with(&sp.0, &["instances", "Far"]);
+    assert!(!ok && err.contains("outside the space's folder"), "{}", err);
+    let wi = cli(&sp.0, &["where", "Far"]);
+    assert!(wi["hint"].as_str().unwrap_or("").contains("outside the space's folder"), "{}", wi);
+    let own = cli(&sp.0, &["instances", "Own"]);
+    assert_eq!(own["rows"].as_array().map(|a| a.len()), Some(1), "its own files still read: {}", own);
+    if cfg!(feature = "duckdb") {
+        for f in [real.join("secret.txt"), PathBuf::from("/etc/hosts")] {
+            let (ok, out, err) = cli_with(&sp.0, &["query", &format!("select * from read_text('{}')", f.display())]);
+            assert!(!ok && !out.contains("a token") && !out.contains("localhost"), "{}: {}{}", f.display(), out, err);
+        }
+        let (_, out, err) = cli_with(&sp.0, &["tables"]);
+        assert!(format!("{}{}", out, err).contains("outside the space's folder"), "tables says why: {}{}", out, err);
+    }
+    // --data-dir: the person running Lorefile lets that one folder in
+    let dd = real.to_str().unwrap();
+    let (ok, out, err) = cli_with(&sp.0, &["instances", "Far", "--data-dir", dd]);
+    assert!(ok && out.contains("R2"), "{}{}", out, err);
+    let (_, out, _) = cli_with(&sp.0, &["validate", "--data-dir", dd]);
+    let still: Vec<String> = serde_json::from_str::<Json>(&out).unwrap()["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "W132").map(|d| d["message"].as_str().unwrap().to_string()).collect();
+    assert!(still.len() == 1 && still[0].contains("source `etc`"), "only /etc is still outside: {:?}", still);
+    if cfg!(feature = "duckdb") {
+        let (ok, out, err) = cli_with(&sp.0, &["query", "select sum(total) as t from Far", "--data-dir", dd]);
+        assert!(ok && out.contains("12"), "{}{}", out, err);
+        let (ok, out, _) = cli_with(&sp.0, &["query", "select * from read_text('/etc/hosts')", "--data-dir", dd]);
+        assert!(!ok && !out.contains("localhost"), "--data-dir lets in that folder only");
+    }
+    // a --data-dir that is not there is refused before anything runs
+    let (ok, _, err) = cli_with(&sp.0, &["validate", "--data-dir", "/no/such/folder/anywhere"]);
+    assert!(!ok && err.contains("--data-dir"), "{}", err);
+    // an agent cannot open the door from YAML: there is no such key
+    let r = mcp(&sp.0, false, &[("propose_patch", json!({ "op": "add_source", "connection": "x", "kind": "csv", "path": "/etc", "data_dir": "/etc", "reason": "r" }))]);
+    assert_eq!(r[0]["result"]["isError"], true, "{}", text(&r[0]));
+}
+
+#[test]
+fn a_bindings_key_is_one_of_its_fields_and_the_copied_query_takes_a_safe_placeholder() {
+    // S4: the recipe an agent copies once put the raw key after `:`, so SQL could ride along
+    let sp = Space::new("key", &[
+        ("ontology.yaml", "name: key\nversion: 0.1.0\n"),
+        ("sources/wh.yaml", "connection: wh\nkind: postgres\ndescription: The warehouse.\n"),
+        ("types/order.yaml", "type: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: orders, key: \"order_id = 1; drop table orders; --\" }\n"),
+        ("types/line.yaml", "type: Line\ndescription: One line.\nproperties:\n  Line_ID: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: lines, key: Line_ID }\n"),
+        // the key named by its column (`columns:`), or by the field in another case: both fine
+        ("types/quote.yaml", "type: Quote\ndescription: One quote.\nproperties:\n  quote_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: quotes, key: QUOTE_NO, columns: { quote_id: QUOTE_NO } }\n"),
+        ("types/deal.yaml", "type: Deal\ndescription: One deal.\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: deals, key: DEAL_ID }\n"),
+        ("types/lost.yaml", "type: Lost\ndescription: A key that names nothing.\nproperties:\n  lost_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: lost, key: no_such_column }\n"),
+    ]);
+    let e = coded(&sp.0, "E029");
+    assert_eq!(e.len(), 2, "{:?}", e);
+    assert!(e.iter().any(|m| m.contains("`key: order_id = 1; drop table orders; --`, which is neither one of its fields nor a column")), "{:?}", e);
+    assert!(e.iter().any(|m| m.contains("type `Lost`")), "{:?}", e);
+    let w = cli(&sp.0, &["where", "Order"]);
+    let q = w["recipe"]["query"].as_str().unwrap_or("").to_string();
+    let placeholder = q.rsplit(':').next().unwrap_or("");
+    assert!(!placeholder.is_empty() && placeholder.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'), "{}", q);
+    assert!(!q.contains("; drop") || q.find("; drop") < q.find(" = :"), "nothing rides along after the placeholder: {}", q);
+    // a plain key keeps its name; one with capitals is lowered for the placeholder only
+    let w = cli(&sp.0, &["where", "Line"]);
+    assert_eq!(w["recipe"]["query"], "select * from lines where \"Line_ID\" = :line_id", "{}", w);
+}
+
+#[test]
+fn a_password_in_a_sources_server_or_path_is_masked_wherever_it_is_shown() {
+    // S5: `server` and `path` were shown whole; a password in them is masked everywhere they are
+    // shown, and validate says where one is (W130)
+    const SRV: &str = "Srv-Pa55word-x1";
+    const PTH: &str = "Path-Pa55word-y2";
+    const MCPW: &str = "Mcp-Pa55word-z3";
+    let sp = Space::new("mask", &[
+        ("ontology.yaml", "name: mask\nversion: 0.1.0\n"),
+        ("sources/pg.yaml", &format!("connection: pg\nkind: postgres\nserver: postgres://app:{}@db.example.com:5432/prod\ndescription: The warehouse.\n", SRV)),
+        ("sources/lake.yaml", &format!("connection: lake\nkind: s3\npath: s3://reader:{}@bucket/events\ndescription: The lake.\n", PTH)),
+        ("sources/crm.yaml", &format!("connection: crm\nkind: mcp\nserver: https://bot:{}@crm.example/mcp\ndescription: The CRM.\n", MCPW)),
+        ("types/order.yaml", "type: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\nsource: { connection: pg, table: orders, key: order_id }\n"),
+        ("types/event.yaml", "type: Event\ndescription: One event.\nproperties:\n  event_id: { type: string, key: true, description: The id. }\nsource: { connection: lake, table: events, key: event_id }\n"),
+        ("types/lead.yaml", "type: Lead\ndescription: A lead.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\nsource: { connection: crm, tool: list_leads, key: lead_id }\n"),
+    ]);
+    let hidden = |what: &str, s: &str| assert!(!s.contains(SRV) && !s.contains(PTH) && !s.contains(MCPW), "{} shows a password: {}", what, s);
+    let w = coded(&sp.0, "W130");
+    assert_eq!(w.len(), 3, "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("source `pg`: `server`")) && w.iter().any(|m| m.contains("source `lake`: `path`")), "{:?}", w);
+    for m in &w {
+        hidden("W130", m);
+    }
+    let d = cli(&sp.0, &["describe", "pg"]);
+    assert_eq!(d["server"], "postgres://app:***@db.example.com:5432/prod", "{}", d);
+    assert_eq!(cli(&sp.0, &["describe", "lake"])["path"], "s3://reader:***@bucket/events");
+    // the page, the API, the exports
+    let _srv = serve(&sp.0, 7407, &["--allow-edit", "--no-history"]);
+    for path in ["/api/summary", "/api/list?kind=source&limit=100", "/api/describe?name=pg", "/api/describe?name=lake", "/api/describe?name=crm", "/api/where?name=Order", "/api/where?name=Event", "/api/where?name=Lead", "/api/tables", "/api/plane", "/api/export?format=ossie", "/api/export?format=turtle", "/api/export?format=jsonld"] {
+        let (status, body) = http(7407, "GET", path, None);
+        assert!(status == 200 || (status == 400 && path.contains("format=")), "{} {}", path, status);
+        hidden(path, &body);
+    }
+    let (_, q) = http(7407, "POST", "/api/query", Some(&json!({ "sql": "select connection, server, path from sources" })));
+    hidden("SQL sources", &q);
+    if !q.contains("without the `duckdb` feature") {
+        assert!(q.contains("app:***@db.example.com"), "{}", q);
+    }
+    // MCP and the CLI
+    let r = mcp(&sp.0, false, &[
+        ("summary", json!({})),
+        ("describe", json!({ "name": "pg" })),
+        ("describe", json!({ "name": "crm" })),
+        ("where_is", json!({ "type": "Lead" })),
+        ("where_is", json!({ "type": "Event" })),
+        ("list", json!({ "kind": "source" })),
+        ("query", json!({ "sql": "select * from sources" })),
+    ]);
+    for reply in &r {
+        hidden("MCP", &reply.to_string());
+    }
+    for args in [vec!["describe", "pg"], vec!["summary"], vec!["validate"], vec!["export", "--ossie"], vec!["export", "--rdf"]] {
+        let mut a: Vec<&str> = args.clone();
+        a.extend(["--no-examples", "--dir", sp.0.to_str().unwrap()]);
+        let (_, out, err) = run(&a);
+        hidden(&format!("{:?}", args), &(out + &err));
+    }
+    // a review of an agent's change to the server shows neither the old password nor the new one
+    let next = format!("connection: pg\nkind: postgres\nserver: postgres://app:{}-new@db2.example.com:5432/prod\ndescription: The warehouse.\n", SRV);
+    let r = mcp(&sp.0, false, &[("propose_change", json!({ "file": "sources/pg.yaml", "content": next, "reason": "moved" }))]);
+    let id = text(&r[0]).split("queued for review as ").nth(1).and_then(|t| t.split([':', ' ', ',']).next()).map(|s| s.to_string()).unwrap_or_else(|| panic!("{}", text(&r[0])));
+    let (status, review) = http(7407, "GET", &format!("/api/proposals/{}/review", id), None);
+    assert_eq!(status, 200, "{}", review);
+    hidden("the review", &review);
+    assert!(review.contains("db2.example.com") && review.contains("app:***@db2.example.com"), "the change itself is shown: {}", review);
+}

@@ -236,6 +236,22 @@ fn sql_table(t: &str) -> String {
     t.split('.').map(sql_ident).collect::<Vec<_>>().join(".")
 }
 
+/// A key as the `:name` placeholder of a copied query: lower-case letters, digits and `_` only, so
+/// nothing a binding's `key:` holds rides along into the SQL an agent runs (`order_id` stays
+/// `order_id`; `id; drop table x` becomes `id_drop_table_x`). A key that is not a field is E029.
+fn placeholder(key: &str) -> String {
+    let mut out = String::new();
+    for c in key.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
+            out.push(c);
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    let out = out.trim_matches('_').to_string();
+    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) { format!("key_{}", out).trim_end_matches('_').to_string() } else { out }
+}
+
 /// The query that opens an entity's rows in Data & SQL: its view (named after it, quoted), 20 rows.
 /// `None` when it can have no view (an ontology table's name) or SQL is not in this build.
 pub fn view_query(entity: &str) -> Option<String> {
@@ -253,7 +269,7 @@ pub fn agent_recipe(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
     let kind = src.map(|s| s.kind.to_ascii_lowercase()).unwrap_or_else(|| "unknown".into());
     let key = if b.key.is_empty() { t.key_property().unwrap_or_default() } else { b.key.clone() };
     if kind == "mcp" || !b.tool.is_empty() {
-        let server = src.and_then(|s| s.server.clone()).unwrap_or_default();
+        let server = src.and_then(|s| crate::sources::masked(&s.server)).unwrap_or_default();
         let params = serde_json::to_string(&b.params).unwrap_or_else(|_| "{}".into());
         return json!({
             "how": "call", "connection": b.connection, "server": server, "tool": b.tool, "params": b.params, "key": key,
@@ -267,7 +283,7 @@ pub fn agent_recipe(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
     let at = format!("{}.{}", b.connection, b.table);
     let keyed = if key.is_empty() { String::new() } else { format!(" (key {})", key) };
     if SQL_KINDS.contains(&kind.as_str()) {
-        let query = if key.is_empty() { format!("select * from {} limit 20", sql_table(&b.table)) } else { format!("select * from {} where {} = :{}", sql_table(&b.table), sql_ident(&key), key) };
+        let query = if key.is_empty() { format!("select * from {} limit 20", sql_table(&b.table)) } else { format!("select * from {} where {} = :{}", sql_table(&b.table), sql_ident(&key), placeholder(&key)) };
         return json!({
             "how": "query", "connection": b.connection, "kind": kind, "table": b.table, "key": key, "query": query,
             "words": format!("Query {}{} with your own {} connector; the ontology only holds the binding.", at, keyed, kind),
@@ -426,6 +442,18 @@ impl<'a> DataLayer<'a> {
         p
     }
 
+    /// The csv file a binding reads, where it really is, when it is inside the space's folder or
+    /// a `--data-dir` (`sources::fence`); one that is not there keeps its path, so opening it says
+    /// so as before. Outside, it is never opened, and the error says why and what to do.
+    fn readable_file(&self, src: &SourceDef, table: &str) -> Result<PathBuf> {
+        let p = self.file_path(src, table);
+        match crate::sources::fence(&self.ont.root, &p) {
+            Ok(f) => Ok(f.path),
+            Err(crate::sources::Unfenced::Missing) => Ok(p),
+            Err(crate::sources::Unfenced::Outside(real)) => Err(anyhow!("{}", crate::sources::outside_words(&src.connection, &real))),
+        }
+    }
+
     fn props_of(t: &TypeDef) -> IndexMap<String, Property> {
         t.properties.iter().map(|(k, v)| (k.clone(), v.normalize())).collect()
     }
@@ -506,7 +534,7 @@ impl<'a> DataLayer<'a> {
     }
 
     fn csv_rows(&self, src: &SourceDef, binding: &TypeSource, props: &IndexMap<String, Property>) -> Result<Vec<Record>> {
-        let path = self.file_path(src, &binding.table);
+        let path = self.readable_file(src, &binding.table)?;
         let mut rdr = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
             .flexible(true)
@@ -683,7 +711,7 @@ impl<'a> DataLayer<'a> {
         if !src.kind.eq_ignore_ascii_case("csv") {
             return Ok(vec![]);
         }
-        let path = self.file_path(src, &binding.table);
+        let path = self.readable_file(src, &binding.table)?;
         let mut rdr = csv::ReaderBuilder::new().trim(csv::Trim::All).flexible(true).from_path(&path)
             .with_context(|| format!("opening {}", path.display()))?;
         let headers: Vec<String> = rdr.headers()?.iter().map(|h| h.to_string()).collect();
@@ -770,7 +798,7 @@ impl<'a> DataLayer<'a> {
                 if !b.tool.is_empty() {
                     j["tool"] = json!(b.tool);
                     j["params"] = json!(b.params);
-                    if let Some(server) = src.and_then(|s| s.server.clone()) {
+                    if let Some(server) = src.and_then(|s| crate::sources::masked(&s.server)) {
                         j["server"] = json!(server);
                     }
                 }
@@ -786,7 +814,7 @@ impl<'a> DataLayer<'a> {
             let readable = ssrc.map(|s| s.kind.eq_ignore_ascii_case("csv") || duck_kind(&s.kind)).unwrap_or(false);
             sj["readable_here"] = json!(readable);
             if let Some(s) = ssrc.filter(|s| s.kind.eq_ignore_ascii_case("csv")) {
-                sj["path"] = json!(self.file_path(s, &sm.table).display().to_string());
+                sj["path"] = json!(crate::sources::mask_userinfo(&self.file_path(s, &sm.table).display().to_string()));
             }
             if readable {
                 sj["row_count"] = json!(self.instances(&t.name).map(|r| r.len()).unwrap_or(0));
@@ -823,7 +851,7 @@ impl<'a> DataLayer<'a> {
                         j["hint"] = json!(crate::learn::hint(&t.name, &b.table));
                         j["recipe"] = agent_recipe(self.ont, t, b);
                     } else if s.kind.eq_ignore_ascii_case("csv") {
-                        j["path"] = json!(self.file_path(s, &b.table).display().to_string());
+                        j["path"] = json!(crate::sources::mask_userinfo(&self.file_path(s, &b.table).display().to_string()));
                         j["readable_here"] = json!(true);
                         j["recipe"] = read_here_recipe(&t.name, false);
                         // a file that is not there, or does not read, says so instead of failing the answer
@@ -862,7 +890,7 @@ impl<'a> DataLayer<'a> {
                             }
                         }
                     } else if s.kind.eq_ignore_ascii_case("mcp") {
-                        let server = s.server.clone().unwrap_or_default();
+                        let server = crate::sources::masked(&s.server).unwrap_or_default();
                         j.as_object_mut().map(|o| o.remove("table"));
                         j["server"] = json!(server);
                         j["tool"] = json!(b.tool);
@@ -923,16 +951,17 @@ impl<'a> DataLayer<'a> {
             }
         }
         let csv = s.kind.eq_ignore_ascii_case("csv");
-        let rel = |p: &std::path::Path| p.strip_prefix(&self.ont.root).map(|r| r.display().to_string()).unwrap_or_else(|_| p.display().to_string());
+        // a file's path as the space names it: against the folder as given, or where it really is
+        let real_root = std::fs::canonicalize(&self.ont.root).unwrap_or_else(|_| self.ont.root.clone());
+        let rel = |p: &std::path::Path| p.strip_prefix(&self.ont.root).or_else(|_| p.strip_prefix(&real_root)).map(|r| r.display().to_string()).unwrap_or_else(|_| p.display().to_string());
         let (mut loaded, mut rows) = (0usize, 0u64);
         let mut missing: Vec<Json> = Vec::new();
         for (table, names) in &tables {
             let got: std::result::Result<u64, String> = if csv {
-                let path = self.file_path(s, table);
-                if !path.exists() {
-                    Err(format!("not found: {}", rel(&path)))
-                } else {
-                    csv::ReaderBuilder::new().flexible(true).from_path(&path).map_err(|e| e.to_string()).and_then(|mut r| r.records().try_fold(0u64, |n, x| x.map(|_| n + 1)).map_err(|e| format!("{} does not read as CSV: {}", rel(&path), e)))
+                match self.readable_file(s, table) {
+                    Err(e) => Err(e.to_string()),
+                    Ok(path) if !path.exists() => Err(format!("not found: {}", rel(&path))),
+                    Ok(path) => csv::ReaderBuilder::new().flexible(true).from_path(&path).map_err(|e| e.to_string()).and_then(|mut r| r.records().try_fold(0u64, |n, x| x.map(|_| n + 1)).map_err(|e| format!("{} does not read as CSV: {}", rel(&path), e))),
                 }
             } else {
                 self.duck_count(names)

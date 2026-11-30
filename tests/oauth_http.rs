@@ -721,7 +721,12 @@ fn claude_codes_header_still_works_with_oauth_on() {
 #[test]
 fn no_auth_and_a_short_token_leave_oauth_off() {
     let folder = Folder::new(7153);
+    // with no login, a tunnel's name is one more Host the server must be told it answers to (S3)
     let srv = start(&folder.0, 7153, &["--no-examples", "--no-auth"], &[]);
+    let r = http(srv.port, "POST", "/mcp", &with(&tunnel(OTTER), &[("Content-Type", "application/json")]), &json!({"jsonrpc":"2.0","id":1,"method":"ping"}).to_string());
+    assert!(r.status == 403 && r.json()["error"].as_str().unwrap_or("").contains("--allow-host quiet-otter.example"), "{} {:?}", r.status, r.json());
+    drop(srv);
+    let srv = start(&folder.0, 7153, &["--no-examples", "--no-auth", "--allow-host", OTTER], &[]);
     assert_eq!(get(srv.port, OTTER, "/.well-known/oauth-authorization-server").status, 404, "no OAuth routes, even over HTTPS");
     assert_eq!(get(srv.port, OTTER, "/.well-known/oauth-protected-resource/mcp").status, 404);
     let r = http(srv.port, "POST", "/mcp", &with(&tunnel(OTTER), &[("Content-Type", "application/json")]), &json!({"jsonrpc":"2.0","id":1,"method":"ping"}).to_string());

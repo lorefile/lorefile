@@ -146,7 +146,7 @@ Edit    on: …
 ```
 
 - **The token.** Looked for in this order: `--token`, `LOREFILE_TOKEN`, `<dir>/.lorefile/auth.toml`; with none of them, 32 random bytes are made (base64url, 43 characters), saved to that file with mode 0600 and printed. A later start reads the same file and prints the same link. A token from `--token` or `LOREFILE_TOKEN` is not echoed back: the lines say where it came from. Letters, digits and `- . _ ~ + / =` only, so it fits a header and a cookie; `openssl rand -base64 32` makes a good one.
-- **The page.** Open the printed link once: the server keeps the token as a cookie (`lorefile-<port>`, `HttpOnly`, `SameSite=Strict`, 400 days) and takes it out of the address bar. Or paste the token into the login screen. Settings shows both MCP commands with the token masked and a Copy button, and a Sign out link.
+- **The page.** Open the printed link once: the server keeps the token as a cookie (`lorefile-<port>`, `HttpOnly`, `SameSite=Strict`, 400 days) and takes it out of the address bar. Or paste the token into the login screen. Settings shows the MCP commands with the token masked, a **Show the token** button that puts the real one in (the page asks the server for it only then, with `POST /api/auth/reveal`), a Copy button, and a Sign out link.
 - **Scripts.** Send `Authorization: Bearer <token>`. `POST /api/login {"token": …}` sets the cookie for a client that wants one; `POST /api/logout` clears it. Writes also need the `X-Lorefile: write` header, as before.
 - **Agents over HTTP.** `POST /mcp` with the bearer header, `Content-Type: application/json`, one JSON-RPC message or a batch. A request gets a JSON reply; notifications get 202 with no body; `GET /mcp` answers 405 (no event stream) and `DELETE /mcp` 204 (no sessions). The page's cookie does not open `/mcp`, and a browser `Origin` that does not match the `Host` is refused. Claude Code:
 
@@ -155,7 +155,7 @@ Edit    on: …
   ```
 
 - **Claude Desktop, claude.ai and ChatGPT.** Their connectors are reached from the vendor's cloud, not from the laptop, so they need a public HTTPS address and sign in with OAuth (next section). On a laptop without a tunnel, Desktop uses stdio (`claude_desktop_config.json`, or `.mcp.json` for Claude Code in a project folder).
-- **Turning it off.** `--no-auth` prints one warning line and serves without a login, as before this change: fine on `127.0.0.1`, or behind a proxy that already signs people in (`--no-auth --i-know` with `--host 0.0.0.0`). Without a token nothing stops a web page the user visits from reaching a server on their machine through DNS rebinding, so keep `--no-auth` to trials.
+- **Turning it off.** `--no-auth` prints one warning line and serves without a login, as before this change: fine on `127.0.0.1`, or behind a proxy that already signs people in (`--no-auth --i-know` with `--host 0.0.0.0`). Without a token the server answers only to `localhost`, `127.0.0.1`, `[::1]`, `*.localhost` and its `--host` address as the `Host`, so a web page the user visits cannot reach it through DNS rebinding; behind a proxy, add `--allow-host <name>` for the name the proxy sends. Keep `--no-auth` to trials and to proxies that sign people in.
 
 ### Connectors with OAuth
 

@@ -141,7 +141,7 @@ MCP     http://127.0.0.1:7070/mcp   Authorization: Bearer k3f9…
         claude mcp add --transport http lorefile http://127.0.0.1:7070/mcp --header "Authorization: Bearer k3f9…"
 ```
 
-Open that link once; the browser keeps you signed in (Settings has Sign out). Without the token the page shows a box asking for it, and the API answers 401. This is the Jupyter way of doing it: one token per server, no accounts. To choose the token yourself, set `LOREFILE_TOKEN` or pass `--token`; that is how Docker and servers get theirs. On your own laptop, `--no-auth` turns the login off (it is refused on an address other machines can reach unless you add `--i-know`, for a proxy that already signs people in).
+Open that link once; the browser keeps you signed in (Settings has Sign out). Without the token the page shows a box asking for it, and the API answers 401. This is the Jupyter way of doing it: one token per server, no accounts. To choose the token yourself, set `LOREFILE_TOKEN` or pass `--token`; that is how Docker and servers get theirs. On your own laptop, `--no-auth` turns the login off (it is refused on an address other machines can reach unless you add `--i-know`, for a proxy that already signs people in). With no login the server answers only to this machine's names (`localhost`, `127.0.0.1`, `[::1]`) and its `--host` address; behind a proxy or in Docker, add `--allow-host <name>` for the name it sends.
 
 The `spaces` folder is created empty, and the page opens on "Your first space". The picker at the top already lists the examples and packs that ship inside the binary, read-only, so you can look at how things are done before you make anything.
 
@@ -205,7 +205,7 @@ Claude Code, against a server or a container (MCP over HTTP, with the server's t
 claude mcp add --transport http lorefile http://127.0.0.1:7070/mcp --header "Authorization: Bearer <token>"
 ```
 
-Settings › MCP for agents shows both commands with the token masked and a Copy button that copies the real one.
+Settings and Agents › Connect show the HTTP command with the token masked. Press **Show the token** to put the real one in it, then Copy; the page never reads the token by itself (`GET /api/auth` says only whether you are signed in).
 
 Claude Desktop, in `claude_desktop_config.json`, with absolute paths:
 
@@ -1037,7 +1037,7 @@ database: BRS                 # any other setting: names of things, never a secr
 password_env: BRS_PASSWORD    # a secret is named by its environment variable, never written
 ```
 
-`server` names an MCP source's server as each agent has it configured; `path` names a file source's folder. The four optional fields say who answers for the system, how far its rows are the truth (the system of record, a copy of it, a feed, or a model's output), who may see them, and how long they are kept. A spelling like `System of record` is read as `system_of_record`, and `validate` asks for the format's spelling; another word, or an owner that is not a name, is kept and warned about (W129). Saying or changing them keeps the grades of the bindings and metrics that read the source, as its description does: they change no row. They need no new format number: Lorefile 0.2.0 reads a source with them, as plain settings. The page and `describe` show a setting by its name, with the environment variable its value names (`${SNOWFLAKE_ACCOUNT}`, `$PGHOST`, `password_env: BRS_PASSWORD`), never the value; `where_is` and the SQL `sources` table give an agent the values its query needs (`database: BRS`) and never one that could be a password, token, key or connection string, and `validate` names such a setting (W130). An agent sets the four with `propose_patch` (`add_source` takes them, `set_source_info {connection, owner, authority, sensitivity, retention}` changes them, an empty one removes it, and `set_owner` takes `kind: source`); the sources sheet has a column for each.
+`server` names an MCP source's server as each agent has it configured; `path` names a file source's folder. A password written inside either (`postgres://app:…@db`) is shown masked everywhere (`app:***@db`) and warned about (W130). A file source reads only inside its space's folder: an absolute `path`, a `..` or a link that leads out is not read (W132; `where_is`, `instances` and `query` say why), and nothing outside is let through the SQL door. For data kept elsewhere, the person who runs Lorefile names the folder: `--data-dir <folder>`, repeatable, on any command (`lorefile serve --data-dir /srv/extracts`). It is a flag, not a key in the space, so an agent's proposal can never open it. The four optional fields say who answers for the system, how far its rows are the truth (the system of record, a copy of it, a feed, or a model's output), who may see them, and how long they are kept. A spelling like `System of record` is read as `system_of_record`, and `validate` asks for the format's spelling; another word, or an owner that is not a name, is kept and warned about (W129). Saying or changing them keeps the grades of the bindings and metrics that read the source, as its description does: they change no row. They need no new format number: Lorefile 0.2.0 reads a source with them, as plain settings. The page and `describe` show a setting by its name, with the environment variable its value names (`${SNOWFLAKE_ACCOUNT}`, `$PGHOST`, `password_env: BRS_PASSWORD`), never the value; `where_is` and the SQL `sources` table give an agent the values its query needs (`database: BRS`) and never one that could be a password, token, key or connection string, and `validate` names such a setting (W130). An agent sets the four with `propose_patch` (`add_source` takes them, `set_source_info {connection, owner, authority, sensitivity, retention}` changes them, an empty one removes it, and `set_owner` takes `kind: source`); the sources sheet has a column for each.
 
 ### A type
 
@@ -1229,7 +1229,7 @@ skips:
     reason: "This is how an order without a customer gets one."
 ```
 
-The answer says so ("skipped OR-002: This is how an order without a customer gets one."), and so do the action's page, the guardrail's Checked by, and MCP `describe`. A skip with no reason is an error (E028) and skips nothing; one naming a rule the check would not run anyway, or no rule, or one `checks` also lists (it still runs), is a warning (W128). A person adds or takes back a skip on the action's page (Skip…, Run it again), an agent with `propose_patch` (`add_skip {action, id, reason}`, `remove_skip {action, id}`), and a sheet in the actions sheet's `skips` column. A space that uses `skips:` says `format: 3`. A guardrail no action's check runs at all gets W127, and the Guardrails screen's Coverage lists it.
+The answer says so ("skipped OR-002: This is how an order without a customer gets one."), and so do the action's page, the guardrail's Checked by, and MCP `describe`. A skip with no reason is an error (E028) and skips nothing; one naming a rule the check would not run anyway, or no rule, or one `checks` also lists (it still runs), is a warning (W128). A person adds or takes back a skip on the action's page (Skip…, Run it again), an agent with `propose_patch` (`add_skip {action, id, reason}`, `remove_skip {action, id}`), and a sheet in the actions sheet's `skips` column. An agent's skip always waits for a person, even on an `--allow-edit` server: `add_skip`, `remove_skip` and any agent change that alters an action's `skips:` (through `propose_change` or a batch) are queued, because a skip switches a guardrail off for that action. A space that uses `skips:` says `format: 3`. A guardrail no action's check runs at all gets W127, and the Guardrails screen's Coverage lists it.
 
 - **A link name two entities declare** (`offloaded_from` on PassengerOffload and on CargoOffload) is the one whose start the effect's `from` input is, so each area's action reads its own link and adding a folder never changes how another's action reads. When the inputs can't tell (they fit neither, or both), `validate` names both entities (W107): write the one you mean, `PassengerOffload.offloaded_from`, in the effect. A guardrail's `applies_to` written with the bare name can't tell either (W125); `check` still finds it through the link the action makes.
 - **A kind's guardrail** (AnnualLeave's, on an action that takes any Absence), found by itself or listed in `checks`, applies only to an input row of that kind: for a row of another kind it is skipped, and the answer's notes say why, never "could not evaluate". If none of the action's inputs can ever hold that kind's rows, `validate` warns (W126).
@@ -1383,7 +1383,7 @@ lorefile query "<sql>"         one read-only SELECT/WITH via DuckDB (--limit, ma
 lorefile tables                what SQL can see: ontology tables, data views, bindings not attached
 lorefile mcp [--allow-edit] [--no-history]    MCP server on stdio; --allow-edit lets propose_patch and propose_change write
 lorefile serve --port 7070 [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--token T | --no-auth]
-               [--no-oauth] [--public-url URL] [--oauth-redirect URL]
+               [--allow-host NAME] [--no-oauth] [--public-url URL] [--oauth-redirect URL]
                                web page, JSON API and MCP over HTTP at /mcp, behind the login token;
                                OAuth for ChatGPT's and Claude's connectors on any HTTPS address
 lorefile init [path]           starter ontology, with its own git history when it is not inside a repository
@@ -1404,7 +1404,7 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
                                a new or empty folder is written; a space with content gets one proposal on imports/<id>
 ```
 
-`--no-history` (on `serve` and `mcp`) leaves a space with no repository as it is; without it, a server with `--allow-edit` starts its history at start-up. `--dir` picks the folder (defaults to `./ontology`, then `.`): an ontology folder, or a folder of spaces. `--space <id>` picks a space when there are several (`@…` for a shipped example); `--no-examples` leaves the shipped ones out. `--json` switches any command to machine output.
+`--data-dir <folder>` (any command, repeatable) lets file sources read a folder outside their space; without it they read only inside it. `--allow-host <name>` (on `serve`, repeatable) is for `--no-auth` behind a proxy or in Docker: with no login the server answers only to `localhost`, `127.0.0.1`, `[::1]`, `*.localhost` and its `--host` address, so a web page on another site cannot reach it by pointing its own name here (DNS rebinding); add the name the proxy sends. `--no-history` (on `serve` and `mcp`) leaves a space with no repository as it is; without it, a server with `--allow-edit` starts its history at start-up. `--dir` picks the folder (defaults to `./ontology`, then `.`): an ontology folder, or a folder of spaces. `--space <id>` picks a space when there are several (`@…` for a shipped example); `--no-examples` leaves the shipped ones out. `--json` switches any command to machine output.
 
 ## Tests
 
@@ -1440,6 +1440,7 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 | E026 | A field set that can't work: unknown, used twice under one prefix, a key in a set, a bad prefix, a set with no fields, named like another thing, or written twice |
 | E027 | One field from two places: two field sets, a set and a parent, or a set's field whose type the entity changes |
 | E028 | An action skips a rule without a reason (or without an id), so its check still runs it: `skips: [{ id: OR-002, reason: "…" }]` |
+| E029 | A binding's (or a sample's) `key:` is neither one of its entity's fields nor a column its `columns:` reads a field from (case aside) |
 | W101 | Missing description |
 | W109 | Metric has no owner |
 | W111 | Function does not say where it runs |
@@ -1468,8 +1469,9 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 | W127 | A guardrail no action's check runs: no action takes what it is on, creates (or takes both ends of) its link, or lists it in `checks`, or every one that would skips it. A space with no actions gets none |
 | W128 | An action skips a rule its check would not run anyway, a rule that does not exist, or one its `checks` also lists (which then still runs) |
 | W129 | A source's `authority` or `sensitivity` is not one of the format's words (or is another spelling of one), or its `owner` is not a person's or a team's name ([A source](#a-source)) |
-| W130 | A source's setting could be a secret: a value that looks like a password, token, key or connection string, or a setting named for one with a value that is not an environment variable's name. Lorefile never shows it; name an environment variable instead |
+| W130 | A source's setting could be a secret: a value that looks like a password, token, key or connection string, or a setting named for one with a value that is not an environment variable's name. Lorefile never shows it; name an environment variable instead. Also a password inside `server` or `path` (`postgres://app:…@db`), which Lorefile shows masked (`app:***@db`) |
 | W131 | An area's `owner` or `reviewer` is not a person's or a team's name: an address, an agent, or characters a name doesn't use ([Sub-areas](#sub-areas)) |
+| W132 | A csv, parquet or duckdb file a binding names is outside the space's folder (an absolute path, `..`, or a link that points out), so it is not read. Keep it in the space, or start Lorefile with `--data-dir <folder>` ([A source](#a-source)) |
 
 ## Packs
 
