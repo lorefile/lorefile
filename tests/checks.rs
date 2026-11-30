@@ -142,6 +142,83 @@ fn a_declared_field_with_no_column_in_the_csv_reads_as_null() {
     assert!(warned(&diags(&sp.0), "W104").iter().any(|m| m.contains("`nosuch`")));
 }
 
+/// The null stays (one area adding a field to another's entity breaks no rule), but it is said:
+/// W133 in `validate` for each entity whose file lacks a declared field's column, and a note on a
+/// check whose rule reads one, naming the file and the column. A block rule passed silently on a
+/// column nobody had (0.3.0 release review, E4).
+#[test]
+fn a_missing_column_is_said_in_validate_and_in_a_check_that_reads_it() {
+    let sp = Space::new("said", BASE);
+    for (rel, text) in [
+        ("constraints/flights.yaml", "constraints:\n  - { id: FLT-001, name: Gate not closed, applies_to: Flight, rule: 'gate_status != \"closed\"', severity: block, rationale: Boarding. }\n  - { id: FLT-004, name: Not diverted, applies_to: Flight, rule: 'flight.remarks != \"diverted\"', severity: warn, rationale: Diverted. }\n  - { id: FLT-005, name: A closed flight says why, applies_to: ClosedFlight, rule: 'closure_reason != \"\"', severity: warn, rationale: Audit. }\n"),
+        ("actions/board.yaml", "action: board\ndescription: Start boarding.\ninputs: { flight: Flight }\n"),
+        ("actions/note.yaml", "action: note_flight\ndescription: Write a remark.\ninputs: { flight: Flight }\nskips:\n  - { id: FLT-001, reason: a remark changes no gate }\n"),
+        // a kind of Flight that picks its rows, adding a field flights.csv has no column for
+        ("types/closed_flight.yaml", "type: ClosedFlight\nextends: Flight\nwhere: { remarks: closed }\ndescription: A flight that was closed.\nproperties:\n  closure_reason: { type: string, description: Why. }\n"),
+        // a binding whose `columns:` names a column the file does not have
+        ("types/gate.yaml", "type: Gate\ndescription: A gate.\nproperties:\n  gate_code: { type: string, key: true, description: The code. }\n  zone: { type: string, description: The zone. }\nsource: { connection: ops, table: gates, key: gate_code, columns: { zone: ZONE_CD } }\n"),
+        ("data/gates.csv", "gate_code,zone\nA1,north\n"),
+        ("data/flights.csv", "flight_id,remarks\nXD010,\nXD011,late\nXD012,closed\n"),
+    ] {
+        sp.write(rel, text);
+    }
+    sp.write("ontology.yaml", "name: offloads\nversion: 0.1.0\nformat: 3\n");
+    let w = warned(&diags(&sp.0), "W133");
+    assert_eq!(
+        w,
+        vec![
+            "type `ClosedFlight`: data/flights.csv has no column closure_reason, so `closure_reason` reads as null in every row and a rule on it never sees a value: add the column, or name the column it is with `columns:`".to_string(),
+            "type `Flight`: data/flights.csv has no column gate_status, so `gate_status` reads as null in every row and a rule on it never sees a value: add the column, or name the column it is with `columns:`".to_string(),
+            "type `Gate`: data/gates.csv has no column ZONE_CD (for zone), so `zone` reads as null in every row and a rule on it never sees a value: add the column, or name the column it is with `columns:`".to_string(),
+        ],
+        "{:?}",
+        w
+    );
+    // still null, still a pass, and now said: once, with the rule that read it
+    let (v, r, notes) = check(&sp.0, "board", &["flight=XD010"]);
+    assert_eq!(v, "pass", "{:?}", r);
+    assert!(notes.contains(&"data/flights.csv has no column gate_status; read as null (FLT-001 reads it)".to_string()), "{:?}", notes);
+    assert!(!notes.iter().any(|n| n.contains("remarks")), "remarks has a column: {:?}", notes);
+    // a row checked as the kind: the kind's field, against the parent's file
+    let (_, _, notes) = check(&sp.0, "board", &["flight=XD012"]);
+    assert!(notes.contains(&"data/flights.csv has no column closure_reason; read as null (FLT-005 reads it)".to_string()), "{:?}", notes);
+    // no rule that ran reads it (FLT-001 is skipped): nothing said
+    let (_, _, notes) = check(&sp.0, "note_flight", &["flight=XD010"]);
+    assert!(!notes.iter().any(|n| n.contains("has no column")), "{:?}", notes);
+    // a row the agent passed inline is its own: nothing read from a file, nothing said
+    let (_, _, notes) = check(&sp.0, "board", &["flight={\"flight_id\":\"XD010\",\"remarks\":\"\",\"gate_status\":null}"]);
+    assert!(!notes.iter().any(|n| n.contains("has no column")), "{:?}", notes);
+    // a file with every column: no W133
+    sp.write("data/flights.csv", "flight_id,remarks,gate_status,closure_reason\nXD010,,open,\n");
+    sp.write("data/gates.csv", "gate_code,ZONE_CD\nA1,north\n");
+    assert!(warned(&diags(&sp.0), "W133").is_empty());
+    let (_, _, notes) = check(&sp.0, "board", &["flight=XD010"]);
+    assert!(!notes.iter().any(|n| n.contains("has no column")), "{:?}", notes);
+}
+
+/// The same for rows DuckDB reads: a parquet file without the column.
+#[cfg(feature = "duckdb")]
+#[test]
+fn a_missing_parquet_column_is_said_too() {
+    let sp = Space::new("parquet", &[]);
+    fn copy(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for e in fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            if e.path().is_dir() { copy(&e.path(), &to.join(e.file_name())) } else { fs::copy(e.path(), to.join(e.file_name())).unwrap(); }
+        }
+    }
+    copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/supply-chain-parquet"), &sp.0);
+    let t = fs::read_to_string(sp.0.join("types/supplier.yaml")).unwrap();
+    sp.write("types/supplier.yaml", &t.replace("relationships:\n", "  sanctioned:       { type: boolean, description: \"On a sanctions list\" }\nrelationships:\n"));
+    sp.write("constraints/sanctions.yaml", "constraints:\n  - { id: SC-900, name: Not sanctioned, applies_to: Supplier, rule: sanctioned != true, severity: block, rationale: Law. }\n");
+    let w = warned(&diags(&sp.0), "W133");
+    assert_eq!(w, vec!["type `Supplier`: data/suppliers.parquet has no column sanctioned, so `sanctioned` reads as null in every row and a rule on it never sees a value: add the column, or name the column it is with `columns:`".to_string()], "{:?}", w);
+    let (_, r, notes) = check(&sp.0, "qualify_supplier", &["supplier=V-10422"]);
+    assert!(r.iter().any(|x| x.0 == "SC-900" && x.1), "{:?}", r);
+    assert!(notes.contains(&"data/suppliers.parquet has no column sanctioned; read as null (SC-900 reads it)".to_string()), "{:?}", notes);
+}
+
 #[test]
 fn a_kinds_rule_in_an_actions_checks_applies_only_to_rows_of_that_kind() {
     let sp = Space::new("kinds", BASE);

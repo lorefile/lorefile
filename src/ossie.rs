@@ -707,23 +707,22 @@ fn first_sentence(desc: &str) -> String {
 }
 
 /// Where an entity is named in a sentence, as its name or in words (`payment method`).
+/// Byte positions in `text` itself, found without case (an index in `text.to_lowercase()` is not
+/// one in `text` when a letter changes length).
 fn find_word(text: &str, name: &str, from: usize) -> Option<(usize, usize)> {
-    let lower = text.to_lowercase();
     let mut best: Option<(usize, usize)> = None;
-    for cand in [name.to_lowercase(), human(name)] {
+    for cand in [name.to_lowercase(), human(name).to_lowercase()] {
         let mut start = from;
-        while let Some(pos) = lower[start..].find(&cand) {
-            let a = start + pos;
-            let b = a + cand.len();
-            let ok_before = a == 0 || !lower[..a].chars().last().map(|c| c.is_alphanumeric()).unwrap_or(false);
-            let ok_after = b >= lower.len() || !lower[b..].chars().next().map(|c| c.is_alphanumeric()).unwrap_or(false);
+        while let Some((a, b)) = crate::ontology::find_ci(text, &cand, start) {
+            let ok_before = !text[..a].chars().last().map(|c| c.is_alphanumeric()).unwrap_or(false);
+            let ok_after = !text[b..].chars().next().map(|c| c.is_alphanumeric()).unwrap_or(false);
             if ok_before && ok_after {
                 if best.map(|(x, _)| a < x).unwrap_or(true) {
                     best = Some((a, b));
                 }
                 break;
             }
-            start = a + 1;
+            start = a + text[a..].chars().next().map(char::len_utf8).unwrap_or(1);
         }
     }
     best
@@ -737,11 +736,8 @@ fn verbalize(from: &str, to: &str, name: &str, desc: &str) -> (String, bool) {
     let sentence = first_sentence(desc);
     if let Some((a1, b1)) = find_word(&sentence, from, 0) {
         if let Some((a2, b2)) = find_word(&sentence, to, b1) {
-            // only when lowercasing kept the byte positions (plain ASCII around the names)
-            if sentence.to_lowercase().len() == sentence.len() {
-                let p = format!("{}{{{}}}{}{}{}", &sentence[..a1], from, &sentence[b1..a2], to_ph, &sentence[b2..]);
-                return (p, false);
-            }
+            let p = format!("{}{{{}}}{}{}{}", &sentence[..a1], from, &sentence[b1..a2], to_ph, &sentence[b2..]);
+            return (p, false);
         }
     }
     (format!("{{{}}} {} {}", from, human(name), to_ph), true)
@@ -2266,5 +2262,15 @@ mod tests {
         assert_eq!(verbalize("Order", "PaymentMethod", "paid_with", "The card charged at checkout.").0, "{Order} paid with {PaymentMethod}");
         assert_eq!(verbalize("Part", "Part", "replaces", "").0, "{Part} replaces {Part:replaces}");
         assert_eq!(render_verbalization("{Flight} has departure- {Delay}"), "Flight has departure Delay.");
+    }
+
+    /// Lowercasing can shrink one letter and grow another, so a sentence keeps its length while
+    /// the names move: the positions must be found in the sentence itself.
+    #[test]
+    fn a_sentence_with_letters_that_change_length_when_lowercased() {
+        assert_eq!(verbalize("Order", "Customer", "placed_by", "ẞẞ Order İİ places Customer.").0, "ẞẞ {Order} İİ places {Customer}");
+        assert_eq!(verbalize("Order", "Customer", "placed_by", "\u{212A} Order is placed by one Customer.").0, "\u{212A} {Order} is placed by one {Customer}");
+        assert_eq!(verbalize("Élève", "École", "attends", "Each élève attends one école.").0, "Each {Élève} attends one {École}");
+        assert_eq!(verbalize("Élève", "École", "attends", "Les élèves: each Élève attends one École.").0, "Les élèves: each {Élève} attends one {École}", "a near miss before the word");
     }
 }

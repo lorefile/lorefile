@@ -300,3 +300,47 @@ fn a_request_held_for_five_seconds_holds_up_nobody_but_the_next_writer() {
     assert!(supplier.to_string().contains("buy parts from"), "{}", supplier);
     drop(srv);
 }
+
+/// Creating a space copies a folder, compiles it and starts its history (`git commit`): all of it
+/// with no lock held. A commit held for 5 s holds up no other space: a search on another space,
+/// over HTTP and over MCP, and the list of spaces answer meanwhile. The registry's lock was held
+/// for the whole of it, so every space waited for the new one's first commit.
+#[test]
+fn creating_a_space_holds_up_no_other_space() {
+    let Some(real) = real_git() else { return };
+    let dir = scratch("create");
+    let root = dir.join("spaces");
+    repo_space(&real, &root.join("brand"));
+    // the first commit after the flag is written takes 5 s (and takes the flag with it)
+    let flag = dir.join("slow");
+    let fake = fake_git(&dir, &real, &format!("case \" $* \" in *\" commit \"*) [ -e '{f}' ] && rm -f '{f}' && sleep 5;; esac", f = flag.display()));
+    let srv = serve(&dir, &root, 7604, &fake, &[], &[]);
+    let port = srv.port;
+    let (status, _, _) = http(port, "GET", "/s/brand/api/search?q=supplier", None);
+    assert_eq!(status, 200, "brand is loaded before the space is created");
+    fs::write(&flag, "").unwrap();
+    let t0 = Instant::now();
+    let create = std::thread::spawn(move || http(port, "POST", "/api/spaces", Some(&json!({ "name": "fresh", "from": "brand" }))));
+    // wait until the new space is in its first commit
+    while flag.exists() && t0.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!flag.exists(), "the new space reached its first commit");
+    std::thread::sleep(Duration::from_millis(200));
+    let (status, hits, secs) = http(port, "GET", "/s/brand/api/search?q=supplier", None);
+    assert_eq!(status, 200, "{}", hits);
+    assert!(secs < 1.0, "a search on another space while a space is created: {:.3} s", secs);
+    let (text, error, secs) = tool(port, "/s/brand/mcp", "search", json!({ "query": "supplier" }));
+    assert!(!error && text.contains("Supplier"), "{}", text);
+    assert!(secs < 1.0, "an agent's search on another space meanwhile: {:.3} s", secs);
+    let (status, _, secs) = http(port, "GET", "/api/spaces", None);
+    assert!(status == 200 && secs < 1.0, "the list of spaces meanwhile: {} after {:.3} s", status, secs);
+    let (status, created, secs) = create.join().unwrap();
+    assert_eq!(status, 200, "{}", created);
+    assert!(secs >= 4.5, "the creation really was held in its commit: {:.3} s", secs);
+    assert_eq!(created["history"], "on", "{}", created);
+    assert!(root.join("fresh/.git").exists() && root.join("fresh/ontology.yaml").exists());
+    let (status, list, _) = http(port, "GET", "/api/spaces", None);
+    assert!(status == 200 && list.to_string().contains("\"fresh\""), "{}", list);
+    drop(srv);
+}

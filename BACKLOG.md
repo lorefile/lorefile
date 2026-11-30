@@ -341,3 +341,32 @@ Items marked **known issue in 0.3.0** belong in the release notes.
 3. **Approver names are read from free text.** **Known issue in 0.3.0 (cosmetic).** People's "approves N actions" cuts each action's `requires_approval_from` at its condition and drops clauses that read as sentences. On the airport example it finds 211 approvals from 297 actions, and some names come out lowercase ("measurement team", "chief executive"). A structured approver (a name from People, with the condition apart) would make it exact.
 4. **No "colour by" on the Overview's area tiles.** Screen gaps Home #2 asked for colouring tiles by grade, coverage or severity; the tiles show review progress as text ("0 of 186 accepted"), but the toggle was not built.
 5. **The review board can show two dates on one row.** **Known issue in 0.3.0 (cosmetic).** "Accepted by …, last on 29 Nov · as an area today 0:51": the grade date comes from `trust.yaml` (UTC) and the area-accept time from the activity log (local time). One clock for both.
+
+### Left for later by the 0.3.0 release review (2026-11-30)
+
+Three independent reviews of the 0.3.0 candidate (engineering, security, ontology) left these for after the tag. Items marked **needs a decision** wait for the owner.
+
+1. **`data/` goes into history.** **Needs a decision.** History that starts by itself commits a space's `data/` folder, and Share › Push uploads it. Should `data/` be left out by default?
+2. **Lorefile's own git commits use the person's git config.** **Needs a decision.** GPG signing and hooks apply to the commits Lorefile makes, and a write commit has no time limit, so a GPG prompt can hang a save. Pass `-c commit.gpgsign=false -c core.hooksPath=` on Lorefile's own commits, and give writes a time limit?
+3. **A name is a label, not a login.** **Needs a decision.** Anyone with the token can act under any name. At least say so in the docs.
+4. **No security headers.** **Needs a decision.** The page is served without CSP, X-Frame-Options or `nosniff`; it matters most with `--no-auth`.
+5. **An agent deleting a guardrail or lowering its severity isn't held for a person unless the guardrail is graded.** **Needs a decision.** From the security fixes: an agent's skip always waits for a person now, but removing the rule itself, or turning `block` into `warn`, is written straight away on an `--allow-edit` server when the rule has no grade.
+6. **Write and commit bugs**: a branch is deleted after a failed commit, Publish overwrites hand edits, and a stale state can follow a save.
+7. **`cargo audit` or `cargo deny` in CI.**
+8. **The scale budgets don't run in CI** (`tests/scale.rs`, release build).
+9. **The a5000 scale test is flaky**: compare against a warm search.
+10. **Tests use fixed ports.**
+11. **The xlsx zip-bomb check.**
+12. **curl's size cap on a response with no length.**
+13. **Overflows caught only in debug builds.**
+14. **xlsx error cells.**
+15. **W128 should maybe be an error.**
+16. **The `format_2` names.**
+17. **A lint for a redundant `checks` entry.**
+18. **Owners written as emails in the examples.**
+19. **The sensitivity and authority vocabularies.**
+20. **`edge.` rules can never be evaluated.**
+21. **A warning for a metric with no basis.**
+22. **`domains:` against "areas" in the names.**
+23. **Skips carry no who or when.**
+24. **W133 covers an entity's fields only.** A link's edge-table fields with no column aren't named by it, nor, for a parquet or duckdb table, a `columns:` entry naming a column the table lacks (DuckDB's rename passes over it and the field reads its own column, if there is one).

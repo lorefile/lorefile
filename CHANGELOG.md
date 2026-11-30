@@ -9,6 +9,8 @@
 - **Data files outside the space folder need `--data-dir`.** A csv, parquet or duckdb source now reads only files inside its space's folder (`..` and links are followed first, so neither leaves it). Data kept elsewhere needs the folder named when Lorefile starts: `lorefile serve --data-dir /srv/extracts` (repeatable; it works on every command). Until then `validate` says W132, and `where_is`, `instances` and `query` say why the rows are not read.
 - **`--no-auth` answers only to this machine's names.** With no login, a request must name `localhost`, `127.0.0.1`, `[::1]`, a `*.localhost` name or the `--host` address. Behind a proxy or in Docker, add `--allow-host <name>` for the name it sends. With a token nothing changes.
 - **A binding's `key:` must name its key**: one of the entity's fields, or a column its `columns:` reads a field from (E029, an error; case does not matter).
+- **A check says which rules run since 0.3.0.** In a space written before format 3 (no `format:`, or `format: 2`), each rule a check runs now that 0.2.0 did not (one on an input's entity, a parent or a link, not on the action and not listed in `checks`) carries the words "runs since 0.3.0 because `order` is an Order: move it onto the action or add a skip", on the page's Try it, over MCP `validate` and on the CLI. Every rule in an answer also says why it ran (`because`). A format-3 space gets the reason without the 0.3.0 words.
+- **A field with no column is said.** A declared field whose csv, parquet or duckdb table has no column for it still reads as null, and `validate` now warns about it (W133); a check whose rule reads such a field adds a note ("data/orders.csv has no column fraud_hold; read as null (OR-009 reads it)"). None of the shipped examples has one.
 - **Large examples on request are ready, and the list is empty.** `lorefile examples` and the page's picker fetch large examples from the examples repository and check each one's SHA-256 before unpacking; none is published yet. The small examples and packs are still inside the binary.
 
 ### Security
@@ -22,6 +24,17 @@ Fixed before the tag, from the 0.3.0 release review:
 - `--no-auth` servers check the `Host` a request names (see `--allow-host` above).
 - The query an agent copies from "How an agent reads it" puts only letters, digits and `_` in its placeholder.
 - A password inside a source's `server` or `path` is masked wherever Lorefile shows it: the page, `describe`, `where_is`, the SQL `sources` table, exports and reviews. `validate` warns about it (W130).
+
+### Engineering
+
+Fixed before the tag, from the 0.3.0 release review:
+
+- A rule nested very deep (one MCP request with 30,000 brackets) overflowed the stack and took the whole server down. A rule longer than 4,096 characters or nested more than 32 brackets deep (each `implies` counted once written out) is now refused in words before it is parsed: E009 in `validate`, and the same words from `propose_patch`, `propose_change`, the page, the sheet import and `check`. A request's thread has a 16 MB stack, so a rule at the limit parses there in a debug build too.
+- Search no longer fails on an approver whose name holds a letter that changes length when lowercased (ẞ, the Kelvin sign, the Ohm sign): MCP over stdio exited and HTTP search answered 500. The cut is found in the name itself. The same fix in the Ossie export's link sentences, and in the page's search underline, which marked the wrong letters after a Hangul syllable.
+- Creating a space no longer holds every other space while it copies, compiles and makes its first commit.
+- A declared field with no column (see above): W133 and a note in the check.
+- Each rule in a check answer says why it ran, and in a space before format 3, which ones run since 0.3.0 (see above).
+- The sheet import refuses an entity, action, source or field set name with no Latin letter, naming its row, as the page does. It used to write the file as `.yaml`, a hidden name the loader never reads, so the definition vanished.
 
 ### Known issues
 

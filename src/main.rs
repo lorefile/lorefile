@@ -738,6 +738,9 @@ fn main() -> Result<()> {
                     if !r.passed && !r.rationale.is_empty() {
                         println!("         why: {}", r.rationale);
                     }
+                    if let Some(u) = &r.upgrade {
+                        println!("         note: {}", u);
+                    }
                 }
                 if !rep.suggestions.is_empty() {
                     println!("suggestions:");

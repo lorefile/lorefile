@@ -136,6 +136,15 @@ pub fn type_kind_fields(rec: &mut Record, props: &IndexMap<String, Property>) {
     }
 }
 
+/// A field an entity declares that the file or table its rows are read from has no column for
+/// (`DataLayer::missing_columns`): `column` is the one its binding's `columns:` names, else the
+/// field's own name.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MissingColumn {
+    pub field: String,
+    pub column: String,
+}
+
 /// The fields a kind declares that its parent's row lacks (no such column in the parent's file),
 /// as null, as an empty cell is: what `csv_rows` does for the parent's own fields.
 pub fn null_missing(rec: &mut Record, props: &IndexMap<String, Property>) {
@@ -524,6 +533,74 @@ impl<'a> DataLayer<'a> {
             Some((src, _)) => src.kind.eq_ignore_ascii_case("csv") || duck_kind(&src.kind),
             None => false,
         }
+    }
+
+    /// The fields `t` declares that the file or table its rows are read from here has no column
+    /// for, with where that is (`data/flights.csv`). Each reads as null in every row, as an empty
+    /// cell does, on purpose: one area adding a field to another's entity breaks no rule. W133 and
+    /// a check whose rule reads one say so. A kind that picks its parent's rows answers for the
+    /// fields it adds. `None` when its rows are not read from a file here, or the file can't be
+    /// read (W106 and W132 say why).
+    pub fn missing_columns(&self, t: &TypeDef) -> Option<(String, Vec<MissingColumn>)> {
+        if t.is_where_kind() {
+            let base = t.rows_of.as_ref().and_then(|b| self.ont.types.get(b))?;
+            let (shown, cols, _) = self.columns_read(base)?;
+            let added: Vec<MissingColumn> = t
+                .properties
+                .keys()
+                .filter(|p| !base.properties.contains_key(*p) && !cols.iter().any(|c| c.eq_ignore_ascii_case(p)))
+                .map(|p| MissingColumn { field: p.clone(), column: p.clone() })
+                .collect();
+            return Some((shown, added));
+        }
+        let (_, b) = self.binding_of(t)?;
+        let (shown, cols, renamed) = self.columns_read(t)?;
+        let missing: Vec<MissingColumn> = t
+            .properties
+            .keys()
+            .filter_map(|p| {
+                let column = b.columns.get(p).cloned().unwrap_or_else(|| p.clone());
+                // a DuckDB view has the field's own name once `columns:` renamed the column
+                let want = if renamed { p } else { &column };
+                (!cols.iter().any(|c| c.eq_ignore_ascii_case(want))).then(|| MissingColumn { field: p.clone(), column })
+            })
+            .collect();
+        Some((shown, missing))
+    }
+
+    /// The columns a type's own rows are read with, and where from in words: a csv file's header
+    /// as written, or a DuckDB view's (renamed to the fields `columns:` maps them to: `true`).
+    fn columns_read(&self, t: &TypeDef) -> Option<(String, Vec<String>, bool)> {
+        let (src, b) = self.binding_of(t)?;
+        if src.kind.eq_ignore_ascii_case("csv") {
+            if b.table.contains('*') {
+                return None;
+            }
+            let path = self.readable_file(src, &b.table).ok()?;
+            let mut rdr = csv::ReaderBuilder::new().trim(csv::Trim::All).flexible(true).from_path(&path).ok()?;
+            let headers: Vec<String> = rdr.headers().ok()?.iter().map(|h| h.to_string()).collect();
+            return Some((self.rows_file_words(src, &b.table), headers, false));
+        }
+        #[cfg(feature = "duckdb")]
+        if duck_kind(&src.kind) {
+            let db = self.db().ok()?;
+            let view = db.view(&t.name)?;
+            return Some((self.rows_file_words(src, &b.table), view.columns.clone(), true));
+        }
+        None
+    }
+
+    /// Where a binding's rows are, as a person finds them in the space: `data/flights.csv`,
+    /// `data/parts.parquet`, or `warehouse.duckdb, table orders`.
+    fn rows_file_words(&self, src: &SourceDef, table: &str) -> String {
+        let kind = src.kind.to_ascii_lowercase();
+        if kind == "duckdb" {
+            return format!("{}, table {}", src.path.clone().unwrap_or_default(), table);
+        }
+        let folder = src.path.clone().unwrap_or_else(|| "data".into());
+        let has_ext = std::path::Path::new(table).extension().is_some();
+        let file = if has_ext { table.to_string() } else { format!("{}.{}", table, kind) };
+        std::path::Path::new(&folder).join(file).display().to_string()
     }
 
     fn inline_rows(t: &TypeDef) -> Vec<Record> {

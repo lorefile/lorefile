@@ -126,8 +126,53 @@ fn within_brackets(s: &str) -> String {
     out
 }
 
+/// The deepest a rule may nest brackets (`(`, `[`, `{`, outside strings), and the most characters
+/// it may have. The parser recurses once per bracket: one MCP request with a rule 30,000 deep
+/// overflowed the stack and took the whole server down. No rule in the shipped examples, the
+/// packs or the airport drafts nests deeper than 3 or runs past 330 characters; 32 deep parses
+/// in a request's thread (`serve::REQUEST_STACK`) in a debug build too.
+pub const MAX_RULE_DEPTH: usize = 32;
+pub const MAX_RULE_CHARS: usize = 4096;
+
+/// How deep `s` nests brackets, outside string literals.
+fn bracket_depth(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut most = 0;
+    scan(s, |i, depth| {
+        if matches!(bytes[i], b'(' | b'[' | b'{') {
+            most = most.max(depth.max(0) as usize + 1);
+        }
+        false
+    });
+    most
+}
+
+/// Why a rule is refused before it is parsed (too long, or nested too deep), in words; `None`
+/// when it may be parsed. `compile` asks first, so every path that takes a rule (validate,
+/// check, propose_patch, propose_change, the page, the importers) refuses it the same way.
+pub fn too_big(rule: &str) -> Option<String> {
+    let n = rule.chars().count();
+    if n > MAX_RULE_CHARS {
+        return Some(format!("it is {} characters long; a rule may be {} at most: split it into several rules", n, MAX_RULE_CHARS));
+    }
+    let d = bracket_depth(rule);
+    if d > MAX_RULE_DEPTH {
+        return Some(format!("it nests brackets {} deep; a rule may nest {} at most", d, MAX_RULE_DEPTH));
+    }
+    None
+}
+
 pub fn compile(rule: &str) -> Result<Program, String> {
-    Program::compile(&desugar(rule)).map_err(|e| e.to_string())
+    if let Some(why) = too_big(rule) {
+        return Err(why);
+    }
+    let text = desugar(rule);
+    // each `implies` is spelled out in brackets: `a implies b implies c` is `!(a) || (!(b) || (c))`
+    let d = bracket_depth(&text);
+    if d > MAX_RULE_DEPTH {
+        return Err(format!("it nests brackets {} deep once each `implies` is written out as `!(…) || (…)`; a rule may nest {} at most", d, MAX_RULE_DEPTH));
+    }
+    Program::compile(&text).map_err(|e| e.to_string())
 }
 
 /// Top-level variable names a compiled rule references.
@@ -370,6 +415,15 @@ pub struct RuleResult {
     /// The rule's grade in trust.yaml (proposed, accepted, checked, ungraded); left out when the space has no trust.yaml.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grade: Option<String>,
+    /// Why the check ran it, the reach plan's reasons in words: "`order` is an Order", "it is on
+    /// the action", "listed in `checks`".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub because: String,
+    /// In a space written before format 3, a rule Lorefile 0.2.0 did not run here (not on the
+    /// action, not listed in `checks`, not on a kind of an input's row), with what to do:
+    /// "runs since 0.3.0 because `order` is an Order: move it onto the action or add a skip".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -597,7 +651,9 @@ fn evaluate_all(ont: &Ontology, action: &ActionDef, plan: &CheckPlan, inputs: &[
         let program = match compile(&c.rule) {
             Ok(p) => p,
             Err(e) => {
-                results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to: vec![], rule: c.rule.clone(), message: "rule does not parse".into(), rationale: c.rationale.clone(), error: Some(e), grade: None });
+                // a rule refused for its size is shown by its start: the answer stays readable
+                let rule = if too_big(&c.rule).is_some() { crate::ontology::truncate(&c.rule, 120) } else { c.rule.clone() };
+                results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to: vec![], rule, message: "rule does not parse".into(), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None });
                 continue;
             }
         };
@@ -711,14 +767,67 @@ fn evaluate_all(ont: &Ontology, action: &ActionDef, plan: &CheckPlan, inputs: &[
                 .map(|b| recs.get(b).map(|ri| format!("{}={}", b, if ri.key.is_empty() { "?".into() } else { ri.key.clone() })).unwrap_or(b.clone()))
                 .collect();
             match eval(&program, &vars) {
-                Ok(true) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: true, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("holds for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None }),
-                Ok(false) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("violated for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None }),
-                Err(e) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(e), grade: None }),
+                Ok(true) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: true, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("holds for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None }),
+                Ok(false) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("violated for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None }),
+                Err(e) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None }),
             }
         }
     }
     results.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.passed.cmp(&b.passed)).then(a.id.cmp(&b.id)));
     results
+}
+
+/// "data/orders.csv has no column fraud_hold; read as null (EC-900 reads it)": for each input
+/// whose row was read from a file here, the declared fields that file has no column for that a
+/// rule which ran on the row reads. Null on purpose (W133): one area adding a field to another's
+/// entity breaks no rule. But a rule on it passes or fails on null alone, so the answer says so.
+fn missing_column_notes(ont: &Ontology, data: &DataLayer, inputs: &[ResolvedInput], raw: &IndexMap<String, Json>, results: &[RuleResult]) -> Vec<String> {
+    // the fields each rule reads, bare (`fraud_hold`) or off a name (`order.fraud_hold`)
+    let mut reads: HashMap<&str, Vec<String>> = HashMap::new();
+    // (file, column) → the note's words and the rules that read it, in the order found
+    let mut found: IndexMap<(String, String), (String, Vec<String>)> = IndexMap::new();
+    for ri in inputs.iter().filter(|ri| ri.resolved && !matches!(raw.get(&ri.name), Some(Json::Object(_)))) {
+        // the entity its row was read as, the kinds it was checked as, and for a kind that picks
+        // its parent's rows, the parent too
+        let mut gaps: Vec<(String, crate::data::MissingColumn, String)> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for name in std::iter::once(&ri.type_name).chain(ri.checked_as.iter()) {
+            let Some(t) = ont.type_(name) else { continue };
+            let base = t.rows_of.as_ref().filter(|_| t.is_where_kind()).and_then(|b| ont.types.get(b));
+            for x in std::iter::once(t).chain(base) {
+                if seen.contains(&x.name) {
+                    continue;
+                }
+                seen.push(x.name.clone());
+                if let Some((file, missing)) = data.missing_columns(x) {
+                    gaps.extend(missing.into_iter().map(|m| (file.clone(), m, x.name.clone())));
+                }
+            }
+        }
+        if gaps.is_empty() {
+            continue;
+        }
+        for r in results.iter().filter(|r| r.bound_to.contains(&ri.name)) {
+            let fields = reads.entry(r.id.as_str()).or_insert_with(|| {
+                let Some(c) = ont.constraint(&r.id) else { return Vec::new() };
+                match compile(&c.rule) {
+                    Ok(p) => variables_of(&p).into_iter().chain(field_reads(&p).into_iter().map(|(_, f)| f)).collect(),
+                    Err(_) => Vec::new(),
+                }
+            });
+            for (file, m, on) in &gaps {
+                if !fields.contains(&m.field) {
+                    continue;
+                }
+                let words = if m.column == m.field { format!("{} has no column {}; read as null", file, m.column) } else { format!("{} has no column {} (for {}.{}); read as null", file, m.column, on, m.field) };
+                let e = found.entry((file.clone(), m.column.clone())).or_insert((words, Vec::new()));
+                if !e.1.contains(&r.id) {
+                    e.1.push(r.id.clone());
+                }
+            }
+        }
+    }
+    found.into_values().map(|(words, ids)| format!("{} ({} {} it)", words, ids.join(", "), if ids.len() == 1 { "reads" } else { "read" })).collect()
 }
 
 /// A rule that could not be evaluated (a field the record does not have, a
@@ -753,6 +862,19 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     let inputs = resolve_inputs(ont, data, action, raw, kinds, &mut notes, &mut read)?;
     let plan = ont.check_plan(action);
     let mut results = evaluate_all(ont, action, &plan, &inputs, &mut notes);
+    // why each rule ran; in a space written before format 3, the ones 0.2.0 did not run here
+    let before_3 = ont.format < 3;
+    for r in results.iter_mut() {
+        if let Some(p) = plan.planned(&r.id) {
+            r.because = p.words();
+            let ran_in_0_2 = p.because.iter().any(|b| matches!(b.how, "action" | "listed" | "kind"));
+            if before_3 && !ran_in_0_2 {
+                r.upgrade = Some(format!("runs since 0.3.0 because {}: move it onto the action or add a skip", r.because));
+            }
+        }
+    }
+    // a field read as null because its file has no column: a pass on null is not one on a value
+    notes.extend(missing_column_notes(ont, data, &inputs, raw, &results));
     // what the action skips, each with its reason, said in the answer
     let skipped: Vec<SkippedRule> = plan.skipped.iter().map(|(p, why)| SkippedRule { id: p.rule.id.clone(), name: p.rule.name.clone(), severity: p.rule.severity, reason: why.clone() }).collect();
     for s in &skipped {
@@ -922,9 +1044,9 @@ mod tests {
 
     #[test]
     fn a_rule_that_cannot_run_is_unknown_unless_another_is_plainly_violated() {
-        let errored = RuleResult { id: "A".into(), name: "a".into(), severity: Severity::Block, passed: false, error: Some("no such key".into()), message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None };
-        let violated = RuleResult { id: "B".into(), name: "b".into(), severity: Severity::Block, passed: false, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None };
-        let fine = RuleResult { id: "C".into(), name: "c".into(), severity: Severity::Warn, passed: true, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None };
+        let errored = RuleResult { id: "A".into(), name: "a".into(), severity: Severity::Block, passed: false, error: Some("no such key".into()), message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None };
+        let violated = RuleResult { id: "B".into(), name: "b".into(), severity: Severity::Block, passed: false, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None };
+        let fine = RuleResult { id: "C".into(), name: "c".into(), severity: Severity::Warn, passed: true, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None };
         assert_eq!(verdict_of(&[errored.clone(), fine.clone()]), "unknown");
         assert_eq!(verdict_of(&[errored, violated]), "fail");
         assert_eq!(verdict_of(&[fine]), "pass");
@@ -960,6 +1082,35 @@ mod tests {
         let rep = check_action(&graded, &data, "cancel_order", &ok).unwrap();
         let before = check_action(&ont, &DataLayer::new(&ont), "cancel_order", &ok).unwrap();
         assert_eq!(rep.verdict, before.verdict);
+    }
+
+    /// Refused in words before the parser sees it: 30,000 brackets overflowed the stack. Brackets
+    /// inside a string do not count, and `implies` counts once written out.
+    #[test]
+    fn a_rule_too_deep_or_too_long_is_refused_in_words_before_it_is_parsed() {
+        let nest = |n: usize| format!("{}a{}", "(".repeat(n), ")".repeat(n));
+        let err = |r: &str| compile(r).err().unwrap_or_default();
+        assert_eq!(err(&nest(30_000)), "it is 60001 characters long; a rule may be 4096 at most: split it into several rules");
+        assert_eq!(err(&nest(2_000)), "it nests brackets 2000 deep; a rule may nest 32 at most");
+        assert_eq!(err(&format!("size({}1{}) > 0", "[".repeat(40), "]".repeat(40))), "it nests brackets 41 deep; a rule may nest 32 at most");
+        assert_eq!(err(&format!("a{}", "x".repeat(5000))), "it is 5001 characters long; a rule may be 4096 at most: split it into several rules");
+        assert!(err(&format!("{}a", "a implies ".repeat(40))).starts_with("it nests brackets 40 deep once each `implies` is written out"), "{}", err(&format!("{}a", "a implies ".repeat(40))));
+        assert_eq!(too_big(&nest(MAX_RULE_DEPTH)), None);
+        assert!(too_big(&nest(MAX_RULE_DEPTH + 1)).is_some());
+        assert_eq!(too_big(&format!("name == \"{}\"", "(".repeat(100))), None, "brackets in a string are words");
+        assert_eq!(too_big(&"a".repeat(MAX_RULE_CHARS)), None);
+        assert_eq!(too_big(&"é".repeat(MAX_RULE_CHARS)), None, "characters, not bytes");
+        assert_eq!(too_big(")) && ((a"), None, "a stray closing bracket is the parser's to report");
+        // a rule at the limit parses and runs on the main thread's 8 MB (the CLI, MCP over stdio;
+        // a request's thread has more), in a debug build too
+        let at_limit = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || holds(&nest(MAX_RULE_DEPTH), json!({ "a": true })))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(at_limit, Ok(true));
+        assert_eq!(holds("(((a implies b)))", json!({ "a": true, "b": true })), Ok(true));
     }
 
     fn holds(rule: &str, vars: Json) -> Result<bool, String> {

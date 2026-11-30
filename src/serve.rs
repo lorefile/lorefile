@@ -1650,6 +1650,11 @@ fn examples_api(req: &Request, reg: &Mutex<Registry>, edit: EditConfig, method: 
     }
 }
 
+/// A request thread's stack. The rule parser recurses once per bracket, and in a debug build
+/// each step is large: a rule at `rules::MAX_RULE_DEPTH` needs more than the 2 MB a spawned thread
+/// gets by default (a release build needs far less). Memory is taken only as it is used.
+pub(crate) const REQUEST_STACK: usize = 16 * 1024 * 1024;
+
 /// The registry, held for a moment: to find a space, list the spaces or change the list. Never
 /// held while a space loads, a request works or git runs.
 fn lock(reg: &Mutex<Registry>) -> std::sync::MutexGuard<'_, Registry> {
@@ -1791,7 +1796,7 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
     for req in server.incoming_requests() {
         let (reg, ctx) = (Arc::clone(&reg), Arc::clone(&ctx));
         // a thread per request: a slow or stalled client holds its own thread, not the server
-        std::thread::spawn(move || handle(req, &reg, &ctx));
+        let _ = std::thread::Builder::new().stack_size(REQUEST_STACK).spawn(move || handle(req, &reg, &ctx));
     }
     Ok(())
 }
@@ -2138,8 +2143,11 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             Method::Post if !json_body => json_response_private(415, &json!({ "error": "send the body as application/json" })),
             Method::Post if !edit.allow => json_response_private(403, &json!({ "error": "edit mode is off; start the server with --allow-edit to create spaces", "editable": false })),
             Method::Post => {
-                // the folder is taken under the lock; writing it and starting its history happen without it
-                let made = lock(reg).plan_space(str_field(&body, "name"), str_field(&body, "from")).and_then(|plan| plan.make());
+                // the folder is taken under the lock; writing it and starting its history happen
+                // without it. Two statements: a guard lives to the end of its statement, so one
+                // chain would hold the lock through the copy, the compile and `git commit`
+                let plan = lock(reg).plan_space(str_field(&body, "name"), str_field(&body, "from"));
+                let made = plan.and_then(|plan| plan.make());
                 match made {
                     Ok(space) => {
                         let space = lock(reg).add_space(space);
