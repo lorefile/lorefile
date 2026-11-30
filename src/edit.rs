@@ -2226,8 +2226,9 @@ pub fn init_space_with(dir: &Path, spaces_root: &Path, via: &str, first: &str) -
 fn start_repo(dir: &Path, via: &str, first: &str) -> Result<String, String> {
     let lock = repo_lock(dir);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    // the state folder hides itself before the first `git add`
+    // the state folder hides itself before the first `git add`, and so do the rows in data/
     crate::spaces::lorefile_dir(dir);
+    ignore_data(dir);
     if git(dir, &["init", "-q", "-b", "main"]).is_err() {
         // git older than 2.28 has no -b
         git(dir, &["init", "-q"])?;
@@ -2238,6 +2239,31 @@ fn start_repo(dir: &Path, via: &str, first: &str) -> Result<String, String> {
     git(dir, &["add", "-A", "."])?;
     git(dir, &["commit", "-q", "--allow-empty", &format!("--author={}", author_arg(via)), "-m", first])?;
     git(dir, &["rev-parse", "--short", "HEAD"])
+}
+
+/// What a new history's `.gitignore` says about `data/`.
+pub const DATA_IGNORE: &str = "# Rows stay on this machine: data/ holds a space's local files (csv, parquet, duckdb,\n# samples), and a pushed history would carry them to every remote. To share one file here\n# (a small sample, say), add a line `!data/<path>` below, or remove `data/` to share them all.\ndata/\n";
+
+/// Keep `data/` out of a history that is about to start: a space's rows (its csv, parquet and
+/// duckdb files, its samples) are the customer's data, not the ontology, and Share would push
+/// them to every remote. An existing `.gitignore` gets the lines appended, unless it already
+/// names `data/` either way (a person who un-ignored it on purpose is left alone).
+fn ignore_data(dir: &Path) {
+    let gi = dir.join(".gitignore");
+    let cur = std::fs::read_to_string(&gi).unwrap_or_default();
+    let named = cur.lines().map(str::trim).any(|l| {
+        let l = l.trim_start_matches('!').trim_start_matches('/');
+        matches!(l, "data" | "data/" | "data/*" | "data/**")
+    });
+    if named {
+        return;
+    }
+    let mut text = cur;
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(DATA_IGNORE);
+    let _ = std::fs::write(&gi, text);
 }
 
 /// Commit everything under `root` as `via`.
@@ -3081,6 +3107,48 @@ mod tests {
         assert_eq!(home(&dir, &dir), Home::Own(canon(&dir)));
         assert_eq!(init_space(&dir, &dir, PAGE), "on", "a second call changes nothing");
         assert_eq!(sh(&dir, &["rev-list", "--count", "HEAD"]), "1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_history_leaves_the_rows_in_data_out() {
+        if !git_available() {
+            return;
+        }
+        // a fresh space with rows and a sample: the definitions go in, the rows stay on this machine
+        let dir = starter("data-out");
+        std::fs::create_dir_all(dir.join("data/sample")).unwrap();
+        std::fs::write(dir.join("data/customers.csv"), "id,name\n1,Ada\n").unwrap();
+        std::fs::write(dir.join("data/sample/customers.csv"), "id,name\n1,Ada\n").unwrap();
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        let files = sh(&dir, &["ls-files"]);
+        assert!(files.contains("types/customer.yaml"), "the definitions are committed: {}", files);
+        assert!(files.lines().any(|f| f == ".gitignore"), "the ignore file is committed: {}", files);
+        assert!(!files.contains("data/"), "no row file is committed: {}", files);
+        assert!(std::fs::read_to_string(dir.join(".gitignore")).unwrap().ends_with("data/\n"));
+        assert_eq!(sh(&dir, &["status", "--porcelain"]), "", "nothing left over: data/ is ignored, not pending");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // a .gitignore already there keeps its lines and gets data/ added once
+        let dir = starter("data-out-kept");
+        std::fs::write(dir.join(".gitignore"), "*.tmp").unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/orders.csv"), "id\n1\n").unwrap();
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        let gi = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(gi.starts_with("*.tmp\n"), "the person's lines come first: {:?}", gi);
+        assert_eq!(gi.matches("\ndata/\n").count(), 1, "{:?}", gi);
+        assert!(!sh(&dir, &["ls-files"]).contains("data/orders.csv"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // someone who chose to share data/ (`!data/`) is left alone
+        let dir = starter("data-shared");
+        std::fs::write(dir.join(".gitignore"), "!data/\n").unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/orders.csv"), "id\n1\n").unwrap();
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        assert_eq!(std::fs::read_to_string(dir.join(".gitignore")).unwrap(), "!data/\n");
+        assert!(sh(&dir, &["ls-files"]).contains("data/orders.csv"), "their choice holds");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

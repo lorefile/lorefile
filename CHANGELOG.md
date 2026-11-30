@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 (2026-11-30)
+
+- **The rows stay out of a space's history.** A history Lorefile starts (a new space, or `serve`/`mcp --allow-edit` on a space without one) now writes a `.gitignore` with `data/`, so a space's csv, parquet and duckdb files and its samples are never committed, and Share never pushes them to a remote. An existing `.gitignore` gets the lines added once; one that already names `data/` either way (`!data/` to share on purpose) is left alone. Histories started before keep what they committed: `git rm -r --cached data` in the space, plus the line, stops that.
+- **The npm launcher no longer waits for minutes on a connection that never opens.** A download now gives up on a connection that has not opened within 60 seconds (`LOREFILE_CONNECT_TIMEOUT` changes it), tries once more, and then says so with the manual route. Before, an unreachable address waited on the system's own TCP timeout, once 27 minutes.
+
 ## 0.3.0 (2026-11-30)
 
 ### Upgrading from 0.2.0
