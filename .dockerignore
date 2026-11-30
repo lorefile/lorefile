@@ -1,8 +1,9 @@
 # What `docker build` (and `fly deploy`) leaves out of the build context, so the
 # upload stays small and the image never picks up local state.
 #
-# The Dockerfile copies only Cargo.toml, Cargo.lock, build.rs, src/, examples/,
-# packs/, LICENSE and NOTICE. Everything below is something it does not need. Do not add
+# The Dockerfile copies only Cargo.toml, Cargo.lock, build.rs, examples.lock
+# (the list of large examples, compiled in by src/examples.rs), src/,
+# examples/, packs/, LICENSE and NOTICE. Everything below is something it does not need. Do not add
 # examples/ or packs/ here: build.rs compiles them into the binary as the
 # shipped read-only spaces, README.md files and data/ folders included.
 
