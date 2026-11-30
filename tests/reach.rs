@@ -520,3 +520,55 @@ fn the_actions_sheet_has_a_skips_column() {
     let (ok, out, err) = run(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", sp.0.join("space2").to_str().unwrap(), "--by", "Priya"]);
     assert!(!ok && format!("{}{}", out, err).contains("the skip `BAG-001` of offload_bag needs a guardrail and its reason"), "{}{}", out, err);
 }
+
+/// Each rule's result says why the check ran it (the plan's `because`), on the CLI, over MCP and
+/// on the page's Try it. In a space written before format 3, a rule 0.2.0 did not run here (not on
+/// the action, not listed, not on a kind of the row) says it runs since 0.3.0 and what to do: the
+/// rule-running change gave existing users no message (0.3.0 release review, E5).
+#[test]
+fn each_result_says_why_it_ran_and_a_space_before_format_3_hears_what_runs_since_0_3_0() {
+    let sp = Space::new("since", BAGS);
+    sp.write("constraints/actions.yaml", "constraints:\n  - { id: SCR-001, name: Only a bag, applies_to: screen_strictly, rule: bag.bag_id != \"\", severity: warn, rationale: A bag. }\n");
+    sp.write("actions/screen_strictly.yaml", "action: screen_strictly\ndescription: Screen a bag, listing its rule.\ninputs: { bag: Bag }\nchecks: [BAG-001]\n");
+    let why = |j: &Json, id: &str| -> (String, Option<String>) {
+        let r = j["results"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("{} ran: {}", id, j));
+        (r["because"].as_str().unwrap_or("").to_string(), r["upgrade"].as_str().map(|s| s.to_string()))
+    };
+    let new_since = "runs since 0.3.0 because `bag` is a Bag: move it onto the action or add a skip";
+    for format in ["format: 2\n", ""] {
+        sp.write("ontology.yaml", &format!("name: bags\nversion: 0.1.0\n{}domains:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n", format));
+        // on the input's entity, not listed: new in 0.3.0, said with what to do
+        let (_, _, _, j) = check(&sp.0, "screen_bag", &["bag=B2"]);
+        assert_eq!(why(&j, "BAG-001"), ("`bag` is a Bag".to_string(), Some(new_since.to_string())), "{:?}", format);
+        // a kind's rule found from the row ran in 0.2.0 too
+        let (_, _, _, j) = check(&sp.0, "screen_bag", &["bag=B3"]);
+        assert_eq!(why(&j, "TRF-001"), ("when `bag` is a TransferBag (a kind of Bag)".to_string(), None));
+        // a link the action creates: new too
+        let (_, _, _, j) = check(&sp.0, "load_bag", &["bag=B1", "flight=F2"]);
+        assert_eq!(why(&j, "LNK-001").1.as_deref(), Some("runs since 0.3.0 because it creates the link `Bag.departs_on` (`bag` → `flight`): move it onto the action or add a skip"));
+        // on the action, or listed: as in 0.2.0
+        let (_, _, _, j) = check(&sp.0, "screen_strictly", &["bag=B1"]);
+        assert_eq!(why(&j, "SCR-001"), ("it is on the action".to_string(), None));
+        assert_eq!(why(&j, "BAG-001"), ("`bag` is a Bag; listed in `checks`".to_string(), None));
+    }
+    // the same over MCP
+    let replies = mcp(&sp.0, false, &[("validate", json!({ "action": "screen_bag", "inputs": { "bag": "B2" } }))]);
+    let j: Json = serde_json::from_str(&text(&replies[0])).unwrap();
+    assert_eq!(why(&j, "BAG-001"), ("`bag` is a Bag".to_string(), Some(new_since.to_string())));
+    // and to the page's Try it
+    let srv = serve(&sp.0, 7606);
+    let r = post(7606, "/api/check", &json!({ "action": "screen_bag", "inputs": { "bag": "B2" } }));
+    let j: Json = serde_json::from_str(r["content"][0]["text"].as_str().unwrap_or("{}")).unwrap();
+    assert_eq!(why(&j, "BAG-001"), ("`bag` is a Bag".to_string(), Some(new_since.to_string())), "{}", r);
+    drop(srv);
+    // format 3 was written for 0.3.0: the reason, and nothing about 0.2.0
+    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 3\n");
+    let (_, _, _, j) = check(&sp.0, "screen_bag", &["bag=B2"]);
+    assert_eq!(why(&j, "BAG-001"), ("`bag` is a Bag".to_string(), None));
+    // the CLI's words carry the note too
+    let (_, out, _) = run(&["check", "screen_bag", "bag=B2", "--no-examples", "--dir", sp.0.to_str().unwrap()]);
+    assert!(!out.contains("runs since 0.3.0"), "{}", out);
+    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 2\n");
+    let (_, out, _) = run(&["check", "screen_bag", "bag=B2", "--no-examples", "--dir", sp.0.to_str().unwrap()]);
+    assert!(out.contains(new_since), "{}", out);
+}

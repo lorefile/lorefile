@@ -92,6 +92,35 @@ fn outside(ont: &Ontology, path: &std::path::Path) -> Option<std::path::PathBuf>
     }
 }
 
+/// W133: the fields an entity declares that the file or table its rows are read from here has no
+/// column for (csv, parquet or duckdb in the space). They read as null in every row, on purpose
+/// (one area adding a field to another's entity breaks no rule), so a rule on one never sees a
+/// value and passes or fails on null alone: said once here, and in a check that reads one.
+/// DuckDB opens only for a space whose rows come from a parquet or duckdb file.
+fn missing_columns(ont: &Ontology, r: &mut Report) {
+    let reads_a_file = |t: &crate::schema::TypeDef| {
+        let t = if t.is_where_kind() { t.rows_of.as_ref().and_then(|b| ont.types.get(b)).unwrap_or(t) } else { t };
+        t.rows_binding().and_then(|b| ont.sources.get(&b.connection)).map(|s| matches!(s.kind.to_ascii_lowercase().as_str(), "csv" | "parquet" | "duckdb")).unwrap_or(false)
+    };
+    if !ont.types.values().any(reads_a_file) {
+        return;
+    }
+    let data = crate::data::DataLayer::new(ont);
+    for t in ont.types.values().filter(|t| reads_a_file(t)) {
+        let Some((file, missing)) = data.missing_columns(t) else { continue };
+        if missing.is_empty() {
+            continue;
+        }
+        let cols: Vec<String> = missing.iter().map(|m| if m.column == m.field { m.column.clone() } else { format!("{} (for {})", m.column, m.field) }).collect();
+        let msg = if missing.len() == 1 {
+            format!("type `{}`: {} has no column {}, so `{}` reads as null in every row and a rule on it never sees a value: add the column, or name the column it is with `columns:`", t.name, file, cols[0], missing[0].field)
+        } else {
+            format!("type `{}`: {} has no columns {}, so they read as null in every row and a rule on them never sees a value: add the columns, or name the columns they are with `columns:`", t.name, file, cols.join(", "))
+        };
+        r.warn_on("W133", &t.file, ("entity", &t.name), msg);
+    }
+}
+
 /// A binding's `key:` that is neither one of its entity's fields nor a column its `columns:` reads
 /// a field from (E029): it names where the key is, and the copied query puts it there as a name.
 fn key_not_a_field(t: &crate::schema::TypeDef, b: &crate::schema::TypeSource) -> bool {
@@ -312,6 +341,8 @@ pub fn validate(ont: &Ontology) -> Report {
             }
         }
     }
+
+    missing_columns(ont, &mut r);
 
     // field sets: one name, one kind (describe and the page find a set by its name), and words
     for fs in ont.field_sets.values() {

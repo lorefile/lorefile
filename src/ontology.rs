@@ -398,6 +398,38 @@ fn value_misfit(p: &Property, v: &Yaml) -> Option<&'static str> {
     }
 }
 
+/// Where `needle` (written in lower case) first sits in `hay`, at or after byte `from`, matched
+/// without case: a byte range of `hay` itself. Lowercasing changes some letters' length (ẞ, the
+/// Kelvin and Ohm signs shrink, İ grows), so an index found in `hay.to_lowercase()` is not one in
+/// `hay`, and slicing `hay` with it can cut a letter in two.
+pub(crate) fn find_ci(hay: &str, needle: &str, from: usize) -> Option<(usize, usize)> {
+    let want: Vec<char> = needle.chars().collect();
+    if want.is_empty() {
+        return None;
+    }
+    for (start, _) in hay.char_indices().filter(|(i, _)| *i >= from) {
+        let mut k = 0;
+        for (j, c) in hay[start..].char_indices() {
+            let mut same = true;
+            for l in c.to_lowercase() {
+                if k < want.len() && want[k] == l {
+                    k += 1;
+                } else {
+                    same = false;
+                    break;
+                }
+            }
+            if !same {
+                break;
+            }
+            if k == want.len() {
+                return Some((start, start + j + c.len_utf8()));
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn truncate(s: &str, n: usize) -> String {
     let s = s.trim().replace('\n', " ");
     if s.chars().count() <= n {

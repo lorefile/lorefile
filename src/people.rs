@@ -169,9 +169,10 @@ pub fn approver_names(text: &str) -> Vec<String> {
         if low.trim().is_empty() || ["nobody", "none", "no one", "n/a", "-"].iter().any(|w| low.trim() == *w || low.starts_with(&format!("{} ", w)) || low.starts_with(&format!("{}:", w))) {
             continue;
         }
+        // found in `p` itself: lowercasing changes some letters' length (ẞ, the Kelvin sign)
         let mut end = p.len();
         for c in CUT {
-            if let Some(i) = low.find(c) {
+            if let Some((i, _)) = crate::ontology::find_ci(&p, c, 0) {
                 end = end.min(i);
             }
         }
@@ -1038,5 +1039,17 @@ mod tests {
             assert!(n(none).is_empty(), "{} → {:?}", none, n(none));
         }
         assert_eq!(n("The aircraft's commander decides; the De-icing coordinator plans the slot; Winter operations lead"), vec!["Winter operations lead"]);
+    }
+
+    /// Lowercasing changes some letters' length (ẞ, the Kelvin sign, the Ohm sign), so a cut found in
+    /// the lowercased words is not one in the name: it fell inside a letter (a panic that took MCP
+    /// search down) or a letter short.
+    #[test]
+    fn a_name_whose_letters_change_length_when_lowercased_is_cut_in_the_right_place() {
+        let n = |t: &str| approver_names(t);
+        assert_eq!(n("\u{212A}\u{212A} above $5k"), vec!["\u{212A}\u{212A}"], "two Kelvin signs");
+        assert_eq!(n("Straẞe Desk above $250k"), vec!["Straẞe Desk"]);
+        assert_eq!(n("\u{2126}hm Desk above $1k; ẞ Ops for strategic accounts"), vec!["\u{2126}hm Desk", "ẞ Ops"], "the Ohm sign");
+        assert_eq!(n("İİ Sales Lead ABOVE $5k"), vec!["İİ Sales Lead"], "a letter that grows, and a condition in capitals");
     }
 }

@@ -91,3 +91,32 @@ fn no_template_quotes_an_esc_value_as_a_js_string() {
     }
     assert!(found.is_empty(), "'${{esc(…)}}' builds a JS string from HTML-escaped text; use ${{jq(…)}}:\n{}", found.join("\n"));
 }
+
+/// One line of the page, by how it starts, through its end: `const esc = …;`, `function marked(…`.
+fn page_snippet(starts: &str, ends: &str) -> String {
+    let at = PAGE.find(starts).unwrap_or_else(|| panic!("the page has `{}`", starts));
+    let end = PAGE[at..].find(ends).unwrap_or_else(|| panic!("`{}` ends with `{}`", starts, ends)) + at + ends.len();
+    PAGE[at..end].to_string()
+}
+
+/// The search's underline, run in node when there is one: folding a letter can change its length
+/// (a Hangul syllable becomes three letters), so an index in the folded words is not one in the
+/// words. "한국 Gate desk" searched for `gate` underlined " des" (0.3.0 release review, the sweep
+/// for E2's pattern).
+#[test]
+fn the_search_underlines_the_letters_it_matched_whatever_folding_does_to_their_length() {
+    let has_node = std::process::Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    if !has_node {
+        return;
+    }
+    let script = format!(
+        "{}\n{}\n{}\nconsole.log(JSON.stringify([marked('한국 Gate desk', 'gate'), marked('Café gate', 'cafe'), marked('İİ Gate', 'gate'), marked('a 😀 Gate', 'gate')]));\n",
+        page_snippet("const esc = (s)", "}[c]));"),
+        page_snippet("const fold = (s)", ".toLowerCase();"),
+        page_snippet("function marked(text, q){", "return out + (open ? '</mark>' : '');\n}"),
+    );
+    let out = std::process::Command::new("node").arg("-e").arg(&script).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let got: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(got, vec!["한국 <mark class=\"hit\">Gate</mark> desk", "<mark class=\"hit\">Café</mark> gate", "İİ <mark class=\"hit\">Gate</mark>", "a 😀 <mark class=\"hit\">Gate</mark>"]);
+}

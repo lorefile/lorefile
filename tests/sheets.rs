@@ -452,3 +452,33 @@ fn the_tool_list_and_instructions_name_propose_bundle_and_add_action_saves_an_ac
     assert_eq!(fs::read_to_string(dir.join("ontology.yaml")).unwrap(), ont);
     let _ = fs::remove_dir_all(&s);
 }
+
+/// A name with no Latin letter can't name its file: `出発ゲート` gave `types/…/.yaml`, a hidden
+/// name the loader never reads, so the entity was dropped without a word (0.3.0 release review,
+/// E6). Refused in words naming the row, as the page refuses it; nothing is written.
+#[test]
+fn a_name_with_no_latin_letter_is_refused_naming_its_row() {
+    let s = scratch("latin");
+    let sheets = s.join("sheets");
+    let (ok, _, err) = lorefile(&["import", "--template", "sheets", "--into", sheets.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let e = fs::read_to_string(sheets.join("entities.csv")).unwrap();
+    fs::write(sheets.join("entities.csv"), format!("{}出発ゲート,Operations / Gates,,,A departure gate.,Gate operations lead,,,,,,,,,,\n", e)).unwrap();
+    let a = fs::read_to_string(sheets.join("actions.csv")).unwrap();
+    fs::write(sheets.join("actions.csv"), format!("{}ゲートを開く,Open a gate.,gate: Gate,,,,,,,\n", a)).unwrap();
+    let into = s.join("space");
+    let (ok, out, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", into.to_str().unwrap(), "--by", "Priya"]);
+    let said = format!("{}{}", out, err);
+    assert!(!ok, "refused: {}", said);
+    assert!(said.contains("entities.csv:3: the entity name `出発ゲート` has no Latin letter (a to z), so it can't name its file"), "{}", said);
+    assert!(said.contains("actions.csv:3: the action name `ゲートを開く` has no Latin letter"), "{}", said);
+    assert!(!into.join("ontology.yaml").exists(), "nothing written");
+    // a name with a Latin letter beside others is kept, as before
+    fs::write(sheets.join("entities.csv"), format!("{}Café 出発,Operations / Gates,,,A departure café.,Gate operations lead,,,,,,,,,,\n", e)).unwrap();
+    fs::write(sheets.join("actions.csv"), a).unwrap();
+    let (ok, out, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", into.to_str().unwrap(), "--by", "Priya"]);
+    assert!(ok, "{}{}", out, err);
+    let (ok, out, _) = lorefile(&["describe", "Café 出発", "--dir", into.to_str().unwrap(), "--json"]);
+    assert!(ok && out.contains("A departure café"), "{}", out);
+    let _ = fs::remove_dir_all(&s);
+}

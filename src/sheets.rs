@@ -815,6 +815,12 @@ fn safe_name(name: &str, what: &str, at: &str, errors: &mut Vec<String>) -> bool
         errors.push(format!("{}: the {} name `{}` has a path separator, `..` or a leading `.`, so it can't be a file name; rename it", at, what, n));
         return false;
     }
+    // an entity, action, source or field set names its file by its Latin letters and digits: with
+    // no letter at all (`出発ゲート`) the file was `.yaml`, a hidden name the loader never reads
+    if matches!(what, "entity" | "action" | "source" | "field set") && !n.chars().any(|c| c.is_ascii_alphabetic()) {
+        errors.push(format!("{}: the {} name `{}` has no Latin letter (a to z), so it can't name its file; as on the page, a name starts with a letter and uses letters, digits, spaces, `_`, `-` and `.`", at, what, n));
+        return false;
+    }
     true
 }
 

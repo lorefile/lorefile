@@ -282,6 +282,7 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .row-card{flex-direction:row;align-items:center;flex-wrap:wrap;gap:var(--sp-3)}
 .okc{color:var(--ok);display:flex;gap:var(--sp-2);align-items:center}
 .res-i{display:inline-flex;flex:0 0 auto;padding-top:var(--sp-1)}.res-i.ok{color:var(--ok)}.res-i.bad{color:var(--stop)}.res-i.warn{color:var(--warn)}
+.res-why,.res-up{display:block}.res-up{color:var(--warn)}.res-up .ic{vertical-align:-2px}
 .try-card{gap:var(--sp-3);margin-top:var(--sp-4)}
 .pp-menu{position:static;box-shadow:none;margin-top:var(--sp-2)}
 .failed{background:var(--stop-soft);color:var(--stop);border-radius:var(--r-card);padding:var(--sp-4);display:flex;gap:var(--sp-3);align-items:center;flex-wrap:wrap}
@@ -1406,12 +1407,16 @@ const recentKey = () => 'lorefile-recent:' + (SPACE || 'space');
 const recents = () => (store(recentKey(), []) || []).filter(r => r && r.kind && r.name).slice(0, 5);
 function remember(h){ const list = recents().filter(r => !(r.kind === h.kind && r.name === h.name)); list.unshift({ kind: h.kind, name: h.name, snippet: h.snippet || '', entity: h.entity, property: h.property, title: h.title, severity: h.severity, area: h.area, means: h.means }); keep(recentKey(), list.slice(0, 5)); }
 // the matched letters, underlined in oxblood (every word of the query, without accents or case)
+// Folded a letter at a time, each folded letter knowing the one it came from: folding changes the
+// length (a Hangul syllable becomes three letters), so an index in fold(text) is not one in text.
 function marked(text, q){
   const s = String(text || ''), words = fold(q).split(/\s+/).filter(Boolean); if (!words.length) return esc(s);
-  const f = fold(s), on = new Array(s.length).fill(false);
-  for (const w of words) { let i = f.indexOf(w); while (i >= 0) { for (let k = i; k < i + w.length && k < s.length; k++) on[k] = true; i = f.indexOf(w, i + w.length); } }
+  const chars = Array.from(s), from = []; let f = '';
+  chars.forEach((c, i) => { const x = fold(c); f += x; for (let k = 0; k < x.length; k++) from.push(i); });
+  const on = new Array(chars.length).fill(false);
+  for (const w of words) { let i = f.indexOf(w); while (i >= 0) { for (let k = i; k < i + w.length; k++) on[from[k]] = true; i = f.indexOf(w, i + w.length); } }
   let out = '', open = false;
-  for (let i = 0; i < s.length; i++) { if (on[i] !== open) { out += on[i] ? '<mark class="hit">' : '</mark>'; open = on[i]; } out += esc(s[i]); }
+  for (let i = 0; i < chars.length; i++) { if (on[i] !== open) { out += on[i] ? '<mark class="hit">' : '</mark>'; open = on[i]; } out += esc(chars[i]); }
   return out + (open ? '</mark>' : '');
 }
 function jumpCommands(q){
@@ -5139,7 +5144,8 @@ async function renderActions(v){
   let result = '';
   const R = ui.tryResult && ui.tryResult.action === name ? ui.tryResult.rep : null;
   const mark = (x) => x.passed ? `<span class="res-i ok">${icon('ok', 'sm')}</span>` : x.severity === 'block' ? `<span class="res-i bad">${icon('stop', 'sm')}</span>` : `<span class="res-i warn">${icon('warn', 'sm')}</span>`;
-  if (R) result = `<div class="verdict ${R.verdict}" role="status">${esc(R.summary)}</div>` + (R.results||[]).map(x => `<div class="res">${mark(x)}<span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">${esc(x.message)}${x.error?' · '+esc(x.error):''}</span></span></div>`).join('') + (R.skipped||[]).map(x => `<div class="res"><span class="res-i">${icon('minus', 'sm')}</span><span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">skipped: ${esc(x.reason)}</span></span></div>`).join('') + (R.suggestions && R.suggestions.length ? `<h4>Would pass instead</h4>` + R.suggestions.map(s => `<div><span class="mono">${esc(s.input)}</span> → ${esc(s.label)}</div>`).join('') : '') + (R.requires_approval_from ? `<div class="mt-1"><span class="muted">Sign-off:</span> ${esc(R.requires_approval_from)}</div>` : '') + (R.notes||[]).map(n => `<div class="hint">${esc(n)}</div>`).join('');
+  // each rule says why it ran; in a space written before format 3, one 0.2.0 did not run says so
+  if (R) result = `<div class="verdict ${R.verdict}" role="status">${esc(R.summary)}</div>` + (R.results||[]).map(x => `<div class="res">${mark(x)}<span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">${esc(x.message)}${x.error?' · '+esc(x.error):''}</span>${x.because ? `<span class="hint res-why">Runs because ${ticks(x.because)}.</span>` : ''}${x.upgrade ? `<span class="hint res-up">${icon('warn', 'sm')} ${ticks(x.upgrade.charAt(0).toUpperCase() + x.upgrade.slice(1))}.</span>` : ''}</span></div>`).join('') + (R.skipped||[]).map(x => `<div class="res"><span class="res-i">${icon('minus', 'sm')}</span><span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">skipped: ${esc(x.reason)}</span></span></div>`).join('') + (R.suggestions && R.suggestions.length ? `<h4>Would pass instead</h4>` + R.suggestions.map(s => `<div><span class="mono">${esc(s.input)}</span> → ${esc(s.label)}</div>`).join('') : '') + (R.requires_approval_from ? `<div class="mt-1"><span class="muted">Sign-off:</span> ${esc(R.requires_approval_from)}</div>` : '') + (R.notes||[]).map(n => `<div class="hint">${esc(n)}</div>`).join('');
   const head = pageHead({ eyebrow: `<span class="caps">Chapter 6 of 6 · Build</span> · <span class="mono">${esc(d.file)}</span>`, title: esc(human(d.name)), tools: yamlBtn(d.file, d.name, 'action') });
   const effects = (d.effects||[]).length ? d.effects.map(e => e.create ? `creates ${esc(e.create.relationship)}` : (e.remove ? `removes ${esc(e.remove.relationship)}` : '')).filter(Boolean).join(', ') : '';
   const facts2 = `<dl class="notes-dl rule-dl"><dt>Sign-off</dt><dd>${esc(d.requires_approval_from || 'nobody named')}</dd><dt>Then</dt><dd>${esc(d.side_effects || 'nothing written down')}</dd>${effects ? `<dt>Links it changes</dt><dd>${effects}</dd>` : ''}</dl>`;
