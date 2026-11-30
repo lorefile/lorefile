@@ -1,0 +1,69 @@
+/* The server's own small pages (sign in, connect an app, a sign-in problem), in the page's design
+   system (specs/2026-11-28-design-system.md): the same tokens, the same Ledger look. Every value in
+   :root is the same as in src/ui/index.html; tests/ui_tokens.rs checks that and the rest. */
+:root{
+  --paper:#FAF7F0;
+  --card:#FFFDF8;
+  --ink:#1F1B16;
+  --ink-2:#5C544A;
+  --rule:#E4DCCB;
+  --rule-strong:#8F8573;
+  --tint:#F3EEE3;
+  --accent:#8C2F1B;
+  --accent-press:#6E2414;
+  --on-accent:#FFFFFF;
+  --ok:#2F6B3A;
+  --warn:#8A5200;
+  --warn-soft:#F5EBD6;
+  --stop:#A3231A;
+  --stop-soft:#F8E4E0;
+  --serif:ui-serif,"New York","Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,"JetBrains Mono",Menlo,Consolas,monospace;
+  --fs-small:12px;
+  --fs-ui:13px;
+  --fs-read:15px;
+  --fs-title:20px;
+  --lh-ui:1.4; --lh-read:1.6;
+  --fw-normal:400; --fw-mid:500; --fw-strong:600;
+  --sp-1:2px; --sp-2:4px; --sp-3:8px; --sp-4:12px; --sp-5:16px; --sp-6:24px; --sp-7:32px;
+  --r-control:4px; --r-card:6px;
+  --hair:1px;
+  --h-control:36px;
+  --shadow-pop:0 8px 24px rgba(31,27,22,.12);
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:var(--paper);color:var(--ink);font:var(--fw-normal) var(--fs-ui)/var(--lh-ui) var(--sans)}
+body{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:var(--sp-5)}
+main{width:100%;max-width:440px;background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-6);display:flex;flex-direction:column;gap:var(--sp-4)}
+.brand{display:flex;align-items:center;gap:var(--sp-3);color:var(--ink);padding-bottom:var(--sp-4);border-bottom:var(--hair) solid var(--rule)}
+.brand svg{color:var(--accent);width:20px;height:20px;flex:none}
+.wordmark{font:var(--fw-strong) var(--fs-title)/1 var(--serif)}
+label{font-weight:var(--fw-strong)}
+.row{display:flex;gap:var(--sp-3);margin-top:var(--sp-2)}
+input{flex:1;min-width:0;font:inherit;min-height:var(--h-control);padding:0 var(--sp-3);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-control);background:var(--card);color:inherit}
+input.secret{font-family:var(--mono)}
+input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
+button{font:inherit;font-weight:var(--fw-strong);padding:var(--sp-2) var(--sp-5);border:var(--hair) solid var(--accent);background:var(--accent);color:var(--on-accent);border-radius:var(--r-control);cursor:pointer;min-height:var(--h-control)}
+button:hover{background:var(--accent-press);border-color:var(--accent-press)}
+button.ghost{background:var(--card);color:var(--ink);border-color:var(--rule-strong);font-weight:var(--fw-mid)}
+button.ghost:hover{background:var(--tint)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+::placeholder{color:var(--ink-2);opacity:1}
+p{margin:0;font-size:var(--fs-ui);color:var(--ink-2)}
+code{font-family:var(--mono);font-size:var(--fs-small)}
+.spaced{display:block;margin-top:var(--sp-3)}
+.err{background:var(--stop-soft);color:var(--stop);border-radius:var(--r-control);padding:var(--sp-3) var(--sp-4);font-size:var(--fs-ui)}
+/* connect an app */
+.ask{font:var(--fw-strong) var(--fs-title)/1.3 var(--serif)}
+ul{margin:var(--sp-2) 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:var(--sp-2)}
+li{font-size:var(--fs-ui);display:flex;gap:var(--sp-3);align-items:flex-start}
+li label{font-weight:var(--fw-normal);display:flex;gap:var(--sp-3);align-items:flex-start;cursor:pointer}
+li input{flex:none;margin:var(--sp-1) 0 0;width:auto;min-height:0}
+.tick{color:var(--ok);font-weight:var(--fw-strong);width:13px;flex:none;text-align:center}
+.warn{background:var(--warn-soft);color:var(--warn);border-radius:var(--r-control);padding:var(--sp-3) var(--sp-4);font-size:var(--fs-ui)}
+.actions{display:flex;flex-direction:row-reverse;gap:var(--sp-3)}
+.ok{font-size:var(--fs-ui);color:var(--ok)}
+.stack{display:flex;flex-direction:column;gap:var(--sp-4)}
+li.choice{flex-direction:column;gap:var(--sp-2)}
+.choices{display:flex;flex-direction:column;gap:var(--sp-2);padding-left:var(--sp-6)}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2 (2026-12-01)
+
+- **The sign-in page and the connect pages wear the design system.** The page you sign in on, the page that asks you to allow ChatGPT or Claude to connect, and its error page are small pages the server writes itself, and the Ledger redesign in 0.3.0 had only reached the main page: they still had the old blue look. They now take the same tokens, the serif wordmark with the book, and the oxblood accent, from one stylesheet (`src/ui/pages.css`). `tests/ui_tokens.rs` now checks those pages too: every token there must equal the main page's, with no raw colour, size or inline style.
+
 ## 0.3.1 (2026-11-30)
 
 - **The rows stay out of a space's history.** A history Lorefile starts (a new space, a space added to a folder of spaces that is itself the repository, or `serve`/`mcp --allow-edit` on a space without one) now writes a `.gitignore` in the space with `/data/`, so the files in its `data/` folder (csv, parquet, duckdb, samples) are never committed and Share never pushes them. An existing `.gitignore` gets the lines once; one that already names `data/` either way is left alone, and one that is not UTF-8 is never rewritten. To share a file on purpose, `git add -f data/<path>`. **Pull** now fetches and fast-forwards with `--no-overwrite-ignore`, so a teammate's shared file never replaces your own uncommitted rows of the same name: the Pull refuses, in words, until you move yours. Histories started before keep the rows they committed (Push still sends them to a new remote); the README's §11 says how to stop that and what it costs.

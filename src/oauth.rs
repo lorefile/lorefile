@@ -1298,8 +1298,8 @@ impl Server {
         let propose = if p.scopes.iter().any(|s| s == PROPOSE) {
             if self.cfg.edit_allowed {
                 // the person approving decides how far they trust it; waiting is the default
-                "<li style=\"flex-direction:column;gap:4px\"><label><input type=\"checkbox\" name=\"propose\" value=\"on\" checked> suggest changes</label>\
-<div style=\"display:flex;flex-direction:column;gap:4px;padding-left:24px\">\
+                "<li class=\"choice\"><label><input type=\"checkbox\" name=\"propose\" value=\"on\" checked> suggest changes</label>\
+<div class=\"choices\">\
 <label><input type=\"radio\" name=\"writes\" value=\"wait\" checked> wait for me to accept them</label>\
 <label><input type=\"radio\" name=\"writes\" value=\"direct\"> go in straight away, marked unverified until a person looks</label></div></li>".to_string()
             } else {
@@ -1603,7 +1603,7 @@ fn error_page(status: u16, message: &str) -> Reply {
     Reply::html(status, html)
 }
 
-const LOGO: &str = r##"<div class="brand"><div class="logo"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="20" r="2"/><path d="M7 7l3 3M17 7l-3 3M12 15v3"/></svg></div>Lorefile</div>"##;
+const LOGO: &str = crate::serve::BRAND;
 
 const ERROR_HTML: &str = r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">
@@ -1620,22 +1620,12 @@ const ERROR_HTML: &str = r##"<!doctype html>
 const APPROVE_HTML: &str = r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">
 <title>Lorefile · connect {{client}}</title>
-<style>{{style}}
-.ask{font-size:16px;font-weight:700;line-height:1.35}
-ul{margin:4px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
-li{font-size:13.5px;display:flex;gap:8px;align-items:flex-start}li label{font-weight:400;display:flex;gap:8px;align-items:flex-start;cursor:pointer}
-li input{flex:none;margin:3px 0 0;width:auto}
-.tick{color:#15803d;font-weight:700;width:13px;flex:none;text-align:center}
-.warn{background:#fff7e6;color:#8a5a00;border-radius:10px;padding:8px 12px;font-size:13px}
-.actions{display:flex;flex-direction:row-reverse;gap:8px}
-button.ghost{background:var(--panel);color:var(--ink);border-color:var(--line2)}
-.ok{font-size:13px;color:#15803d}
-</style></head>
+<style>{{style}}</style></head>
 <body><main>
 {{logo}}
 {{error}}
 <div class="ask">Connect “{{client}}” to Lorefile?</div>
-<form method="post" action="/oauth/authorize" style="display:flex;flex-direction:column;gap:12px">
+<form method="post" action="/oauth/authorize" class="stack">
 <input type="hidden" name="request" value="{{request}}">
 <div><b>It asks to:</b>
 <ul>
@@ -1645,8 +1635,8 @@ button.ghost{background:var(--panel);color:var(--ink);border-color:var(--line2)}
 <p>After you allow it, you go back to <b>{{host}}</b>.</p>
 <div class="warn"><span id="age" data-age="{{age}}">Asked just now.</span> Only allow it if you pressed Connect yourself just now.</div>
 <div id="tokenbox"><label for="token">Login token</label>
-<div class="row"><input id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" autofocus></div>
-<p style="margin-top:6px">The token the server printed in the terminal; also in <code>.lorefile/auth.toml</code>, or in <code>LOREFILE_TOKEN</code> on a server. Not needed when this browser is already signed in.</p></div>
+<div class="row"><input id="token" class="secret" name="token" type="password" autocomplete="current-password" spellcheck="false" autofocus></div>
+<p class="spaced">The token the server printed in the terminal; also in <code>.lorefile/auth.toml</code>, or in <code>LOREFILE_TOKEN</code> on a server. Not needed when this browser is already signed in.</p></div>
 <div id="signedin" class="ok" hidden>This browser is signed in to Lorefile, so no token is needed.</div>
 <div class="actions"><button type="submit" name="decision" value="allow">Allow</button><button type="submit" name="decision" value="deny" class="ghost">Deny</button></div>
 </form>

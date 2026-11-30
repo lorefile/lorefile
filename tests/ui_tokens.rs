@@ -121,3 +121,88 @@ fn inline_styles_only_go_down() {
         INLINE_STYLE_CEILING
     );
 }
+
+// ---- the server's own small pages: sign in, connect an app, a sign-in problem ----
+
+const PAGES_CSS: &str = include_str!("../src/ui/pages.css");
+const SERVE_RS: &str = include_str!("../src/serve.rs");
+const OAUTH_RS: &str = include_str!("../src/oauth.rs");
+
+/// `--name: value` pairs of a `:root{…}` block.
+fn tokens_of(root: &str) -> Vec<(String, String)> {
+    let without_comments = Regex::new(r"(?s)/\*.*?\*/").unwrap().replace_all(root, "").into_owned();
+    Regex::new(r"(--[\w-]+)\s*:\s*([^;]+);")
+        .unwrap()
+        .captures_iter(&without_comments)
+        .map(|c| (c[1].to_string(), c[2].trim().to_string()))
+        .collect()
+}
+
+fn pages_root() -> &'static str {
+    let a = PAGES_CSS.find(":root{").expect("pages.css starts with a :root token block");
+    let b = a + PAGES_CSS[a..].find("\n}").expect("its token block ends with a } on its own line") + 2;
+    &PAGES_CSS[a..b]
+}
+
+/// One `const NAME: &str = r##"…"##;` from a source file.
+fn html_const<'a>(src: &'a str, name: &str) -> &'a str {
+    let head = format!("const {}: &str = r##\"", name);
+    let a = src.find(&head).unwrap_or_else(|| panic!("{} is defined", name)) + head.len();
+    let b = a + src[a..].find("\"##;").expect("the raw string ends");
+    &src[a..b]
+}
+
+#[test]
+fn the_small_pages_use_the_pages_tokens_with_the_same_values() {
+    let (ra, rb) = root_block();
+    let page: std::collections::HashMap<String, String> = tokens_of(&PAGE[ra..rb]).into_iter().collect();
+    let mine = tokens_of(pages_root());
+    assert!(mine.len() >= 20, "pages.css carries the tokens it uses: {}", mine.len());
+    let mut wrong = Vec::new();
+    for (name, value) in &mine {
+        match page.get(name) {
+            Some(v) if v == value => {}
+            Some(v) => wrong.push(format!("{}: {} here, {} in index.html", name, value, v)),
+            None => wrong.push(format!("{}: not a token of index.html", name)),
+        }
+    }
+    assert!(wrong.is_empty(), "pages.css tokens drifted from the page's:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_small_pages_keep_colours_and_sizes_in_tokens() {
+    let root_end = PAGES_CSS.find(pages_root()).unwrap() + pages_root().len();
+    let rules = Regex::new(r"(?s)/\*.*?\*/").unwrap().replace_all(&PAGES_CSS[root_end..], "").into_owned();
+    let hex = Regex::new(r"#[0-9a-fA-F]{3,8}\b").unwrap();
+    assert!(!hex.is_match(&rules), "a raw hex colour in pages.css outside :root: {:?}", hex.find(&rules).map(|m| m.as_str()));
+    let decl = Regex::new(r"(?:^|[;{\s])(font-size|border-radius|box-shadow|font)\s*:\s*([^;}]+)").unwrap();
+    let var = Regex::new(r"var\(--[\w-]+\)").unwrap();
+    let raw = Regex::new(r"\d*\.?\d+(px|em|rem|%|pt|vh|vw|lh)\b").unwrap();
+    let found: Vec<String> = decl
+        .captures_iter(&rules)
+        .filter(|c| raw.is_match(&var.replace_all(c[2].trim(), "")))
+        .map(|c| format!("{}: {}", &c[1], c[2].trim()))
+        .collect();
+    assert!(found.is_empty(), "raw sizes in pages.css (use --fs-*, --r-*, --shadow-* tokens):\n{}", found.join("\n"));
+}
+
+#[test]
+fn the_small_pages_take_their_look_only_from_pages_css() {
+    let pages = [
+        ("LOGIN_HTML", html_const(SERVE_RS, "LOGIN_HTML")),
+        ("APPROVE_HTML", html_const(OAUTH_RS, "APPROVE_HTML")),
+        ("ERROR_HTML", html_const(OAUTH_RS, "ERROR_HTML")),
+    ];
+    let hex = Regex::new(r"#[0-9a-fA-F]{3,8}\b").unwrap();
+    for (name, html) in pages {
+        assert!(html.contains("<style>{{style}}</style>"), "{} takes the shared stylesheet and nothing else", name);
+        assert!(!html.contains("style=\""), "{} has an inline style attribute", name);
+        assert!(!hex.is_match(html), "{} has a raw colour", name);
+        assert!(html.contains("{{logo}}"), "{} writes Lorefile's name with the shared wordmark", name);
+    }
+    // the markup the approval page fills in has no inline styles either
+    let approve_fn = &OAUTH_RS[OAUTH_RS.find("let propose = if").expect("the approval page's choices")..];
+    let approve_fn = &approve_fn[..approve_fn.find("let html = fill(").unwrap()];
+    assert!(!approve_fn.contains("style=\\\""), "the approval page's choices carry an inline style");
+    assert!(SERVE_RS.contains("include_str!(\"ui/pages.css\")"), "the server serves pages.css as the small pages' style");
+}
