@@ -1552,6 +1552,82 @@ pub fn list_rows(full: &Json, ont: &Ontology, marks: Option<&Marks>, show: Optio
     json!({ "version": full["version"], "total": total, "offset": offset, "rows": page })
 }
 
+/// The List's rows for a search (screen-gaps batch 5, Find #4, "See all N"): one row per hit of
+/// `page::found`, the jump list's own hits, in its order (`sort=found`) or sorted by name, kind,
+/// area or light. Entities, guardrails, links, metrics, actions and sources carry the key the
+/// List selects and opens them by, with their light; words, functions, fields, areas, field
+/// sets and owners carry `hit` (kind and name), which the page opens as the jump list does.
+pub fn found_rows(full: &Json, ont: &Ontology, marks: Option<&Marks>, hits: Vec<Json>, sort: &str, offset: usize, limit: usize) -> Json {
+    let by_name = |k: &str| -> HashMap<String, &Json> { full[k].as_array().into_iter().flatten().filter_map(|e| Some((e["name"].as_str()?.to_string(), e))).collect() };
+    let (ents, mets, srcs) = (by_name("entities"), by_name("metrics"), by_name("sources"));
+    let first_area = |k: Listed, n: &str| ont.entities_of(k, n).first().map(|e| ont.area_word(e)).unwrap_or_default();
+    let mark_light = |k: Listed, n: &str| marks.map(|m| m.light(k, n)).unwrap_or(Light::None).word();
+    let mark_reasons = |k: Listed, n: &str| marks.map(|m| m.reasons(k, n)).unwrap_or(json!([]));
+    let mut rows: Vec<Json> = Vec::new();
+    for (i, h) in hits.iter().enumerate() {
+        let name = h["name"].as_str().unwrap_or("").to_string();
+        let snippet = h["snippet"].clone();
+        let hit = |kind: &str| json!({ "kind": kind, "name": name, "entity": h.get("entity"), "property": h.get("property") });
+        let mut row = match h["kind"].as_str().unwrap_or("") {
+            "type" => {
+                let e = ents.get(&name);
+                let label = e.and_then(|e| e["label"].as_str()).unwrap_or(&name);
+                let shown = if e.map(|e| e["same_label"].as_bool().unwrap_or(false)).unwrap_or(false) { format!("{} ({})", label, name) } else { label.to_string() };
+                let mut j = json!({ "key": format!("e:{}", name), "name": shown, "kind": "entity", "area": ont.area_word(&name), "light": e.map(|e| e["light"].clone()).unwrap_or(json!("none")), "reasons": e.and_then(|e| e.get("reasons").cloned()).unwrap_or(json!([])) });
+                if let Some(q) = crate::data::query_for(ont, &name) {
+                    j["query"] = q;
+                }
+                j
+            }
+            "constraint" => {
+                let Some(c) = ont.constraints.get(&name) else { continue };
+                let shown = if c.name.trim().is_empty() { c.id.clone() } else { format!("{} {}", c.id, c.name) };
+                json!({ "key": format!("c:{}", c.id), "name": shown, "kind": "guardrail", "area": first_area(Listed::Guardrail, &c.id), "light": mark_light(Listed::Guardrail, &c.id), "reasons": mark_reasons(Listed::Guardrail, &c.id), "severity": c.severity.to_string() })
+            }
+            "relationship" => {
+                let Some(r) = ont.relationship(&name).into_iter().next() else { continue };
+                json!({ "key": format!("l:{}", name), "name": format!("{} {} {}", r.from, r.name, r.to), "kind": "link", "area": ont.area_word(&r.from), "light": mark_light(Listed::Link, &name), "reasons": mark_reasons(Listed::Link, &name) })
+            }
+            "metric" => {
+                let m = mets.get(&name);
+                json!({ "key": format!("m:{}", name), "name": m.map(|m| m["label"].clone()).unwrap_or(json!(words::label(&name))), "kind": "metric", "area": first_area(Listed::Metric, &name), "light": m.map(|m| m["light"].clone()).unwrap_or(json!("none")), "reasons": m.and_then(|m| m.get("reasons").cloned()).unwrap_or(json!([])) })
+            }
+            "action" => json!({ "key": format!("x:{}", name), "name": words::label(&name), "kind": "action", "area": first_area(Listed::Action, &name), "light": "none", "reasons": [] }),
+            "source" => {
+                let x = srcs.get(&name);
+                json!({ "key": format!("s:{}", name), "name": name, "kind": "source", "area": "", "light": x.map(|x| x["light"].clone()).unwrap_or(json!("none")), "reasons": x.and_then(|x| x.get("reasons").cloned()).unwrap_or(json!([])) })
+            }
+            "term" => json!({ "key": "", "hit": hit("term"), "name": format!("“{}” → {}", name, h["means"].as_str().unwrap_or("")), "kind": "word", "area": h["area"].as_str().unwrap_or(""), "light": "none", "reasons": [] }),
+            "function" => json!({ "key": "", "hit": hit("function"), "name": words::label(&name), "kind": "function", "area": first_area(Listed::Function, &name), "light": "none", "reasons": [] }),
+            "field" => json!({ "key": "", "hit": hit("field"), "name": name, "kind": "field", "area": h["area"].as_str().unwrap_or(""), "light": "none", "reasons": [] }),
+            "area" => json!({ "key": "", "hit": hit("area"), "name": name, "kind": "area", "area": name, "light": "none", "reasons": [] }),
+            "field_set" => json!({ "key": "", "hit": hit("field_set"), "name": name, "kind": "field set", "area": "", "light": "none", "reasons": [] }),
+            "owner" => json!({ "key": "", "hit": hit("owner"), "name": name, "kind": "owner", "area": "", "light": "none", "reasons": [] }),
+            _ => continue,
+        };
+        row["snippet"] = snippet;
+        row["at"] = json!(i);
+        rows.push(row);
+    }
+    let rank = |l: &Json| match l.as_str() {
+        Some("red") => 0,
+        Some("amber") => 1,
+        Some("green") => 2,
+        _ => 3,
+    };
+    let s = |r: &Json, k: &str| crate::page::collate(r[k].as_str().unwrap_or(""));
+    match sort {
+        "name" => rows.sort_by_cached_key(|r| s(r, "name")),
+        "kind" => rows.sort_by_cached_key(|r| (s(r, "kind"), r["at"].as_u64())),
+        "area" => rows.sort_by_cached_key(|r| (s(r, "area"), r["at"].as_u64())),
+        "light" => rows.sort_by_cached_key(|r| (rank(&r["light"]), r["at"].as_u64())),
+        _ => {}
+    }
+    let total = rows.len();
+    let page: Vec<Json> = rows.into_iter().skip(offset).take(limit).collect();
+    json!({ "version": full["version"], "total": total, "offset": offset, "rows": page, "found": true })
+}
+
 #[cfg(test)]
 mod tests {
 

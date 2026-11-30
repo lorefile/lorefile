@@ -313,6 +313,19 @@ pub struct Seen {
 /// The list for one space. `extra` holds the names from the activity log and git history, each
 /// already turned into a person's name (see `person_from_by`); trust.yaml is read here.
 pub fn derive(ont: &Ontology, extra: &[Seen]) -> Derived {
+    let (people, unowned) = everyone(ont, extra);
+    let same_person = same_person(&people, ont.people.as_ref());
+    Derived { people, unowned, same_person }
+}
+
+/// Everyone who owns, reviews or approves something, as `derive` names them, without the "same
+/// person?" pairs: what `search` finds owners in (screen-gaps batch 5).
+pub fn answering(ont: &Ontology) -> Vec<One> {
+    everyone(ont, &[]).0.into_iter().filter(|p| p.does_words().is_some()).collect()
+}
+
+/// `derive`'s list and what nobody owns.
+fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str, Vec<String>>) {
     let file = ont.people.as_ref();
     // key → person; the key is the people.yaml entry's fold when there is one, else the name's fold
     let mut map: IndexMap<String, One> = IndexMap::new();
@@ -425,8 +438,7 @@ pub fn derive(ont: &Ontology, extra: &[Seen]) -> Derived {
         .filter(|e| !e.name.is_empty())
         .collect();
     people.sort_by(|a, b| b.owns_count().cmp(&a.owns_count()).then(b.approves.len().cmp(&a.approves.len())).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    let same_person = same_person(&people, file);
-    Derived { people, unowned, same_person }
+    (people, unowned)
 }
 
 /// "Same person?" pairs (decision 12): one name is the first word(s) of the other, the two match

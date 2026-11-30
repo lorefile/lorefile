@@ -6,7 +6,7 @@
 use crate::data::DataLayer;
 use crate::edit::{self, Change, EditConfig, Note, Outcome};
 use crate::learn;
-use crate::ontology::{cut_lines, grouped, in_area, nearest, truncate, Filter, Hit, Listed, Ontology, Relationship};
+use crate::ontology::{cut_lines, grouped, in_area, nearest, truncate, Filter, Hit, Kind, Listed, Ontology, Relationship};
 use crate::patch;
 use crate::proposals::{self, Proposal, ProposedFile};
 use crate::rules;
@@ -162,12 +162,12 @@ fn tool_list() -> Json {
     json!([
         {
             "name": "search",
-            "description": "Find entities (types), relationships, rules, actions, metrics, functions, glossary terms and data sources by plain-text query. Start here when you don't know the exact name. In a large space, narrow it with `kind`, `area` and the other filters `list` has; a long answer ends with the call for the next page.",
+            "description": "Find entities (types), relationships, rules, actions, metrics, functions, glossary terms, data sources, areas and sub-areas, field sets, and the people and teams who own, review or approve things, by plain-text query. Start here when you don't know the exact name. An area, field set or owner hit says the call that opens it (`next`): summary(area=…), describe(…), list(…, owner=…). In a large space, narrow it with `kind`, `area` and the other filters `list` has; a long answer ends with the call for the next page.",
             "inputSchema": { "type": "object", "properties": {
                 "query": { "type": "string", "description": "Words to look for, e.g. 'lead time' or 'vendor'" },
                 "limit": { "type": "integer", "default": 15 },
-                "kind": { "type": "string", "enum": ["entity", "link", "guardrail", "action", "metric", "function", "source", "word"], "description": "Only this kind of thing" },
-                "area": { "type": "string", "description": "Only things in this area (a top area includes its sub-areas)" },
+                "kind": { "type": "string", "enum": ["entity", "link", "guardrail", "action", "metric", "function", "source", "word", "area", "field_set", "owner"], "description": "Only this kind of thing" },
+                "area": { "type": "string", "description": "Only things in this area (a top area includes its sub-areas); a field set an entity in it includes, an owner of something in it" },
                 "owner": { "type": "string", "description": "Only what this person or team owns (part of the name is enough)" },
                 "grade": { "type": "string", "enum": ["accepted", "proposed", "checked", "ungraded"], "description": "Only guardrails, metrics, words and entities' data bindings with this trust grade" },
                 "severity": { "type": "string", "enum": ["block", "warn", "info"], "description": "Only guardrails of this severity" },
@@ -176,7 +176,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "list",
-            "description": "Every item of one kind, one line each, 50 a page, narrowed by area, owner, approver, trust grade, severity, the entity it is about (or any kind of it), coverage, or words. How to answer \"which guardrails in Baggage has nobody accepted\": list(kind=\"guardrail\", area=\"Baggage\", grade=\"not_accepted\"); \"which rules does no action check\": list(kind=\"guardrail\", coverage=\"unreached\"); \"how far is each area's review\": list(kind=\"area\") (each area's owner and reviewer, and how many of its definitions a person accepted: \"Baggage: 0 of 412 accepted\"); \"what does the baggage manager approve\": list(kind=\"action\", approver=\"Baggage operations manager\"). The same filters as the web page's Layers, so a view a person saved is a question you can ask. A long list ends with the call for the next page.",
+            "description": "Every item of one kind, one line each, 50 a page, narrowed by area, owner, approver, trust grade, severity, a metric's basis and grain, the entity it is about (or any kind of it), coverage, or words. How to answer \"which guardrails in Baggage has nobody accepted\": list(kind=\"guardrail\", area=\"Baggage\", grade=\"not_accepted\"); \"which modelled metrics are in Passengers\": list(kind=\"metric\", area=\"Passengers\", basis=\"modelled\"); \"what words do people use for a Bag\": list(kind=\"word\", about=\"Bag\"); \"which rules does no action check\": list(kind=\"guardrail\", coverage=\"unreached\"); \"how far is each area's review\": list(kind=\"area\") (each area's owner and reviewer, and how many of its definitions a person accepted: \"Baggage: 0 of 412 accepted\"); \"what does the baggage manager approve\": list(kind=\"action\", approver=\"Baggage operations manager\"). The same filters as the web page's Layers, so a view a person saved is a question you can ask. A long list ends with the call for the next page.",
             "inputSchema": { "type": "object", "properties": {
                 "kind": { "type": "string", "enum": ["entity", "link", "guardrail", "action", "metric", "function", "source", "word", "area"] },
                 "area": { "type": "string", "description": "Only in this area; a top area includes its sub-areas" },
@@ -184,6 +184,8 @@ fn tool_list() -> Json {
                 "approver": { "type": "string", "description": "Actions only: those whose requires_approval_from names this person or team (part of the name is enough)" },
                 "grade": { "type": "string", "enum": ["accepted", "proposed", "checked", "ungraded", "not_accepted"], "description": "Guardrails, metrics, words and entities' data bindings with this trust grade; proposed means unverified, not_accepted means proposed or ungraded (nobody accepted it yet)" },
                 "severity": { "type": "string", "enum": ["block", "warn", "info"], "description": "Guardrails only" },
+                "basis": { "type": "string", "enum": ["transactional", "attributed", "modelled", "experimental", "none"], "description": "Metrics only: what the number is made of (none: the metric does not say); several with commas" },
+                "grain": { "type": "string", "description": "Metrics only: the level the number is meaningful at, as the metric writes it ('day', 'month', 'flight')" },
                 "about": { "type": "string", "description": "An entity: only what is about it (its links, guardrails, actions, metrics, words; for entities, its neighbours)" },
                 "kind_of": { "type": "string", "description": "An entity: only what is about it or any kind of it (for entities, the entity and its kinds)" },
                 "q": { "type": "string", "description": "Only those whose name or description has these words" },
@@ -194,7 +196,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "describe",
-            "description": "Full detail of one item: an entity (fields, links, guardrails, source, actions), a link, an action (inputs, effects, every guardrail its check runs and why, what it skips and why, approval), a guardrail (with `checked_by`: the actions whose check runs it, or none), a metric (what counts and the recipe for where the number comes from), a function (what an agent can run: inputs, outputs, which tool), or a source (what it holds: each table or tool and the entity it feeds, its key and grade; how many bindings a person reviewed; owner, authority, sensitivity, retention; settings by name, never a value; whether its files loaded; how an agent reads it), or an area by name when nothing else has it (its owner and reviewer, sub-areas, how many entities, guardrails, actions, metrics and words, its links within and to other areas, and its review: how many of its definitions a person accepted, by whom and when). An entity also lists the metrics and functions that use it, and the waiting proposals that touch it. Accepts also-called words like 'vendor'.",
+            "description": "Full detail of one item: an entity (fields, links, guardrails, source, actions), a link, an action (inputs, effects, every guardrail its check runs and why, what it skips and why, approval), a guardrail (with `checked_by`: the actions whose check runs it, or none), a metric (what counts and the recipe for where the number comes from, the entities it counts and their areas, its basis, grain, owner, caveats and grade), a field set (its fields and the entities that include it), a function (what an agent can run: inputs, outputs, which tool), or a source (what it holds: each table or tool and the entity it feeds, its key and grade; how many bindings a person reviewed; owner, authority, sensitivity, retention; settings by name, never a value; whether its files loaded; how an agent reads it), or an area by name when nothing else has it (its owner and reviewer, sub-areas, how many entities, guardrails, actions, metrics and words, its links within and to other areas, and its review: how many of its definitions a person accepted, by whom and when). An entity also lists the metrics and functions that use it, and the waiting proposals that touch it. Accepts also-called words like 'vendor'.",
             "inputSchema": { "type": "object", "properties": {
                 "name": { "type": "string", "description": "Exact name, e.g. 'Supplier', 'supplies', 'switch_supplier', 'SC-041'" },
                 "offset": { "type": "integer", "description": "An entity with many links shows 30, most linked first, and a source what it holds 50 at a time: skip this many for the next page" },
@@ -684,31 +686,27 @@ impl<'a> Server<'a> {
     /// hits as an object that says how many there are and the call for the next page.
     fn search_page(&self, args: &Json, q: &str, limit: usize) -> Json {
         let ont = self.ont;
+        // what it can narrow to: what `list` names, and field sets and owners (screen-gaps batch 5)
         let kind = match Self::arg_str(args, &["kind"]).filter(|k| !k.trim().is_empty()) {
             None => None,
-            Some(k) => match Listed::parse(&k) {
-                Some(Listed::Area) => return Self::text("search finds entities, links, guardrails, actions, metrics, functions, sources and words; for areas use list(kind=\"area\", q=\"…\")", true),
+            Some(k) => match Kind::parse_search(&k) {
                 Some(l) => Some(l),
-                None => return Self::text(format!("kind is one of entity, link, guardrail, action, metric, function, source, word; not '{}'", k), true),
+                None => return Self::text(format!("kind is one of {}; not '{}'", Kind::SEARCH_WORDS, k), true),
             },
         };
         // the filters `list` has, but `about`; a filter only some kinds have keeps to those kinds
         let get = |k: &str| Self::arg_str(args, &[k]).filter(|v| !v.trim().is_empty());
         let filter = Filter { area: get("area"), owner: get("owner"), grade: get("grade"), severity: get("severity"), ..Default::default() };
         let m = match ont.matcher(&filter).and_then(|m| match kind {
-            Some(k) => m.applies_to(k).map(|_| m),
+            Some(k) => ont.search_applies_to(&m, k).map(|_| m),
             None => Ok(m),
         }) {
             Ok(m) => m,
             Err(e) => return Self::text(e, true),
         };
         let offset = Self::arg_usize(args, "offset").unwrap_or(0);
-        let hits: Vec<Hit> = ont
-            .search_all(q, ont.is_large())
-            .into_iter()
-            .filter(|h| kind.map(|k| Listed::of(h.kind) == k).unwrap_or(true))
-            .filter(|h| ont.passes(&m, Listed::of(h.kind), &h.name))
-            .collect();
+        // the same code as the page's jump list (`page::found`), so both give the same names
+        let hits: Vec<Hit> = ont.find(q, kind, &m);
         if hits.is_empty() {
             let narrowed = [kind.map(|k| format!("kind {}", k.word())), m.area.as_ref().map(|a| format!("area {}", a)), m.owner.as_ref().map(|o| format!("owner {}", o)), m.grade.as_ref().map(|g| format!("grade {}", g.join(" or "))), m.severity.as_ref().map(|s| format!("severity {}", s))].into_iter().flatten().collect::<Vec<_>>().join(", ");
             return Self::text(format!("No matches for '{}'{}. Try `summary` to see what exists.", q, if narrowed.is_empty() { String::new() } else { format!(" ({})", narrowed) }), false);
@@ -733,12 +731,12 @@ impl<'a> Server<'a> {
             return Self::text(format!("kind is one of {}; not '{}'", Listed::WORDS, kind_word), true);
         };
         let get = |k: &str| Self::arg_str(args, &[k]).filter(|v| !v.trim().is_empty());
-        let filter = Filter { area: get("area"), owner: get("owner"), grade: get("grade"), severity: get("severity"), about: get("about"), q: get("q"), kind_of: get("kind_of"), coverage: get("coverage"), approver: get("approver") };
+        let filter = Filter { area: get("area"), owner: get("owner"), grade: get("grade"), severity: get("severity"), about: get("about").or_else(|| get("entity")), q: get("q"), kind_of: get("kind_of"), coverage: get("coverage"), approver: get("approver"), basis: get("basis"), grain: get("grain") };
         let names = match ont.select(kind, &filter) {
             Ok(n) => n,
             Err(e) => return Self::text(e, true),
         };
-        let said: Vec<String> = [("coverage", &filter.coverage), ("area", &filter.area), ("kind of", &filter.kind_of), ("owner", &filter.owner), ("approver", &filter.approver), ("grade", &filter.grade), ("severity", &filter.severity), ("about", &filter.about), ("words", &filter.q)]
+        let said: Vec<String> = [("coverage", &filter.coverage), ("area", &filter.area), ("kind of", &filter.kind_of), ("owner", &filter.owner), ("approver", &filter.approver), ("basis", &filter.basis), ("grain", &filter.grain), ("grade", &filter.grade), ("severity", &filter.severity), ("about", &filter.about), ("words", &filter.q)]
             .into_iter()
             .filter_map(|(k, v)| v.as_ref().map(|v| format!("{} {}", k, v)))
             .collect();
