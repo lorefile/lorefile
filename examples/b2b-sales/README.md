@@ -68,8 +68,7 @@ Moving Cobalt Logistics from Marcus (Americas East Enterprise) to Sofia (America
 
 ```
 ⚠ reassign_account may proceed with warnings: RP-001 (warn).
-  ok   RP-002   Only active reps own accounts — holds for from=REP-11
-  ok   RP-002   Only active reps own accounts — holds for to=REP-14
+  ok   RP-002   Only active reps own accounts — holds for account=ACC-2003, from=REP-11, to=REP-14
   ok   RP-003   Strategic accounts need ramped reps — holds for account=ACC-2003, to=REP-14
   ok   RP-005   Reassigning to the same rep is a no-op — holds for account=ACC-2003, from=REP-11, to=REP-14
  warn  RP-001   One owner per account per territory — violated for account=ACC-2003, to=REP-14
@@ -91,7 +90,7 @@ Halden's $180k rollout has an accepted, legally reviewed proposal, a named econo
 ```
 ✓ close_won may proceed: all 5 rules hold.
   ok   CW-001   Closed-won needs a signed order form — holds for opportunity=OPP-5001, proposal=PRP-901
-  ok   CW-002   Closed-won needs an accepted proposal — holds for proposal=PRP-901
+  ok   CW-002   Closed-won needs an accepted proposal — holds for opportunity=OPP-5001, proposal=PRP-901
   ok   CW-003   Legal reviews deals above $100k — holds for opportunity=OPP-5001, proposal=PRP-901
   ok   CW-004   Proposal must belong to the opportunity — holds for opportunity=OPP-5001, proposal=PRP-901
   ok   CW-005   Closed-won needs a named economic buyer — holds for opportunity=OPP-5001, proposal=PRP-901
@@ -119,8 +118,8 @@ Quotes live in the CPQ system's Snowflake replica. The first attempt tells the a
  FAIL  QT-004   Quote must belong to the opportunity — could not evaluate for quote=Q-7781, opportunity=OPP-5003
          error: No such key: opportunity_id
          why: Prevents sending a quote built for another deal.
- FAIL  QT-005   Only draft quotes can be submitted — could not evaluate for quote=Q-7781
-         error: Undeclared reference to 'status'
+ FAIL  QT-005   Only draft quotes can be submitted — could not evaluate for quote=Q-7781, opportunity=OPP-5003
+         error: No such key: status
          why: Submitted quotes are locked; changes go through a new version in CPQ.
  warn  QT-002   Discount above 20% needs VP Sales — could not evaluate for quote=Q-7781
          error: Undeclared reference to 'discount_pct'
@@ -178,7 +177,7 @@ With the quote passed inline, the verdict is real: $310k without Deal Desk is bl
          why: Pricing policy PP-4; large quotes carry non-standard terms Deal Desk must review before the customer sees them.
   ok   QT-003   Discount floor at 35% — holds for quote=Q-7781
   ok   QT-004   Quote must belong to the opportunity — holds for quote=Q-7781, opportunity=OPP-5003
-  ok   QT-005   Only draft quotes can be submitted — holds for quote=Q-7781
+  ok   QT-005   Only draft quotes can be submitted — holds for quote=Q-7781, opportunity=OPP-5003
  warn  QT-002   Discount above 20% needs VP Sales — violated for quote=Q-7781
          why: Reps may discount to 20% on their own authority; deeper discounts are a VP Sales decision.
 approval: Deal Desk above $250k; VP Sales above 20% discount
@@ -196,7 +195,7 @@ Atlas Field Services is suspended. The engine lists the active partners whose ag
 
 ```
 ✗ register_partner_deal is blocked by PD-001 (block), PD-003 (warn).
- FAIL  PD-001   Partner must be active — violated for partner=PTR-03
+ FAIL  PD-001   Partner must be active — violated for opportunity=OPP-5006, partner=PTR-03
          why: Suspended partners are in a compliance or payment dispute; no new registrations until Channel clears them.
   ok   PD-002   Partner must cover the deal's region — holds for opportunity=OPP-5006, partner=PTR-03
   ok   PD-004   One partner per deal — holds for opportunity=OPP-5006, partner=PTR-03

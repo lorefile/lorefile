@@ -20,10 +20,13 @@ constraints:
 
   - id: SC-043
     name: Suspended suppliers get no new business
-    applies_to: Supplier
-    rule: status != "suspended"
+    applies_to: switch_supplier
+    rule: to.status != "suspended"
     severity: block
-    rationale: Suspension is a Quality decision and must be lifted by Quality before any sourcing change.
+    rationale: >
+      Suspension is a Quality decision and must be lifted by Quality before a
+      supplier gets new business. Moving a part away from a suspended supplier
+      is how its business winds down, so the check reads `to`, never `from`.
     owner: quality@acme.example
 
   - id: SC-044

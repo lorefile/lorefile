@@ -6,7 +6,7 @@ description: >
 inputs:
   invoice: Invoice
   account: Account
-checks: [IN-002, IN-003, IN-005]
+checks: []
 requires_approval_from: Finance above $5,000; Support Lead below
 side_effects: Creates a credit note in the payment provider and applies it to the next invoice.
 tags: [billing, support]

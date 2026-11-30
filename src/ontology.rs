@@ -1417,6 +1417,46 @@ impl Ontology {
             .collect()
     }
 
+    /// The rules on actions that take this entity (or a parent of it) and read that input, by
+    /// action in the actions' order: a condition for one step sits on its action, so an agent
+    /// asking "what rules apply to orders?" needs to hear of them too (0.3.0 review, O5).
+    pub fn rules_on_actions_taking(&self, type_name: &str) -> Vec<(String, Vec<String>)> {
+        let Some(t) = self.type_(type_name) else { return Vec::new() };
+        let chain = self.self_and_ancestors(&t.name);
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for a in self.actions.values() {
+            let names: Vec<&String> = a.inputs.iter().filter(|(_, ty)| chain.contains(ty)).map(|(n, _)| n).collect();
+            if names.is_empty() {
+                continue;
+            }
+            let mut ids: Vec<String> = self
+                .rules_on(&a.name)
+                .into_iter()
+                .filter(|c| self.kind_of(&c.applies_to) == Some(Kind::Action))
+                .filter(|c| crate::rules::compile(&c.rule).map(|p| crate::rules::variables_of(&p).iter().any(|v| names.contains(&v))).unwrap_or(false))
+                .map(|c| c.id.clone())
+                .collect();
+            ids.sort();
+            if !ids.is_empty() {
+                out.push((a.name.clone(), ids));
+            }
+        }
+        out
+    }
+
+    /// `rules_on_actions_taking` in one sentence, with the call that shows them: "4 more on actions
+    /// that take an Order: cancel_order (EC-001), refund_order (EC-004, PM-001, RT-004). Each
+    /// action's own: constraints_for(\"cancel_order\")." None when there are none.
+    pub fn rules_on_actions_words(&self, type_name: &str) -> Option<String> {
+        let list = self.rules_on_actions_taking(type_name);
+        let first = list.first()?.0.clone();
+        let t = self.type_(type_name).map(|t| t.name.clone()).unwrap_or_else(|| type_name.to_string());
+        let n: usize = list.iter().map(|(_, ids)| ids.len()).sum();
+        let shown: Vec<String> = list.iter().take(8).map(|(a, ids)| format!("{} ({})", a, ids.join(", "))).collect();
+        let more = if list.len() > 8 { format!(", and {} more actions", list.len() - 8) } else { String::new() };
+        Some(format!("{} more on actions that take {}: {}{}. Each action's own: constraints_for({}).", n, a_an(&t), shown.join(", "), more, json!(first)))
+    }
+
     /// The metrics that count an entity and the functions that take it, give it or write it back:
     /// what `list(kind="metric" | "function", about=…)` gives, for an entity's "Used in".
     pub fn used_in(&self, type_name: &str) -> (Vec<String>, Vec<String>) {
@@ -1874,6 +1914,7 @@ impl Ontology {
                 })
                 .collect();
             let acts: Vec<String> = self.actions_involving(&t.name).iter().map(|a| a.name.clone()).collect();
+            let on_actions: Vec<Json> = self.rules_on_actions_taking(&t.name).into_iter().map(|(a, ids)| json!({ "action": a, "rules": ids })).collect();
             let (metrics_of, functions_of) = self.used_in(&t.name);
             let mut j = json!({
                 "kind": "type",
@@ -1894,6 +1935,11 @@ impl Ontology {
                 "tags": t.tags,
                 "file": t.file,
             });
+            // the rules on its actions, which `constraints` leaves out (they are on the actions)
+            if !on_actions.is_empty() {
+                j["on_actions"] = json!(on_actions);
+                j["on_actions_words"] = json!(self.rules_on_actions_words(&t.name));
+            }
             if let Some(p) = &t.parent {
                 j["extends"] = json!(p);
                 j["is_kind_of"] = json!(self.kind_sentence(t));
@@ -1937,6 +1983,11 @@ impl Ontology {
                     let mut w = json!({ "term": g.term, "means": g.means, "description": g.description });
                     if self.graded.has_file {
                         w["trust"] = self.grade_of(TKind::Term, &g.term).to_json(TKind::Term);
+                    }
+                    // a word with two meanings says so, as W117 does: this is only the first
+                    if let Some(flag) = self.word_flag(g) {
+                        w["also_means"] = json!(self.word_also_means(g));
+                        w["two_meanings"] = json!(flag);
                     }
                     j["word"] = w;
                 }
@@ -2146,6 +2197,9 @@ impl Ontology {
                 md.push_str("\n## Rules\n\n");
                 for c in j["constraints"].as_array().unwrap_or(&vec![]) {
                     md.push_str(&format!("- **{}** [{}] {} — `{}`\n", c["id"].as_str().unwrap_or(""), c["severity"].as_str().unwrap_or(""), c["name"].as_str().unwrap_or(""), c["rule"].as_str().unwrap_or("")));
+                }
+                if let Some(w) = j["on_actions_words"].as_str() {
+                    md.push_str(&format!("\n{}\n", w));
                 }
                 if let Some(acts) = j["actions"].as_array() {
                     if !acts.is_empty() {
@@ -2585,7 +2639,7 @@ impl Ontology {
                 }
             }
             Listed::Word => {
-                if let Some(t) = self.glossary.iter().find(|g| g.term.eq_ignore_ascii_case(name)).and_then(|g| self.type_(&g.means)) {
+                if let Some(t) = self.word_entry(name).or_else(|| self.glossary.iter().find(|g| g.term.eq_ignore_ascii_case(name))).and_then(|g| self.type_(&g.means)) {
                     add(&t.name);
                 }
             }
@@ -2889,9 +2943,64 @@ impl Ontology {
             Listed::Metric => self.metrics.keys().cloned().collect(),
             Listed::Function => self.functions.keys().cloned().collect(),
             Listed::Source => self.sources.keys().cloned().collect(),
-            Listed::Word => self.glossary.iter().map(|g| g.term.clone()).collect(),
+            Listed::Word => {
+                // one row per meaning (0.3.0 review, O4): a word written twice with one meaning is one row
+                let mut seen: HashSet<String> = HashSet::new();
+                self.word_keys().into_iter().filter(|k| seen.insert(k.clone())).collect()
+            }
             Listed::Area => self.area_groups().keys().cloned().collect(),
         }
+    }
+
+    /// Every glossary entry's name in the word list, in the glossary's order: the word, or for a
+    /// word written with two meanings `word=Meaning` (as W117 names its sides), so each meaning is
+    /// its own row on the Words screen and in `list(kind="word")`, and never the first meaning twice.
+    pub fn word_keys(&self) -> Vec<String> {
+        let mut meanings: HashMap<String, HashSet<&str>> = HashMap::new();
+        for g in &self.glossary {
+            meanings.entry(g.term.to_ascii_lowercase()).or_default().insert(g.means.as_str());
+        }
+        self.glossary.iter().map(|g| if meanings.get(&g.term.to_ascii_lowercase()).map(|m| m.len() > 1).unwrap_or(false) { format!("{}={}", g.term, g.means) } else { g.term.clone() }).collect()
+    }
+
+    /// The glossary entry a word list name stands for: a `word=Meaning` name, or a word (its first
+    /// meaning, as `describe` reads it).
+    pub fn word_entry(&self, key: &str) -> Option<&crate::schema::GlossaryTerm> {
+        if let Some((term, means)) = key.rsplit_once('=') {
+            if let Some(g) = self.glossary.iter().find(|g| g.term == term && g.means == means) {
+                return Some(g);
+            }
+        }
+        self.glossary.iter().find(|g| g.term == key)
+    }
+
+    /// What else a word means, as W117 counts it: the other meanings of the same word (case
+    /// ignored), less any a person said is different on purpose, unchanged since. The Words
+    /// screen and `list(kind="word")` flag a word that has one.
+    pub fn word_also_means(&self, g: &crate::schema::GlossaryTerm) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for h in self.glossary.iter().filter(|h| h.term.eq_ignore_ascii_case(&g.term) && h.means != g.means) {
+            if !out.contains(&h.means) && !crate::validate::quiet_pair(self, &format!("term:{}={}", g.term, g.means), &format!("term:{}={}", h.term, h.means)) {
+                out.push(h.means.clone());
+            }
+        }
+        out
+    }
+
+    /// The flag on a word with two meanings, in W117's words: "\"cart\" means both Order and Cart:
+    /// agents will pick one at random." None for a word with one.
+    pub fn word_flag(&self, g: &crate::schema::GlossaryTerm) -> Option<String> {
+        let also = self.word_also_means(g);
+        if also.is_empty() {
+            return None;
+        }
+        let mut all = vec![g.means.clone()];
+        all.extend(also);
+        let list = match all.len() {
+            2 => format!("{} and {}", all[0], all[1]),
+            _ => format!("{} and {}", all[..all.len() - 1].join(", "), all[all.len() - 1]),
+        };
+        Some(format!("\"{}\" means both {}: agents will pick one at random (W117)", g.term, list))
     }
 
     /// A filter checked once: the area and the entity resolved to their names, the words read.
@@ -3005,8 +3114,10 @@ impl Ontology {
             return false;
         }
         if let Some(g) = &m.grade {
+            // a word is graded by the word, every meaning counted
+            let graded = if kind == Listed::Word { self.word_entry(name).map(|e| e.term.as_str()).unwrap_or(name) } else { name };
             match grade_kind(kind) {
-                Some(k) if g.iter().any(|w| self.grade_of(k, name).word() == w) => {}
+                Some(k) if g.iter().any(|w| self.grade_of(k, graded).word() == w) => {}
                 _ => return false,
             }
         }
@@ -3068,7 +3179,7 @@ impl Ontology {
                 Listed::Metric => self.metrics.get(name).map(|x| format!("{} {}", x.name, x.description)),
                 Listed::Function => self.functions.get(name).map(|x| format!("{} {}", x.name, x.description)),
                 Listed::Source => self.sources.get(name).map(|s| format!("{} {} {} {}", s.connection, s.kind, s.description, crate::sources::facts_words(s).unwrap_or_default())),
-                Listed::Word => self.glossary.iter().find(|g| g.term == name).map(|g| format!("{} {} {}", g.term, g.means, g.description)),
+                Listed::Word => self.word_entry(name).map(|g| format!("{} {} {}", g.term, g.means, g.description)),
                 Listed::Area => Some(format!("{} {}", name, self.area_description(name).unwrap_or(""))),
             };
             if !text.map(|t| t.to_lowercase().contains(q.as_str())).unwrap_or(false) {
@@ -3147,8 +3258,15 @@ impl Ontology {
                     Some(s) => format!("- {} ({}): {}{}", s.connection, s.kind, truncate(&s.description, 100), crate::sources::facts_words(s).map(|f| format!(" [{}]", f)).unwrap_or_default()),
                     None => format!("- {}", n),
                 },
-                Listed::Word => match self.glossary.iter().find(|g| &g.term == n) {
-                    Some(g) => format!("- \"{}\" means {}{}{}", g.term, g.means, mark(TKind::Term, &g.term), if g.description.is_empty() { String::new() } else { format!(": {}", truncate(&g.description, 80)) }),
+                Listed::Word => match self.word_entry(n) {
+                    Some(g) => format!(
+                        "- \"{}\" means {}{}{}{}",
+                        g.term,
+                        g.means,
+                        mark(TKind::Term, &g.term),
+                        if g.description.is_empty() { String::new() } else { format!(": {}", truncate(&g.description, 80)) },
+                        if self.word_also_means(g).is_empty() { String::new() } else { format!(" · TWO MEANINGS: also {} (W117)", self.word_also_means(g).join(", ")) }
+                    ),
                     None => format!("- {}", n),
                 },
                 Listed::Area => {

@@ -208,12 +208,20 @@ fn json_ld_n_triples_and_rdf_xml_carry_the_same_graph() {
     assert!(turtle.contains(":Order a owl:Class"), "entities are OWL classes");
     assert!(turtle.contains(":Order.placed_by a owl:ObjectProperty , owl:FunctionalProperty"), "a many-to-one link is functional");
     assert!(turtle.contains("skos:altLabel \"basket\""), "glossary words are SKOS alternative labels");
-    assert!(turtle.contains(":EC-001 a sh:NodeShape") && turtle.contains("sh:deactivated true") && turtle.contains("lorefile:action :cancel_order"), "a guardrail an action checks is a switched-off SHACL shape naming the action");
+    assert!(turtle.contains(":EC-001 a sh:NodeShape") && turtle.contains("sh:deactivated true") && turtle.contains("lorefile:action :cancel_order"), "a guardrail on an action is a switched-off SHACL shape naming the action");
     // EC-001 is a condition for cancelling, written on cancel_order: it travels as CEL. A simple
     // rule on an entity (INV-001, "Inventory cannot go negative") has its native SHACL form.
     let shape = |id: &str| turtle.split("\n\n").find(|b| b.contains(&format!(":{} a sh:NodeShape", id))).unwrap_or("").to_string();
     assert!(shape("EC-001").contains("lorefile:celOnly true") && shape("EC-001").contains("lorefile:appliesTo \"cancel_order\""), "a rule on an action is carried as CEL: {}", shape("EC-001"));
     assert!(shape("INV-001").contains("sh:path :Inventory.on_hand") && shape("INV-001").contains("sh:minInclusive 0"), "a simple rule has its native SHACL form: {}", shape("INV-001"));
+    // only a rule on an action is switched off (0.3.0 review, O6): a rule on an entity is true of
+    // it at any time, so a SHACL tool runs it, and `lorefile:action` names every action whose check
+    // runs it (`checked_by`), whether it is on the action, found through an input or listed
+    assert!(!shape("INV-001").contains("sh:deactivated") && shape("INV-001").contains("lorefile:action :restock"), "a rule on an entity stays on: {}", shape("INV-001"));
+    assert!(!shape("EC-003").contains("sh:deactivated") && shape("EC-003").contains("lorefile:action :apply_promotion , :cancel_order , :refund_order"), "{}", shape("EC-003"));
+    assert!(shape("RT-002").contains("sh:deactivated true") && shape("RT-002").contains("lorefile:action :refund_order"), "{}", shape("RT-002"));
+    // a link's rule an action makes the link for names it too, and stays on
+    assert!(!shape("PR-001").contains("sh:deactivated") && shape("PR-001").contains("lorefile:action :apply_promotion"), "{}", shape("PR-001"));
     for ext in ["jsonld", "nt", "rdf"] {
         let f = work.join(format!("space.{}", ext));
         export(&space, &f);

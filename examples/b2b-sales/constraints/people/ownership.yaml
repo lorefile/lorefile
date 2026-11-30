@@ -16,10 +16,13 @@ constraints:
 
   - id: RP-002
     name: Only active reps own accounts
-    applies_to: Rep
-    rule: status == "active"
+    applies_to: reassign_account
+    rule: to.status == "active"
     severity: block
-    rationale: Accounts owned by reps on leave or gone go cold; Sales Ops reassigns them the same week.
+    rationale: >
+      Accounts owned by reps on leave or gone go cold; Sales Ops reassigns them
+      the same week. So the check reads `to`, the rep the account moves to:
+      moving it away from a rep who left is the point.
     owner: sales-ops@meridian.example
 
   - id: RP-003

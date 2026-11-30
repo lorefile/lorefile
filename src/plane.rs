@@ -1418,8 +1418,8 @@ pub fn marks(full: &Json, ont: &Ontology, report: &Report, recent: Option<&Recen
         for s in ont.sources.values() {
             add(Listed::Source, &s.connection, files.contains(&s.file));
         }
-        for g in &ont.glossary {
-            add(Listed::Word, &g.term, graded_now(TKind::Term, &g.term));
+        for (g, key) in ont.glossary.iter().zip(ont.word_keys()) {
+            add(Listed::Word, &key, graded_now(TKind::Term, &g.term));
         }
         // a link is written with the entity it starts at
         let entity_changed: HashSet<String> = m.changed.iter().filter(|(k, _)| *k == Listed::Entity).map(|(_, n)| n.clone()).collect();

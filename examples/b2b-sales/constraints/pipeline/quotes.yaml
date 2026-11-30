@@ -35,8 +35,8 @@ constraints:
 
   - id: QT-005
     name: Only draft quotes can be submitted
-    applies_to: Quote
-    rule: status == "draft"
+    applies_to: submit_quote
+    rule: quote.status == "draft"
     severity: block
     rationale: Submitted quotes are locked; changes go through a new version in CPQ.
     owner: deal-desk@meridian.example

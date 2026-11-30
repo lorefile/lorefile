@@ -42,11 +42,11 @@ SUB-3011 is 8 seats on Starter, billed monthly, with no contract. Enterprise fai
 ✗ upgrade_plan is blocked by SP-001 (block), SP-003 (block), SP-008 (block).
  FAIL  SP-001   Enterprise plans need annual billing — violated for subscription=SUB-3011, to=PLAN-ENT
          why: Enterprise pricing assumes a one-year commitment; monthly enterprise is not a product we sell.
- FAIL  SP-003   Plan minimum seats — violated for subscription=SUB-3011, from=PLAN-STARTER, to=PLAN-ENT
+ FAIL  SP-003   Plan minimum seats — violated for subscription=SUB-3011, to=PLAN-ENT
          why: The minimum is part of the plan's price; fewer seats means a different plan.
  FAIL  SP-008   Enterprise plans need a signed contract — violated for subscription=SUB-3011, from=PLAN-STARTER, to=PLAN-ENT
          why: Enterprise terms (SLA, DPA, liability) only exist on signed paper; billing cannot invent them.
-  ok   SP-002   Seats cannot exceed the plan cap — holds for subscription=SUB-3011, from=PLAN-STARTER, to=PLAN-ENT
+  ok   SP-002   Seats cannot exceed the plan cap — holds for subscription=SUB-3011, to=PLAN-ENT
   ok   SP-004   Legacy plans take no new subscriptions — holds for subscription=SUB-3011, from=PLAN-STARTER, to=PLAN-ENT
   ok   SP-005   Changing to the same plan is a no-op — holds for subscription=SUB-3011, from=PLAN-STARTER, to=PLAN-ENT
   ok   SP-007   Subscription must be live — holds for subscription=SUB-3011
@@ -70,7 +70,7 @@ A 40% strategic-partner discount on Atlas Freight's annual Growth subscription. 
 ⚠ apply_discount may proceed with warnings: DS-001 (warn).
   ok   DS-002   Only stackable discounts combine — holds for subscription=SUB-3004, discount=DSC-PARTNER40
   ok   DS-003   Combined discount capped at 50% — holds for subscription=SUB-3004, discount=DSC-PARTNER40
-  ok   DS-004   Discount must be active — holds for discount=DSC-PARTNER40
+  ok   DS-004   Discount must be active — holds for subscription=SUB-3004, discount=DSC-PARTNER40
   ok   DS-005   Discount must match the billing period — holds for subscription=SUB-3004, discount=DSC-PARTNER40
   ok   SP-007   Subscription must be live — holds for subscription=SUB-3004
  warn  DS-001   Discounts above 30% need the CFO — violated for subscription=SUB-3004, discount=DSC-PARTNER40
@@ -110,17 +110,17 @@ Crediting invoice INV-9021 needs the invoice. It lives in the finance warehouse,
 
 ```
 ✗ issue_credit is blocked by IN-002 (block), IN-003 (block), IN-004 (block), IN-005 (warn).
- FAIL  IN-002   Credits apply to open or paid invoices only — could not evaluate for invoice=INV-9021
-         error: Undeclared reference to 'status'
+ FAIL  IN-002   Credits apply to open or paid invoices only — could not evaluate for invoice=INV-9021, account=ACC-1004
+         error: No such key: status
          why: Draft invoices are edited instead; void and uncollectible invoices are already written off.
- FAIL  IN-003   Credit cannot exceed the invoice — could not evaluate for invoice=INV-9021
-         error: Undeclared reference to 'credit_usd'
+ FAIL  IN-003   Credit cannot exceed the invoice — could not evaluate for invoice=INV-9021, account=ACC-1004
+         error: No such key: credit_usd
          why: Anything above the invoice is a refund, which goes through the payment provider with different approvals.
  FAIL  IN-004   Invoice must belong to the account — could not evaluate for invoice=INV-9021, account=ACC-1004
          error: No such key: account_id
          why: Prevents crediting the wrong customer when two accounts share a company name.
- warn  IN-005   Large credits need Finance — could not evaluate for invoice=INV-9021
-         error: Undeclared reference to 'credit_usd'
+ warn  IN-005   Large credits need Finance — could not evaluate for invoice=INV-9021, account=ACC-1004
+         error: No such key: credit_usd
          why: Support Leads may credit up to $5,000; above that Finance reviews the cause.
 approval: Finance above $5,000; Support Lead below
 note: `invoice` = INV-9021 could not be loaded (Invoice data is not readable here); fetch the row with your own connector and pass it inline, e.g. {"status": "draft", "amount_usd": 1.0}
@@ -169,10 +169,10 @@ With the row fetched and passed inline, the $600 credit is allowed at Support Le
 
 ```
 ✓ issue_credit may proceed: all 4 rules hold.
-  ok   IN-002   Credits apply to open or paid invoices only — holds for invoice=INV-9021
-  ok   IN-003   Credit cannot exceed the invoice — holds for invoice=INV-9021
+  ok   IN-002   Credits apply to open or paid invoices only — holds for invoice=INV-9021, account=ACC-1004
+  ok   IN-003   Credit cannot exceed the invoice — holds for invoice=INV-9021, account=ACC-1004
   ok   IN-004   Invoice must belong to the account — holds for invoice=INV-9021, account=ACC-1004
-  ok   IN-005   Large credits need Finance — holds for invoice=INV-9021
+  ok   IN-005   Large credits need Finance — holds for invoice=INV-9021, account=ACC-1004
 approval: Finance above $5,000; Support Lead below
 ```
 
@@ -194,11 +194,16 @@ Quill & Co is still on trial and already at Starter's 10-seat cap. Adding seats 
          why: Trial accounts have no payment method on file; adding seats or anything else that bills needs the trial converted first.
   ok   AS-001   Subscription must belong to the account — holds for subscription=SUB-3002, plan=PLAN-STARTER, account=ACC-1002
   ok   AS-002   Plan must be the subscription's current plan — holds for subscription=SUB-3002, plan=PLAN-STARTER, account=ACC-1002
+  ok   SP-001   Enterprise plans need annual billing — holds for subscription=SUB-3002, plan=PLAN-STARTER
+  ok   SP-002   Seats cannot exceed the plan cap — holds for subscription=SUB-3002, plan=PLAN-STARTER
+  ok   SP-003   Plan minimum seats — holds for subscription=SUB-3002, plan=PLAN-STARTER
   ok   SP-007   Subscription must be live — holds for subscription=SUB-3002
 approval: Nobody; Sales is notified when an account crosses 80% of its cap
 ```
 
 Exit code 2.
+
+SP-001 to SP-003 are rules on the link `on_plan`. They run here because both its ends are inputs and SUB-3002's row says it is on PLAN-STARTER. Given a plan the subscription is not on, they do not apply, and the answer says so in a note.
 
 ## Browse it
 

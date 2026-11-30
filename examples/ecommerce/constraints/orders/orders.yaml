@@ -9,12 +9,13 @@ constraints:
 
   - id: EC-003
     name: Large first orders need fraud review
-    applies_to: apply_promotion
-    rule: order.total_usd > 2000.0 implies order.is_first_order == false
+    applies_to: Order
+    rule: total_usd > 2000.0 implies is_first_order == false
     severity: warn
     rationale: >
       A first order above $2,000 is the classic card-testing and refund-fraud
-      pattern. Risk reviews it before any discount or refund is applied.
+      pattern. Risk reviews it before anything changes the money on it: a
+      discount, a refund, or a cancellation that voids or refunds the charge.
     owner: risk@lumen.example
     tags: [fraud]
 

@@ -1,8 +1,8 @@
 constraints:
   - id: CT-001
     name: Only draft contracts can be approved
-    applies_to: Contract
-    rule: status == "draft"
+    applies_to: approve_contract
+    rule: contract.status == "draft"
     severity: block
     rationale: Active or expired contracts are amended through a new draft, never re-approved.
     owner: legal@acme.example
@@ -28,9 +28,17 @@ constraints:
     severity: warn
     rationale: Contracts above $5M with non-strategic suppliers go to the sourcing board.
 
+  - id: CT-005
+    name: Suspended suppliers get no new contracts
+    applies_to: approve_contract
+    rule: supplier.status != "suspended"
+    severity: block
+    rationale: Suspension is a Quality decision; a contract waits until Quality lifts it.
+    owner: quality@acme.example
+
   - id: PO-001
     name: Only open orders can be expedited
-    applies_to: PurchaseOrder
-    rule: status == "open"
+    applies_to: expedite_order
+    rule: order.status == "open"
     severity: block
     rationale: Shipped, received, or cancelled orders cannot be expedited.

@@ -1,8 +1,8 @@
 constraints:
   - id: MA-010
     name: Campaigns in a running lift study or geo experiment are frozen
-    applies_to: pause_campaign
-    rule: campaign.in_active_experiment == false
+    applies_to: Campaign
+    rule: in_active_experiment == false
     severity: block
     rationale: >
       Pausing, re-budgeting or retargeting a test cell mid-flight changes the

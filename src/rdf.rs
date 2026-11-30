@@ -750,13 +750,15 @@ pub fn export(ont: &Ontology) -> Graph {
     }
 
     // ---- guardrails: SHACL shapes
+    // which actions' checks run each guardrail (`checked_by`), once for all of them
+    let checked_by = ont.checked_by_all();
     let mut celonly = 0;
     for (ci, c) in ont.constraints.values().enumerate() {
-        let actions: Vec<&ActionDef> = ont
-            .actions
-            .values()
-            .filter(|a| a.name.eq_ignore_ascii_case(&c.applies_to) || a.checks.iter().any(|id| id.eq_ignore_ascii_case(&c.id)))
-            .collect();
+        // `lorefile:action`: every action whose check runs it (not one that skips it)
+        let actions: Vec<&str> = checked_by.get(&c.id).map(|v| v.iter().filter(|b| b.skipped.is_none()).map(|b| b.action.as_str()).collect()).unwrap_or_default();
+        // a rule on an action is a condition for that step, so a SHACL tool must not run it over
+        // every row; a rule on an entity or a link is true of the thing at any time, and stays on
+        let on_action = ont.kind_of(&c.applies_to) == Some(crate::ontology::Kind::Action);
         let mut b = Block::new(Some(ont.iri_guardrail(&c.id)));
         b.add(rdf_type.clone(), iri_o(&v(SH, "NodeShape")));
         b.add(v(LF, "id"), lit(&c.id));
@@ -771,11 +773,11 @@ pub fn export(ont: &Ontology) -> Graph {
                 b.add(v(SH, "targetSubjectsOf"), iri_o(&ont.iri_link(r)));
             }
         }
-        if !actions.is_empty() {
+        if on_action {
             b.add(v(SH, "deactivated"), boolean(true));
-            for a in &actions {
-                b.add(v(LF, "action"), iri_o(&ont.iri_action(&a.name)));
-            }
+        }
+        for a in &actions {
+            b.add(v(LF, "action"), iri_o(&ont.iri_action(a)));
         }
         match target_type.and_then(|t| shacl_form(t, &c.rule).map(|f| (t, f))) {
             Some((t, form)) => {

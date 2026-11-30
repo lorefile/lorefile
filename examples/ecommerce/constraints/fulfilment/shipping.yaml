@@ -29,16 +29,19 @@ constraints:
 
   - id: SH-006
     name: Carrier must be active
-    applies_to: Carrier
-    rule: status == "active"
+    applies_to: reroute_shipment
+    rule: to.status == "active"
     severity: block
-    rationale: Suspended carriers have an open contract or performance dispute; Fulfilment lifts the suspension.
+    rationale: >
+      Suspended carriers have an open contract or performance dispute; Fulfilment
+      lifts the suspension. Moving a parcel off a suspended carrier is often why
+      it is rerouted, so the check reads `to`, the carrier it moves to.
     owner: fulfilment@lumen.example
 
   - id: SH-007
     name: Only unshipped parcels can be rerouted
-    applies_to: Shipment
-    rule: status in ["label_created", "ready_for_pickup"]
+    applies_to: reroute_shipment
+    rule: shipment.status in ["label_created", "ready_for_pickup"]
     severity: block
     rationale: After the pickup scan the parcel is in the carrier's network; rerouting means a return-to-sender.
     owner: fulfilment@lumen.example

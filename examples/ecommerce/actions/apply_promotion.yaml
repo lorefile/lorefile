@@ -7,7 +7,7 @@ inputs:
   promotion: Promotion
 effects:
   - create: { relationship: discounted_by, from: order, to: promotion }
-checks: [PR-001, PR-002, PR-003, PR-005, PR-007]
+checks: [PR-001, PR-003, PR-005]
 requires_approval_from: Nobody; Marketing is notified when a code passes 90% of its budget
 side_effects: Recalculates order total, records the redemption against the promotion budget.
 tags: [support, marketing]
