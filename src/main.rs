@@ -645,7 +645,7 @@ fn main() -> Result<()> {
                 print_json(&hits)
             } else {
                 for h in hits {
-                    println!("{:<12} {:<28} {}", format!("{:?}", h.kind).to_lowercase(), h.name, h.snippet);
+                    println!("{:<12} {:<28} {}", serde_json::to_value(h.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(), h.name, h.snippet);
                 }
             }
         }

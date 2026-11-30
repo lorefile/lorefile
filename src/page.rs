@@ -201,6 +201,8 @@ fn facts(ont: &Ontology) -> Json {
         "guardrails_without_owner_sample": unowned.iter().take(8).map(|c| json!(c)).collect::<Vec<_>>(),
         "metrics_without_owner": metrics_unowned.len(),
         "metrics_without_owner_sample": metrics_unowned.iter().take(5).map(|m| crate::serve::metric_json(m, ont)).collect::<Vec<_>>(),
+        // the Words entry in the contents (screen-gaps batch 5)
+        "words_without_description": ont.glossary.iter().filter(|g| g.description.trim().is_empty()).count(),
         "ready": ready,
     })
 }
@@ -316,7 +318,9 @@ fn param<'a>(p: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
 /// (see `Narrow`), `name` (exact names, comma-separated), `not_area`
 /// (entities outside one area), `level` and `code` (diagnostics), `review=1` (graded things
 /// that need a person) with `area`, `outside=1` and `groups=1` (by area, as Accept this area
-/// counts them; each row then says its `areas`), `approver` (actions). `sort`: the screen's own order when left out, or `name`. `offset`,
+/// counts them; each row then says its `areas`), `approver` (actions), `basis` and `grain`
+/// (metrics). `choices=1` adds what each of the kind's filters can be, each counted with the
+/// others on (`choices`). `sort`: the screen's own order when left out, or `name`. `offset`,
 /// `limit` (100, at most 500); `count=1` answers the total alone. `at=<name>` adds where that
 /// name sits in the list as filtered and sorted (`at`, or null), for a search hit to open the
 /// page it is on. `detail=1` on entities adds
@@ -334,6 +338,8 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
     let mut at: Option<Option<usize>> = None;
     // graded things by area: how many each area has (`groups=1`)
     let mut groups_out: Option<Json> = None;
+    // what each filter can be (`choices=1`)
+    let mut choices_out: Option<Json> = None;
 
     let (kind, total, mut rows): (String, usize, Vec<Json>) = match word.as_str() {
         "file" | "files" => {
@@ -420,6 +426,9 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
             if let Some(want) = param(p, "at") {
                 at = Some(names.iter().position(|n| n == want));
             }
+            if param(p, "choices") == Some("1") {
+                choices_out = Some(choices(ont, k, &Narrow::from_params(p), marks));
+            }
             let n = names.len();
             let area_counts = if k == Listed::Area { ont.area_counts() } else { HashMap::new() };
             let rows = names.iter().skip(offset).take(limit).filter_map(|name| row(ont, k, &areas, &area_counts, name, detail)).collect();
@@ -470,6 +479,9 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
     }
     if let Some(at) = at {
         j["at"] = json!(at);
+    }
+    if let Some(c) = choices_out {
+        j["choices"] = c;
     }
     if kind == "guardrail" {
         // the Guardrails screen's chips count every guardrail by severity, whatever the filter
@@ -637,6 +649,10 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
             let g = ont.glossary.iter().find(|g| g.term == name)?;
             let mut j = json!(g);
             j["grade"] = grade(ont, TKind::Term, &g.term);
+            // the Words screen (screen-gaps batch 5): the entity's name as the space writes it, and its area
+            let e = ont.type_(&g.means);
+            j["entity"] = json!(e.map(|t| t.name.clone()));
+            j["area"] = json!(e.and_then(|t| ont.domain_of(&t.name)));
             j
         }
         Listed::Area => {
@@ -650,6 +666,168 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
             j
         }
     })
+}
+
+/// What a list's filters can be, for its controls (screen-gaps batch 5): per filter the kind
+/// has, each value something of the kind has, with how many things it would show with the
+/// other filters on (0 when none would), as the Layers count theirs. `area`: every area and
+/// sub-area with something (a top area counts its sub-areas'), and `none` for what is tied to
+/// no entity; `grade`: accepted, checked, proposed, ungraded; for metrics `basis` (and `none`),
+/// `grain` and `owner`.
+pub fn choices(ont: &Ontology, kind: Listed, n: &Narrow, marks: Option<&Marks>) -> Json {
+    let without = |what: &str| {
+        let mut x = n.clone();
+        match what {
+            "area" => x.filter.area = None,
+            "grade" => x.filter.grade = None,
+            "basis" => x.filter.basis = None,
+            "grain" => x.filter.grain = None,
+            "owner" => x.filter.owner = None,
+            _ => {}
+        }
+        narrowed(ont, kind, &x, marks).unwrap_or_default()
+    };
+    let mut out = serde_json::Map::new();
+    // every thing of the kind: which values there are at all
+    let every = ont.select(kind, &Filter::default()).unwrap_or_default();
+    // areas, in the space's order, each top area followed by its sub-areas
+    let tally = |names: &[String]| -> (HashMap<String, usize>, usize) {
+        let mut by: HashMap<String, usize> = HashMap::new();
+        let mut loose = 0;
+        for name in names {
+            let areas = ont.areas_of(kind, name);
+            loose += usize::from(areas.is_empty());
+            for a in areas {
+                *by.entry(a).or_insert(0) += 1;
+            }
+        }
+        (by, loose)
+    };
+    let (all_by, all_loose) = tally(&every);
+    let (by_area, loose) = tally(&without("area"));
+    let mut names = ont.area_names();
+    for a in all_by.keys() {
+        if !names.contains(a) {
+            names.push(a.clone());
+        }
+    }
+    let chosen_area = n.filter.area.as_ref().and_then(|a| ont.find_area(a).ok());
+    let within = |by: &HashMap<String, usize>, a: &str| by.iter().filter(|(x, _)| crate::ontology::in_area(x, a)).map(|(_, c)| *c).sum::<usize>();
+    let mut areas: Vec<Json> = names
+        .iter()
+        .filter(|a| within(&all_by, a) > 0 || chosen_area.as_deref() == Some(a.as_str()))
+        .map(|a| json!([a, within(&by_area, a)]))
+        .collect();
+    // what is tied to no entity, so in no area (`area=none`): a metric a model or a tool gives
+    if all_loose > 0 {
+        areas.push(json!(["none", loose]));
+    }
+    out.insert("area".into(), json!(areas));
+    let count_by = |what: &str, value: &dyn Fn(&str) -> Vec<String>| -> Vec<Json> {
+        let mut by: Vec<(String, usize)> = Vec::new();
+        for name in &every {
+            for v in value(name) {
+                if !by.iter().any(|(x, _)| *x == v) {
+                    by.push((v, 0));
+                }
+            }
+        }
+        for name in without(what) {
+            for v in value(&name) {
+                match by.iter_mut().find(|(x, _)| *x == v) {
+                    Some(e) => e.1 += 1,
+                    None => by.push((v, 1)),
+                }
+            }
+        }
+        by.into_iter().map(|(v, c)| json!([v, c])).collect()
+    };
+    if let Some(gk) = match kind {
+        Listed::Entity => Some(TKind::Binding),
+        Listed::Guardrail => Some(TKind::Guardrail),
+        Listed::Metric => Some(TKind::Metric),
+        Listed::Word => Some(TKind::Term),
+        _ => None,
+    } {
+        let mut g = count_by("grade", &|name| vec![ont.grade_of(gk, name).word().to_string()]);
+        let rank = |w: &str| ["accepted", "checked", "proposed", "ungraded"].iter().position(|x| *x == w).unwrap_or(9);
+        g.sort_by_key(|v| rank(v[0].as_str().unwrap_or("")));
+        out.insert("grade".into(), json!(g));
+    }
+    if kind == Listed::Metric {
+        let mut b = count_by("basis", &|name| {
+            let bs = ont.metrics.get(name).map(Ontology::bases_of).unwrap_or_default();
+            if bs.is_empty() { vec!["none".to_string()] } else { bs.into_iter().map(str::to_string).collect() }
+        });
+        let rank = |w: &str| ["transactional", "attributed", "modelled", "experimental", "none"].iter().position(|x| *x == w).unwrap_or(9);
+        b.sort_by_key(|v| rank(v[0].as_str().unwrap_or("")));
+        out.insert("basis".into(), json!(b));
+        let mut g = count_by("grain", &|name| ont.metrics.get(name).map(|m| m.grain.trim().to_lowercase()).filter(|g| !g.is_empty()).into_iter().collect());
+        g.sort_by(|a, b| b[1].as_u64().cmp(&a[1].as_u64()).then(a[0].as_str().cmp(&b[0].as_str())));
+        out.insert("grain".into(), json!(g));
+    }
+    if matches!(kind, Listed::Metric | Listed::Guardrail | Listed::Entity | Listed::Function) {
+        let mut o = count_by("owner", &|name| {
+            let w = match kind {
+                Listed::Metric => ont.metrics.get(name).map(|m| m.owner.trim().to_string()),
+                Listed::Guardrail => ont.constraints.get(name).map(|c| c.owner.trim().to_string()),
+                Listed::Entity => ont.types.get(name).map(|t| t.owner.trim().to_string()),
+                _ => ont.functions.get(name).map(|f| f.owner.trim().to_string()),
+            };
+            w.filter(|w| !w.is_empty()).into_iter().collect()
+        });
+        o.sort_by_cached_key(|v| collate(v[0].as_str().unwrap_or("")));
+        out.insert("owner".into(), json!(o));
+    }
+    Json::Object(out)
+}
+
+/// The page's search (`/api/search?fields=1`, screen-gaps batch 5, Find #3 and #4): every hit
+/// MCP `search` gives for the same narrowing (`kind`, `area`, `owner`, `grade`, `severity`; the
+/// same code, `Ontology::find`), in its order, and the fields that match (the page's own,
+/// `kind=field`; an area narrows them, a filter they cannot have leaves them out), merged by
+/// score. Each hit as the jump list draws it (`search_rows`).
+pub fn found(ont: &Ontology, q: &str, p: &HashMap<String, String>) -> Result<Vec<Json>, String> {
+    let word = param(p, "kind").map(|k| k.to_ascii_lowercase());
+    let fields_only = matches!(word.as_deref(), Some("field") | Some("fields"));
+    let kind = match word.as_deref() {
+        None | Some("field") | Some("fields") => None,
+        Some(w) => Some(crate::ontology::Kind::parse_search(w).ok_or_else(|| format!("kind is one of {} or field; not '{}'", crate::ontology::Kind::SEARCH_WORDS, w))?),
+    };
+    let s = |k: &str| param(p, k).map(str::to_string);
+    let m = ont.matcher(&Filter { area: s("area"), owner: s("owner"), grade: s("grade"), severity: s("severity"), ..Default::default() })?;
+    if let Some(k) = kind {
+        ont.search_applies_to(&m, k)?;
+    }
+    let mut all: Vec<Json> = if fields_only { Vec::new() } else { ont.find(q, kind, &m).into_iter().map(|h| json!(h)).collect() };
+    if kind.is_none() && m.owner.is_none() && m.grade.is_none() && m.severity.is_none() {
+        let mut fields = ont.field_hits(q, usize::MAX);
+        if let Some(a) = &m.area {
+            fields.retain(|h| crate::ontology::in_area(&ont.area_word(h["entity"].as_str().unwrap_or("")), a));
+        }
+        all.extend(fields);
+    }
+    // a stable sort by score alone: MCP's order among equal scores, then the fields'
+    all.sort_by(|a, b| b["score"].as_u64().cmp(&a["score"].as_u64()));
+    let mut rows = search_rows(ont, all);
+    // where a word's entity and a field's are, for the row's right edge and the List's Area
+    let mut words: HashMap<&str, &crate::schema::GlossaryTerm> = HashMap::new();
+    for g in ont.glossary.iter().rev() {
+        words.insert(g.term.as_str(), g);
+    }
+    for h in rows.iter_mut() {
+        match h["kind"].as_str().unwrap_or("") {
+            "term" => {
+                if let Some(g) = h["name"].as_str().and_then(|n| words.get(n)) {
+                    h["means"] = json!(g.means);
+                    h["area"] = json!(ont.domain_of(&g.means));
+                }
+            }
+            "field" => h["area"] = json!(ont.domain_of(h["entity"].as_str().unwrap_or(""))),
+            _ => {}
+        }
+    }
+    Ok(rows)
 }
 
 /// The page's jump list (`/api/search?fields=1`): each hit with what its row shows, so a large
@@ -733,7 +911,7 @@ impl Narrow {
     pub fn from_params(p: &HashMap<String, String>) -> Narrow {
         let s = |k: &str| param(p, k).map(str::to_string);
         Narrow {
-            filter: Filter { area: s("area"), owner: s("owner"), grade: s("grade"), severity: s("severity"), about: s("about"), q: s("q"), kind_of: s("kind_of"), coverage: s("coverage"), approver: s("approver") },
+            filter: Filter { area: s("area"), owner: s("owner"), grade: s("grade"), severity: s("severity"), about: s("about"), q: s("q"), kind_of: s("kind_of"), coverage: s("coverage"), approver: s("approver"), basis: s("basis"), grain: s("grain") },
             on: s("on"),
             light: s("light").map(|l| l.to_ascii_lowercase()),
             changed: matches!(param(p, "changed"), Some("1") | Some("true") | Some("week")),
@@ -749,7 +927,7 @@ impl Narrow {
     /// space itself, agents) then drop out.
     pub fn narrows_more_than_light(&self) -> bool {
         let f = &self.filter;
-        [&f.area, &f.owner, &f.grade, &f.severity, &f.about, &f.q, &f.kind_of, &f.coverage, &self.on].iter().any(|v| v.is_some()) || self.changed
+        [&f.area, &f.owner, &f.grade, &f.severity, &f.about, &f.q, &f.kind_of, &f.coverage, &f.basis, &f.grain, &self.on].iter().any(|v| v.is_some()) || self.changed
     }
 
     /// The plane's marks are needed to answer.

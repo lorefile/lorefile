@@ -47,6 +47,53 @@ pub enum Kind {
     Term,
     Metric,
     Function,
+    /// An area or a sub-area (`Baggage / Arrival and reclaim`): a search hit only (screen-gaps batch 5).
+    Area,
+    /// A field set (format 3): a search hit only.
+    #[serde(rename = "field_set")]
+    FieldSet,
+    /// A person or a team named as an owner, a reviewer or an approver: a search hit only.
+    Owner,
+}
+
+impl Kind {
+    /// What `search`'s `kind` names, in the words agents write: a kind `list` names (`entity`,
+    /// `guardrail`, `word`, `area`, …), or `field_set` or `owner`.
+    pub fn parse_search(s: &str) -> Option<Kind> {
+        let w = s.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+        match w.as_str() {
+            "field_set" | "field_sets" | "fieldset" | "fieldsets" | "set" | "sets" => return Some(Kind::FieldSet),
+            "owner" | "owners" | "person" | "people" | "team" | "teams" | "reviewer" | "approver" => return Some(Kind::Owner),
+            _ => {}
+        }
+        Listed::parse(&w).map(Kind::of_listed)
+    }
+
+    pub fn of_listed(l: Listed) -> Kind {
+        match l {
+            Listed::Entity => Kind::Type,
+            Listed::Link => Kind::Relationship,
+            Listed::Guardrail => Kind::Constraint,
+            Listed::Action => Kind::Action,
+            Listed::Metric => Kind::Metric,
+            Listed::Function => Kind::Function,
+            Listed::Source => Kind::Source,
+            Listed::Word => Kind::Term,
+            Listed::Area => Kind::Area,
+        }
+    }
+
+    /// The kind as `search` takes it: entity, link, guardrail, …, area, field_set, owner.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::FieldSet => "field_set",
+            Kind::Owner => "owner",
+            k => Listed::of(k).map(|l| l.word()).unwrap_or(""),
+        }
+    }
+
+    /// Every kind `search` can narrow to, in words.
+    pub const SEARCH_WORDS: &'static str = "entity, link, guardrail, action, metric, function, source, word, area, field_set or owner";
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -56,6 +103,10 @@ pub struct Hit {
     pub snippet: String,
     pub score: u32,
     pub file: String,
+    /// The call that goes deeper, for what `describe` does not open by its name: an area's
+    /// `summary(area=…)`, an owner's `list(…, owner=…)` (screen-gaps batch 5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 /// What reads one source (`Ontology::source_uses`): `feeds` are the entities first, then
@@ -166,6 +217,9 @@ pub struct Ontology {
     pub failed_files: Vec<(String, Vec<String>)>,
     /// Lookups `from_raw` builds once, so no question walks every link, area or entity.
     idx: Index,
+    /// Everyone who owns, reviews or approves something (`people::answering`), worked out the
+    /// first time a search names one: what owner hits come from (screen-gaps batch 5).
+    answering: std::sync::OnceLock<Vec<crate::people::One>>,
 }
 
 /// What `from_raw` indexes (readiness spec, work package 2). Positions are into
@@ -991,6 +1045,8 @@ impl Ontology {
     pub fn set_trust(&mut self, book: Option<TrustBook>) {
         self.trust = book;
         self.graded = trust::resolve(self);
+        // who decided what is part of how People names someone: worked out again when asked
+        self.answering = std::sync::OnceLock::new();
     }
 
     /// The grade of one thing right now.
@@ -1000,7 +1056,13 @@ impl Ontology {
 
     /// A metric's basis, or a variant's when they differ: "transactional", "attributed · modelled".
     pub fn basis_words(m: &MetricDef) -> Option<String> {
-        let mut words: Vec<&str> = Vec::new();
+        let words = Self::bases_of(m);
+        if words.is_empty() { None } else { Some(words.join(" · ")) }
+    }
+
+    /// Every basis a metric says: its own, then each variant's that differs. Empty when none.
+    pub fn bases_of(m: &MetricDef) -> Vec<&'static str> {
+        let mut words: Vec<&'static str> = Vec::new();
         if let Some(b) = m.basis {
             words.push(b.word());
         }
@@ -1011,7 +1073,7 @@ impl Ontology {
                 }
             }
         }
-        if words.is_empty() { None } else { Some(words.join(" · ")) }
+        words
     }
 
     /// Resolves the IRI of everything that has one.
@@ -1465,7 +1527,7 @@ impl Ontology {
                 s = s.max(score_text(pn, 35)).max(score_text(&p.normalize().description, 20));
             }
             if s > 0 {
-                hits.push(Hit { kind: Kind::Type, name: t.name.clone(), snippet: truncate(&t.description, 140), score: s, file: t.file.clone() });
+                hits.push(Hit { kind: Kind::Type, name: t.name.clone(), snippet: truncate(&t.description, 140), score: s, file: t.file.clone(), next: None });
             }
         }
         for r in &self.relationships {
@@ -1477,6 +1539,7 @@ impl Ontology {
                     snippet: format!("{} → {} ({})", r.from, r.to, r.cardinality),
                     score: s,
                     file: r.file.clone(),
+                    next: None,
                 });
             }
         }
@@ -1493,13 +1556,14 @@ impl Ontology {
                     snippet: format!("[{}] {} — on {}", c.severity, c.name, c.applies_to),
                     score: s,
                     file: c.file.clone(),
+                    next: None,
                 });
             }
         }
         for a in self.actions.values() {
             let s = score_text(&a.name, 90).max(score_text(&a.name.replace('_', " "), 85)).max(score_text(&a.description, 40));
             if s > 0 {
-                hits.push(Hit { kind: Kind::Action, name: a.name.clone(), snippet: truncate(&a.description, 140), score: s, file: a.file.clone() });
+                hits.push(Hit { kind: Kind::Action, name: a.name.clone(), snippet: truncate(&a.description, 140), score: s, file: a.file.clone(), next: None });
             }
         }
         for g in &self.glossary {
@@ -1511,28 +1575,134 @@ impl Ontology {
                     snippet: format!("means {}{}", g.means, if g.description.is_empty() { String::new() } else { format!(" — {}", truncate(&g.description, 100)) }),
                     score: s,
                     file: "glossary.yaml".into(),
+                    next: None,
                 });
             }
         }
         for m in self.metrics.values() {
             let s = score_text(&m.name, 95).max(score_text(&m.name.replace('_', " "), 85)).max(score_text(&m.description, 40)).max(score_text(&m.caveats, 20));
             if s > 0 {
-                hits.push(Hit { kind: Kind::Metric, name: m.name.clone(), snippet: truncate(&m.description, 140), score: s, file: m.file.clone() });
+                hits.push(Hit { kind: Kind::Metric, name: m.name.clone(), snippet: truncate(&m.description, 140), score: s, file: m.file.clone(), next: None });
             }
         }
         for f in self.functions.values() {
             let s = score_text(&f.name, 95).max(score_text(&f.name.replace('_', " "), 85)).max(score_text(&f.description, 40));
             if s > 0 {
-                hits.push(Hit { kind: Kind::Function, name: f.name.clone(), snippet: truncate(&f.description, 140), score: s, file: f.file.clone() });
+                hits.push(Hit { kind: Kind::Function, name: f.name.clone(), snippet: truncate(&f.description, 140), score: s, file: f.file.clone(), next: None });
             }
         }
         for s in self.sources.values() {
             let sc = score_text(&s.connection, 80).max(score_text(&s.kind, 40)).max(score_text(&s.description, 30));
             if sc > 0 {
-                hits.push(Hit { kind: Kind::Source, name: s.connection.clone(), snippet: format!("{} source", s.kind), score: sc, file: s.file.clone() });
+                hits.push(Hit { kind: Kind::Source, name: s.connection.clone(), snippet: format!("{} source", s.kind), score: sc, file: s.file.clone(), next: None });
             }
         }
+        self.more_hits(&score_text, &mut hits);
         hits
+    }
+
+    /// Everyone who owns, reviews or approves something, as People names them (worked out once).
+    pub fn answering(&self) -> &[crate::people::One] {
+        self.answering.get_or_init(|| crate::people::answering(self))
+    }
+
+    /// Areas and sub-areas, field sets and owners as hits (screen-gaps batch 5, Find #5): "reclaim"
+    /// finds the sub-area `Baggage / Arrival and reclaim`, "audit" the field set, "passenger
+    /// services" the Head of passenger services and what they own.
+    fn more_hits(&self, score_text: &dyn Fn(&str, u32) -> u32, hits: &mut Vec<Hit>) {
+        // areas: the ones ontology.yaml names, then any an entity names that it does not
+        let mut areas = self.area_names();
+        // "Other" holds what is in no area: no area to find, unless ontology.yaml names one so
+        let other_named = self.manifest.domains.iter().any(|d| d.name == "Other");
+        for a in self.area_groups().keys() {
+            if !areas.contains(a) && (a != "Other" || other_named) {
+                areas.push(a.clone());
+            }
+        }
+        let found: Vec<(String, u32)> = areas
+            .into_iter()
+            .filter_map(|a| {
+                let (_, sub) = split_area(&a);
+                let s = score_text(&a, 85).max(sub.map(|x| score_text(x, 90)).unwrap_or(0)).max(score_text(self.area_description(&a).unwrap_or(""), 25));
+                (s > 0).then_some((a, s))
+            })
+            .collect();
+        if !found.is_empty() {
+            let counts = self.area_counts();
+            let entities = |a: &str| counts.iter().filter(|(k, _)| in_area(k, a)).map(|(_, c)| c[0]).sum::<usize>();
+            for (a, s) in found {
+                let (top, sub) = split_area(&a);
+                let subs = self.manifest.domains.iter().find(|d| d.name == a).map(|d| d.areas.len()).unwrap_or(0);
+                let what = match sub {
+                    Some(_) => format!("sub-area of {} · {}", top, plural(entities(&a), "entity")),
+                    None if subs > 0 => format!("area · {} · {}", plural(subs, "sub-area"), plural(entities(&a), "entity")),
+                    None => format!("area · {}", plural(entities(&a), "entity")),
+                };
+                let desc = self.area_description(&a).unwrap_or("").trim().to_string();
+                hits.push(Hit {
+                    kind: Kind::Area,
+                    snippet: truncate(&if desc.is_empty() { what } else { format!("{}: {}", what, desc) }, 140),
+                    next: Some(format!("summary(area={})", json!(a))),
+                    name: a,
+                    score: s,
+                    file: "ontology.yaml".into(),
+                });
+            }
+        }
+        for fs in self.field_sets.values() {
+            let mut s = score_text(&fs.name, 90).max(score_text(&fs.name.replace('_', " "), 85)).max(score_text(&fs.description, 30));
+            for pn in fs.properties.keys() {
+                s = s.max(score_text(pn, 25));
+            }
+            if s > 0 {
+                let users = self.includers_of(&fs.name).len();
+                let what = format!("field set · {} · included by {}", plural(fs.properties.len(), "field"), plural(users, "entity"));
+                hits.push(Hit {
+                    kind: Kind::FieldSet,
+                    name: fs.name.clone(),
+                    snippet: truncate(&if fs.description.trim().is_empty() { what } else { format!("{}: {}", what, fs.description.trim()) }, 140),
+                    score: s,
+                    file: fs.file.clone(),
+                    next: Some(format!("describe({})", json!(fs.name))),
+                });
+            }
+        }
+        // owners: only when a name written in an owner field or an approval matches, so a search
+        // that names nobody costs nothing more
+        let mut named: Vec<String> = crate::people::owners(self).into_iter().map(|(_, _, who, _)| who).collect();
+        named.extend(crate::people::approvals(self).into_iter().flat_map(|(_, n)| n));
+        if named.iter().any(|n| score_text(n, 80) > 0) {
+            for p in self.answering() {
+                let s = std::iter::once(&p.name).chain(p.also.iter()).map(|n| score_text(n, 80)).max().unwrap_or(0);
+                if s == 0 {
+                    continue;
+                }
+                // the calls that list what they own, one per kind of thing
+                let calls: Vec<String> = p
+                    .owns
+                    .iter()
+                    .filter(|(_, v)| !v.is_empty())
+                    .filter_map(|(k, _)| match *k {
+                        crate::people::AREA_OWNER | crate::people::AREA_REVIEWER => Some(format!("list(kind=\"area\", owner={})", json!(p.name))),
+                        k => Listed::parse(k).map(|l| format!("list(kind={}, owner={})", json!(l.word()), json!(p.name))),
+                    })
+                    .chain((!p.approves.is_empty()).then(|| format!("list(kind=\"action\", approver={})", json!(p.name))))
+                    .fold(Vec::new(), |mut v, c| {
+                        if !v.contains(&c) {
+                            v.push(c);
+                        }
+                        v
+                    });
+                hits.push(Hit {
+                    kind: Kind::Owner,
+                    snippet: format!("{} {}", if p.team { "team ·" } else { "person ·" }, p.does_words().unwrap_or_default()),
+                    name: p.name.clone(),
+                    score: s,
+                    file: if self.people.is_some() { crate::people::FILE.to_string() } else { String::new() },
+                    next: (!calls.is_empty()).then(|| calls.join(" · ")),
+                });
+            }
+        }
     }
 
     /// Field hits for the web page's jump list only (`GET /api/search?fields=1`, design system decision 7):
@@ -1609,6 +1779,9 @@ impl Ontology {
             j["kind"] = json!("metric");
             j["name"] = json!(m.name);
             j["from"] = json!(metric_from(m));
+            // the entities it counts and their areas: the metric's page (screen-gaps batch 5, Logic #2)
+            j["counts"] = json!(self.entities_of(Listed::Metric, &m.name));
+            j["areas"] = json!(self.areas_of(Listed::Metric, &m.name));
             j["iri"] = json!(self.iri_metric(&m.name));
             if let Some(n) = self.metric_kinds_note(m) {
                 j["kinds_note"] = json!(n);
@@ -2692,7 +2865,14 @@ impl Ontology {
     /// A filter checked once: the area and the entity resolved to their names, the words read.
     pub fn matcher(&self, f: &Filter) -> Result<Matcher, String> {
         let some = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        // `none`: what is tied to no entity, so in no area (a metric a tool or a model gives), when
+        // no area is called that (screen-gaps batch 5)
+        let mut no_area = false;
         let area = match some(&f.area) {
+            Some(a) if matches!(a.to_lowercase().as_str(), "none" | "no area" | "(none)" | "in no area") && self.resolve_area(&a).is_err() => {
+                no_area = true;
+                None
+            }
             Some(a) => Some(self.find_area(&a)?),
             None => None,
         };
@@ -2745,7 +2925,39 @@ impl Ontology {
             Some(c) => Some(crate::reach::Coverage::parse(&c).ok_or_else(|| format!("coverage is {}; not '{}'", crate::reach::Coverage::WORDS, c))?),
             None => None,
         };
-        Ok(Matcher { area, about, grade, severity, owner: some(&f.owner).map(|o| o.to_lowercase()), q: some(&f.q).map(|q| q.to_lowercase()), kind_of, coverage, approver: some(&f.approver).map(|o| o.to_lowercase()) })
+        // one basis or several with commas; "modeled" is "modelled"; "none" is a metric that says none
+        let basis = match some(&f.basis).map(|b| b.to_ascii_lowercase()) {
+            Some(b) => {
+                let mut out: Vec<String> = Vec::new();
+                for w in b.split([',', '|']).map(str::trim).filter(|w| !w.is_empty()) {
+                    let w = match w {
+                        "modeled" => "modelled",
+                        "none" | "not said" | "unsaid" | "missing" => "none",
+                        "transactional" | "attributed" | "modelled" | "experimental" => w,
+                        _ => return Err(format!("basis is one of transactional, attributed, modelled, experimental, or none (not said); not '{}'", w)),
+                    };
+                    if !out.iter().any(|o| o == w) {
+                        out.push(w.to_string());
+                    }
+                }
+                (!out.is_empty()).then_some(out)
+            }
+            None => None,
+        };
+        Ok(Matcher {
+            area,
+            no_area,
+            about,
+            grade,
+            severity,
+            owner: some(&f.owner).map(|o| o.to_lowercase()),
+            q: some(&f.q).map(|q| q.to_lowercase()),
+            kind_of,
+            coverage,
+            approver: some(&f.approver).map(|o| o.to_lowercase()),
+            basis,
+            grain: some(&f.grain).map(|g| g.to_lowercase()),
+        })
     }
 
     /// Whether one thing passes a filter's area, owner, grade, severity and words (not `about`,
@@ -2756,6 +2968,9 @@ impl Ontology {
             if !self.areas_of(kind, name).iter().any(|x| in_area(x, a)) {
                 return false;
             }
+        }
+        if m.no_area && !self.areas_of(kind, name).is_empty() {
+            return false;
         }
         if let Some(g) = &m.grade {
             match grade_kind(kind) {
@@ -2796,6 +3011,20 @@ impl Ontology {
             let names = self.action(name).filter(|_| kind == Listed::Action).map(|a| crate::people::approver_names(&a.requires_approval_from)).unwrap_or_default();
             if !names.iter().any(|n| n.to_lowercase().contains(o.as_str())) {
                 return false;
+            }
+        }
+        if m.basis.is_some() || m.grain.is_some() {
+            let Some(x) = self.metrics.get(name).filter(|_| kind == Listed::Metric) else { return false };
+            if let Some(want) = &m.basis {
+                let has = Self::bases_of(x);
+                if !want.iter().any(|w| if w == "none" { has.is_empty() } else { has.contains(&w.as_str()) }) {
+                    return false;
+                }
+            }
+            if let Some(g) = &m.grain {
+                if x.grain.trim().to_lowercase() != *g {
+                    return false;
+                }
             }
         }
         if let Some(q) = &m.q {
@@ -2867,7 +3096,15 @@ impl Ontology {
                     None => format!("- {}", n),
                 },
                 Listed::Metric => match self.metrics.get(n) {
-                    Some(m) => format!("- {}{}{}: {}", m.name, Self::basis_words(m).map(|b| format!(" [{}]", b)).unwrap_or_default(), mark(TKind::Metric, &m.name), truncate(&m.description, 100)),
+                    Some(m) => format!(
+                        "- {}{}{}: {}{}{}",
+                        m.name,
+                        Self::basis_words(m).map(|b| format!(" [{}]", b)).unwrap_or_default(),
+                        mark(TKind::Metric, &m.name),
+                        truncate(&m.description, 100),
+                        if m.grain.trim().is_empty() { String::new() } else { format!(" · per {}", m.grain.trim()) },
+                        if m.owner.trim().is_empty() { String::new() } else { format!(" · owner {}", m.owner.trim()) }
+                    ),
                     None => format!("- {}", n),
                 },
                 Listed::Function => match self.functions.get(n) {
@@ -2932,6 +3169,103 @@ impl Ontology {
         let weight = |h: &Hit| if by_importance && h.kind == Kind::Type { self.link_count(&h.name) } else { 0 };
         hits.sort_by(|a, b| b.score.cmp(&a.score).then(weight(b).cmp(&weight(a))).then(a.name.cmp(&b.name)));
         hits
+    }
+
+    /// `search` narrowed (screen-gaps batch 5, Find #3): every hit of `kind` (or of every kind)
+    /// the filter lets through, best first, as `search_all` orders them in a space of this size.
+    /// MCP's `search` and the page's jump list both answer from here, so they give the same names.
+    /// A filter a kind cannot have (a severity on an entity, a grade on an area) leaves that kind out.
+    pub fn find(&self, query: &str, kind: Option<Kind>, m: &Matcher) -> Vec<Hit> {
+        // what each owner owns, worked out once, and only when an area narrows owners
+        let mut owned: Option<&[crate::people::One]> = None;
+        self.search_all(query, self.is_large())
+            .into_iter()
+            .filter(|h| kind.map(|k| h.kind == k).unwrap_or(true))
+            .filter(|h| match Listed::of(h.kind) {
+                Some(l) => self.passes(m, l, &h.name),
+                None => self.passes_more(m, h, &mut owned),
+            })
+            .collect()
+    }
+
+    /// A filter that cannot apply to what `search` narrows to: `list`'s refusals for its kinds,
+    /// and for field sets and owners, anything but an area, an owner (owners) and words.
+    pub fn search_applies_to(&self, m: &Matcher, kind: Kind) -> Result<(), String> {
+        if let Some(l) = Listed::of(kind) {
+            return m.applies_to(l);
+        }
+        let what = if kind == Kind::Owner { "owners" } else { "field sets" };
+        if m.grade.is_some() {
+            return Err(format!("grade applies to guardrails, metrics, words and entities (their data binding), not to {}", what));
+        }
+        if m.severity.is_some() {
+            return Err(format!("severity applies to guardrails, not to {}", what));
+        }
+        if m.owner.is_some() && kind == Kind::FieldSet {
+            return Err("owner applies to entities, guardrails, metrics, functions, sources, areas and owners, not to field sets".into());
+        }
+        Ok(())
+    }
+
+    /// Whether a field set's or an owner's hit passes a filter: an area holds a field set an
+    /// entity in it includes, and an owner who owns, reviews or approves something in it; an
+    /// owner filter is part of the owner's name. Nothing else can narrow them.
+    fn passes_more<'a>(&'a self, m: &Matcher, h: &Hit, owned: &mut Option<&'a [crate::people::One]>) -> bool {
+        if m.no_area || m.grade.is_some() || m.severity.is_some() || m.kind_of.is_some() || m.coverage.is_some() || m.approver.is_some() || m.basis.is_some() || m.grain.is_some() || m.about.is_some() {
+            return false;
+        }
+        match h.kind {
+            Kind::FieldSet => {
+                if m.owner.is_some() {
+                    return false;
+                }
+                if let Some(a) = &m.area {
+                    if !self.includers_of(&h.name).iter().any(|e| in_area(&self.area_word(e), a)) {
+                        return false;
+                    }
+                }
+                if let Some(q) = &m.q {
+                    let text = self.field_set(&h.name).map(|f| format!("{} {}", f.name, f.description)).unwrap_or_default();
+                    if !text.to_lowercase().contains(q.as_str()) {
+                        return false;
+                    }
+                }
+                true
+            }
+            Kind::Owner => {
+                if let Some(o) = &m.owner {
+                    if !h.name.to_lowercase().contains(o.as_str()) {
+                        return false;
+                    }
+                }
+                if let Some(q) = &m.q {
+                    if !h.name.to_lowercase().contains(q.as_str()) {
+                        return false;
+                    }
+                }
+                if let Some(a) = &m.area {
+                    let d = owned.get_or_insert_with(|| self.answering());
+                    let Some(p) = d.iter().find(|p| p.name == h.name) else { return false };
+                    let mut things: Vec<(Listed, &String)> = Vec::new();
+                    for (k, items) in &p.owns {
+                        let l = match *k {
+                            crate::people::AREA_OWNER | crate::people::AREA_REVIEWER => Listed::Area,
+                            k => match Listed::parse(k) {
+                                Some(l) => l,
+                                None => continue,
+                            },
+                        };
+                        things.extend(items.iter().map(|i| (l, i)));
+                    }
+                    things.extend(p.approves.iter().map(|x| (Listed::Action, x)));
+                    if !things.iter().any(|(l, n)| self.areas_of(*l, n).iter().any(|x| in_area(x, a))) {
+                        return false;
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -3110,8 +3444,9 @@ impl Listed {
         })
     }
 
-    pub fn of(k: Kind) -> Listed {
-        match k {
+    /// The kind `list` names for a search hit's kind; none for a field set or an owner.
+    pub fn of(k: Kind) -> Option<Listed> {
+        Some(match k {
             Kind::Type => Listed::Entity,
             Kind::Relationship => Listed::Link,
             Kind::Constraint => Listed::Guardrail,
@@ -3120,7 +3455,9 @@ impl Listed {
             Kind::Term => Listed::Word,
             Kind::Metric => Listed::Metric,
             Kind::Function => Listed::Function,
-        }
+            Kind::Area => Listed::Area,
+            Kind::FieldSet | Kind::Owner => return None,
+        })
     }
 
     pub fn word(self) -> &'static str {
@@ -3173,12 +3510,19 @@ pub struct Filter {
     pub coverage: Option<String>,
     /// Part of a name an action's `requires_approval_from` gives: actions only (People #3).
     pub approver: Option<String>,
+    /// transactional, attributed, modelled, experimental, or none (not said): metrics only
+    /// (screen-gaps batch 5, Logic #5). A metric whose variants differ has each variant's.
+    pub basis: Option<String>,
+    /// The level a metric's number is meaningful at, as it writes it (`day`, `month`): metrics only.
+    pub grain: Option<String>,
 }
 
 /// A `Filter` checked against the space once (`Ontology::matcher`): names resolved, words read.
 #[derive(Debug, Default, Clone)]
 pub struct Matcher {
     pub area: Option<String>,
+    /// `area=none`: only what is in no area (tied to no entity).
+    pub no_area: bool,
     pub about: Option<String>,
     /// One grade or several ("not_accepted" is proposed and ungraded).
     pub grade: Option<Vec<String>>,
@@ -3190,6 +3534,10 @@ pub struct Matcher {
     /// Only the names on this coverage list.
     pub coverage: Option<crate::reach::Coverage>,
     pub approver: Option<String>,
+    /// One basis or several, or "none".
+    pub basis: Option<Vec<String>>,
+    /// A grain, any case.
+    pub grain: Option<String>,
 }
 
 impl Matcher {
@@ -3206,6 +3554,12 @@ impl Matcher {
         }
         if self.approver.is_some() && kind != Listed::Action {
             return Err(format!("approver applies to actions, not to {}", kind.plural()));
+        }
+        if self.basis.is_some() && kind != Listed::Metric {
+            return Err(format!("basis applies to metrics, not to {}", kind.plural()));
+        }
+        if self.grain.is_some() && kind != Listed::Metric {
+            return Err(format!("grain applies to metrics, not to {}", kind.plural()));
         }
         if self.kind_of.is_some() && kind == Listed::Area {
             return Err("kind_of applies to every kind but areas".into());
@@ -3284,6 +3638,22 @@ mod tests {
         assert_eq!(plural(1, "entity"), "1 entity");
         assert_eq!(plural(2000, "entity"), "2,000 entities");
         assert_eq!(plural(3, "link"), "3 links");
+    }
+
+    #[test]
+    fn search_narrows_to_what_list_names_and_to_field_sets_and_owners() {
+        assert_eq!(Kind::parse_search("guardrails"), Some(Kind::Constraint));
+        assert_eq!(Kind::parse_search("Word"), Some(Kind::Term));
+        assert_eq!(Kind::parse_search("sub-area"), None);
+        assert_eq!(Kind::parse_search("area"), Some(Kind::Area));
+        assert_eq!(Kind::parse_search("field set"), Some(Kind::FieldSet));
+        assert_eq!(Kind::parse_search("field_sets"), Some(Kind::FieldSet));
+        assert_eq!(Kind::parse_search("owner"), Some(Kind::Owner));
+        assert_eq!(Kind::parse_search("team"), Some(Kind::Owner));
+        for k in [Kind::Type, Kind::Relationship, Kind::Constraint, Kind::Action, Kind::Metric, Kind::Function, Kind::Source, Kind::Term, Kind::Area, Kind::FieldSet, Kind::Owner] {
+            assert_eq!(Kind::parse_search(k.word()), Some(k), "{:?}", k);
+            assert_eq!(serde_json::to_value(k).unwrap().as_str().map(|w| w == "field_set" || !w.contains('_')), Some(true));
+        }
     }
 
     #[test]

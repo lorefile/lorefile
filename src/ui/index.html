@@ -420,6 +420,9 @@ body.jumping .jump-box{outline:2px solid var(--accent);outline-offset:0}
 .jl-open{visibility:hidden}.jl-row.sel .jl-open{visibility:visible}
 .jl-more .jl-main{color:var(--accent);font-weight:var(--fw-strong)}
 mark.hit{background:none;color:var(--accent);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px}
+.flt{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--sp-2) var(--sp-4);margin:var(--sp-2) 0}.flt-f{display:flex;flex-direction:column;gap:var(--sp-1)}.flt select{max-width:260px}
+.w-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp-1) var(--sp-3)}.metric-page{gap:var(--sp-3)}.found-line{margin-bottom:var(--sp-3)}
+.jl-narrow{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2) var(--sp-3);padding:var(--sp-3) var(--sp-5);border-bottom:var(--hair) solid var(--rule)}.jl-narrow select{max-width:180px}
 .jl-empty{padding:var(--sp-4) var(--sp-5);color:var(--ink-2)}
 .jl-foot{display:flex;justify-content:space-between;gap:var(--sp-4);flex-wrap:wrap;padding:var(--sp-3) var(--sp-5);margin-top:auto;border-top:var(--hair) solid var(--rule);color:var(--ink-2);font-size:var(--fs-small);position:sticky;bottom:0;background:var(--card)}
 @media (width < 1024px){
@@ -731,10 +734,10 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
     <label class="spacepick" title="Which space (ontology) to show"><span class="sp-name" id="h-sp-name">…</span><span class="sp-ver" id="h-sp-ver"></span><svg class="ic sm" aria-hidden="true"><use href="#g-chevron-down"/></svg><select id="h-space" aria-label="Which space (ontology) to show" onchange="switchSpace(this.value)"></select></label>
     <div id="jump" class="jump" role="search">
       <div class="jump-top">
-        <div class="jump-box"><svg class="ic" aria-hidden="true"><use href="#g-search"/></svg><input id="jump-q" type="text" role="combobox" aria-expanded="false" aria-controls="jump-list" aria-autocomplete="list" aria-label="Find or jump to" placeholder="Find or jump to…" autocomplete="off" spellcheck="false" onfocus="jumpOpen()" oninput="jumpInput(this.value)" onkeydown="jumpKeys(event)"><button type="button" class="jump-clear" aria-label="Clear the search" onclick="jumpClear()"><svg class="ic sm" aria-hidden="true"><use href="#g-close"/></svg></button><kbd class="jump-key" id="jump-key">Ctrl K</kbd></div>
+        <div class="jump-box"><svg class="ic" aria-hidden="true"><use href="#g-search"/></svg><input id="jump-q" type="text" role="combobox" aria-expanded="false" aria-controls="jump-opts" aria-autocomplete="list" aria-label="Find or jump to" placeholder="Find or jump to…" autocomplete="off" spellcheck="false" onfocus="jumpOpen()" oninput="jumpInput(this.value)" onkeydown="jumpKeys(event)"><button type="button" class="jump-clear" aria-label="Clear the search" onclick="jumpClear()"><svg class="ic sm" aria-hidden="true"><use href="#g-close"/></svg></button><kbd class="jump-key" id="jump-key">Ctrl K</kbd></div>
         <button type="button" class="jump-cancel lnk" onclick="jumpClose()">Cancel</button>
       </div>
-      <div id="jump-list" class="jump-list" role="listbox" aria-label="Results" hidden></div>
+      <div id="jump-list" class="jump-list" hidden><div id="jump-nar" class="jl-narrow" role="group" aria-label="Narrow the results"></div><div id="jump-opts" class="jl-opts" role="listbox" aria-label="Results"></div><div id="jump-foot" class="jl-foot"></div></div>
       <div id="jump-live" class="sr" aria-live="polite"></div>
     </div>
     <span class="hspace"></span>
@@ -1045,7 +1048,8 @@ function facts(){
   const totalFields = types.reduce((n, t) => n + t.fields, 0) || 1;
   const described = types.reduce((n, t) => n + t.described, 0);
   const ready = !types.length ? 0 : Math.round(100 * ((described / totalFields) * 0.5 + (rels.length ? (rels.length - relsNoDesc.length) / rels.length : 1) * 0.3 + (types.length ? (types.length - unbound.length) / types.length : 1) * 0.2));
-  return { types, rels, rules, metrics, metricsNoOwner, fns, gapTypes, unbound, relsNoDesc, noOwner, ready, pending: O.proposals_pending || 0 };
+  const words = (O.glossary || []).length, wordsNoDesc = (O.glossary || []).filter(g => !(g.description || '').trim()).length;
+  return { types, rels, rules, metrics, metricsNoOwner, fns, gapTypes, unbound, relsNoDesc, noOwner, ready, words, wordsNoDesc, pending: O.proposals_pending || 0 };
 }
 const rulesFor = (name) => (O.constraints || []).filter(c => c.applies_to === name || (O.relationships || []).some(r => r.name === c.applies_to && (r.from === name || r.to === name)));
 const aAn = (n) => (/^[aeiou]/i.test(String(n || '')) ? 'an ' : 'a ') + n;
@@ -1065,7 +1069,7 @@ function noteGrades(rows){ for (const r of rows || []) { if (!r || typeof r !== 
 // its length (the rest are holes, which filter, map and forEach skip)
 function pagedFacts(){
   const F = O.paged.facts || {}, C = O.paged.counts || {}, pad = (xs, n) => { const a = (xs || []).slice(); a.length = Math.max(n || 0, a.length); return a; };
-  return { types: pad(SAMPLE('types'), C.entities), rels: pad(SAMPLE('links'), C.links), rules: pad([], C.guardrails), metrics: pad(SAMPLE('metrics'), C.metrics), metricsNoOwner: pad(F.metrics_without_owner_sample, F.metrics_without_owner), fns: pad(SAMPLE('functions'), C.functions), gapTypes: pad(F.gap_sample, F.gap_types), unbound: pad(F.unbound_sample, F.unbound), relsNoDesc: pad([], F.links_without_sentence), noOwner: pad(F.guardrails_without_owner_sample, F.guardrails_without_owner), ready: F.ready || 0, pending: O.proposals_pending || 0 };
+  return { types: pad(SAMPLE('types'), C.entities), rels: pad(SAMPLE('links'), C.links), rules: pad([], C.guardrails), metrics: pad(SAMPLE('metrics'), C.metrics), metricsNoOwner: pad(F.metrics_without_owner_sample, F.metrics_without_owner), fns: pad(SAMPLE('functions'), C.functions), gapTypes: pad(F.gap_sample, F.gap_types), unbound: pad(F.unbound_sample, F.unbound), relsNoDesc: pad([], F.links_without_sentence), noOwner: pad(F.guardrails_without_owner_sample, F.guardrails_without_owner), ready: F.ready || 0, words: C.words || 0, wordsNoDesc: F.words_without_description || 0, pending: O.proposals_pending || 0 };
 }
 // One list on a screen: the rows from `start`, at most `max` of them in the page at a time. Scrolling
 // to its end fetches the next page and lets the first go; "Show earlier" brings them back.
@@ -1124,7 +1128,7 @@ async function rowOf(kind, name, detail){
   if (!name) return null;
   if (!PAGED() && !detail) { const all = { entity: O.types, guardrail: O.constraints, action: O.actions, metric: O.metrics, word: O.glossary }[kind] || []; const key = { entity: 'name', guardrail: 'id', action: 'action', metric: 'name', word: 'term' }[kind]; const hit = all.find(x => x[key] === name); if (hit) return hit; }
   const k = kind + ':' + name + (detail ? ':d' : ''); if (ROWS[k]) return ROWS[k];
-  try { const r = await api(listUrl(kind, { name, detail: detail ? 1 : '' })); if (r && r.rows && r.rows[0]) { noteGrades(r.rows); ROWS[k] = r.rows[0]; } } catch (e) {}
+  try { const r = await api(listUrl(kind, { name, detail: detail ? 1 : '' })); if (r && r.rows && r.rows[0]) { noteGrades(r.rows); const x = r.rows[0]; if (x.name === undefined) x.name = x.metric || x.function; ROWS[k] = x; } } catch (e) {}
   return ROWS[k] || null;
 }
 // ---------- boot / routing ----------
@@ -1203,6 +1207,8 @@ function onHash(){
   const raw = location.hash.slice(1), qi = raw.indexOf('?');
   if (qi >= 0) lyFromQuery(raw.slice(qi + 1));
   const h = decodeURIComponent(qi >= 0 ? raw.slice(0, qi) : raw); let [screen, ...rest] = h.split('/');
+  // "See all N" from the jump list: #list?find=stop&find_area=Baggage (screen-gaps batch 5, Find #4)
+  pl.search = screen === 'list' ? findFromQuery(qi >= 0 ? raw.slice(qi + 1) : '') : null;
   // old links and bookmarks: the Map is the Graph now
   if (screen === 'map') screen = 'graph';
   let arg = rest.join('/'); if (screen === 'review' && arg.endsWith('/map')) arg = arg.slice(0, -4) + '/graph';
@@ -1388,13 +1394,17 @@ function headerMenu(open){
 // ---------- the jump search (design system Part 7): one box for every screen, Ctrl/Cmd-K or / from anywhere ----------
 // GET /api/search finds entities, links, guardrails, actions, sources, metrics, functions, also-called words, and with
 // fields=1 the fields too (for this page only). Commands are matched here. Drawn like a book's index.
-const J = { open: false, q: '', hits: [], flat: [], sel: 0, seq: 0, timer: 0, back: null, more: {}, searched: '' };
+const J = { open: false, q: '', hits: [], flat: [], sel: 0, seq: 0, timer: 0, back: null, more: {}, searched: '', nar: { kind: '', area: '', severity: '', grade: '' }, total: 0, counts: {}, err: '' };
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
-const JUMP_GROUPS = [['recent', 'Opened lately'], ['action', 'Actions'], ['constraint', 'Guardrails'], ['type', 'Entities'], ['field', 'Fields'], ['relationship', 'Links'], ['metric', 'Metrics'], ['function', 'Functions'], ['source', 'Sources'], ['term', 'Also called'], ['command', 'Commands']];
-const JUMP_GLYPH = { type: 'cube', field: 'field', constraint: 'shield', action: 'bolt', relationship: 'link', metric: 'chart', function: 'chart', source: 'cylinder', term: 'tag' };
+const JUMP_GROUPS = [['recent', 'Opened lately'], ['action', 'Actions'], ['constraint', 'Guardrails'], ['type', 'Entities'], ['area', 'Areas'], ['field', 'Fields'], ['relationship', 'Links'], ['metric', 'Metrics'], ['function', 'Functions'], ['source', 'Sources'], ['term', 'Also called'], ['field_set', 'Field sets'], ['owner', 'Owners'], ['seeall', ''], ['command', 'Commands']];
+const JUMP_GLYPH = { type: 'cube', field: 'field', constraint: 'shield', action: 'bolt', relationship: 'link', metric: 'chart', function: 'chart', source: 'cylinder', term: 'tag', area: 'layers', field_set: 'field', owner: 'person' };
+// what the jump list narrows to (screen-gaps batch 5, Find #3): the same words MCP's search takes
+const JUMP_KINDS = [['', 'every kind'], ['entity', 'Entities'], ['field', 'Fields'], ['guardrail', 'Guardrails'], ['action', 'Actions'], ['link', 'Links'], ['metric', 'Metrics'], ['function', 'Functions'], ['source', 'Sources'], ['word', 'Words'], ['area', 'Areas'], ['field_set', 'Field sets'], ['owner', 'Owners']];
+const JUMP_SEV = [['', 'any severity'], ['block', 'stop'], ['warn', 'warn'], ['info', 'note']];
+const JUMP_GRADES = [['', 'any grade'], ['not_accepted', 'not yet accepted'], ['accepted', 'accepted'], ['checked', 'checked'], ['proposed', 'proposed'], ['ungraded', 'ungraded']];
 const recentKey = () => 'lorefile-recent:' + (SPACE || 'space');
 const recents = () => (store(recentKey(), []) || []).filter(r => r && r.kind && r.name).slice(0, 5);
-function remember(h){ const list = recents().filter(r => !(r.kind === h.kind && r.name === h.name)); list.unshift({ kind: h.kind, name: h.name, snippet: h.snippet || '', entity: h.entity, property: h.property, title: h.title, severity: h.severity, area: h.area }); keep(recentKey(), list.slice(0, 5)); }
+function remember(h){ const list = recents().filter(r => !(r.kind === h.kind && r.name === h.name)); list.unshift({ kind: h.kind, name: h.name, snippet: h.snippet || '', entity: h.entity, property: h.property, title: h.title, severity: h.severity, area: h.area, means: h.means }); keep(recentKey(), list.slice(0, 5)); }
 // the matched letters, underlined in oxblood (every word of the query, without accents or case)
 function marked(text, q){
   const s = String(text || ''), words = fold(q).split(/\s+/).filter(Boolean); if (!words.length) return esc(s);
@@ -1407,7 +1417,7 @@ function marked(text, q){
 function jumpCommands(q){
   const can = O && !ro(), f = fold(q.trim());
   const out = [];
-  const screens = [['home', 'Home', 'home'], ['graph', 'Graph', 'link'], ['list', 'List', 'sheet'], ['sources', 'Sources', 'cylinder'], ['entities', 'Entities', 'cube'], ['links', 'Links', 'link'], ['logic', 'Logic', 'chart'], ['rules', 'Guardrails', 'shield'], ['actions', 'Actions', 'bolt'], ['usage', 'How to use it', 'chat'], ['agents', 'Agents', 'plug'], ['people', 'People', 'people'], ['history', 'History', 'clock'], ['data', 'Data & SQL', 'sheet'], ['files', 'Files', 'document'], ['settings', 'Settings', 'gear']];
+  const screens = [['home', 'Home', 'home'], ['graph', 'Graph', 'link'], ['list', 'List', 'sheet'], ['sources', 'Sources', 'cylinder'], ['entities', 'Entities', 'cube'], ['links', 'Links', 'link'], ['logic', 'Logic', 'chart'], ['words', 'Words', 'tag'], ['rules', 'Guardrails', 'shield'], ['actions', 'Actions', 'bolt'], ['usage', 'How to use it', 'chat'], ['agents', 'Agents', 'plug'], ['areas', 'Review board', 'ok'], ['people', 'People', 'people'], ['history', 'History', 'clock'], ['data', 'Data & SQL', 'sheet'], ['files', 'Files', 'document'], ['settings', 'Settings', 'gear']];
   if (O) screens.forEach(([k, t, g]) => out.push({ label: 'Go to ' + t, glyph: g, run: () => go(k) }));
   if (can) {
     const focusIn = (sel) => setTimeout(() => { const i = document.querySelector(sel); if (i) i.focus(); }, 350);
@@ -1441,42 +1451,76 @@ function jumpRow(x, q){
   else if (kind === 'action') { name = `<span class="jl-name serif">${marked(human(x.name), q)}</span>`; snip = marked(x.snippet || '', q); }
   else if (kind === 'metric') { name = `<span class="jl-name serif">${marked(labelOf(x.name), q)}</span>`; snip = marked(x.snippet || '', q); end = jumpStamp('metric', x.name); }
   else if (kind === 'term') { name = `<span class="jl-name serif">“${marked(x.name, q)}”</span>`; snip = marked(x.snippet || '', q); end = jumpStamp('term', x.name); }
+  else if (kind === 'area') { const i = String(x.name).lastIndexOf(' / '); name = `<span class="jl-name serif">${marked(i < 0 ? x.name : x.name.slice(i + 3), q)}</span>`; snip = marked(x.snippet || '', q); end = i < 0 ? 'area' : 'in ' + esc(x.name.slice(0, i)); }
+  else if (kind === 'owner') { name = `<span class="jl-name serif">${marked(x.name, q)}</span>`; snip = marked(x.snippet || '', q); }
+  else if (kind === 'seeall') return { glyph: 'sheet', name: `<span class="jl-name">${esc(x.label)}</span>`, snip: '', end: '' };
   else name = `<span class="jl-name mono">${marked(x.name, q)}</span>`, snip = marked(x.snippet || '', q);
   return { glyph: JUMP_GLYPH[kind] || 'document', name, snip, end, cut };
 }
 function jumpRender(){
-  const el = $('jump-list'); if (!el || !J.open) return;
+  const el = $('jump-opts'); if (!el || !J.open) return;
   const q = J.q.trim(), groups = {};
+  const pending = q && J.searched !== q;
   if (!q) recents().forEach(r => (groups.recent = groups.recent || []).push({ ...r, was: r.kind, kind: 'recent' }));
   else J.hits.forEach(x => (groups[x.kind] = groups[x.kind] || []).push(x));
+  // "See all N": the List with the query and the narrowing (screen-gaps batch 5, Find #4)
+  if (q && !pending && J.total) groups.seeall = [{ kind: 'seeall', label: `See all ${grouped(J.total)} in the List` }];
   groups.command = jumpCommands(q);
-  J.flat = []; let html = '', results = 0;
+  J.flat = []; let html = '';
+  const row = (x, i, r, extra, key) => `<div class="jl-row${extra || ''}" role="option" id="jo-${i}" aria-selected="false" onmousedown="event.preventDefault()" onclick="jumpPick(${i})" onmousemove="jumpHover(${i})">${r.glyph ? icon(r.glyph) : '<span></span>'}<span class="jl-main"><span class="jl-line${r.cut ? ' cut' : ''}">${r.name}</span>${r.snip ? `<span class="jl-snip">${r.snip}</span>` : ''}</span><span class="jl-end">${r.end || ''}</span><kbd class="jl-open">${key || '↵ open'}</kbd></div>`;
   for (const [k, title] of JUMP_GROUPS) {
     const list = groups[k] || []; if (!list.length) continue;
-    if (k !== 'command' && k !== 'recent') results += list.length;
+    if (k === 'seeall') { const i = J.flat.length; J.flat.push(list[0]); html += `<div class="jl-group jl-seeall" role="group" aria-label="${esc(list[0].label)}">${row(list[0], i, jumpRow(list[0], q), ' jl-more', '↵ show')}</div>`; continue; }
+    // the head counts every hit of the kind, not only the ones this answer carries
+    const all = k !== 'command' && k !== 'recent' && J.counts[k] ? J.counts[k] : list.length;
     const shown = J.more[k] ? list : list.slice(0, 4);
-    html += `<div class="jl-group" role="group" aria-label="${esc(title)}"><div class="jl-head" aria-hidden="true"><span>${esc(title)}</span><span>${list.length}</span></div>`;
-    for (const x of shown) {
-      const i = J.flat.length; J.flat.push(x); const r = jumpRow(x, q);
-      html += `<div class="jl-row" role="option" id="jo-${i}" aria-selected="false" onmousedown="event.preventDefault()" onclick="jumpPick(${i})" onmousemove="jumpHover(${i})">${icon(r.glyph)}<span class="jl-main"><span class="jl-line${r.cut ? ' cut' : ''}">${r.name}</span>${r.snip ? `<span class="jl-snip">${r.snip}</span>` : ''}</span><span class="jl-end">${r.end}</span><kbd class="jl-open">↵ open</kbd></div>`;
-    }
-    if (list.length > shown.length) { const i = J.flat.length; J.flat.push({ kind: 'more', group: k }); html += `<div class="jl-row jl-more" role="option" id="jo-${i}" aria-selected="false" onmousedown="event.preventDefault()" onclick="jumpPick(${i})" onmousemove="jumpHover(${i})"><span></span><span class="jl-main">+${list.length - shown.length} more</span><span></span><kbd class="jl-open">↵ show</kbd></div>`; }
+    html += `<div class="jl-group" role="group" aria-label="${esc(title)}"><div class="jl-head" aria-hidden="true"><span>${esc(title)}</span><span>${grouped(all)}</span></div>`;
+    for (const x of shown) { const i = J.flat.length; J.flat.push(x); html += row(x, i, jumpRow(x, q)); }
+    if (list.length > shown.length) { const i = J.flat.length; J.flat.push({ kind: 'more', group: k }); html += row(null, i, { name: `+${list.length - shown.length} more` }, ' jl-more', '↵ show'); }
+    else if (all > list.length) { const i = J.flat.length; J.flat.push({ kind: 'more-all', group: k }); html += row(null, i, { name: `See all ${grouped(all)} ${title.toLowerCase()} in the List` }, ' jl-more', '↵ show'); }
     html += '</div>';
   }
   const cmds = (groups.command || []).length;
-  const pending = q && J.searched !== q;
-  const none = q && !pending && !results ? `<div class="jl-empty">Nothing called ‘${esc(q)}’. Try fewer letters, or a field name.</div>` : '';
-  const counts = `${pending ? 'Looking…' : plural(results, 'result')} · ${plural(cmds, 'command')}`;
+  const narrowed = JUMP_NAR.some(k => J.nar[k]);
+  const none = J.err && q ? `<div class="jl-empty">${esc(cap(J.err))}</div>` : q && !pending && !J.total ? `<div class="jl-empty">Nothing called ‘${esc(q)}’${narrowed ? ' with this narrowing. <button type="button" class="lnk" onmousedown="event.preventDefault()" onclick="jumpNarrowClear()">Clear the narrowing</button>' : '. Try fewer letters, or a field name.'}</div>` : '';
+  const counts = `${pending ? 'Looking…' : plural(q ? J.total : 0, 'result')} · ${plural(cmds, 'command')}`;
   const selEntity = J.flat[J.sel] && (J.flat[J.sel].kind === 'type' || (J.flat[J.sel].kind === 'recent' && J.flat[J.sel].was === 'type'));
-  el.innerHTML = none + html + `<div class="jl-foot"><span class="jl-keys"><kbd>↑↓</kbd> move · <kbd>Enter</kbd> open · <kbd>Esc</kbd> close${selEntity ? ` · <kbd>${IS_MAC ? '⌘' : 'Ctrl'} ↵</kbd> open in graph` : ''}</span><span>${counts}<span class="phone-only">. Tap a row to open it.</span></span></div>`;
+  el.innerHTML = none + html;
+  const foot = $('jump-foot'); if (foot) foot.innerHTML = `<span class="jl-keys"><kbd>↑↓</kbd> move · <kbd>Enter</kbd> open · <kbd>Tab</kbd> narrow · <kbd>Esc</kbd> close${selEntity ? ` · <kbd>${IS_MAC ? '⌘' : 'Ctrl'} ↵</kbd> open in graph` : ''}</span><span>${counts}<span class="phone-only">. Tap a row to open it.</span></span>`;
   if (J.sel >= J.flat.length) J.sel = Math.max(0, J.flat.length - 1);
   jumpSelect(J.sel, false);
   const live = $('jump-live'); if (live) live.textContent = counts;
   jumpPlace();
 }
+// the narrowing above the results: kind, area, severity and grade, as MCP's search takes them (Find #3)
+const JUMP_NAR = ['kind', 'area', 'severity', 'grade'];
+const jumpParams = (n) => JUMP_NAR.filter(k => (n || J.nar)[k]).map(k => '&' + k + '=' + encodeURIComponent((n || J.nar)[k])).join('');
+function jumpAreas(){
+  const out = [['', 'every area']];
+  for (const d of (O && O.manifest && O.manifest.domains) || []) { out.push([d.name, d.name]); for (const a of d.areas || []) out.push([d.name + ' / ' + a.name, '— ' + a.name]); }
+  return out;
+}
+function jumpNarrowDraw(focus){
+  const el = $('jump-nar'); if (!el) return;
+  const n = J.nar, opt = (list, cur) => list.map(([v, t]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  const sel = (k, id, label, list) => `<select id="${id}" aria-label="${label}" onchange="jumpNarrow('${k}',this.value,'${id}')">${opt(list, n[k])}</select>`;
+  el.innerHTML = `<span class="hint">Narrow to</span>${sel('kind', 'jn-kind', 'Kind', JUMP_KINDS)}${sel('area', 'jn-area', 'Area', jumpAreas())}${sel('severity', 'jn-sev', 'Severity', JUMP_SEV)}${sel('grade', 'jn-grade', 'Grade', JUMP_GRADES)}${JUMP_NAR.some(k => n[k]) ? `<button type="button" class="lnk" onclick="jumpNarrowClear()">Clear</button>` : ''}`;
+  if (focus && $(focus)) $(focus).focus();
+}
+function jumpNarrow(k, v, focus){ J.nar[k] = v; J.more = {}; J.sel = 0; jumpNarrowDraw(focus); if (J.q.trim()) { J.searched = ''; jumpRender(); jumpSearch(); } else jumpRender(); }
+function jumpNarrowClear(){ J.nar = { kind: '', area: '', severity: '', grade: '' }; jumpNarrow('kind', '', 'jump-q'); }
+// a group's kind as the search names it
+const JUMP_KIND_WORD = { type: 'entity', constraint: 'guardrail', relationship: 'link', term: 'word' };
+function jumpSeeAll(kind){
+  const q = J.q.trim(); if (!q) return;
+  const n = Object.assign({}, J.nar, kind !== undefined ? { kind } : {});
+  jumpClose(false);
+  const p = new URLSearchParams(); p.set('find', q); for (const k of JUMP_NAR) if (n[k]) p.set('find_' + k, n[k]);
+  pl.search = null; location.hash = 'list?' + p.toString();
+}
 function jumpSelect(i, scroll){
   J.sel = i; const inp = $('jump-q');
-  document.querySelectorAll('#jump-list .jl-row').forEach(r => { const on = r.id === 'jo-' + i; r.classList.toggle('sel', on); r.setAttribute('aria-selected', String(on)); if (on && scroll) r.scrollIntoView({ block: 'nearest' }); });
+  document.querySelectorAll('#jump-opts .jl-row').forEach(r => { const on = r.id === 'jo-' + i; r.classList.toggle('sel', on); r.setAttribute('aria-selected', String(on)); if (on && scroll) r.scrollIntoView({ block: 'nearest' }); });
   if (inp) { if (J.flat.length) inp.setAttribute('aria-activedescendant', 'jo-' + i); else inp.removeAttribute('aria-activedescendant'); }
 }
 function jumpHover(i){ if (J.sel !== i && tier() !== 'phone') jumpSelect(i, false); }
@@ -1493,7 +1537,7 @@ function jumpOpen(focus){
     document.body.classList.add('jumping'); $('jump-scrim').hidden = tier() === 'phone'; $('jump-list').hidden = false;
     $('jump-q').setAttribute('aria-expanded', 'true');
     headerMenu(false); connectPop(false);
-    jumpRender(); if (J.q.trim()) jumpSearch();
+    jumpNarrowDraw(); jumpRender(); if (J.q.trim()) jumpSearch();
   }
   if (focus && document.activeElement !== $('jump-q')) $('jump-q').focus();
 }
@@ -1501,7 +1545,9 @@ function jumpClose(restore){
   if (!J.open) return;
   J.open = false; clearTimeout(J.timer);
   document.body.classList.remove('jumping'); $('jump-scrim').hidden = true; $('jump-list').hidden = true;
-  const inp = $('jump-q'); inp.setAttribute('aria-expanded', 'false'); inp.removeAttribute('aria-activedescendant'); inp.value = ''; J.q = ''; J.hits = []; J.searched = '';
+  const inp = $('jump-q'); inp.setAttribute('aria-expanded', 'false'); inp.removeAttribute('aria-activedescendant'); inp.value = ''; J.q = ''; J.hits = []; J.searched = ''; J.total = 0; J.counts = {}; J.err = '';
+  // a narrowing is for one search: the next opens on every kind
+  J.nar = { kind: '', area: '', severity: '', grade: '' };
   const back = J.back; J.back = null;
   if (restore !== false && back && back.isConnected && back !== inp && back !== document.body) back.focus();
   if (document.activeElement === inp) inp.blur();
@@ -1511,14 +1557,18 @@ function jumpInput(v){ J.q = v; J.sel = 0; J.more = {}; clearTimeout(J.timer); i
 async function jumpSearch(){
   const q = J.q.trim(), seq = ++J.seq;
   if (!q || !O || O.error) { J.hits = []; J.searched = q; jumpRender(); return; }
-  let hits = [];
-  try { hits = await api(B + '/api/search?q=' + encodeURIComponent(q) + '&limit=30&fields=1'); } catch (e) { hits = []; }
+  let r = null;
+  try { r = await api(B + '/api/search?q=' + encodeURIComponent(q) + '&limit=30&fields=1&wrap=1' + jumpParams()); } catch (e) { r = null; }
   if (seq !== J.seq) return;
-  J.hits = Array.isArray(hits) ? hits : []; noteGrades(J.hits); J.searched = q; jumpRender();
+  if (r && Array.isArray(r.hits)) { J.hits = r.hits; J.total = r.total || 0; J.counts = r.counts || {}; J.err = ''; }
+  else { J.hits = []; J.total = 0; J.counts = {}; J.err = (r && r.error) || "the server did not answer"; }
+  noteGrades(J.hits); J.searched = q; jumpRender();
 }
 function jumpPick(i, graph){
   const x = J.flat[i]; if (!x) return;
   if (x.kind === 'more') { J.more[x.group] = true; jumpRender(); jumpSelect(Math.min(i, J.flat.length - 1), true); return; }
+  if (x.kind === 'seeall') { jumpSeeAll(); return; }
+  if (x.kind === 'more-all') { jumpSeeAll(JUMP_KIND_WORD[x.group] || x.group); return; }
   jumpClose(false);
   if (x.kind === 'command') { x.run(); return; }
   const kind = x.kind === 'recent' ? x.was : x.kind;
@@ -1529,10 +1579,14 @@ function jumpKeys(ev){
   if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); if (!J.open) jumpOpen(); const n = J.flat.length; if (n) jumpSelect((J.sel + (ev.key === 'ArrowDown' ? 1 : n - 1)) % n, true); }
   else if (ev.key === 'Enter') { ev.preventDefault(); if (J.q.trim() && J.searched !== J.q.trim()) { clearTimeout(J.timer); jumpSearch().then(() => jumpPick(J.sel, ev.metaKey || ev.ctrlKey)); } else jumpPick(J.sel, ev.metaKey || ev.ctrlKey); }
   else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); jumpClose(); }
+  // Tab goes to the narrowing, which keeps the list open; leaving the search closes it
+  else if (ev.key === 'Tab' && !ev.shiftKey && J.open && $('jn-kind')) { ev.preventDefault(); $('jn-kind').focus(); }
   else if (ev.key === 'Tab') jumpClose(false);
 }
+document.addEventListener('focusout', (ev) => { const j = $('jump'); if (!J.open || !j || !j.contains(ev.target)) return; const to = ev.relatedTarget; if (to && !j.contains(to)) jumpClose(false); });
 window.addEventListener('resize', () => { if (J.open) { $('jump-scrim').hidden = tier() === 'phone'; jumpPlace(); } });
 document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && J.open) { jumpClose(); return; }
   if (ev.key === 'Escape' && $('h-menu') && !$('h-menu').hidden) { headerMenu(false); $('h-more').focus(); return; }
   if (ev.key === 'Escape' && $('ft-pop') && !$('ft-pop').hidden) { connectPop(false); $('ft-connect').focus(); return; }
   if (ev.key === 'Escape' && closeDrawer()) return;
@@ -1560,6 +1614,7 @@ function renderNav(){
     ['entities', 'Entities', 'cube', f.types.length ? `${f.types.length} · ${f.gapTypes.length ? f.gapTypes.length + ' need plain words' : 'every field described'}` : 'none yet: start here', f.types.length ? f.gapTypes.length : 1],
     ['links', 'Links', 'link', f.rels.length ? `${f.rels.length} · ${f.relsNoDesc.length ? f.relsNoDesc.length + ' without a sentence' : 'every link explained'}` : 'none yet', f.relsNoDesc.length],
     ['logic', 'Logic', 'chart', `${countOr(f.metrics.length, 'metric')} · ${countOr(f.fns.length, 'function')}${f.metricsNoOwner.length ? ' · ' + f.metricsNoOwner.length + ' with no owner' : ''}`, f.metricsNoOwner.length],
+    ['words', 'Words', 'tag', f.words ? `${grouped(f.words)} · ${f.wordsNoDesc ? grouped(f.wordsNoDesc) + ' without a description' : 'every one described'}` : 'none yet', f.wordsNoDesc],
     ['rules', 'Guardrails', 'shield', f.rules.length ? `${f.rules.length} · ${f.noOwner.length ? f.noOwner.length + ' with no sign-off' : 'every one signed off'}` : 'none yet', f.noOwner.length],
     ['actions', 'Actions', 'bolt', (PAGED() ? PCOUNT('actions') : (O.actions||[]).length) ? `${plural(PAGED() ? PCOUNT('actions') : (O.actions||[]).length, 'thing')} agents may do` : 'none yet', 0]
   ];
@@ -1578,7 +1633,7 @@ function renderNav(){
 }
 // a search hit for a metric, function, link or source opens its chapter on the page of the list it sits on,
 // scrolled to it and marked: [screen, list]
-const SEEK = { metric: ['logic', 'metrics'], function: ['logic', 'fns'], relationship: ['links', 'links'], source: ['sources', 'sources'] };
+const SEEK = { function: ['logic', 'fns'], relationship: ['links', 'links'], source: ['sources', 'sources'] };
 const seekKey = (list, r) => !r ? '' : list === 'links' ? r.from + '.' + r.name : list === 'sources' ? r.connection : r.name;
 // a list opened at the row a search hit named (ui.found): the server says where the row sits in the list as
 // filtered and sorted, and the page loaded is the one around it, the row near its middle
@@ -1608,6 +1663,12 @@ function openHit(kind, name, hit){
   if (kind === 'type') go('entities', name);
   else if (kind === 'field') { ui.typeTab = 'fields'; ui.focusField = x.property || String(name).split('.').slice(1).join('.'); go('entities', x.entity || String(name).split('.')[0]); }
   else if (kind === 'constraint') go('rules', name); else if (kind === 'action') go('actions', name);
+  // a metric has its own page (screen-gaps batch 5, Logic #2); an area flies to it on the Overview, a field set
+  // opens its fields, an owner opens People at what they own (Find #5)
+  else if (kind === 'metric') go('logic', name);
+  else if (kind === 'area') openAreaCard(name);
+  else if (kind === 'field_set') go('fieldset', name);
+  else if (kind === 'owner') go('people', name);
   else if (SEEK[kind]) { const [screen, list] = SEEK[kind]; delete LQ[list]; ui.found = { screen, list, name }; go(screen); }
   else if (kind === 'term') { const g = (O.glossary||[]).find(t => t.term === name); if (g) go('entities', g.means); else if (PAGED()) rowOf('word', name).then(w => { if (w) go('entities', w.means); }); }
 }
@@ -1654,7 +1715,7 @@ async function render(){
   const v = $('view'), here = route.screen + '/' + route.arg, m = v.querySelector('.main');
   const same = here === RENDERED, top = same && m ? m.scrollTop : 0, wtop = same ? window.scrollY : 0;
   const idx = v.querySelector('.list .panel-scroll'), itop = idx && RENDERED.split('/')[0] === route.screen ? idx.scrollTop : 0;
-  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, usage: renderUsage, files: renderFiles, settings: renderSettings, history: renderHistory }[route.screen] || renderHome;
+  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderUsage, files: renderFiles, settings: renderSettings, history: renderHistory }[route.screen] || renderHome;
   await fn(v);
   RENDERED = here; applyPanels();
   if (same) { const m2 = v.querySelector('.main'); if (m2 && top) m2.scrollTop = top; if (wtop) window.scrollTo(0, wtop); }
@@ -1665,7 +1726,7 @@ async function render(){
 // every screen's page is the reading column (design system Part 5); Home and the Graph are plates instead
 const main = (inner, extra, cls) => `<div class="main reading${cls && cls !== 'reading' ? ' ' + cls : ''}">${inner}</div>${extra || ''}`;
 // a Build screen's page head: "CHAPTER 5 OF 6 · BUILD" over the serif title (design system Part 5)
-const stepHead = (n, title, desc, tools) => pageHead({ eyebrow: `<span class="caps">Chapter ${n} of 6 · Build</span>`, title, desc, tools });
+const stepHead = (n, title, desc, tools) => pageHead({ eyebrow: `<span class="caps">Chapter ${n} of 7 · Build</span>`, title, desc, tools });
 const useHead = (title, desc, tools) => pageHead({ eyebrow: '<span class="caps">Use</span>', title, desc, tools });
 
 // "What to do next": the nudges both Home and Map show, in the page's words
@@ -1695,7 +1756,7 @@ function nextSteps(){
 // Home (isometric) and Map (flat, opened up) are one drawing, fed by GET /api/plane: the same
 // layout, lights, cards and ghosts, seen two ways. Never a row value or a metric's value.
 let PL = null, PL_AT = 0, LAY = null, PL_TIMER = null;
-const pl = { sel: null, focus: null, cam: null, moved: false, find: '', hits: [], waiting: 'all', overlay: null, failed: false, pins: null, drawnKeys: [], rows: {}, lv: null };
+const pl = { sel: null, focus: null, cam: null, moved: false, find: '', search: null, searchSort: '', hits: [], waiting: 'all', overlay: null, failed: false, pins: null, drawnKeys: [], rows: {}, lv: null };
 const GLYPHS = {
   receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
   person: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
@@ -2016,7 +2077,9 @@ function camChanged(){
   clearTimeout(camTimer);
   camTimer = setTimeout(() => {
     const lvl = planeLevel(), r = viewRect(), vk = lvl === 'view' ? [r.x0, r.y0].map(n => Math.round(n / 300)).join(',') : '';
-    if (lvl !== lastLevel && lastLevel && lvl !== 'all' && lastLevel !== 'all') anchorSwitch(lastLevel, lvl);
+    // a flight to a place on the other level already lands there: nothing to keep under the middle
+    if (lvl !== lastLevel && lastLevel && lvl !== 'all' && lastLevel !== 'all' && !pl.landed) anchorSwitch(lastLevel, lvl);
+    pl.landed = false;
     if (lvl !== lastLevel || vk !== lastViewKey) { drawPlane(true); }
   }, 120);
 }
@@ -2389,8 +2452,12 @@ function selectItem(key, opts){
   if (key.startsWith('area:')) {
     // an area's name: fly to it, as before, and open its card (Part 3)
     const L = planeLayout(), f = L.frames.find(x => 'area:' + x.name === key), em = (L.empties || []).find(x => 'area:' + x.name === key);
+    const tile = L.tiles && L.tiles[key.slice(5)];
     pl.sel = key; pl.focus = key; ui.area = null; drawPlane(true);
-    if (f) { const bx = f.cbox || f.box; const [x, y] = proj((bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2); flyTo(x, y, 0.9); }
+    // a large space's areas level draws one tile per top area: a top area flies to its tile; a sub-area (Find #5,
+    // "reclaim") zooms in past that level, where its frame is drawn
+    if (tile && !f) { const [x, y] = proj(tile[0], tile[1]); pl.landed = planeLevel() !== 'areas'; flyTo(x, y, pl.landed ? (PL.partial ? 0.8 : 0.5) : pl.cam.k); }
+    else if (f) { const bx = f.cbox || f.box; const [x, y] = proj((bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2); pl.landed = planeLevel() === 'areas'; flyTo(x, y, PL.partial ? 1.2 : 0.9); }
     else if (em) { const [x, y] = proj(em.cell[0] + .5, em.cell[1]); flyTo(x, y, 0.9); }
     announce(`${key.slice(5)}, an area, selected`);
     if (tier() === 'phone') { const sh = $('pl-aside'); if (sh) sh.classList.add('up'); }
@@ -2414,7 +2481,7 @@ function openItem(key){
   if (key.startsWith('c:')) { go('rules', key.slice(2)); return; }
   if (key.startsWith('x:')) { go('actions', key.slice(2)); return; }
   if (key.startsWith('l:')) { ui.typeTab = 'links'; go('entities', key.slice(2).split('.')[0]); return; }
-  if (key.startsWith('e:')) go('entities', key.slice(2)); else if (key.startsWith('m:') || key === 'loose') go('logic'); else if (key.startsWith('s:')) go('sources'); else if (key.startsWith('a:')) go(agOf(key.slice(2)) && agOf(key.slice(2)).seen === 'connection' ? 'settings' : 'agents'); else if (key.startsWith('g:')) go('review', key.split(':')[1]);
+  if (key.startsWith('e:')) go('entities', key.slice(2)); else if (key.startsWith('m:')) go('logic', key.slice(2)); else if (key === 'loose') go('logic'); else if (key.startsWith('s:')) go('sources'); else if (key.startsWith('a:')) go(agOf(key.slice(2)) && agOf(key.slice(2)).seen === 'connection' ? 'settings' : 'agents'); else if (key.startsWith('g:')) go('review', key.split(':')[1]);
 }
 function wirePlane(){
   const svg = $('pl-svg'); if (!svg || svg.dataset.wired) return; svg.dataset.wired = '1';
@@ -2543,7 +2610,7 @@ function lyFromQuery(qs){
 function lyBase(){ return route.screen === 'graph' ? 'graph' + (route.arg ? '/' + encodeURIComponent(route.arg) : '') : graphTab() ? 'graph/' + encodeURIComponent(route.arg || GR.centre || '') : route.screen === 'list' ? 'list' : 'home'; }
 function lySyncAddress(){
   if (!HOME_SCREENS.includes(route.screen)) return;
-  const raw = location.hash.slice(1), base = raw.split('?')[0], q = lyQuery();
+  const raw = location.hash.slice(1), base = raw.split('?')[0], q = [lyQuery(), route.screen === 'list' ? findQuery(pl.search) : ''].filter(Boolean).join('&');
   const want = '#' + base + (q ? '?' + q : '');
   if (location.hash !== want) try { history.replaceState(history.state, '', want); } catch (e) {}
 }
@@ -2914,7 +2981,7 @@ function planeAside(){
     }
   } else if (key && key.startsWith('m:')) {
     const m = metOf(key.slice(2));
-    h = m ? `<div class="pl-card"><div class="row"><span class="sig">Σ</span><h2>${esc(m.label)}</h2><span class="lbw push">${m.light !== 'none' ? `<span class="lb ${m.light}">${lightIcon(m.light)}</span> ` : ''}${esc(m.light === 'none' ? 'nothing to fix' : LIGHTS[m.light][1])}</span></div><div>${esc(m.sentence ? m.sentence + '.' : 'Counted by its own recipe; see Logic.')}</div><div class="hint">${m.entities.length ? 'Counts ' + esc(m.entities.map(labelOf).join(', ')) : 'Not tied to one entity'}${m.uses.length ? ' · uses ' + esc(m.uses.join(', ')) : ''}</div>${gradeLine('metric', m.name)}<div class="gline"><span class="gl-i ${m.owner ? '' : 'warn'}">${m.owner ? '·' : '!'}</span>${ownerPicker('metric', m.name, m.owner || '')}</div>${m.caveats ? `<div class="hint">Caveat: ${esc(m.caveats)}</div>` : ''}${reasonLines(m.reasons, editable)}<div class="row"><button class="primary small" onclick="go('logic')">Open in Logic</button>${close}</div></div>` : '';
+    h = m ? `<div class="pl-card"><div class="row"><span class="sig">Σ</span><h2>${esc(m.label)}</h2><span class="lbw push">${m.light !== 'none' ? `<span class="lb ${m.light}">${lightIcon(m.light)}</span> ` : ''}${esc(m.light === 'none' ? 'nothing to fix' : LIGHTS[m.light][1])}</span></div><div>${esc(m.sentence ? m.sentence + '.' : 'Counted by its own recipe; see Logic.')}</div><div class="hint">${m.entities.length ? 'Counts ' + esc(m.entities.map(labelOf).join(', ')) : 'Not tied to one entity'}${m.uses.length ? ' · uses ' + esc(m.uses.join(', ')) : ''}</div>${gradeLine('metric', m.name)}<div class="gline"><span class="gl-i ${m.owner ? '' : 'warn'}">${m.owner ? '·' : '!'}</span>${ownerPicker('metric', m.name, m.owner || '')}</div>${m.caveats ? `<div class="hint">Caveat: ${esc(m.caveats)}</div>` : ''}${reasonLines(m.reasons, editable)}<div class="row"><button class="primary small" onclick="go('logic',${jq(m.name)})">Open its page</button>${close}</div></div>` : '';
   } else if (key && key.startsWith('s:')) {
     const s = srcOf2(key.slice(2));
     h = s ? `<div class="pl-card"><div class="row"><svg width="20" height="20" aria-hidden="true"><use href="#g-${esc(s.icon)}"/></svg><h2>${esc(s.name)}</h2></div><div class="hint">source · ${esc(s.words)}</div>${s.description ? `<div>${esc(s.description)}</div>` : ''}<div class="drow"><span class="hint">Rows of</span><span>${s.entities.length ? esc(s.entities.map(labelOf).join(', ')) : 'not used yet'}</span></div><div class="drow"><span class="hint">Metrics</span><span>${s.metrics.length ? esc(s.metrics.map(labelOf).join(', ')) : 'none'}</span></div>${reasonLines(s.reasons, false)}<div class="hint">Lorefile keeps what the rows mean, never the rows.</div><div class="row"><button class="primary small" onclick="go('sources')">Open in Sources</button>${close}</div></div>` : '';
@@ -2954,6 +3021,7 @@ function planeAside(){
 }
 async function planeList(){
   const el = $('pl-list'); if (!el || !PL) return;
+  if (pl.search) { await findList(); return; }
   const sort = pl.sort || 'light';
   // the rows from the server, a page at a time, sorted and filtered there (readiness WP 5): every kind the
   // layers show, narrowed by them (WP 6), the same names /api/list and MCP's list give
@@ -2967,6 +3035,28 @@ async function planeList(){
   wireLists();
 }
 LIST_REDRAW.plist = planeList;
+// the search a "See all N" carries: the query and the narrowing, read from the address and written back to it
+function findFromQuery(qs){ const q = new URLSearchParams(qs || ''), f = (q.get('find') || '').trim(); if (!f) return null; const out = { q: f }; for (const k of JUMP_NAR) out[k] = q.get('find_' + k) || ''; return out; }
+function findQuery(f){ if (!f) return ''; const q = new URLSearchParams(); q.set('find', f.q); for (const k of JUMP_NAR) if (f[k]) q.set('find_' + k, f[k]); return q.toString(); }
+const findWords = (f) => [JUMP_KINDS.find(x => x[0] === f.kind && f.kind), f.area ? ['', f.area] : null, f.severity ? ['', 'severity ' + (sevLabel[f.severity] || f.severity)] : null, f.grade ? ['', (JUMP_GRADES.find(x => x[0] === f.grade) || ['', f.grade])[1]] : null].filter(Boolean).map(x => x[1]);
+function clearFind(){ pl.search = null; go('list'); }
+// the List of a search (Find #4): every hit the jump list found, narrowed as it was, from /api/plane?list=1&found=…,
+// the same names MCP's search gives; entities, guardrails, links, metrics, actions and sources select and open as
+// on the List, the rest open as the jump list opens them. The Layers do not narrow a search.
+async function findList(){
+  const f = pl.search, sort = pl.searchSort || 'found';
+  const url = B + '/api/plane?list=1&found=' + encodeURIComponent(f.q) + jumpParams(f) + '&sort=' + encodeURIComponent(sort) + '&v=' + encodeURIComponent(PL.version);
+  const L = await lstOpen('plist', url, 200);
+  if (!$('pl-list') || pl.search !== f) return;
+  L.rows.forEach(r => { if (r.key) pl.rows[r.key] = r; });
+  const th = (k, t) => `<th><button type="button" class="lnk" onclick="pl.searchSort=${jq(k)};planeList()" aria-sort="${sort === k ? 'ascending' : 'none'}">${t}${sort === k ? ' ▴' : ''}</button></th>`;
+  const open = (r) => r.key ? `selectItem(${jq(r.key)},{fly:true})` : r.hit ? `openHit(${jq(r.hit.kind)},${jq(r.hit.name)},${esc(JSON.stringify(r.hit))})` : '';
+  const said = findWords(f), mcp = `search(query=${JSON.stringify(f.q)}${f.kind && f.kind !== 'field' ? `, kind="${f.kind}"` : ''}${f.area ? `, area=${JSON.stringify(f.area)}` : ''}${f.severity ? `, severity="${f.severity}"` : ''}${f.grade ? `, grade="${f.grade}"` : ''})`;
+  const line = `<div class="ly-line found-line"><span class="ly-what"><b>Found ‘${esc(f.q)}’</b>${said.length ? ' · ' + esc(said.join(' · ')) : ''} · ${esc(plural(L.total, 'hit'))}<span class="hint"> · the Layers don't narrow a search · agents ask <span class="mono">${esc(mcp)}</span></span></span><span class="ly-acts"><button type="button" class="lnk" onclick="clearFind()">Clear the search</button></span></div>`;
+  const rows = L.rows.map((r, i) => `<tr ${lstAt(L, i)}><td><button type="button" class="lnk" onclick="${open(r)}">${esc(r.name)}</button>${r.snippet ? `<div class="hint">${esc(String(r.snippet).slice(0, 140))}</div>` : ''}</td><td class="hint">${esc(r.kind)}${r.severity ? ' ' + sev(r.severity) : ''}</td><td class="hint">${esc(r.area)}</td><td>${r.light !== 'none' ? `<span class="lb ${r.light}" aria-hidden="true">${lightIcon(r.light)}</span> ` : ''}${esc(r.light === 'none' ? '' : LIGHTS[r.light][1])}</td><td class="hint">${esc((r.reasons || []).map(x => x.text).join('; '))}</td><td>${r.key ? `<button class="small" onclick="openItem(${jq(r.key)})">Open</button>` : r.hit ? `<button class="small" onclick="${open(r)}">Open</button>` : ''}</td></tr>`).join('');
+  $('pl-list').innerHTML = `${line}${lstHead(L)}<table class="pl-table"><thead><tr>${th('name', 'Name')}${th('kind', 'Kind')}${th('area', 'Area')}${th('light', 'Light')}<th>Why</th><th>${sort !== 'found' ? `<button type="button" class="lnk" onclick="pl.searchSort='found';planeList()">Best first</button>` : ''}</th></tr></thead><tbody>${rows}</tbody></table>${L.rows.length || L.failed ? '' : `<div class="hint">Nothing found.</div>`}${lstFoot(L)}`;
+  wireLists();
+}
 // --- the screens ---
 async function renderHome(v){ pl.overlay = null; await renderPlaneShell(v); if (ui.openArea && PL) { const a = ui.openArea; ui.openArea = null; selectItem('area:' + a); } }
 async function renderListTab(v){ pl.overlay = null; await renderPlaneShell(v); }
@@ -3475,7 +3565,7 @@ function graphActivate(key, open){
   announce(`${(grItem(key) || { getAttribute: () => key }).getAttribute('aria-label') || key} selected`);
 }
 function openGraphItem(key){
-  if (key.startsWith('e:')) go('entities', key.slice(2)); else if (key.startsWith('m:') || key.startsWith('gf:')) go('logic'); else if (key.startsWith('gr:')) go('rules', key.slice(3)); else if (key.startsWith('ga:')) go('actions', key.slice(3)); else if (key.startsWith('s:')) go('sources'); else if (key.startsWith('gl:')) go('links');
+  if (key.startsWith('e:')) go('entities', key.slice(2)); else if (key.startsWith('m:')) go('logic', key.slice(2)); else if (key.startsWith('gf:')) go('logic'); else if (key.startsWith('gr:')) go('rules', key.slice(3)); else if (key.startsWith('ga:')) go('actions', key.slice(3)); else if (key.startsWith('s:')) go('sources'); else if (key.startsWith('gl:')) go('links');
 }
 function wireGraph(){
   const svg = $('gr-svg'); if (!svg || svg.dataset.wired) return; svg.dataset.wired = '1';
@@ -3683,7 +3773,11 @@ let BOARD = null;
 ui.bd = { open: {}, q: '', show: 'all' };
 // an area narrowed in the Layers (the Overview opens on it, with its Accept this area), or its card on the Overview
 function openInLayers(area){ location.hash = '#home?area=' + encodeURIComponent(area).replace(/%20/g, '+').replace(/%2F/g, '/'); }
-function openAreaCard(area){ ui.openArea = area; if (HOME_SCREENS.includes(route.screen) && PL) { ui.openArea = null; selectItem('area:' + area); } else go('home'); }
+function openAreaCard(area){
+  // a phone's Home opens on the List: an area is a place on the drawing, so open that (screen-gaps batch 5)
+  const drawing = tier() === 'phone' && !ui.phoneDrawing; if (tier() === 'phone') ui.phoneDrawing = true;
+  ui.openArea = area; if (route.screen === 'home' && PL && !drawing) { ui.openArea = null; selectItem('area:' + area); } else if (route.screen === 'home') { renderHome($('view')); } else go('home');
+}
 async function renderBoard(v){
   if (!BOARD) v.innerHTML = main(loadingHtml('Counting each area’s grades…'), '', 'reading');
   let r = null; try { r = await api(B + '/api/areas'); } catch (e) { r = { error: 'the server did not answer' }; }
@@ -3797,6 +3891,9 @@ async function redrawInUse(focus){
 // ---------- the People screen ----------
 ui.pp = { q: '', open: null, renaming: null, to: '', plan: null, page: 0, give: false, choices: {}, sees: {} };
 async function renderPeople(v){
+  // #people/<name>: an owner found by search, with what they own shown (screen-gaps batch 5, Find #5)
+  if (route.arg && ui.pp.from !== route.arg) { ui.pp.from = route.arg; ui.pp.q = route.arg; ui.pp.page = 0; ui.pp.sees = { [route.arg]: true }; }
+  if (!route.arg) ui.pp.from = '';
   v.innerHTML = main(loadingHtml('Working out who is who…'), '', 'reading');
   await loadPeople(true);
   if (route.screen === 'people') v.innerHTML = main(peopleHtml(), '', 'reading');
@@ -4477,11 +4574,36 @@ const BASIS_WORDS = { transactional: 'counted from records, not modelled', attri
 const formulaOf = (s) => s ? `${s.tool ? 'tool ' + s.tool + (s.params && Object.keys(s.params).length ? ' ' + JSON.stringify(s.params) : '') + ' · ' : ''}${s.measure || 'count(*)'}${s.filter ? ' where ' + s.filter : ''}` : '';
 // the owner of a metric, in a line: who decides what it means. Empty: a box to name one (set_metric).
 function ownerLine(m){ return `<div class="gline owner-fix">${ownerPicker('metric', m.name, m.owner || '')}<span class="hint">${m.owner ? 'decides what this metric means' : 'Nobody decides what this metric means yet.'}</span></div>`; }
+// the metric filters (screen-gaps batch 5, Logic #5): area, basis, grain, owner and grade, the same words as
+// MCP's list(kind="metric", area=…, basis=…, grain=…, owner=…, grade=…); each choice counted with the others on
+const MF_KEYS = ['area', 'basis', 'grain', 'owner', 'grade'];
+const MF_GRADES = { accepted: 'accepted', checked: 'checked', proposed: 'proposed (not reviewed)', ungraded: 'ungraded', not_accepted: 'not yet accepted' };
+// an area as a choice: a sub-area under its top area, and "in no area" for what is tied to no entity
+const areaChoice = (a) => a === 'none' ? 'in no area (tied to no entity)' : String(a).includes(' / ') ? '— ' + String(a).split(' / ').slice(1).join(' / ') : a;
+// a list's narrowing as MCP's list call: what an agent asks to get the same names
+const mcpList = (kind, n) => `list(kind="${kind}"${Object.entries(n).filter(([, v]) => v).map(([k, v]) => `, ${k}=${JSON.stringify(v)}`).join('')})`;
+function filterSel(id, label, key, list, cur, onchange, anyWord, words){
+  const has = (list || []).some(([v]) => v === cur);
+  const opts = `<option value="">${esc(anyWord)}</option>${cur && !has ? `<option value="${esc(cur)}" selected>${esc(words ? words(cur) : cur)} · 0</option>` : ''}${(list || []).map(([v, c]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(words ? words(v) : v)} · ${grouped(c)}</option>`).join('')}`;
+  return `<label class="flt-f"><span class="label">${esc(label)}</span><select id="${id}" onchange="${onchange}(${jq(key)},this.value,${jq(id)})">${opts}</select></label>`;
+}
+function mfSet(k, v, focus){ ui.mf[k] = v; delete LISTS.metrics; render().then(() => { const el = $(focus); if (el) el.focus(); }); }
 async function renderLogic(v){
+  if (route.arg) { await renderMetric(v, route.arg); return; }
   const f = facts();
+  ui.mf = ui.mf || { area: '', basis: '', grain: '', owner: '', grade: '' };
+  const mf = ui.mf, narrowed = MF_KEYS.some(k => mf[k]);
   // metrics and functions, a page at a time from the server
   // a metric's card is about 36 elements: 30 metrics and 15 functions stay under 2,000 together
-  const ML = await lstOpenAt('metrics', listUrl('metric', { q: LQ.metrics }), 30), FL = await lstOpenAt('fns', listUrl('function', { q: LQ.fns }), 15);
+  const ML = await lstOpenAt('metrics', listUrl('metric', { q: LQ.metrics, area: mf.area, basis: mf.basis, grain: mf.grain, owner: mf.owner, grade: mf.grade, choices: 1 }), 30), FL = await lstOpenAt('fns', listUrl('function', { q: LQ.fns }), 15);
+  if (route.screen !== 'logic' || route.arg) return;
+  const MC = (ML.extra && ML.extra.choices) || {};
+  const gradeList = (MC.grade || []).map(([g, c]) => [g, c]);
+  const filters = f.metrics.length ? `<div class="flt" role="group" aria-label="Narrow the metrics">${filterSel('mf-area', 'Area', 'area', MC.area, mf.area, 'mfSet', 'every area', areaChoice)}${filterSel('mf-basis', 'Basis', 'basis', MC.basis, mf.basis, 'mfSet', 'any basis', (b) => b === 'none' ? 'not said' : b)}${filterSel('mf-grain', 'Per', 'grain', MC.grain, mf.grain, 'mfSet', 'any grain')}${filterSel('mf-owner', 'Owner', 'owner', MC.owner, mf.owner, 'mfSet', 'anyone')}${gradeList.length ? filterSel('mf-grade', 'Grade', 'grade', gradeList, mf.grade, 'mfSet', 'any grade', (g) => MF_GRADES[g] || g) : ''}${narrowed ? `<button type="button" class="lnk" onclick="ui.mf={area:'',basis:'',grain:'',owner:'',grade:''};delete LISTS.metrics;render()">Show every metric</button>` : ''}</div>` : '';
+  const narrowLine = narrowed ? `<div class="hint">${esc(pluralN(ML.total, 'metric'))} · ${esc(MF_KEYS.filter(k => mf[k]).map(k => k === 'area' ? areaChoice(mf.area) : k === 'grade' ? (MF_GRADES[mf.grade] || mf.grade) : k === 'grain' ? 'per ' + mf.grain : mf[k]).join(' · '))} · agents ask <span class="mono">${esc(mcpList('metric', { area: mf.area, basis: mf.basis, grain: mf.grain, owner: mf.owner, grade: mf.grade }))}</span></div>` : '';
+  // nothing in an area, where metrics tied to no entity would have passed: say where they are
+  const loose = (MC.area || []).find(([a]) => a === 'none');
+  const looseNote = narrowed && !ML.total && mf.area && mf.area !== 'none' && loose ? `<div class="card need"><b>No metric of these counts an entity in ${esc(mf.area)}</b><div class="muted">${esc(plural(loose[1], 'of them counts', 'of them count'))} no entity at all: a model's or a tool's output, with no table bound to an entity. A metric is in the area of the entities it counts, so ${loose[1] === 1 ? 'it is' : 'they are'} in no area.</div><div class="row"><button class="small" onclick="mfSet('area','none','mf-area')">Show the ${esc(plural(loose[1], 'metric'))} in no area</button></div></div>` : '';
   ui.open = ui.open || {};
   const det = (key, inner) => `<details ${ui.open[key] ? 'open' : ''} ontoggle="ui.open[${jq(key)}]=this.open"><summary>Details</summary><div class="details">${inner}</div></details>`;
   const drow = (k, val) => `<div class="drow"><span class="hint">${k}</span><span>${val}</span></div>`;
@@ -4495,7 +4617,7 @@ async function renderLogic(v){
     const formula = m.sql ? `<pre>${esc(m.sql)}</pre>` : (m.source ? `<span class="mono">${esc(formulaOf(m.source))}</span>` : (m.variants || []).map(x => `<span class="mono">when ${esc(x.when)}: ${esc(formulaOf(x.source))}</span>`).join('<br>'));
     const t = TR('metric', m.name), checkable = !ro() && t.grade === 'checked' && !t.changed_since;
     const details = det('m:' + m.name, (from ? drow('From', from) : '') + drow('Formula', formula || '<span class="hint">none written</span>') + (m.basis ? drow('Kind', `${esc(m.basis)}: ${esc(BASIS_WORDS[m.basis] || '')}`) : '') + (m.grain ? drow('Per', esc(m.grain)) : '') + drow('Name', `<span class="mono">${esc(m.name)}</span> · <span class="mono hint">${esc(m.file)}</span> ${yamlBtn(m.file, m.name, 'metric')}`) + (checkable ? `<div><button class="small" onclick="openCheck('metric',${jq(m.name)})">Check again…</button></div>` : ''));
-    return `<div class="lg m-row" id="mr-${skey(m.name)}" ${lstAt(ML, i)}><span class="lg-stamp">${stamp(t)}</span><div class="lg-line f-line"><span class="title-s">${esc(m.label || labelOf(m.name))}</span><span class="f-kind mono">${esc(m.name)}</span>${m.basis ? tag(m.basis) : ''}</div><div class="lg-say col"><p class="say-ro">${lead}</p>${more ? `<div class="say-ro">${more}</div>` : ''}${m.description ? `<div class="muted">${esc(m.description)}</div>` : ''}${m.caveats ? `<div class="small">Caveat: ${esc(m.caveats)}</div>` : ''}${gradeActs('metric', m.name) ? `<div class="gr-act">${gradeActs('metric', m.name)}</div>` : ''}${ownerLine(m)}${details}</div></div>`;
+    return `<div class="lg m-row" id="mr-${skey(m.name)}" ${lstAt(ML, i)}><span class="lg-stamp">${stamp(t)}</span><div class="lg-line f-line"><button type="button" class="lnk title-s" onclick="go('logic',${jq(m.name)})">${esc(m.label || labelOf(m.name))}</button><span class="f-kind mono">${esc(m.name)}</span>${m.basis ? tag(m.basis) : ''}</div><div class="lg-say col"><p class="say-ro">${lead}</p>${more ? `<div class="say-ro">${more}</div>` : ''}${m.description ? `<div class="muted">${esc(m.description)}</div>` : ''}${m.caveats ? `<div class="small">Caveat: ${esc(m.caveats)}</div>` : ''}${gradeActs('metric', m.name) ? `<div class="gr-act">${gradeActs('metric', m.name)}</div>` : ''}${ownerLine(m)}${details}</div></div>`;
   }).join('');
   const fcards = FL.rows.map((fn, i) => {
     const takes = `Takes ${esc(ioText(fn.inputs))}, gives ${esc(ioText(fn.outputs))}`;
@@ -4506,9 +4628,89 @@ async function renderLogic(v){
   const emptyF = f.fns.length ? '' : `<div class="card need"><b>No functions yet</b><div class="muted">A function is a contract plus a pointer: inputs, outputs, and the MCP tool or endpoint that does the work. Forecasting, cancelling an order, moving a budget. Agents read it to know what to call.</div></div>`;
   const tools = ro() ? '' : `<button class="small" onclick="startNew('metric')">${icon('plus', 'sm')} New metric</button><button class="small" onclick="startNew('function')">${icon('plus', 'sm')} New function</button>`;
   v.innerHTML = main(roBanner() + stepHead(4, 'Logic', 'The metrics and the functions of this business, written down once so every agent uses the same ones.', tools) + intro + nameBar()
-    + `<h4 class="lg-h">Metrics · ${f.metrics.length}</h4>` + hintLine(['metric', 'function', 'source']) + (f.metrics.length ? gradeMeaning() : '') + emptyM + lstBox('metrics', 'Filter metrics', ML) + lstHead(ML) + (mcards ? `<div class="lg-rows">${mcards}</div>` : (LQ.metrics ? '<div class="hint">No metrics match.</div>' : '')) + lstFoot(ML)
+    + `<h4 class="lg-h">Metrics · ${f.metrics.length}</h4>` + hintLine(['metric', 'function', 'source']) + (f.metrics.length ? gradeMeaning() : '') + emptyM + filters + lstBox('metrics', 'Filter metrics', ML) + narrowLine + looseNote + lstHead(ML) + (mcards ? `<div class="lg-rows">${mcards}</div>` : (LQ.metrics || narrowed ? (looseNote ? '' : '<div class="hint">No metrics match.</div>') : '')) + lstFoot(ML)
     + `<h4 class="lg-h">Functions · ${f.fns.length}</h4>` + emptyF + lstBox('fns', 'Filter functions', FL) + lstHead(FL) + (fcards ? `<div class="lg-rows">${fcards}</div>` : (LQ.fns ? '<div class="hint">No functions match.</div>' : '')) + lstFoot(FL), '', 'reading');
   if (ui.focusOwner) { ui.focusOwner = false; const b = document.querySelector('.owner-fix button'); if (b) { b.scrollIntoView({ block: 'center' }); b.focus(); } }
+}
+
+// --- one metric's page (screen-gaps batch 5, Logic #2): #logic/<name>, where search, the Graph and the Overview land.
+// What the Logic list shows, plus the entities it counts and their areas, its basis, grain, owner, caveats and
+// grade. Its MCP twin is describe(<name>), which answers the same (`counts`, `areas`).
+async function renderMetric(v, name){
+  if (!v.querySelector('.metric-page')) v.innerHTML = main(loadingHtml('Reading the metric…'), '', 'reading');
+  let d = null; try { d = await api(B + '/api/describe?name=' + encodeURIComponent(name)); } catch (e) {}
+  const m = await rowOf('metric', name, true);
+  if (route.screen !== 'logic' || route.arg !== name) return;
+  if (!d || d.kind !== 'metric' || !m) { v.innerHTML = main(`<div class="card need"><b>No metric called ${esc(name)}</b><div class="row"><button class="small" onclick="go('logic')">All metrics</button></div></div>`, '', 'reading'); return; }
+  const sentences = (m.sentences || []).filter(Boolean);
+  const lead = m.sentence ? esc(m.sentence) + '.' : (sentences.length ? esc(sentences[0]) + '.' : 'Counted by its own recipe; see How it is counted.');
+  const more = sentences.slice(1).map(x => `<div>${esc(x)}.</div>`).join('');
+  const drow = (k, val) => `<div class="drow"><span class="hint">${k}</span><span>${val}</span></div>`;
+  const srcs = m.source ? [m.source] : (m.variants || []).map(x => x.source);
+  const from = srcs.map(x => `${esc(x.connection)}${x.table ? ' · ' + esc(x.table) : x.tool ? ' · tool ' + esc(x.tool) : ''} <span class="hint">(${esc(sourceWords(x.connection))})</span>`).join('<br>');
+  const formula = m.sql ? `<pre>${esc(m.sql)}</pre>` : (m.source ? `<span class="mono">${esc(formulaOf(m.source))}</span>` : (m.variants || []).map(x => `<span class="mono">when ${esc(x.when)}: ${esc(formulaOf(x.source))}</span>`).join('<br>'));
+  const counts = d.counts || [], areas = d.areas || [];
+  const countsLine = counts.length ? counts.map(e => `<button type="button" class="lnk" onclick="go('entities',${jq(e)})">${esc(e)}</button>`).join(', ') : '<span class="hint">No entity: a model\'s or a tool\'s output, with no table bound to an entity. So it is in no area.</span>';
+  const areaLine = areas.length ? areas.map(a => `<button type="button" class="lnk" onclick="openAreaCard(${jq(a)})">${esc(a)}</button>`).join(', ') : '<span class="hint">none</span>';
+  const t = TR('metric', m.name), checkable = !ro() && t.grade === 'checked' && !t.changed_since;
+  const bases = [m.basis, ...(m.variants || []).map(x => x.basis)].filter((b, i, a) => b && a.indexOf(b) === i);
+  const eyebrow = `<button type="button" class="lnk" onclick="go('logic')">Logic</button> <span class="caps">· Metric</span> · <span class="mono">${esc(m.file || '')}</span>`;
+  const tools = (counts[0] ? `<button class="small" onclick="go('graph',${jq(counts[0])})">Open ${esc(counts[0])} in the Graph</button>` : '') + yamlBtn(m.file, m.name, 'metric');
+  const head = phoneBack('Logic', "go('logic')") + pageHead({ eyebrow, title: esc(m.label || labelOf(m.name)), desc: lead, tools });
+  const body = `<div class="metric-page col">
+    <div class="row"><span class="lg-stamp">${stamp(t, { big: true })}</span><span class="f-kind mono">${esc(m.name)}</span>${bases.map(b => tag(b)).join('')}</div>
+    ${gradeActs('metric', m.name) ? `<div class="gr-act">${gradeActs('metric', m.name)}</div>` : ''}
+    ${more ? `<div class="say-ro">${more}</div>` : ''}${m.description ? `<p class="muted">${esc(m.description)}</p>` : ''}
+    ${m.caveats ? `<div class="card"><b>Caveat</b><div>${esc(m.caveats)}</div></div>` : ''}
+    ${ownerLine(m)}
+    <h4 class="lg-h">What it counts</h4>
+    <div class="details">${drow('Counts', countsLine)}${drow('Area', areaLine)}${drow('Basis', bases.length ? bases.map(b => `${esc(b)}: ${esc(BASIS_WORDS[b] || '')}`).join('<br>') : '<span class="hint">not said</span>')}${drow('Per', m.grain ? esc(m.grain) : '<span class="hint">not said</span>')}${d.kinds_note ? drow('Kinds', esc(d.kinds_note)) : ''}</div>
+    <h4 class="lg-h">How it is counted</h4>
+    <div class="details">${from ? drow('From', from) : ''}${drow('Formula', formula || '<span class="hint">none written</span>')}${drow('Name', `<span class="mono">${esc(m.name)}</span> · <span class="mono hint">${esc(m.file)}</span>`)}${checkable ? `<div><button class="small" onclick="openCheck('metric',${jq(m.name)})">Check again…</button></div>` : ''}</div>
+    <div class="hint">Agents read the same with <span class="mono">describe("${esc(m.name)}")</span>; the Logic list narrows like <span class="mono">${esc(mcpList('metric', { basis: bases[0] || '', area: areas[0] || '' }))}</span>.</div>
+  </div>`;
+  v.innerHTML = main(roBanner() + head + nameBar() + body, '', 'reading');
+}
+
+// --- words (screen-gaps batch 5, Logic #1): every also-called word, the entity it means, its description and grade,
+// a page at a time from GET /api/list?kind=word, narrowed by area, grade and entity: the same filters as MCP's
+// list(kind="word", area=…, grade=…, about=…), so an agent gets the same words
+const WF_GRADES = { accepted: 'accepted', checked: 'checked', proposed: 'proposed (not reviewed)', ungraded: 'ungraded' };
+function wfSet(k, v, focus){ ui.wf[k] = v; delete LISTS.words; render().then(() => { const el = $(focus); if (el) { el.focus(); if (el.setSelectionRange && typeof el.value === 'string') el.setSelectionRange(el.value.length, el.value.length); } }); }
+async function renderWords(v){
+  ui.wf = ui.wf || { area: '', grade: '', about: '', sort: '' };
+  const w = ui.wf, f = facts(), narrowed = !!(w.area || w.grade || w.about);
+  if (!LISTS.words) v.innerHTML = main(loadingHtml('Reading the words…'), '', 'reading');
+  const L = await lstOpen('words', listUrl('word', { q: LQ.words, area: w.area, grade: w.grade, about: w.about, sort: w.sort, choices: 1 }), 300);
+  if (route.screen !== 'words') return;
+  const C = (L.extra && L.extra.choices) || {};
+  const head = stepHead(5, 'Words', `The words people use for the things in ${esc(O.manifest.name)}, each tied to the entity it means, so an agent that reads “${esc((L.rows[0] && L.rows[0].term) || 'BRS')}” knows which entity that is. Accept a word when it means what it says.`);
+  const sortSel = `<label class="flt-f"><span class="label">Order</span><select id="wf-sort" onchange="wfSet('sort',this.value,'wf-sort')"><option value="" ${w.sort ? '' : 'selected'}>as the files have them</option><option value="name" ${w.sort === 'name' ? 'selected' : ''}>A to Z</option></select></label>`;
+  const entityBox = `<label class="flt-f"><span class="label">Entity</span><span class="row"><input id="wf-about" class="w-short" list="wf-names" autocomplete="off" placeholder="any entity" value="${esc(w.about)}" oninput="suggestNames('wf-names',this.value)" onchange="wfSet('about',this.value.trim(),'wf-about')" onkeydown="if(event.key==='Enter'){event.preventDefault();wfSet('about',this.value.trim(),'wf-about')}"><datalist id="wf-names"></datalist></span></label>`;
+  const filters = f.words || narrowed ? `<div class="flt" role="group" aria-label="Narrow the words">${filterSel('wf-area', 'Area', 'area', C.area, w.area, 'wfSet', 'every area', areaChoice)}${filterSel('wf-grade', 'Grade', 'grade', C.grade, w.grade, 'wfSet', 'any grade', (g) => WF_GRADES[g] || g)}${entityBox}${sortSel}${narrowed ? `<button type="button" class="lnk" onclick="ui.wf={area:'',grade:'',about:'',sort:ui.wf.sort};delete LISTS.words;render()">Show every word</button>` : ''}</div>` : '';
+  const said = [w.area ? areaChoice(w.area) : '', w.grade ? (WF_GRADES[w.grade] || w.grade) : '', w.about ? 'meaning ' + w.about : ''].filter(Boolean);
+  const count = `<div class="hint">${esc(grouped(L.total))} of ${esc(pluralN(f.words, 'word'))}${said.length ? ' · ' + esc(said.join(' · ')) : ''} · agents ask <span class="mono">${esc(mcpList('word', { area: w.area, grade: w.grade, about: w.about }))}</span></div>`;
+  const rows = L.rows.map((g, i) => {
+    const t = TR('term', g.term), acts = gradeActs('term', g.term);
+    const means = g.entity ? `<button type="button" class="lnk" onclick="go('entities',${jq(g.entity)})">${esc(g.entity)}</button>` : `<span class="warnc">${esc(g.means)}: no entity is called that</span>`;
+    return `<div class="lg w-row" ${lstAt(L, i)}><span class="lg-stamp">${stamp(t)}</span><div class="lg-line w-line"><span class="title-s serif">“${esc(g.term)}”</span><span class="hint">means</span>${means}${g.area ? `<span class="hint">· ${esc(g.area)}</span>` : ''}</div><div class="lg-say col">${g.description ? `<p class="say-ro">${esc(g.description)}</p>` : '<p class="say-ro none">No description yet.</p>'}${acts ? `<div class="gr-act">${acts}</div>` : ''}</div></div>`;
+  }).join('');
+  const empty = !f.words ? `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under People also say, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>` : (L.failed ? '' : '<div class="hint">No words match.</div>');
+  v.innerHTML = main(roBanner() + head + nameBar() + hintLine(['word', 'entity']) + (f.words ? gradeMeaning() : '') + filters + lstBox('words', 'Find a word', L, 'idx-q') + count + lstHead(L) + (rows ? `<div class="lg-rows">${rows}</div>` : empty) + lstFoot(L), '', 'reading');
+}
+
+// --- one field set (screen-gaps batch 5, Find #5): a search hit for it opens its fields and who includes it.
+// Its MCP twin is describe(<name>).
+async function renderFieldSet(v){
+  const name = route.arg;
+  v.innerHTML = main(loadingHtml('Reading the field set…'), '', 'reading');
+  let d = null; try { d = await api(B + '/api/describe?name=' + encodeURIComponent(name)); } catch (e) {}
+  if (route.screen !== 'fieldset' || route.arg !== name) return;
+  if (!d || d.kind !== 'field_set') { v.innerHTML = main(`<div class="card need"><b>No field set called ${esc(name)}</b><div class="row"><button class="small" onclick="go('entities')">Entities</button></div></div>`, '', 'reading'); return; }
+  const fields = (d.properties || []).map(p => `<div class="lg f-row"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}</div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : '<p class="say-ro none">Not described yet.</p>'}</div></div>`).join('');
+  const users = d.included_by || [];
+  const head = pageHead({ eyebrow: `<span class="caps">Field set</span> · <span class="mono">${esc(d.file || '')}</span>`, title: esc(d.name), desc: esc(d.description || 'Shared fields, written once.'), tools: d.file ? yamlBtn(d.file, d.name, 'file', 'Edit YAML', 'View YAML') : '' });
+  v.innerHTML = main(head + `<div class="hint">${esc(d.how || '')} Agents read it with <span class="mono">describe("${esc(d.name)}")</span>.</div><h4 class="lg-h">Its fields · ${(d.properties || []).length}</h4><div class="lg-rows">${fields}</div><h4 class="lg-h">Included by ${esc(plural(users.length, 'entity', 'entities'))}</h4><div class="chiplist">${users.slice(0, 300).map(u => `<button type="button" class="lnk" onclick="go('entities',${jq(u)})">${esc(u)}</button>`).join('')}${users.length > 300 ? `<span class="hint">+${users.length - 300} more</span>` : ''}</div>`, '', 'reading');
 }
 
 // --- how to use it ---
@@ -4834,7 +5036,7 @@ async function renderRules(v){
   if (adding) { v.innerHTML = listCol(list, 'item', 'Guardrails') + main(back + roBanner() + await newRuleHtml(), '', 'reading'); return; }
   if (covering) { v.innerHTML = listCol(list, 'item', 'Guardrails') + main(back + await coverageHtml(), '', 'reading'); return; }
   const c = rules.find(x => x.id === selId) || (selId ? await rowOf('guardrail', selId) : null);
-  if (!c) { v.innerHTML = listCol(list, at, 'Guardrails') + main(roBanner() + stepHead(5, 'Guardrails', 'What agents check before they act. Each one is a sentence first and an expression second.') + `<div class="empty-st"><p>No guardrails yet. A guardrail is a rule agents check before acting, like <span class="serif">only unshipped orders can be cancelled</span>.</p>${ro() ? '' : `<button class="small" onclick="go('rules','new')">${icon('plus', 'sm')} New guardrail</button>`}</div>`, '', 'reading'); return; }
+  if (!c) { v.innerHTML = listCol(list, at, 'Guardrails') + main(roBanner() + stepHead(6, 'Guardrails', 'What agents check before they act. Each one is a sentence first and an expression second.') + `<div class="empty-st"><p>No guardrails yet. A guardrail is a rule agents check before acting, like <span class="serif">only unshipped orders can be cancelled</span>.</p>${ro() ? '' : `<button class="small" onclick="go('rules','new')">${icon('plus', 'sm')} New guardrail</button>`}</div>`, '', 'reading'); return; }
   const head = pageHead({ eyebrow: `<span class="caps">Chapter 5 of 6 · Build</span> · <span class="mono">${esc(c.id)}</span>`, title: esc(c.name), desc: `${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps')} ${esc(cap(c.when || whenOf(c)))}`, tools: yamlBtn(c.file, c.id, 'constraint', 'Edit in ' + c.file, 'View in ' + c.file) });
   const why = `<div class="lg no-line"><span class="lg-stamp">${stamp(TR('guardrail', c.id))}</span><div class="lg-say">${c.rationale ? `<p class="say-ro">${esc(c.rationale)}</p>` : `<p class="say-ro none">No reason written down yet. Why does this guardrail exist?</p>`}${gradeActs('guardrail', c.id) ? `<div class="gr-act mt-1">${gradeActs('guardrail', c.id)}</div>` : ''}</div></div>`;
   // the actions whose check runs it, or none; those that skip it, with their reason
@@ -4915,7 +5117,7 @@ async function renderActions(v){
   // narrowed to what one person or team approves (People #3), as MCP list(kind="action", approver=…)
   const appr = ui.actApprover ? `<div class="row"><span class="chip">Approved by ${esc(ui.actApprover)} · ${esc(plural(AL.total, 'action'))}</span><button type="button" class="lnk quiet small" onclick="ui.actApprover='';render()" aria-label="Show every action">Show all</button></div>` : '';
   const list = `<button class="small add-btn" ${ro()?'disabled':''} onclick="startNew('action')">${icon('plus', 'sm')} New action</button>${lstBox('acts', 'Filter actions', AL)}${appr}<h4>What agents may do</h4>` + lstHead(AL) + acts.map((a, i) => `<button class="item ${name===a.action?'active':''}" ${name===a.action?'aria-current="page"':''} ${lstAt(AL, i)} onclick="go('actions',${jq(a.action)})"><span>${esc(human(a.action))}</span></button>`).join('') + (acts.length || !LQ.acts ? '' : '<div class="hint idx-foot">No actions match.</div>') + lstFoot(AL);
-  if (!name) { v.innerHTML = listCol(list, '', 'Actions') + main(stepHead(6, 'Actions', 'What agents may do, and what is checked first.') + `<div class="empty-st"><p>No actions yet. An action is something an agent may do, like <span class="serif">refund an order</span>, with the guardrails checked first.</p></div>`, '', 'reading'); return; }
+  if (!name) { v.innerHTML = listCol(list, '', 'Actions') + main(stepHead(7, 'Actions', 'What agents may do, and what is checked first.') + `<div class="empty-st"><p>No actions yet. An action is something an agent may do, like <span class="serif">refund an order</span>, with the guardrails checked first.</p></div>`, '', 'reading'); return; }
   const d = await describe(name);
   if (ui.editor && ui.editor.file === d.file) { v.innerHTML = listCol(list, '', 'Actions') + main(editorHtml()); wireEditor(); return; }
   const inputs = Object.entries(d.inputs || {});
@@ -5414,7 +5616,7 @@ function wireEditor(){ const t = $('ed-text'); if (!t || ui.editor.readOnly) ret
 function newNameChanged(v){ ui.editor.name = v.trim(); if (!ui.editor.touched) { fillTemplate(); $('ed-text').value = ui.editor.text; } const p = $('new-path'); if (p) p.textContent = `${kindFolder[ui.editor.kind]}/${snake(ui.editor.name||'<name>')}.yaml`; }
 function showDiags(r){ const el = $('ed-diags'); if (!el) return; let h = r.error ? `<div class="d error">✗ ${esc(r.error)}</div>` : (!r.ok ? `<div class="d error">✗ Not saved: fix the ${r.errors} error${r.errors===1?'':'s'} below. Nothing was written.</div>` : ''); for (const d of (r.diagnostics||[])) h += `<div class="d ${d.level}">${d.level==='error'?'✗':'⚠'} ${esc(d.code)} ${esc(d.message)}${d.file?` <span class="muted">[${esc(d.file)}]</span>`:''}</div>`; el.innerHTML = h; }
 async function saveEdit(){ const r = await post(B + '/api/edit', { file: ui.editor.file, content: $('ed-text').value }); if (!r.written) { showDiags(r); return; } ui.editor = null; await afterWrite(r); }
-async function saveNew(){ const e = ui.editor; if (!e.name) { showDiags({ error: 'Give it a name first.' }); return; } const body = { kind: e.kind, name: e.name, content: $('ed-text').value }; if (e.kind === 'constraint' && e.constraintFile) body.file = e.constraintFile; const r = await post(B + '/api/create', body); if (!r.written) { showDiags(r); return; } ui.editor = null; await afterWrite(r); const dest = { type: ['entities', r.name || e.name], constraint: ['rules', r.name || e.name], action: ['actions', r.name || e.name], relationship: ['links', ''], source: ['sources', ''], metric: ['logic', ''], function: ['logic', ''] }[e.kind]; if (dest) go(dest[0], dest[1]); }
+async function saveNew(){ const e = ui.editor; if (!e.name) { showDiags({ error: 'Give it a name first.' }); return; } const body = { kind: e.kind, name: e.name, content: $('ed-text').value }; if (e.kind === 'constraint' && e.constraintFile) body.file = e.constraintFile; const r = await post(B + '/api/create', body); if (!r.written) { showDiags(r); return; } ui.editor = null; await afterWrite(r); const dest = { type: ['entities', r.name || e.name], constraint: ['rules', r.name || e.name], action: ['actions', r.name || e.name], relationship: ['links', ''], source: ['sources', ''], metric: ['logic', r.name || e.name], function: ['logic', ''] }[e.kind]; if (dest) go(dest[0], dest[1]); }
 function cancelEdit(){ ui.editor = null; render(); }
 async function deleteFile(){ const file = ui.editor.file; if (!confirm(`Delete ${file}?\n\nThe ontology is compiled without it first: anything that still refers to what it declares blocks the delete.`)) return; const r = await api(B + '/api/file?file=' + encodeURIComponent(file), { method: 'DELETE', headers: { 'X-Lorefile': 'page' } }); if (!r.written) { showDiags(r); return; } ui.editor = null; await afterWrite({ ...r, summary: 'Deleted ' + file }); go(route.screen); }
 

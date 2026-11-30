@@ -2440,7 +2440,24 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         (Method::Get, "/api/search") => {
             let q = params.get("q").cloned().unwrap_or_default();
             let limit = params.get("limit").and_then(|l| l.parse().ok()).unwrap_or(20);
-            if params.get("fields").map(|v| v == "1").unwrap_or(false) {
+            let narrowing = ["kind", "area", "owner", "grade", "severity"].iter().any(|k| params.get(*k).map(|v| !v.trim().is_empty()).unwrap_or(false));
+            if params.get("fields").map(|v| v == "1").unwrap_or(false) && (narrowing || params.get("wrap").map(|v| v == "1").unwrap_or(false)) {
+                // the jump list, narrowed (screen-gaps batch 5): MCP search's hits for the same filters
+                // and the fields, how many in all and of each kind, for "See all N"
+                match crate::page::found(ont, &q, &params) {
+                    Ok(all) => {
+                        let mut by_kind = serde_json::Map::new();
+                        for h in &all {
+                            let k = h["kind"].as_str().unwrap_or("").to_string();
+                            let n = by_kind.get(&k).and_then(|v| v.as_u64()).unwrap_or(0);
+                            by_kind.insert(k, json!(n + 1));
+                        }
+                        let total = all.len();
+                        json_response(200, &json!({ "query": q, "total": total, "counts": by_kind, "hits": all.into_iter().take(limit.max(1)).collect::<Vec<_>>() }))
+                    }
+                    Err(e) => json_response(400, &json!({ "error": e })),
+                }
+            } else if params.get("fields").map(|v| v == "1").unwrap_or(false) {
                 // the page's jump list also lists fields ("Order.payment_status"); MCP's search never does
                 let mut all: Vec<Json> = ont.search(&q, limit).into_iter().map(|h| json!(h)).collect();
                 all.extend(ont.field_hits(&q, limit));
@@ -2640,7 +2657,19 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 json_response(200, &json!({ "same": true, "version": version }))
             } else {
                 let full = whole_plane(&version);
-                if listing {
+                if listing && params.get("found").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+                    // "See all N" from the jump list (screen-gaps batch 5, Find #4): the search's hits,
+                    // narrowed as it was, as the List's rows; the Layers do not narrow a search
+                    let n = |k: &str, d: usize| params.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d);
+                    match crate::page::found(ont, params.get("found").map(|s| s.as_str()).unwrap_or(""), &params) {
+                        Err(e) => json_response(400, &json!({ "error": e })),
+                        Ok(hits) => {
+                            let needs = hits.iter().any(|h| matches!(h["kind"].as_str(), Some("constraint") | Some("relationship")));
+                            let marks = needs.then(|| layer_marks(&full, false));
+                            json_response(200, &crate::plane::found_rows(&full, ont, marks.as_ref(), hits, params.get("sort").map(|s| s.as_str()).unwrap_or("found"), n("offset", 0), n("limit", crate::page::PAGE).clamp(1, crate::page::MOST)))
+                        }
+                    }
+                } else if listing {
                     // the List view: the Layers' kinds (`show`) and narrowing; `q` is words in a row's name
                     let n = |k: &str, d: usize| params.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d);
                     let q = params.get("q").map(|s| s.as_str()).filter(|s| !s.trim().is_empty());
