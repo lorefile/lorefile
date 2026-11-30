@@ -210,7 +210,7 @@ Retired: `--faint` (3.25:1, UI-40), the second blue `--info`, `--line2`, and the
 
 - A **drawer** slides over the page instead of making it narrower. It closes with its own panel head button, Esc, or a tap outside.
 - A person's choice for a panel is kept per panel, per browser (`lorefile-panels`, as today). Without a kept choice, each panel follows the tier. A choice made at one tier does not stop another panel adapting (fixes UI-06).
-- **The page head** is one helper, `pageHead({eyebrow, title, desc, tools})`, used by every screen: eyebrow in small capitals ("CHAPTER 2 OF 6 · BUILD" on Build screens, the file path on item pages), serif title, one sans sentence, tools at the right. Same position on every screen (UI-26).
+- **The page head** is one helper, `pageHead({eyebrow, title, desc, tools})`, used by every screen: eyebrow in small capitals ("CHAPTER 2 OF 7 · BUILD" on Build screens, the file path on item pages), serif title, one sans sentence, tools at the right. Same position on every screen (UI-26).
 - **The reading column** is never wider than `--measure`. Tables that need more width (Data & SQL results, History) scroll inside their own box; the page itself never scrolls sideways (UI-14).
 - **Phone list → item.** `#entities` shows the list; `#entities/Order` shows only Order. Same for Files, Actions, Guardrails and Logic (UI-17).
 
@@ -353,7 +353,7 @@ Small capitals, `--fs-micro`, `--r-stamp` corners, at most two lines. Turned by 
 - **You are here** (menu rows, index rows, a selected node, a selected result): `--accent-soft` background, `--ink` text at 600. No bar on the edge.
 - **Switched on** (filter chips, toggles): solid `--accent`, white text.
 
-**Lists and rows:** row height `--h-control` on desktop, `--h-touch` on a phone, hover `--tint`. The Contents rows keep one 20 px leading slot so every name starts at the same place: Build rows show their chapter number there in serif (1–6), Home and the Use rows show their icon, and folded, every row shows its icon. Status sits at the row's right edge: a check glyph when complete, else the real count in a `--warn` tag (decision 3).
+**Lists and rows:** row height `--h-control` on desktop, `--h-touch` on a phone, hover `--tint`. The Contents rows keep one 20 px leading slot so every name starts at the same place: Build rows show their chapter number there in serif (1–7: Sources, Entities, Links, Logic, Words, Guardrails, Actions; Words was added as chapter 5 in 0.3.0), Home and the Use rows show their icon, and folded, every row shows its icon. Status sits at the row's right edge: a check glyph when complete, else the real count in a `--warn` tag (decision 3).
 
 **Menus and popovers** (header "⋯", People "⋯", the owner picker): plain rows, not bordered buttons; `--card`, hairline border, `--shadow-pop`, `--r-card` (UI-22).
 

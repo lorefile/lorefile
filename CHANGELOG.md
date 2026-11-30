@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (TBD)
+
+### Upgrading from 0.2.0
+
+- **An action's check now runs every rule on what it takes.** Until now `check` (the CLI, MCP `validate`, the page's Try it) ran only the rules on the action and the ones its `checks:` listed. Now it also runs every rule on each input's entity, its parents and its links. An action that passed in 0.2.0 may now warn or block. Look at what it says: either the rule is a condition for another step and belongs on that action (always true of the thing → on the entity; a condition for one step → on the action), or this action is a real exception, and it says so with a reason: `skips: [{ id: OR-002, reason: "…" }]`. A skip with no reason is an error (E028).
+- **Format 3 spaces don't load in 0.2.0.** A space that uses sub-areas, field sets, a sample beside a source, metrics and functions in one file, an action's `skips:`, or an area's owner or reviewer says `format: 3`, and Lorefile 0.2.0 refuses it with one sentence asking for an upgrade. Upgrade every copy of Lorefile that reads the space first. A space that uses none of these stays as it was, and 0.2.0 still reads it. The new source fields (`owner`, `authority`, `sensitivity`, `retention`) need no new format.
+- **Large examples on request are ready, and the list is empty.** `lorefile examples` and the page's picker fetch large examples from the examples repository and check each one's SHA-256 before unpacking; none is published yet. The small examples and packs are still inside the binary.
+
+### Known issues
+
+- In the supply-chain examples, `qualify_supplier` warns "Approved status required" (SC-062) for a supplier on probation, though qualifying is how a supplier becomes approved ([BACKLOG](BACKLOG.md)).
+- People's "approves N actions" reads approvers from each action's free-text `requires_approval_from`, so a few names come out lowercase.
+- The review board can show a grade's date in UTC beside an area accept's local time on the same row.
+
 
 > **Every rule on what an action touches now runs: a behaviour change for existing spaces.** Until now `check` (the CLI, MCP `validate`, the page's Try it) ran the rules on the action itself, the ones its `checks:` listed, and a kind's rules found from an input's row. Now it also runs, by itself, every rule on each input's entity, on that entity's parents and on its links: the same set `constraints_for` finds for the entity. A link's rule runs when the action creates the link or takes both its ends as inputs; one whose other end is not an input is left out, never "could not evaluate". **So an action that passed may now block or warn**: a rule on one of its inputs that it never listed now runs. Run your actions' checks again after upgrading. Where a rule goes: always true of the thing → on the entity; a condition for one step → on the action; a skip is for a real exception, with its reason. A rule on an entity that is really a condition for one step ("Refunds need a paid order", on Order, now blocks `cancel_order` for an unpaid order) moves onto that action with the same id (`applies_to: refund_order`, `rule: order.payment_status == "paid"`). An action that is the real exception to a rule true of the thing skips it with a written reason:
 >
