@@ -2210,6 +2210,8 @@ pub fn init_space_with(dir: &Path, spaces_root: &Path, via: &str, first: &str) -
         Home::Other(_) => return Home::Other(PathBuf::new()).word().into(),
         Home::Own(repo) => {
             if repo != canon(dir) {
+                // a new space inside the folder of spaces' repository: its rows stay out too
+                ignore_data(dir);
                 let id = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let _ = commit_all_as(dir, &format!("Start the space {}", id), via);
             }
@@ -2242,15 +2244,24 @@ fn start_repo(dir: &Path, via: &str, first: &str) -> Result<String, String> {
 }
 
 /// What a new history's `.gitignore` says about `data/`.
-pub const DATA_IGNORE: &str = "# Rows stay on this machine: data/ holds a space's local files (csv, parquet, duckdb,\n# samples), and a pushed history would carry them to every remote. To share one file here\n# (a small sample, say), add a line `!data/<path>` below, or remove `data/` to share them all.\ndata/\n";
+pub const DATA_IGNORE: &str = "# Rows stay on this machine: data/ holds this space's local files (csv, parquet, duckdb,\n# samples), and a pushed history would carry them to every remote. To share one file on\n# purpose (a small sample, say), run `git add -f data/<path>`; to share them all, remove the\n# line below. A shared file replaces nobody's own copy: Pull refuses until they move theirs.\n/data/\n";
 
-/// Keep `data/` out of a history that is about to start: a space's rows (its csv, parquet and
-/// duckdb files, its samples) are the customer's data, not the ontology, and Share would push
-/// them to every remote. An existing `.gitignore` gets the lines appended, unless it already
-/// names `data/` either way (a person who un-ignored it on purpose is left alone).
+/// Keep `data/` out of a space's history: its rows (csv, parquet and duckdb files, samples) are
+/// the customer's data, not the ontology, and Share would push them to every remote. Written into
+/// the space's own folder (`/data/` is that folder's data, not a `data` folder anywhere below).
+/// An existing `.gitignore` gets the lines appended, unless it already names `data/` either way
+/// (a person who shared it on purpose is left alone). A `.gitignore` that cannot be read as text
+/// is never touched: replacing it could drop the person's own lines and commit what they hid.
 fn ignore_data(dir: &Path) {
     let gi = dir.join(".gitignore");
-    let cur = std::fs::read_to_string(&gi).unwrap_or_default();
+    let cur = match std::fs::read(&gi) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) => return,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return,
+    };
     let named = cur.lines().map(str::trim).any(|l| {
         let l = l.trim_start_matches('!').trim_start_matches('/');
         matches!(l, "data" | "data/" | "data/*" | "data/**")
@@ -2919,7 +2930,11 @@ pub fn git_pull(root: &Path, spaces_root: &Path) -> Result<String, String> {
     let (host, label) = remote_label(&url);
     let branch = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let was = git(&repo, &["rev-parse", "HEAD"]).unwrap_or_default();
-    git_net(&repo, &["pull", "-q", "--ff-only", "origin", &branch]).map_err(|e| in_words(&e, &host))?;
+    // fetch, then a fast-forward merge that refuses to overwrite ignored files: `pull` has no
+    // --no-overwrite-ignore, and without it git replaces a person's own uncommitted rows in data/
+    // (ignored, so never committed and not recoverable) with a teammate's shared file of the same name
+    git_net(&repo, &["fetch", "-q", "origin", &branch]).map_err(|e| in_words(&e, &host))?;
+    git(&repo, &["merge", "-q", "--ff-only", "--no-overwrite-ignore", "FETCH_HEAD"]).map_err(|e| in_words(&e, &host))?;
     if !git_ok(&repo, &["rev-parse", "--verify", "--quiet", "@{u}"]) {
         let _ = git(&repo, &["branch", "-q", &format!("--set-upstream-to=origin/{}", branch)]);
     }
@@ -3137,8 +3152,24 @@ mod tests {
         assert_eq!(init_space(&dir, &dir, PAGE), "on");
         let gi = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
         assert!(gi.starts_with("*.tmp\n"), "the person's lines come first: {:?}", gi);
-        assert_eq!(gi.matches("\ndata/\n").count(), 1, "{:?}", gi);
+        assert_eq!(gi.matches("\n/data/\n").count(), 1, "{:?}", gi);
         assert!(!sh(&dir, &["ls-files"]).contains("data/orders.csv"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // a .gitignore that is not UTF-8 is never rewritten (its lines would be lost)
+        let dir = starter("data-latin1");
+        let latin1: &[u8] = b"# r\xe9sum\xe9\n*.tmp\nsecrets.env\n";
+        std::fs::write(dir.join(".gitignore"), latin1).unwrap();
+        ignore_data(&dir);
+        assert_eq!(std::fs::read(dir.join(".gitignore")).unwrap(), latin1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // `/data/` is the space's own data folder, not a folder called data anywhere below it
+        let dir = starter("data-anchored");
+        std::fs::create_dir_all(dir.join("types/data")).unwrap();
+        std::fs::write(dir.join("types/data/x.yaml"), "types:\n").unwrap();
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        assert!(sh(&dir, &["ls-files"]).contains("types/data/x.yaml"));
         let _ = std::fs::remove_dir_all(&dir);
 
         // someone who chose to share data/ (`!data/`) is left alone
@@ -3150,6 +3181,70 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join(".gitignore")).unwrap(), "!data/\n");
         assert!(sh(&dir, &["ls-files"]).contains("data/orders.csv"), "their choice holds");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_space_in_the_folder_of_spaces_repository_leaves_its_rows_out_too() {
+        if !git_available() {
+            return;
+        }
+        // the folder of spaces is the repository; a new space inside it is committed into it
+        let root = scratch("own-root");
+        outer_repo(&root);
+        let dir = root.join("shop");
+        for (rel, content) in [("ontology.yaml", "name: shop\n"), ("data/orders.csv", "id\n1\n")] {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, content).unwrap();
+        }
+        assert_eq!(home(&dir, &root), Home::Own(canon(&root)));
+        assert_eq!(init_space(&dir, &root, PAGE), "on");
+        let files = sh(&root, &["ls-files"]);
+        assert!(files.contains("shop/ontology.yaml"), "{}", files);
+        assert!(files.contains("shop/.gitignore"), "{}", files);
+        assert!(!files.contains("shop/data/"), "the space's rows stay out: {}", files);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_pull_never_overwrites_a_persons_own_rows() {
+        if !git_available() {
+            return;
+        }
+        // two people share one space through a bare repository
+        let base = scratch("pull-rows");
+        let bare = base.join("shared.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        sh(&bare, &["init", "-q", "--bare", "-b", "main"]);
+        let a = base.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(a.join("ontology.yaml"), "name: s\n").unwrap();
+        assert_eq!(init_space(&a, &a, PAGE), "on");
+        sh(&a, &["remote", "add", "origin", &bare.to_string_lossy()]);
+        sh(&a, &["push", "-q", "origin", "main"]);
+        let b = base.join("b");
+        sh(&base, &["clone", "-q", &bare.to_string_lossy(), "b"]);
+        sh(&b, &["config", "user.name", "B"]);
+        sh(&b, &["config", "user.email", "b@example.com"]);
+        // B keeps their own rows at the path the binding names; ignored, so never committed
+        std::fs::create_dir_all(b.join("data")).unwrap();
+        std::fs::write(b.join("data/customers.csv"), "id\nB's own rows\n").unwrap();
+        assert_eq!(sh(&b, &["status", "--porcelain"]), "", "B's rows are ignored");
+        // A shares a file of the same name on purpose
+        std::fs::create_dir_all(a.join("data")).unwrap();
+        std::fs::write(a.join("data/customers.csv"), "id\nA's rows\n").unwrap();
+        sh(&a, &["add", "-f", "data/customers.csv"]);
+        sh(&a, &["-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "-q", "-m", "Share A's rows"]);
+        sh(&a, &["push", "-q", "origin", "main"]);
+        // B's Pull refuses, in words, and B's rows are untouched
+        let err = git_pull(&b, &b).expect_err("a pull that would overwrite B's rows is refused");
+        assert!(!err.is_empty());
+        assert_eq!(std::fs::read_to_string(b.join("data/customers.csv")).unwrap(), "id\nB's own rows\n");
+        // once B moves their file, the same Pull goes through
+        std::fs::rename(b.join("data/customers.csv"), b.join("data/customers.mine.csv")).unwrap();
+        assert!(git_pull(&b, &b).unwrap().starts_with("Pulled 1 change"));
+        assert_eq!(std::fs::read_to_string(b.join("data/customers.csv")).unwrap(), "id\nA's rows\n");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

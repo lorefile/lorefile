@@ -81,7 +81,7 @@ function cacheDir() {
 // How long to wait for a connection to open before giving up (and trying once more). Some
 // networks take over half a minute to reach GitHub's download host, so the limit is generous;
 // what it stops is the wait of many minutes on an address that never answers.
-const CONNECT_SECONDS = Number(process.env.LOREFILE_CONNECT_TIMEOUT) > 0 ? Number(process.env.LOREFILE_CONNECT_TIMEOUT) : 60;
+const CONNECT_SECONDS = Number(process.env.LOREFILE_CONNECT_TIMEOUT) > 0 ? Math.min(Number(process.env.LOREFILE_CONNECT_TIMEOUT), 3600) : 60;
 // The errors that mean the connection never opened, worth one more try at another address.
 const CONNECT_FAILURES = new Set(['ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNREFUSED']);
 
@@ -130,9 +130,10 @@ function get(url, redirects = 0, retried = false) {
     req.setTimeout(60000, () => req.destroy(new Error(`no answer for 60 seconds fetching ${url}`)));
   }).catch((err) => {
     // One more try when the connection never opened: the next lookup often gives another address.
-    if ((err.connectTimeout || CONNECT_FAILURES.has(err.code)) && err.status === undefined && !retried) {
-      return get(url, redirects, true);
-    }
+    const neverOpened = (err.connectTimeout || CONNECT_FAILURES.has(err.code)) && err.status === undefined;
+    if (neverOpened && !retried && !err.retried) return get(url, redirects, true);
+    // already tried again: a request further up a redirect chain must not start the chain over
+    if (neverOpened) err.retried = true;
     throw err;
   });
 }
