@@ -203,10 +203,19 @@ struct Builder<'c> {
 }
 
 impl<'c> Builder<'c> {
-    fn note_local(&mut self, p: &Path) {
-        let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
-        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
-        self.local_dirs.insert(dir.display().to_string());
+    /// A file a view may read: where it really is, when that is inside the space's folder or a
+    /// `--data-dir` and the file is there; only then is its folder let through the fence. A path
+    /// that leaves the folder (`..`, a link, an absolute path) or a file that is not there lets
+    /// nothing in, and the view is skipped with why.
+    fn fenced(&mut self, src: &SourceDef, p: &Path) -> Result<PathBuf> {
+        match crate::sources::fence(&self.root, p) {
+            Ok(f) => {
+                self.local_dirs.insert(f.dir.display().to_string());
+                Ok(f.path)
+            }
+            Err(crate::sources::Unfenced::Outside(real)) => bail!("{}", crate::sources::outside_words(&src.connection, &real)),
+            Err(crate::sources::Unfenced::Missing) => bail!("not found: {}", p.display()),
+        }
     }
 
     fn exec(&self, sql: &str) -> Result<()> {
@@ -232,19 +241,16 @@ impl<'c> Builder<'c> {
         let kind = src.kind.to_ascii_lowercase();
         match kind.as_str() {
             "csv" => {
-                let p = file_in(root, src.path.as_ref(), table, "csv");
-                self.note_local(&p);
+                let p = self.fenced(src, &file_in(root, src.path.as_ref(), table, "csv"))?;
                 Ok(format!("read_csv({}, header = true)", lit(&p.display().to_string())))
             }
             "parquet" => {
-                let p = file_in(root, src.path.as_ref(), table, "parquet");
-                self.note_local(&p);
+                let p = self.fenced(src, &file_in(root, src.path.as_ref(), table, "parquet"))?;
                 Ok(format!("read_parquet({})", lit(&p.display().to_string())))
             }
             "duckdb" => {
                 let Some(file) = src.path.as_ref() else { bail!("source `{}` (duckdb) needs `path: <file>.duckdb`", src.connection) };
-                let p = root.join(file);
-                self.note_local(&p);
+                let p = self.fenced(src, &root.join(file))?;
                 let alias = alias_for(&src.connection);
                 self.attach(&alias, &p.display().to_string(), "")?;
                 let mut parts: Vec<&str> = vec![alias.as_str()];
@@ -562,12 +568,12 @@ impl<'c> Builder<'c> {
                     "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                     lit(&s.connection),
                     lit(&s.kind),
-                    s.path.as_deref().map(lit).unwrap_or_else(|| "NULL".into()),
+                    crate::sources::masked(&s.path).as_deref().map(lit).unwrap_or_else(|| "NULL".into()),
                     lit(s.description.trim()),
                     is_duck_kind(&s.kind),
                     self.json_lit(&Json::Object(crate::sources::safe_config(s))),
                     lit(&s.file),
-                    opt(&s.server),
+                    opt(&crate::sources::masked(&s.server)),
                     opt(&s.owner),
                     opt(&s.authority.as_deref().map(|a| crate::sources::authority_of(a).map(|x| x.0.to_string()).unwrap_or_else(|| a.trim().to_string()))),
                     opt(&s.sensitivity.as_deref().map(|a| crate::sources::sensitivity_of(a).map(|x| x.0.to_string()).unwrap_or_else(|| a.trim().to_string()))),
@@ -914,6 +920,63 @@ mod tests {
         assert_eq!(dup.columns.len(), 2);
         assert_eq!(dup.rows[0]["a"], json!(1));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// S2: a source's path never widens the fence. A file outside the space's folder (an absolute
+    /// path, `..`, or a link inside the space pointing out) gets no view and lets nothing in, and
+    /// neither does a file that is not there; the folder of one that is there and inside is let in.
+    #[test]
+    fn a_source_path_outside_the_space_never_widens_the_fence() {
+        let d = tmp("fence-space");
+        let out = tmp("fence-outside");
+        write(&out, "rows.csv", "id\nX-1\n");
+        write(&out, "secret.txt", "the token\n");
+        write(&d, "ontology.yaml", "name: t\n");
+        write(&d, "data/orders.csv", "id\nO-1\n");
+        let outside = std::fs::canonicalize(&out).unwrap();
+        let climb = format!("../{}", out.file_name().unwrap().to_string_lossy());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, d.join("data/link")).unwrap();
+        write(
+            &d,
+            "sources/s.yaml",
+            &format!(
+                "sources:\n  - {{ connection: abs, kind: csv, path: '{}' }}\n  - {{ connection: up, kind: csv, path: '{}' }}\n  - {{ connection: linked, kind: csv, path: data/link }}\n  - {{ connection: etc, kind: csv, path: /etc }}\n  - {{ connection: files, kind: csv, path: data }}\n  - {{ connection: db, kind: duckdb, path: '{}/x.duckdb' }}\n  - {{ connection: pq, kind: parquet, path: data/missing }}\n",
+                outside.display(),
+                climb,
+                outside.display()
+            ),
+        );
+        write(
+            &d,
+            "types/t.yaml",
+            "types:\n  - type: A\n    properties: { id: { type: string, key: true } }\n    source: { connection: abs, table: rows }\n  - type: U\n    properties: { id: { type: string, key: true } }\n    source: { connection: up, table: rows }\n  - type: L\n    properties: { id: { type: string, key: true } }\n    source: { connection: linked, table: rows }\n  - type: E\n    properties: { id: { type: string, key: true } }\n    source: { connection: etc, table: nothing_here }\n  - type: G\n    properties: { id: { type: string, key: true } }\n    source: { connection: files, table: '../../*' }\n  - type: D\n    properties: { id: { type: string, key: true } }\n    source: { connection: db, table: t }\n  - type: P\n    properties: { id: { type: string, key: true } }\n    source: { connection: pq, table: gone }\n  - type: O\n    properties: { id: { type: string, key: true } }\n    source: { connection: files, table: orders }\n",
+        );
+        let ont = Ontology::from_raw(loader::load(&d).unwrap());
+        let db = Db::open(&ont).unwrap();
+        assert!(db.view("O").is_some(), "inside the space: read as before");
+        let mut names = vec!["A", "U", "E", "G", "D"];
+        if cfg!(unix) {
+            names.push("L");
+        }
+        for n in names {
+            assert!(db.view(n).is_none(), "{} gets no view", n);
+            let why = db.skipped.get(n).cloned().unwrap_or_default();
+            assert!(why.contains("outside the space's folder") && why.contains("--data-dir"), "{}: {}", n, why);
+        }
+        assert!(db.skipped.get("P").map(|w| w.starts_with("not found")).unwrap_or(false), "{:?}", db.skipped);
+        // the fence: only the space's own data folder; nothing outside, and not a missing file's folder
+        let allowed = db.query("select current_setting('allowed_directories')::VARCHAR as a", 1).unwrap().rows[0]["a"].as_str().unwrap_or("").to_string();
+        let data = std::fs::canonicalize(d.join("data")).unwrap();
+        assert!(allowed.contains(&data.display().to_string()), "{}", allowed);
+        assert!(!allowed.contains(&outside.display().to_string()) && !allowed.contains("/etc") && !allowed.contains("missing"), "{}", allowed);
+        for f in [outside.join("secret.txt"), PathBuf::from("/etc/hosts")] {
+            assert!(db.query(&format!("select * from read_text('{}')", f.display()), 5).is_err(), "{}", f.display());
+        }
+        assert!(db.query(&format!("select * from read_text('{}/../../../../../../../../etc/hosts')", data.display()), 5).is_err(), "`..` through the data folder");
+        assert!(db.query("select count(*) as n from O", 5).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     #[test]

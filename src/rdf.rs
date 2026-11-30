@@ -851,6 +851,7 @@ pub fn export(ont: &Ontology) -> Graph {
         b.text(v(RDFS, "comment"), &s.description);
         // a setting's value that could be a secret never leaves in an export (screen-gaps batch 3)
         let mut def = definition(s);
+        crate::sources::mask_location(s, &mut def);
         for (k, val) in crate::sources::safe_config(s) {
             def[k] = val;
         }

@@ -52,6 +52,9 @@ pub enum TokenFrom {
 pub struct Login {
     pub token: Option<String>,
     pub from: Option<TokenFrom>,
+    /// Names a request may give as `Host` with no login, besides this machine's own and the
+    /// address the server is bound to (`--allow-host`, for a proxy or Docker).
+    pub hosts: Vec<String>,
 }
 
 /// `<root>/.lorefile/auth.toml`, where a generated token is kept between starts.
@@ -129,11 +132,11 @@ pub fn new_token() -> Result<String> {
 /// else a new one saved there. `--no-auth` turns the login off.
 pub fn resolve_login(root: &Path, flag: Option<String>, no_auth: bool) -> Result<Login> {
     if no_auth {
-        return Ok(Login { token: None, from: None });
+        return Ok(Login { token: None, from: None, hosts: Vec::new() });
     }
     let checked = |t: &str, what: &str, from: TokenFrom| -> Result<Login> {
         token_ok(t).map_err(|e| anyhow::anyhow!("{}: {}", what, e))?;
-        Ok(Login { token: Some(t.to_string()), from: Some(from) })
+        Ok(Login { token: Some(t.to_string()), from: Some(from), hosts: Vec::new() })
     };
     if let Some(t) = flag {
         return checked(t.trim(), "--token", TokenFrom::Flag);
@@ -153,7 +156,28 @@ pub fn resolve_login(root: &Path, flag: Option<String>, no_auth: bool) -> Result
         Ok(p) => TokenFrom::New(p),
         Err(e) => TokenFrom::Unsaved(path, e.to_string()),
     };
-    Ok(Login { token: Some(t), from: Some(from) })
+    Ok(Login { token: Some(t), from: Some(from), hosts: Vec::new() })
+}
+
+/// `--allow-host`'s value as a `Host` is compared: the name alone, lower case (`Lore.Example:8080`
+/// → `lore.example`). Refused when it is not a name or an address.
+pub fn allowed_host(v: &str) -> Result<String, String> {
+    let t = v.trim();
+    let t = t.strip_prefix("http://").or_else(|| t.strip_prefix("https://")).unwrap_or(t).trim_end_matches('/');
+    // a bare IPv6 address (`fe80::1`) is the name itself; otherwise the port comes off
+    let name = if t.parse::<std::net::IpAddr>().is_ok() { t.to_ascii_lowercase() } else { host_only(t).trim_end_matches('.').to_ascii_lowercase() };
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':')) {
+        return Err(format!("--allow-host `{}`: give the name a browser or proxy sends as Host, e.g. lorefile.example.com or 192.168.1.20", v));
+    }
+    Ok(name)
+}
+
+/// The `Host` a request named, when there is no login: this machine's own names (`localhost`,
+/// `*.localhost`, `127.0.0.1`, `[::1]`), the address the server is bound to, or an `--allow-host`.
+/// Anything else is how DNS rebinding looks: a page on another site whose name now points here.
+fn host_allowed(h: &str, extra: &[String]) -> bool {
+    let name = host_only(h).trim_end_matches('.').to_ascii_lowercase();
+    !name.is_empty() && (is_loopback(&name) || name.ends_with(".localhost") || extra.contains(&name))
 }
 
 /// 127.0.0.1, ::1 and localhost: addresses only this machine can reach.
@@ -603,7 +627,7 @@ const SAY_WHO: &str = "Say who you are first: type your name, so every change sa
 
 /// Requests that read, sent as POST: they change nothing, so they need no name.
 fn reads_by_post(path: &str, body: &Json) -> bool {
-    matches!(path, "/api/query" | "/api/check" | "/api/reload" | "/api/login" | "/api/logout" | "/mcp") || (path == "/api/tool" && !matches!(str_field(body, "name"), "propose_change" | "propose_patch" | "learn_file" | "propose_bundle"))
+    matches!(path, "/api/query" | "/api/check" | "/api/reload" | "/api/login" | "/api/logout" | "/api/auth/reveal" | "/mcp") || (path == "/api/tool" && !matches!(str_field(body, "name"), "propose_change" | "propose_patch" | "learn_file" | "propose_bundle"))
 }
 
 /// No `Origin` (a client that is not a browser), or one that names the `Host`.
@@ -1651,7 +1675,7 @@ pub struct OAuthFlags {
 /// Why OAuth is off: a word for the page, and the start-up line's words.
 fn oauth_off_reason(login: &Login, flags: &OAuthFlags) -> Option<(&'static str, String)> {
     match &login.token {
-        None => Some(("no-auth", "off (--no-auth): ChatGPT and Claude connect with \"No authentication\", so anyone with the address gets in".into())),
+        None => Some(("no-auth", "off (--no-auth): ChatGPT and Claude connect with \"No authentication\" (name the tunnel with --allow-host), so anyone with the address gets in".into())),
         Some(_) if flags.off => Some(("no-oauth", "off (--no-oauth)".into())),
         Some(t) if t.len() < oauth::MIN_LOGIN => Some(("short-token", format!("off: the login token is shorter than {} characters, too easy to guess on an approval page the internet can reach (`openssl rand -base64 32` makes a good one)", oauth::MIN_LOGIN))),
         Some(_) => None,
@@ -1701,6 +1725,12 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
         _ => {
             eprintln!("Open    {}", page);
             eprintln!("Login   off (--no-auth): anyone who can reach this port can read these spaces{}", if edit.allow { " and, with edit mode on, change them" } else { "" });
+            let mut names: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "[::1]".into()];
+            names.extend(login.hosts.iter().cloned());
+            if !matches!(host, "0.0.0.0" | "::" | "[::]") && !is_loopback(host) {
+                names.extend(allowed_host(host).ok());
+            }
+            eprintln!("Hosts   answers only to {} (--allow-host <name> adds the name a proxy or Docker uses)", names.join(", "));
             eprintln!("MCP     {}", mcp_url);
             eprintln!("        claude mcp add --transport http lorefile {}", mcp_url);
         }
@@ -1750,7 +1780,13 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
     let root_s = std::fs::canonicalize(&reg.root).unwrap_or_else(|_| reg.root.clone()).display().to_string();
     let single = reg.single;
 
-    let ctx = Arc::new(Ctx { edit, root_s, single, token: login.token, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
+    // with no login, the Host names that may reach it: the bound address (not 0.0.0.0, which is
+    // every address) and --allow-host; this machine's own names always
+    let mut hosts = login.hosts.clone();
+    if !matches!(host, "0.0.0.0" | "::" | "[::]") {
+        hosts.extend(allowed_host(host).ok());
+    }
+    let ctx = Arc::new(Ctx { edit, root_s, single, token: login.token, hosts, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     for req in server.incoming_requests() {
         let (reg, ctx) = (Arc::clone(&reg), Arc::clone(&ctx));
@@ -1767,6 +1803,8 @@ struct Ctx {
     single: bool,
     /// The login token; `None` with `--no-auth`.
     token: Option<String>,
+    /// With no login, the `Host` names besides this machine's own that may reach it (`host_allowed`).
+    hosts: Vec<String>,
     /// The page's cookie name, `lorefile-<port>`.
     cookie: String,
     /// The OAuth sign-in for connectors; `None` when it is off.
@@ -1884,6 +1922,16 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         let _ = req.respond(json_response(200, &json!({ "ok": true })));
         return;
     }
+    // no login: a page on another site can point its own name at this machine (DNS rebinding) and
+    // then read and write as if it were this page. Only the names this server answers to pass.
+    if ctx.token.is_none() {
+        if let Some(h) = header_value(&req, "Host").filter(|h| !host_allowed(h, &ctx.hosts)) {
+            let words = format!("this server runs with --no-auth, so it answers only to localhost, 127.0.0.1, [::1] and the address it is bound to, not to `{}`. Behind a proxy or in Docker, start it with --allow-host {}", h.trim(), host_only(&h).to_ascii_lowercase());
+            let resp = if is_page { text_response(403, "text/plain; charset=utf-8", words) } else { json_response(403, &json!({ "error": words })) };
+            let _ = req.respond(resp);
+            return;
+        }
+    }
     // OAuth for connectors: the public address this request came through, when OAuth answers
     // on it (HTTPS-marked, or the pinned address). Plain http://127.0.0.1 gets None and no new routes.
     let hdrs: Vec<(String, String)> = if ctx.oauth.is_some() { req.headers().iter().map(|h| (h.field.as_str().as_str().to_string(), h.value.as_str().to_string())).collect() } else { Vec::new() };
@@ -1929,13 +1977,10 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         return;
     }
     if method == Method::Get && path == "/api/auth" {
+        // whether a login is needed and whether this browser has it, never the token itself: any
+        // script on the page could read this answer (the token is `POST /api/auth/reveal`)
         let me = signed_in(&req, ctx, true);
-        let mut j = json!({ "required": ctx.token.is_some(), "signed_in": me });
-        if me {
-            // the page shows it masked in Settings, with a copy button; only someone who already has it gets it
-            j["token"] = json!(ctx.token);
-        }
-        let _ = req.respond(json_response(200, &j));
+        let _ = req.respond(json_response(200, &json!({ "required": ctx.token.is_some(), "signed_in": me })));
         return;
     }
     // the link the terminal printed: keep the token as a cookie and take it out of the address bar
@@ -2026,6 +2071,20 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 }
                 Some(_) => if form { login_page(&next, Some(WRONG_TOKEN)) } else { json_response_private(401, &json!({ "error": WRONG_TOKEN })) },
             }
+        };
+        let _ = req.respond(resp);
+        return;
+    }
+
+    // the login token, when a person presses "Show the token" (Agents › Connect): signed in, with
+    // the page's write header and a matching Origin, so no other site and no plain GET gets it
+    if path == "/api/auth/reveal" {
+        let resp = if method != Method::Post {
+            json_response(405, &json!({ "error": "POST /api/auth/reveal, with the page's X-Lorefile header" })).with_header(header("Allow", "POST"))
+        } else if !write_allowed(&req) {
+            json_response_private(403, &json!({ "error": WRITE_REFUSED }))
+        } else {
+            json_response_private(200, &json!({ "required": ctx.token.is_some(), "token": ctx.token }))
         };
         let _ = req.respond(resp);
         return;

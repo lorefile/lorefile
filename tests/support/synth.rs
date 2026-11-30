@@ -369,7 +369,10 @@ pub fn readiness(n: usize, seed: u64) -> Made {
             }
         }
         let (c, k) = &sources[e.src];
-        if *k == "mcp" {
+        if *k == "mcp" && e.parent.is_some() {
+            // a kind's key is its parent's field: the binding names no key of its own (E029)
+            y.push_str(&format!("source:\n  connection: {}\n  tool: list_{}\n", c, sn));
+        } else if *k == "mcp" {
             y.push_str(&format!("source:\n  connection: {}\n  tool: list_{}\n  key: {}_id\n", c, sn, sn));
         } else if e.parent.is_none() {
             y.push_str(&format!("source:\n  connection: {}\n  table: ops.{}\n  key: {}_id\n", c, sn, sn));
