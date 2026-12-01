@@ -1,0 +1,12 @@
+action: sheets_read_tab
+description: >
+  A read-out guard, not a write. Call it before reading a tab as a table (a
+  tracker, a decision log, a budget): pass the spreadsheet and the tab. It
+  warns when the tab has no known header row, no key column or merged cells,
+  and explains locale-formatted values.
+inputs:
+  spreadsheet: SheetsSpreadsheet
+  tab: SheetsTab
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, sheets]

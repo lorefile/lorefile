@@ -1,0 +1,80 @@
+types:
+  - type: SheetsSpreadsheet
+    description: >
+      One Google Sheets file. Its locale decides how formatted values read
+      (1,234.56 in en_US, 1.234,56 in de_DE; month or day first in dates), and
+      its time zone decides what NOW() and TODAY() mean and the day a date
+      typed without a zone falls on. Sharing is per file: anyone with edit
+      access can change any unprotected cell.
+    domain: Spreadsheets
+    properties:
+      spreadsheet_id: { type: string, key: true, description: "The long id in the URL, between /d/ and /edit" }
+      title:          string
+      locale:         { type: string, description: "properties.locale, e.g. en_US" }
+      time_zone:      { type: string, description: "properties.timeZone, an IANA zone" }
+      url:            string
+    relationships:
+      has_tabs: { to: SheetsTab, cardinality: one-to-many }
+    source:
+      connection: google_sheets
+      tool: get_spreadsheet
+      params: { spreadsheet_id: "<id>", api: "GET /v4/spreadsheets/{spreadsheetId}?fields=properties,sheets.properties" }
+    owner: ops@yourcompany.example
+    tags: [sheets]
+
+  - type: SheetsTab
+    description: >
+      One tab (sheet) of a spreadsheet, used as a table: one header row naming
+      each column once, one record per row below it, one column that
+      identifies a record (key_column). Row numbers are positions, not keys:
+      sorting, filtering views, inserting or deleting a row moves every record
+      below it. Reads come back as rows of formatted text by default (what the
+      cell shows: "$1,200.00", "01/12/2026"); ask for unformatted values to get
+      numbers, and dates then arrive as serial numbers (days since 1899-12-30)
+      unless asked as formatted strings. Trailing empty cells and empty rows
+      are left out of a read, so rows have different lengths. Merged cells
+      leave the value in the top-left cell only.
+    domain: Spreadsheets
+    properties:
+      tab_id:         { type: string, key: true, description: "Made by the agent: spreadsheet_id|sheetId (sheetId is the gid in the URL)" }
+      spreadsheet_id: string
+      title:          { type: string, description: "The tab's name, used in A1 ranges: 'Decisions'!A1:H" }
+      header_row:     { type: integer, description: "The row that names the columns, usually 1" }
+      key_column:     { type: string, description: "The header of the column that identifies a record" }
+      column_count:   { type: integer, description: "Columns in the header" }
+      row_count:      { type: integer, description: "Rows with data, header included" }
+      frozen_rows:    integer
+      has_merged_cells: { type: boolean, description: "Any merged range in the table's area" }
+      is_hidden:      boolean
+      protected:      { type: boolean, description: "A protected range covers the table; only listed editors may write" }
+    relationships:
+      in_spreadsheet: { to: SheetsSpreadsheet, cardinality: many-to-one }
+    source:
+      connection: google_sheets
+      tool: get_values
+      params: { spreadsheet_id: "<id>", range: "'<tab title>'!A1:ZZ", value_render_option: UNFORMATTED_VALUE, date_time_render_option: FORMATTED_STRING, api: "GET /v4/spreadsheets/{spreadsheetId}/values/{range}" }
+    owner: ops@yourcompany.example
+    tags: [sheets]
+
+  - type: SheetsAppend
+    description: >
+      Made by the agent, never stored: the row it is about to add to a tab,
+      passed inline to validate sheets_append_row. values are in the order of
+      the tab's header, one per column. value_input_option RAW stores each
+      value exactly as given; USER_ENTERED parses it as if typed, so "1/2"
+      becomes a date, "007" becomes 7, and anything starting with = (or + or @)
+      becomes a formula, which is how a value from an email or a web page can
+      run in someone's sheet. insert_data_option INSERT_ROWS adds new rows;
+      OVERWRITE (the API's default) writes into whatever empty cells follow
+      the table and over rows that look empty to the API.
+    domain: Spreadsheets
+    properties:
+      append_id:          { type: string, key: true, description: "Made by the agent" }
+      spreadsheet_id:     string
+      tab_title:          string
+      values:             { type: json, description: "One row, in header order: [\"2026-12-01\", \"Revenue excludes wholesale\", ...]" }
+      matches_header:     { type: boolean, description: "Filled in by the agent: it read the header row and the values follow it, one per column" }
+      value_input_option: { type: enum, values: [RAW, USER_ENTERED] }
+      insert_data_option: { type: enum, values: [INSERT_ROWS, OVERWRITE] }
+    owner: ops@yourcompany.example
+    tags: [sheets, write]

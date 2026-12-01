@@ -1,0 +1,59 @@
+# The operations on a tab used as a table. The append is written twice: on an
+# MCP server that can write, and by a person when none can (a sheet shared
+# with someone whose agent has read access only, or a server with no append
+# tool). The sheets_append_row action is the gate for both.
+functions:
+  - function: sheets_read_values
+    description: >
+      Reads a tab's values for a range. Ask for UNFORMATTED_VALUE to get
+      numbers, and FORMATTED_STRING dates so they don't arrive as serial
+      numbers; read the header row with the data.
+    inputs: { spreadsheet_id: string, range: string }
+    outputs: { values: json }
+    runs:
+      kind: mcp
+      server: google-sheets
+      tool: get_values
+      args: { spreadsheet_id: "{{spreadsheet_id}}", range: "{{range}}", value_render_option: UNFORMATTED_VALUE, date_time_render_option: FORMATTED_STRING }
+    owner: ops@yourcompany.example
+    caveats: "API: GET /v4/spreadsheets/{spreadsheetId}/values/{range}. Trailing empty cells are left out, so pad rows to the header's length. # TODO verify: tool name on your server."
+    tags: [sheets, read]
+
+  - function: sheets_append_values
+    description: >
+      Appends one row after the last row of the table in a tab, as raw values,
+      inserting a new row. The sheets_append_row action is the gate: it checks
+      the tab, the header order and that nothing becomes a formula, and names
+      the approver; this is the operation it leads to.
+    inputs: { spreadsheet_id: string, range: string, values: json }
+    outputs: { updated_range: string }
+    runs:
+      kind: mcp
+      server: google-sheets
+      tool: append_values
+      args: { spreadsheet_id: "{{spreadsheet_id}}", range: "{{range}}", values: "{{values}}", value_input_option: RAW, insert_data_option: INSERT_ROWS }
+    writes_back: { entity: SheetsTab, connection: google_sheets }
+    owner: ops@yourcompany.example
+    caveats: >
+      API: POST /v4/spreadsheets/{spreadsheetId}/values/{range}:append. The
+      range names the table ('Decisions'!A1:H); the API finds its last row.
+      updated_range in the reply says where the row landed: check it. The row
+      lands in your own entity's table (the one bound to this tab), which
+      writes_back can't name generically. # TODO verify: tool name on your server.
+    tags: [sheets, write]
+
+  - function: sheets_append_row_by_hand
+    description: >
+      The same append done by a person: the agent prepares the row in header
+      order, the person pastes it below the table's last row and says where
+      it landed. Used when no Sheets server with write access is connected.
+      The sheets_append_row action is the same gate.
+    inputs: { spreadsheet_id: string, tab_title: string, values: json }
+    outputs: { row_number: integer }
+    runs: { kind: manual }
+    writes_back: { entity: SheetsTab, connection: google_sheets }
+    owner: ops@yourcompany.example
+    caveats: >
+      Paste as values (Paste special, values only) so nothing becomes a
+      formula. Give the agent the key of the new row, not its row number.
+    tags: [sheets, write, manual]

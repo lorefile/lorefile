@@ -1,0 +1,22 @@
+terms:
+  - term: spreadsheet
+    means: SheetsSpreadsheet
+    description: A Google Sheets file.
+  - term: tab
+    means: SheetsTab
+    description: One sheet of a spreadsheet; used as a table when it has a header row and a key column.
+  - term: header row
+    means: SheetsTab
+    description: The row naming the columns.
+  - term: A1 range
+    means: SheetsTab
+    description: "A range written as 'Tab name'!A1:H, the way the API names cells."
+  - term: serial number date
+    means: SheetsTab
+    description: An unformatted date, as days since 1899-12-30.
+  - term: append
+    means: SheetsAppend
+    description: Adding a row after a table's last row.
+  - term: USER_ENTERED
+    means: SheetsAppend
+    description: Values parsed as if typed; = starts a formula. RAW stores them as given.

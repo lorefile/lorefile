@@ -1,0 +1,17 @@
+action: sheets_append_row
+description: >
+  Add one row to a tab used as a table. The agent reads the header first and
+  describes the row as a SheetsAppend (values in header order, RAW or
+  USER_ENTERED, INSERT_ROWS or OVERWRITE). The operation it leads to is the
+  function sheets_append_values on a Sheets MCP server, or
+  sheets_append_row_by_hand when no server can write to the file.
+inputs:
+  tab: SheetsTab
+  append: SheetsAppend
+requires_approval_from: The tab's owner, for any tab other people rely on
+side_effects: >
+  Adds a row the whole sharing list sees at once. Formulas and conditional
+  formatting that cover the table extend to it; filters and pivot tables
+  pick it up on their next refresh. An append is undone by deleting the row
+  by hand (or from version history).
+tags: [write, sheets]

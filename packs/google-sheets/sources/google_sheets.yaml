@@ -1,0 +1,16 @@
+connection: google_sheets
+kind: mcp
+server: google-sheets
+description: >
+  A Google Sheets MCP server the agent already has configured, reading and
+  writing with the agent's own Google login. Servers name their tools
+  differently (get_values, read_range, get_sheet_data; append_values,
+  append_rows): the names here are placeholders in the Sheets API's own shape,
+  and each binding carries the API path in `api`. This ontology never calls
+  it. A spreadsheet is shared, not owned: anyone with edit access changes
+  rows while an agent reads them, and nothing locks a range.
+owner: Operations team
+authority: system_of_record
+sensitivity: internal
+retention: as the spreadsheet's owner keeps it
+tool_note: "TODO verify: tool names on your Sheets MCP server"

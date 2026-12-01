@@ -1,0 +1,18 @@
+name: google-sheets
+version: 0.1.0
+format: 3
+description: >
+  What a Google Sheets tab means when a team uses it as a table: a tracker, a
+  list of decisions, a budget, a log. A Sheets MCP server reads and appends
+  cells; this pack says what turns a tab into a table (one header row, a key
+  column, no merged cells), why row numbers are not keys, why values come
+  back as formatted text in the sheet's locale unless asked otherwise, how an
+  append finds where the table ends, and why a value that starts with = is
+  written as a formula unless the row is appended raw. It carries the append
+  as a write-back in two forms: on an MCP server, or by a person when no
+  server can write. Every entity starts with Sheets, so the pack loads beside
+  the others; bind your own entities to your own tabs.
+domains:
+  - name: Spreadsheets
+    description: Files, their tabs, and a row an agent is about to add.
+    types: [SheetsSpreadsheet, SheetsTab, SheetsAppend]
