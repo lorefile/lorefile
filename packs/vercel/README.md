@@ -8,7 +8,7 @@ Vercel's MCP server gives an agent projects, deployments, logs and billing charg
 - **What is live.** A preview is not what users see; only READY deployments serve; READY is not live until promoted (`vercel_check_deployment`).
 - **What a project cost.** Purchases, credits, tax and adjustments are not usage (block); team-level rows are reported apart (`vercel_count_cost`).
 - **A tenant's share.** A split nobody agreed is a guess; Vercel does not know your tenants, so the driver comes from your logs, analytics, database or an observability query; the driver covers the cost's month; a share is a part of a whole (block); builds serve every tenant and even splits measure nothing (info) (`vercel_quote_tenant_share`).
-- **11 rules, three read-out guards, three metrics**: `vercel_cost_by_project` and `vercel_usage_by_sku` (transactional) and `vercel_tenant_cost_share` (allocated: the format has no word for it yet, so a `basis-allocated` tag and words), and a glossary.
+- **11 rules, three read-out guards, three metrics**: `vercel_cost_by_project` and `vercel_usage_by_sku` (transactional) and `vercel_tenant_cost_share` (`basis: allocated`, so it is shown beside costs a bill names, never added to them), and a glossary. The money metrics say their unit as structure: each is in the row's `billing_currency`, never converted. Usage stays in each SKU's own unit, said in its grain.
 
 The pack holds no data and never calls Vercel. `where_is("VercelCharge")` names `list_billing_charges` on Vercel's MCP server, with the REST path beside it.
 

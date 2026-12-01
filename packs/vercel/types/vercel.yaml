@@ -41,7 +41,7 @@ types:
       state:          { type: enum, values: [QUEUED, INITIALIZING, BUILDING, READY, ERROR, CANCELED, BLOCKED, DELETED] }
       ready_substate: { type: enum, values: [STAGED, ROLLING, PROMOTED], description: "For READY production deployments: whether production serves it" }
       git_commit_sha: string
-      creator:        { type: string, description: "Personal data: who deployed" }
+      creator:        { type: string, sensitivity: personal, description: "Who deployed" }
       created_at:     datetime
       ready_at:       datetime
     relationships:
