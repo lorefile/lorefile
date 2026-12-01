@@ -9,9 +9,10 @@ types:
       hours as incomplete_expired), paused. cancel_at_period_end true means it
       stays active and is billed until the current period ends, then cancels;
       canceled_at is when someone asked, ended_at when it stopped. The billing
-      period lives on each item in newer API versions (current_period_start and
-      current_period_end moved from the subscription to its items); older
-      versions keep it here, so read the version your server pins. Several
+      period lives on each item since API version 2025-03-31.basil
+      (items.data[].current_period_start and current_period_end); older
+      versions keep it on the subscription, so read the version your server
+      pins. Since 2026-09-30.endive billing_cycle_anchor is an object. Several
       kinds of subscription often share one account (a plan, an add-on, a
       legacy product): metadata is usually how an app tells its own apart, and
       a report that should count one kind filters on it.
@@ -24,9 +25,9 @@ types:
       price_id:             { type: string, description: "items.data[0].price.id: the first item's price. A subscription with several items has a price per item (StripeSubscriptionItem)" }
       collection_method:    { type: enum, values: [charge_automatically, send_invoice], description: "send_invoice emails each invoice and waits for payment; it needs days_until_due" }
       days_until_due:       { type: integer, description: "For send_invoice: days after an invoice is finalised before it is due" }
-      current_period_start: { type: datetime, description: "Older API versions; newer ones keep it on each item" }   # TODO verify: the API version your server pins
-      current_period_end:   { type: datetime, description: "The next renewal; older API versions; newer ones keep it on each item" }
-      billing_cycle_anchor: datetime
+      current_period_start: { type: datetime, description: "Before basil (2025-03-31); since then on each item" }
+      current_period_end:   { type: datetime, description: "The next renewal. Before basil (2025-03-31); since then on each item" }
+      billing_cycle_anchor: { type: datetime, description: "A timestamp before endive (2026-09-30); an object since" }
       cancel_at_period_end: { type: boolean, description: "True: active until the period ends, then canceled" }
       cancel_at:            { type: datetime, description: "A set future cancellation time" }
       canceled_at:          { type: datetime, description: "When the cancellation was requested" }
@@ -46,8 +47,8 @@ types:
       invoiced_on:  { to: StripeInvoice, cardinality: one-to-many }
     source:
       connection: stripe
-      tool: list_subscriptions
-      params: { status: all, limit: 100, api: "GET /v1/subscriptions?status=all" }
+      tool: stripe_api_read
+      params: { path: "/v1/subscriptions", status: all, limit: 100 }
     owner: finance@yourcompany.example
     tags: [stripe, subscriptions]
 
@@ -56,8 +57,8 @@ types:
       One price on a subscription, with its quantity (seats, units). MRR is
       built from items, not subscriptions: each item's price normalised to a
       month (a yearly price over 12, a weekly one times 52 over 12) times its
-      quantity, less discounts. Newer API versions keep the billing period
-      here.
+      quantity, less discounts. Since basil (2025-03-31) the billing period
+      is here, not on the subscription.
     domain: Subscriptions
     properties:
       subscription_item_id: { type: string, key: true, description: "si_..." }
@@ -72,8 +73,8 @@ types:
       at_price:        { to: StripePrice, cardinality: many-to-one }
     source:
       connection: stripe
-      tool: list_subscriptions
-      params: { status: all, limit: 100, api: "GET /v1/subscription_items?subscription=<StripeSubscription.subscription_id>" }
+      tool: stripe_api_read
+      params: { path: "/v1/subscription_items", subscription: "<StripeSubscription.subscription_id>", limit: 100 }
     owner: finance@yourcompany.example
     tags: [stripe, subscriptions]
 

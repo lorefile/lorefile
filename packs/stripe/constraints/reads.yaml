@@ -81,10 +81,12 @@ constraints:
       trialing has not paid yet, incomplete never started, canceled and
       incomplete_expired have ended, unpaid has stopped trying, paused is not
       billing. past_due is still contracted and still retrying, so it stays in,
-      flagged (ST-004). This is the common definition; if your finance team
-      counts differently, change the rule and say who decided.
+      flagged (ST-004). This is Stripe's own Billing analytics definition; it
+      also leaves out free plans and metered prices, and item-level trials
+      leave out only the items on trial. If your finance team counts
+      differently, change the rule and say who decided.
     owner: finance@yourcompany.example
-    tags: [mrr]   # TODO verify: which statuses Stripe's own Billing analytics counts
+    tags: [mrr]
 
   - id: ST-031
     name: The item is on this subscription
@@ -142,9 +144,10 @@ constraints:
     rule: (subscription.discounts == null || size(subscription.discounts) == 0) && (item.discounts == null || size(item.discounts) == 0)
     severity: info
     rationale: >
-      MRR is net of discounts. A forever coupon lowers it for good; a repeating
-      one only for its months, after which MRR rises with no new sale. Say
-      which, and when it ends.
+      MRR is net of discounts. A forever coupon lowers it for good, and
+      Stripe's own MRR always subtracts it; repeating and one-time discounts
+      are subtracted or not by two settings in Billing analytics, so say which
+      you did. A repeating one ends, and MRR then rises with no new sale.
     owner: finance@yourcompany.example
     tags: [mrr, promotions]
 

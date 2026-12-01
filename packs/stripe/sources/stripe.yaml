@@ -2,24 +2,30 @@ connection: stripe
 kind: mcp
 server: stripe
 description: >
-  The Stripe MCP server the agent already has configured (Stripe's own server,
-  remote at mcp.stripe.com or local through its agent toolkit), talking to one
-  Stripe account with the agent's own key. It lists and creates customers,
-  products, prices, subscriptions, invoices, payment intents, refunds and
-  coupons. This ontology never calls it and holds no key. where_is(type) names
-  the tool and parameters, and carries the REST path in `api` for servers that
-  only fetch by path. Tool names follow Stripe's agent toolkit; if your server
-  differs, change `tool:` on each binding. Give the agent a restricted key:
+  The Stripe MCP server the agent already has configured (Stripe's own, at
+  mcp.stripe.com), talking to one Stripe account with the agent's own login.
+  Its tools are generic: stripe_api_read makes any GET and stripe_api_write
+  any POST, PATCH or DELETE, by path (stripe_api_search and
+  stripe_api_details find the right one). So every binding here is
+  stripe_api_read with the REST path in `path`. An older or local server with
+  a tool per resource (list_invoices, create_refund) works the same: change
+  `tool:` on each binding. This ontology never calls it and holds no key.
+  Creating a refund through Stripe's server asks a person to confirm it in
+  the Dashboard. Give the agent a restricted key:
   read access, plus write on invoices, refunds and subscriptions only when you
   let it do those.
 owner: Finance team
 authority: system_of_record
 sensitivity: personal
 retention: as long as the Stripe account keeps objects
-tool_note: "TODO verify: tool names on your Stripe MCP server"
+api_version_note: "Fields are given for API versions up to 2026-11-18.endive"
 amounts: >
   Every amount is an integer in the currency's smallest unit: cents for USD and
-  EUR, so 1999 is 19.99. Zero-decimal currencies (JPY, KRW and others) have no
-  minor unit, so 1999 is 1,999 yen; three-decimal currencies (BHD, KWD, JOD,
-  OMR, TND) count thousandths. Divide by the currency's factor before
-  arithmetic, never by 100 blindly. Timestamps are Unix seconds, UTC.
+  EUR, so 1999 is 19.99. Zero-decimal currencies have no minor unit, so 1999
+  is 1,999 yen: BIF, CLP, DJF, GNF, JPY, KMF, KRW, MGA, PYG, RWF, UGX, VND,
+  VUV, XAF, XOF, XPF (ISK and UGX are still sent with two zero decimals; HUF
+  and TWD are zero-decimal for payouts only). For three-decimal currencies
+  (BHD, JOD, KWD, OMR, TND) read Stripe's currencies page. Divide by the
+  currency's factor before arithmetic, never by 100 blindly. Timestamps are
+  Unix seconds, UTC. API versions moved several fields in 2025 (basil,
+  clover); each field here says where it lives before and after.

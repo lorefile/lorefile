@@ -15,7 +15,8 @@ types:
       month's usage and a month's invoice are two different sums. Usage times
       are UTC timestamps; invoice months follow Pacific time. Rows keep
       arriving for days after the usage, and a correction arrives as a new
-      row, never an edit. No column, or set of columns, is a row key. Labels
+      row, never an edit; export_time only grows. No column, or set of
+      columns, is a row key, and Google documents none. Labels
       are the key-value pairs set on resources; they cover usage only from the
       time they were set, so older costs show up unlabelled. Nested and
       repeated columns are flattened here: service.description is
@@ -49,12 +50,17 @@ types:
       usage_amount_in_pricing_units: number
       usage_pricing_unit:      { type: string, description: "usage.pricing_unit, e.g. tebibyte, hour" }
       credits:                 { type: json, description: "Repeated [{name, amount, full_name, id, type}]; each amount is negative" }
-      invoice_month:           { type: string, description: "invoice.month, YYYYMM: the invoice this line is billed on" }
+      invoice_month:           { type: string, description: "invoice.month, YYYYMM: the invoice this line is billed on. Adjustments and their taxes carry the month they were issued" }
+      invoice_publisher_type:  { type: string, description: "invoice.publisher_type: GOOGLE, or PARTNER for a reseller's invoice" }
       cost_type:               { type: enum, values: [regular, tax, adjustment, rounding_error] }
       adjustment_info:         { type: json, description: "For adjustments: {id, description, mode, type}" }
       cost_at_list:            { type: number, description: "At list price, before negotiated pricing" }
-      transaction_type:        { type: string, description: "GOOGLE, or a third-party (Marketplace) seller type" }
+      transaction_type:        { type: enum, values: [GOOGLE, THIRD_PARTY_RESELLER, THIRD_PARTY_AGENCY], description: "Who sold it: Google, or a Marketplace seller" }
       seller_name:             { type: string, description: "Marketplace seller, for third-party lines" }
+      tags:                    { type: json, description: "Resource Manager tags, [{key, value, inherited, namespace}]; unlike labels they can be inherited from a folder or project" }
+      price_effective_price:   { type: number, description: "price.effective_price per pricing unit; in the standard export since July 2025, in the detailed one since 2023" }
+      price_unit:              { type: string, description: "price.unit" }
+      price_tier_start_amount: { type: number, description: "price.tier_start_amount: tiered SKUs change price with volume" }
     source:
       connection: gcp_billing_export
       table: gcp_billing_export_v1_<ACCOUNT>
@@ -75,6 +81,10 @@ types:
         usage_amount_in_pricing_units: usage.amount_in_pricing_units
         usage_pricing_unit: usage.pricing_unit
         invoice_month: invoice.month
+        invoice_publisher_type: invoice.publisher_type
+        price_effective_price: price.effective_price
+        price_unit: price.unit
+        price_tier_start_amount: price.tier_start_amount
     owner: finance@yourcompany.example
     tags: [gcp, billing, costs]
 
@@ -83,7 +93,7 @@ types:
     description: >
       A row of the detailed (resource-level) export: the same costs as the
       standard export, cut finer, with the resource each one came from (a
-      bucket, an instance, a dataset) and the price applied. It is the only
+      bucket, an instance, a dataset). It is the only
       place a bucket or an instance can be matched to a tenant by its name.
       Its rows are the standard export's costs split by resource: use one
       table or the other, never both in one sum.
@@ -91,20 +101,14 @@ types:
     properties:
       resource_name:        { type: string, description: "resource.name, e.g. a bucket or instance name, as the service reports it" }
       resource_global_name: { type: string, description: "resource.global_name, e.g. //storage.googleapis.com/projects/_/buckets/<name>" }
-      price_effective_price: { type: number, description: "price.effective_price per pricing unit" }
-      price_unit:           { type: string, description: "price.unit" }
-      price_tier_start_amount: { type: number, description: "price.tier_start_amount: tiered SKUs change price with volume" }
     source:
       connection: gcp_billing_export
       table: gcp_billing_export_resource_v1_<ACCOUNT>
       columns:
         resource_name: resource.name
         resource_global_name: resource.global_name
-        price_effective_price: price.effective_price
-        price_unit: price.unit
-        price_tier_start_amount: price.tier_start_amount
     owner: finance@yourcompany.example
-    tags: [gcp, billing, costs]   # TODO verify: the price.* columns of the detailed export
+    tags: [gcp, billing, costs]
 
   - type: GcpBigQueryJob
     description: >
@@ -116,7 +120,8 @@ types:
       (reservation_id set; capacity or Editions pricing) bytes are not billed
       and slot time is the driver. Cached queries bill nothing. A script's
       parent job (statement_type SCRIPT) repeats the bytes of its child jobs:
-      count the children, not both.
+      count the children, not both (Google's own cost queries leave
+      statement_type SCRIPT out). referenced_tables is empty for cache hits.
     domain: BigQuery jobs
     properties:
       job_id:                { type: string, key: true }

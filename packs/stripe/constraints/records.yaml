@@ -6,8 +6,10 @@ constraints:
     rule: collection_method == "send_invoice" implies (days_until_due != null || due_date != null)
     severity: block
     rationale: >
-      With send_invoice Stripe emails the invoice and waits; it refuses to
-      create one without days_until_due or due_date. A subscription with
+      With send_invoice Stripe emails the invoice and waits for payment. Its
+      guides need days_until_due or due_date to email the invoice and to mark
+      it past due (the API reference lists both as optional, so an invoice
+      without one is accepted and never becomes overdue). A subscription with
       send_invoice needs days_until_due for the same reason. Overdue and
       accounts receivable are measured from that date.
     owner: finance@yourcompany.example
@@ -23,7 +25,10 @@ constraints:
       period: they are the window in which usage and prorations were added. The
       service a licensed price bills for is the coming period, on each line's
       period (whose end is exclusive). Read the service month from the lines,
-      or a renewal on 1 December reads as November's revenue.
+      or a renewal on 1 December reads as November's revenue. (Stripe's
+      reference said "looks back one period" up to early 2026-dahlia versions
+      and has since reworded the field as the window items can attach in; read
+      the lines either way.)
     owner: finance@yourcompany.example
     tags: [invoices, time]
 
@@ -48,8 +53,10 @@ constraints:
     rationale: >
       The latest invoice's payment failed. With Smart Retries Stripe tries
       again on its own schedule (attempt_count and next_payment_attempt on the
-      invoice). After the last retry the subscription becomes canceled, unpaid
-      or stays past_due, as the account's settings say. Until then it is still
+      invoice). After the last retry the subscription becomes canceled,
+      unpaid (invoices keep coming as drafts), paused, or stays past_due, as
+      the account's settings say. A send_invoice subscription goes past_due
+      when its invoice is unpaid at the due date. Until then it is still
       billed and still in MRR, at risk; an app that cuts access after a grace
       period counts the days from its own past_due_since.
     owner: finance@yourcompany.example

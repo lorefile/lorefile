@@ -16,7 +16,7 @@ types:
     properties:
       payment_intent_id:  { type: string, key: true, description: "pi_..." }
       customer_id:        string
-      invoice_id:         { type: string, description: "The invoice it pays, when there is one; newer API versions link the other way, from the invoice's payments" }
+      invoice_id:         { type: string, description: "The invoice it pays. PaymentIntent.invoice before basil (2025-03-31); since, read it from GET /v1/invoice_payments?payment[payment_intent]=<id>" }
       amount:             { type: integer, description: "Asked, minor units" }
       amount_received:    { type: integer, description: "Collected, minor units; the money" }
       amount_capturable:  { type: integer, description: "Authorised and not yet captured" }
@@ -33,8 +33,8 @@ types:
       charged_as:   { to: StripeCharge, cardinality: one-to-many }
     source:
       connection: stripe
-      tool: list_payment_intents
-      params: { limit: 100, api: "GET /v1/payment_intents" }
+      tool: stripe_api_read
+      params: { path: "/v1/payment_intents", limit: 100 }
     owner: finance@yourcompany.example
     tags: [stripe, payments]
 
@@ -71,8 +71,8 @@ types:
       ledgered_as:   { to: StripeBalanceTransaction, cardinality: many-to-one }
     source:
       connection: stripe
-      tool: list_charges   # TODO verify: tool name
-      params: { limit: 100, api: "GET /v1/charges" }
+      tool: stripe_api_read
+      params: { path: "/v1/charges", limit: 100 }
     owner: finance@yourcompany.example
     tags: [stripe, payments]
 
@@ -99,8 +99,8 @@ types:
       on_charge: { to: StripeCharge, cardinality: many-to-one }
     source:
       connection: stripe
-      tool: list_refunds   # TODO verify: tool name
-      params: { limit: 100, api: "GET /v1/refunds" }
+      tool: stripe_api_read
+      params: { path: "/v1/refunds", limit: 100 }
     owner: finance@yourcompany.example
     tags: [stripe, payments]
 
@@ -131,7 +131,7 @@ types:
       available_on:           datetime
     source:
       connection: stripe
-      tool: list_balance_transactions   # TODO verify: tool name
-      params: { limit: 100, api: "GET /v1/balance_transactions" }
+      tool: stripe_api_read
+      params: { path: "/v1/balance_transactions", limit: 100 }
     owner: finance@yourcompany.example
     tags: [stripe, payments, costs]
