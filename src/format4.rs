@@ -41,6 +41,8 @@ fn type_needs_4(t: &Yaml) -> bool {
     let field_named_decided = props.map(|p| p.contains_key(Yaml::String("decided".into()))).unwrap_or(false);
     decided(t)
         || has(t, "waivers")
+        || has(t, "forbidden")
+        || props.map(|p| p.values().any(|f| has(f, "sensitivity"))).unwrap_or(false)
         || props.map(|p| p.values().any(decided)).unwrap_or(false)
         || t.get("relationships").and_then(|r| r.as_mapping()).map(|r| r.values().any(link_needs_4)).unwrap_or(false)
         || t.get("source").map(decided).unwrap_or(false)
@@ -106,7 +108,7 @@ pub fn needs_4(file: &str, v: &Yaml) -> bool {
         }
     }
     for g in v.get("terms").and_then(|t| t.as_sequence()).map(|l| l.iter().collect::<Vec<_>>()).unwrap_or_default() {
-        if decided(g) {
+        if decided(g) || has(g, "in") {
             return true;
         }
     }

@@ -1108,6 +1108,12 @@ impl Ontology {
         if !self.manifest.uses.is_empty() || !self.manifest.params.is_empty() {
             out.push("`uses:` or `params:`");
         }
+        if self.types.values().any(|t| !t.forbidden.is_empty() || t.own_properties().any(|(_, p)| matches!(p, PropertySpec::Full(x) if x.sensitivity.is_some()))) {
+            out.push("`forbidden:` or a field's `sensitivity`");
+        }
+        if self.glossary.iter().any(|g| g.scope.is_some()) {
+            out.push("a word's `in:`");
+        }
         if !crate::decisions::all(self).iter().all(|r| r.on == "skip" || r.on == "waiver") {
             out.push("`decided:`");
         }
@@ -1966,6 +1972,8 @@ impl Ontology {
                     if p.required { j["required"] = json!(true); }
                     if !p.values.is_empty() { j["values"] = serde_json::to_value(&p.values).unwrap_or(Json::Null); }
                     if let Some(u) = &p.unit { j["unit"] = json!(u); }
+                    if let Some(sv) = &p.sensitivity { j["sensitivity"] = json!(sv); }
+                    if !p.decided.is_empty() { j["decided"] = json!(p.decided); }
                     j
                 })
                 .collect();
@@ -2022,6 +2030,19 @@ impl Ontology {
                 "tags": t.tags,
                 "file": t.file,
             });
+            // format 4: who decided it, its waivers, the fields it must never carry, its binding's decisions
+            if !t.decided.is_empty() {
+                j["decided"] = json!(t.decided);
+            }
+            if !t.waivers.is_empty() {
+                j["waivers"] = json!(t.waivers);
+            }
+            if !t.forbidden.is_empty() {
+                j["forbidden"] = json!(t.forbidden);
+            }
+            if let Some(o) = self.overrides.iter().find(|o| o.kind == "entity" && o.name == t.name) {
+                j["overrides"] = json!(o.from);
+            }
             // the rules on its actions, which `constraints` leaves out (they are on the actions)
             if !on_actions.is_empty() {
                 j["on_actions"] = json!(on_actions);
