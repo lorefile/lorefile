@@ -301,7 +301,116 @@ impl<'c> Builder<'c> {
         Ok((select, from))
     }
 
+    /// The columns a query gives, by DuckDB's `DESCRIBE`.
+    fn query_columns(&self, sql: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(&format!("DESCRIBE {}", sql))?;
+        let mut rows = stmt.query([])?;
+        let mut cols = Vec::new();
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            cols.push(name);
+        }
+        Ok(cols)
+    }
+
+    /// A binding that keeps only some rows (`filter:`), converts a column (`convert:`) or reads a
+    /// path inside a JSON column (`metadata.plan`), format 4: the select that does it over the
+    /// table's own columns. Any other binding: `select_for`'s renames.
+    fn binding_select(&mut self, root: &Path, src: &SourceDef, b: &crate::schema::TypeSource, dates: &[String]) -> Result<(String, String)> {
+        use crate::schema::{Convert, TypeSource};
+        let plain = b.filter.is_empty() && b.convert.is_empty() && !b.columns.values().any(|c| TypeSource::path_of(c).is_some());
+        if plain {
+            return self.select_for(root, src, &b.table, &b.columns);
+        }
+        let from = self.table_ref(root, src, &b.table)?;
+        let raw = self.query_columns(&format!("SELECT * FROM {}", from))?;
+        let actual = |c: &str| raw.iter().find(|r| r.eq_ignore_ascii_case(c)).cloned();
+        let read = |c: &str| -> Option<String> {
+            if let Some(a) = actual(c) {
+                return Some(ident(&a));
+            }
+            let (head, path) = TypeSource::path_of(c)?;
+            let h = actual(head)?;
+            Some(format!("json_extract_string(TRY_CAST({} AS JSON), {})", ident(&h), lit(&format!("$.{}", path))))
+        };
+        let mut fields: Vec<String> = b.columns.keys().cloned().collect();
+        for f in b.convert.keys() {
+            if !fields.iter().any(|x| x.eq_ignore_ascii_case(f)) {
+                fields.push(f.clone());
+            }
+        }
+        let (mut exclude, mut exprs): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        for f in &fields {
+            let col = b.columns.get(f).cloned().unwrap_or_else(|| f.clone());
+            let Some(mut e) = read(&col) else { continue };
+            if let Some(c) = b.convert.get(f) {
+                e = match c {
+                    Convert::Word(w) if w == "cents" => format!("(TRY_CAST({} AS DOUBLE) / 100)", e),
+                    Convert::Word(w) if w == "unix_seconds" => format!("to_timestamp(TRY_CAST({} AS DOUBLE))", e),
+                    Convert::Word(w) if w == "unix_millis" => format!("to_timestamp(TRY_CAST({} AS DOUBLE) / 1000)", e),
+                    _ => e,
+                };
+                // a time read into a `date` field is that date (in UTC)
+                if matches!(c, Convert::Word(w) if w.starts_with("unix_")) && dates.iter().any(|d| d.eq_ignore_ascii_case(f)) {
+                    e = format!("CAST(timezone('UTC', {}) AS DATE)", e);
+                }
+                e = match c {
+                    Convert::Divide { divide_by } if *divide_by != 0.0 => format!("(TRY_CAST({} AS DOUBLE) / {})", e, divide_by),
+                    _ => e,
+                };
+            }
+            // the column it replaces, and one already named as the field, give way to it
+            for a in [actual(&col), actual(f)].into_iter().flatten() {
+                if !exclude.contains(&a) {
+                    exclude.push(a);
+                }
+            }
+            exprs.push(format!("{} AS {}", e, ident(f)));
+        }
+        let star = if exclude.is_empty() { "*".to_string() } else { format!("* EXCLUDE ({})", exclude.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", ")) };
+        let mut select = format!("SELECT {}{} FROM {}", star, exprs.iter().map(|e| format!(", {}", e)).collect::<String>(), from);
+        let conds: Vec<String> = b
+            .filter
+            .iter()
+            .filter_map(|(c, vs)| {
+                let vals: Vec<String> = vs.all().iter().map(|v| lit(&crate::data::yaml_text(v).to_lowercase())).collect();
+                read(c).map(|e| format!("lower(CAST({} AS VARCHAR)) IN ({})", e, vals.join(", ")))
+            })
+            .collect();
+        // a filter on a column the table hasn't keeps no row, never every row
+        if conds.len() < b.filter.len() {
+            select.push_str(" WHERE false");
+        } else if !conds.is_empty() {
+            select.push_str(&format!(" WHERE {}", conds.join(" AND ")));
+        }
+        Ok((select, from))
+    }
+
     fn type_view(&mut self, ont: &Ontology, t: &TypeDef) -> Result<()> {
+        // `rows: kinds` (format 4): its kinds' views, one after the other, by column name
+        if t.rows_are_kinds() {
+            let kinds: Vec<&TypeDef> = ont.types.values().filter(|k| k.parent.as_deref() == Some(t.name.as_str()) && !k.is_where_kind()).collect();
+            let mut parts: Vec<String> = Vec::new();
+            for k in kinds {
+                match self.views.get(&k.name) {
+                    Some(v) => parts.push(format!("SELECT * FROM {}", ident(&v.view))),
+                    None => {
+                        if let Some(kind) = self.unreadable.get(&k.name).cloned() {
+                            self.unreadable.insert(t.name.clone(), kind);
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            if parts.is_empty() {
+                return Ok(());
+            }
+            let view = self.free_view_name(&t.name)?;
+            self.exec(&format!("CREATE VIEW {} AS {}", ident(&view), parts.join(" UNION ALL BY NAME ")))?;
+            let columns = self.columns_of(&view)?;
+            self.views.insert(t.name.clone(), ViewInfo { view, source: "its kinds' rows".into(), columns });
+            return Ok(());
+        }
         // a kind that picks its parent's rows: a view over the parent's view, structured `where`
         // only (identifiers and literals quoted), built before the fence like every view
         if t.is_where_kind() {
@@ -340,7 +449,9 @@ impl<'c> Builder<'c> {
             }
             let view = self.free_view_name(&t.name)?;
             let root = self.root.clone();
-            let (select, from) = self.select_for(&root, src, &b.table, &b.columns)?;
+            let b = b.clone();
+            let dates: Vec<String> = t.properties.iter().filter(|(_, p)| p.normalize().kind == "date").map(|(n, _)| n.clone()).collect();
+            let (select, from) = self.binding_select(&root, src, &b, &dates)?;
             self.exec(&format!("CREATE VIEW {} AS {}", ident(&view), select))?;
             let columns = self.columns_of(&view)?;
             self.views.insert(t.name.clone(), ViewInfo { view, source: from, columns });
@@ -629,9 +740,12 @@ impl Db {
         let root = std::fs::canonicalize(&ont.root).unwrap_or_else(|_| ont.root.clone());
         let mut b = Builder { conn: &conn, has_json, attached: HashSet::new(), views: IndexMap::new(), skipped: IndexMap::new(), unreadable: IndexMap::new(), root, local_dirs: HashSet::new() };
         // parents before kinds: a `where` kind's view reads its parent's
-        let mut order: Vec<&TypeDef> = ont.types.values().collect();
+        let mut order: Vec<&TypeDef> = ont.types.values().filter(|t| !t.rows_are_kinds()).collect();
         order.sort_by_key(|t| ont.ancestors(&t.name).len());
-        for t in order {
+        // a parent whose rows are its kinds' (format 4) after them, deepest first
+        let mut unions: Vec<&TypeDef> = ont.types.values().filter(|t| t.rows_are_kinds()).collect();
+        unions.sort_by_key(|t| std::cmp::Reverse(ont.ancestors(&t.name).len()));
+        for t in order.into_iter().chain(unions) {
             if let Err(e) = b.type_view(ont, t) {
                 b.skipped.insert(t.name.clone(), format!("{:#}", e));
             }

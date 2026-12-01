@@ -179,6 +179,73 @@ pub fn coerce_json(v: Json, prop: &Property) -> Json {
     }
 }
 
+/// A YAML scalar as the text a filter compares: `workspace_plan`, `4900`, `true`.
+pub fn yaml_text(v: &serde_yaml::Value) -> String {
+    match v {
+        serde_yaml::Value::String(s) => s.clone(),
+        serde_yaml::Value::Number(n) => n.to_string(),
+        serde_yaml::Value::Bool(b) => b.to_string(),
+        serde_yaml::Value::Null => String::new(),
+        other => serde_yaml::to_string(other).unwrap_or_default().trim().to_string(),
+    }
+}
+
+/// A value inside JSON text by a dotted path (`plan`, `price.id`); `None` when the text is not
+/// JSON or the path leads nowhere.
+fn json_path(text: &str, path: &str) -> Option<Json> {
+    let mut v: Json = serde_json::from_str(text).ok()?;
+    for part in path.split('.') {
+        v = match v {
+            Json::Object(mut o) => o.remove(part)?,
+            Json::Array(mut a) => {
+                let i: usize = part.trim_matches(|c| c == '[' || c == ']').parse().ok()?;
+                if i < a.len() { a.swap_remove(i) } else { return None }
+            }
+            _ => return None,
+        };
+    }
+    Some(v)
+}
+
+/// A field's value converted as its binding says (format 4): cents divided by 100, Unix seconds
+/// or milliseconds to a time (a date for a `date` field), or divided by a number. Null and text
+/// that is no number stay as they are.
+pub fn convert_value(v: Json, c: &Convert, prop: &Property) -> Json {
+    let n = match &v {
+        Json::Number(n) => n.as_f64(),
+        Json::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    let Some(n) = n else { return v };
+    let time = |secs: f64| -> Json {
+        match chrono::DateTime::from_timestamp(secs.floor() as i64, ((secs.fract()) * 1e9) as u32) {
+            Some(t) if prop.kind == "date" => json!(t.format("%Y-%m-%d").to_string()),
+            Some(t) => json!(t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)),
+            None => v.clone(),
+        }
+    };
+    match c {
+        Convert::Word(w) if w == "cents" => json!(n / 100.0),
+        Convert::Word(w) if w == "unix_seconds" => time(n),
+        Convert::Word(w) if w == "unix_millis" => time(n / 1000.0),
+        Convert::Divide { divide_by } if *divide_by != 0.0 => json!(n / divide_by),
+        _ => v,
+    }
+}
+
+/// Whether a row read here is one a binding's `filter:` keeps: every column (or path) it names
+/// holds one of the values given, compared as text, case ignored.
+pub fn filter_keeps(filter: &IndexMap<String, OneOrMany<serde_yaml::Value>>, get: impl Fn(&str) -> Option<Json>) -> bool {
+    filter.iter().all(|(col, vals)| {
+        let have = match get(col) {
+            Some(Json::String(s)) => s,
+            Some(Json::Null) | None => return false,
+            Some(other) => other.to_string(),
+        };
+        vals.all().iter().any(|w| yaml_text(w).trim().eq_ignore_ascii_case(have.trim()))
+    })
+}
+
 /// Is this source kind read through DuckDB (everything readable except csv)?
 fn duck_kind(kind: &str) -> bool {
     #[cfg(feature = "duckdb")]
@@ -274,6 +341,44 @@ pub fn view_query(entity: &str) -> Option<String> {
 /// and the page shows (screen-gaps theme B): the tool to call on another MCP server, the query to
 /// run with its own connector, or the system to fetch from. Lorefile runs none of them.
 pub fn agent_recipe(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
+    let mut j = agent_recipe_plain(ont, t, b);
+    // which rows count and how a column becomes a field (format 4): said with the recipe
+    let mut more: Vec<String> = Vec::new();
+    if !b.filter.is_empty() {
+        j["filter"] = json!(b.filter);
+        more.push(format!("Keep only the rows where {}.", filter_words(&b.filter)));
+    }
+    if !b.convert.is_empty() {
+        j["convert"] = json!(b.convert.iter().map(|(f, c)| (f.clone(), json!(c.words()))).collect::<serde_json::Map<String, Json>>());
+        more.push(format!("Convert {}.", b.convert.iter().map(|(f, c)| format!("{} ({})", f, c.words())).collect::<Vec<_>>().join(", ")));
+    }
+    let paths: Vec<String> = b.columns.iter().filter(|(_, c)| TypeSource::path_of(c).is_some()).map(|(f, c)| { let (head, path) = TypeSource::path_of(c).unwrap_or_default(); format!("{} is `{}` inside the JSON in `{}`", f, path, head) }).collect();
+    if !paths.is_empty() {
+        more.push(format!("{}.", paths.join("; ")));
+    }
+    if !more.is_empty() {
+        let w = j["words"].as_str().unwrap_or("").to_string();
+        j["words"] = json!(format!("{} {}", w, more.join(" ")).trim().to_string());
+    }
+    j
+}
+
+/// "metadata.type is workspace_plan and status is active or trialing"
+pub fn filter_words(filter: &IndexMap<String, OneOrMany<serde_yaml::Value>>) -> String {
+    filter
+        .iter()
+        .map(|(c, vs)| {
+            let vals: Vec<String> = vs.all().iter().map(yaml_text).collect();
+            match vals.as_slice() {
+                [one] => format!("{} is {}", c, one),
+                many => format!("{} is {} or {}", c, many[..many.len() - 1].join(", "), many[many.len() - 1]),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+fn agent_recipe_plain(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
     let src = ont.sources.get(&b.connection);
     let kind = src.map(|s| s.kind.to_ascii_lowercase()).unwrap_or_else(|| "unknown".into());
     let key = if b.key.is_empty() { t.key_property().unwrap_or_default() } else { b.key.clone() };
@@ -292,7 +397,18 @@ pub fn agent_recipe(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
     let at = format!("{}.{}", b.connection, b.table);
     let keyed = if key.is_empty() { String::new() } else { format!(" (key {})", key) };
     if SQL_KINDS.contains(&kind.as_str()) {
-        let query = if key.is_empty() { format!("select * from {} limit 20", sql_table(&b.table)) } else { format!("select * from {} where {} = :{}", sql_table(&b.table), sql_ident(&key), placeholder(&key)) };
+        // a filter on plain columns goes into the query; one on a path inside JSON is said in words
+        let kept: Vec<String> = b
+            .filter
+            .iter()
+            .filter(|(c, _)| TypeSource::path_of(c).is_none())
+            .map(|(c, vs)| {
+                let vals: Vec<String> = vs.all().iter().map(|v| format!("'{}'", yaml_text(v).replace('\'', "''"))).collect();
+                if vals.len() == 1 { format!("{} = {}", sql_ident(c), vals[0]) } else { format!("{} in ({})", sql_ident(c), vals.join(", ")) }
+            })
+            .collect();
+        let also = |first: bool| if kept.is_empty() { String::new() } else { format!(" {} {}", if first { "where" } else { "and" }, kept.join(" and ")) };
+        let query = if key.is_empty() { format!("select * from {}{} limit 20", sql_table(&b.table), also(true)) } else { format!("select * from {} where {} = :{}{}", sql_table(&b.table), sql_ident(&key), placeholder(&key), also(false)) };
         return json!({
             "how": "query", "connection": b.connection, "kind": kind, "table": b.table, "key": key, "query": query,
             "words": format!("Query {}{} with your own {} connector; the ontology only holds the binding.", at, keyed, kind),
@@ -514,6 +630,11 @@ impl<'a> DataLayer<'a> {
         if let Some(base) = t.rows_of.as_ref().filter(|_| t.is_where_kind()).and_then(|b| self.ont.types.get(b)) {
             return self.is_local(base);
         }
+        // `rows: kinds`: read here when every kind's rows are
+        if t.rows_are_kinds() {
+            let kinds = self.row_kinds(t);
+            return !kinds.is_empty() && kinds.iter().all(|k| self.ont.types.get(k).map(|x| self.is_local(x)).unwrap_or(false));
+        }
         if !t.instances.is_empty() {
             return true;
         }
@@ -550,7 +671,10 @@ impl<'a> DataLayer<'a> {
                 let column = b.columns.get(p).cloned().unwrap_or_else(|| p.clone());
                 // a DuckDB view has the field's own name once `columns:` renamed the column
                 let want = if renamed { p } else { &column };
-                (!cols.iter().any(|c| c.eq_ignore_ascii_case(want))).then(|| MissingColumn { field: p.clone(), column })
+                let has = |w: &str| cols.iter().any(|c| c.eq_ignore_ascii_case(w));
+                // a path inside a JSON column (`metadata.plan`) is there when its column is
+                let found = has(want) || (!renamed && TypeSource::path_of(&column).map(|(head, _)| has(head)).unwrap_or(false));
+                (!found).then(|| MissingColumn { field: p.clone(), column })
             })
             .collect();
         Some((shown, missing))
@@ -647,11 +771,35 @@ impl<'a> DataLayer<'a> {
             let get = |col: &str| -> Option<&str> {
                 headers.iter().position(|h| h.eq_ignore_ascii_case(col)).and_then(|i| row.get(i))
             };
+            // a column, or a path inside the JSON a column holds (`metadata.plan`, format 4)
+            let cell = |col: &str| -> Option<Json> {
+                if let Some(raw) = get(col) {
+                    return Some(json!(raw));
+                }
+                let (head, path) = TypeSource::path_of(col)?;
+                json_path(get(head)?, path)
+            };
+            // the rows the binding's `filter:` keeps (format 4)
+            if !binding.filter.is_empty() && !filter_keeps(&binding.filter, cell) {
+                continue;
+            }
             let mut rec = Record::new();
             for (p, col) in &col_for {
                 // a field the entity declares but the file has no column for reads as null, as an
                 // empty cell does: one area adding a field to another's entity breaks no rule
-                let v = get(col).map(|raw| coerce(raw, &props[p])).unwrap_or(Json::Null);
+                let v = match (get(col), binding.convert.get(p)) {
+                    (Some(raw), None) => coerce(raw, &props[p]),
+                    _ => match cell(col) {
+                        Some(v) => {
+                            let v = match binding.convert.get(p) {
+                                Some(c) => convert_value(v, c, &props[p]),
+                                None => v,
+                            };
+                            coerce_json(v, &props[p])
+                        }
+                        None => Json::Null,
+                    },
+                };
                 rec.insert(p.clone(), v);
             }
             // keep extra columns too, as strings, so rules can use them
@@ -691,6 +839,14 @@ impl<'a> DataLayer<'a> {
             return Ok(rows);
         }
         let mut rows = Self::inline_rows(t);
+        // `rows: kinds` (format 4): the rows of each kind, each read through its own binding
+        if t.rows_are_kinds() {
+            for k in self.row_kinds(t) {
+                rows.extend(self.instances(&k)?);
+            }
+            self.cache.borrow_mut().insert(t.name.clone(), rows.clone());
+            return Ok(rows);
+        }
         if let Some((src, binding)) = self.binding_of(t) {
             if src.kind.eq_ignore_ascii_case("csv") {
                 rows.extend(self.csv_rows(src, binding, &props)?);
@@ -728,6 +884,10 @@ impl<'a> DataLayer<'a> {
                 .cloned()
         };
 
+        // `rows: kinds`: the key among each kind's rows, by that kind's own key
+        if t.rows_are_kinds() {
+            return Ok(self.find_kind(&t.name, key)?.map(|(_, r)| r));
+        }
         // a `where` kind: the key among its parent's rows, then its `where`
         if t.is_where_kind() {
             let base = t.rows_of.clone().unwrap_or_default();
@@ -759,6 +919,28 @@ impl<'a> DataLayer<'a> {
             }
         }
         Ok(scan(&self.instances(&t.name)?))
+    }
+
+    /// The kinds a `rows: kinds` parent's rows come from: the entities that extend it directly and
+    /// have rows of their own (a binding, a sample or inline rows), not the ones that pick rows by
+    /// `where`.
+    pub fn row_kinds(&self, t: &TypeDef) -> Vec<String> {
+        self.ont.types.values().filter(|k| k.parent.as_deref() == Some(t.name.as_str()) && !k.is_where_kind() && (k.rows_binding().is_some() || !k.instances.is_empty() || k.rows_are_kinds())).map(|k| k.name.clone()).collect()
+    }
+
+    /// For a `rows: kinds` parent: which kind has a row with this key, and the row. Any other
+    /// entity: itself, when it has the row.
+    pub fn find_kind(&self, type_name: &str, key: &str) -> Result<Option<(String, Record)>> {
+        let t = self.ont.type_(type_name).ok_or_else(|| anyhow!("unknown type {}", type_name))?;
+        if !t.rows_are_kinds() {
+            return Ok(self.find(&t.name, key)?.map(|r| (t.name.clone(), r)));
+        }
+        for k in self.row_kinds(t) {
+            if let Some((deepest, r)) = self.find_kind(&k, key)? {
+                return Ok(Some((deepest, r)));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether a link's own table, read here (a csv, parquet or duckdb table inside the space's
@@ -881,6 +1063,42 @@ impl<'a> DataLayer<'a> {
         let mut j = self.where_is_inner(type_name)?;
         let t = self.ont.type_(type_name).ok_or_else(|| anyhow!("unknown type {}", type_name))?;
         let base = t.rows_of.as_ref().filter(|_| t.is_where_kind()).and_then(|b| self.ont.types.get(b)).unwrap_or(t);
+        // which rows the binding keeps and how columns become fields (format 4)
+        if let Some(b) = base.source.as_ref() {
+            if !b.filter.is_empty() {
+                j["filter"] = json!(b.filter);
+            }
+            if !b.convert.is_empty() {
+                j["convert"] = json!(b.convert.iter().map(|(f, c)| (f.clone(), json!(c.words()))).collect::<serde_json::Map<String, Json>>());
+            }
+        }
+        // copies of the rows elsewhere (format 4): each with its recipe; the record wins
+        if !base.copies.is_empty() {
+            let copies: Vec<Json> = base
+                .copies
+                .iter()
+                .map(|c| {
+                    let b = c.binding();
+                    let kind = self.ont.sources.get(&c.connection).map(|s| s.kind.clone()).unwrap_or_else(|| "unknown".into());
+                    let mut cj = json!({ "connection": c.connection, "kind": kind, "authority": "copy", "recipe": agent_recipe(self.ont, base, &b) });
+                    for (k, v) in [("table", &c.table), ("tool", &c.tool), ("key", &c.key), ("description", &c.description)] {
+                        if !v.is_empty() {
+                            cj[k] = json!(v);
+                        }
+                    }
+                    if let Some(l) = &c.lag {
+                        cj["lag"] = json!(l);
+                    }
+                    cj
+                })
+                .collect();
+            let names: Vec<String> = base.copies.iter().map(|c| format!("{}.{}{}", c.connection, if c.table.is_empty() { c.tool.as_str() } else { c.table.as_str() }, c.lag.as_deref().map(|l| format!(" (up to {} behind)", l)).unwrap_or_default())).collect();
+            let record = base.source.as_ref().map(|b| format!("`{}`", b.connection)).unwrap_or_else(|| "the record".into());
+            let words = format!("Copies: {}. The record ({}) wins when they disagree.", names.join(", "), record);
+            let hint = j["hint"].as_str().map(|h| format!("{} {}", h, words)).unwrap_or(words);
+            j["hint"] = json!(hint);
+            j["copies"] = json!(copies);
+        }
         if let Some(s) = base.source.as_ref().and_then(|b| self.ont.sources.get(&b.connection)) {
             if let (Some(st), Some(words)) = (crate::sources::not_live(s), crate::sources::not_live_words(s)) {
                 j["system_status"] = json!(st);
@@ -894,6 +1112,25 @@ impl<'a> DataLayer<'a> {
     fn where_is_inner(&self, type_name: &str) -> Result<Json> {
         let t = self.ont.type_(type_name).ok_or_else(|| anyhow!("unknown type {}", type_name))?;
         let mut j = json!({ "type": t.name, "key": t.key_property() });
+        // `rows: kinds` (format 4): where each kind's rows are, each found by its own key
+        if t.rows_are_kinds() {
+            let mut kinds: Vec<Json> = Vec::new();
+            let mut words: Vec<String> = Vec::new();
+            for k in self.row_kinds(t) {
+                let kj = self.where_is(&k)?;
+                let at = kj["table"].as_str().filter(|s| !s.is_empty()).or_else(|| kj["tool"].as_str()).map(|tb| format!(" in {}.{}", kj["connection"].as_str().unwrap_or(""), tb)).unwrap_or_default();
+                words.push(format!("{}{} (key {})", k, at, kj["key"].as_str().unwrap_or("?")));
+                kinds.push(json!({ "kind": k, "connection": kj["connection"], "table": kj["table"], "tool": kj.get("tool"), "key": kj["key"], "readable_here": kj["readable_here"] }));
+            }
+            let here = self.is_local(t);
+            j["rows_of_kinds"] = json!(kinds);
+            j["readable_here"] = json!(here);
+            if here {
+                j["row_count"] = json!(self.instances(&t.name)?.len());
+            }
+            j["hint"] = json!(if words.is_empty() { format!("{} says its rows are its kinds', and no kind has rows yet.", t.name) } else { format!("{}'s rows are its kinds' rows: {}. Look a key up in each.", t.name, words.join("; ")) });
+            return Ok(j);
+        }
         // a kind that picks its parent's rows: where those are, and which to keep
         if t.is_where_kind() {
             let base = t.rows_of.clone().unwrap_or_default();
