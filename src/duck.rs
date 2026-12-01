@@ -36,6 +36,10 @@ pub const MAX_INSTANCE_ROWS: usize = 10_000;
 pub const KINDS: &[&str] = &["csv", "parquet", "duckdb"];
 /// Names of the ontology tables; a type or relationship with one of these names gets no view.
 const RESERVED: &[&str] = &["nodes", "properties", "edges", "constraints", "actions", "sources", "decisions"];
+/// The schema that holds every view unmasked, for Lorefile's own reads (`query_raw`): a guardrail's
+/// `sql:` about a personal field compares the value itself. `check_read_only` refuses a statement
+/// that names it, so the public door never reaches it.
+pub const RAW_SCHEMA: &str = "lorefile_raw";
 
 pub fn is_duck_kind(kind: &str) -> bool {
     let k = kind.to_ascii_lowercase();
@@ -58,6 +62,9 @@ pub struct ViewInfo {
 
 pub struct Db {
     conn: Mutex<Connection>,
+    /// A second connection to the same database whose search path puts `RAW_SCHEMA` first, so the
+    /// same statement reads the unmasked views. Only Lorefile's own SQL runs here (`query_raw`).
+    raw_conn: Mutex<Connection>,
     /// Always true for an open database: DuckDB was fenced to the folders the
     /// views read from (no other file, no extension, no network) before any
     /// query ran. A database that cannot be fenced is not opened.
@@ -169,7 +176,10 @@ fn strip_comments(sql: &str) -> (String, bool) {
     (out, semicolon)
 }
 
-/// Accept exactly one SELECT or WITH statement; return it trimmed, without the trailing `;`.
+/// Accept exactly one SELECT or WITH statement that reads the views only; return it trimmed,
+/// without the trailing `;`. The fence keeps the data folders readable (the views need them), so
+/// a statement that names a file by path, a file-reading table function, an attached source or
+/// the raw schema is refused here: the door answers from the views `tables` lists, masked.
 pub fn check_read_only(sql: &str) -> Result<String> {
     let (stripped, _) = strip_comments(sql);
     let mut s = stripped.trim().to_string();
@@ -188,7 +198,214 @@ pub fn check_read_only(sql: &str) -> Result<String> {
     if first != "select" && first != "with" {
         bail!("only a single SELECT or WITH statement is allowed, not `{}`; the data door is read-only", first);
     }
+    check_views_only(&s)?;
     Ok(s)
+}
+
+/// The sentence a statement that reaches past the views gets.
+const VIEWS_ONLY: &str = "the data door answers from the views `tables` lists; it does not read files by path or attached sources directly";
+
+/// Table functions that read a file (or run SQL text of their own): never through the door.
+const FILE_FUNCTIONS: &[&str] = &[
+    "read_csv", "read_csv_auto", "read_parquet", "parquet_scan", "scan_parquet", "parquet_metadata", "parquet_schema", "parquet_file_metadata", "parquet_kv_metadata",
+    "read_json", "read_json_auto", "read_json_objects", "read_json_objects_auto", "read_ndjson", "read_ndjson_auto", "read_ndjson_objects",
+    "read_text", "read_blob", "glob", "sniff_csv", "read_xlsx", "parquet_bloom_probe", "query", "query_table", "json_execute_serialized_sql",
+];
+
+/// File endings a quoted path is recognised by.
+const FILE_EXTS: &[&str] = &[".csv", ".tsv", ".txt", ".parquet", ".json", ".ndjson", ".jsonl", ".gz", ".zst", ".duckdb", ".db", ".xlsx", ".xls"];
+
+/// Statement words that never belong inside one SELECT.
+const STATEMENT_WORDS: &[&str] = &["attach", "detach", "install", "pragma"];
+
+/// The quoted pieces of a statement (string literals, quoted identifiers, `$$…$$`) and the rest:
+/// a string literal replaced by a space, a quoted identifier by its content set apart by spaces,
+/// so a word check sees `"read_csv"(` as `read_csv (` and `"raw"."x"` as `raw . x`. Two string
+/// literals that only a line break separates are one literal, as SQL reads them.
+fn quoted_pieces(sql: &str) -> (Vec<String>, String) {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut pieces: Vec<String> = Vec::new();
+    let mut rest = String::with_capacity(sql.len());
+    let mut i = 0;
+    // a string literal just read, and a line break since: the next literal continues it
+    let (mut after_literal, mut line_break) = (false, false);
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' || c == '"' {
+            let (piece, end) = quoted_from(&chars, i, c);
+            if c == '\'' {
+                match pieces.last_mut() {
+                    Some(last) if after_literal && line_break => last.push_str(&piece),
+                    _ => pieces.push(piece),
+                }
+                rest.push(' ');
+            } else {
+                rest.push(' ');
+                rest.push_str(&piece);
+                rest.push(' ');
+                pieces.push(piece);
+            }
+            i = end;
+            after_literal = c == '\'';
+            line_break = false;
+            continue;
+        }
+        if c == '$' {
+            // $tag$ … $tag$
+            let mut j = i + 1;
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == '$' && (j == i + 1 || !chars[i + 1].is_ascii_digit()) {
+                let tag: String = chars[i..=j].iter().collect();
+                let body_start = j + 1;
+                let hay: String = chars[body_start..].iter().collect();
+                if let Some(off) = hay.find(&tag) {
+                    let piece: String = hay[..off].to_string();
+                    i = body_start + piece.chars().count() + tag.chars().count();
+                    pieces.push(piece);
+                    rest.push(' ');
+                    after_literal = false;
+                    continue;
+                }
+            }
+        }
+        if c.is_whitespace() {
+            line_break |= c == '\n' || c == '\r';
+        } else {
+            after_literal = false;
+            line_break = false;
+        }
+        rest.push(c);
+        i += 1;
+    }
+    (pieces, rest)
+}
+
+/// The content of the quoted piece starting at `start` (its quote doubled inside), and the index after it.
+fn quoted_from(chars: &[char], start: usize, q: char) -> (String, usize) {
+    let mut out = String::new();
+    let mut i = start + 1;
+    while i < chars.len() {
+        if chars[i] == q {
+            if i + 1 < chars.len() && chars[i + 1] == q {
+                out.push(q);
+                i += 2;
+                continue;
+            }
+            return (out, i + 1);
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    (out, i)
+}
+
+/// Does a quoted piece look like a file path: starts where a path starts, or has a folder
+/// separator and ends in a data file's extension.
+fn path_like(piece: &str) -> bool {
+    let t = piece.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t.starts_with('/') || t.starts_with('~') || t.starts_with("./") || t.starts_with("../") || t.starts_with(".\\") || t.starts_with("..\\") {
+        return true;
+    }
+    let b = t.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+        return true;
+    }
+    if t.contains('/') || t.contains('\\') {
+        let l = t.to_ascii_lowercase();
+        return FILE_EXTS.iter().any(|e| l.ends_with(e));
+    }
+    false
+}
+
+/// A string literal as an `E'…'` literal reads it: `\xHH`, octal `\NNN` and `\c` escapes decoded,
+/// so a path spelled `\x2fetc\x2fpasswd` is seen as the path it is.
+fn unescaped(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            let c = chars[i + 1];
+            if c == 'x' || c == 'X' {
+                let hex: String = chars[i + 2..].iter().take(2).take_while(|h| h.is_ascii_hexdigit()).collect();
+                if let Ok(v) = u8::from_str_radix(&hex, 16) {
+                    out.push(v as char);
+                    i += 2 + hex.len();
+                    continue;
+                }
+            }
+            if c.is_digit(8) {
+                let oct: String = chars[i + 1..].iter().take(3).take_while(|h| h.is_digit(8)).collect();
+                if let Some(ch) = u32::from_str_radix(&oct, 8).ok().and_then(char::from_u32) {
+                    out.push(ch);
+                    i += 1 + oct.len();
+                    continue;
+                }
+            }
+            // `\\`, `\'`, `\/` and the rest: the character itself
+            out.push(c);
+            i += 2;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// The words of a statement with where each ends, so what follows a word can be looked at.
+fn words_with_ends(text: &str) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut end = 0;
+    for (i, c) in text.char_indices() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            end = i + c.len_utf8();
+        } else if !word.is_empty() {
+            out.push((std::mem::take(&mut word), end));
+        }
+    }
+    if !word.is_empty() {
+        out.push((word, end));
+    }
+    out
+}
+
+/// A statement that would read past the views: a file by path, a file-reading table function, an
+/// attached source (`src_<connection>.`) or the raw schema. Comments are already stripped.
+fn check_views_only(sql: &str) -> Result<()> {
+    let (pieces, rest) = quoted_pieces(sql);
+    if pieces.iter().any(|p| path_like(p) || path_like(&unescaped(p))) {
+        bail!("{}", VIEWS_ONLY);
+    }
+    for (word, end) in words_with_ends(&rest) {
+        let w = word.to_ascii_lowercase();
+        let next = rest[end..].trim_start().chars().next();
+        if FILE_FUNCTIONS.contains(&w.as_str()) && next == Some('(') {
+            bail!("{}", VIEWS_ONLY);
+        }
+        if (w.starts_with("src_") || w == RAW_SCHEMA) && next == Some('.') {
+            bail!("{}", VIEWS_ONLY);
+        }
+        if STATEMENT_WORDS.contains(&w.as_str()) {
+            bail!("only a single SELECT or WITH statement is allowed; the data door is read-only");
+        }
+        // `copy (…) to`, `export database`: statement forms, never a column named so (a column
+        // called copy, load or export stays selectable)
+        if matches!(w.as_str(), "copy" | "export" | "import" | "load") {
+            let after = rest[end..].trim_start().to_ascii_lowercase();
+            if after.starts_with('(') || after.starts_with("database") {
+                bail!("only a single SELECT or WITH statement is allowed; the data door is read-only");
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------------- builder (runs once at open) ----------------
@@ -224,6 +441,17 @@ impl<'c> Builder<'c> {
 
     fn exec(&self, sql: &str) -> Result<()> {
         self.conn.execute_batch(sql).map_err(|e| anyhow!("{}", e)).with_context(|| format!("running `{}`", truncate_sql(sql)))
+    }
+
+    /// `RAW_SCHEMA.name`: the same view, unmasked, in the raw schema.
+    fn raw_name(view: &str) -> String {
+        format!("{}.{}", ident(RAW_SCHEMA), ident(view))
+    }
+
+    /// The raw schema's copy of a view: every view has one, so a statement run with the raw
+    /// schema first in the search path reads every entity unmasked and the ontology tables as they are.
+    fn raw_view(&self, view: &str, select: &str) -> Result<()> {
+        self.exec(&format!("CREATE VIEW {} AS {}", Self::raw_name(view), select))
     }
 
 
@@ -411,9 +639,13 @@ impl<'c> Builder<'c> {
         if t.rows_are_kinds() {
             let kinds: Vec<&TypeDef> = ont.types.values().filter(|k| k.parent.as_deref() == Some(t.name.as_str()) && !k.is_where_kind()).collect();
             let mut parts: Vec<String> = Vec::new();
+            let mut raw_parts: Vec<String> = Vec::new();
             for k in kinds {
                 match self.views.get(&k.name) {
-                    Some(v) => parts.push(format!("SELECT * FROM {}", ident(&v.view))),
+                    Some(v) => {
+                        parts.push(format!("SELECT * FROM {}", ident(&v.view)));
+                        raw_parts.push(format!("SELECT * FROM {}", Self::raw_name(&v.view)));
+                    }
                     None => {
                         if let Some(kind) = self.unreadable.get(&k.name).cloned() {
                             self.unreadable.insert(t.name.clone(), kind);
@@ -427,6 +659,7 @@ impl<'c> Builder<'c> {
             }
             let view = self.free_view_name(&t.name)?;
             self.exec(&format!("CREATE VIEW {} AS {}", ident(&view), parts.join(" UNION ALL BY NAME ")))?;
+            self.raw_view(&view, &raw_parts.join(" UNION ALL BY NAME "))?;
             let columns = self.columns_of(&view)?;
             self.views.insert(t.name.clone(), ViewInfo { view, source: "its kinds' rows".into(), columns, raw: None });
             return Ok(());
@@ -456,6 +689,7 @@ impl<'c> Builder<'c> {
                 .collect();
             let view = self.free_view_name(&t.name)?;
             self.exec(&format!("CREATE VIEW {} AS SELECT * FROM {} WHERE {}", ident(&view), ident(&parent_view.0), conds.join(" AND ")))?;
+            self.raw_view(&view, &format!("SELECT * FROM {} WHERE {}", Self::raw_name(&parent_view.0), conds.join(" AND ")))?;
             let columns = self.columns_of(&view)?;
             self.views.insert(t.name.clone(), ViewInfo { view, source: parent_view.1, columns, raw: None });
             return Ok(());
@@ -474,6 +708,7 @@ impl<'c> Builder<'c> {
             let (select, from) = self.binding_select(&root, src, &b, &dates)?;
             let (shown, raw) = self.masked(t, &select)?;
             self.exec(&format!("CREATE VIEW {} AS {}", ident(&view), shown))?;
+            self.raw_view(&view, &select)?;
             let columns = self.columns_of(&view)?;
             self.views.insert(t.name.clone(), ViewInfo { view, source: from, columns, raw });
             return Ok(());
@@ -481,6 +716,7 @@ impl<'c> Builder<'c> {
         if t.instances.is_empty() {
             return Ok(()); // a concept with no rows
         }
+        // inline rows: the table lives in the raw schema and the view the door shows masks it
         let view = self.free_view_name(&t.name)?;
         let mut cols: Vec<String> = t.properties.keys().cloned().collect();
         for inst in &t.instances {
@@ -497,12 +733,15 @@ impl<'c> Builder<'c> {
             .collect();
         self.exec(&format!(
             "CREATE TABLE {} AS SELECT * FROM (VALUES {}) AS t({})",
-            ident(&view),
+            Self::raw_name(&view),
             rows.join(", "),
             cols.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", ")
         ))?;
+        let select = format!("SELECT * FROM {}", Self::raw_name(&view));
+        let (shown, raw) = self.masked(t, &select)?;
+        self.exec(&format!("CREATE VIEW {} AS {}", ident(&view), shown))?;
         let columns = self.columns_of(&view)?;
-        self.views.insert(t.name.clone(), ViewInfo { view, source: format!("inline instances in {}", t.file), columns, raw: None });
+        self.views.insert(t.name.clone(), ViewInfo { view, source: format!("inline instances in {}", t.file), columns, raw });
         Ok(())
     }
 
@@ -517,6 +756,7 @@ impl<'c> Builder<'c> {
         let root = self.root.clone();
         let (select, from) = self.select_for(&root, src, &b.table, &b.columns)?;
         self.exec(&format!("CREATE VIEW {} AS {}", ident(&view), select))?;
+        self.raw_view(&view, &select)?;
         let columns = self.columns_of(&view)?;
         self.views.insert(rel.qualified(), ViewInfo { view, source: from, columns, raw: None });
         Ok(())
@@ -758,6 +998,14 @@ impl Db {
     pub fn open(ont: &Ontology) -> Result<Db> {
         let conn = Connection::open_in_memory().context("opening DuckDB")?;
         let has_json = conn.query_row("SELECT to_json(1)::VARCHAR", [], |_| Ok(())).is_ok();
+        // the raw schema, and the connection that reads it first: Lorefile's own, set up before
+        // the fence locks the configuration (the search path is this connection's alone)
+        conn.execute_batch(&format!("CREATE SCHEMA {};", ident(RAW_SCHEMA))).map_err(|e| anyhow!("{}", e)).context("creating the raw schema")?;
+        let raw_conn = conn.try_clone().map_err(|e| anyhow!("{}", e)).context("opening the raw connection")?;
+        raw_conn
+            .execute_batch(&format!("SET search_path = '{},main';", RAW_SCHEMA))
+            .map_err(|e| anyhow!("{}", e))
+            .context("setting the raw connection's search path")?;
         let root = std::fs::canonicalize(&ont.root).unwrap_or_else(|_| ont.root.clone());
         let mut b = Builder { conn: &conn, has_json, attached: HashSet::new(), views: IndexMap::new(), skipped: IndexMap::new(), unreadable: IndexMap::new(), root, local_dirs: HashSet::new() };
         // parents before kinds: a `where` kind's view reads its parent's
@@ -790,7 +1038,7 @@ impl Db {
         conn.execute_batch(&sql).map_err(|e| anyhow!("DuckDB could not be fenced to the data folders, so no SQL door was opened: {}", e))?;
         let fenced = true;
         let (views, skipped, unreadable) = (b.views, b.skipped, b.unreadable);
-        Ok(Db { conn: Mutex::new(conn), fenced, views, skipped, unreadable, has_json })
+        Ok(Db { conn: Mutex::new(conn), raw_conn: Mutex::new(raw_conn), fenced, views, skipped, unreadable, has_json })
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -862,12 +1110,27 @@ impl Db {
         Ok(n.max(0) as u64)
     }
 
-    /// The public door: one read-only statement, rows as JSON, capped at `MAX_ROWS`.
+    /// The public door: one read-only statement over the views, rows as JSON, capped at `MAX_ROWS`.
     pub fn query(&self, sql: &str, limit: usize) -> Result<QueryResult> {
         let sql = check_read_only(sql)?;
         let limit = if limit == 0 { MAX_ROWS } else { limit.min(MAX_ROWS) };
-        let mut r = self.select(&sql, limit)?;
+        let conn = self.conn();
+        let mut r = self.select_on(&conn, &sql, limit)?;
         // only real failures are worth a warning; kinds DuckDB never reads are listed by `tables`
+        for (name, why) in &self.skipped {
+            r.warnings.push(format!("{} could not be attached: {}", name, why));
+        }
+        Ok(r)
+    }
+
+    /// Lorefile's own door: the same statement, the same guard, run with the raw schema first so
+    /// every entity reads unmasked. For a guardrail's `sql:` and `validate --rows`, whose answer
+    /// is a verdict; never for what a person or an agent reads.
+    pub fn query_raw(&self, sql: &str, limit: usize) -> Result<QueryResult> {
+        let sql = check_read_only(sql)?;
+        let limit = if limit == 0 { MAX_ROWS } else { limit.min(MAX_ROWS) };
+        let conn = self.raw_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.select_on(&conn, &sql, limit)?;
         for (name, why) in &self.skipped {
             r.warnings.push(format!("{} could not be attached: {}", name, why));
         }
@@ -890,10 +1153,15 @@ impl Db {
     /// Run a SELECT and return JSON rows. Exotic types are cast in SQL so the
     /// Rust side only ever sees NULL, booleans, integers, floats and text.
     fn select(&self, sql: &str, limit: usize) -> Result<QueryResult> {
-        let started = Instant::now();
         let conn = self.conn();
+        self.select_on(&conn, sql, limit)
+    }
+
+    /// `select` on one of the two connections.
+    fn select_on(&self, conn: &Connection, sql: &str, limit: usize) -> Result<QueryResult> {
+        let started = Instant::now();
         // DuckDB renames duplicate output columns (a, a_1) inside the subquery, so names are unique here.
-        let desc = self.describe(&conn, sql)?;
+        let desc = self.describe(conn, sql)?;
         let mut exprs = Vec::new();
         let mut parse_json = Vec::new();
         for (name, ty) in &desc {
@@ -1010,6 +1278,47 @@ mod tests {
         assert!(check_read_only("insert into nodes values (1)").is_err());
         assert!(check_read_only("/* select */ copy nodes to 'x.csv'").is_err());
         assert!(check_read_only("").is_err());
+        // past the views: a file by path, a file-reading function, an attached source, the raw schema
+        for sql in [
+            "select * from read_csv('/tmp/x.csv', header=true)",
+            "select * from READ_PARQUET ('/tmp/x.parquet')",
+            "select * from \"read_csv\"('/tmp/x.csv')",
+            "select * from main.read_csv('/tmp/x.csv')",
+            "select * from '/tmp/x.csv'",
+            "select * from \"/tmp/x.csv\"",
+            "select * from 'data/x.csv'",
+            "select * from 'C:\\data\\x.csv'",
+            "select * from '~/x.parquet'",
+            "select * from $$/tmp/x.csv$$",
+            "select * from ''\n'/tmp/x.csv'",
+            "select * from E'\\x2ftmp\\x2fx\\x2ecsv'",
+            "select * from glob('/tmp/*')",
+            "select * from read_text('/etc/passwd')",
+            "select * from src_erp.main.parts",
+            "select * from \"SRC_ERP\" . main . parts",
+            "select * from lorefile_raw.\"Contact\"",
+            "select * from memory.\"Lorefile_Raw\".Contact",
+            "select * from query('select 1')",
+            "select * from query_table('t')",
+            "select * from json_execute_serialized_sql('{}')",
+            "select 1 where exists (select * from read_csv_auto('/tmp/x.csv'))",
+            "with x as (select * from read_json('/tmp/x.json')) select * from x",
+        ] {
+            let err = check_read_only(sql).unwrap_err().to_string();
+            assert!(err.contains("does not read files by path") || err.contains("read-only"), "{}: {}", sql, err);
+        }
+        // the views and the ontology tables, with words and literals that only look like trouble
+        for sql in [
+            "select copy, load, export from Supplier where kind = 'attach'",
+            "select * from constraints where rationale like '%read_csv(%' or file = 'types/x.yaml'",
+            "select source_link from decisions where source_link = 'https://mail.example/abc123'",
+            "select * from Supplier -- see data/x.csv",
+            "select src_id, t.src_name from Supplier t where t.src_name like '%.csv'",
+            "select * from nodes where source_table like '%/report.pdf'",
+            "select * from read_csv_docs",
+        ] {
+            assert!(check_read_only(sql).is_ok(), "{}: {:?}", sql, check_read_only(sql).err());
+        }
     }
 
     /// CSV, a `.duckdb` file with a renamed column, and inline instances all become views;
@@ -1047,6 +1356,9 @@ mod tests {
         assert!(db.fenced);
         let outside = if cfg!(windows) { "C:/Windows/win.ini" } else { "/etc/passwd" };
         let err = db.query(&format!("select * from read_csv_auto('{}')", outside), 5).unwrap_err().to_string();
+        assert!(err.contains("does not read files by path"), "{}", err);
+        // the guard aside, DuckDB itself refuses a file outside the data folders
+        let err = db.select(&format!("select * from read_csv_auto('{}')", outside), 5).unwrap_err().to_string();
         assert!(err.to_lowercase().contains("permission") || err.to_lowercase().contains("disabled") || err.to_lowercase().contains("not allowed"), "{}", err);
         assert!(db.query(&format!("select * from read_text('{}')", outside), 5).is_err());
         assert!(db.query("select count(*) as n from Supplier", 5).is_ok(), "the data folder itself still works");
