@@ -1,6 +1,6 @@
 name: stripe
 version: 0.1.0
-format: 3
+format: 4
 description: >
   What Stripe billing and payments data means to someone reporting revenue. The
   Stripe MCP server returns objects: customers, subscriptions, invoices, payment
