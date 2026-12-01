@@ -1,0 +1,141 @@
+types:
+  - type: VercelProject
+    description: >
+      One app on Vercel, in one team: its deployments, domains, environment
+      variables and crons. It is the smallest unit Vercel reports cost for.
+      A multi-tenant app is one project serving every tenant, so its cost is
+      shared and Vercel cannot say whose it is.
+    domain: Projects and deployments
+    properties:
+      project_id: { type: string, key: true, description: "prj_..." }
+      name:       string
+      team_id:    { type: string, description: "The team that is billed" }
+      framework:  string
+      created_at: datetime
+    relationships:
+      deployed_as: { to: VercelDeployment, cardinality: one-to-many }
+      charged_as:  { to: VercelCharge, cardinality: one-to-many }
+    source:
+      connection: vercel
+      tool: list_projects
+      params: { team_id: "<team id>" }
+    owner: eng@yourcompany.example
+    tags: [vercel, projects]
+
+  - type: VercelDeployment
+    description: >
+      One build of a project, at one commit, with its own URL. target says
+      where it was meant to go: production, staging, or none for a preview.
+      state is how the build went (QUEUED, INITIALIZING, BUILDING, READY,
+      ERROR, CANCELED, BLOCKED, DELETED). READY means it built and can serve,
+      not that production serves it: ready_substate STAGED (built, not yet
+      promoted), ROLLING (being rolled out) or PROMOTED says that. Several
+      READY production deployments exist at once; one is current.
+    domain: Projects and deployments
+    properties:
+      deployment_id:  { type: string, key: true, description: "dpl_..." }
+      project_id:     string
+      url:            { type: string, description: "The deployment's own URL" }
+      target:         { type: enum, values: [production, staging, preview], description: "The API's null target is written preview" }
+      custom_environment: { type: string, description: "A custom environment's name, when used" }
+      state:          { type: enum, values: [QUEUED, INITIALIZING, BUILDING, READY, ERROR, CANCELED, BLOCKED, DELETED] }
+      ready_substate: { type: enum, values: [STAGED, ROLLING, PROMOTED], description: "For READY production deployments: whether production serves it" }
+      git_commit_sha: string
+      creator:        { type: string, description: "Personal data: who deployed" }
+      created_at:     datetime
+      ready_at:       datetime
+    relationships:
+      of_project: { to: VercelProject, cardinality: many-to-one }
+    source:
+      connection: vercel
+      tool: list_deployments
+      params: { project_id: "<VercelProject.project_id>", limit: 20 }
+    owner: eng@yourcompany.example
+    tags: [vercel, deployments]
+
+  - type: VercelCronJob
+    description: >
+      A scheduled call Vercel makes to a path of a project, declared in
+      vercel.json (crons: path and schedule). It runs only for the current
+      production deployment, as a GET to its URL plus the path, on a cron
+      schedule in UTC; preview deployments never run crons. Each run is a
+      function invocation, billed like any other.
+    domain: Projects and deployments
+    properties:
+      cron_key:   { type: string, key: true, description: "Made by the agent: project_id|path" }
+      project_id: string
+      path:       { type: string, description: "e.g. /api/cron/nightly" }
+      schedule:   { type: string, description: "A cron expression, in UTC" }
+    owner: eng@yourcompany.example
+    tags: [vercel, crons]
+
+  - type: VercelCharge
+    description: >
+      One row of Vercel's billing charges, in the FOCUS format: one SKU, one
+      day, one project (in the row's tags) and one region. charge_category
+      says what kind of row it is: usage, a purchase (the plan, seats, add-ons),
+      a credit, tax or an adjustment. billed_cost is what the team is
+      invoiced; effective_cost spreads purchases and discounts over the usage.
+      Usage covers functions (active CPU, provisioned memory, invocations),
+      the CDN (data transfer, origin transfer, requests), ISR reads and writes,
+      image optimisation, runtime cache, blob storage and builds. Service names
+      change (Edge Requests became CDN Requests in September 2026) while
+      sku_id stays: group by sku_id. Rows with no project are team-level.
+    domain: Cost
+    properties:
+      charge_key:          { type: string, key: true, description: "Made by the agent: charge_period_start|sku_id|sku_price_id|project_id|region_id" }
+      charge_period_start: { type: datetime, description: "The day, UTC" }
+      charge_period_end:   datetime
+      charge_category:     { type: enum, values: [Usage, Purchase, Tax, Credit, Adjustment] }
+      billed_cost:         { type: number, description: "Invoiced, in billing_currency" }
+      effective_cost:      { type: number, description: "With purchases and discounts spread over usage" }
+      billing_currency:    string
+      service_name:        { type: string, description: "A display name; it can change" }
+      service_category:    string
+      sku_id:              { type: string, description: "Stable; group by it" }
+      sku_price_id:        string
+      consumed_quantity:   number
+      consumed_unit:       string
+      pricing_quantity:    number
+      pricing_unit:        string
+      region_id:           string
+      sub_account_id:      { type: string, description: "The team" }
+      project_id:          { type: string, description: "Tags.ProjectId; null for team-level charges" }
+      project_name:        { type: string, description: "Tags.ProjectName" }
+      tags:                json
+    relationships:
+      for_project: { to: VercelProject, cardinality: many-to-one }
+    source:
+      connection: vercel
+      tool: list_billing_charges
+      params: { from: "YYYY-MM-DD", to: "YYYY-MM-DD", api: "GET /v1/billing/charges?from=&to=&teamId=" }
+    owner: finance@yourcompany.example
+    tags: [vercel, costs]
+
+  - type: VercelCostShare
+    description: >
+      Made by the agent, never stored: one tenant's share of one project's
+      cost for one month, and how it was worked out, passed inline to validate
+      vercel_quote_tenant_share before it is quoted. Vercel's charges stop at
+      the project, so the driver comes from the app's own data: requests or
+      function time per tenant from its logs or analytics, requests per
+      tenant hostname from an observability query, active users per tenant.
+      A share is a rule's split, not a bill.
+    domain: Cost
+    properties:
+      share_key:      { type: string, key: true, description: "Made by the agent: month|project_id|service|tenant" }
+      month:          { type: string, description: "YYYY-MM of the cost being split" }
+      driver_month:   { type: string, description: "YYYY-MM the driver was measured over" }
+      project_id:     string
+      service_name:   { type: string, description: "Which cost is split: functions, CDN, builds, or the whole project" }
+      tenant:         string
+      driver:         { type: enum, values: [requests, function_cpu, invocations, data_transfer, active_users, even_split, other] }
+      driver_source:  { type: enum, values: [app_logs, product_analytics, app_database, observability_query, none] }
+      driver_value:   number
+      driver_total:   { type: number, description: "Everyone's driver, the part matched to no tenant included" }
+      share_pct:      { type: number, description: "0 to 1" }
+      cost_to_split:  { type: number, description: "Usage charges of the project for the month" }
+      allocated_cost: number
+      rule_agreed_by: { type: string, description: "Who agreed this way of splitting; empty until someone has" }
+    owner: finance@yourcompany.example
+    tags: [vercel, costs, allocation]

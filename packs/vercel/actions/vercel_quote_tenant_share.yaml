@@ -1,0 +1,12 @@
+action: vercel_quote_tenant_share
+description: >
+  A read-out guard, not a write. Call it before quoting a tenant's share of a
+  project's Vercel cost: pass the share as a VercelCostShare row. It blocks a
+  split nobody agreed, a driver from nowhere, a driver from another month
+  and a share that is not a part of a whole, and explains builds and even
+  splits.
+inputs:
+  share: VercelCostShare
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, allocation]

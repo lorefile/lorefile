@@ -1,0 +1,11 @@
+action: vercel_check_deployment
+description: >
+  A read-out guard, not a write. Call it before saying a change is live in
+  production, or that production behaves a certain way. It warns about
+  previews and deployments that are not READY, and says when a READY one is
+  not yet promoted.
+inputs:
+  deployment: VercelDeployment
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, deployments]

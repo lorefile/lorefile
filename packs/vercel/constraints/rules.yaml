@@ -1,0 +1,118 @@
+constraints:
+  # Conditions for saying what production runs.
+  - id: VC-001
+    name: A preview is not what users see
+    applies_to: vercel_check_deployment
+    rule: deployment.target == "production"
+    severity: warn
+    rationale: >
+      A preview or staging deployment has its own URL and its own environment
+      variables, and runs no crons. Its behaviour is not production's.
+    owner: eng@yourcompany.example
+    tags: [deployments]
+
+  - id: VC-002
+    name: Only a READY deployment serves anything
+    applies_to: vercel_check_deployment
+    rule: deployment.state == "READY"
+    severity: warn
+    rationale: Queued, building, failed, cancelled, blocked and deleted deployments serve nothing; production stays on the previous one.
+    owner: eng@yourcompany.example
+    tags: [deployments]
+
+  - id: VC-003
+    name: READY is not yet live
+    applies_to: vercel_check_deployment
+    rule: deployment.ready_substate == null || deployment.ready_substate == "PROMOTED"
+    severity: info
+    rationale: >
+      STAGED means it built but production still serves another deployment;
+      ROLLING means traffic is moving to it. Say "deployed and live" only for
+      PROMOTED.
+    owner: eng@yourcompany.example
+    tags: [deployments]
+
+  # Conditions for counting a charge as a project's usage.
+  - id: VC-010
+    name: Plan fees, credits, tax and adjustments are not usage
+    applies_to: vercel_count_cost
+    rule: charge.charge_category == "Usage"
+    severity: block
+    rationale: >
+      The plan, seats and add-ons are purchases; credits and adjustments
+      correct the bill; tax is the government's. None is what a project used.
+      They belong in the team's total, never in a project's or a tenant's
+      usage cost.
+    owner: finance@yourcompany.example
+    tags: [costs]
+
+  - id: VC-011
+    name: No project, so a team-level charge
+    applies_to: vercel_count_cost
+    rule: charge.project_id != null && charge.project_id != ""
+    severity: info
+    rationale: Some charges belong to the team, not a project. Report them on their own line; never spread them silently.
+    owner: finance@yourcompany.example
+    tags: [costs]
+
+  # Conditions for quoting a tenant's share.
+  - id: VC-020
+    name: A split nobody agreed is a guess
+    applies_to: vercel_quote_tenant_share
+    rule: share.rule_agreed_by != null && share.rule_agreed_by != ""
+    severity: block
+    rationale: >
+      Requests, function time and active users each split a project's cost
+      differently. Until someone who answers for the number agreed which one,
+      a tenant's share is one analyst's choice. Record who agreed it.
+    owner: finance@yourcompany.example
+    tags: [allocation]
+
+  - id: VC-021
+    name: Vercel does not know your tenants
+    applies_to: vercel_quote_tenant_share
+    rule: share.driver_source != "none" || share.driver == "even_split"
+    severity: block
+    rationale: >
+      Vercel's usage stops at the project; no charge row names a tenant. The
+      driver has to come from the app's own logs, analytics or database (or
+      an observability query by tenant hostname). A share with no driver
+      source is an even split; call it one.
+    owner: finance@yourcompany.example
+    tags: [allocation]
+
+  - id: VC-022
+    name: The driver covers the cost's month
+    applies_to: vercel_quote_tenant_share
+    rule: share.driver_month == share.month
+    severity: block
+    rationale: Split a month's cost by the same month's driver; another month shifts cost between tenants whose use changed.
+    owner: finance@yourcompany.example
+    tags: [allocation, time]
+
+  - id: VC-023
+    name: A share is a part of a whole
+    applies_to: vercel_quote_tenant_share
+    rule: share.driver_total > 0 && share.share_pct >= 0 && share.share_pct <= 1
+    severity: block
+    rationale: driver_total includes traffic matched to no tenant (bots, health checks, the marketing site); a share outside 0 to 1 is an error in the working.
+    owner: finance@yourcompany.example
+    tags: [allocation]
+
+  - id: VC-024
+    name: Builds serve every tenant
+    applies_to: vercel_quote_tenant_share
+    rule: share.service_name != "Builds"
+    severity: info
+    rationale: A build of a multi-tenant app is the same for every tenant and scales with deploys, not with any tenant's use. It is overhead; splitting it by traffic charges busy tenants for engineering.
+    owner: finance@yourcompany.example
+    tags: [allocation]
+
+  - id: VC-025
+    name: An even split says nothing about use
+    applies_to: vercel_quote_tenant_share
+    rule: share.driver != "even_split"
+    severity: info
+    rationale: Dividing by the number of tenants is a policy, not a measurement. Quote it as one.
+    owner: finance@yourcompany.example
+    tags: [allocation]
