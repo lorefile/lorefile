@@ -75,12 +75,12 @@ params:
     default: null
   excluded_order_tags:
     description: >
-      The order tags whose orders are not marketing revenue, written as the
-      revenue filters' list: lower case, each in single quotes, separated by
-      commas ('wholesale', 'staff'). null leaves no order out. A client space
-      fills it; who decided it goes in the ClientSettings row. The Fivetran
-      and Airbyte packs' tag rules hold the same list.
-    default: "null"
+      The order tags whose orders are not marketing revenue, as a plain list
+      separated by commas (wholesale, staff), lower case; empty leaves no
+      order out. A client space fills it; who decided it goes in the
+      ClientSettings row. The Fivetran and Airbyte packs' tag rules hold the
+      same list. The revenue recipes quote each tag when they write the query.
+    default: ""
   qualified_stage:
     description: For lead generation, the CRM stage that counts as a qualified lead, as agreed with the client. A client space fills it.
     default: "<the agreed qualified stage>"

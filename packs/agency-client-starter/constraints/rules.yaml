@@ -31,7 +31,7 @@ constraints:
     name: A left-out tag says who decided it
     applies_to: ClientSettings
     rule: >-
-      "{{excluded_order_tags}}" in ["null", ""] || (excluded_tags_decided_by != null && excluded_tags_decided_by != "")
+      "{{excluded_order_tags}}" == "" || (excluded_tags_decided_by != null && excluded_tags_decided_by != "")
     severity: warn
     rationale: >
       Leaving orders out of revenue is a decision the client makes. Without who
