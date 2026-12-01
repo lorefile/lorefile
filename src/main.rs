@@ -88,6 +88,12 @@ enum Cmd {
         /// space) and warn (W143) for each that finds rows breaking it.
         #[arg(long)]
         rows: bool,
+        /// Only what is about this area (or a sub-area of it): `--area Billing`.
+        #[arg(long)]
+        area: Option<String>,
+        /// Only what is in files under this path: `--path types/billing`.
+        #[arg(long)]
+        path: Option<String>,
     },
     /// Print the compact Markdown summary agents load into their context.
     Summary,
@@ -651,17 +657,23 @@ fn main() -> Result<()> {
     let (ont, report) = (&loaded.ont, &loaded.report);
 
     match cli.cmd {
-        Cmd::Validate { all, layout, rows } => {
+        Cmd::Validate { all, layout, rows, area, path } => {
             let mut shown = with_layout(ont, report, layout);
             if rows {
                 shown.diags.extend(validate::rows_report(ont, &DataLayer::new(ont)));
             }
+            // narrowed to an area or a path: what drafters landing at once each look at
+            let narrowed = area.is_some() || path.is_some();
+            if narrowed {
+                shown.diags.retain(|d| validate::diag_in(ont, d, area.as_deref(), path.as_deref()));
+            }
+            let ok = if narrowed { shown.ok() } else { report.ok() };
             if cli.json {
-                print_json(&json!({ "ok": report.ok(), "space": space_id, "stats": ont.stats(), "diagnostics": shown.diags }));
+                print_json(&json!({ "ok": ok, "space": space_id, "stats": ont.stats(), "diagnostics": shown.diags }));
             } else {
                 print_report(ont, &shown, all);
             }
-            if !report.ok() {
+            if !ok {
                 std::process::exit(1);
             }
         }
