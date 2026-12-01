@@ -473,6 +473,9 @@ pub fn describe(ont: &Ontology, s: &SourceDef) -> Json {
     let mut j = safe_json(s);
     j["source_kind"] = json!(s.kind);
     j["kind"] = json!("source");
+    if let Some(w) = not_live_words(s) {
+        j["status_words"] = json!(w);
+    }
     j["reach"] = json!(reach(s));
     let h = holds(ont, s);
     j["reviewed"] = reviewed(ont, &h);
@@ -574,10 +577,29 @@ pub fn placeholders(ont: &Ontology) -> Vec<(String, (&'static str, String), Stri
     out
 }
 
+/// A source's `status:` words (0.4.0 item 12): live (absent is live), planned, proposed.
+pub const SOURCE_STATUS: [&str; 3] = ["live", "planned", "proposed"];
+
+/// "planned" or "proposed" when the source doesn't exist yet; `None` when it is live.
+pub fn not_live(s: &SourceDef) -> Option<String> {
+    let st = s.status.as_deref().map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty())?;
+    (st != "live").then_some(st)
+}
+
+/// The sentence every binding on a source that doesn't exist yet carries.
+pub fn not_live_words(s: &SourceDef) -> Option<String> {
+    not_live(s).map(|st| format!("This system doesn't exist yet (`{}` is {}): the binding says where the rows will be, and nothing can be read from it", s.connection, st))
+}
+
 pub fn warnings(ont: &Ontology) -> Vec<(&'static str, String, String, String)> {
     let mut out = Vec::new();
     for s in ont.sources.values() {
         let mut w = |code: &'static str, msg: String| out.push((code, s.file.clone(), s.connection.clone(), msg));
+        if let Some(st) = s.status.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+            if !SOURCE_STATUS.contains(&st.to_ascii_lowercase().as_str()) {
+                w("W129", format!("source `{}`: status `{}` is not one of live, planned, proposed; it is kept as written", s.connection, st));
+            }
+        }
         if let Some(a) = s.authority.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
             match authority_of(a) {
                 Some((k, _)) if k != a => w("W129", format!("source `{}`: write authority `{}` as `{}`", s.connection, a, k)),

@@ -211,6 +211,10 @@ pub struct Property {
     /// A standard identity for this field (absolute, or `prefix:local`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iri: Option<String>,
+    /// Who may see this field's values (format 4): public, internal, restricted or personal, as a
+    /// source's `sensitivity:` but for one field (an email in a table of otherwise plain rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitivity: Option<String>,
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
@@ -355,6 +359,10 @@ pub struct TypeDef {
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
+    /// Fields this entity must never carry (format 4): `[subject, body, snippet]` on a pointer to a
+    /// thread. Declaring one is an error (E034), and a row passed with one is refused by a check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbidden: Vec<String>,
     /// Approved exceptions to a rule for one row of this entity (format 4): unlike a skip, which
     /// turns a rule off for every row an action takes, a waiver lets one row through one rule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -673,6 +681,11 @@ pub struct SourceDef {
     /// How long it keeps rows, in words: `90 days`, `7 years`, `until the flight closes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<String>,
+    /// Whether the system exists yet: `live` (absent is live), `planned` (decided, being built) or
+    /// `proposed` (an idea). Every binding on a source that isn't live says so (0.4.0 item 12). Not
+    /// a format change: an older Lorefile reads it as a plain setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
@@ -709,6 +722,10 @@ pub struct GlossaryTerm {
     pub term: String,
     /// The canonical type, relationship, or action this word refers to.
     pub means: String,
+    /// Where the word means this (format 4): an area, or a pack's prefix. One word may mean one
+    /// thing in each, and W117 stays quiet about it.
+    #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     #[serde(default)]
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

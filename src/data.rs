@@ -875,8 +875,23 @@ impl<'a> DataLayer<'a> {
         crate::learn::is_from_user(&src.kind).then(|| crate::learn::hint(&t.name, &b.table))
     }
 
-    /// Where the rows live, plus a live row count when readable here.
+    /// Where the rows live, plus a live row count when readable here; a binding on a system that
+    /// doesn't exist yet (its source says `status: planned` or `proposed`) says so first.
     pub fn where_is(&self, type_name: &str) -> Result<Json> {
+        let mut j = self.where_is_inner(type_name)?;
+        let t = self.ont.type_(type_name).ok_or_else(|| anyhow!("unknown type {}", type_name))?;
+        let base = t.rows_of.as_ref().filter(|_| t.is_where_kind()).and_then(|b| self.ont.types.get(b)).unwrap_or(t);
+        if let Some(s) = base.source.as_ref().and_then(|b| self.ont.sources.get(&b.connection)) {
+            if let (Some(st), Some(words)) = (crate::sources::not_live(s), crate::sources::not_live_words(s)) {
+                j["system_status"] = json!(st);
+                let hint = j["hint"].as_str().map(|h| format!("{}. {}", words, h)).unwrap_or_else(|| words.clone());
+                j["hint"] = json!(hint);
+            }
+        }
+        Ok(j)
+    }
+
+    fn where_is_inner(&self, type_name: &str) -> Result<Json> {
         let t = self.ont.type_(type_name).ok_or_else(|| anyhow!("unknown type {}", type_name))?;
         let mut j = json!({ "type": t.name, "key": t.key_property() });
         // a kind that picks its parent's rows: where those are, and which to keep

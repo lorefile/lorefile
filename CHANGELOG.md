@@ -50,6 +50,12 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - **`params:`** fill `{{name}}` in every file; a base declares them (description, values, default) and a space using it fills them. A variant whose `when` the params rule out is left out, and `describe` says so. W148 for a param nobody filled or a value the base doesn't allow.
 - **`lorefile new <name> --from <space> --param k=v`** makes a client space in one command.
 
+### Smaller additions
+
+- **A source that doesn't exist yet**: `status: planned` or `proposed` on a source, said by `where_is` and `describe` on every binding that uses it (W129 for another word). No format change.
+- **A word scoped to an area**: `{ term: trial, means: Offer, in: Sales }` beside `{ term: trial, means: Engagement, in: Delivery }` is no longer W117.
+- **Field sensitivity and forbidden fields**: `sensitivity:` on a field (shown by `describe`), and `forbidden: [subject, body]` on an entity: declaring one is E034, and a row passed with one is refused.
+
 ## 0.3.3 (2026-12-01, merged to `main`, not published: it ships inside 0.3.4)
 
 - **The entity page opens on About**, where its numbers, rules, actions and words meet ([README](README.md#the-page-screen-by-screen)): where it sits and where its rows live, its fields and links in one line each, the metrics that count it, the guardrails on it, its parents and its links (each with its verb) and the conditions for one step on the actions that take it, each action with what it takes, how many rules stop it or warn, who signs off and Try it, the words people use for it, and the proposals waiting that touch it. Every row opens the thing's own page; `describe` and `list(kind="word", about=…)` give agents the same. The Guardrails tab is gone (its rows are on About); Notes keeps the area, owner, source and IRI.

@@ -300,6 +300,16 @@ pub fn validate(ont: &Ontology) -> Report {
             if p.kind == "enum" && p.values.is_empty() {
                 r.warn_on("W105", &t.file, ("entity", &t.name), format!("`{}.{}` is an enum with no `values`", t.name, pn));
             }
+            // W129: a field's sensitivity is one of the four words (format 4, item 10)
+            if let Some(sv) = p.sensitivity.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+                if crate::sources::sensitivity_of(sv).is_none() {
+                    r.warn_on("W129", &t.file, ("entity", &t.name), format!("`{}.{}`: sensitivity `{}` is not one of public, internal, restricted, personal", t.name, pn, sv));
+                }
+            }
+            // E034: a field the entity says it must never carry
+            if t.forbidden.iter().any(|f| f.eq_ignore_ascii_case(pn)) {
+                r.err_on("E034", &t.file, ("entity", &t.name), format!("`{}.{}` is in {}'s `forbidden:` list: it must never be one of its fields", t.name, pn, t.name));
+            }
             // W137: a field named by a word CEL keeps for itself can't be read by its bare name (B3d)
             if rules::RESERVED.contains(&pn.as_str()) {
                 r.warn_on("W137", &t.file, ("entity", &t.name), format!("`{}.{}`: `{}` is a word the rule language keeps for itself, so a rule can't read it by its bare name; write `self.{}` (or `{}.{}`), or rename the field", t.name, pn, pn, pn, crate::ontology::snake(&t.name), pn));
@@ -1590,6 +1600,10 @@ fn said_twice(ont: &Ontology, r: &mut Report) {
     for (i, g) in ont.glossary.iter().enumerate() {
         let folded = g.term.to_ascii_lowercase();
         for h in same_word[&folded].iter().filter(|&&j| j > i).map(|&j| &ont.glossary[j]) {
+            // one meaning per area or pack (format 4, item 11): `in:` keeps them apart
+            if g.scope.is_some() && h.scope.is_some() && g.scope != h.scope {
+                continue;
+            }
             if g.means != h.means {
                 // both files, when the two meanings are written in two (B3g)
                 let (fg, fh) = (g.file_or_default(), h.file_or_default());

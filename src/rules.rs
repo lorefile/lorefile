@@ -954,6 +954,10 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
         };
         match v {
             Json::Object(o) => {
+                // a field the entity must never carry (format 4, item 10): refused, never read
+                if let Some(f) = t.forbidden.iter().find(|f| o.keys().any(|k| k.eq_ignore_ascii_case(f))) {
+                    return Err(anyhow!("`{}` carries `{}`, which {} must never carry (its `forbidden:` list): pass the row without it", input, f, t.name));
+                }
                 let mut rec: Record = o.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                 let key = key_of(&rec, t);
                 let checked_as = checked_kinds(ont, &declared.name, said.as_deref(), &rec, input, notes);

@@ -833,3 +833,56 @@ fn item3_lorefile_new_makes_a_client_space_in_one_command() {
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["new", "gamma", "--from", "client-base", "--param", "colour=blue", "--dir"]).arg(&sp.0).output().unwrap();
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("colour"), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+// ---------------- items 10, 11 and 12: sensitivity, scoped words, a source that doesn't exist yet ----------------
+
+fn tracker() -> Space {
+    Space::new(
+        "small",
+        &[
+            ("ontology.yaml", "name: tracker\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/tracker.yaml", "connection: tracker\nkind: google_sheets\nstatus: proposed\ndescription: The delivery tracker we mean to build.\n"),
+            ("sources/odd.yaml", "connection: odd\nkind: bigquery\nstatus: sometime\ndescription: A source with an unknown status.\n"),
+            ("types/thread.yaml", "type: EmailPointer\ndescription: A pointer to a thread, never its text.\nforbidden: [subject, body, snippet]\nproperties:\n  thread_id: { type: string, key: true, description: The thread's id. }\n  saved_by: { type: string, description: Who saved it., sensitivity: personal }\nsource: { connection: tracker, table: pointers, key: thread_id }\n"),
+            ("types/engagement.yaml", "type: Engagement\ndescription: Running work.\nproperties:\n  engagement_id: { type: string, key: true, description: The id. }\n"),
+            ("types/offer.yaml", "type: Offer\ndescription: Priced work.\nproperties:\n  offer_id: { type: string, key: true, description: The id. }\n"),
+            ("glossary.yaml", "terms:\n  - { term: trial, means: Offer, in: Sales, description: When priced. }\n  - { term: trial, means: Engagement, in: Delivery, description: When running. }\n"),
+            ("actions/save.yaml", "action: save_pointer\ndescription: Save a pointer.\ninputs: { pointer: EmailPointer }\n"),
+        ],
+    )
+}
+
+#[test]
+fn item12_a_proposed_source_is_said_on_every_binding() {
+    let sp = tracker();
+    let w = cli(&sp.0, &["where", "EmailPointer"]);
+    assert_eq!(w["system_status"], "proposed", "{}", w);
+    assert!(w["hint"].as_str().unwrap().starts_with("This system doesn't exist yet"), "{}", w);
+    let ds = diags(&sp.0);
+    assert!(coded(&ds, "W129").iter().any(|m| m.contains("status `sometime`")), "{:?}", ds);
+    assert!(cli(&sp.0, &["describe", "tracker"])["status_words"].as_str().unwrap_or("").contains("doesn't exist yet"));
+}
+
+#[test]
+fn item11_a_word_may_mean_one_thing_per_area() {
+    let sp = tracker();
+    assert!(coded(&diags(&sp.0), "W117").is_empty(), "{:?}", diags(&sp.0));
+    sp.write("glossary.yaml", "terms:\n  - { term: trial, means: Offer, description: When priced. }\n  - { term: trial, means: Engagement, description: When running. }\n");
+    assert_eq!(coded(&diags(&sp.0), "W117").len(), 1);
+}
+
+#[test]
+fn item10_forbidden_fields_and_field_sensitivity() {
+    let sp = tracker();
+    let d = cli(&sp.0, &["describe", "EmailPointer"]);
+    assert_eq!(d["forbidden"], json!(["subject", "body", "snippet"]), "{}", d);
+    let saved_by = d["properties"].as_array().unwrap().iter().find(|p| p["name"] == "saved_by").unwrap().clone();
+    assert_eq!(saved_by["sensitivity"], "personal");
+    // a row that carries a forbidden field is refused
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["check", "save_pointer", r#"pointer={"thread_id":"t1","subject":"Re: revenue"}"#, "--json", "--no-examples", "--dir"]).arg(&sp.0).output().unwrap();
+    let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(all.contains("must never carry") && all.contains("subject"), "{}", all);
+    // declaring one is an error
+    sp.write("types/thread.yaml", "type: EmailPointer\ndescription: A pointer.\nforbidden: [subject]\nproperties:\n  thread_id: { type: string, key: true, description: The id. }\n  subject: { type: string, description: Oops. }\n");
+    assert!(coded(&diags(&sp.0), "E034").iter().any(|m| m.contains("EmailPointer.subject")));
+}
