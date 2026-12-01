@@ -22,7 +22,7 @@ lorefile new acme --from pack:agency-client-starter --dir clients \
   --param store_dataset=acme_shopify \
   --param reporting_currency=USD --param reporting_time_zone=America/New_York \
   --param contribution_margin_pct=0.38 \
-  --param "excluded_order_tags='wholesale', 'staff'"
+  --param "excluded_order_tags=wholesale, staff"
 ```
 
 1. That writes `clients/acme/ontology.yaml`, which `uses:` this pack and fills its params. Nothing is copied, so an update to the pack reaches the client. The variants that don't match `business_model` and `connector_tool` are left out (`describe` lists them as not here). A param you leave out keeps its default: the currency and the time zone stay empty and the margin null, and the guards refuse until you fill them.

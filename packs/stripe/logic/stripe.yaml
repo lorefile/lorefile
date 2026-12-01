@@ -21,7 +21,7 @@ metrics:
     source:
       connection: stripe
       tool: stripe_api_read
-      params: { path: "/v1/subscriptions", status: active, limit: 100, expand: ["data.items.data.price", "data.discounts"] }
+      params: { path: "/v1/subscriptions", status: all, limit: 100, expand: ["data.items.data.price", "data.discounts"] }
       filter: status in ('active', 'past_due'), livemode true, recurring licensed prices; one kind of subscription when the account holds several (metadata)
       measure: sum over items of unit_amount x quantity normalised to a month, less discounts, divided by the currency's minor-unit factor, per currency
     grain: snapshot (as of the moment it is read), per currency
@@ -123,7 +123,7 @@ metrics:
     source:
       connection: stripe
       tool: stripe_api_read
-      params: { path: "/v1/subscriptions", status: active, limit: 100, expand: ["data.items.data.price"] }
+      params: { path: "/v1/subscriptions", status: all, limit: 100, expand: ["data.items.data.price"] }
       filter: status in ('active', 'trialing', 'past_due') and cancel_at_period_end = false
       measure: per subscription, current_period_end and the preview invoice's amount_due
     grain: per subscription

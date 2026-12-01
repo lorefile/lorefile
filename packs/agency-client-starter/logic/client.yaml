@@ -18,7 +18,7 @@ metrics:
         source:
           connection: client_warehouse
           table: "the store's orders copy, as client_revenue reads it for {{connector_tool}}"
-          filter: not test, not cancelled, not deleted, paid, no tag in ({{excluded_order_tags}}) (as client_revenue writes it)
+          filter: not test, not cancelled, not deleted, paid, no tag among the left-out tags ({{excluded_order_tags}}; none when empty) (as client_revenue writes it)
           measure: count distinct order id, by day in the reporting time zone
         time: { field: processed_at, of: Order, zone: "{{reporting_time_zone}}" }
         unit: orders
@@ -29,7 +29,7 @@ metrics:
         source:
           connection: client_warehouse
           table: "the store's orders copy in {{store_dataset}}, plus the client's store-sales feed"
-          filter: not test, not cancelled, all sales channels (online and point of sale), no tag in ({{excluded_order_tags}})
+          filter: not test, not cancelled, all sales channels (online and point of sale), no tag among the left-out tags ({{excluded_order_tags}}; none when empty)
           measure: count of orders (online) plus store transactions, by day
         unit: orders
         basis: transactional
@@ -77,7 +77,7 @@ metrics:
         source:
           connection: client_warehouse
           table: "{{store_dataset}}.{{airbyte_stream_prefix}}orders"
-          filter: "deleted_at is null and not test and cancelled_at is null and not exists (select 1 from unnest(split(coalesce(tags, ''), ',')) tag where lower(trim(tag)) in ({{excluded_order_tags}}))"
+          filter: "deleted_at is null and not test and cancelled_at is null and not exists (select 1 from unnest(split(coalesce(tags, ''), ',')) tag where lower(trim(tag)) in (<each left-out tag, lower case, in single quotes: {{excluded_order_tags}}; drop this clause when empty>))"
           measure: "sum(total_price), by date(processed_at, '{{reporting_time_zone}}'), over each id's latest record"
         time: { field: processed_at, of: Order, zone: "{{reporting_time_zone}}" }
         unit: { currency_from: currency }
@@ -88,7 +88,7 @@ metrics:
         source:
           connection: client_warehouse
           table: "{{store_dataset}}.order"
-          filter: "not _fivetran_deleted and not test and cancelled_at is null and not exists (select 1 from {{store_dataset}}.order_tag t where t.order_id = o.id and lower(trim(t.value)) in ({{excluded_order_tags}}))"
+          filter: "not _fivetran_deleted and not test and cancelled_at is null and not exists (select 1 from {{store_dataset}}.order_tag t where t.order_id = o.id and lower(trim(t.value)) in (<each left-out tag, lower case, in single quotes: {{excluded_order_tags}}; drop this clause when empty>))"
           measure: "sum(total_price), by date(processed_at, '{{reporting_time_zone}}')"
         time: { field: processed_at, of: Order, zone: "{{reporting_time_zone}}" }
         unit: { currency_from: currency }
