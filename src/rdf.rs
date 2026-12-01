@@ -605,6 +605,16 @@ pub fn export(ont: &Ontology) -> Graph {
             if let Some(sm) = &t.sample {
                 b.add(v(LF, "sample"), json_lit(&to_json(sm)));
             }
+            // format 4: who decided it, its waivers, the fields it must never carry
+            if !t.decided.is_empty() {
+                b.add(v(LF, "decided"), json_lit(&to_json(&t.decided)));
+            }
+            if !t.waivers.is_empty() {
+                b.add(v(LF, "waivers"), json_lit(&to_json(&t.waivers)));
+            }
+            if !t.forbidden.is_empty() {
+                b.add(v(LF, "forbidden"), json_lit(&to_json(&t.forbidden)));
+            }
             b.add(v(LF, "file"), lit(&t.file));
             b.add(v(LF, "order"), int(ti as i64));
             blocks.push(b);
@@ -647,6 +657,12 @@ pub fn export(ont: &Ontology) -> Graph {
                 }
                 if let Some(u) = &p.unit {
                     ps_props.push((v(LF, "unit"), lit(u)));
+                }
+                if let Some(sv) = &p.sensitivity {
+                    ps_props.push((v(LF, "sensitivity"), lit(sv)));
+                }
+                if !p.decided.is_empty() {
+                    ps_props.push((v(LF, "decided"), json_lit(&to_json(&p.decided))));
                 }
                 if let Some(set) = t.from_set.get(pn) {
                     ps_props.push((v(LF, "fieldSet"), lit(set)));
@@ -1690,7 +1706,7 @@ fn prune_properties(props: &mut Json) {
     if let Some(m) = props.as_object_mut() {
         for (_, p) in m.iter_mut() {
             if p.is_object() {
-                prune(p, &["key", "required", "description", "values", "unit", "iri"]);
+                prune(p, &["key", "required", "description", "values", "unit", "iri", "sensitivity", "decided"]);
                 if p.as_object().map(|o| o.len() == 1 && o.contains_key("type")).unwrap_or(false) {
                     *p = p["type"].clone();
                 }
@@ -2130,6 +2146,11 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             if let Some(x) = g.json(&id, &v(LF, "sample")) {
                 j["sample"] = x;
             }
+            for k in ["decided", "waivers", "forbidden"] {
+                if let Some(x) = g.json(&id, &v(LF, k)) {
+                    j[k] = x;
+                }
+            }
         } else {
             let mut parents: Vec<String> = g.iris(&id, &v(RDFS, "subClassOf")).into_iter().filter(|p| !reserved(p) && p != &v(OWL, "Thing")).collect();
             parents.sort();
@@ -2230,6 +2251,12 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
                 let mut f = json!({ "type": kind, "key": g.flag(&ps, &v(LF, "key")), "required": g.int(&ps, &v(SH, "minCount")).unwrap_or(0) >= 1, "description": desc, "values": values });
                 if let Some(u) = g.text(&ps, &v(LF, "unit")) {
                     f["unit"] = json!(u);
+                }
+                if let Some(sv) = g.text(&ps, &v(LF, "sensitivity")) {
+                    f["sensitivity"] = json!(sv);
+                }
+                if let Some(d) = g.json(&ps, &v(LF, "decided")) {
+                    f["decided"] = d;
                 }
                 if path != iri::derive(&ns, &Key::Field(ename.clone(), fname.clone()), &[]) {
                     f["iri"] = json!(path);
