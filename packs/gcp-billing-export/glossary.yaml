@@ -1,0 +1,55 @@
+terms:
+  - term: billing export
+    means: GcpBillingLine
+    description: Cloud Billing's export of billing lines to a BigQuery dataset you choose.
+  - term: detailed export
+    means: GcpResourceLine
+    description: The resource-level billing export, with resource.name; the same costs cut finer.
+  - term: invoice month
+    means: GcpBillingLine
+    description: invoice.month, YYYYMM; the invoice a line is billed on. Differs from the usage month at month end.
+  - term: usage month
+    means: GcpBillingLine
+    description: The month the usage happened, from usage_start_time.
+  - term: GCP credit
+    means: GcpBillingLine
+    description: A negative amount in a line's credits list (free tier, committed or sustained use discount, promotion).
+  - term: committed use discount
+    means: GcpBillingLine
+    description: A credit for committed spend or resources; type COMMITTED_USAGE_DISCOUNT or COMMITTED_USAGE_DISCOUNT_DOLLAR_BASE.
+  - term: CUD
+    means: GcpBillingLine
+    description: Committed use discount.
+  - term: sustained use discount
+    means: GcpBillingLine
+    description: A credit Compute Engine applies automatically for running all month.
+  - term: cost type
+    means: GcpBillingLine
+    description: regular (usage), tax, adjustment or rounding_error.
+  - term: GCP SKU
+    means: GcpBillingLine
+    description: One priced unit of a service (sku.description, e.g. Analysis); not a product SKU.
+  - term: GCP project
+    means: GcpBillingLine
+    description: project.id on a line; null for account-level charges.
+  - term: GCP label
+    means: GcpBillingLine
+    description: A key-value pair on a resource, in labels; covers usage only after it was set.
+  - term: on-demand pricing
+    means: GcpBigQueryJob
+    description: BigQuery queries billed by bytes billed.
+  - term: BigQuery reservation
+    means: GcpBigQueryJob
+    description: Capacity (Editions) pricing; queries bill slot time, not bytes.
+  - term: bytes billed
+    means: GcpBigQueryJob
+    description: total_bytes_billed, the on-demand query billing basis.
+  - term: slot
+    means: GcpBigQueryJob
+    description: A unit of BigQuery compute; total_slot_ms is the driver under reservations.
+  - term: cost allocation
+    means: GcpCostShare
+    description: Splitting a shared cost across tenants by an agreed driver.
+  - term: allocation driver
+    means: GcpCostShare
+    description: The measure a shared cost is split in proportion to (bytes, slots, storage, a label).

@@ -1,0 +1,41 @@
+# Always true of a billing line: what its cost column does and does not include.
+constraints:
+  - id: GCP-001
+    name: Cost is gross; credits are negative amounts beside it
+    applies_to: GcpBillingLine
+    rule: credits == null || size(credits) == 0
+    severity: info
+    rationale: >
+      cost is before credits. Free tier, sustained and committed use discounts,
+      promotions and negotiated discounts are in the credits list, each a
+      negative amount. Net cost is cost plus the sum of credit amounts
+      (SUM(cost) + SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) c), 0))).
+      A sum of cost alone overstates the bill; a promotion credit ends when
+      the promotion does, so next year's cost is not this year's net.
+    owner: finance@yourcompany.example
+    tags: [costs]
+
+  - id: GCP-002
+    name: Billed on another month's invoice
+    applies_to: GcpBillingLine
+    rule: usage_month == null || usage_month == invoice_month
+    severity: info
+    rationale: >
+      invoice_month is the invoice the line is billed on. Usage in the last
+      hours of a month, and corrections of earlier months, land on a later
+      invoice. Sum by invoice_month to match the invoice, by usage time to
+      match the work done; the two differ every month end. Say which.
+    owner: finance@yourcompany.example
+    tags: [costs, time]
+
+  - id: GCP-003
+    name: Billed in another currency
+    applies_to: GcpBillingLine
+    rule: currency == "USD"
+    severity: info
+    rationale: >
+      cost is in the billing account's currency. Lines from two billing
+      accounts in different currencies are not added until converted:
+      cost / currency_conversion_rate is US dollars at the rate Google used.
+    owner: finance@yourcompany.example
+    tags: [costs, currency]

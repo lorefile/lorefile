@@ -1,0 +1,173 @@
+types:
+  - type: GcpBillingLine
+    description: >
+      One row of the standard billing export: the cost of one SKU of one
+      service in one project (or none) and one location, over a usage window
+      of about an hour, as Google knew it at export_time. cost is gross, in the
+      billing account's currency; credits is a list of amounts beside it,
+      each negative (free tier, sustained and committed use discounts,
+      promotions, other discounts), so the net cost is cost plus the sum of
+      credit amounts. cost_type says what kind of line it is: regular is
+      usage; tax, adjustment (a correction, often of an earlier month) and
+      rounding_error are lines on the invoice that are not usage of anything.
+      invoice.month (YYYYMM) is the invoice the line is billed on; it follows
+      the usage month except at month end and for late corrections, so a
+      month's usage and a month's invoice are two different sums. Usage times
+      are UTC timestamps; invoice months follow Pacific time. Rows keep
+      arriving for days after the usage, and a correction arrives as a new
+      row, never an edit. No column, or set of columns, is a row key. Labels
+      are the key-value pairs set on resources; they cover usage only from the
+      time they were set, so older costs show up unlabelled. Nested and
+      repeated columns are flattened here: service.description is
+      service_description, and so on.
+    domain: Billing export
+    properties:
+      line_key:                { type: string, key: true, description: "Made by the agent: there is no row key. FARM_FINGERPRINT(TO_JSON_STRING(t)) over the whole row, export_time included, names a row; never de-duplicate on it, since two identical rows can both be real charges" }
+      billing_account_id:      string
+      service_id:              { type: string, description: "service.id" }
+      service_description:     { type: string, description: "service.description, e.g. BigQuery, Cloud Storage, Compute Engine" }
+      sku_id:                  { type: string, description: "sku.id" }
+      sku_description:         { type: string, description: "sku.description, e.g. Analysis, Active Logical Storage" }
+      usage_start_time:        { type: datetime, description: "UTC" }
+      usage_end_time:          { type: datetime, description: "UTC" }
+      usage_month:             { type: string, description: "Filled in by the agent: YYYYMM of usage_start_time in Pacific time, to compare with invoice_month" }
+      project_id:              { type: string, description: "project.id; null for account-level charges (support, some subscriptions, tax)" }
+      project_number:          { type: string, description: "project.number" }
+      project_name:            { type: string, description: "project.name" }
+      project_labels:          { type: json, description: "project.labels: labels on the project, as [{key, value}]" }
+      labels:                  { type: json, description: "Labels on the resource, as [{key, value}]; UNNEST to filter" }
+      system_labels:           { type: json, description: "Labels Google sets, e.g. machine spec" }
+      location_region:         { type: string, description: "location.region; null for global services" }
+      location_zone:           string
+      location_country:        string
+      export_time:             { type: datetime, description: "When Google wrote the row; later rows for the same usage arrive with later times" }
+      cost:                    { type: number, description: "Gross, in `currency`, before credits" }
+      currency:                { type: string, description: "The billing account's currency" }
+      currency_conversion_rate: { type: number, description: "US dollars to `currency` at the time; cost / rate is US dollars" }
+      usage_amount:            { type: number, description: "usage.amount, in usage_unit" }
+      usage_unit:              { type: string, description: "usage.unit, e.g. bytes, seconds, requests" }
+      usage_amount_in_pricing_units: number
+      usage_pricing_unit:      { type: string, description: "usage.pricing_unit, e.g. tebibyte, hour" }
+      credits:                 { type: json, description: "Repeated [{name, amount, full_name, id, type}]; each amount is negative" }
+      invoice_month:           { type: string, description: "invoice.month, YYYYMM: the invoice this line is billed on" }
+      cost_type:               { type: enum, values: [regular, tax, adjustment, rounding_error] }
+      adjustment_info:         { type: json, description: "For adjustments: {id, description, mode, type}" }
+      cost_at_list:            { type: number, description: "At list price, before negotiated pricing" }
+      transaction_type:        { type: string, description: "GOOGLE, or a third-party (Marketplace) seller type" }
+      seller_name:             { type: string, description: "Marketplace seller, for third-party lines" }
+    source:
+      connection: gcp_billing_export
+      table: gcp_billing_export_v1_<ACCOUNT>
+      columns:
+        service_id: service.id
+        service_description: service.description
+        sku_id: sku.id
+        sku_description: sku.description
+        project_id: project.id
+        project_number: project.number
+        project_name: project.name
+        project_labels: project.labels
+        location_region: location.region
+        location_zone: location.zone
+        location_country: location.country
+        usage_amount: usage.amount
+        usage_unit: usage.unit
+        usage_amount_in_pricing_units: usage.amount_in_pricing_units
+        usage_pricing_unit: usage.pricing_unit
+        invoice_month: invoice.month
+    owner: finance@yourcompany.example
+    tags: [gcp, billing, costs]
+
+  - type: GcpResourceLine
+    extends: GcpBillingLine
+    description: >
+      A row of the detailed (resource-level) export: the same costs as the
+      standard export, cut finer, with the resource each one came from (a
+      bucket, an instance, a dataset) and the price applied. It is the only
+      place a bucket or an instance can be matched to a tenant by its name.
+      Its rows are the standard export's costs split by resource: use one
+      table or the other, never both in one sum.
+    domain: Billing export
+    properties:
+      resource_name:        { type: string, description: "resource.name, e.g. a bucket or instance name, as the service reports it" }
+      resource_global_name: { type: string, description: "resource.global_name, e.g. //storage.googleapis.com/projects/_/buckets/<name>" }
+      price_effective_price: { type: number, description: "price.effective_price per pricing unit" }
+      price_unit:           { type: string, description: "price.unit" }
+      price_tier_start_amount: { type: number, description: "price.tier_start_amount: tiered SKUs change price with volume" }
+    source:
+      connection: gcp_billing_export
+      table: gcp_billing_export_resource_v1_<ACCOUNT>
+      columns:
+        resource_name: resource.name
+        resource_global_name: resource.global_name
+        price_effective_price: price.effective_price
+        price_unit: price.unit
+        price_tier_start_amount: price.tier_start_amount
+    owner: finance@yourcompany.example
+    tags: [gcp, billing, costs]   # TODO verify: the price.* columns of the detailed export
+
+  - type: GcpBigQueryJob
+    description: >
+      One BigQuery job from INFORMATION_SCHEMA.JOBS_BY_PROJECT: a query, load,
+      copy or extract, with the bytes it billed, the slot time it used and the
+      tables it read. Under on-demand pricing a query is billed by
+      total_bytes_billed (with a 10 MB minimum per table read), so bytes are a
+      fair driver for splitting the Analysis cost. Under a reservation
+      (reservation_id set; capacity or Editions pricing) bytes are not billed
+      and slot time is the driver. Cached queries bill nothing. A script's
+      parent job (statement_type SCRIPT) repeats the bytes of its child jobs:
+      count the children, not both.
+    domain: BigQuery jobs
+    properties:
+      job_id:                { type: string, key: true }
+      project_id:            { type: string, description: "The project that ran, and paid for, the job" }
+      user_email:            { type: string, description: "Personal data: a person or a service account" }
+      creation_time:         { type: datetime, description: "UTC" }
+      job_type:              { type: enum, values: [QUERY, LOAD, COPY, EXTRACT] }
+      statement_type:        { type: string, description: "SELECT, INSERT, MERGE, SCRIPT, ...; SCRIPT parents repeat their children's bytes" }
+      parent_job_id:         { type: string, description: "Set on a script's child jobs" }
+      total_bytes_billed:    { type: integer, description: "On-demand billing basis; 0 for cached results and under reservations" }
+      total_bytes_processed: integer
+      total_slot_ms:         { type: integer, description: "Slot milliseconds: the driver under reservations" }
+      cache_hit:             boolean
+      reservation_id:        { type: string, description: "Set when the job ran on a reservation (capacity pricing)" }
+      referenced_tables:     { type: json, description: "[{project_id, dataset_id, table_id}] it read; a dataset per tenant makes this the tenant driver" }
+      labels:                { type: json, description: "Job labels, when the app sets them (a tenant label makes the split exact)" }
+      state:                 string
+      error_result:          json
+    source:
+      connection: bigquery_jobs
+      table: "`region-<REGION>`.INFORMATION_SCHEMA.JOBS_BY_PROJECT"
+    owner: data@yourcompany.example
+    tags: [gcp, bigquery, costs]
+
+  - type: GcpCostShare
+    description: >
+      Made by the agent, never stored: one tenant's share of one shared cost
+      for one month, and how it was worked out, passed inline to validate
+      gcp_quote_cost_share before the share is quoted. A shared cost is one no
+      line names a tenant on: a project's BigQuery Analysis cost, a bucket
+      holding several tenants, a cluster. The driver is the measure the share
+      is proportional to: bytes billed by the tenant's queries, slot time,
+      storage bytes, a label, a resource-name convention. Whatever the driver,
+      a share is a rule's split, not a bill: it is quoted with its driver and
+      never added to costs a line names directly.
+    domain: Allocation
+    properties:
+      share_key:       { type: string, key: true, description: "Made by the agent: invoice_month|service|sku|tenant" }
+      invoice_month:   { type: string, description: "YYYYMM of the cost being split" }
+      driver_month:    { type: string, description: "YYYYMM the driver was measured over" }
+      service_description: string
+      sku_description: string
+      tenant:          { type: string, description: "Whom the share is for: a dataset, a label value, a customer id" }
+      driver:          { type: enum, values: [bytes_billed, slot_ms, storage_bytes, label, resource_name, even_split, other] }
+      pricing_model:   { type: enum, values: [on_demand, reservation, not_bigquery], description: "For BigQuery: how the project's queries are billed" }
+      excludes_script_parents: { type: boolean, description: "For bytes or slots: script parent jobs were left out, so children are not counted twice" }
+      driver_value:    { type: number, description: "The tenant's amount of the driver" }
+      driver_total:    { type: number, description: "Everyone's amount of the driver, the unattributed part included" }
+      share_pct:       { type: number, description: "driver_value / driver_total, 0 to 1" }
+      cost_to_split:   { type: number, description: "Net cost of the shared lines (regular only, credits applied), billing currency" }
+      allocated_cost:  { type: number, description: "cost_to_split x share_pct" }
+      rule_agreed_by:  { type: string, description: "Who agreed this way of splitting; empty until someone has" }
+    owner: finance@yourcompany.example
+    tags: [gcp, costs, allocation]

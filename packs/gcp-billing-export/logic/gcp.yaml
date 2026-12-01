@@ -1,0 +1,121 @@
+# What the billing export's numbers mean. Every recipe is BigQuery SQL against
+# the export the agent reads with its own connector.
+#
+# Basis. Line costs are transactional: Google's own record of what it billed.
+# A tenant's share of a shared cost is allocated: a rule's split, not a bill.
+# The format has no word for that yet, so gcp_cost_share carries no `basis:`
+# and says it in words and in a `basis-allocated` tag. Never add a share to
+# costs a line names directly.
+metrics:
+  - metric: gcp_usage_cost
+    description: >
+      Net cost of usage: regular lines only, cost plus credits, by service,
+      SKU, project or label, for a month. Two variants for the two months a
+      line has: the invoice it is billed on, and when the usage happened.
+      Validate doubtful lines with gcp_count_usage_cost.
+    variants:
+      - when: month_by == "invoice"
+        description: By invoice.month (YYYYMM); matches the invoice's usage lines.
+        source:
+          connection: gcp_billing_export
+          table: gcp_billing_export_v1_<ACCOUNT>
+          filter: cost_type = 'regular' and invoice.month = '<YYYYMM>'
+          measure: "sum(cost) + sum(ifnull((select sum(c.amount) from unnest(credits) c), 0)), by service.description, project.id"
+        basis: transactional
+      - when: month_by == "usage"
+        description: By the month of usage_start_time in Pacific time; matches the work done, and keeps growing for a few days after month end.
+        source:
+          connection: gcp_billing_export
+          table: gcp_billing_export_v1_<ACCOUNT>
+          filter: "cost_type = 'regular' and usage_start_time >= timestamp('<YYYY-MM-01>', 'America/Los_Angeles') and usage_start_time < timestamp('<next month>-01', 'America/Los_Angeles')"
+          measure: "sum(cost) + sum(ifnull((select sum(c.amount) from unnest(credits) c), 0)), by service.description, project.id"
+        basis: transactional
+    grain: month x service x project (or SKU, or label value), in the billing account's currency
+    owner: finance@yourcompany.example
+    caveats: >
+      The two variants never agree at month end; say which month you mean. A
+      month read by usage time is not final for several days, and corrections
+      can arrive later as adjustment lines. Tax, adjustments and rounding are
+      left out on purpose (gcp_invoice_total has them). Billing accounts in
+      different currencies are converted before adding (cost /
+      currency_conversion_rate is US dollars). The detailed export holds the
+      same costs cut finer: read one table or the other.
+    tags: [gcp, costs]   # TODO verify: that invoice months follow Pacific time
+
+  - metric: gcp_invoice_total
+    description: >
+      What the invoice for a month says: every line billed on it (regular,
+      tax, adjustment, rounding error), net of credits.
+    source:
+      connection: gcp_billing_export
+      table: gcp_billing_export_v1_<ACCOUNT>
+      filter: invoice.month = '<YYYYMM>'
+      measure: "sum(cost) + sum(ifnull((select sum(c.amount) from unnest(credits) c), 0)), by cost_type"
+    grain: invoice month, in the billing account's currency
+    basis: transactional
+    owner: finance@yourcompany.example
+    caveats: >
+      Close to the invoice, not equal to it until the month has closed and
+      Google has issued it; the invoice in the Billing console is the record.
+      Adjustments here can correct earlier months' usage.
+    tags: [gcp, costs]
+
+  - metric: gcp_cost_by_label
+    description: >
+      Net usage cost by the value of one label key (team, env, tenant), with
+      the unlabelled remainder as its own row.
+    source:
+      connection: gcp_billing_export
+      table: gcp_billing_export_v1_<ACCOUNT>
+      filter: "cost_type = 'regular' and invoice.month = '<YYYYMM>'"
+      measure: "net cost (cost plus credits), by (select l.value from unnest(labels) l where l.key = '<label key>'), with null as 'unlabelled'"
+    grain: invoice month x label value
+    basis: transactional
+    owner: finance@yourcompany.example
+    caveats: >
+      A label covers usage only after it was set; many SKUs carry no resource
+      labels. Project labels (project.labels) and resource labels (labels)
+      are different lists. The unlabelled row is never dropped or spread.
+    tags: [gcp, costs, labels]
+
+  - metric: gcp_bigquery_bytes_by_dataset
+    description: >
+      Bytes billed by query jobs, by the dataset each job read: the usual
+      driver for splitting a project's on-demand BigQuery Analysis cost
+      across datasets (and so tenants, when each has a dataset). A job that
+      reads several datasets is split between them evenly.
+    source:
+      connection: bigquery_jobs
+      table: "`region-<REGION>`.INFORMATION_SCHEMA.JOBS_BY_PROJECT"
+      filter: "job_type = 'QUERY' and statement_type != 'SCRIPT' and state = 'DONE' and reservation_id is null and creation_time in the month (UTC)"
+      measure: "sum(total_bytes_billed / array_length(referenced_tables datasets)), by referenced dataset_id"
+    grain: month x dataset; bytes, not money
+    basis: transactional
+    owner: data@yourcompany.example
+    caveats: >
+      A driver, not a cost: never add it to money. Even splitting a job across
+      the datasets it read is a choice; say it. Jobs on a reservation bill
+      slots, not bytes (use total_slot_ms). Cached queries bill nothing. The
+      view keeps about 180 days. Job months are UTC; the bill's months are
+      Pacific, so the last hours of a month can sit on either side.
+    tags: [gcp, bigquery, driver]
+
+  - metric: gcp_cost_share
+    description: >
+      A tenant's share of a shared cost for a month: the net cost of the
+      shared lines times the tenant's part of the driver. Each share is
+      checked with gcp_quote_cost_share before it is quoted.
+    source:
+      connection: gcp_billing_export
+      table: gcp_billing_export_v1_<ACCOUNT>
+      filter: "cost_type = 'regular' and the shared lines (e.g. service.description = 'BigQuery' and sku.description like '%Analysis%') and invoice.month = '<YYYYMM>'"
+      measure: net cost of those lines x (tenant's driver / everyone's driver), the driver read from gcp_bigquery_bytes_by_dataset or another agreed one
+    grain: month x tenant
+    owner: finance@yourcompany.example
+    caveats: >
+      Basis: allocated (the format has no word for it yet): a rule's split,
+      not a bill. Quoted only once someone agreed the rule (GCP-020), always
+      with its driver, and never added to costs a line names directly. The
+      shares of a month add up to the shared cost only when every part of the
+      driver was matched to a tenant; report the unmatched part.
+    tags: [gcp, costs, allocation, basis-allocated]
