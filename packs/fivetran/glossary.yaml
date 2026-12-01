@@ -5,8 +5,8 @@ terms:
   - term: monthly active rows
     means: FivetranIncrementalMar
   - term: paid MAR
-    means: FivetranIncrementalMar
-    description: MAR with free_type PAID; the metric fivetran_paid_mar.
+    means: fivetran_paid_mar
+    description: MAR with free_type PAID, the part Fivetran bills.
   - term: Platform Connector
     means: FivetranIncrementalMar
     description: Fivetran's own records loaded into your warehouse (fivetran_metadata, formerly fivetran_log).

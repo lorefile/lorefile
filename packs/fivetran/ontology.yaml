@@ -1,6 +1,6 @@
 name: fivetran
 version: 0.1.0
-format: 3
+format: 4
 description: >
   What Fivetran's copies of other systems mean, and what Fivetran bills for.
   Fivetran loads each connection (one Shopify store, one ad account) into its
@@ -12,6 +12,18 @@ description: >
   to read it from the Platform Connector. Every entity starts with Fivetran,
   so the pack loads beside the Shopify pack (the system of record for the
   same orders) and the Airbyte pack (the same orders, another shape).
+params:
+  shopify_schema:
+    description: >
+      The schema (a dataset, in BigQuery) your Shopify connection loads into,
+      named once when the connection was set up (often shopify). Fills the
+      Shopify copy's tables and the revenue metric's SQL.
+    default: your_shopify_schema
+  shop_time_zone:
+    description: >
+      The shop's time zone, an IANA name such as America/New_York (Shopify's
+      store setting): Shopify's reports cut days in it, and so does the
+      revenue metric. No default: set it, or the metric's days have no zone.
 domains:
   - name: Connections
     description: The pipelines Fivetran runs, where they land, and how fresh they are.
