@@ -18,13 +18,21 @@ constraints:
   - id: GCP-002
     name: Billed on another month's invoice
     applies_to: GcpBillingLine
-    rule: usage_month == null || usage_month == invoice_month
+    # The usage month is usage_start_time's year and month in Pacific time,
+    # as YYYYMM (getMonth counts from 0), compared with invoice_month.
+    rule: >-
+      usage_start_time == null || invoice_month == null ||
+      int(invoice_month) == timestamp(usage_start_time).getFullYear("America/Los_Angeles") * 100
+      + timestamp(usage_start_time).getMonth("America/Los_Angeles") + 1
     severity: info
     rationale: >
       invoice_month is the invoice the line is billed on. Usage in the last
       hours of a month lands on the next invoice, and adjustments (and their
-      tax) carry the month they were issued, not the month they correct. Sum by invoice_month to match the invoice, by usage time to
-      match the work done; the two differ every month end. Say which.
+      tax) carry the month they were issued, not the month they correct. Sum
+      by invoice_month to match the invoice, by usage time to match the work
+      done; the two differ every month end. Say which. The rule reads the
+      usage month from usage_start_time in Pacific time, so the agent no
+      longer works it out.
     owner: finance@yourcompany.example
     tags: [costs, time]
 

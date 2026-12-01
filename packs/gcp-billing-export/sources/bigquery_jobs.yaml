@@ -3,11 +3,11 @@ kind: bigquery
 description: >
   BigQuery's own job history, INFORMATION_SCHEMA.JOBS_BY_PROJECT (or JOBS),
   read per region: `region-us`.INFORMATION_SCHEMA.JOBS_BY_PROJECT for jobs in
-  the US multi-region. One row per job with the bytes it billed, the slot time
-  it used and the tables it read. It keeps about 180 days. It is the driver
-  for splitting a project's BigQuery query cost across the datasets, and so
-  the tenants, whose queries ran it. Needs the jobs list permission on each
-  project.
+  the US multi-region (the param `bigquery_region` in ontology.yaml names
+  yours). One row per job with the bytes it billed, the slot time it used and
+  the tables it read. It keeps about 180 days. It is the driver for splitting
+  a project's BigQuery query cost across the datasets, and so the tenants,
+  whose queries ran it. Needs the jobs list permission on each project.
 owner: Data platform team
 authority: system_of_record
 sensitivity: internal
