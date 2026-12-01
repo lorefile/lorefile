@@ -1,11 +1,16 @@
 action: stripe_refund_charge
 description: >
   Return money on a charge, in full or in part. The agent describes the refund
-  as a StripeRefund row (charge, amount in minor units, reason). The operation
-  it leads to is the function stripe_create_refund.
+  as a StripeRefund row (charge, amount in minor units, reason).
 inputs:
   charge: StripeCharge
   refund: StripeRefund
+does:
+  function: stripe_create_refund
+  with:
+    charge_id: "{{charge.charge_id}}"
+    amount: "{{refund.amount}}"
+    reason: "{{refund.reason}}"
 requires_approval_from: Support lead up to the charge amount for requested_by_customer; Finance for fraudulent, duplicate or anything on an invoice already reported
 side_effects: >
   Creates a refund on the stripe MCP server. Money returns through the original

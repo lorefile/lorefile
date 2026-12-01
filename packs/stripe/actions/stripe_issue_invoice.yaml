@@ -3,13 +3,17 @@ description: >
   Bill a customer for something outside its subscription: a service month, a
   set-up fee, a pilot. The agent describes the draft invoice (collection
   method, and days_until_due when it is sent for payment) and one item; with
-  several items, validate once per item. The operation it leads to is the
-  function stripe_create_and_send_invoice: create the draft, add each item
-  naming the draft, finalise, then send. Amounts are minor units.
+  several items, validate once per item. Amounts are minor units.
 inputs:
   customer: StripeCustomer
   invoice: StripeInvoice
   item: StripeInvoiceItem
+does:
+  function: stripe_create_and_send_invoice
+  with:
+    customer_id: "{{customer.customer_id}}"
+    collection_method: "{{invoice.collection_method}}"
+    days_until_due: "{{invoice.days_until_due}}"
 requires_approval_from: Finance
 side_effects: >
   Creates and finalises an invoice on the stripe MCP server. Finalising gives it

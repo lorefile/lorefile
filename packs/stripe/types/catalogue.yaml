@@ -11,8 +11,8 @@ types:
     domain: Customers and catalogue
     properties:
       customer_id:            { type: string, key: true, description: "cus_..." }
-      email:                  { type: string, description: "Personal data" }
-      name:                   { type: string, description: "Personal data or a company name" }
+      email:                  { type: string, sensitivity: personal, description: "Personal data" }
+      name:                   { type: string, sensitivity: personal, description: "A person's name, or a company name" }
       currency:               { type: string, description: "ISO code, lower case; set by the customer's first invoice or subscription" }
       balance:                { type: integer, description: "Credit balance in minor units; negative is credit the customer has" }
       delinquent:             { type: boolean, description: "True while one of its invoices is past due" }

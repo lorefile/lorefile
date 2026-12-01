@@ -1,22 +1,24 @@
-# Words people say about Stripe. A word can only mean an entity, a link or an
-# action today, so MRR, next bill and AR point at the entity their metric reads
-# (stripe_mrr, stripe_next_bill, stripe_ar_overdue in logic/stripe.yaml).
+# Words people say about Stripe. MRR, ARR, next bill and overdue AR mean their
+# metrics (logic/stripe.yaml), so describe("MRR") answers with stripe_mrr.
 terms:
   - term: MRR
-    means: StripeSubscriptionItem
-    description: Monthly recurring revenue; the metric stripe_mrr, built item by item from live subscriptions. Contracted, not billed.
+    means: stripe_mrr
+    description: Monthly recurring revenue, built item by item from live subscriptions (StripeSubscriptionItem). Contracted, not billed.
   - term: ARR
-    means: StripeSubscriptionItem
+    means: stripe_mrr
     description: MRR times 12. Contracted, not billed.
   - term: next bill
-    means: StripeSubscription
-    description: The date and amount of a subscription's next invoice; the metric stripe_next_bill.
+    means: stripe_next_bill
+    description: The date and amount of a subscription's next invoice, from Stripe's own preview. Scheduled, not billed.
   - term: accounts receivable
     means: StripeInvoice
-    description: amount_remaining on open invoices; overdue is the metric stripe_ar_overdue.
+    description: amount_remaining on open invoices; its overdue part is the metric stripe_ar_overdue ("overdue AR").
   - term: AR
     means: StripeInvoice
     description: Accounts receivable.
+  - term: overdue AR
+    means: stripe_ar_overdue
+    description: amount_remaining on open invoices past their due date.
   - term: dunning
     means: StripeInvoice
     description: Retrying a failed renewal payment and emailing the customer; attempt_count and next_payment_attempt.
