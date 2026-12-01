@@ -23,8 +23,7 @@ types:
       setup_state:          { type: enum, values: [connected, incomplete, broken], description: "From the REST API" }
       sync_state:           { type: enum, values: [scheduled, syncing, paused, rescheduled], description: "From the REST API: status.sync_state" }
       is_historical_sync:   { type: boolean, description: "True while the first (free) sync is running" }
-      succeeded_at:         { type: datetime, description: "Last successful sync, from the REST API" }
-      hours_since_success:  { type: number, description: "Filled in by the agent: hours from succeeded_at to now" }
+      succeeded_at:         { type: datetime, description: "Last successful sync, from the REST API; FT-032 reads its age against now()" }
       signed_up:            datetime
     relationships:
       loads_into: { to: FivetranDestination, cardinality: many-to-one }
@@ -88,15 +87,15 @@ types:
   - type: FivetranShopifyOrder
     description: >
       A Shopify order as Fivetran copies it: the `order` table of the
-      connection's schema (<schema>.order; quote the name, `order` is a SQL
-      word). It is the same order as the Shopify pack's Order, a sync behind:
-      Shopify is the record. Its tags are not on this row: Fivetran splits
-      them into <schema>.order_tag, one row per tag, so leaving out orders
-      with a tag is an anti-join, and joining the tags in with a plain JOIN
-      repeats an order once per tag. A row deleted in Shopify stays, with
-      _fivetran_deleted true. Fivetran has two Shopify schemas (legacy and
-      GraphQL, the default for accounts made since August 2025); column names
-      differ between them for money fields.
+      connection's schema (the param shopify_schema; quote the name, `order`
+      is a SQL word). It is the same order as the Shopify pack's Order, a
+      sync behind: Shopify is the record. Its tags are not on this row:
+      Fivetran splits them into the schema's order_tag table, one row per
+      tag, so leaving out orders with a tag is an anti-join, and joining the
+      tags in with a plain JOIN repeats an order once per tag. A row deleted
+      in Shopify stays, with _fivetran_deleted true. Fivetran has two
+      Shopify schemas (legacy and GraphQL, the default for accounts made
+      since August 2025); column names differ between them for money fields.
     domain: Shopify copy
     properties:
       id:                 { type: string, key: true, description: "Shopify's numeric order id" }
@@ -110,24 +109,23 @@ types:
       total_price:        { type: number, description: "Shop currency" }   # TODO verify: the money column names in the GraphQL schema
       source_name:        string
       customer_id:        string
-      tag_values:         { type: json, description: "Filled in by the agent: the `value` of every order_tag row for this order, e.g. [\"vip\", \"wholesale\"]; [] when it has none" }
       _fivetran_deleted:  { type: boolean, description: "True when the order was deleted in Shopify" }
       _fivetran_synced:   { type: datetime, description: "When Fivetran last wrote this row" }
     relationships:
-      tagged:  { to: FivetranShopifyOrderTag, cardinality: one-to-many }
+      tagged:  { to: FivetranShopifyOrderTag, cardinality: one-to-many, via: order_id, description: "The order's order_tag rows; FT-010 reads them, passed with the order under `tagged`" }
     source:
       connection: fivetran_warehouse
-      table: "<schema>.order"
+      table: "{{shopify_schema}}.order"
     owner: data@yourcompany.example
     tags: [fivetran, shopify, copy]
 
   - type: FivetranShopifyOrderTag
     description: >
-      One tag on one Shopify order, from <schema>.order_tag: the order, the
-      tag's position and its text. An order with three tags has three rows,
-      so filter orders with EXISTS or NOT EXISTS on this table, never a JOIN,
-      which repeats each order once per tag. Compare tags case-insensitively
-      and trimmed: Shopify keeps what staff typed.
+      One tag on one Shopify order, from the schema's order_tag table: the
+      order, the tag's position and its text. An order with three tags has
+      three rows, so filter orders with EXISTS or NOT EXISTS on this table,
+      never a JOIN, which repeats each order once per tag. Compare tags
+      case-insensitively and trimmed: Shopify keeps what staff typed.
     domain: Shopify copy
     properties:
       order_tag_key:    { type: string, key: true, description: "Made by the agent: order_id|index (the table's key is the pair)" }
@@ -136,10 +134,10 @@ types:
       value:            { type: string, description: "The tag as typed in Shopify" }
       _fivetran_synced: datetime
     relationships:
-      on_order: { to: FivetranShopifyOrder, cardinality: many-to-one }
+      on_order: { to: FivetranShopifyOrder, cardinality: many-to-one, via: order_id }
     source:
       connection: fivetran_warehouse
-      table: "<schema>.order_tag"
+      table: "{{shopify_schema}}.order_tag"
     owner: data@yourcompany.example
     tags: [fivetran, shopify, copy]
 

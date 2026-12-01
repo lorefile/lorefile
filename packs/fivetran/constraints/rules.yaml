@@ -34,29 +34,20 @@ constraints:
   - id: FT-010
     name: Orders with a left-out tag are not counted
     applies_to: fivetran_count_shopify_order
-    rule: "!tag_rule.excluded_tags.exists(t, order.tag_values != null && order.tag_values.exists(v, string(v).matches('(?i)^\\\\s*' + t + '\\\\s*$')))"
+    rule: "!tag_rule.excluded_tags.exists(t, exists(rows(order, 'FivetranShopifyOrder.tagged'), g, string(g.value).matches('(?i)^\\\\s*' + t + '\\\\s*$')))"
     severity: block
     rationale: >
       The business decided these orders are not marketing revenue
       (FivetranShopifyTagRule says who and where). In Fivetran's copy the tags
-      are rows of order_tag, so in SQL the rule is
-      `NOT EXISTS (SELECT 1 FROM <schema>.order_tag t WHERE t.order_id = o.id
-      AND LOWER(TRIM(t.value)) IN (<left-out tags>))`. Never a JOIN: an order
-      with three tags would count three times.
+      are rows of order_tag, so the rule reads the order's linked order_tag
+      rows: pass them with the order, as a list under `tagged` (an empty list
+      when it has none). Without them the check can't answer, since the order
+      row has no tags. In SQL the rule is `NOT EXISTS (SELECT 1 FROM
+      <schema>.order_tag t WHERE t.order_id = o.id AND LOWER(TRIM(t.value)) IN
+      (<left-out tags>))`. Never a JOIN: an order with three tags would count
+      three times.
     owner: data@yourcompany.example
     tags: [revenue, tags]
-
-  - id: FT-011
-    name: The order's tags were read
-    applies_to: fivetran_count_shopify_order
-    rule: order.tag_values != null
-    severity: warn
-    rationale: >
-      The order row has no tags; they are in order_tag. Without reading them
-      (an empty list when there are none), FT-010 cannot tell a wholesale
-      order from any other.
-    owner: data@yourcompany.example
-    tags: [tags]
 
   # Conditions for counting MAR as billed.
   - id: FT-020
@@ -105,11 +96,11 @@ constraints:
   - id: FT-032
     name: The copy is more than two syncs behind
     applies_to: fivetran_check_freshness
-    rule: connection.hours_since_success == null || connection.sync_frequency == null || connection.hours_since_success * 60 <= 2 * connection.sync_frequency
+    rule: connection.succeeded_at == null || connection.sync_frequency == null || (now() - connection.succeeded_at).getMinutes() <= 2 * connection.sync_frequency
     severity: warn
     rationale: >
-      The last successful sync is older than two intervals: syncs are failing
-      or delayed. Today's and yesterday's numbers from the copy undercount;
-      read the source system for them.
+      The last successful sync (succeeded_at, against now) is older than two
+      intervals: syncs are failing or delayed. Today's and yesterday's
+      numbers from the copy undercount; read the source system for them.
     owner: data@yourcompany.example
     tags: [copy, time]

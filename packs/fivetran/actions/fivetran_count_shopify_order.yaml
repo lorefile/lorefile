@@ -1,10 +1,11 @@
 action: fivetran_count_shopify_order
 description: >
   A read-out guard, not a write. Call it before counting an order from
-  Fivetran's Shopify copy in revenue or orders. Pass the order (with the
-  values of its order_tag rows in tag_values) and the tag rule by its key
-  (tag_rule=default). It blocks deleted, test and cancelled orders and orders
-  with a left-out tag.
+  Fivetran's Shopify copy in revenue or orders. Pass the order, with its
+  order_tag rows as a list under `tagged` ([] when it has none), and the tag
+  rule by its key (tag_rule=default). It blocks deleted, test and cancelled
+  orders and orders with a left-out tag; without the tag rows it can't
+  answer.
 inputs:
   order: FivetranShopifyOrder
   tag_rule: FivetranShopifyTagRule

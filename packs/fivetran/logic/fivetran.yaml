@@ -11,17 +11,19 @@ metrics:
       table: incremental_mar
       filter: free_type = 'PAID'
       measure: sum(incremental_rows), by connection_name, destination_id and date_trunc(measured_date, month)
-    grain: UTC month x connection x destination; rows, not money
+    grain: UTC month x connection x destination
+    time: { field: measured_date, of: FivetranIncrementalMar, zone: UTC }
+    unit: MAR
     basis: transactional
     owner: data@yourcompany.example
     caveats: >
-      Unit: MAR (rows). Never added to Airbyte credits or GB, or to money.
+      Rows, not money: never added to Airbyte credits or GB, or to money.
       Each connection is priced on its own MAR by volume tiers (since March
       2025), with a minimum charge per connection (since 2026), so cost is not
       MAR times one rate: read it from Fivetran's usage page or invoice. A
       month is UTC. The same store loaded into two destinations is counted
       twice.
-    tags: [fivetran, usage, unit-mar]
+    tags: [fivetran, usage]
 
   - metric: fivetran_shopify_revenue
     description: >
@@ -31,10 +33,12 @@ metrics:
       fivetran_count_shopify_order.
     source:
       connection: fivetran_warehouse
-      table: "<schema>.order"
-      filter: "not o._fivetran_deleted and not o.test and o.cancelled_at is null and not exists (select 1 from <schema>.order_tag t where t.order_id = o.id and lower(trim(t.value)) in (<left-out tags, lower case>))"
-      measure: "sum(total_price), by date(processed_at, '<shop time zone>')"
-    grain: day (the shop's time zone), shop currency
+      table: "{{shopify_schema}}.order"
+      filter: "not o._fivetran_deleted and not o.test and o.cancelled_at is null and not exists (select 1 from {{shopify_schema}}.order_tag t where t.order_id = o.id and lower(trim(t.value)) in (<left-out tags, lower case>))"
+      measure: "sum(total_price), by date(processed_at, '{{shop_time_zone}}')"
+    grain: day
+    time: { field: processed_at, of: FivetranShopifyOrder, zone: "{{shop_time_zone}}" }
+    unit: { currency_from: currency }
     basis: transactional
     owner: data@yourcompany.example
     caveats: >

@@ -5,10 +5,10 @@ Fivetran copies Shopify, ad platforms and databases into your warehouse, and an 
 ## What it adds
 
 - **Meaning for the copies and the bill.** FivetranConnection and FivetranDestination (the pipelines, from the Platform Connector, with the REST API's sync state), FivetranIncrementalMar (MAR per table per day, with `free_type` and `sync_type`), FivetranShopifyOrder and FivetranShopifyOrderTag (Shopify's `order` and `order_tag` tables as Fivetran lands them), FivetranShopifyTagRule (which tags this business leaves out, who decided, where).
-- **Counting orders from the copy.** Deleted, test and cancelled orders are never counted (block). An order with a left-out tag is not counted (block), and the agent must have read its `order_tag` rows (warn): the copy's order row has no tags.
+- **Counting orders from the copy.** Deleted, test and cancelled orders are never counted (block). An order with a left-out tag is not counted (block). The copy's order row has no tags, so the check reads the order's linked `order_tag` rows, passed with it under `tagged`; without them it says it can't answer instead of passing (before format 4 the agent copied the tags into a field and a separate rule warned when it hadn't).
 - **Counting MAR.** Only PAID rows are billed (block); paid rows from a re-sync are called out (info). MAR is rows, never money: each connection is priced on its own volume tiers with a minimum, so cost comes from Fivetran's invoice.
-- **Freshness.** A paused or broken connection, or one more than two syncs behind, warns before a recent number is quoted from its copy.
-- **10 rules, three read-out guards** (`fivetran_count_shopify_order`, `fivetran_count_paid_mar`, `fivetran_check_freshness`), **two metrics** (`fivetran_paid_mar` in rows, `fivetran_shopify_revenue` with the anti-join), **one function** (`fivetran_get_connection_state`, a REST read), and a glossary.
+- **Freshness.** A paused or broken connection, or one more than two syncs behind, warns before a recent number is quoted from its copy. The rule reads the REST API's `succeeded_at` against `now()`, so the agent no longer works out an hours-since field.
+- **9 rules, three read-out guards** (`fivetran_count_shopify_order`, `fivetran_count_paid_mar`, `fivetran_check_freshness`), **two metrics** (`fivetran_paid_mar` with `unit: MAR`, booked on the UTC `measured_date`; `fivetran_shopify_revenue` with the anti-join, in each order's `currency`, by the shop's time zone), **one function** (`fivetran_get_connection_state`, a REST read), and a glossary.
 
 ## "Leave out orders tagged X": Fivetran against Airbyte
 
@@ -38,7 +38,7 @@ Next to whatever warehouse MCP server your agent already uses:
 }
 ```
 
-Replace `<schema>` in the bindings with your Shopify connection's schema, and set `WAREHOUSE_PROJECT`, or edit `sources/`.
+Set the two `params:` in `ontology.yaml`: `shopify_schema` (your Shopify connection's schema; it fills the bindings and the revenue SQL) and `shop_time_zone`. Then set `WAREHOUSE_PROJECT`, or edit `sources/`.
 
 ## Three questions, and what the agent does
 
@@ -47,9 +47,9 @@ Replace `<schema>` in the bindings with your Shopify connection's schema, and se
 ```
 fivetran-ontology  describe("fivetran_shopify_revenue")   → not deleted, not test, not cancelled, NOT EXISTS a left-out tag
 warehouse          SELECT ... FROM shopify.`order` o WHERE ... AND NOT EXISTS (SELECT 1 FROM shopify.order_tag t ...)
-fivetran-ontology  validate("fivetran_count_shopify_order", {order: {..., tag_values: ["VIP", "Wholesale"]}, tag_rule: "default"})
+fivetran-ontology  validate("fivetran_count_shopify_order", {order: {..., tagged: [{value: "VIP"}, {value: "Wholesale"}]}, tag_rule: "default"})
                    → FAIL FT-010 on a wholesale order
-fivetran-ontology  validate("fivetran_check_freshness", {connection: {..., hours_since_success: 3, sync_frequency: 360}})  → ok
+fivetran-ontology  validate("fivetran_check_freshness", {connection: {..., succeeded_at: "<3 hours ago>", sync_frequency: 360}})  → ok
 ```
 
 **"Which connection costs us the most?"**
