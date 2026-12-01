@@ -116,11 +116,14 @@ constraints:
   - id: AB-031
     name: The copy is more than two syncs behind
     applies_to: airbyte_check_freshness
-    rule: connection.hours_since_success == null || connection.expected_hours_between_syncs == null || connection.hours_since_success <= 2 * connection.expected_hours_between_syncs
+    rule: "connection.expected_hours_between_syncs == null || exists(rows(connection, 'AirbyteConnection.ran'), j, j.job_type == 'sync' && j.status == 'succeeded' && j.last_updated_at != null && (now() - j.last_updated_at).getMinutes() <= 120 * connection.expected_hours_between_syncs)"
     severity: warn
     rationale: >
-      The last succeeded sync is older than two scheduled intervals: syncs are
+      No sync job succeeded within two scheduled intervals of now: syncs are
       failing. Recent days in the copy undercount; read the source for them.
+      The rule reads the connection's sync jobs: pass them with the
+      connection, as a list under `ran` (the latest succeeded sync is
+      enough); without them the check can't answer.
     owner: data@yourcompany.example
     tags: [copy, time]
 

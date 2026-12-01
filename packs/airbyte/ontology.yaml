@@ -1,6 +1,6 @@
 name: airbyte
 version: 0.1.0
-format: 3
+format: 4
 description: >
   What Airbyte's copies of other systems mean, and what Airbyte bills for.
   Airbyte syncs each connection (a source into a destination) on a schedule
@@ -13,6 +13,22 @@ description: >
   first sync included), and how fresh a copy is. Every entity starts with
   Airbyte, so the pack loads beside the Shopify pack (the record) and the
   Fivetran pack (the same orders, another shape).
+params:
+  shopify_dataset:
+    description: >
+      The dataset (the connection's namespace) your Shopify connection writes
+      to. Fills the Shopify copy's table and the revenue metric.
+    default: your_shopify_dataset
+  stream_prefix:
+    description: >
+      The stream prefix your Shopify connection puts in front of every table
+      name (raw_ makes raw_orders); set it to empty text when there is none.
+    default: raw_
+  shop_time_zone:
+    description: >
+      The shop's time zone, an IANA name such as America/New_York (Shopify's
+      store setting): Shopify's reports cut days in it, and so does the
+      revenue metric. No default: set it, or the metric's days have no zone.
 domains:
   - name: Connections
     description: Workspaces, sources, destinations, the connections between them, and their sync jobs.

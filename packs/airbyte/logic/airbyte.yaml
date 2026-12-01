@@ -5,23 +5,42 @@ metrics:
     description: >
       Billed volume per connection and month: rows synced for API and custom
       sources, gigabytes for database and file sources, summed over sync jobs.
-      Validate doubtful jobs with airbyte_count_sync_volume.
-    source:
-      connection: airbyte
-      tool: list_connection_sync_jobs
-      params: { connection_id: "<AirbyteConnection.connection_id>", job_type: sync }
-      filter: job_type = sync, by the month of start_time (UTC)
-      measure: sum(rows_synced) for row-billed sources, sum(bytes_synced) / 1e9 for GB-billed sources, by connection and month
-    grain: UTC month x connection; rows or GB, not money
-    basis: transactional
+      The source's billing_unit picks the variant. Validate doubtful jobs
+      with airbyte_count_sync_volume.
+    variants:
+      - name: rows
+        when: billing_unit == "rows"
+        description: API and custom sources, billed by rows.
+        source:
+          connection: airbyte
+          tool: list_connection_sync_jobs
+          params: { connection_id: "<AirbyteConnection.connection_id>", job_type: sync }
+          filter: job_type = sync, by the month of start_time (UTC)
+          measure: sum(rows_synced), by connection and month
+        unit: rows
+        basis: transactional
+      - name: gb
+        when: billing_unit == "gb"
+        description: Database and file sources, billed by gigabytes of serialized records.
+        source:
+          connection: airbyte
+          tool: list_connection_sync_jobs
+          params: { connection_id: "<AirbyteConnection.connection_id>", job_type: sync }
+          filter: job_type = sync, by the month of start_time (UTC)
+          measure: sum(bytes_synced) / 1e9, by connection and month
+        unit: GB
+        basis: transactional
+    grain: UTC month x connection
+    time: { field: start_time, of: AirbyteJob, zone: UTC }
     owner: data@yourcompany.example
     caveats: >
-      Units: rows or GB, by the source's type; never added together, to
-      Fivetran's MAR, or to money. Credits are volume times your plan's rate
-      (per million rows, per GB); capacity plans bill Data Workers instead and
-      volume says nothing about their cost. Unlike Fivetran, a connection's
-      first sync is billed. Full-refresh streams bill every row on every sync.
-    tags: [airbyte, usage, unit-rows-or-gb]
+      Rows or GB, by the source's type, never money: the two are never added
+      together, to Fivetran's MAR, or to money. Credits are volume times your
+      plan's rate (per million rows, per GB); capacity plans bill Data
+      Workers instead and volume says nothing about their cost. Unlike
+      Fivetran, a connection's first sync is billed. Full-refresh streams
+      bill every row on every sync.
+    tags: [airbyte, usage]
 
   - metric: airbyte_shopify_revenue
     description: >
@@ -31,10 +50,12 @@ metrics:
       airbyte_count_shopify_order.
     source:
       connection: airbyte_warehouse
-      table: "<dataset>.<prefix>orders"
+      table: "{{shopify_dataset}}.{{stream_prefix}}orders"
       filter: "deleted_at is null and not test and cancelled_at is null and not exists (select 1 from unnest(split(coalesce(o.tags, ''), ',')) tag where lower(trim(tag)) in (<left-out tags, lower case>))"
-      measure: "sum(total_price), by date(processed_at, '<shop time zone>'), over each id's latest record by _airbyte_extracted_at"
-    grain: day (the shop's time zone), shop currency
+      measure: "sum(total_price), by date(processed_at, '{{shop_time_zone}}'), over each id's latest record by _airbyte_extracted_at"
+    grain: day
+    time: { field: processed_at, of: AirbyteShopifyOrder, zone: "{{shop_time_zone}}" }
+    unit: { currency_from: currency }
     basis: transactional
     owner: data@yourcompany.example
     caveats: >
