@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased (0.3.4)
+## 0.3.4 (unreleased)
 
-What a space can say grows (format 4), and every check reads one way. The syntax and the reasons are in `specs/2026-12-01-0.3.4-format.md`.
+What a space can say grows (format 4), and every check reads one way. The syntax and the reasons are in `specs/2026-12-01-0.3.4-format.md`. 0.3.3 was not published on its own: everything in its section below ships in 0.3.4 too.
 
 ### Upgrading from 0.3.3 and earlier
 
@@ -112,7 +112,7 @@ Fixed after the merge, from the 0.3.3 release review (engineering, security, ont
 
 Known issues:
 
-- What agents are told still says `block`, `warn` and "informational" (`summary`, `describe`, `validate`) while the page says stops, warns and notes; the keys stay, the sentences follow in 0.3.4.
+- What agents are told still says `block`, `warn` and "informational" (`summary`, `describe`, `validate`) while the page says stops, warns and notes; the keys stay, and the sentences are not changed yet (0.3.4 leaves them as they are).
 - Needs you counts words with two meanings and fields no column feeds from the summary's diagnostics, which a large space caps at 200, so those two counts can be low there.
 - `tests/oauth_http.rs` binds ports 7150 to 7160, which collided with the reviewers' own servers; a later release moves them.
 - The page still has no automated test of its own; the first fix above is what one would have caught.
