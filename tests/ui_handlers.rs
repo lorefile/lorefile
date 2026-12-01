@@ -120,3 +120,39 @@ fn the_search_underlines_the_letters_it_matched_whatever_folding_does_to_their_l
     let got: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(got, vec!["한국 <mark class=\"hit\">Gate</mark> desk", "<mark class=\"hit\">Café</mark> gate", "İİ <mark class=\"hit\">Gate</mark>", "a 😀 <mark class=\"hit\">Gate</mark>"]);
 }
+
+/// Try it: a check the server could not run (an input left out, a value that is not what the input
+/// takes) answers `isError`; the page shows "Can't tell" with the server's sentence and no sign-off
+/// clause, never "Blocked" (it used to dress the refusal up as a failed verdict and drop the sentence).
+#[test]
+fn try_it_shows_a_check_that_could_not_run_in_the_servers_words_never_as_blocked() {
+    assert!(!PAGE.contains("rep = { verdict: 'fail'"), "a refusal must not become a failed verdict");
+    let run = page_snippet("async function runTry(name){", "ui.tryResult = { action: name, rep }; render();");
+    assert!(run.contains("if (r.isError) rep.error = true;"), "{}", run);
+    let has_node = std::process::Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    if !has_node {
+        return;
+    }
+    // verdictHtml as the page has it, with the page's helpers it calls stubbed plainly
+    let script = format!(
+        "{}\nconst ticks = (s) => esc(s);\nconst plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');\nconst icon = () => '';\nconst tag = (s) => s;\nconst sevLabel = {{}};\nconst sevTone = () => '';\n{}\nconsole.log(JSON.stringify([\n  verdictHtml({{ verdict: 'unknown', summary: 'missing input `outcome` (one of kept, won, lost)', results: [], suggestions: [], notes: [], error: true }}),\n  verdictHtml({{ verdict: 'fail', results: [{{ id: 'R-1', name: 'r', severity: 'block', passed: false, message: 'violated' }}], requires_approval_from: 'Finance' }}),\n]));\n",
+        page_snippet("const esc = (s)", "}[c]));"),
+        page_snippet("function verdictHtml(R){", "  return h;\n}"),
+    );
+    let out = std::process::Command::new("node").arg("-e").arg(&script).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let got: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(got[0].contains("Can&#39;t tell") || got[0].contains("Can't tell"), "{}", got[0]);
+    assert!(got[0].contains("missing input `outcome` (one of kept, won, lost)") && !got[0].contains("Blocked") && !got[0].contains("ign-off"), "{}", got[0]);
+    assert!(got[1].contains("Blocked") && got[1].contains("Sign-off: Finance"), "a real block still reads as one: {}", got[1]);
+}
+
+/// A hash change before the summary has loaded draws nothing (boot() renders the route once it
+/// has): `renderNav` read `O.types` from a null summary and threw.
+#[test]
+fn a_hash_change_before_the_summary_loads_draws_nothing() {
+    let on_hash = page_snippet("function onHash(", "window.addEventListener('hashchange', onHash);");
+    let guard = on_hash.find("if (!O) return;").unwrap_or_else(|| panic!("{}", on_hash));
+    let first_draw = on_hash.find("renderNav()").unwrap_or_else(|| panic!("{}", on_hash));
+    assert!(guard < first_draw, "{}", on_hash);
+}
