@@ -743,7 +743,9 @@ fn main() -> Result<()> {
             let data = DataLayer::new(ont);
             let rows = if ont.type_(&name).is_none() && !ont.relationship(&name).is_empty() { data.edges(&name)? } else { data.instances(&name)? };
             let total = rows.len();
-            let shown: Vec<_> = rows.into_iter().take(limit).collect();
+            let mut shown: Vec<_> = rows.into_iter().take(limit).collect();
+            // personal and restricted values masked, as everywhere rows are listed (format 4)
+            data::mask_rows(ont, &name, &mut shown);
             let sample = data.sample_note(&name);
             if cli.json {
                 let mut j = json!({ "type": name, "total": total, "rows": shown });

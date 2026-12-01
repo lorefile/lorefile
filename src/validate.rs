@@ -1094,6 +1094,15 @@ fn binding_checks(ont: &Ontology, r: &mut Report) {
                 r.warn_on("W149", &t.file, ("entity", &t.name), format!("{}: its binding's key names {} columns ({}) and it has {} key fields ({}): mark one field `key: true` per column", t.name, cols.len(), cols.join(", "), fields.len(), if fields.is_empty() { "none".to_string() } else { fields.join(", ") }));
             }
         }
+        // W152: an inline row holding a personal or restricted value: everyone who opens the space
+        // reads it, and exports leave it out
+        let masked = t.masked_fields();
+        if !masked.is_empty() {
+            let held: Vec<&String> = masked.iter().filter(|f| t.instances.iter().any(|row| row.iter().any(|(k, v)| k.eq_ignore_ascii_case(f) && !v.is_null()))).collect();
+            if !held.is_empty() {
+                r.warn_on("W152", &t.file, ("entity", &t.name), format!("{}'s inline rows hold values of {}, marked personal or restricted: everyone who opens the space reads them, and exports leave them out; keep such rows in a source", t.name, held.iter().map(|f| format!("`{}`", f)).collect::<Vec<_>>().join(", ")));
+            }
+        }
         if let Some(rows) = &t.rows {
             if !t.rows_are_kinds() {
                 r.warn_on("W149", &t.file, ("entity", &t.name), format!("{}: `rows: {}` is not a word Lorefile knows; `rows: kinds` says its rows are its kinds'", t.name, rows));

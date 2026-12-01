@@ -50,6 +50,10 @@ pub struct ViewInfo {
     /// Where it reads from, for `where_is`: a file path, a `read_parquet(...)` call, or `alias.schema.table`.
     pub source: String,
     pub columns: Vec<String>,
+    /// The select the view masks (format 4): a personal or restricted field shows masked through
+    /// the SQL door, and Lorefile's own reads (a check, `instances`, which masks what it lists)
+    /// read this instead. `None` when nothing is masked.
+    pub raw: Option<String>,
 }
 
 pub struct Db {
@@ -301,6 +305,22 @@ impl<'c> Builder<'c> {
         Ok((select, from))
     }
 
+    /// A view's select with each personal or restricted field's values masked (null kept null), and
+    /// the select itself for Lorefile's own reads; the select as it is when nothing is masked.
+    fn masked(&self, t: &TypeDef, select: &str) -> Result<(String, Option<String>)> {
+        let fields = t.masked_fields();
+        if fields.is_empty() {
+            return Ok((select.to_string(), None));
+        }
+        let cols = self.query_columns(select)?;
+        let hits: Vec<&String> = cols.iter().filter(|c| fields.iter().any(|f| f.eq_ignore_ascii_case(c))).collect();
+        if hits.is_empty() {
+            return Ok((select.to_string(), None));
+        }
+        let rep: Vec<String> = hits.iter().map(|c| format!("CASE WHEN {} IS NULL THEN NULL ELSE {} END AS {}", ident(c), lit(crate::data::MASKED), ident(c))).collect();
+        Ok((format!("SELECT * REPLACE ({}) FROM ({})", rep.join(", "), select), Some(select.to_string())))
+    }
+
     /// The columns a query gives, by DuckDB's `DESCRIBE`.
     fn query_columns(&self, sql: &str) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(&format!("DESCRIBE {}", sql))?;
@@ -408,7 +428,7 @@ impl<'c> Builder<'c> {
             let view = self.free_view_name(&t.name)?;
             self.exec(&format!("CREATE VIEW {} AS {}", ident(&view), parts.join(" UNION ALL BY NAME ")))?;
             let columns = self.columns_of(&view)?;
-            self.views.insert(t.name.clone(), ViewInfo { view, source: "its kinds' rows".into(), columns });
+            self.views.insert(t.name.clone(), ViewInfo { view, source: "its kinds' rows".into(), columns, raw: None });
             return Ok(());
         }
         // a kind that picks its parent's rows: a view over the parent's view, structured `where`
@@ -437,7 +457,7 @@ impl<'c> Builder<'c> {
             let view = self.free_view_name(&t.name)?;
             self.exec(&format!("CREATE VIEW {} AS SELECT * FROM {} WHERE {}", ident(&view), ident(&parent_view.0), conds.join(" AND ")))?;
             let columns = self.columns_of(&view)?;
-            self.views.insert(t.name.clone(), ViewInfo { view, source: parent_view.1, columns });
+            self.views.insert(t.name.clone(), ViewInfo { view, source: parent_view.1, columns, raw: None });
             return Ok(());
         }
         // rows are read through the sample when there is one (format 3), else the source
@@ -452,9 +472,10 @@ impl<'c> Builder<'c> {
             let b = b.clone();
             let dates: Vec<String> = t.properties.iter().filter(|(_, p)| p.normalize().kind == "date").map(|(n, _)| n.clone()).collect();
             let (select, from) = self.binding_select(&root, src, &b, &dates)?;
-            self.exec(&format!("CREATE VIEW {} AS {}", ident(&view), select))?;
+            let (shown, raw) = self.masked(t, &select)?;
+            self.exec(&format!("CREATE VIEW {} AS {}", ident(&view), shown))?;
             let columns = self.columns_of(&view)?;
-            self.views.insert(t.name.clone(), ViewInfo { view, source: from, columns });
+            self.views.insert(t.name.clone(), ViewInfo { view, source: from, columns, raw });
             return Ok(());
         }
         if t.instances.is_empty() {
@@ -481,7 +502,7 @@ impl<'c> Builder<'c> {
             cols.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", ")
         ))?;
         let columns = self.columns_of(&view)?;
-        self.views.insert(t.name.clone(), ViewInfo { view, source: format!("inline instances in {}", t.file), columns });
+        self.views.insert(t.name.clone(), ViewInfo { view, source: format!("inline instances in {}", t.file), columns, raw: None });
         Ok(())
     }
 
@@ -497,7 +518,7 @@ impl<'c> Builder<'c> {
         let (select, from) = self.select_for(&root, src, &b.table, &b.columns)?;
         self.exec(&format!("CREATE VIEW {} AS {}", ident(&view), select))?;
         let columns = self.columns_of(&view)?;
-        self.views.insert(rel.qualified(), ViewInfo { view, source: from, columns });
+        self.views.insert(rel.qualified(), ViewInfo { view, source: from, columns, raw: None });
         Ok(())
     }
 
@@ -814,7 +835,12 @@ impl Db {
     /// Up to `limit` rows of a type or relationship view.
     pub fn rows(&self, name: &str, limit: usize) -> Result<Vec<Record>> {
         let v = self.view_info(name)?;
-        Ok(self.select(&format!("SELECT * FROM {}", ident(&v.view)), limit)?.rows)
+        Ok(self.select(&format!("SELECT * FROM {}", Self::read_from(v)), limit)?.rows)
+    }
+
+    /// What Lorefile's own reads select from: the unmasked select when the view masks, else the view.
+    fn read_from(v: &ViewInfo) -> String {
+        v.raw.as_ref().map(|r| format!("({})", r)).unwrap_or_else(|| ident(&v.view))
     }
 
     /// The first row whose key column (first of `key_cols` that exists) equals `key`, case-insensitively.
@@ -822,7 +848,7 @@ impl Db {
         let v = self.view_info(name)?;
         for col in key_cols {
             let Some(actual) = v.columns.iter().find(|c| c.eq_ignore_ascii_case(col)) else { continue };
-            let sql = format!("SELECT * FROM {} WHERE lower(CAST({} AS VARCHAR)) = lower({})", ident(&v.view), ident(actual), lit(key));
+            let sql = format!("SELECT * FROM {} WHERE lower(CAST({} AS VARCHAR)) = lower({})", Self::read_from(v), ident(actual), lit(key));
             if let Some(rec) = self.select(&sql, 1)?.rows.into_iter().next() {
                 return Ok(Some(rec));
             }

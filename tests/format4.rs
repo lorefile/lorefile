@@ -1361,3 +1361,53 @@ fn item4_a_composite_key_finds_a_row_by_every_key_field() {
     let w = coded(&diags(&sp.0), "W118");
     assert!(w.iter().any(|m| m.contains("a composite key")), "{:?}", w);
 }
+
+// ---------------- item 10: sensitivity honoured ----------------
+
+#[test]
+fn item10_personal_values_are_masked_where_rows_are_listed_and_read_by_checks() {
+    let sp = Space::new(
+        "mask",
+        &[
+            ("ontology.yaml", "name: crm\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: A CRM export.\n"),
+            ("data/contacts.csv", "contact_id,email,plan\nc1,ana@example.com,pro\nc2,,free\n"),
+            ("types/contact.yaml", "type: Contact\ndescription: A person we may email.\nproperties:\n  contact_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Where to write. }\n  plan: { type: string, description: Their plan. }\nsource: { connection: files, table: contacts, key: contact_id }\n"),
+            ("constraints/c.yaml", "constraints:\n  - { id: CT-001, name: Only our own test domain, applies_to: Contact, rule: 'contact.email != null && contact.email.endsWith(\"@example.com\")', severity: block, rationale: For the test. }\n"),
+            ("actions/send.yaml", "action: email_contact\ndescription: Write to a contact.\ninputs: { contact: Contact }\n"),
+        ],
+    );
+    assert!(errors(&diags(&sp.0)).is_empty());
+    // the check reads the value itself
+    let (v, rs, _) = check(&sp.0, "email_contact", &["contact=c1"]);
+    assert_eq!(v, "pass", "{:?}", rs);
+    let (v, _, _) = check(&sp.0, "email_contact", &["contact=c2"]);
+    assert_eq!(v, "fail");
+    // what lists rows masks it, null kept null
+    let rows = cli(&sp.0, &["instances", "Contact"]);
+    let rows = rows["rows"].as_array().cloned().unwrap();
+    assert_eq!(rows.iter().find(|r| r["contact_id"] == "c1").unwrap()["email"], "•••", "{:?}", rows);
+    assert!(rows.iter().find(|r| r["contact_id"] == "c2").unwrap()["email"].is_null(), "{:?}", rows);
+    let q = cli(&sp.0, &["query", "select contact_id, email from Contact order by contact_id"]);
+    assert_eq!(q["rows"][0]["email"], "•••", "{}", q);
+    assert!(q["rows"][1]["email"].is_null(), "{}", q);
+    assert!(!q.to_string().contains("ana@example.com"), "{}", q);
+    let r = mcp(&sp.0, false, &[("instances", json!({"type": "Contact"})), ("instances", json!({"type": "Contact", "key": "c1"}))]);
+    assert!(!text(&r[0]).contains("ana@example.com") && text(&r[0]).contains("•••"), "{}", text(&r[0]));
+    assert!(!text(&r[1]).contains("ana@example.com"), "{}", text(&r[1]));
+    // inline rows with a personal value: warned, and exports leave the value out
+    sp.write("types/owner.yaml", "type: AccountOwner\ndescription: Who owns an account.\nproperties:\n  owner_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Their email. }\ninstances:\n  - { owner_id: o1, email: lee@example.com }\n");
+    let w = coded(&diags(&sp.0), "W152");
+    assert!(w.iter().any(|m| m.contains("AccountOwner") && m.contains("`email`")), "{:?}", w);
+    let out = sp.0.join("exp");
+    let ttl = sp.0.join("s.ttl");
+    for args in [vec!["export", "--ossie", "--no-examples", "--dir", sp.0.to_str().unwrap(), "--out", out.to_str().unwrap()], vec!["export", "--rdf", "--no-examples", "--dir", sp.0.to_str().unwrap(), "--out", ttl.to_str().unwrap()]] {
+        let o = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(&args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let mut all = fs::read_to_string(&ttl).unwrap();
+    for e in fs::read_dir(&out).unwrap() {
+        all.push_str(&fs::read_to_string(e.unwrap().path()).unwrap());
+    }
+    assert!(!all.contains("lee@example.com") && all.contains("o1"), "the export carries the row, not the email");
+}
