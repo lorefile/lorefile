@@ -1,0 +1,14 @@
+action: client_prepare_model_input
+description: >
+  A read-out guard, not a write. Call it once per channel before exporting
+  this client's modelling data for a model fit or a holdout design: pass the
+  settings row by its key and the channel by its name. It refuses a channel
+  nobody agreed with the client and warns when the promotion calendar is
+  missing. Nothing is changed; the export is a call the agent makes on the
+  measurement platform.
+inputs:
+  settings: ClientSettings
+  channel: ClientChannel
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, modelling]

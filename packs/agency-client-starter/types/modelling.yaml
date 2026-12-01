@@ -1,0 +1,68 @@
+types:
+  - type: ClientChannel
+    description: >
+      The channel list agreed with the client before the first model: one row
+      per channel the models and tests use, which spend feeds it, and who
+      agreed it. A taxonomy nobody agreed is the most common way a hand-over
+      goes wrong: the next analyst groups campaigns differently and gets
+      different contributions. The rows below are an EXAMPLE: replace them
+      with this client's, each with who agreed it and where.
+    domain: Modelling inputs
+    properties:
+      channel:       { type: string, key: true, description: "The channel's name in models and readouts" }
+      channel_group: { type: enum, values: [paid_social, paid_search, paid_video, ctv, affiliate, email, organic, retail_media, offline, other] }
+      feeds_from:    { type: string, description: "Which spend rows feed it, and the rule: a table and a campaign naming rule" }
+      in_model:      { type: boolean, description: "Modelled as its own spend column (false: folded into another channel or a control)" }
+      decided_by:    { type: string, description: "Who agreed this row with the client: a role on each side" }
+      decided_on:    date
+      decided_in:    { type: string, description: "Where: an email thread, a call, a document" }
+    instances:
+      - { channel: "Paid social - prospecting", channel_group: paid_social, feeds_from: "Meta ad spend, campaigns not named for retargeting (the client's naming rule)", in_model: true, decided_by: null, decided_on: null, decided_in: null }
+      - { channel: "Paid social - retargeting", channel_group: paid_social, feeds_from: "Meta ad spend, campaigns named for retargeting", in_model: true, decided_by: null, decided_on: null, decided_in: null }
+      - { channel: "Paid search - brand", channel_group: paid_search, feeds_from: "Google Ads spend, brand campaigns (the client's naming rule)", in_model: true, decided_by: null, decided_on: null, decided_in: null }
+      - { channel: "Paid search - non-brand", channel_group: paid_search, feeds_from: "Google Ads spend, other search and Performance Max", in_model: true, decided_by: null, decided_on: null, decided_in: null }
+      - { channel: "Email", channel_group: email, feeds_from: "Email sends (no spend)", in_model: false, decided_by: null, decided_on: null, decided_in: null }
+    owner: Client lead analyst
+    tags: [template, modelling, example]
+
+  - type: ClientControlVariable
+    description: >
+      A non-media column the client's model controls for: promotions, price
+      changes, stock-outs, launches, TV flights, seasonality. One row per
+      control, where its values come from, and who agreed it. Leaving a known
+      promotion out makes the model credit it to media, which is how a model
+      built without the client's context goes wrong. EXAMPLE rows.
+    domain: Modelling inputs
+    properties:
+      control:     { type: string, key: true, description: "The column's name in the modelling data" }
+      kind:        { type: enum, values: [promo_flag, price_index, stockout, launch, tv_flight, seasonality, macro, data_break] }
+      values_from: { type: string, description: "Where its values come from: the client's promotion calendar, a price list, a derived series" }
+      decided_by:  string
+      decided_on:  date
+      decided_in:  string
+    instances:
+      - { control: promo_active, kind: promo_flag, values_from: "The client's promotion calendar", decided_by: null, decided_on: null, decided_in: null }
+      - { control: price_index, kind: price_index, values_from: "The client's price list history", decided_by: null, decided_on: null, decided_in: null }
+      - { control: stockout_days, kind: stockout, values_from: "The client's stock-out log", decided_by: null, decided_on: null, decided_in: null }
+    owner: Client lead analyst
+    tags: [template, modelling, example]
+
+  - type: ClientModellingDay
+    description: >
+      One day (and one location, for a regional model) of the data a model or
+      a holdout is fitted on: the KPI, revenue and orders, one spend column per
+      ClientChannel in the model and one column per ClientControlVariable. The
+      spend and control columns are named per client, so they are not declared
+      here (a field can't be a pattern). The key is date plus location, made
+      by the agent. Add a `source:` naming where your platform or warehouse
+      keeps these rows.
+    domain: Modelling inputs
+    properties:
+      row_key:   { type: string, key: true, description: "Made by the agent: date|location (location empty for a national model)" }
+      date:      { type: date, description: "The day, in ClientSettings.reporting_time_zone" }
+      location:  { type: string, description: "A region code for a regional model; empty for national" }
+      kpi_value: { type: number, description: "ClientSettings.model_kpi for the day" }
+      revenue:   { type: number, description: "client_revenue for the day, reporting currency" }
+      orders:    integer
+    owner: Client lead analyst
+    tags: [template, modelling]

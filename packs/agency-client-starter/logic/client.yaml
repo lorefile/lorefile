@@ -1,0 +1,130 @@
+# What this client's numbers mean. TEMPLATE: delete the variants that don't
+# match ClientSettings (its business model, its connector tool). A metric
+# filter can't read a setting yet, so <ClientSettings.field> stands for the
+# value in the settings row; fill it in when the space is made.
+#
+# Decisions. Each decided definition says who decided it, when and where, in
+# its caveats, until the format has a place for that.
+metrics:
+  - metric: client_success
+    description: >
+      The one number this client is run on. Which one depends on the business
+      model in ClientSettings; delete the other variants when the space is made.
+    variants:
+      - when: business_model == "d2c"
+        description: Paid online orders, not tests, not cancelled, without a left-out tag (the same rows as client_revenue).
+        source:
+          connection: client_warehouse
+          table: "<the store's orders copy: <dataset>.<prefix>orders for Airbyte, <schema>.order for Fivetran>"
+          filter: not test, not cancelled, not deleted, paid, no tag in <ClientSettings.excluded_order_tags> (as the Airbyte or Fivetran pack writes it)
+          measure: count distinct order id, by day in <ClientSettings.reporting_time_zone>
+        basis: transactional
+      - when: business_model == "retail_omnichannel"
+        description: Online orders plus store sales. Until the store-sales feed is connected, success is online only, and says so.
+        source:
+          connection: client_warehouse
+          table: "<the store's orders copy, plus the client's store-sales feed>"
+          filter: not test, not cancelled, all sales channels (online and point of sale), no left-out tag
+          measure: count of orders (online) plus store transactions, by day
+        basis: transactional
+      - when: business_model == "lead_gen"
+        description: Qualified leads, as the client's CRM records them; which stage counts as qualified is agreed with the client.
+        source:
+          connection: client_crm
+          tool: search_deals
+          params: { filter: { entered_stage: "<the agreed qualified stage>" } }
+          measure: count of deals (or contacts) entering the agreed stage, by day
+        basis: transactional
+      - when: business_model == "b2b_subscription"
+        description: New paid subscriptions, from the client's billing system.
+        source:
+          connection: client_billing
+          tool: stripe_api_read
+          params: { path: "/v1/subscriptions", status: all }
+          filter: the subscription's first paid invoice falls in the day; one kind of subscription when the account holds several
+          measure: count of subscriptions by the day their first invoice was paid
+        basis: transactional
+    grain: day, in the reporting time zone
+    owner: Client lead analyst
+    caveats: >
+      Decided: <who> on <date> in <where> (which variant, and for lead gen which
+      stage counts). Platform-reported conversions are attributed: compare,
+      never add.
+    tags: [template, success]
+
+  - metric: client_revenue
+    description: >
+      Store revenue the client recognises: orders that are not tests, not
+      cancelled and not deleted, in the reporting currency, on the day they
+      were processed in the reporting time zone, leaving out orders with a tag
+      in ClientSettings.excluded_order_tags. One variant per connector copy,
+      because the copies keep tags in different shapes.
+    variants:
+      - when: connector_tool == "airbyte"
+        description: Airbyte's copy; tags are one comma-separated string, matched as whole tags.
+        source:
+          connection: client_warehouse
+          table: "<dataset>.<prefix>orders"
+          filter: "deleted_at is null and not test and cancelled_at is null and not exists (select 1 from unnest(split(coalesce(tags, ''), ',')) tag where lower(trim(tag)) in (<ClientSettings.excluded_order_tags>))"
+          measure: "sum(total_price), by date(processed_at, '<ClientSettings.reporting_time_zone>'), over each id's latest record"
+        basis: transactional
+      - when: connector_tool == "fivetran"
+        description: Fivetran's copy; tags are rows of order_tag, left out with an anti-join.
+        source:
+          connection: client_warehouse
+          table: "<schema>.order"
+          filter: "not _fivetran_deleted and not test and cancelled_at is null and not exists (select 1 from <schema>.order_tag t where t.order_id = o.id and lower(trim(t.value)) in (<ClientSettings.excluded_order_tags>))"
+          measure: "sum(total_price), by date(processed_at, '<ClientSettings.reporting_time_zone>')"
+        basis: transactional
+    grain: day, in the reporting time zone, reporting currency
+    owner: Client lead analyst
+    caveats: >
+      Decided: <who> on <date> in <where> (which tags are left out, and whether
+      refunds are netted on the order's day or the refund's). A copy can be a
+      sync behind the store: for today's number read the store itself. Rows in
+      another currency are reported apart. Platform-reported conversion value
+      is attributed and never added to this.
+    tags: [template, revenue]
+
+  - metric: client_paid_media_spend
+    description: What the ad platforms charged, per day and channel, from the connector copies. One variant per platform.
+    variants:
+      - when: platform == "meta"
+        source: { connection: client_warehouse, table: "<the Meta ads insights copy>", measure: "sum(spend), by day and campaign" }
+      - when: platform == "google"
+        source: { connection: client_warehouse, table: "<the Google Ads campaign stats copy>", measure: "sum(cost_micros) / 1e6, by day and campaign" }
+    grain: day x campaign, in each account's time zone and currency
+    basis: transactional
+    owner: Client lead analyst
+    caveats: >
+      Each platform's day is its account's time zone and its money the
+      account's currency, which may not be the client's. Agency fees are not
+      in it unless the client said so (Decided: <who> on <date> in <where>).
+      Revenue divided by this is MER; both are transactional, so the ratio is
+      honest when currency and days match.
+    tags: [template, spend]
+
+  - metric: client_incremental_profit
+    description: >
+      Incremental revenue times the signed-off contribution margin, less the
+      incremental marketing cost, for one channel or test: from a holdout the
+      client approved, or from a model tested on weeks it never saw. Never from
+      platform ROAS, multi-touch credit or a survey. Validate each read with
+      client_report_incremental_profit.
+    variants:
+      - when: read_from == "holdout"
+        description: From a finished holdout's results (incremental revenue and cost), times ClientSettings.contribution_margin_pct.
+        source: { connection: measurement, tool: get_experiment_results, params: { experiment_id: "<id>" } }
+        basis: experimental
+      - when: read_from == "forward_tested_model"
+        description: From a model that passed a forward accuracy check, times the margin.
+        source: { connection: measurement, tool: get_model_results, params: { model_id: "<id>" } }
+        basis: modelled
+    grain: test window or model period, per channel
+    owner: Client lead analyst
+    caveats: >
+      Decided: <client role> on <date> in <where> (the contribution margin;
+      see ClientSettings.margin_signed_off_*). The two variants are different
+      bases: show them side by side, never add them, even when both cover the
+      same channel and months.
+    tags: [template, profit]
