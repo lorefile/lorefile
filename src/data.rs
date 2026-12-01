@@ -408,7 +408,9 @@ fn agent_recipe_plain(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
             })
             .collect();
         let also = |first: bool| if kept.is_empty() { String::new() } else { format!(" {} {}", if first { "where" } else { "and" }, kept.join(" and ")) };
-        let query = if key.is_empty() { format!("select * from {}{} limit 20", sql_table(&b.table), also(true)) } else { format!("select * from {} where {} = :{}{}", sql_table(&b.table), sql_ident(&key), placeholder(&key), also(false)) };
+        let keys: Vec<String> = if b.key.is_empty() { t.key_properties() } else { b.key_columns() };
+        let by_key = keys.iter().map(|k| format!("{} = :{}", sql_ident(k), placeholder(k))).collect::<Vec<_>>().join(" and ");
+        let query = if keys.is_empty() { format!("select * from {}{} limit 20", sql_table(&b.table), also(true)) } else { format!("select * from {} where {}{}", sql_table(&b.table), by_key, also(false)) };
         return json!({
             "how": "query", "connection": b.connection, "kind": kind, "table": b.table, "key": key, "query": query,
             "words": format!("Query {}{} with your own {} connector; the ontology only holds the binding.", at, keyed, kind),
@@ -740,6 +742,12 @@ impl<'a> DataLayer<'a> {
     pub fn inline_absent(&self, t: &TypeDef, key: &str) -> Vec<String> {
         let base = t.rows_of.as_ref().filter(|_| t.is_where_kind()).and_then(|b| self.ont.types.get(b)).unwrap_or(t);
         let kp = base.key_property();
+        if base.composite_key() {
+            let rows = Self::inline_rows(base);
+            let Some(i) = rows.iter().position(|r| crate::rules::composite_key_of(r, base).eq_ignore_ascii_case(key.trim())) else { return Vec::new() };
+            let inst = &base.instances[i];
+            return t.properties.keys().filter(|p| !inst.keys().any(|k| k.eq_ignore_ascii_case(p))).cloned().collect();
+        }
         let hit = base.instances.iter().find(|inst| {
             let v = kp.as_ref().and_then(|k| inst.get(k)).or_else(|| inst.get("id")).or_else(|| inst.get("name"));
             match v.map(yaml_to_json) {
@@ -866,6 +874,10 @@ impl<'a> DataLayer<'a> {
     pub fn find(&self, type_name: &str, key: &str) -> Result<Option<Record>> {
         let t = self.ont.type_(type_name).ok_or_else(|| anyhow!("unknown type {}", type_name))?;
         let key_prop = t.key_property();
+        // a composite key (format 4): the row whose key fields' values, joined with `|`, are the key
+        if t.composite_key() && !t.is_where_kind() {
+            return Ok(self.instances(&t.name)?.into_iter().find(|r| crate::rules::composite_key_of(r, t).eq_ignore_ascii_case(key.trim())));
+        }
         let matches = |v: &Json| -> bool {
             match v {
                 Json::String(s) => s.eq_ignore_ascii_case(key),

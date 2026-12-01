@@ -45,6 +45,7 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - `copies:` on an entity: further bindings of the same rows (`authority: copy`, `lag:`), listed by `where_is` and `describe` with their recipes; the record wins when they disagree.
 - `rows: kinds` on a parent: its rows are its kinds' rows, read each through its own binding and looked up by each kind's own key; `check` reads a row as the kind it came from, and SQL sees one view of them all.
 - `resolved: elsewhere` on a link: no field here names the other end, so a check never reads two rows as "not linked" and W135 stops asking for `via:`.
+- A composite key: several fields marked `key: true` and `key: [date, location]` on the binding; a row's key is the values joined with `|` (`2026-11-01|NYC`), as `check` and `instances` look it up.
 - E035 and W149 say what a binding can't do or does doubtfully. Turtle now carries a link's `via:`, `resolved:` and decisions, and an entity's copies (a link's `via:` was lost before).
 
 ### Other spaces, overrides and a metric's value

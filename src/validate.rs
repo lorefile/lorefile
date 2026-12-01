@@ -124,9 +124,9 @@ fn missing_columns(ont: &Ontology, r: &mut Report) {
 /// A binding's `key:` that is neither one of its entity's fields nor a column its `columns:` reads
 /// a field from (E029): it names where the key is, and the copied query puts it there as a name.
 fn key_not_a_field(t: &crate::schema::TypeDef, b: &crate::schema::TypeSource) -> bool {
-    let k = b.key.trim();
-    // as the readers match a column: case aside (`ORDER_ID` is the column of `order_id`)
-    !k.is_empty() && !t.properties.keys().any(|p| p.eq_ignore_ascii_case(k)) && !b.columns.values().any(|c| c.trim().eq_ignore_ascii_case(k))
+    // each column of a composite key too (format 4); as the readers match a column: case aside
+    // (`ORDER_ID` is the column of `order_id`)
+    b.key_columns().iter().any(|k| !t.properties.keys().any(|p| p.eq_ignore_ascii_case(k)) && !b.columns.values().any(|c| c.trim().eq_ignore_ascii_case(k)))
 }
 
 /// What a name in a rule stands for: a row of a type, or a link (`edge`).
@@ -1085,6 +1085,13 @@ fn binding_checks(ont: &Ontology, r: &mut Report) {
                     Convert::Divide { divide_by } if *divide_by == 0.0 => r.err_on("E035", &t.file, ("entity", &t.name), format!("{}: {} divides `{}` by 0", t.name, which, f)),
                     _ => {}
                 }
+            }
+        }
+        // a composite key: the binding names one column per key field
+        if let Some(b) = t.source.as_ref().filter(|b| b.key.contains(',')) {
+            let (cols, fields) = (b.key_columns(), t.key_properties());
+            if cols.len() != fields.len() {
+                r.warn_on("W149", &t.file, ("entity", &t.name), format!("{}: its binding's key names {} columns ({}) and it has {} key fields ({}): mark one field `key: true` per column", t.name, cols.len(), cols.join(", "), fields.len(), if fields.is_empty() { "none".to_string() } else { fields.join(", ") }));
             }
         }
         if let Some(rows) = &t.rows {

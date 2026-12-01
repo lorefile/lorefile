@@ -309,7 +309,9 @@ pub struct TypeSource {
     /// Table, view, or file stem for data kinds. Not used by `kind: mcp` sources.
     #[serde(default)]
     pub table: String,
-    #[serde(default)]
+    /// The key column, or several for a composite key (format 4): `key: [date, location]`,
+    /// kept as `date, location`.
+    #[serde(default, deserialize_with = "key_columns")]
     pub key: String,
     /// property name → column name. Missing entries default to the same name.
     #[serde(default)]
@@ -356,7 +358,28 @@ impl Convert {
     }
 }
 
+/// A binding's `key:`: one column, or a list of them kept as `a, b`.
+fn key_columns<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    match Option::<OneOrMany<Yaml>>::deserialize(d)? {
+        None => Ok(String::new()),
+        Some(k) => Ok(k
+            .all()
+            .iter()
+            .map(|v| match v {
+                Yaml::String(s) => s.trim().to_string(),
+                Yaml::Number(n) => n.to_string(),
+                other => serde_yaml::to_string(other).unwrap_or_default().trim().to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")),
+    }
+}
+
 impl TypeSource {
+    /// The key's columns: one, or several for a composite key.
+    pub fn key_columns(&self) -> Vec<String> {
+        self.key.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect()
+    }
     /// A column written as a path inside a JSON column (`metadata.plan`): the column and the path.
     pub fn path_of(col: &str) -> Option<(&str, &str)> {
         col.split_once('.').filter(|(c, p)| !c.is_empty() && !p.is_empty())
@@ -529,6 +552,15 @@ impl TypeDef {
             .iter()
             .find(|(_, p)| p.normalize().key)
             .map(|(n, _)| n.clone())
+    }
+    /// Every field marked `key: true`, in order: several make a composite key (format 4), whose
+    /// row key is their values joined with `|` (`2026-11-01|NYC`).
+    pub fn key_properties(&self) -> Vec<String> {
+        self.properties.iter().filter(|(_, p)| p.normalize().key).map(|(n, _)| n.clone()).collect()
+    }
+    /// A composite key: more than one field marked `key: true`.
+    pub fn composite_key(&self) -> bool {
+        self.key_properties().len() > 1
     }
 }
 

@@ -1112,6 +1112,10 @@ fn example_record(t: &TypeDef) -> String {
 }
 
 fn key_of(rec: &Record, t: &TypeDef) -> String {
+    // a composite key (format 4): its fields' values joined with `|`
+    if t.composite_key() {
+        return composite_key_of(rec, t);
+    }
     let kp = t.key_property().unwrap_or_else(|| "id".into());
     rec.get(&kp)
         .or_else(|| rec.get("id"))
@@ -1121,6 +1125,19 @@ fn key_of(rec: &Record, t: &TypeDef) -> String {
             other => other.to_string(),
         })
         .unwrap_or_default()
+}
+
+/// A row's composite key: its key fields' values, as text, joined with `|`.
+pub fn composite_key_of(rec: &Record, t: &TypeDef) -> String {
+    t.key_properties()
+        .iter()
+        .map(|k| match rec.iter().find(|(f, _)| f.eq_ignore_ascii_case(k)).map(|(_, v)| v) {
+            Some(Json::String(s)) => s.clone(),
+            Some(Json::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 fn label_of(rec: &Record, t: &TypeDef) -> String {
@@ -1446,7 +1463,7 @@ fn link_holds(ont: &Ontology, data: &DataLayer, rel: &crate::ontology::Relations
         };
     }
     // no table and no `via:`: one row names the other by the other's key, never by its own
-    let key_field = |ty: &str| ont.type_(ty).and_then(|x| x.key_property());
+    let key_field = |ty: &str| ont.type_(ty).filter(|x| !x.composite_key()).and_then(|x| x.key_property());
     for (holder, other, holder_ty, other_ty) in [(&f, &t, &rel.from, &rel.to), (&t, &f, &rel.to, &rel.from)] {
         let Some(kf) = key_field(other_ty) else { continue };
         if key_field(holder_ty).map(|own| own.eq_ignore_ascii_case(&kf)).unwrap_or(false) {

@@ -54,6 +54,8 @@ fn type_needs_4(t: &Yaml) -> bool {
         || t.get("sample").map(binding_needs_4).unwrap_or(false)
         || has(t, "copies")
         || has(t, "rows")
+        || props.map(|p| p.values().filter(|f| f.get("key").and_then(|k| k.as_bool()).unwrap_or(false)).count() > 1).unwrap_or(false)
+        || t.get("source").and_then(|b| b.get("key")).map(|k| k.is_sequence()).unwrap_or(false)
         || (!field_named_decided && any_seq(t, "instances", |row| row.get("decided").is_some()))
 }
 
