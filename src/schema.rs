@@ -37,6 +37,28 @@ pub struct Manifest {
     /// `today()` reads and what a bare date in a rule means. UTC when it says none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<String>,
+    /// Packs and spaces this one is built on (format 4): their definitions load here, each under a
+    /// prefix when asked, and nothing is copied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<UseSpec>,
+    /// Values `{{name}}` takes in this space's files and in the ones it uses (format 4). A base
+    /// declares one as `{ description, values, default }`; a space using it fills it with a value.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub params: IndexMap<String, Yaml>,
+}
+
+/// One base a space uses: a shipped `pack:` or a `space:` beside it, and a prefix for its names.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UseSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    /// `Meta`: `Campaign` becomes `MetaCampaign`, `pause_campaign` `meta_pause_campaign`, the
+    /// word "ROAS" "Meta ROAS", an area "Meta Measurement".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
 }
 
 /// The newest file format this binary reads.
@@ -757,6 +779,9 @@ pub struct MetricDef {
     /// Format 4: bases this metric adds on purpose (with the decision behind it in `decided:`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub combines: Vec<Basis>,
+    /// Set by the loader: the `when` of each variant this space's params rule out (format 4).
+    #[serde(skip)]
+    pub not_here: Vec<String>,
     /// A full SQL definition when a source recipe is not enough.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sql: Option<String>,

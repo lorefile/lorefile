@@ -175,6 +175,13 @@ pub fn validate(ont: &Ontology) -> Report {
     for k in &ont.kind_problems {
         r.err_on(k.code, &k.file, ("entity", &k.entity), k.message.clone());
     }
+    // W147: a used definition this space writes again overrides it (format 4)
+    for o in &ont.overrides {
+        let on: (&'static str, &str) = match o.kind { "metric" => ("metric", &o.name), "guardrail" => ("guardrail", &o.name), "action" => ("action", &o.name), "function" => ("function", &o.name), "source" => ("source", &o.name), _ => ("entity", &o.name) };
+        r.warn_on("W147", &o.file, on, format!("{} {} overrides the one from {}: this space's is the one that counts, and a change to the {}'s won't reach it", o.kind, o.name, o.from, o.from.split(' ').next().unwrap_or("base")));
+    }
+    // W148: params used and not filled, or filled outside what the base allows (format 4)
+    param_checks(ont, &mut r);
     // W142: the space's time zone is an IANA name today() can read
     if let Some(z) = ont.manifest.time_zone.as_deref() {
         if z.trim().parse::<chrono_tz::Tz>().is_err() {
@@ -1271,6 +1278,58 @@ fn decision_checks(ont: &Ontology, r: &mut Report) {
             }
             if let Some(i) = w.input.as_deref().filter(|i| !a.inputs.contains_key(*i)) {
                 r.warn_on("W139", &a.file, ("action", &a.name), format!("{} waives {} for {}'s row {}, and it has no input `{}`", a.name, w.rule, i, w.row, i));
+            }
+        }
+    }
+}
+
+/// W148: a `{{param}}` still in a binding, a metric's recipe or a variant's `when` after the
+/// params were filled (nobody gave it a value), and a value a base's declared param doesn't allow.
+fn param_checks(ont: &Ontology, r: &mut Report) {
+    let left = |s: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = s;
+        while let Some(i) = rest.find("{{") {
+            let after = &rest[i + 2..];
+            let Some(j) = after.find("}}") else { break };
+            let n = after[..j].trim().to_string();
+            if !n.is_empty() && !n.contains('.') && !out.contains(&n) {
+                out.push(n);
+            }
+            rest = &after[j + 2..];
+        }
+        out
+    };
+    let params: Vec<String> = ont.declared_params.keys().chain(ont.manifest.params.keys()).cloned().collect();
+    let say = |r: &mut Report, file: &str, on: (&'static str, &str), what: String, names: Vec<String>| {
+        for n in names {
+            let why = if params.contains(&n) { format!("the param `{}` has no value: fill it in `params:` in ontology.yaml", n) } else { format!("`{{{{{}}}}}` names no param (`params:` in ontology.yaml) and nothing else fills it here", n) };
+            r.warn_on("W148", file, on, format!("{} says `{{{{{}}}}}`: {}", what, n, why));
+        }
+    };
+    for t in ont.types.values() {
+        for (what, b) in [("binding", t.source.as_ref()), ("sample", t.sample.as_ref())] {
+            if let Some(b) = b {
+                let mut names = left(&b.table);
+                names.extend(left(&b.tool));
+                say(r, &t.file, ("entity", &t.name), format!("{}'s {}", t.name, what), names);
+            }
+        }
+    }
+    for m in ont.metrics.values() {
+        for (what, src) in m.source.iter().map(|x| (m.name.clone(), x)).chain(m.variants.iter().map(|v| (format!("{} [{}]", m.name, v.when), &v.source))) {
+            // a metric's own parameters (a window, a filter the caller fills) are the caller's
+            let own: Vec<String> = m.window.iter().map(|w| w.param.clone()).chain(m.must_fix.iter().cloned()).collect();
+            let names: Vec<String> = left(&src.table).into_iter().chain(left(&src.tool)).filter(|n| params.contains(n) && !own.contains(n)).collect();
+            say(r, &m.file, ("metric", &m.name), format!("metric {}", what), names);
+        }
+    }
+    // a value a declared param doesn't allow
+    for (k, decl) in &ont.declared_params {
+        let Some(values) = decl.get("values").and_then(|v| v.as_sequence()) else { continue };
+        if let Some(v) = ont.manifest.params.get(k).filter(|v| !v.is_mapping()) {
+            if !values.contains(v) {
+                r.warn("W148", "ontology.yaml", format!("`params: {{{}: {}}}` is not one of the values the base allows ({})", k, crate::ontology::yaml_words(v), values.iter().map(crate::ontology::yaml_words).collect::<Vec<_>>().join(", ")));
             }
         }
     }

@@ -40,6 +40,12 @@ pub struct Raw {
     /// The space needs a newer Lorefile: its format is above `schema::FORMAT`. The
     /// unknown-field problems such a space gives are folded into this one sentence.
     pub newer_format: Option<u32>,
+    /// What `uses:` loaded (format 4): "pack shopify", "space client-base".
+    pub used: Vec<String>,
+    /// The used definitions this space writes again, and so overrides (W147).
+    pub overrides: Vec<crate::compose::Override>,
+    /// The params the used bases declare: name → `{description, values, default}` or a value.
+    pub declared_params: indexmap::IndexMap<String, Yaml>,
 }
 
 /// Changes laid over the folder without touching the disk: relative path →
@@ -61,6 +67,13 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
         ..Default::default()
     };
     let mut seen: HashSet<String> = HashSet::new();
+    // `params:` in ontology.yaml (format 4) fill `{{name}}` in every file as it is read
+    let manifest_text = match overrides.get("ontology.yaml") {
+        Some(Some(t)) => Some(t.clone()),
+        Some(None) => None,
+        None => std::fs::read_to_string(root.join("ontology.yaml")).ok(),
+    };
+    let params = manifest_text.and_then(|t| serde_yaml::from_str::<Manifest>(&t).ok()).map(|m| crate::compose::param_values(&m)).unwrap_or_default();
 
     for entry in WalkDir::new(&root)
         .sort_by_file_name()
@@ -88,6 +101,7 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
             Some(Some(text)) => text.clone(),
             None => std::fs::read_to_string(path).with_context(|| format!("reading {}", rel))?,
         };
+        let text = if rel == "ontology.yaml" { text } else { crate::compose::fill(&text, &params) };
         ingest(&mut raw, &rel, &text);
     }
 
@@ -99,8 +113,12 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
         .collect();
     added.sort();
     for (rel, text) in added {
-        ingest(&mut raw, rel, text);
+        let text = if rel == "ontology.yaml" { text.clone() } else { crate::compose::fill(text, &params) };
+        ingest(&mut raw, rel, &text);
     }
+    // the packs and spaces this one is built on (format 4), and the variants its params rule out
+    crate::compose::apply(&mut raw, &root);
+    crate::compose::drop_variants(&mut raw);
     if let Some(f) = raw.format.filter(|f| *f > FORMAT) {
         raw.newer_format = Some(f);
         // what a newer format adds (new keys, new kinds of file) is folded into E019's one sentence
@@ -130,6 +148,15 @@ fn ingest(raw: &mut Raw, rel: &str, text: &str) {
         // keep the cause: "parsing constraints: unknown field `severty`, expected one of …"
         raw.problems.push(format!("{}: {:#}", rel, e));
         raw.failed.push((rel.to_string(), names_in(text)));
+    }
+}
+
+/// A used base's file, already parsed (and renamed under its prefix), filed as `classify` files
+/// one read from disk; a problem is kept as `ingest` keeps it.
+pub(crate) fn classify_value(raw: &mut Raw, rel: &str, value: Yaml) {
+    raw.files.push(rel.to_string());
+    if let Err(e) = classify(raw, rel, value) {
+        raw.problems.push(format!("{}: {:#}", rel, e));
     }
 }
 
