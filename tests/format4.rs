@@ -762,7 +762,8 @@ fn item5_metric_structure_needs_format_4_and_the_basis_filter_knows_the_new_word
 fn item3_the_three_packs_compose_into_one_space_with_prefixes_and_no_copied_files() {
     let sp = Space::new("uses", &[("ontology.yaml", "name: client-a\nversion: 0.1.0\nformat: 4\nuses:\n  - { pack: shopify }\n  - { pack: meta-ads, prefix: Meta }\n  - { pack: google-ads, prefix: Google }\n")]);
     let ds = diags(&sp.0);
-    assert!(errors(&ds).is_empty(), "{:?}", errors(&ds));
+    // no errors and, with Shopify's SH-007 now run by count_line_item, no warnings either
+    assert!(ds.is_empty(), "{:?}", ds);
     let files: Vec<String> = fs::read_dir(&sp.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
     assert_eq!(files, vec!["ontology.yaml".to_string()], "nothing copied");
     for name in ["Order", "MetaCampaign", "GoogleCampaign", "meta_pause_campaign", "google_pause_campaign"] {
@@ -774,6 +775,12 @@ fn item3_the_three_packs_compose_into_one_space_with_prefixes_and_no_copied_file
     // a pack's rules still run on its own actions, under the new names
     let a = cli(&sp.0, &["describe", "meta_pause_campaign"]);
     assert!(a["inputs"].to_string().contains("MetaCampaign"), "{}", a);
+    let ma010 = cli(&sp.0, &["describe", "MA-010"]);
+    assert_eq!(ma010["applies_to"], "MetaCampaign", "{}", ma010);
+    assert!(ma010["checked_by"].to_string().contains("meta_pause_campaign"), "{}", ma010);
+    // Google's freeze is its own rule on its own campaign
+    let ga012 = cli(&sp.0, &["describe", "GA-012"]);
+    assert_eq!(ga012["applies_to"], "GoogleCampaign", "{}", ga012);
 }
 
 fn client_base_and(client: &str) -> (Space, PathBuf) {
