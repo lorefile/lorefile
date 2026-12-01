@@ -73,7 +73,13 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
         Some(None) => None,
         None => std::fs::read_to_string(root.join("ontology.yaml")).ok(),
     };
-    let params = manifest_text.and_then(|t| serde_yaml::from_str::<Manifest>(&t).ok()).map(|m| crate::compose::param_values(&m)).unwrap_or_default();
+    let manifest: Option<Manifest> = manifest_text.and_then(|t| serde_yaml::from_str(&t).ok());
+    // a value that could change what the files define, not just a value in them, fills nothing
+    // and is a load error (E001) that names the param
+    for p in manifest.as_ref().map(crate::compose::param_problems).unwrap_or_default() {
+        raw.problems.push(format!("ontology.yaml: {}", p));
+    }
+    let params = manifest.as_ref().map(crate::compose::param_values).unwrap_or_default();
 
     for entry in WalkDir::new(&root)
         .sort_by_file_name()

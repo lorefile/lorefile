@@ -2288,7 +2288,14 @@ impl Ontology {
         let lower = name.trim().to_lowercase();
         if let Some(g) = self.glossary.iter().find(|g| g.term.to_lowercase() == lower && !g.means.eq_ignore_ascii_case(name.trim())) {
             if let Some(mut j) = self.describe(&g.means) {
-                j["word"] = json!({ "term": g.term, "means": g.means, "words": format!("\"{}\" is a word for {} `{}`", g.term, self.kind_of(&g.means).map(|k| k.word()).unwrap_or("the thing"), g.means) });
+                // what the word means, then the glossary's own words for it ("ARR" is a word for
+                // metric `stripe_mrr`: MRR times 12.): without them an agent asked for ARR quotes MRR
+                let mut words = format!("\"{}\" is a word for {} `{}`", g.term, self.kind_of(&g.means).map(|k| k.word()).unwrap_or("the thing"), g.means);
+                if !g.description.trim().is_empty() {
+                    words.push_str(": ");
+                    words.push_str(g.description.trim());
+                }
+                j["word"] = json!({ "term": g.term, "means": g.means, "description": g.description, "words": words });
                 return Some(j);
             }
         }
@@ -2418,7 +2425,9 @@ impl Ontology {
         if let (Some(means), Some(words)) = (j.pointer("/word/means").and_then(|x| x.as_str()), j.pointer("/word/words").and_then(|x| x.as_str())) {
             if !means.eq_ignore_ascii_case(name.trim()) {
                 if let Some(md) = self.describe_markdown(means) {
-                    return Some(format!("{}.\n\n{}", words, md));
+                    // the sentence ends once: the word's description may bring its own full stop
+                    let stop = if words.ends_with(['.', '!', '?']) { "" } else { "." };
+                    return Some(format!("{}{}\n\n{}", words, stop, md));
                 }
             }
         }
