@@ -6,9 +6,10 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 
 ### Upgrading from 0.3.3 and earlier
 
-- **Format 4 spaces don't load in 0.3.3 or earlier.** A space that uses anything new below says `format: 4`, written by Lorefile in the same save, and Lorefile 0.3.3 and earlier refuse it with one sentence asking for an upgrade. A space that uses none of it stays as it was; every existing space and the three packs load unchanged.
+- **Format 4 spaces don't load in 0.3.3 or earlier.** A space whose files use a new key below says `format: 4`, written by Lorefile in the same save (the new rule functions don't count yet: see Known issues), and Lorefile 0.3.3 and earlier refuse it: E019 asks for an upgrade, and errors about the lines they could not read may follow it. A space that uses none of it stays as it was; every existing space and the three packs load unchanged.
 - **A field a row leaves out now reads as null, in every row.** A declared field missing from a row passed inline to `check`, or from an inline `instances:` row, used to make each rule that read it "could not evaluate". It now reads as null, as a file's missing column already did, and the check's notes name each one ("`manual_hold` is not in the row passed as `order`; read as null (OR-001 reads it)"). A rule that used to answer `unknown` may now pass or fail on the null. `has(x.field)` is true for a declared field on every path.
 - **A row's own key is never read as its link.** A link's rule on two inputs used to be skipped as "not linked" when both entities were keyed `id`, because the check read one row's own `id` as the other's key. It now runs, "treated as linked", unless the link says which field holds the other end's key (`via:`). An action that passed may now block.
+- **To find the checks whose verdict may change**, run `lorefile validate`: W135 names each guarded link a check now runs as "treated as linked". Then run the checks you rely on: their notes name each field read as null.
 
 ### Checks you can trust
 
@@ -52,7 +53,7 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 
 ### Other spaces, overrides and a metric's value
 
-- `defined("acme:metric:revenue")` and `accepted(…)` in a rule: whether a space beside this one on the server defines it, and whether a person accepted it there; the reference may be a field's value (`engagement.client_space + ":metric:contribution_margin"`). `validate` checks a written one (W150).
+- `defined("acme:metric:revenue")` and `accepted(…)` in a rule: whether a space beside this one in the same folder of spaces (`--dir`) defines it, and whether a person accepted it there; the reference may be a field's value (`engagement.client_space + ":metric:contribution_margin"`). `validate` checks a written one (W150).
 - `metric("managed_starts") >= 10`: a rule reads a metric's value the agent passes with the check (`metrics: {…}` on MCP `validate`, `--metric name=value` on the CLI). Lorefile never computes it; without it the rule says which value to pass.
 - An override of a used definition is recorded with the base version's fingerprint (`overrides: [{ kind, name, base }]` in ontology.yaml); `validate` then says when the base changes underneath (W151) instead of warning about the override.
 - The space's `time_zone:` now travels through Ossie and Turtle (it was left behind, so an imported space read `today()` in UTC).
@@ -74,7 +75,7 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - **`uses:` in `ontology.yaml`** loads shipped packs and spaces beside this one into it, each under a `prefix:` when asked (`MetaCampaign`, `meta_pause_campaign`, "Meta ROAS"), with nothing copied: the three packs now compose into one space. A definition the space writes under a used name overrides it (W147).
 - **`params:`** fill `{{name}}` in every file; a base declares them (description, values, default) and a space using it fills them. A variant whose `when` the params rule out is left out, and `describe` says so. W148 for a param nobody filled or a value the base doesn't allow.
 - **`lorefile new <name> --from <space> --param k=v`** makes a client space in one command.
-- **An export of a space built on others is flat**: its bases' definitions come out as its own (under `uses/<pack>/`), without the variants its params rule out, and an import gives a flat space that means the same, its definitions in the same order. An import (Ossie or Turtle) of a format-4 space says `format: 4`, and Turtle says `lorefile:formatVersion 4`; an import whose actions skip a rule says `format: 3`, as the Google Ads and Meta Ads packs need (it said none).
+- **An export of a space built on others is flat**: its bases' definitions come out as its own (under `uses/pack-<name>/` or `uses/space-<folder>/`), without the variants its params rule out, and an import gives a flat space that means the same, its definitions in the same order. An import (Ossie or Turtle) of a format-4 space says `format: 4`, and Turtle says `lorefile:formatVersion 4`; an import whose actions skip a rule says `format: 3`, as the Google Ads and Meta Ads packs need (it said none).
 
 ### Smaller additions
 
@@ -89,8 +90,51 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 ### Packs
 
 - Nine new packs: `stripe` (billing and payments, the webhook-mirror reconcile guard, MRR and revenue with their basis), `gcp-billing-export` (billing lines, credits, invoice against usage month, splitting a BigQuery bill), `fivetran` and `airbyte` (their copies, soft deletes, MAR and credits, and "leave out orders tagged X" written for each tool's shape), `vercel` (deployments, FOCUS charges per project, tenant shares), `amplitude` (event timestamps, project time zone, groups, staff traffic), `crm` (deals, stage history, consent, a stage-change write-back), `google-sheets` (a tab as a table, append-row write-back on a server or by hand) and `agency-client-starter` (a measurement agency's client space: settings, success by business model, channels with who agreed them, incremental profit from holdouts and forward-tested models side by side). Each validates with no errors and no warnings, and their names carry the vendor's, so they load together.
-- The nine are written in format 4 wherever it says more than words did: basis words instead of `basis-…` tags (`contracted` MRR, `scheduled` next bill, `allocated` tenant shares, `quoted` pipeline), units and time on their metrics, `does:` on every action a function does (Stripe's invoice as four `steps:`), params instead of `<ACCOUNT>`-style placeholders, words that mean metrics (MRR, bookings, paid MAR, DAU), and personal fields marked. FT-010 and AB-031 read the order's tags and the connection's sync jobs with `rows()`, so a check without them answers unknown and names the rows to pass, instead of trusting a field the agent filled in. The agency client starter loads shopify, meta-ads (`Meta`), google-ads (`Google`), crm and stripe through `uses:`, with the client's settings as params and each variant saying which business model or connector it is for.
+- The nine are written in format 4 wherever it says more than words did: basis words instead of `basis-…` tags (`contracted` MRR, `scheduled` next bill, `allocated` tenant shares, `quoted` pipeline), units and time on their metrics, `does:` on every action a function does (Stripe's invoice as four `steps:`), params where a value differs per account or client (the GCP pack's `billing_account` and `bigquery_region` still read `<ACCOUNT>` and `<REGION>` until a space fills them), words that mean metrics (MRR, bookings, paid MAR, DAU), and personal fields marked. FT-010 and AB-031 read the order's tags and the connection's sync jobs with `rows()`, so a check without them answers unknown and names the rows to pass, instead of trusting a field the agent filled in. The agency client starter loads shopify, meta-ads (`Meta`), google-ads (`Google`), crm and stripe through `uses:`, with the client's settings as params and each variant saying which business model or connector it is for.
 - The Shopify pack's `count_line_item` runs SH-007 (a gift card purchase is not a sale), so the pack validates with no warnings; it now says `format: 3`.
+
+### Fixed before the tag, from the release review (engineering, security, ontology)
+
+Checks and the mask:
+
+- **A `via:` that names the start's own key** made the check read the pair as "not linked" and skip a blocking rule (`Workspace` keyed `workspace_id`, `has_connectors: { to: Connector, via: workspace_id }`). The check now reads the pair from the end that carries the other end's key, never from an end whose own key is the `via` field, and `rows()` through that link finds the linked rows.
+- **A guardrail's `sql:` on a personal or restricted field** compared the mask `•••` and held when it should not, in a check and in `validate --rows`. It now reads the real values, as the rest of a check does, through unmasked twins of the views that only Lorefile's own queries see; W143's example rows mask such a column.
+- **A check's answer carried the rows it read unmasked** (`inputs[].record` in `check --json`, MCP `validate`, `/api/check` and Try it), one call away from the `•••` that `instances` shows. Those rows are masked now; the verdict is still worked out on the real values.
+- **The SQL door could read around its masked views**: a query that named the data file itself (`read_csv('<the path where_is gives>')`) or an attached database's `src_` alias read the raw rows. The door now answers from the views `tables` lists only: it refuses the functions that read a file or run SQL text, a quoted file path (escaped spellings too), an attached source's alias, the unmasked twins, and `attach`, `install`, `pragma` and `copy`. Rows written inline under `instances:` are masked by the door too; they were not.
+- **A rule's error text and "Would pass instead" carried masked values** (a CEL error printed the value it could not add; a suggestion's label printed a personal `name`). An error now shows `•••` for any masked value the rule's rows hold, and a suggestion whose name is masked is labelled by its key.
+- **`set_row` on an entity with a composite key** added a wrong row (the whole `2026-11-01|LA` in the first key field) instead of changing the named one. It now finds the row by every key field, writes each one on a new row, and refuses a key with the wrong number of parts, in words. `add_decision` on a row of such an entity needs every part too (it matched a row on any one value).
+
+Spaces built on a base:
+
+- **A `params:` value could change the YAML it was filled into**: a quote ended a rule's string, a new line added whole definitions under the base's name, and `validate` was clean. A value holding a quote, a backslash, a new line, `#`, `{{` or `}}`, or `: `, ending in `:`, or starting with a space, `-`, `[`, `{`, `*`, `&`, `!`, `|`, `>`, `%`, `@` or a backtick is now refused, in words, when the space loads (a base's own defaults too) and by `lorefile new --param` before it writes anything.
+- **A prefix left `does:`, `derived.from`, `time.of` and a list of `writes_back` under their old names**, so every new pack that uses them failed to load under a prefix (E031, E033, W145). A prefix now renames them too (a `time.zone` written as `Entity.field` as well); guardrail ids keep their spelling, as before.
+- **The agency client starter's `excluded_order_tags`** was SQL text (`'wholesale', 'staff'`) with the word `null` for none, a shape every client space made from it would have kept. It is now a plain list, `wholesale, staff`, empty by default; the revenue recipes say to quote each tag when they write the query.
+
+What agents and people read:
+
+- **`describe` of a word drops nothing**: "ARR" answered with MRR's recipe and never said "times 12". It now says what the word means and its own description ("ARR" is a word for metric `stripe_mrr`: "MRR times 12. Contracted, not billed."), and the word carries its `description`.
+- **A rule that reads `metric()` says it took the value on trust**: the check's notes say "EN-003 read `managed_starts` = 12 as you passed it; Lorefile did not compute it", and the value is listed as unverified.
+- **Stripe's MRR and next bill fetch every status** (`status: all`); they fetched active subscriptions only, while their own filters count past due and trialing ones.
+- W139 reads "the decision on guardrail TN-001: …", and E030 says when `via:` names an end's own key and the other end has no such field. A missing metric value and an either-or input that fits several entities say how to pass it both ways (`--metric` and `--kind` on the CLI, `metrics` and `kinds` over MCP), without the rule language's "Error executing function" in front; the ambiguity reads "`source` may be an EmailThread or a ChatThread, and the row passed fits both". "1 note(s)" reads "1 note", and an info rule that does not hold reads "noted for …".
+- The README's packs table gives Fivetran 9 rules (it said 10); the words table has rows for Decided and To settle, Waiver and Skip, Done by, Base and Param, and Basis; "What an agent can ask" has decisions, `does` and a check with `metrics` and `kinds`; `quoted` reads "an amount offered or expected, not agreed", as the CRM pack uses it.
+- This changelog said `<ACCOUNT>`-style placeholders were gone; the GCP pack's params still read `<ACCOUNT>` and `<REGION>` until a space fills them, and it says so now. `defined()` and `accepted()` read a space "in the same folder of spaces (`--dir`)", not "on the server". A space at format 4 is refused by 0.3.3 and earlier with E019 first, and other errors may follow it.
+
+### Known issues
+
+- What agents are told still says `block`, `warn` and `info`, "violated" and "informational" (the CLI, `summary`, `describe`, `validate`), while the page says stops, warns and notes; only an info rule that does not hold now reads "noted for".
+- A prefix does not rename a link name quoted inside a rule (`rows(order, "FivetranShopifyOrder.tagged")`), so FT-010 warns W104 when the Fivetran pack is used under a prefix.
+- The new rule functions (`today()`, `rows()`, `count()`, `metric()`, `defined()` and the rest) and a `sql:` with `{{…}}` do not mark a space `format: 4`; only the new YAML keys do. Lorefile 0.3.3 loads such a space and fails at check time.
+- A save that adds a rule on a field set does not write `format: 4`; W118 asks for it, and the next save writes it.
+- W135 warns only when both ends of a guarded link are keyed by one name; a guarded link that nothing here can resolve, with differently named keys, runs "treated as linked" without a warning.
+- The CSV reader and the DuckDB view read three things differently: a `unix_seconds` datetime (UTC text against the server's time zone), an array index in a JSON path (`metadata.items.0` is null in DuckDB), and a padded cell under `filter:` (kept by the CSV reader, left out by DuckDB). `instances`, `check` and the SQL door can then disagree.
+- `defined()` and `accepted()` load the other space from disk once in every check that calls them.
+- The SQL door leaves a bare file name with no folder (`select * from 'customers.csv'`) to DuckDB's own fence, which reads it only when the server was started inside a data folder; `where_is` still prints a data file's full path.
+- A forbidden field is refused only in a row passed inline to a check; an `instances:` row or a file column with that name is still read and served.
+- A composite key's parts are joined with `|`, so a value that holds `|` makes two rows' keys alike; Try it cannot pick a row of a composite-key entity yet.
+- `instances` shows the mask `•••` as the field's value, a string like any other; an entity keyed by a personal field shows `•••` as its rows' keys.
+- The agency client starter's ACS-015 also blocks, with the wrong reason ("another margin than the one the client signed off"), while no margin is set; ACS-010 gives the right one.
+- A space that uses both the Fivetran and the Airbyte packs gets W116 (their tag-rule entities share all five fields).
+- No pack uses `copies:`, `convert:`, `filter:`, `rows: kinds`, `forbidden:`, `sql:`, `must_fix`, `combines:`, `metric()`, `defined()`, composite keys, waivers, or value and either-or inputs yet; they are shown in `tests/format4.rs` only.
 
 ## 0.3.3 (2026-12-01, merged to `main`, not published: it ships inside 0.3.4)
 
