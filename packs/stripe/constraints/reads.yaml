@@ -1,0 +1,170 @@
+# Conditions for counting: what makes a Stripe object money, billed revenue or
+# MRR. On the read-out guards, because a test object or an unpaid intent is a
+# perfectly good thing to refund, finalise or cancel; it is only not money.
+constraints:
+  - id: ST-020
+    name: Test mode is never money
+    applies_to: stripe_count_payment
+    rule: payment_intent.livemode == true
+    severity: block
+    rationale: >
+      Test-mode objects use test cards and test banks; no money exists behind
+      them. They live in the same account and often in the same warehouse copy.
+    owner: finance@yourcompany.example
+    tags: [revenue]
+
+  - id: ST-021
+    name: Only a succeeded PaymentIntent is money
+    applies_to: stripe_count_payment
+    rule: payment_intent.status == "succeeded"
+    severity: block
+    rationale: >
+      requires_payment_method, requires_confirmation and requires_action wait
+      on the customer; processing is in flight and a bank debit can still fail
+      days later; requires_capture is an authorisation that holds funds without
+      taking them; canceled never will. Count amount_received of succeeded
+      intents, and take refunds off on each refund's own date.
+    owner: finance@yourcompany.example
+    tags: [revenue]
+
+  - id: ST-022
+    name: Less was received than was asked
+    applies_to: stripe_count_payment
+    rule: payment_intent.status == "succeeded" implies payment_intent.amount_received == payment_intent.amount
+    severity: info
+    rationale: >
+      A partial capture takes less than the authorised amount and releases the
+      rest. Count amount_received, never amount.
+    owner: finance@yourcompany.example
+    tags: [revenue]
+
+  - id: ST-023
+    name: Test mode is never billed
+    applies_to: stripe_count_invoice
+    rule: invoice.livemode == true
+    severity: block
+    rationale: Test-mode invoices bill no one. They share the account, and often the warehouse copy, with live ones.
+    owner: finance@yourcompany.example
+    tags: [revenue]
+
+  - id: ST-024
+    name: Only a finalised invoice is billed
+    applies_to: stripe_count_invoice
+    rule: invoice.status in ["open", "paid", "uncollectible"]
+    severity: block
+    rationale: >
+      A draft can still change or be deleted, and a renewal's draft waits about
+      an hour before Stripe finalises it. A void invoice was cancelled and was
+      never owed. Billed revenue counts open, paid and uncollectible invoices
+      at finalized_at.
+    owner: finance@yourcompany.example
+    tags: [revenue]
+
+  - id: ST-025
+    name: Written off, not collected
+    applies_to: stripe_count_invoice
+    rule: invoice.status != "uncollectible"
+    severity: info
+    rationale: >
+      Marked uncollectible stays billed and leaves accounts receivable, but no
+      money came in; it can still be paid later, and then turns paid. Count it
+      in billed, not in collected.
+    owner: finance@yourcompany.example
+    tags: [revenue, dunning]
+
+  - id: ST-030
+    name: MRR counts active and past-due subscriptions only
+    applies_to: stripe_count_in_mrr
+    rule: subscription.status in ["active", "past_due"]
+    severity: block
+    rationale: >
+      trialing has not paid yet, incomplete never started, canceled and
+      incomplete_expired have ended, unpaid has stopped trying, paused is not
+      billing. past_due is still contracted and still retrying, so it stays in,
+      flagged (ST-004). This is the common definition; if your finance team
+      counts differently, change the rule and say who decided.
+    owner: finance@yourcompany.example
+    tags: [mrr]   # TODO verify: which statuses Stripe's own Billing analytics counts
+
+  - id: ST-031
+    name: The item is on this subscription
+    applies_to: stripe_count_in_mrr
+    rule: item.subscription_id == subscription.subscription_id
+    severity: block
+    rationale: MRR is summed item by item. An item from another subscription would count one customer's seats against another's status.
+    owner: finance@yourcompany.example
+    tags: [mrr]
+
+  - id: ST-032
+    name: The price is the item's price
+    applies_to: stripe_count_in_mrr
+    rule: item.price_id == price.price_id
+    severity: block
+    rationale: After a price change the old price stays on old subscriptions. Normalise the price the item is actually on, not the product's current default.
+    owner: finance@yourcompany.example
+    tags: [mrr]
+
+  - id: ST-033
+    name: A one-time price is not recurring revenue
+    applies_to: stripe_count_in_mrr
+    rule: price.price_type == "recurring"
+    severity: block
+    rationale: Set-up fees and one-off items are billed once. They belong in revenue billed for their month, never in MRR.
+    owner: finance@yourcompany.example
+    tags: [mrr]
+
+  - id: ST-034
+    name: A metered price has no fixed monthly amount
+    applies_to: stripe_count_in_mrr
+    rule: price.usage_type != "metered"
+    severity: info
+    rationale: >
+      Usage is reported during the period and billed at its end. Its MRR is a
+      choice: the last closed period's usage line, or nothing. Say which, and
+      never multiply unit_amount by an expected volume.
+    owner: finance@yourcompany.example
+    tags: [mrr]
+
+  - id: ST-035
+    name: Scheduled to cancel
+    applies_to: stripe_count_in_mrr
+    rule: subscription.cancel_at_period_end == false && subscription.cancel_at == null
+    severity: info
+    rationale: >
+      It is active and billed until the period ends, so it stays in MRR until
+      then, and its churn is already decided. Report it as committed churn.
+    owner: finance@yourcompany.example
+    tags: [mrr]
+
+  - id: ST-036
+    name: A discount lowers MRR while it lasts
+    applies_to: stripe_count_in_mrr
+    rule: (subscription.discounts == null || size(subscription.discounts) == 0) && (item.discounts == null || size(item.discounts) == 0)
+    severity: info
+    rationale: >
+      MRR is net of discounts. A forever coupon lowers it for good; a repeating
+      one only for its months, after which MRR rises with no new sale. Say
+      which, and when it ends.
+    owner: finance@yourcompany.example
+    tags: [mrr, promotions]
+
+  - id: ST-037
+    name: Test-mode subscriptions are not MRR
+    applies_to: stripe_count_in_mrr
+    rule: subscription.livemode == true
+    severity: block
+    rationale: No one pays a test-mode subscription.
+    owner: finance@yourcompany.example
+    tags: [mrr]
+
+  - id: ST-040
+    name: The copy is of this subscription
+    applies_to: stripe_reconcile_mirror
+    rule: mirror.subscription_id == subscription.subscription_id
+    severity: block
+    rationale: >
+      Compare a copy with the subscription it copies. An app that stored the
+      wrong subscription id (an old one after a re-subscribe, a legacy
+      product's) is itself the finding: fix the id before comparing fields.
+    owner: finance@yourcompany.example
+    tags: [subscriptions, copy]

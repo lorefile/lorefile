@@ -1,0 +1,25 @@
+connection: stripe
+kind: mcp
+server: stripe
+description: >
+  The Stripe MCP server the agent already has configured (Stripe's own server,
+  remote at mcp.stripe.com or local through its agent toolkit), talking to one
+  Stripe account with the agent's own key. It lists and creates customers,
+  products, prices, subscriptions, invoices, payment intents, refunds and
+  coupons. This ontology never calls it and holds no key. where_is(type) names
+  the tool and parameters, and carries the REST path in `api` for servers that
+  only fetch by path. Tool names follow Stripe's agent toolkit; if your server
+  differs, change `tool:` on each binding. Give the agent a restricted key:
+  read access, plus write on invoices, refunds and subscriptions only when you
+  let it do those.
+owner: Finance team
+authority: system_of_record
+sensitivity: personal
+retention: as long as the Stripe account keeps objects
+tool_note: "TODO verify: tool names on your Stripe MCP server"
+amounts: >
+  Every amount is an integer in the currency's smallest unit: cents for USD and
+  EUR, so 1999 is 19.99. Zero-decimal currencies (JPY, KRW and others) have no
+  minor unit, so 1999 is 1,999 yen; three-decimal currencies (BHD, KWD, JOD,
+  OMR, TND) count thousandths. Divide by the currency's factor before
+  arithmetic, never by 100 blindly. Timestamps are Unix seconds, UTC.

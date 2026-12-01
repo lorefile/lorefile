@@ -1,0 +1,11 @@
+action: stripe_count_invoice
+description: >
+  A read-out guard, not a write. Call it before counting an invoice as revenue
+  billed or as accounts receivable. It blocks test mode, drafts and void
+  invoices, and explains renewal periods, invoices paid outside Stripe and
+  write-offs.
+inputs:
+  invoice: StripeInvoice
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, revenue]

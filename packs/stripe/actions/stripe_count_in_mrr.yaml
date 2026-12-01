@@ -1,0 +1,14 @@
+action: stripe_count_in_mrr
+description: >
+  A read-out guard, not a write. Call it once per subscription item before
+  adding the item to MRR: pass the subscription, the item and the item's
+  price. It blocks statuses that are not contracted revenue, one-time prices
+  and rows that don't belong together, and explains metered prices, scheduled
+  cancellations, discounts and past-due subscriptions.
+inputs:
+  subscription: StripeSubscription
+  item: StripeSubscriptionItem
+  price: StripePrice
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, mrr]

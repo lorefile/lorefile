@@ -1,0 +1,147 @@
+types:
+  - type: StripeCustomer
+    description: >
+      The party Stripe bills: a person or a company, keyed cus_. One business
+      customer can be several Stripe customers (one per app, per currency, per
+      sign-up), so a count of customers is a count of records, not of clients.
+      balance is the customer's credit balance in minor units: negative means
+      Stripe owes the customer and applies it to the next invoice. delinquent
+      is true while an invoice is past due. Email, name and address are
+      personal data: aggregate, do not copy.
+    domain: Customers and catalogue
+    properties:
+      customer_id:            { type: string, key: true, description: "cus_..." }
+      email:                  { type: string, description: "Personal data" }
+      name:                   { type: string, description: "Personal data or a company name" }
+      currency:               { type: string, description: "ISO code, lower case; set by the customer's first invoice or subscription" }
+      balance:                { type: integer, description: "Credit balance in minor units; negative is credit the customer has" }
+      delinquent:             { type: boolean, description: "True while one of its invoices is past due" }
+      default_payment_method: { type: string, description: "invoice_settings.default_payment_method: what charge_automatically invoices try first" }
+      tax_exempt:             { type: enum, values: [none, exempt, reverse] }
+      created:                { type: datetime, description: "Unix seconds in the API; ISO 8601 UTC when passed to a check" }
+      livemode:               { type: boolean, description: "False in test mode" }
+      deleted:                { type: boolean, description: "Only present, and true, on a deleted customer" }
+      metadata:               { type: json, description: "Your own keys, often the app's account or workspace id" }
+    relationships:
+      has_subscriptions: { to: StripeSubscription, cardinality: one-to-many }
+      billed_on:         { to: StripeInvoice, cardinality: one-to-many }
+    source:
+      connection: stripe
+      tool: list_customers
+      params: { limit: 100, api: "GET /v1/customers" }
+    owner: finance@yourcompany.example
+    tags: [stripe, customers, pii]
+
+  - type: StripeProduct
+    description: >
+      What is sold, by name: a plan, an add-on, a service. A product has no
+      amount; its prices do. One product can have several prices (monthly and
+      yearly, per currency, old and new), and old prices stay attached to old
+      subscriptions after a price change.
+    domain: Customers and catalogue
+    properties:
+      product_id:    { type: string, key: true, description: "prod_..." }
+      name:          string
+      active:        { type: boolean, description: "False when it can no longer be bought; existing subscriptions keep it" }
+      default_price: { type: string, description: "price_... shown by default" }
+      created:       datetime
+      metadata:      json
+    relationships:
+      priced_by: { to: StripePrice, cardinality: one-to-many }
+    source:
+      connection: stripe
+      tool: list_products
+      params: { limit: 100, api: "GET /v1/products" }
+    owner: finance@yourcompany.example
+    tags: [stripe, catalogue]
+
+  - type: StripePrice
+    description: >
+      An amount and how often it is charged, for one product and one currency.
+      unit_amount is in minor units (cents). A recurring price has an interval
+      (day, week, month, year) and interval_count (every 3 months is month and
+      3); a one-time price has neither and is never recurring revenue.
+      usage_type metered means the amount depends on reported usage and is
+      billed at the end of the period, in arrears, so it has no fixed monthly
+      value. Tiered prices (billing_scheme tiered) keep their amounts in tiers,
+      not in unit_amount. Prices are not edited: a price change is a new price,
+      and subscriptions stay on the old one until moved.
+    domain: Customers and catalogue
+    properties:
+      price_id:           { type: string, key: true, description: "price_..." }
+      product_id:         string
+      currency:           { type: string, description: "ISO code, lower case" }
+      unit_amount:        { type: integer, description: "Minor units; null for tiered or custom-amount prices" }
+      price_type:         { type: enum, values: [one_time, recurring], description: "The API's `type`" }
+      recurring_interval: { type: enum, values: [day, week, month, year], description: "recurring.interval; null for one_time" }
+      recurring_interval_count: { type: integer, description: "recurring.interval_count: 3 with month is quarterly" }
+      usage_type:         { type: enum, values: [licensed, metered], description: "recurring.usage_type. metered is billed in arrears from reported usage" }
+      billing_scheme:     { type: enum, values: [per_unit, tiered] }
+      tax_behavior:       { type: enum, values: [inclusive, exclusive, unspecified] }
+      active:             boolean
+      lookup_key:         { type: string, description: "A stable name for the price, set by you" }
+      nickname:           string
+    relationships:
+      of_product: { to: StripeProduct, cardinality: many-to-one }
+    source:
+      connection: stripe
+      tool: list_prices
+      params: { limit: 100, api: "GET /v1/prices" }
+    owner: finance@yourcompany.example
+    tags: [stripe, catalogue]
+
+  - type: StripeCoupon
+    description: >
+      A discount rule: percent_off, or amount_off in minor units of one
+      currency, for a duration: once (the first invoice), repeating (for
+      duration_in_months), or forever. A forever coupon lowers a subscription's
+      MRR for good; a repeating one lowers it only for its months, so MRR rises
+      by itself when it ends. Customers type a PromotionCode, not a coupon id.
+      times_redeemed counts every application.
+    domain: Customers and catalogue
+    properties:
+      coupon_id:          { type: string, key: true, description: "Chosen by you, or generated" }
+      name:               string
+      percent_off:        { type: number, description: "25.0 is 25% off; null when amount_off is set" }
+      amount_off:         { type: integer, description: "Minor units of `currency`; null when percent_off is set" }
+      currency:           string
+      duration:           { type: enum, values: [once, repeating, forever] }
+      duration_in_months: { type: integer, description: "For repeating" }
+      max_redemptions:    integer
+      times_redeemed:     integer
+      redeem_by:          datetime
+      valid:              { type: boolean, description: "False once expired or used up" }
+    relationships:
+      offered_as: { to: StripePromotionCode, cardinality: one-to-many }
+    source:
+      connection: stripe
+      tool: list_coupons
+      params: { limit: 100, api: "GET /v1/coupons" }
+    owner: finance@yourcompany.example
+    tags: [stripe, catalogue, promotions]
+
+  - type: StripePromotionCode
+    description: >
+      The code a customer types at checkout, pointing at one coupon, with its
+      own limits (max_redemptions, expires_at, first-time customers only, a
+      minimum amount). As with any code, a redemption proves the code was used,
+      not where the customer came from: codes leak to coupon sites.
+    domain: Customers and catalogue
+    properties:
+      promotion_code_id:      { type: string, key: true, description: "promo_..." }
+      code:                   { type: string, description: "What the customer types; case-insensitive" }
+      coupon_id:              { type: string, description: "The coupon it applies. Newer API versions nest it under `promotion`" }   # TODO verify: field location by API version
+      active:                 boolean
+      max_redemptions:        integer
+      times_redeemed:         integer
+      expires_at:             datetime
+      customer_id:            { type: string, description: "Set when only one customer may use it" }
+      first_time_transaction: { type: boolean, description: "restrictions.first_time_transaction" }
+    relationships:
+      applies: { to: StripeCoupon, cardinality: many-to-one }
+    source:
+      connection: stripe
+      tool: list_promotion_codes   # TODO verify: tool name
+      params: { limit: 100, api: "GET /v1/promotion_codes" }
+    owner: finance@yourcompany.example
+    tags: [stripe, catalogue, promotions]

@@ -1,0 +1,222 @@
+# What Stripe's numbers mean, and the operations an agent runs on the Stripe
+# MCP server. Metrics and functions share this file (format 3).
+#
+# Basis. The format has four words (transactional, attributed, modelled,
+# experimental). MRR is contracted and the next bill is scheduled; neither is
+# any of the four, so they carry no `basis:` and say theirs in words and in a
+# `basis-…` tag. Never add a contracted or scheduled number to a transactional
+# one: MRR is not revenue, and the next bill has not been billed.
+metrics:
+  - metric: stripe_mrr
+    description: >
+      Monthly recurring revenue: what live subscriptions are contracted to pay
+      per month, today. For each item of each active or past-due subscription,
+      the price normalised to a month (yearly over 12, quarterly over 3, weekly
+      times 52 over 12, daily times 365 over 12) times the quantity, less
+      discounts while they last, summed per currency. Validate each item with
+      stripe_count_in_mrr first.
+    source:
+      connection: stripe
+      tool: list_subscriptions
+      params: { status: active, limit: 100, expand: ["data.items.data.price", "data.discounts"] }
+      filter: status in ('active', 'past_due'), livemode true, recurring licensed prices; one kind of subscription when the account holds several (metadata)
+      measure: sum over items of unit_amount x quantity normalised to a month, less discounts, divided by the currency's minor-unit factor, per currency
+    grain: snapshot (as of the moment it is read), per currency
+    owner: finance@yourcompany.example
+    caveats: >
+      Basis: contracted (the format has no word for it yet). It is what is
+      agreed, not what was billed or collected: never add it to stripe_revenue.
+      Trialing subscriptions are out until they convert; past_due stay in,
+      flagged; scheduled cancellations stay in until their period ends. Metered
+      prices have no fixed amount: leave them out or use the last closed
+      period's usage line, and say which. Currencies are never added together.
+      There is no history: MRR last month needs a snapshot taken last month or
+      a rebuild from subscription events. Annual prices count one twelfth a
+      month though the cash came up front.
+    tags: [stripe, mrr, basis-contracted]
+
+  - metric: stripe_revenue
+    description: >
+      Revenue from Stripe, as billed or as collected. Billed is invoices
+      finalised in the period (open, paid or uncollectible, not draft, not
+      void), at finalized_at, using total. Collected is money received in the
+      period: succeeded PaymentIntents' amount_received at created, less
+      refunds at each refund's created. Validate doubtful rows with
+      stripe_count_invoice or stripe_count_payment.
+    variants:
+      - when: view == "billed"
+        description: Invoices finalised in the period, by finalized_at (UTC), total in minor units.
+        source:
+          connection: stripe
+          tool: list_invoices
+          params: { created: { gte: "<period start, Unix seconds>", lt: "<period end>" }, limit: 100 }
+          filter: livemode true and status in ('open', 'paid', 'uncollectible')
+          measure: sum(total) / minor-unit factor, by month of finalized_at, per currency
+        basis: transactional
+      - when: view == "collected"
+        description: Succeeded PaymentIntents by created, less refunds by their own created (UTC).
+        source:
+          connection: stripe
+          tool: list_payment_intents
+          params: { created: { gte: "<period start, Unix seconds>", lt: "<period end>" }, limit: 100 }
+          filter: livemode true and status = 'succeeded'
+          measure: sum(amount_received) - sum(StripeRefund.amount where status in ('succeeded', 'pending')), / minor-unit factor, by month, per currency
+        basis: transactional
+    grain: month (UTC), per currency
+    owner: finance@yourcompany.example
+    caveats: >
+      Billed and collected are two moments of the same money: never add them,
+      and never subtract one from the other for anything but accounts
+      receivable. A renewal invoice's own period is the previous period
+      (ST-002); billed revenue here is by finalisation date, and the service
+      month is on the lines. Invoices paid outside Stripe are billed but have
+      no payment here (ST-003). Collected is gross of Stripe's fees
+      (stripe_processing_fees). Neither is recognised revenue: spreading an
+      annual payment over its months is an accounting choice this pack does
+      not make. Months are UTC; your finance calendar may not be.
+    tags: [stripe, revenue]
+
+  - metric: stripe_ar_overdue
+    description: >
+      Accounts receivable that is late: amount_remaining on open invoices whose
+      payment is overdue. For send_invoice, due_date is before the as-of date.
+      For charge_automatically, at least one payment attempt failed
+      (attempt_count above 0 and not paid). Validate doubtful rows with
+      stripe_count_invoice.
+    source:
+      connection: stripe
+      tool: list_invoices
+      params: { status: open, limit: 100 }
+      filter: "livemode true and status = 'open' and ((collection_method = 'send_invoice' and due_date < <as-of date>) or (collection_method = 'charge_automatically' and attempt_count > 0))"
+      measure: sum(amount_remaining) / minor-unit factor, per currency, as of the date given
+    grain: snapshot as of a date, per currency
+    basis: transactional
+    owner: finance@yourcompany.example
+    caveats: >
+      Needs an as-of date and the time zone it is read in; the format cannot
+      state either yet, so say both. Uncollectible invoices have left
+      receivables and are not here. Overdue means two different things by
+      collection method: a missed due date, or a failed card being retried.
+    tags: [stripe, invoices, dunning]
+
+  - metric: stripe_next_bill
+    description: >
+      When a subscription bills next, and for how much: one date and one
+      amount from one row, quoted together. The date is current_period_end
+      (on the items in newer API versions). The amount is Stripe's own preview
+      of the next invoice (the function stripe_preview_next_invoice), which
+      includes prorations, discounts, tax and the credit balance.
+    source:
+      connection: stripe
+      tool: list_subscriptions
+      params: { status: active, limit: 100, expand: ["data.items.data.price"] }
+      filter: status in ('active', 'trialing', 'past_due') and cancel_at_period_end = false
+      measure: per subscription, current_period_end and the preview invoice's amount_due
+    grain: per subscription
+    owner: finance@yourcompany.example
+    caveats: >
+      Basis: scheduled (the format has no word for it yet). It has not been
+      billed: never add it to stripe_revenue. A trialing subscription's next
+      bill is its first. Unit price times quantity is not the next bill: it
+      misses prorations, discounts, tax and credit. A scheduled cancellation
+      has no next bill.
+    tags: [stripe, subscriptions, basis-scheduled]
+
+  - metric: stripe_processing_fees
+    description: >
+      What Stripe charged to move the money: the fee column of balance
+      transactions in the period, in the settlement currency. A cost of
+      collecting revenue, not a reduction of revenue billed.
+    source:
+      connection: stripe
+      tool: list_balance_transactions
+      params: { created: { gte: "<period start, Unix seconds>", lt: "<period end>" }, limit: 100 }
+      filter: all types (charge fees, stripe_fee entries, refunds' fee reversals where your account gets them)
+      measure: sum(fee) / minor-unit factor, by month of created, per settlement currency
+    grain: month (UTC), per settlement currency
+    basis: transactional
+    owner: finance@yourcompany.example
+    caveats: >
+      Settlement currency, which can differ from the charges' currency. Stripe
+      keeps the processing fee when a charge is refunded. Disputes add their
+      own fee.
+    tags: [stripe, costs]
+
+functions:
+  - function: stripe_create_and_send_invoice
+    description: >
+      Issues a one-off invoice in four calls on the Stripe MCP server. The
+      stripe_issue_invoice action is the gate: it checks the draft, each item
+      and the customer and names the approver; this is the operation it leads
+      to. Steps: create_invoice (customer, collection_method,
+      days_until_due for send_invoice, auto_advance false), then
+      create_invoice_item once per item with `invoice` set to the new id,
+      then finalize_invoice, then send it (POST /v1/invoices/{id}/send) when
+      it is send_invoice.
+    inputs: { customer_id: string, collection_method: string, days_until_due: integer, items: json }
+    outputs: { invoice_id: string, number: string, hosted_invoice_url: string }
+    runs:
+      kind: mcp
+      server: stripe
+      tool: create_invoice
+      args: { customer: "{{customer_id}}", collection_method: "{{collection_method}}", days_until_due: "{{days_until_due}}", auto_advance: false }
+    writes_back: { entity: StripeInvoice, connection: stripe }
+    owner: finance@yourcompany.example
+    caveats: >
+      Four calls, not one (a function names one tool today; the other three are
+      in the description). Finalising is the point of no return: after it the
+      invoice can only be voided. # TODO verify: whether your server finalises
+      and sends in one tool, and the name of the send tool.
+    tags: [stripe, write, invoices]
+
+  - function: stripe_create_refund
+    description: >
+      Returns money on one charge. The stripe_refund_charge action is the gate:
+      it checks the charge was captured, the amount fits what is left and no
+      dispute is open; this is the operation it leads to.
+    inputs: { charge_id: string, amount: integer, reason: string }
+    outputs: { refund_id: string, status: string }
+    runs:
+      kind: mcp
+      server: stripe
+      tool: create_refund
+      args: { charge: "{{charge_id}}", amount: "{{amount}}", reason: "{{reason}}" }
+    writes_back: { entity: StripeRefund, connection: stripe }
+    owner: finance@yourcompany.example
+    caveats: Amount in minor units. Some servers take payment_intent instead of charge; both are accepted by the API.
+    tags: [stripe, write, money]
+
+  - function: stripe_set_cancel_at_period_end
+    description: >
+      Schedules a subscription to end at its period end. The
+      stripe_cancel_at_period_end action is the gate; this is the operation it
+      leads to. Never the immediate cancel tool, which ends access now.
+    inputs: { subscription_id: string }
+    outputs: { cancel_at: datetime }
+    runs:
+      kind: mcp
+      server: stripe
+      tool: update_subscription
+      args: { subscription: "{{subscription_id}}", cancel_at_period_end: true }
+    writes_back: { entity: StripeSubscription, connection: stripe }
+    owner: finance@yourcompany.example
+    caveats: "# TODO verify: that your server's update tool takes cancel_at_period_end; its cancel_subscription tool cancels at once."
+    tags: [stripe, write, subscriptions]
+
+  - function: stripe_preview_next_invoice
+    description: >
+      Stripe's own preview of a subscription's next invoice, with prorations,
+      discounts, tax and credit balance: the amount half of stripe_next_bill.
+      Reads only; nothing is created.
+    inputs: { subscription_id: string }
+    outputs: { amount_due: integer, currency: string, period_end: datetime }
+    runs:
+      kind: http
+      method: POST
+      url: https://api.stripe.com/v1/invoices/create_preview
+    owner: finance@yourcompany.example
+    caveats: >
+      The agent calls it with its own Stripe key; the ontology holds none.
+      Older API versions call it GET /v1/invoices/upcoming. Pass the
+      subscription (form field subscription={{subscription_id}}).
+    tags: [stripe, read, subscriptions]

@@ -1,0 +1,11 @@
+action: stripe_count_payment
+description: >
+  A read-out guard, not a write. Call it before counting a PaymentIntent as
+  money collected. It blocks test mode and every status but succeeded, and
+  says when less was received than asked. Refunds come off on their own dates
+  (StripeRefund), not here.
+inputs:
+  payment_intent: StripePaymentIntent
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, revenue]

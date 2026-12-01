@@ -1,0 +1,109 @@
+types:
+  - type: StripeSubscription
+    description: >
+      A recurring agreement between a customer and one or more prices (its
+      items). status is the money state: trialing (no charge yet), active,
+      past_due (a renewal payment failed and Stripe is retrying it), unpaid or
+      canceled (what happens after the last retry fails, by your settings),
+      incomplete (the first payment has not succeeded; it expires after 23
+      hours as incomplete_expired), paused. cancel_at_period_end true means it
+      stays active and is billed until the current period ends, then cancels;
+      canceled_at is when someone asked, ended_at when it stopped. The billing
+      period lives on each item in newer API versions (current_period_start and
+      current_period_end moved from the subscription to its items); older
+      versions keep it here, so read the version your server pins. Several
+      kinds of subscription often share one account (a plan, an add-on, a
+      legacy product): metadata is usually how an app tells its own apart, and
+      a report that should count one kind filters on it.
+    domain: Subscriptions
+    properties:
+      subscription_id:      { type: string, key: true, description: "sub_..." }
+      customer_id:          string
+      status:               { type: enum, values: [incomplete, incomplete_expired, trialing, active, past_due, canceled, unpaid, paused] }
+      currency:             string
+      price_id:             { type: string, description: "items.data[0].price.id: the first item's price. A subscription with several items has a price per item (StripeSubscriptionItem)" }
+      collection_method:    { type: enum, values: [charge_automatically, send_invoice], description: "send_invoice emails each invoice and waits for payment; it needs days_until_due" }
+      days_until_due:       { type: integer, description: "For send_invoice: days after an invoice is finalised before it is due" }
+      current_period_start: { type: datetime, description: "Older API versions; newer ones keep it on each item" }   # TODO verify: the API version your server pins
+      current_period_end:   { type: datetime, description: "The next renewal; older API versions; newer ones keep it on each item" }
+      billing_cycle_anchor: datetime
+      cancel_at_period_end: { type: boolean, description: "True: active until the period ends, then canceled" }
+      cancel_at:            { type: datetime, description: "A set future cancellation time" }
+      canceled_at:          { type: datetime, description: "When the cancellation was requested" }
+      ended_at:             { type: datetime, description: "When it stopped" }
+      start_date:           datetime
+      trial_start:          datetime
+      trial_end:            datetime
+      latest_invoice_id:    string
+      default_payment_method: string
+      discounts:            { type: json, description: "Discounts applied to the whole subscription: a list, empty when none" }
+      pause_collection:     { type: json, description: "Set while collection is paused: invoices are kept as drafts, voided or marked uncollectible" }
+      livemode:             boolean
+      metadata:             { type: json, description: "Your own keys, often which kind of subscription this is in your app" }
+    relationships:
+      for_customer: { to: StripeCustomer, cardinality: many-to-one }
+      has_items:    { to: StripeSubscriptionItem, cardinality: one-to-many }
+      invoiced_on:  { to: StripeInvoice, cardinality: one-to-many }
+    source:
+      connection: stripe
+      tool: list_subscriptions
+      params: { status: all, limit: 100, api: "GET /v1/subscriptions?status=all" }
+    owner: finance@yourcompany.example
+    tags: [stripe, subscriptions]
+
+  - type: StripeSubscriptionItem
+    description: >
+      One price on a subscription, with its quantity (seats, units). MRR is
+      built from items, not subscriptions: each item's price normalised to a
+      month (a yearly price over 12, a weekly one times 52 over 12) times its
+      quantity, less discounts. Newer API versions keep the billing period
+      here.
+    domain: Subscriptions
+    properties:
+      subscription_item_id: { type: string, key: true, description: "si_..." }
+      subscription_id:      string
+      price_id:             string
+      quantity:             { type: integer, description: "null for metered prices" }
+      current_period_start: datetime
+      current_period_end:   { type: datetime, description: "The next renewal of this item" }
+      discounts:            { type: json, description: "Discounts on this item only" }
+    relationships:
+      on_subscription: { to: StripeSubscription, cardinality: many-to-one }
+      at_price:        { to: StripePrice, cardinality: many-to-one }
+    source:
+      connection: stripe
+      tool: list_subscriptions
+      params: { status: all, limit: 100, api: "GET /v1/subscription_items?subscription=<StripeSubscription.subscription_id>" }
+    owner: finance@yourcompany.example
+    tags: [stripe, subscriptions]
+
+  - type: StripeSubscriptionMirror
+    description: >
+      Your app's own copy of a subscription, kept in its database by webhooks
+      (customer.subscription.created, .updated, .deleted, invoice.paid,
+      invoice.payment_failed) so the app can gate features without calling
+      Stripe. It is a copy and it drifts: a webhook can arrive late, twice, out
+      of order, or not at all when the endpoint was down. Stripe is the record;
+      on any disagreement Stripe wins. A good copy keeps the creation time of
+      the last event it applied and ignores an older one, so a late
+      "updated" cannot undo a newer "deleted". Before quoting a customer's plan
+      or status from the app's copy, reconcile it with stripe_reconcile_mirror.
+      This pack cannot know where your app keeps it: add a `source:` naming
+      your table and its columns.
+    domain: Subscriptions
+    properties:
+      mirror_id:            { type: string, key: true, description: "The app's own row id" }
+      subscription_id:      { type: string, description: "The sub_... it copies" }
+      app_account_id:       { type: string, description: "The app's account, workspace or tenant the subscription pays for" }
+      status:               { type: string, description: "As copied; same words as StripeSubscription.status" }
+      price_id:             { type: string, description: "The price (or the app's plan name mapped from it)" }
+      current_period_end:   { type: datetime, description: "Same format as Stripe's when passed to a check: ISO 8601 UTC" }
+      cancel_at_period_end: boolean
+      past_due_since:       { type: datetime, description: "When the app first saw past_due; many apps start a grace period here" }
+      last_event_id:        { type: string, description: "evt_... last applied" }
+      last_event_created:   { type: datetime, description: "The `created` time of the last event applied; older events are ignored" }
+      synced_at:            { type: datetime, description: "When the app last wrote this row" }
+    relationships:
+      mirrors: { to: StripeSubscription, cardinality: many-to-one, description: "The subscription this row copies" }
+    owner: finance@yourcompany.example
+    tags: [stripe, subscriptions, copy]
