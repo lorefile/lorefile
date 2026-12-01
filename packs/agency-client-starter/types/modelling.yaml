@@ -59,9 +59,9 @@ types:
     domain: Modelling inputs
     properties:
       row_key:   { type: string, key: true, description: "Made by the agent: date|location (location empty for a national model)" }
-      date:      { type: date, description: "The day, in ClientSettings.reporting_time_zone" }
+      date:      { type: date, description: "The day, in the reporting_time_zone param" }
       location:  { type: string, description: "A region code for a regional model; empty for national" }
-      kpi_value: { type: number, description: "ClientSettings.model_kpi for the day" }
+      kpi_value: { type: number, description: "The model_kpi param's number for the day ({{model_kpi}})" }
       revenue:   { type: number, description: "client_revenue for the day, reporting currency" }
       orders:    integer
     owner: Client lead analyst

@@ -1,26 +1,92 @@
 name: agency-client-starter
 version: 0.1.0
-format: 3
+format: 4
 description: >
   A starting space for one client of a marketing-measurement agency: what this
   client's numbers mean, as agreed with the client, and who agreed each part.
-  It holds the client's settings (business model, connector tool, currency,
+  The client's settings are params (business model, connector tool, currency,
   time zone, the contribution margin the client signed off, the order tags
-  left out of revenue), success by business model (D2C, retail and
+  left out of revenue), filled when a client space is made from this pack
+  with `lorefile new`. It holds success by business model (D2C, retail and
   omnichannel, lead generation, B2B subscription), revenue from whichever
-  connector copies the store, a channel taxonomy and control variables whose
-  rows say who agreed them, and incremental profit read from a holdout
+  connector copies the store, MER, a channel taxonomy and control variables
+  whose rows say who agreed them, and incremental profit read from a holdout
   (experimental) and from a forward-tested model (modelled), shown side by
   side and never added. Two read-out guards hold the line: profit is quoted
   only from a holdout or a forward-tested model, and only with a margin the
   client signed off; and no channel goes into a model unless someone agreed
-  it with the client. Copy it per client, fill in the settings row, delete the
-  variants that don't apply, and load it beside the packs for the client's
-  systems (Shopify, Meta Ads, Google Ads, Fivetran or Airbyte, a CRM, Stripe).
-  Every name starts with Client or client_, so it loads beside them.
+  it with the client. It loads the packs for the client's systems (Shopify,
+  Meta Ads, Google Ads, a CRM, Stripe); a client space adds Fivetran or
+  Airbyte. Every name here starts with Client or client_.
+uses:
+  - { pack: shopify }
+  - { pack: meta-ads, prefix: Meta }
+  - { pack: google-ads, prefix: Google }
+  - { pack: crm }
+  - { pack: stripe }
+params:
+  business_model:
+    description: What the client sells and how; picks the client_success variant. A client space fills it.
+    values: [d2c, retail_omnichannel, lead_gen, b2b_subscription]
+    default: d2c
+  store_platform:
+    description: Where orders are taken; none for lead generation and B2B subscription. A client space fills it.
+    values: [shopify, other, none]
+    default: shopify
+  connector_tool:
+    description: >
+      What copies the store into the warehouse; picks the client_revenue
+      variant. A client space fills it and adds the matching pack (fivetran or
+      airbyte) to its own `uses:`; none when there is no store.
+    values: [airbyte, fivetran, none]
+    default: airbyte
+  store_dataset:
+    description: The warehouse dataset (Fivetran calls it a schema) the store's copy lands in. A client space fills it.
+    default: "<dataset>"
+  airbyte_stream_prefix:
+    description: The prefix the Airbyte connection puts before each stream's table name; empty when it has none. A client space fills it.
+    default: ""
+  reporting_currency:
+    description: >
+      The ISO code the client reports in (USD, EUR). Rows in another currency
+      are reported apart, never converted. Empty until a client space fills
+      it, and both guards refuse to work until then (ACS-001).
+    default: ""
+  reporting_time_zone:
+    description: >
+      The IANA zone a day is counted in, like America/New_York (the store's
+      zone unless the client said otherwise). Empty until a client space fills
+      it, and both guards refuse to work until then (ACS-002).
+    default: ""
+  week_starts_on:
+    description: The day a reporting week starts. A client space fills it.
+    values: [monday, sunday]
+    default: monday
+  model_kpi:
+    description: What models and tests measure, agreed at kickoff. A client space fills it.
+    values: [revenue, orders, leads, new_subscriptions]
+    default: revenue
+  contribution_margin_pct:
+    description: >
+      The contribution margin as a fraction of revenue (0.38 is 38%), as the
+      client signed it off. A platform default or a guess is not this. null
+      until a client space fills it, and no profit is quoted until then
+      (ACS-010); who signed it off goes in the ClientSettings row.
+    default: null
+  excluded_order_tags:
+    description: >
+      The order tags whose orders are not marketing revenue, written as the
+      revenue filters' list: lower case, each in single quotes, separated by
+      commas ('wholesale', 'staff'). null leaves no order out. A client space
+      fills it; who decided it goes in the ClientSettings row. The Fivetran
+      and Airbyte packs' tag rules hold the same list.
+    default: "null"
+  qualified_stage:
+    description: For lead generation, the CRM stage that counts as a qualified lead, as agreed with the client. A client space fills it.
+    default: "<the agreed qualified stage>"
 domains:
   - name: Client settings
-    description: The one row of facts every definition here depends on, and the reads an agent checks before quoting profit.
+    description: Who signed off the settings, and the reads an agent checks before quoting profit.
     types: [ClientSettings, ClientProfitRead]
   - name: Modelling inputs
     description: The channels, controls and daily rows a model or a holdout is built on, as agreed with the client.
