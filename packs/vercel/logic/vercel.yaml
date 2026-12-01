@@ -1,0 +1,62 @@
+# What Vercel's numbers mean. Charges are transactional (Vercel's own bill).
+# A tenant's share is allocated: a rule's split, not a bill. The format has no
+# word for that yet, so vercel_tenant_cost_share carries no `basis:` and says
+# it in words and a `basis-allocated` tag.
+metrics:
+  - metric: vercel_cost_by_project
+    description: >
+      Usage cost per project and month: billed_cost of Usage rows, by the
+      project in each row's tags. Validate doubtful rows with vercel_count_cost.
+    source:
+      connection: vercel
+      tool: list_billing_charges
+      params: { from: "<month start>", to: "<month end>" }
+      filter: charge_category = 'Usage'
+      measure: sum(billed_cost), by Tags.ProjectId and month of charge_period_start (UTC), per billing_currency
+    grain: UTC month x project
+    basis: transactional
+    owner: finance@yourcompany.example
+    caveats: >
+      Per project, never per tenant. The plan, seats, credits, tax and
+      adjustments are left out (they are the team's); team-level rows with no
+      project are reported apart. Group by sku_id, not service_name, across
+      months: names change. Included usage can bill zero while effective_cost
+      shows its value; say which column you used.
+    tags: [vercel, costs]
+
+  - metric: vercel_usage_by_sku
+    description: >
+      What a project consumed per SKU and month (consumed_quantity in
+      consumed_unit): the quantities behind the cost, and the usual check on
+      whether a jump in cost is traffic, function time or something else.
+    source:
+      connection: vercel
+      tool: list_billing_charges
+      params: { from: "<month start>", to: "<month end>" }
+      filter: charge_category = 'Usage'
+      measure: sum(consumed_quantity), by Tags.ProjectId, sku_id and consumed_unit
+    grain: UTC month x project x SKU, in each SKU's own unit
+    basis: transactional
+    owner: eng@yourcompany.example
+    caveats: Each SKU has its own unit (CPU hours, GB, requests); quantities of different SKUs are never added.
+    tags: [vercel, usage]
+
+  - metric: vercel_tenant_cost_share
+    description: >
+      A tenant's share of a project's usage cost for a month: the cost times
+      the tenant's part of an agreed driver from the app's own data. Each share
+      is checked with vercel_quote_tenant_share before it is quoted.
+    source:
+      connection: vercel
+      tool: list_billing_charges
+      params: { from: "<month start>", to: "<month end>" }
+      filter: charge_category = 'Usage' and Tags.ProjectId = '<project>'
+      measure: project usage cost x (tenant's driver / everyone's driver), the driver from the app's logs, analytics or database
+    grain: month x project x tenant
+    owner: finance@yourcompany.example
+    caveats: >
+      Basis: allocated (the format has no word for it yet): a rule's split,
+      not a bill. Quoted only once someone agreed the rule (VC-020), always
+      with its driver, never added to costs a bill names directly. Report the
+      part of the driver matched to no tenant.
+    tags: [vercel, costs, allocation, basis-allocated]

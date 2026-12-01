@@ -1,0 +1,20 @@
+name: vercel
+version: 0.1.0
+format: 3
+description: >
+  What Vercel's projects, deployments and charges mean to someone asking what
+  is live and what it costs. Vercel bills a team, and breaks the cost down by
+  project, SKU and region; it never knows which of your customers (tenants) a
+  request served. This pack says what a deployment's state and target mean
+  (READY is not the same as live; crons run on production only), what a
+  charge row is (FOCUS columns, the project in its tags, service names that
+  change while SKU ids stay), and how a multi-tenant app splits a project's
+  cost across tenants with a driver from its own data, agreed before it is
+  quoted. Every entity starts with Vercel, so the pack loads beside the others.
+domains:
+  - name: Projects and deployments
+    description: What is built, what is live, and what runs on a schedule.
+    types: [VercelProject, VercelDeployment, VercelCronJob]
+  - name: Cost
+    description: What Vercel charged, per project, and a tenant's share of it.
+    types: [VercelCharge, VercelCostShare]

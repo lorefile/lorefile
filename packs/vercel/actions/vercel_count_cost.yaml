@@ -1,0 +1,10 @@
+action: vercel_count_cost
+description: >
+  A read-out guard, not a write. Call it before counting a charge row in a
+  project's (or a tenant's) usage cost. It blocks purchases, credits, tax and
+  adjustments, and explains team-level rows.
+inputs:
+  charge: VercelCharge
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, costs]

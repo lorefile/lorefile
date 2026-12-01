@@ -1,0 +1,14 @@
+connection: vercel
+kind: mcp
+server: vercel
+description: >
+  Vercel's MCP server (mcp.vercel.com), with the agent's own Vercel login: it
+  lists teams, projects and deployments, reads build and runtime logs, and
+  lists billing charges (list_billing_charges, FOCUS rows for a date range).
+  The same data is in Vercel's REST API (GET /v1/billing/charges returns
+  FOCUS v1.3 JSON lines per day, up to a year per call). This ontology never
+  calls either and holds no token.
+owner: Engineering team
+authority: system_of_record
+sensitivity: internal
+retention: as Vercel keeps deployments and billing history

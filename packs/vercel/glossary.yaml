@@ -1,0 +1,28 @@
+terms:
+  - term: Vercel project
+    means: VercelProject
+    description: One app on Vercel; the smallest unit Vercel reports cost for.
+  - term: deployment
+    means: VercelDeployment
+    description: One build of a project at one commit, with its own URL.
+  - term: preview deployment
+    means: VercelDeployment
+    description: A deployment with no production target; its own URL, no crons.
+  - term: promoted
+    means: VercelDeployment
+    description: The READY production deployment production actually serves.
+  - term: Vercel cron
+    means: VercelCronJob
+    description: A scheduled GET to a path of the production deployment, in UTC.
+  - term: FOCUS
+    means: VercelCharge
+    description: The FinOps cost-and-usage format Vercel's billing charges use.
+  - term: active CPU
+    means: VercelCharge
+    description: Function CPU time actually used; a Fluid compute SKU.
+  - term: CDN requests
+    means: VercelCharge
+    description: Requests served by Vercel's CDN; called Edge Requests before September 2026.
+  - term: tenant share
+    means: VercelCostShare
+    description: A customer's part of a shared project's cost, by an agreed driver.
