@@ -1,0 +1,61 @@
+# Words people say about Stripe. A word can only mean an entity, a link or an
+# action today, so MRR, next bill and AR point at the entity their metric reads
+# (stripe_mrr, stripe_next_bill, stripe_ar_overdue in logic/stripe.yaml).
+terms:
+  - term: MRR
+    means: StripeSubscriptionItem
+    description: Monthly recurring revenue; the metric stripe_mrr, built item by item from live subscriptions. Contracted, not billed.
+  - term: ARR
+    means: StripeSubscriptionItem
+    description: MRR times 12. Contracted, not billed.
+  - term: next bill
+    means: StripeSubscription
+    description: The date and amount of a subscription's next invoice; the metric stripe_next_bill.
+  - term: accounts receivable
+    means: StripeInvoice
+    description: amount_remaining on open invoices; overdue is the metric stripe_ar_overdue.
+  - term: AR
+    means: StripeInvoice
+    description: Accounts receivable.
+  - term: dunning
+    means: StripeInvoice
+    description: Retrying a failed renewal payment and emailing the customer; attempt_count and next_payment_attempt.
+  - term: Smart Retries
+    means: StripeInvoice
+    description: Stripe's own retry schedule for failed subscription payments.
+  - term: past due
+    means: StripeSubscription
+    description: status past_due; a renewal payment failed and is being retried.
+  - term: proration
+    means: StripeInvoiceLine
+    description: A credit and a charge for a mid-period change, on lines with proration true.
+  - term: billing period
+    means: StripeSubscriptionItem
+    description: current_period_start to current_period_end; on the items in newer API versions.
+  - term: pending invoice item
+    means: StripeInvoiceItem
+    description: An item with no invoice; Stripe puts it on the customer's next invoice.
+  - term: payment intent
+    means: StripePaymentIntent
+  - term: authorisation
+    means: StripePaymentIntent
+    description: status requires_capture; funds held, not taken.
+  - term: chargeback
+    means: StripeCharge
+    description: A dispute opened by the cardholder's bank; disputed true.
+  - term: payout fee
+    means: StripeBalanceTransaction
+    description: Stripe's fees live on balance transactions, in the settlement currency.
+  - term: settlement currency
+    means: StripeBalanceTransaction
+    description: The currency Stripe pays out in; balance amounts and fees are in it.
+  - term: minor units
+    means: StripePrice
+    description: Integer amounts in the currency's smallest unit (cents); zero-decimal currencies have none.
+  - term: Stripe coupon
+    means: StripeCoupon
+  - term: Stripe promotion code
+    means: StripePromotionCode
+  - term: webhook copy
+    means: StripeSubscriptionMirror
+    description: An app's own copy of subscription state, kept by webhooks; Stripe wins on disagreement.

@@ -1,0 +1,13 @@
+action: stripe_reconcile_mirror
+description: >
+  A read-out guard, not a write. Call it before quoting a customer's plan,
+  status or renewal date from your app's own copy of a subscription, or when
+  the app and Stripe disagree. Pass Stripe's subscription and the app's row.
+  Each difference is a warning; Stripe wins every one. Fixing the copy is the
+  app's job (re-fetch the subscription and write it), not this action's.
+inputs:
+  subscription: StripeSubscription
+  mirror: StripeSubscriptionMirror
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, copy]

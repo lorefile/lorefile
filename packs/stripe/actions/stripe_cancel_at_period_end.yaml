@@ -1,0 +1,16 @@
+action: stripe_cancel_at_period_end
+description: >
+  Schedule a subscription to end when its current period ends: the customer
+  keeps what they paid for, nothing is prorated or refunded, and it can be
+  undone until then. Cancelling at once is a different decision (it ends access
+  now and may credit unused time); this action never does it. The operation it
+  leads to is the function stripe_set_cancel_at_period_end.
+inputs:
+  subscription: StripeSubscription
+requires_approval_from: Account owner or Customer success lead
+side_effects: >
+  Sets cancel_at_period_end true on the stripe MCP server. The subscription
+  stays active and billed until current_period_end, then turns canceled and
+  sends customer.subscription.deleted; customer.subscription.updated fires now,
+  and the app's copy should record the end date.
+tags: [write, subscriptions]

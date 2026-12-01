@@ -1,0 +1,120 @@
+types:
+  - type: StripeInvoice
+    description: >
+      A bill. status: draft (editable, not yet billed), open (finalised and
+      awaiting payment), paid, uncollectible (written off; can still be paid),
+      void (cancelled; never billed). Amounts are minor units: total is what was
+      billed, amount_due what the customer owes after credit balance,
+      amount_paid what was collected, amount_remaining what is still owed.
+      billing_reason says why it exists: subscription_create (the first),
+      subscription_cycle (a renewal), subscription_update (a plan change,
+      usually prorations), manual (made by hand). A subscription invoice's
+      period_start and period_end look back one period: they are the window in
+      which its items were added (usage, prorations), not the period a licensed
+      price bills for, which is on each line's period, and a line's end is
+      exclusive. collection_method charge_automatically tries the customer's
+      payment method and retries on failure (attempt_count,
+      next_payment_attempt); send_invoice emails the invoice and waits until
+      due_date. paid_out_of_band means it was marked paid by hand, with no
+      Stripe payment behind it. In newer API versions the subscription and
+      payment ids moved from the invoice into nested objects (parent and the
+      payments list).
+    domain: Invoices
+    properties:
+      invoice_id:           { type: string, key: true, description: "in_..." }
+      number:               { type: string, description: "The customer-facing number, set when finalised" }
+      customer_id:          string
+      subscription_id:      { type: string, description: "Newer API versions nest it under parent.subscription_details" }   # TODO verify: field location by API version
+      status:               { type: enum, values: [draft, open, paid, uncollectible, void] }
+      billing_reason:       { type: enum, values: [subscription_create, subscription_cycle, subscription_update, subscription_threshold, subscription, manual, upcoming, automatic_pending_invoice_item_invoice, quote_accept] }
+      collection_method:    { type: enum, values: [charge_automatically, send_invoice] }
+      currency:             string
+      subtotal:             { type: integer, description: "Before discounts and tax, minor units" }
+      total:                { type: integer, description: "Billed, after discounts and tax, minor units" }
+      amount_due:           { type: integer, description: "Owed after the customer's credit balance" }
+      amount_paid:          integer
+      amount_remaining:     { type: integer, description: "Still owed; the accounts receivable" }
+      period_start:         { type: datetime, description: "On a renewal: the start of the PREVIOUS period" }
+      period_end:           { type: datetime, description: "On a renewal: the end of the previous period, the day the new one starts" }
+      days_until_due:       { type: integer, description: "For send_invoice, when set at creation" }
+      due_date:             { type: datetime, description: "For send_invoice" }
+      created:              datetime
+      finalized_at:         { type: datetime, description: "status_transitions.finalized_at: when it was billed" }
+      paid_at:              { type: datetime, description: "status_transitions.paid_at" }
+      voided_at:            datetime
+      marked_uncollectible_at: datetime
+      attempt_count:        { type: integer, description: "Payment attempts so far (charge_automatically)" }
+      next_payment_attempt: { type: datetime, description: "The next retry; null when none is scheduled" }
+      auto_advance:         { type: boolean, description: "True: Stripe finalises, sends and retries by itself" }
+      paid_out_of_band:     { type: boolean, description: "Marked paid outside Stripe: no PaymentIntent or charge exists for it" }
+      livemode:             boolean
+      metadata:             json
+    relationships:
+      for_customer:     { to: StripeCustomer, cardinality: many-to-one }
+      for_subscription: { to: StripeSubscription, cardinality: many-to-one }
+      has_lines:        { to: StripeInvoiceLine, cardinality: one-to-many }
+      paid_by:          { to: StripePaymentIntent, cardinality: one-to-many }
+    source:
+      connection: stripe
+      tool: list_invoices
+      params: { limit: 100, api: "GET /v1/invoices" }
+    owner: finance@yourcompany.example
+    tags: [stripe, invoices]
+
+  - type: StripeInvoiceLine
+    description: >
+      One line on an invoice: a subscription item for its period, a one-off
+      invoice item, or a proration. Its period is the service it bills for: on
+      a renewal of a licensed price the line covers the coming period while the
+      invoice's own period looks back. period_end is exclusive. proration true
+      marks a credit or charge from a mid-period change; prorations come in
+      pairs (unused time credited, new price charged) and net to the change.
+    domain: Invoices
+    properties:
+      line_id:              { type: string, key: true, description: "il_..." }
+      invoice_id:           string
+      amount:               { type: integer, description: "Minor units; negative for a credit" }
+      currency:             string
+      description:          string
+      period_start:         { type: datetime, description: "The service period this line bills for" }
+      period_end:           { type: datetime, description: "Exclusive" }
+      price_id:             string
+      quantity:             integer
+      proration:            boolean
+      subscription_item_id: string
+    relationships:
+      on_invoice: { to: StripeInvoice, cardinality: many-to-one }
+    source:
+      connection: stripe
+      tool: list_invoices
+      params: { api: "GET /v1/invoices/<StripeInvoice.invoice_id>/lines" }
+    owner: finance@yourcompany.example
+    tags: [stripe, invoices]
+
+  - type: StripeInvoiceItem
+    description: >
+      A one-off charge (or credit, when negative) added to an invoice. An item
+      created without an invoice id is pending: Stripe adds it to the
+      customer's next invoice, which is often next month's subscription
+      renewal, not the invoice you meant. Create the draft invoice first and
+      name it on every item. Amounts are minor units of the invoice's currency.
+    domain: Invoices
+    properties:
+      invoice_item_id: { type: string, key: true, description: "ii_...; made by the agent when describing one not yet created" }
+      customer_id:     string
+      invoice_id:      { type: string, description: "The draft it goes on; empty means pending" }
+      amount:          { type: integer, description: "Minor units; negative is a credit" }
+      currency:        string
+      price_id:        { type: string, description: "When billed from a price instead of an amount" }
+      quantity:        integer
+      description:     { type: string, description: "What the customer reads on the line" }
+      period_start:    datetime
+      period_end:      datetime
+    relationships:
+      for_invoice: { to: StripeInvoice, cardinality: many-to-one }
+    source:
+      connection: stripe
+      tool: list_invoice_items   # TODO verify: tool name
+      params: { api: "GET /v1/invoiceitems" }
+    owner: finance@yourcompany.example
+    tags: [stripe, invoices]

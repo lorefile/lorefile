@@ -1,0 +1,19 @@
+action: stripe_issue_invoice
+description: >
+  Bill a customer for something outside its subscription: a service month, a
+  set-up fee, a pilot. The agent describes the draft invoice (collection
+  method, and days_until_due when it is sent for payment) and one item; with
+  several items, validate once per item. The operation it leads to is the
+  function stripe_create_and_send_invoice: create the draft, add each item
+  naming the draft, finalise, then send. Amounts are minor units.
+inputs:
+  customer: StripeCustomer
+  invoice: StripeInvoice
+  item: StripeInvoiceItem
+requires_approval_from: Finance
+side_effects: >
+  Creates and finalises an invoice on the stripe MCP server. Finalising gives it
+  a number and makes it immutable; with send_invoice the customer is emailed a
+  payment link, and with charge_automatically their default payment method is
+  charged. A finalised invoice is undone only by voiding it.
+tags: [write, money, invoices]

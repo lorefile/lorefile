@@ -1,0 +1,133 @@
+# Rules always true of a Stripe object, whatever an agent does with it.
+constraints:
+  - id: ST-001
+    name: An invoice sent for payment has a due date
+    applies_to: StripeInvoice
+    rule: collection_method == "send_invoice" implies (days_until_due != null || due_date != null)
+    severity: block
+    rationale: >
+      With send_invoice Stripe emails the invoice and waits; it refuses to
+      create one without days_until_due or due_date. A subscription with
+      send_invoice needs days_until_due for the same reason. Overdue and
+      accounts receivable are measured from that date.
+    owner: finance@yourcompany.example
+    tags: [invoices]
+
+  - id: ST-002
+    name: A renewal invoice's period is the previous period
+    applies_to: StripeInvoice
+    rule: billing_reason != "subscription_cycle"
+    severity: info
+    rationale: >
+      On a subscription invoice, period_start and period_end look back one
+      period: they are the window in which usage and prorations were added. The
+      service a licensed price bills for is the coming period, on each line's
+      period (whose end is exclusive). Read the service month from the lines,
+      or a renewal on 1 December reads as November's revenue.
+    owner: finance@yourcompany.example
+    tags: [invoices, time]
+
+  - id: ST-003
+    name: Paid outside Stripe
+    applies_to: StripeInvoice
+    rule: paid_out_of_band != true
+    severity: info
+    rationale: >
+      Someone marked this invoice paid by hand (a bank transfer, a cheque).
+      There is no PaymentIntent, charge or balance entry behind it, so revenue
+      collected from payments misses it and revenue billed has it. Say which
+      one you quote.
+    owner: finance@yourcompany.example
+    tags: [invoices, revenue]
+
+  - id: ST-004
+    name: Past due means a renewal payment failed and is being retried
+    applies_to: StripeSubscription
+    rule: status != "past_due"
+    severity: info
+    rationale: >
+      The latest invoice's payment failed. With Smart Retries Stripe tries
+      again on its own schedule (attempt_count and next_payment_attempt on the
+      invoice). After the last retry the subscription becomes canceled, unpaid
+      or stays past_due, as the account's settings say. Until then it is still
+      billed and still in MRR, at risk; an app that cuts access after a grace
+      period counts the days from its own past_due_since.
+    owner: finance@yourcompany.example
+    tags: [subscriptions, dunning]
+
+  - id: ST-005
+    name: The customer has an unpaid invoice
+    applies_to: StripeCustomer
+    rule: delinquent != true
+    severity: info
+    rationale: >
+      delinquent is true while one of the customer's invoices is past due. A
+      new invoice adds to what is owed; say so to whoever approves it.
+    owner: finance@yourcompany.example
+    tags: [invoices, dunning]
+
+  - id: ST-006
+    name: The app's copy keeps the time of the last event it applied
+    applies_to: StripeSubscriptionMirror
+    rule: last_event_created != null
+    severity: warn
+    rationale: >
+      Webhooks can arrive out of order and more than once. A copy that does not
+      remember the creation time of the last event it applied cannot ignore an
+      older one, so a late customer.subscription.updated can bring a canceled
+      subscription back to active in the app.
+    owner: finance@yourcompany.example
+    tags: [subscriptions, copy]
+
+  # The app's copy agrees with Stripe. On the link, so every action that takes
+  # a subscription and its copy runs them; Stripe wins on any disagreement.
+  - id: ST-007
+    name: The copy's status is Stripe's status
+    applies_to: StripeSubscriptionMirror.mirrors
+    rule: stripe_subscription_mirror.status == stripe_subscription.status
+    severity: warn
+    rationale: >
+      The app gates features on its copy. A missed customer.subscription.updated
+      or .deleted leaves a canceled or past-due customer with full access, or a
+      paying one locked out. Stripe is the record: quote Stripe's status and
+      have the app re-fetch the subscription.
+    owner: finance@yourcompany.example
+    tags: [subscriptions, copy]
+
+  - id: ST-008
+    name: The copy's price is Stripe's price
+    applies_to: StripeSubscriptionMirror.mirrors
+    rule: stripe_subscription_mirror.price_id == stripe_subscription.price_id
+    severity: warn
+    rationale: >
+      A plan change made in the Stripe dashboard or the customer portal reaches
+      the app only by webhook. Until it does, the app enforces the old plan's
+      limits. Quote Stripe's price.
+    owner: finance@yourcompany.example
+    tags: [subscriptions, copy]
+
+  - id: ST-009
+    name: The copy's renewal date is Stripe's
+    applies_to: StripeSubscriptionMirror.mirrors
+    rule: stripe_subscription_mirror.current_period_end == stripe_subscription.current_period_end
+    severity: warn
+    rationale: >
+      A copy whose period end is behind missed the renewal's events; one whose
+      date is in another format (Unix seconds against ISO 8601) only looks
+      different: pass both in ISO 8601 UTC. On newer API versions take
+      Stripe's date from the subscription's items.
+    owner: finance@yourcompany.example
+    tags: [subscriptions, copy, time]
+
+  - id: ST-010
+    name: The copy knows the subscription is cancelling
+    applies_to: StripeSubscriptionMirror.mirrors
+    rule: stripe_subscription_mirror.cancel_at_period_end == stripe_subscription.cancel_at_period_end
+    severity: warn
+    rationale: >
+      A cancellation scheduled in the customer portal keeps the subscription
+      active, so only the updated event says it is ending. An app that misses
+      it will not show the customer their end date, or will be surprised by the
+      deleted event at period end.
+    owner: finance@yourcompany.example
+    tags: [subscriptions, copy]

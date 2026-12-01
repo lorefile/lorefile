@@ -1,0 +1,137 @@
+types:
+  - type: StripePaymentIntent
+    description: >
+      One attempt to collect one amount, through its whole life. Only status
+      succeeded means money moved; amount_received is how much. Every other
+      status is not money: requires_payment_method, requires_confirmation and
+      requires_action are waiting on the customer, processing is in flight (bank
+      debits can take days and still fail), requires_capture is an
+      authorisation that holds funds but has not taken them, canceled never
+      will. amount is what was asked; amount_received can be lower after a
+      partial capture. A PaymentIntent does not show refunds: its charge
+      (latest_charge) carries amount_refunded, and a StripeRefund carries each
+      refund with its own date. An invoice paid out of band has no
+      PaymentIntent at all.
+    domain: Money movement
+    properties:
+      payment_intent_id:  { type: string, key: true, description: "pi_..." }
+      customer_id:        string
+      invoice_id:         { type: string, description: "The invoice it pays, when there is one; newer API versions link the other way, from the invoice's payments" }
+      amount:             { type: integer, description: "Asked, minor units" }
+      amount_received:    { type: integer, description: "Collected, minor units; the money" }
+      amount_capturable:  { type: integer, description: "Authorised and not yet captured" }
+      currency:           string
+      status:             { type: enum, values: [requires_payment_method, requires_confirmation, requires_action, processing, requires_capture, canceled, succeeded] }
+      capture_method:     { type: enum, values: [automatic, automatic_async, manual] }
+      cancellation_reason: string
+      latest_charge:      { type: string, description: "ch_... of the last attempt" }
+      created:            datetime
+      livemode:           { type: boolean, description: "False in test mode: never money" }
+      metadata:           json
+    relationships:
+      for_customer: { to: StripeCustomer, cardinality: many-to-one }
+      charged_as:   { to: StripeCharge, cardinality: one-to-many }
+    source:
+      connection: stripe
+      tool: list_payment_intents
+      params: { limit: 100, api: "GET /v1/payment_intents" }
+    owner: finance@yourcompany.example
+    tags: [stripe, payments]
+
+  - type: StripeCharge
+    description: >
+      One attempt to move money through a card network or bank, made by a
+      PaymentIntent. status succeeded and captured true means the money was
+      taken; amount_refunded is how much has gone back, so what is left to
+      refund is amount_captured less amount_refunded. disputed true means the
+      cardholder's bank opened a chargeback: the money is held, and it is
+      settled through the dispute, not with a refund. balance_transaction is
+      the ledger entry with Stripe's fee.
+    domain: Money movement
+    properties:
+      charge_id:              { type: string, key: true, description: "ch_..." }
+      payment_intent_id:      string
+      customer_id:            string
+      amount:                 { type: integer, description: "Minor units" }
+      amount_captured:        { type: integer, description: "Taken; can be less than amount after a partial capture" }
+      amount_refunded:        { type: integer, description: "Returned so far" }
+      currency:               string
+      status:                 { type: enum, values: [succeeded, pending, failed] }
+      captured:               boolean
+      paid:                   boolean
+      refunded:               { type: boolean, description: "True only when refunded in full" }
+      disputed:               { type: boolean, description: "A chargeback is open or was lost" }
+      failure_code:           string
+      balance_transaction_id: string
+      created:                datetime
+      livemode:               { type: boolean, description: "False in test mode: never money" }
+    relationships:
+      for_payment:   { to: StripePaymentIntent, cardinality: many-to-one }
+      refunded_by:   { to: StripeRefund, cardinality: one-to-many }
+      ledgered_as:   { to: StripeBalanceTransaction, cardinality: many-to-one }
+    source:
+      connection: stripe
+      tool: list_charges   # TODO verify: tool name
+      params: { limit: 100, api: "GET /v1/charges" }
+    owner: finance@yourcompany.example
+    tags: [stripe, payments]
+
+  - type: StripeRefund
+    description: >
+      Money returned on a charge, in the charge's currency. A refund has its
+      own created time, and that, not the payment's, is the day it reduces
+      collected revenue. status pending is normal for a few days; failed means
+      the money did not go back (a closed card) and the refund's amount
+      returns to your balance. reason is your label, not the customer's.
+    domain: Money movement
+    properties:
+      refund_id:              { type: string, key: true, description: "re_...; made by the agent when describing one not yet created" }
+      charge_id:              string
+      payment_intent_id:      string
+      amount:                 { type: integer, description: "Minor units, positive" }
+      currency:               string
+      status:                 { type: enum, values: [pending, requires_action, succeeded, failed, canceled] }
+      reason:                 { type: enum, values: [duplicate, fraudulent, requested_by_customer, expired_uncaptured_charge] }
+      created:                { type: datetime, description: "The day it counts against collected revenue" }
+      balance_transaction_id: string
+      metadata:               json
+    relationships:
+      on_charge: { to: StripeCharge, cardinality: many-to-one }
+    source:
+      connection: stripe
+      tool: list_refunds   # TODO verify: tool name
+      params: { limit: 100, api: "GET /v1/refunds" }
+    owner: finance@yourcompany.example
+    tags: [stripe, payments]
+
+  - type: StripeBalanceTransaction
+    description: >
+      One entry in the account's balance ledger: a charge, a refund, a payout,
+      an adjustment, Stripe's own fees. amount, fee and net are in minor units
+      of the settlement currency, which can differ from the charge's currency:
+      exchange_rate is set when Stripe converted. net is amount less fee, the
+      money that reaches the account. status pending means not yet available
+      to pay out; available_on says when. Stripe's processing fees for the
+      period are the fee column of charge entries plus any stripe_fee entries:
+      a cost, not a reduction of revenue billed.
+    domain: Money movement
+    properties:
+      balance_transaction_id: { type: string, key: true, description: "txn_..." }
+      amount:                 { type: integer, description: "Gross, settlement currency, minor units" }
+      fee:                    { type: integer, description: "Stripe's fee, settlement currency" }
+      net:                    { type: integer, description: "amount - fee" }
+      currency:               { type: string, description: "Settlement currency" }
+      exchange_rate:          { type: number, description: "Set when the charge's currency was converted" }
+      transaction_type:       { type: string, description: "The API's `type`: charge, payment, refund, payment_refund, adjustment, payout, stripe_fee, application_fee and others" }
+      reporting_category:     { type: string, description: "Stripe's grouping for reports: charge, refund, dispute, fee, payout, ..." }
+      source_id:              { type: string, description: "The object behind it: ch_, re_, po_, ..." }
+      fee_details:            { type: json, description: "Fee by kind: stripe_fee, tax, application_fee" }
+      status:                 { type: enum, values: [pending, available] }
+      created:                datetime
+      available_on:           datetime
+    source:
+      connection: stripe
+      tool: list_balance_transactions   # TODO verify: tool name
+      params: { limit: 100, api: "GET /v1/balance_transactions" }
+    owner: finance@yourcompany.example
+    tags: [stripe, payments, costs]

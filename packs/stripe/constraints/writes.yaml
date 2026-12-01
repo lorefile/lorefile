@@ -1,0 +1,119 @@
+# Conditions for one write: invoicing, refunding, cancelling.
+constraints:
+  - id: ST-050
+    name: Items go on a draft
+    applies_to: stripe_issue_invoice
+    rule: invoice.status == "draft"
+    severity: block
+    rationale: A finalised invoice cannot take new items or change its amounts. Void it and issue a new one, or credit the difference with a credit note.
+    owner: finance@yourcompany.example
+    tags: [invoices]
+
+  - id: ST-051
+    name: Every item names this invoice
+    applies_to: stripe_issue_invoice
+    rule: item.invoice_id == invoice.invoice_id && item.invoice_id != null && item.invoice_id != ""
+    severity: block
+    rationale: >
+      An item created without an invoice id is pending: Stripe puts it on the
+      customer's next invoice, often next month's subscription renewal, and the
+      invoice you finalise goes out empty. Create the draft first and pass its
+      id on every item (when describing both before creating them, give them
+      the same placeholder id).
+    owner: finance@yourcompany.example
+    tags: [invoices]
+
+  - id: ST-052
+    name: One customer and one currency
+    applies_to: stripe_issue_invoice
+    rule: invoice.customer_id == customer.customer_id && item.customer_id == customer.customer_id && item.currency == invoice.currency
+    severity: block
+    rationale: An invoice bills one customer in one currency. An item for another customer stays pending on theirs; another currency is refused.
+    owner: finance@yourcompany.example
+    tags: [invoices]
+
+  - id: ST-053
+    name: A deleted customer cannot be invoiced
+    applies_to: stripe_issue_invoice
+    rule: customer.deleted != true
+    severity: block
+    rationale: Deleting a customer cancels its subscriptions and removes its payment methods; Stripe refuses new invoices for it.
+    owner: finance@yourcompany.example
+    tags: [invoices]
+
+  - id: ST-054
+    name: Charging automatically needs a payment method
+    applies_to: stripe_issue_invoice
+    rule: invoice.collection_method == "charge_automatically" implies customer.default_payment_method != null
+    severity: warn
+    rationale: >
+      charge_automatically tries the customer's default payment method when the
+      invoice is finalised. With none on file the payment fails at once and the
+      invoice sits open. Use send_invoice with days_until_due, or collect a
+      payment method first.
+    owner: finance@yourcompany.example
+    tags: [invoices]
+
+  - id: ST-060
+    name: Only captured money can be refunded
+    applies_to: stripe_refund_charge
+    rule: charge.status == "succeeded" && charge.captured == true
+    severity: block
+    rationale: >
+      An uncaptured authorisation is released by cancelling its PaymentIntent,
+      not refunded; a failed or pending charge took nothing.
+    owner: finance@yourcompany.example
+    tags: [money]
+
+  - id: ST-061
+    name: Refund within what is left on the charge
+    applies_to: stripe_refund_charge
+    rule: refund.amount > 0 && refund.amount <= charge.amount_captured - charge.amount_refunded
+    severity: block
+    rationale: >
+      Earlier refunds count against the same charge; Stripe refuses more than
+      remains. Amounts are minor units of the charge's currency.
+    owner: finance@yourcompany.example
+    tags: [money]
+
+  - id: ST-062
+    name: A disputed charge is settled through the dispute
+    applies_to: stripe_refund_charge
+    rule: charge.disputed != true
+    severity: block
+    rationale: >
+      The cardholder's bank already holds the money. Stripe refuses a refund on
+      a disputed charge; accept the dispute or respond to it instead, or the
+      customer could be paid twice.
+    owner: finance@yourcompany.example
+    tags: [money]
+
+  - id: ST-063
+    name: The refund is on this charge
+    applies_to: stripe_refund_charge
+    rule: refund.charge_id == charge.charge_id
+    severity: block
+    rationale: The refund the agent describes names the charge it returns money on; a refund written for another charge checks the wrong ceiling.
+    owner: finance@yourcompany.example
+    tags: [money]
+
+  - id: ST-070
+    name: Only a live subscription can be scheduled to cancel
+    applies_to: stripe_cancel_at_period_end
+    rule: subscription.status in ["active", "trialing", "past_due"]
+    severity: block
+    rationale: >
+      canceled and incomplete_expired have already ended. An incomplete one
+      never started: cancel it outright. unpaid and paused have stopped
+      billing, so there is no period end to wait for; decide with Finance.
+    owner: finance@yourcompany.example
+    tags: [subscriptions]
+
+  - id: ST-071
+    name: Already scheduled to cancel
+    applies_to: stripe_cancel_at_period_end
+    rule: subscription.cancel_at_period_end == false
+    severity: info
+    rationale: Setting it again changes nothing. Read current_period_end (on the items in newer API versions) for the date it ends.
+    owner: finance@yourcompany.example
+    tags: [subscriptions]
