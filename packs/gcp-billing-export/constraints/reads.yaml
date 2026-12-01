@@ -47,7 +47,7 @@ constraints:
       Marketplace lines are a third party's product on Google's invoice
       (seller_name says whose). They are cost, but not of a Google service.
     owner: finance@yourcompany.example
-    tags: [costs]   # TODO verify: transaction_type values
+    tags: [costs]
 
   - id: GCP-020
     name: A split nobody agreed is a guess

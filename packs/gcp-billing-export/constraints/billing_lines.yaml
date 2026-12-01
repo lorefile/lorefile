@@ -22,8 +22,8 @@ constraints:
     severity: info
     rationale: >
       invoice_month is the invoice the line is billed on. Usage in the last
-      hours of a month, and corrections of earlier months, land on a later
-      invoice. Sum by invoice_month to match the invoice, by usage time to
+      hours of a month lands on the next invoice, and adjustments (and their
+      tax) carry the month they were issued, not the month they correct. Sum by invoice_month to match the invoice, by usage time to
       match the work done; the two differ every month end. Say which.
     owner: finance@yourcompany.example
     tags: [costs, time]

@@ -13,7 +13,7 @@ A Stripe MCP server gives an agent customers, subscriptions, invoices, payment i
 - **A glossary**: MRR, ARR, next bill, AR, dunning, Smart Retries, past due, proration, pending invoice item, chargeback, settlement currency, minor units.
 - **Loads beside other packs.** Every entity starts with `Stripe` and every action, metric and function with `stripe_`, so the Shopify pack's Customer, Product and Refund never clash with these.
 
-The pack holds no data and never calls Stripe. `where_is("StripeInvoice")` names the tool on your Stripe MCP server, with the REST path in `api` for servers that fetch by path. Tool names follow Stripe's agent toolkit; change `tool:` in each `types/*.yaml` if yours differ. Lines marked `# TODO verify` flag details the author was not certain of, chiefly which fields moved in newer API versions.
+The pack holds no data and never calls Stripe. `where_is("StripeInvoice")` names the tool on your Stripe MCP server: Stripe's own server has generic tools (`stripe_api_read` for any GET, `stripe_api_write` for any POST), so every binding is `stripe_api_read` with the REST path in `path`, and every write is `stripe_api_write`. A server with a tool per resource works the same once you change `tool:`. Fields that moved in the 2025 API versions (basil, clover) say where they live before and after; the one line marked `# TODO verify` is how basil marks a payment made outside Stripe.
 
 ## Load both in Claude Desktop
 
@@ -22,8 +22,7 @@ The pack holds no data and never calls Stripe. `where_is("StripeInvoice")` names
   "mcpServers": {
     "stripe": {
       "command": "npx",
-      "args": ["-y", "@stripe/mcp", "--tools=all"],
-      "env": { "STRIPE_SECRET_KEY": "rk_live_..." }
+      "args": ["-y", "mcp-remote", "https://mcp.stripe.com"]
     },
     "stripe-ontology": {
       "command": "/absolute/path/to/lorefile",
@@ -33,7 +32,7 @@ The pack holds no data and never calls Stripe. `where_is("StripeInvoice")` names
 }
 ```
 
-Use a restricted key: read access everywhere, write on invoices, refunds and subscriptions only if the agent may do those. If your Stripe server has another name, set `server:` in `sources/stripe.yaml` to match.
+Stripe's server signs in with OAuth; give the agent a restricted key or role: read access everywhere, write on invoices, refunds and subscriptions only if the agent may do those. Refunds made through it wait for a person to confirm them in the Dashboard. If your Stripe server has another name, set `server:` in `sources/stripe.yaml` to match.
 
 ## Three questions, and what the agent does
 
@@ -41,10 +40,10 @@ Use a restricted key: read access everywhere, write on invoices, refunds and sub
 
 ```
 stripe-ontology  describe("stripe_revenue")          → billed (finalised invoices at finalized_at) or collected (succeeded intents less refunds); never added
-stripe           list_invoices(created={gte: 2026-11-01, lt: 2026-12-01})
+stripe           stripe_api_read(path="/v1/invoices", created={gte: 2026-11-01, lt: 2026-12-01})
 stripe-ontology  validate("stripe_count_invoice", {invoice: {...}}) for the doubtful ones
                  → ST-024 drops two drafts; ST-002 on every renewal: its period is October, the service month is on the lines
-stripe           list_payment_intents(...) and list_refunds(...)
+stripe           stripe_api_read(path="/v1/payment_intents", ...) and stripe_api_read(path="/v1/refunds", ...)
 stripe-ontology  validate("stripe_count_payment", {payment_intent: {...}})
                  → ST-021 drops one processing bank debit
 ```
@@ -54,7 +53,7 @@ The agent answers with two numbers, billed and collected, side by side, each per
 **"The app says this customer is on Pro, but they say they cancelled."**
 
 ```
-stripe           list_subscriptions(customer="cus_...")          → status canceled, ended yesterday
+stripe           stripe_api_read(path="/v1/subscriptions", customer="cus_...")   → status canceled, ended yesterday
 stripe-ontology  validate("stripe_reconcile_mirror", {subscription: {...}, mirror: {...the app's row...}})
                  → warn ST-007: the copy says active; warn ST-006: the copy keeps no event time
 ```
@@ -67,7 +66,7 @@ The agent answers that Stripe has the subscription canceled, the app's copy miss
 stripe-ontology  validate("stripe_issue_invoice", {customer: {...}, invoice: {collection_method: send_invoice,
                  days_until_due: 30, status: draft, invoice_id: "new", ...}, item: {invoice_id: "new", amount: 1200000, ...}})
                  → ok ST-001, ST-050, ST-051, ST-052; approval: Finance
-stripe-ontology  describe("stripe_create_and_send_invoice")   → create_invoice, create_invoice_item (invoice=<id>), finalize_invoice, send
+stripe-ontology  describe("stripe_create_and_send_invoice")   → POST /v1/invoices, /v1/invoiceitems (invoice=<id>), /finalize, /send
 ```
 
 ## Validate

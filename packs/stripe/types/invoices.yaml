@@ -15,16 +15,20 @@ types:
       exclusive. collection_method charge_automatically tries the customer's
       payment method and retries on failure (attempt_count,
       next_payment_attempt); send_invoice emails the invoice and waits until
-      due_date. paid_out_of_band means it was marked paid by hand, with no
-      Stripe payment behind it. In newer API versions the subscription and
-      payment ids moved from the invoice into nested objects (parent and the
-      payments list).
+      due_date. Since API version 2025-03-31.basil the subscription is at
+      parent.subscription_details.subscription (when parent.type is
+      subscription_details), and the invoice no longer names its payment
+      intent or charge: its payments list (expand it, or GET
+      /v1/invoice_payments) holds each payment, of type payment_intent, charge
+      or payment_record. Before basil, paid_out_of_band marked an invoice paid
+      by hand; since, amount_paid includes such payments and they have no
+      PaymentIntent behind them.
     domain: Invoices
     properties:
       invoice_id:           { type: string, key: true, description: "in_..." }
       number:               { type: string, description: "The customer-facing number, set when finalised" }
       customer_id:          string
-      subscription_id:      { type: string, description: "Newer API versions nest it under parent.subscription_details" }   # TODO verify: field location by API version
+      subscription_id:      { type: string, description: "invoice.subscription before basil (2025-03-31); parent.subscription_details.subscription since" }
       status:               { type: enum, values: [draft, open, paid, uncollectible, void] }
       billing_reason:       { type: enum, values: [subscription_create, subscription_cycle, subscription_update, subscription_threshold, subscription, manual, upcoming, automatic_pending_invoice_item_invoice, quote_accept] }
       collection_method:    { type: enum, values: [charge_automatically, send_invoice] }
@@ -46,7 +50,7 @@ types:
       attempt_count:        { type: integer, description: "Payment attempts so far (charge_automatically)" }
       next_payment_attempt: { type: datetime, description: "The next retry; null when none is scheduled" }
       auto_advance:         { type: boolean, description: "True: Stripe finalises, sends and retries by itself" }
-      paid_out_of_band:     { type: boolean, description: "Marked paid outside Stripe: no PaymentIntent or charge exists for it" }
+      paid_out_of_band:     { type: boolean, description: "Paid outside Stripe: no PaymentIntent or charge exists for it. A field before basil; since, the agent fills it from the payments list (a payment that is not a payment_intent or charge)" }   # TODO verify: how basil marks an out-of-band payment
       livemode:             boolean
       metadata:             json
     relationships:
@@ -56,8 +60,8 @@ types:
       paid_by:          { to: StripePaymentIntent, cardinality: one-to-many }
     source:
       connection: stripe
-      tool: list_invoices
-      params: { limit: 100, api: "GET /v1/invoices" }
+      tool: stripe_api_read
+      params: { path: "/v1/invoices", limit: 100 }
     owner: finance@yourcompany.example
     tags: [stripe, invoices]
 
@@ -67,7 +71,8 @@ types:
       invoice item, or a proration. Its period is the service it bills for: on
       a renewal of a licensed price the line covers the coming period while the
       invoice's own period looks back. period_end is exclusive. proration true
-      marks a credit or charge from a mid-period change; prorations come in
+      marks a credit or charge from a mid-period change (since basil it sits
+      under parent.subscription_item_details); prorations come in
       pairs (unused time credited, new price charged) and net to the change.
     domain: Invoices
     properties:
@@ -86,8 +91,8 @@ types:
       on_invoice: { to: StripeInvoice, cardinality: many-to-one }
     source:
       connection: stripe
-      tool: list_invoices
-      params: { api: "GET /v1/invoices/<StripeInvoice.invoice_id>/lines" }
+      tool: stripe_api_read
+      params: { path: "/v1/invoices/<StripeInvoice.invoice_id>/lines" }
     owner: finance@yourcompany.example
     tags: [stripe, invoices]
 
@@ -114,7 +119,7 @@ types:
       for_invoice: { to: StripeInvoice, cardinality: many-to-one }
     source:
       connection: stripe
-      tool: list_invoice_items   # TODO verify: tool name
-      params: { api: "GET /v1/invoiceitems" }
+      tool: stripe_api_read
+      params: { path: "/v1/invoiceitems" }
     owner: finance@yourcompany.example
     tags: [stripe, invoices]

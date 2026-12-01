@@ -83,8 +83,9 @@ constraints:
     severity: block
     rationale: >
       The cardholder's bank already holds the money. Stripe refuses a refund on
-      a disputed charge; accept the dispute or respond to it instead, or the
-      customer could be paid twice.
+      a disputed charge (charge_disputed); accept the dispute or respond to it
+      instead, or the customer could be paid twice. An inquiry, before it
+      becomes a dispute, can still be settled with a full refund.
     owner: finance@yourcompany.example
     tags: [money]
 

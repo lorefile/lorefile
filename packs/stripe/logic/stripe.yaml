@@ -17,8 +17,8 @@ metrics:
       stripe_count_in_mrr first.
     source:
       connection: stripe
-      tool: list_subscriptions
-      params: { status: active, limit: 100, expand: ["data.items.data.price", "data.discounts"] }
+      tool: stripe_api_read
+      params: { path: "/v1/subscriptions", status: active, limit: 100, expand: ["data.items.data.price", "data.discounts"] }
       filter: status in ('active', 'past_due'), livemode true, recurring licensed prices; one kind of subscription when the account holds several (metadata)
       measure: sum over items of unit_amount x quantity normalised to a month, less discounts, divided by the currency's minor-unit factor, per currency
     grain: snapshot (as of the moment it is read), per currency
@@ -28,8 +28,8 @@ metrics:
       agreed, not what was billed or collected: never add it to stripe_revenue.
       Trialing subscriptions are out until they convert; past_due stay in,
       flagged; scheduled cancellations stay in until their period ends. Metered
-      prices have no fixed amount: leave them out or use the last closed
-      period's usage line, and say which. Currencies are never added together.
+      prices have no fixed amount: Stripe's own MRR leaves them out; or use the
+      last closed period's usage line, and say which. Currencies are never added together.
       There is no history: MRR last month needs a snapshot taken last month or
       a rebuild from subscription events. Annual prices count one twelfth a
       month though the cash came up front.
@@ -48,8 +48,8 @@ metrics:
         description: Invoices finalised in the period, by finalized_at (UTC), total in minor units.
         source:
           connection: stripe
-          tool: list_invoices
-          params: { created: { gte: "<period start, Unix seconds>", lt: "<period end>" }, limit: 100 }
+          tool: stripe_api_read
+          params: { path: "/v1/invoices", created: { gte: "<period start, Unix seconds>", lt: "<period end>" }, limit: 100 }
           filter: livemode true and status in ('open', 'paid', 'uncollectible')
           measure: sum(total) / minor-unit factor, by month of finalized_at, per currency
         basis: transactional
@@ -57,8 +57,8 @@ metrics:
         description: Succeeded PaymentIntents by created, less refunds by their own created (UTC).
         source:
           connection: stripe
-          tool: list_payment_intents
-          params: { created: { gte: "<period start, Unix seconds>", lt: "<period end>" }, limit: 100 }
+          tool: stripe_api_read
+          params: { path: "/v1/payment_intents", created: { gte: "<period start, Unix seconds>", lt: "<period end>" }, limit: 100 }
           filter: livemode true and status = 'succeeded'
           measure: sum(amount_received) - sum(StripeRefund.amount where status in ('succeeded', 'pending')), / minor-unit factor, by month, per currency
         basis: transactional
@@ -85,8 +85,8 @@ metrics:
       stripe_count_invoice.
     source:
       connection: stripe
-      tool: list_invoices
-      params: { status: open, limit: 100 }
+      tool: stripe_api_read
+      params: { path: "/v1/invoices", status: open, limit: 100 }
       filter: "livemode true and status = 'open' and ((collection_method = 'send_invoice' and due_date < <as-of date>) or (collection_method = 'charge_automatically' and attempt_count > 0))"
       measure: sum(amount_remaining) / minor-unit factor, per currency, as of the date given
     grain: snapshot as of a date, per currency
@@ -108,8 +108,8 @@ metrics:
       includes prorations, discounts, tax and the credit balance.
     source:
       connection: stripe
-      tool: list_subscriptions
-      params: { status: active, limit: 100, expand: ["data.items.data.price"] }
+      tool: stripe_api_read
+      params: { path: "/v1/subscriptions", status: active, limit: 100, expand: ["data.items.data.price"] }
       filter: status in ('active', 'trialing', 'past_due') and cancel_at_period_end = false
       measure: per subscription, current_period_end and the preview invoice's amount_due
     grain: per subscription
@@ -129,8 +129,8 @@ metrics:
       collecting revenue, not a reduction of revenue billed.
     source:
       connection: stripe
-      tool: list_balance_transactions
-      params: { created: { gte: "<period start, Unix seconds>", lt: "<period end>" }, limit: 100 }
+      tool: stripe_api_read
+      params: { path: "/v1/balance_transactions", created: { gte: "<period start, Unix seconds>", lt: "<period end>" }, limit: 100 }
       filter: all types (charge fees, stripe_fee entries, refunds' fee reversals where your account gets them)
       measure: sum(fee) / minor-unit factor, by month of created, per settlement currency
     grain: month (UTC), per settlement currency
@@ -148,25 +148,28 @@ functions:
       Issues a one-off invoice in four calls on the Stripe MCP server. The
       stripe_issue_invoice action is the gate: it checks the draft, each item
       and the customer and names the approver; this is the operation it leads
-      to. Steps: create_invoice (customer, collection_method,
-      days_until_due for send_invoice, auto_advance false), then
-      create_invoice_item once per item with `invoice` set to the new id,
-      then finalize_invoice, then send it (POST /v1/invoices/{id}/send) when
-      it is send_invoice.
+      to. Steps, each through stripe_api_write: POST /v1/invoices (customer,
+      collection_method, days_until_due for send_invoice; auto_advance is
+      false by default on invoices made by the API), then POST /v1/invoiceitems
+      once per item with `invoice` set to the new id, then POST
+      /v1/invoices/{id}/finalize, then POST /v1/invoices/{id}/send for a
+      send_invoice invoice, since with auto_advance false finalising emails
+      nothing.
     inputs: { customer_id: string, collection_method: string, days_until_due: integer, items: json }
     outputs: { invoice_id: string, number: string, hosted_invoice_url: string }
     runs:
       kind: mcp
       server: stripe
-      tool: create_invoice
-      args: { customer: "{{customer_id}}", collection_method: "{{collection_method}}", days_until_due: "{{days_until_due}}", auto_advance: false }
+      tool: stripe_api_write
+      args: { method: POST, path: "/v1/invoices", customer: "{{customer_id}}", collection_method: "{{collection_method}}", days_until_due: "{{days_until_due}}", auto_advance: false }
     writes_back: { entity: StripeInvoice, connection: stripe }
     owner: finance@yourcompany.example
     caveats: >
-      Four calls, not one (a function names one tool today; the other three are
-      in the description). Finalising is the point of no return: after it the
-      invoice can only be voided. # TODO verify: whether your server finalises
-      and sends in one tool, and the name of the send tool.
+      Four calls, not one (a function names one call today; the other three
+      are in the description). Finalising is the point of no return: after it
+      the invoice can only be voided. Stripe's MCP server lists no send method
+      by name; the generic write tool takes the send path, and if yours
+      refuses it, send from the Dashboard.
     tags: [stripe, write, invoices]
 
   - function: stripe_create_refund
@@ -179,11 +182,14 @@ functions:
     runs:
       kind: mcp
       server: stripe
-      tool: create_refund
-      args: { charge: "{{charge_id}}", amount: "{{amount}}", reason: "{{reason}}" }
+      tool: stripe_api_write
+      args: { method: POST, path: "/v1/refunds", charge: "{{charge_id}}", amount: "{{amount}}", reason: "{{reason}}" }
     writes_back: { entity: StripeRefund, connection: stripe }
     owner: finance@yourcompany.example
-    caveats: Amount in minor units. Some servers take payment_intent instead of charge; both are accepted by the API.
+    caveats: >
+      Amount in minor units. The API also takes payment_intent instead of
+      charge. On Stripe's MCP server a refund waits for a person to confirm it
+      in the Dashboard: the agent reports it as requested, not done.
     tags: [stripe, write, money]
 
   - function: stripe_set_cancel_at_period_end
@@ -196,11 +202,11 @@ functions:
     runs:
       kind: mcp
       server: stripe
-      tool: update_subscription
-      args: { subscription: "{{subscription_id}}", cancel_at_period_end: true }
+      tool: stripe_api_write
+      args: { method: POST, path: "/v1/subscriptions/{{subscription_id}}", cancel_at_period_end: true }
     writes_back: { entity: StripeSubscription, connection: stripe }
     owner: finance@yourcompany.example
-    caveats: "# TODO verify: that your server's update tool takes cancel_at_period_end; its cancel_subscription tool cancels at once."
+    caveats: Never DELETE /v1/subscriptions/{id}, which cancels at once.
     tags: [stripe, write, subscriptions]
 
   - function: stripe_preview_next_invoice
@@ -211,12 +217,12 @@ functions:
     inputs: { subscription_id: string }
     outputs: { amount_due: integer, currency: string, period_end: datetime }
     runs:
-      kind: http
-      method: POST
-      url: https://api.stripe.com/v1/invoices/create_preview
+      kind: mcp
+      server: stripe
+      tool: stripe_api_write
+      args: { method: POST, path: "/v1/invoices/create_preview", subscription: "{{subscription_id}}" }
     owner: finance@yourcompany.example
     caveats: >
-      The agent calls it with its own Stripe key; the ontology holds none.
-      Older API versions call it GET /v1/invoices/upcoming. Pass the
-      subscription (form field subscription={{subscription_id}}).
+      A POST that creates nothing: it returns the invoice Stripe would make.
+      Older API versions call it GET /v1/invoices/upcoming.
     tags: [stripe, read, subscriptions]
