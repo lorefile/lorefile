@@ -1,9 +1,12 @@
 action: airbyte_check_freshness
 description: >
   A read-out guard, not a write. Call it before quoting a recent number from
-  an Airbyte copy: pass the connection with hours_since_success and
-  expected_hours_between_syncs filled in. It warns when the connection is
-  inactive or more than two syncs behind, and explains full-refresh cost.
+  an Airbyte copy: pass the connection with expected_hours_between_syncs
+  filled in and its sync jobs (from airbyte_list_sync_jobs; the latest
+  succeeded sync is enough) as a list under `ran`. It warns when the
+  connection is inactive or no sync succeeded within two scheduled
+  intervals of now, and explains full-refresh cost; without the jobs it
+  can't say how fresh the copy is.
 inputs:
   connection: AirbyteConnection
 requires_approval_from: none

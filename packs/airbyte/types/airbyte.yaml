@@ -81,11 +81,10 @@ types:
       streams:              { type: json, description: "Each stream's name and sync mode" }
       has_full_refresh_streams: { type: boolean, description: "Filled in by the agent from streams" }
       expected_hours_between_syncs: { type: number, description: "Filled in by the agent from the schedule" }
-      hours_since_success:  { type: number, description: "Filled in by the agent: hours since the last succeeded sync job" }
     relationships:
       from_source:    { to: AirbyteSource, cardinality: many-to-one }
       to_destination: { to: AirbyteDestination, cardinality: many-to-one }
-      ran:            { to: AirbyteJob, cardinality: one-to-many }
+      ran:            { to: AirbyteJob, cardinality: one-to-many, description: "Its sync jobs; AB-031 reads them, passed with the connection under `ran`" }
     source:
       connection: airbyte
       tool: list_connections
@@ -107,7 +106,7 @@ types:
       job_type:        { type: enum, values: [sync, reset] }
       status:          { type: enum, values: [pending, running, incomplete, failed, succeeded, cancelled] }
       start_time:      datetime
-      last_updated_at: datetime
+      last_updated_at: { type: datetime, description: "For a finished job, when it finished; AB-031 reads it against now()" }
       duration:        { type: string, description: "ISO 8601 duration" }
       rows_synced:     integer
       bytes_synced:    integer
@@ -123,7 +122,8 @@ types:
   - type: AirbyteShopifyOrder
     description: >
       A Shopify order as Airbyte copies it: the orders stream, in the table
-      <prefix>orders of the connection's dataset (raw_orders with a raw_
+      orders of the connection's dataset with the stream prefix in front
+      (the params shopify_dataset and stream_prefix: raw_orders with a raw_
       prefix). The same order as the Shopify pack's Order, a sync behind:
       Shopify is the record. tags is one string, as Shopify's REST API returns
       it: "VIP, Wholesale, gift". Leaving out orders with a tag means
@@ -149,7 +149,7 @@ types:
       _airbyte_raw_id:       string
     source:
       connection: airbyte_warehouse
-      table: "<dataset>.<prefix>orders"
+      table: "{{shopify_dataset}}.{{stream_prefix}}orders"
     owner: data@yourcompany.example
     tags: [airbyte, shopify, copy]
 
