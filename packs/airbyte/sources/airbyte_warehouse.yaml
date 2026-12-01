@@ -1,0 +1,17 @@
+connection: airbyte_warehouse
+kind: bigquery
+description: >
+  The warehouse Airbyte loads, BigQuery here (other destinations work the
+  same; change `kind` and the settings). Since the BigQuery destination's
+  version 3 (June 2025, Direct-Load) each stream lands as one typed table in
+  the connection's namespace (a dataset), named with the connection's stream
+  prefix (raw_ is a common choice: raw_orders), partitioned by day on
+  _airbyte_extracted_at. Every table carries _airbyte_raw_id,
+  _airbyte_extracted_at, _airbyte_generation_id and _airbyte_meta (errors
+  and changes made while typing). Legacy raw tables, when switched on, sit in
+  airbyte_internal. A copy: the source is the record, a sync behind.
+owner: Data platform team
+authority: copy
+sensitivity: personal
+retention: until deleted in the warehouse
+project: ${WAREHOUSE_PROJECT}

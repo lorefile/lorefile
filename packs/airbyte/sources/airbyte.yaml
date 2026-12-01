@@ -1,0 +1,15 @@
+connection: airbyte
+kind: mcp
+server: airbyte
+description: >
+  Airbyte's MCP server (mcp.airbyte.com/mcp, in active development), with the
+  agent's own Airbyte login: it lists workspaces, connectors and connections,
+  describes a connection, and lists its sync jobs and their logs. The same
+  objects are in Airbyte's public API (api.airbyte.com/v1: /workspaces,
+  /sources, /destinations, /connections, /jobs), given in `api` on each
+  binding. This ontology never calls either.
+owner: Data platform team
+authority: system_of_record
+sensitivity: internal
+retention: as Airbyte keeps job history
+tool_note: "TODO verify: tool names and parameters on your Airbyte MCP server"

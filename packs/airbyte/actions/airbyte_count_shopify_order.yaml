@@ -1,0 +1,14 @@
+action: airbyte_count_shopify_order
+description: >
+  A read-out guard, not a write. Call it before counting an order from
+  Airbyte's Shopify copy in revenue or orders. Pass the order and the tag
+  rule by its key (tag_rule=default). It blocks deleted, test and cancelled
+  orders and orders with a left-out tag, matched as whole tags in the
+  comma-separated string, and says when a substring filter would have
+  treated the order differently.
+inputs:
+  order: AirbyteShopifyOrder
+  tag_rule: AirbyteShopifyTagRule
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, revenue]
