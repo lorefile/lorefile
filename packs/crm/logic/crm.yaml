@@ -2,9 +2,8 @@
 #
 # Basis. Bookings, conversion and marketable contacts are the CRM's own records
 # (transactional). Open pipeline is quoted: amounts a seller expects, weighted
-# or not. The format has no word for quoted yet, so crm_open_pipeline carries
-# no `basis:` and says it in words and a `basis-quoted` tag. Never add pipeline
-# to bookings, and never add bookings to revenue from a billing system.
+# or not. Never add pipeline to bookings, and never add bookings to revenue
+# from a billing system.
 metrics:
   - metric: crm_open_pipeline
     description: >
@@ -12,14 +11,16 @@ metrics:
       expect to win. Unweighted is the plain sum; weighted multiplies each
       deal by its stage's default probability.
     variants:
-      - when: weighting == "unweighted"
+      - name: unweighted
+        when: weighting == "unweighted"
         description: Sum of amount over open deals.
         source:
           connection: crm
           tool: search_deals
           params: { filter: { is_closed: false }, properties: [amount, currency, pipeline, stage, close_date] }
           measure: sum(amount), by pipeline, stage and currency
-      - when: weighting == "weighted"
+      - name: weighted
+        when: weighting == "weighted"
         description: Sum of amount x the stage's probability (CrmPipelineStage.probability).
         source:
           connection: crm
@@ -27,15 +28,16 @@ metrics:
           params: { filter: { is_closed: false }, properties: [amount, currency, pipeline, stage, close_date] }
           measure: sum(amount x stage probability), by pipeline and currency
     grain: snapshot as of the moment it is read, per pipeline and currency
+    unit: { currency_from: currency }
+    basis: quoted
     owner: salesops@yourcompany.example
     caveats: >
-      Basis: quoted (the format has no word for it yet). Neither variant is
-      revenue or bookings, and they are never added to either. Stage
-      probabilities are settings someone typed, not measured win rates; a
-      measured rate comes from crm_stage_conversion. Duplicate and test deals
-      inflate it; amounts are sellers' estimates. There is no history: last
-      quarter's pipeline needs a snapshot taken then.
-    tags: [crm, pipeline, basis-quoted]
+      Neither variant is revenue or bookings, and they are never added to
+      either. Stage probabilities are settings someone typed, not measured win
+      rates; a measured rate comes from crm_stage_conversion. Duplicate and
+      test deals inflate it; amounts are sellers' estimates. There is no
+      history: last quarter's pipeline needs a snapshot taken then.
+    tags: [crm, pipeline]
 
   - metric: crm_bookings
     description: >
@@ -47,26 +49,33 @@ metrics:
       params: { filter: { is_won: true }, properties: [amount, currency, closed_at, close_date, pipeline] }
       measure: count and sum(amount), by month of closed_at (close_date when the CRM has no closed_at), per currency
     grain: month, per currency
+    time: { field: closed_at, of: CrmDeal }
+    unit: { currency_from: currency }
     basis: transactional
     owner: salesops@yourcompany.example
     caveats: >
       A booking is a sale agreed, not billed and not collected: the billing
       system's revenue is a different, later number, and the two are never
-      added. Deals reopened and re-won move between months. Months are in the
-      CRM account's time zone unless your query says otherwise.
+      added. The amount is in each deal's currency, never converted; the count
+      is in deals. A CRM that keeps no closed_at books the deal on close_date,
+      which reps edit: say so. Deals reopened and re-won move between months.
+      Months are in the CRM account's time zone unless your query says
+      otherwise.
     tags: [crm, bookings]
 
   - metric: crm_stage_conversion
     description: >
       Of the deals that entered a stage in a period, the share that later
       reached another (the next stage, or closed won), from stage changes.
-      A cohort by the date each deal entered the first stage.
+      A cohort by the date each deal entered the first stage (changed_at of
+      that move).
     source:
       connection: crm
       tool: get_deal_history
       params: { property: stage }
       measure: "count distinct deal_id reaching <to stage> / count distinct deal_id entering <from stage>, by month entered"
     grain: month of entering the first stage
+    cohort: { field: changed_at }
     basis: transactional
     owner: salesops@yourcompany.example
     caveats: >

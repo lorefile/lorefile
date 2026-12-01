@@ -1,6 +1,6 @@
 name: crm
 version: 0.1.0
-format: 3
+format: 4
 description: >
   What a CRM's sales and consent records mean, for any CRM (HubSpot,
   Salesforce, Pipedrive, Attio and the rest): deals moving through a pipeline,

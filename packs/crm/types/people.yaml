@@ -11,8 +11,8 @@ types:
     domain: People and companies
     properties:
       contact_id:      { type: string, key: true }
-      email:           { type: string, description: "Personal data" }
-      name:            { type: string, description: "Personal data" }
+      email:           { type: string, sensitivity: personal }
+      name:            { type: string, sensitivity: personal }
       company_id:      string
       lifecycle_stage: { type: string, description: "subscriber, lead, marketingqualifiedlead, salesqualifiedlead, opportunity, customer, ... as your CRM names them" }
       owner_id:        string
@@ -65,15 +65,15 @@ types:
     domain: People and companies
     properties:
       consent_id:   { type: string, key: true, description: "The CRM's id, or made by the agent: contact_id|channel|purpose" }
-      contact_id:   string
+      contact_id:   { type: string, sensitivity: personal, description: "Whose consent it is" }
       channel:      { type: enum, values: [email, sms, phone, post, ads_audience] }
       purpose:      { type: string, description: "Marketing, newsletter, product updates, events ... as your CRM names its subscription types" }
-      status:       { type: enum, values: [granted, pending, withdrawn, never_asked] }
+      status:       { type: enum, values: [granted, pending, withdrawn, never_asked], sensitivity: personal }
       lawful_basis: { type: enum, values: [consent, legitimate_interest, contract, legal_obligation, unknown] }
-      captured_at:  datetime
+      captured_at:  { type: datetime, sensitivity: personal }
       captured_via: { type: enum, values: [form, checkout, call, event, import, api, unknown], description: "import means the evidence is wherever the list came from" }
       wording_version: { type: string, description: "Which consent text the person saw" }
-      withdrawn_at: datetime
+      withdrawn_at: { type: datetime, sensitivity: personal }
     relationships:
       of_contact: { to: CrmContact, cardinality: many-to-one }
     source:
