@@ -1,9 +1,12 @@
 constraints:
-  # Always true of a settings row an agent may rely on.
+  # Always true of the settings an agent may rely on. ACS-001 and ACS-002 read
+  # params (filled in ontology.yaml), so they hold or fail for the whole space;
+  # they sit on ClientSettings so that both guards, which take it, check them.
   - id: ACS-001
     name: The reporting currency is set
     applies_to: ClientSettings
-    rule: reporting_currency != null && reporting_currency != ""
+    rule: >-
+      "{{reporting_currency}}" != ""
     severity: block
     rationale: >
       Without it an agent can't tell which rows count and which are reported
@@ -15,7 +18,8 @@ constraints:
   - id: ACS-002
     name: The reporting time zone is set
     applies_to: ClientSettings
-    rule: reporting_time_zone != null && reporting_time_zone != ""
+    rule: >-
+      "{{reporting_time_zone}}" != ""
     severity: block
     rationale: >
       A day counted in UTC and a day counted in the store's zone give
@@ -26,7 +30,8 @@ constraints:
   - id: ACS-003
     name: A left-out tag says who decided it
     applies_to: ClientSettings
-    rule: excluded_order_tags == null || size(excluded_order_tags) == 0 || (excluded_tags_decided_by != null && excluded_tags_decided_by != "")
+    rule: >-
+      "{{excluded_order_tags}}" in ["null", ""] || (excluded_tags_decided_by != null && excluded_tags_decided_by != "")
     severity: warn
     rationale: >
       Leaving orders out of revenue is a decision the client makes. Without who
@@ -39,7 +44,8 @@ constraints:
   - id: ACS-010
     name: Profit needs a margin the client signed off
     applies_to: client_report_incremental_profit
-    rule: settings.contribution_margin_pct != null && settings.margin_signed_off_by != null && settings.margin_signed_off_by != ""
+    rule: >-
+      {{contribution_margin_pct}} != null && settings.margin_signed_off_by != null && settings.margin_signed_off_by != ""
     severity: block
     rationale: >
       Incremental profit multiplies incremental revenue by the contribution
@@ -100,7 +106,8 @@ constraints:
   - id: ACS-015
     name: Profit uses the signed-off margin
     applies_to: client_report_incremental_profit
-    rule: read.margin_used == null || read.margin_used == settings.contribution_margin_pct
+    rule: >-
+      read.margin_used == null || read.margin_used == {{contribution_margin_pct}}
     severity: block
     rationale: The number was worked out with another margin than the one the client signed off; work it out again.
     owner: Client lead analyst

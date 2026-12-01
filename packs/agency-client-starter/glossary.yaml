@@ -1,8 +1,8 @@
 # The client's own words go here too: replace the examples with what this client says.
 terms:
   - term: incremental profit
-    means: ClientProfitRead
-    description: Incremental revenue times the signed-off margin, less incremental cost; from a holdout or a forward-tested model only.
+    means: client_incremental_profit
+    description: Incremental revenue times the signed-off margin, less incremental cost; from a holdout or a forward-tested model only. Each read is checked as a ClientProfitRead.
   - term: holdout
     means: ClientProfitRead
     description: A test that withholds marketing from part of the audience or some regions, approved by the client; experimental.
@@ -11,10 +11,13 @@ terms:
     description: Checking a model against weeks left out of its fit.
   - term: contribution margin
     means: ClientSettings
-    description: Revenue less variable costs, as a share of revenue; signed off by the client before any profit is quoted.
+    description: Revenue less variable costs, as a share of revenue (the contribution_margin_pct param); signed off by the client before any profit is quoted, and ClientSettings says who signed it off.
   - term: left-out tag
     means: ClientSettings
-    description: An order tag whose orders are not marketing revenue (excluded_order_tags).
+    description: An order tag whose orders are not marketing revenue (the excluded_order_tags param); ClientSettings says who decided it.
+  - term: MER
+    means: client_mer
+    description: Marketing efficiency ratio; the client's revenue divided by its paid media spend over the same days.
   - term: channel taxonomy
     means: ClientChannel
     description: The channels agreed with the client for models and readouts.

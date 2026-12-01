@@ -1,51 +1,30 @@
 types:
   - type: ClientSettings
     description: >
-      The one row of facts every definition in this client's space depends on:
-      the business model (which picks the success variant), the tool that
-      copies the store into the warehouse (which picks the revenue variant),
-      the reporting currency and time zone, the contribution margin as the
-      client signed it off, and the order tags the client leaves out of
-      revenue. A space has no parameters yet, so this row stands in for them:
-      fill it in when the space is made, and delete the metric variants that
-      don't match. Agents read it before any number. Each decided fact says
-      who decided it, when and where.
+      Who signed off this client's settings, and when the promotion calendar
+      arrived: the facts three guards read before any number is quoted. The
+      settings themselves (business model, connector tool, currency, time
+      zone, the contribution margin, the left-out order tags) are params in
+      ontology.yaml, filled when a client space is made; this row says who
+      decided the margin and the left-out tags, when and where. One row,
+      written again with the client's values in each client space.
     domain: Client settings
     properties:
       settings_id:          { type: string, key: true, description: "Always this-client: one row" }
-      business_model:       { type: enum, values: [d2c, retail_omnichannel, lead_gen, b2b_subscription], description: "Picks the success variant" }
-      store_platform:       { type: enum, values: [shopify, other, none], description: "Where orders are taken; none for lead gen and B2B subscription" }
-      connector_tool:       { type: enum, values: [airbyte, fivetran, none], description: "What copies the store into the warehouse; picks the revenue variant" }
-      reporting_currency:   { type: string, description: "ISO code the client reports in. Rows in another currency are reported apart, never converted silently" }
-      reporting_time_zone:  { type: string, description: "IANA zone a day is counted in (the store's zone unless the client said otherwise)" }
-      week_starts_on:       { type: enum, values: [monday, sunday] }
-      model_kpi:            { type: enum, values: [revenue, orders, leads, new_subscriptions], description: "What models and tests measure; agreed at kickoff" }
-      contribution_margin_pct: { type: number, description: "Contribution margin as a fraction of revenue (0.38 is 38%), as the client signed it off. A platform default or a guess is not this" }
-      margin_signed_off_by: { type: string, description: "The client's role that signed the margin off (e.g. CFO); empty until then" }
+      margin_signed_off_by: { type: string, description: "The client's role that signed the contribution_margin_pct param off (e.g. CFO); empty until then" }
       margin_signed_off_on: date
       margin_signed_off_in: { type: string, description: "Where: an email thread, a call, a document" }
-      excluded_order_tags:  { type: json, description: "Order tags whose orders are not marketing revenue (e.g. [\"wholesale\"]); [] when none. The Fivetran and Airbyte packs' tag rules hold the same list" }
-      excluded_tags_decided_by: string
+      excluded_tags_decided_by: { type: string, description: "Who decided the excluded_order_tags param, a role on each side; empty when no tag is left out" }
       excluded_tags_decided_on: date
       excluded_tags_decided_in: string
       promo_calendar_received_on: { type: date, description: "When the client's promotion calendar arrived" }
-    # TEMPLATE row: replace every value. Enum fields hold a valid value so the
-    # space compiles; nulls are written out because an inline row that leaves a
-    # field out can't be read as null yet.
+    # TEMPLATE row: a client space writes this entity again with its own row.
+    # The nulls show what to fill.
     instances:
       - settings_id: this-client
-        business_model: d2c
-        store_platform: shopify
-        connector_tool: airbyte
-        reporting_currency: null
-        reporting_time_zone: null
-        week_starts_on: monday
-        model_kpi: revenue
-        contribution_margin_pct: null
         margin_signed_off_by: null
         margin_signed_off_on: null
         margin_signed_off_in: null
-        excluded_order_tags: []
         excluded_tags_decided_by: null
         excluded_tags_decided_on: null
         excluded_tags_decided_in: null
@@ -66,14 +45,14 @@ types:
     properties:
       read_id:              { type: string, key: true, description: "Made by the agent: study or model id plus the window" }
       source_kind:          { type: enum, values: [holdout, forward_tested_model, model, mta, survey, platform], description: "What the number is read from. model is a model not tested on unseen weeks" }
-      basis:                { type: enum, values: [experimental, modelled, attributed, transactional], description: "The basis of what it is read from; a survey's share is said in words (self-reported has no basis word yet)" }
+      basis:                { type: enum, values: [experimental, modelled, attributed, transactional, self_reported], description: "The basis of what it is read from; a survey's share is self_reported" }
       study_id:             { type: string, description: "The experiment's or the model's id on the measurement platform" }
       channel:              { type: string, description: "ClientChannel.channel, or the test cell" }
       holdout_approved_by:  { type: string, description: "For a holdout: the client's role that approved its design" }
       forward_test_weeks:   { type: integer, description: "For a forward-tested model: weeks of data it never saw and was checked against" }
       incremental_revenue:  { type: number, description: "Reporting currency" }
       incremental_cost:     { type: number, description: "Marketing cost of the increment, reporting currency" }
-      margin_used:          { type: number, description: "The contribution margin the profit was computed with" }
+      margin_used:          { type: number, description: "The contribution margin the profit was computed with; must be the contribution_margin_pct param" }
       value:                { type: number, description: "Incremental profit, reporting currency" }
     owner: Client lead analyst
     tags: [template, read]
