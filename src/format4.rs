@@ -61,7 +61,10 @@ fn function_needs_4(f: &Yaml) -> bool {
 }
 
 /// Does this file's text use something format 4 added?
-pub fn needs_4(_file: &str, v: &Yaml) -> bool {
+pub fn needs_4(file: &str, v: &Yaml) -> bool {
+    if file == "ontology.yaml" && has(v, "time_zone") {
+        return true;
+    }
     if items(v, "type", "types").into_iter().any(type_needs_4) {
         return true;
     }

@@ -1127,6 +1127,7 @@ dependencies = [
  "calamine",
  "cel",
  "chrono",
+ "chrono-tz",
  "clap",
  "csv",
  "duckdb",

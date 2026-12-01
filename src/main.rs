@@ -83,6 +83,10 @@ enum Cmd {
         /// file, areas in each entity's `domain:` rather than lists in ontology.yaml. Never an error.
         #[arg(long)]
         layout: bool,
+        /// Also run every guardrail's `sql:` over the rows read here (csv, parquet, duckdb in the
+        /// space) and warn (W143) for each that finds rows breaking it.
+        #[arg(long)]
+        rows: bool,
     },
     /// Print the compact Markdown summary agents load into their context.
     Summary,
@@ -582,7 +586,7 @@ fn main() -> Result<()> {
     }
 
     // `validate` on a folder of spaces checks each of them
-    if let (Cmd::Validate { all, layout }, None, false) = (&cli.cmd, &cli.space, reg.single) {
+    if let (Cmd::Validate { all, layout, .. }, None, false) = (&cli.cmd, &cli.space, reg.single) {
         let (all, layout) = (*all, *layout);
         let ok = if cli.json {
             let ids: Vec<String> = reg.user_spaces().iter().map(|s| s.id.clone()).collect();
@@ -616,8 +620,11 @@ fn main() -> Result<()> {
     let (ont, report) = (&loaded.ont, &loaded.report);
 
     match cli.cmd {
-        Cmd::Validate { all, layout } => {
-            let shown = with_layout(ont, report, layout);
+        Cmd::Validate { all, layout, rows } => {
+            let mut shown = with_layout(ont, report, layout);
+            if rows {
+                shown.diags.extend(validate::rows_report(ont, &DataLayer::new(ont)));
+            }
             if cli.json {
                 print_json(&json!({ "ok": report.ok(), "space": space_id, "stats": ont.stats(), "diagnostics": shown.diags }));
             } else {

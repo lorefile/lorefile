@@ -49,6 +49,8 @@ regex = "1"
 cel = "0.16"
 tiny_http = "0.12"
 chrono = "0.4"
+# `time_zone:` in ontology.yaml (0.4.0): `today()` in the business's own zone, daylight saving included.
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 # The login token's 32 random bytes, from the operating system.
 getrandom = "0.2"
 # SHA-256, for the OAuth sign-in: tokens are stored only as hashes, and PKCE S256.

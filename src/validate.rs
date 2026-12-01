@@ -175,6 +175,12 @@ pub fn validate(ont: &Ontology) -> Report {
     for k in &ont.kind_problems {
         r.err_on(k.code, &k.file, ("entity", &k.entity), k.message.clone());
     }
+    // W142: the space's time zone is an IANA name today() can read
+    if let Some(z) = ont.manifest.time_zone.as_deref() {
+        if z.trim().parse::<chrono_tz::Tz>().is_err() {
+            r.warn("W142", "ontology.yaml", format!("`time_zone: {}` is not a time zone name like America/New_York or Europe/London; today() reads UTC until it is", z));
+        }
+    }
     let four = ont.format_4_uses();
     let three = ont.format_3_uses();
     if !four.is_empty() && ont.format < 4 && ont.newer_format.is_none() {
@@ -458,6 +464,29 @@ pub fn validate(ont: &Ontology) -> Report {
                 // a function the rule language doesn't have fails at check time: said here (B3e)
                 for f in rules::unknown_functions(&program) {
                     r.warn_on("W104", &c.file, ("guardrail", &c.id), format!("rule {} calls `{}()`, which the rule language doesn't have, so a check can't evaluate it", c.id, f));
+                }
+                // rows(x, "Link"): x is a row the rule names, and the link has x's entity at one end
+                for (name, link) in rules::rows_calls(&program) {
+                    if name.is_empty() {
+                        r.warn_on("W104", &c.file, ("guardrail", &c.id), format!("rule {} calls rows() with something other than a row's name and a link in quotes: rows(order, \"Refund.for_order\")", c.id));
+                        continue;
+                    }
+                    let ty: Option<String> = match kind {
+                        Some(Kind::Type) => ont.type_(&c.applies_to).filter(|t| name == "self" || ont.self_and_ancestors(&t.name).iter().any(|n| snake(n) == name)).map(|t| t.name.clone()),
+                        Some(Kind::Action) => ont.action(&c.applies_to).and_then(|a| a.inputs.get(&name)).and_then(|t| ont.type_(t)).map(|t| t.name.clone()),
+                        Some(Kind::Relationship) => ont.relationship(&c.applies_to).first().and_then(|rel| if name == "from" || name == snake(&rel.from) { Some(rel.from.clone()) } else if name == "to" || name == snake(&rel.to) { Some(rel.to.clone()) } else { None }),
+                        _ => None,
+                    };
+                    let Some(ty) = ty else {
+                        r.warn_on("W104", &c.file, ("guardrail", &c.id), format!("rule {} calls rows({}, …), and `{}` is not a row it reads (an input, `self`, or a link's end)", c.id, name, name));
+                        continue;
+                    };
+                    let rels = ont.relationship(&link);
+                    if rels.is_empty() {
+                        r.warn_on("W104", &c.file, ("guardrail", &c.id), format!("rule {} calls rows({}, \"{}\"), and there is no link `{}`", c.id, name, link, link));
+                    } else if !rels.iter().any(|rel| ont.is_a(&ty, &rel.from) || ont.is_a(&ty, &rel.to)) {
+                        r.warn_on("W104", &c.file, ("guardrail", &c.id), format!("rule {} calls rows({}, \"{}\"), and `{}` is {}, at neither end of that link ({} → {})", c.id, name, link, name, crate::ontology::a_an(&ty), rels[0].from, rels[0].to));
+                    }
                 }
                 if !allowed.is_empty() {
                     for var in rules::variables_of(&program) {
@@ -1073,6 +1102,26 @@ fn decision_checks(ont: &Ontology, r: &mut Report) {
             }
         }
     }
+}
+
+/// `validate --rows` (0.4.0): each guardrail's `sql:` that names no `{{…}}`, run over the rows
+/// read here; W143 for each that returns rows (they break it), with how many and the first few.
+/// A query that can't run here (its tables are not readable) is said once, as W143 too.
+pub fn rows_report(ont: &Ontology, data: &crate::data::DataLayer) -> Vec<Diag> {
+    let mut r = Report::default();
+    for c in ont.constraints.values() {
+        let Some(q) = c.sql.as_deref().map(str::trim).filter(|q| !q.is_empty() && !q.contains("{{")) else { continue };
+        match data.query(q, 6) {
+            Ok(res) if res.rows.is_empty() => {}
+            Ok(res) => {
+                let first: Vec<String> = res.rows.iter().take(3).map(|row| row.values().take(3).map(crate::ontology::yaml_words_json).collect::<Vec<_>>().join(" · ")).collect();
+                let n = if res.truncated { format!("more than {}", res.rows.len()) } else { res.row_count.to_string() };
+                r.warn_on("W143", &c.file, ("guardrail", &c.id), format!("guardrail {}: its sql finds {} row{} that break it, such as {}", c.id, n, if res.row_count == 1 { "" } else { "s" }, first.join("; ")));
+            }
+            Err(e) => r.warn_on("W143", &c.file, ("guardrail", &c.id), format!("guardrail {}: its sql could not run here ({}); its tables must be readable here", c.id, e.to_string().lines().next().unwrap_or(""))),
+        }
+    }
+    r.diags
 }
 
 /// The names a guardrail's rule can read, by what it applies to: an entity's fields, its own and
