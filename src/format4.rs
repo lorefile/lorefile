@@ -50,10 +50,19 @@ fn type_needs_4(t: &Yaml) -> bool {
         || (!field_named_decided && any_seq(t, "instances", |row| row.get("decided").is_some()))
 }
 
-/// An action that says something format 4 added: `decided:`, `waivers:`, a skip that says who,
-/// when or where.
+/// An action that says something format 4 added: `decided:`, `waivers:`, `does:`, a skip that
+/// says who, when or where, an optional, either-or or value input.
 fn action_needs_4(a: &Yaml) -> bool {
-    decided(a) || has(a, "waivers") || has(a, "does") || any_seq(a, "skips", |k| has(k, "by") || has(k, "at") || has(k, "source"))
+    decided(a) || has(a, "waivers") || has(a, "does") || any_seq(a, "skips", |k| has(k, "by") || has(k, "at") || has(k, "source")) || a.get("inputs").and_then(|i| i.as_mapping()).map(|i| i.values().any(input_needs_4)).unwrap_or(false)
+}
+
+/// An action input written with format 4's spellings: optional, one of several, or a value.
+fn input_needs_4(v: &Yaml) -> bool {
+    match v {
+        Yaml::String(s) => crate::schema::InputSpec::parse(s).is_format_4(),
+        Yaml::Mapping(_) => true,
+        _ => false,
+    }
 }
 
 /// A function that says something format 4 added: `decided:`, `auth:`, `writes_back` as a list,

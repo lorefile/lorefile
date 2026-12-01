@@ -164,8 +164,10 @@ impl Ontology {
     /// finds, else every link of that name whose ends fit the inputs either way (the check then
     /// tells them apart through the rows' kinds).
     fn effect_links(&self, a: &ActionDef, rel: &str, from: &str, to: &str) -> Vec<&Relationship> {
-        let ty = |input: &str| a.inputs.get(input).map(|t| t.as_str()).unwrap_or("");
+        // an effect's ends are inputs of one entity each (E007 says so of an either-or input)
+        let ty = |input: &str| a.input(input).and_then(|s| s.entities.first().cloned()).unwrap_or_default();
         let (ft, tt) = (ty(from), ty(to));
+        let (ft, tt) = (ft.as_str(), tt.as_str());
         match self.link_for(rel, &[ft], &[tt]) {
             Ok(r) => vec![r],
             Err(all) => all.into_iter().filter(|r| (self.is_a(ft, &r.from) || self.is_a(&r.from, ft)) && (self.is_a(tt, &r.to) || self.is_a(&r.to, tt))).collect(),
@@ -190,13 +192,23 @@ impl Ontology {
         }
         // each input's entity, its parents, the kinds its rows may be, and its links
         let mut link_rules: Vec<&'a Constraint> = Vec::new();
-        for (input, ty) in &a.inputs {
-            let Some(t) = self.type_(ty) else { continue };
+        for (input, ty) in a.input_entities() {
+            let Some(t) = self.type_(&ty) else { continue };
+            // an input that takes one of several entities, or may be left out: its rules run when
+            // it is this one, or when it is given (format 4, item 9)
+            let spec = a.input(&input).unwrap_or_default();
+            let is = if spec.is_either() {
+                format!("when `{}` is {}", input, a_an(&t.name))
+            } else if spec.optional {
+                format!("when `{}` is given ({})", input, a_an(&t.name))
+            } else {
+                format!("`{}` is {}", input, a_an(&t.name))
+            };
             for c in self.constraints_for(&t.name) {
                 match self.kind_of(&c.applies_to) {
                     Some(Kind::Type) => {
                         let on = self.type_(&c.applies_to).map(|x| x.name.as_str()).unwrap_or("");
-                        let words = if on == t.name { format!("`{}` is {}", input, a_an(&t.name)) } else { format!("`{}` is {}, a kind of {}", input, a_an(&t.name), on) };
+                        let words = if on == t.name { is.clone() } else { format!("{}, a kind of {}", is, on) };
                         add(&mut found, c, Because { how: if on == t.name { "input" } else { "parent" }, inputs: vec![input.clone()], words });
                     }
                     Some(Kind::Relationship) if !link_rules.iter().any(|x| x.id == c.id) => link_rules.push(c),
@@ -244,7 +256,11 @@ impl Ontology {
                     why = Some(format!("`{}` removes the link `{}`, and a rule on a link is about the link existing", a.name, r.qualified()));
                     continue;
                 }
-                let ends = |end: &str| -> Vec<String> { a.inputs.iter().filter(|(_, ty)| self.type_(ty).map(|t| self.is_a(&t.name, end)).unwrap_or(false)).map(|(n, _)| n.clone()).collect() };
+                let ends = |end: &str| -> Vec<String> {
+                    let mut names: Vec<String> = a.input_entities().into_iter().filter(|(_, ty)| self.type_(ty).map(|t| self.is_a(&t.name, end)).unwrap_or(false)).map(|(n, _)| n).collect();
+                    names.dedup();
+                    names
+                };
                 let (froms, tos) = (ends(&r.from), ends(&r.to));
                 if froms.len() == 1 && tos.len() == 1 && froms[0] != tos[0] {
                     let (f, t) = (froms[0].clone(), tos[0].clone());

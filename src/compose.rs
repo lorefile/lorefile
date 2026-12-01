@@ -350,7 +350,13 @@ fn rename_value(v: &mut Yaml, r: &Renames, types_fields: &IndexMap<String, Vec<S
             if let Some(Yaml::Mapping(ins)) = m.get_mut(key("inputs")) {
                 for (_, t) in ins.iter_mut() {
                     if let Some(x) = s(t) {
-                        *t = Yaml::String(r.ty(&x));
+                        // each entity an input may be (`A | B`, `Client?`); a value input as it is
+                        let mut spec = crate::schema::InputSpec::parse(&x);
+                        if spec.is_value() {
+                            continue;
+                        }
+                        spec.entities = spec.entities.iter().map(|e| r.ty(e)).collect();
+                        *t = Yaml::String(if spec.is_format_4() { spec.text() } else { r.ty(&x) });
                     }
                 }
             }

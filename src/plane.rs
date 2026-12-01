@@ -724,9 +724,10 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
     // the actions that take each entity, and the words for it, gathered once (not once per entity)
     let mut action_count: HashMap<&str, usize> = HashMap::new();
     for a in ont.actions.values() {
-        let takes: HashSet<&str> = a.inputs.values().map(|ty| ty.as_str()).collect();
-        for ty in takes {
-            *action_count.entry(ty).or_insert(0) += 1;
+        for ty in a.entities_taken() {
+            if let Some((k, _)) = ont.types.get_key_value(&ty) {
+                *action_count.entry(k.as_str()).or_insert(0) += 1;
+            }
         }
     }
     let mut words_for: HashMap<&str, Vec<String>> = HashMap::new();

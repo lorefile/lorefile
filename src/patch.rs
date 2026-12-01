@@ -1759,11 +1759,24 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                     if !n.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false) || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                         return Err(format!("the input name `{}` must start with a letter and use only letters, digits and `_`", n));
                     }
-                    // an action's inputs are things in the space: the rows its guardrails are checked against
-                    let Some(t) = ont.type_(t).map(|x| x.name.clone()) else {
-                        return Err(format!("the input `{}` needs an entity of this space, not `{}`", n, t));
-                    };
-                    inputs.insert(key(n), Yaml::String(t));
+                    // an entity of this space (the rows its guardrails are checked against), one of
+                    // several (`A | B`), optional (`Client?`), or a value (format 4)
+                    let mut spec = crate::schema::InputSpec::parse(t);
+                    if spec.value.as_deref() == Some("enum") && spec.values.is_empty() {
+                        return Err(format!("the input `{}` is an enum with no values: `enum[open, won, lost]`", n));
+                    }
+                    let mut names = Vec::new();
+                    for e in &spec.entities {
+                        let Some(x) = ont.type_(e).map(|x| x.name.clone()) else {
+                            return Err(format!("the input `{}` needs an entity of this space (or `A | B`, `Name?`, or a value: string, integer, number, boolean, date, datetime, enum[a, b]), not `{}`", n, e));
+                        };
+                        names.push(x);
+                    }
+                    if spec.entities.is_empty() && !spec.is_value() {
+                        return Err(format!("say what the input `{}` takes: an entity, `A | B`, `Name?` or a value", n));
+                    }
+                    spec.entities = names;
+                    inputs.insert(key(n), Yaml::String(spec.text()));
                 }
             }
             let mut effects: Vec<Yaml> = Vec::new();

@@ -1126,6 +1126,9 @@ impl Ontology {
         if self.actions.values().any(|a| a.does.is_some()) {
             out.push("an action's `does:`");
         }
+        if self.actions.values().any(|a| a.inputs.values().any(|s| crate::schema::InputSpec::parse(s).is_format_4())) {
+            out.push("an optional, either-or or value input");
+        }
         let shaped = |m: &MetricDef| {
             m.time.is_some() || !m.must_fix.is_empty() || m.window.is_some() || m.unit.is_some() || m.events.is_some() || m.cohort.is_some() || m.as_of.is_some() || m.settles_after.is_some() || m.refreshed.is_some() || matches!(m.grain, Grain::Spec(_))
         };
@@ -1496,7 +1499,7 @@ impl Ontology {
         let chain = self.self_and_ancestors(type_name);
         self.actions
             .values()
-            .filter(|a| a.inputs.values().any(|t| chain.contains(t)))
+            .filter(|a| a.input_entities().iter().any(|(_, t)| chain.contains(t)))
             .collect()
     }
 
@@ -1508,7 +1511,8 @@ impl Ontology {
         let chain = self.self_and_ancestors(&t.name);
         let mut out: Vec<(String, Vec<String>)> = Vec::new();
         for a in self.actions.values() {
-            let names: Vec<&String> = a.inputs.iter().filter(|(_, ty)| chain.contains(ty)).map(|(n, _)| n).collect();
+            let mut names: Vec<String> = a.input_entities().into_iter().filter(|(_, ty)| chain.contains(ty)).map(|(n, _)| n).collect();
+            names.dedup();
             if names.is_empty() {
                 continue;
             }
@@ -1516,7 +1520,7 @@ impl Ontology {
                 .rules_on(&a.name)
                 .into_iter()
                 .filter(|c| self.kind_of(&c.applies_to) == Some(Kind::Action))
-                .filter(|c| crate::rules::compile(&c.rule).map(|p| crate::rules::variables_of(&p).iter().any(|v| names.contains(&v))).unwrap_or(false))
+                .filter(|c| crate::rules::compile(&c.rule).map(|p| crate::rules::variables_of(&p).iter().any(|v| names.contains(v))).unwrap_or(false))
                 .map(|c| c.id.clone())
                 .collect();
             ids.sort();
@@ -2137,10 +2141,21 @@ impl Ontology {
             let mut j = json!({
                 "kind": "action", "name": a.name, "iri": self.iri_action(&a.name), "description": a.description,
                 "inputs": a.inputs, "effects": a.effects, "checks": plan["checks"],
+                "input_kinds": a.inputs.keys().map(|k| (k.clone(), json!(a.input(k).unwrap_or_default()))).collect::<serde_json::Map<String, Json>>(),
                 "requires_approval_from": a.requires_approval_from, "side_effects": a.side_effects,
                 "tags": a.tags, "file": a.file,
-                "how_to_validate": format!("call validate(action=\"{}\", inputs={{{}}}) with key values or inline records", a.name,
-                    a.inputs.keys().map(|k| format!("\"{}\": \"<{} key>\"", k, a.inputs[k])).collect::<Vec<_>>().join(", ")),
+                "how_to_validate": format!("call validate(action=\"{}\", inputs={{{}}}) with key values or inline records{}", a.name,
+                    a.inputs.keys().map(|k| {
+                        let sp = a.input(k).unwrap_or_default();
+                        let what = match (&sp.value, sp.entities.as_slice()) {
+                            (Some(v), _) if v == "enum" => format!("<one of {}>", sp.values.join(" | ")),
+                            (Some(v), _) => format!("<{}>", v),
+                            (None, [one]) => format!("<{} key>", one),
+                            (None, many) => format!("<{} key>", many.join(" or ")),
+                        };
+                        format!("\"{}\": \"{}\"{}", k, what, if sp.optional { " (optional)" } else { "" })
+                    }).collect::<Vec<_>>().join(", "),
+                    if a.inputs.values().any(|s| crate::schema::InputSpec::parse(s).is_either()) { "; for an input that takes one of several entities, say which with kinds={\"input\": \"Entity\"} when the row can't tell" } else { "" }),
             });
             if !a.checks.is_empty() {
                 j["listed_in_checks"] = json!(a.checks);
@@ -2434,7 +2449,7 @@ impl Ontology {
         };
         let actions: Vec<&ActionDef> = match scope {
             None => self.actions.values().collect(),
-            Some(_) => self.actions.values().filter(|a| a.inputs.values().any(|t| inside(t))).collect(),
+            Some(_) => self.actions.values().filter(|a| a.input_entities().iter().any(|(_, t)| inside(t))).collect(),
         };
         let metrics: Vec<&MetricDef> = match scope {
             None => self.metrics.values().collect(),
@@ -2772,9 +2787,9 @@ impl Ontology {
         }
         if out.is_empty() {
             if let Some(a) = self.action(&c.applies_to) {
-                for t in a.inputs.values().filter(|t| self.types.contains_key(*t)) {
-                    if !out.contains(t) {
-                        out.push(t.clone());
+                for t in a.entities_taken().into_iter().filter(|t| self.types.contains_key(t)) {
+                    if !out.contains(&t) {
+                        out.push(t);
                     }
                 }
             }
@@ -2802,7 +2817,7 @@ impl Ontology {
             }
             Listed::Action => {
                 if let Some(a) = self.action(name) {
-                    a.inputs.values().for_each(|t| add(t));
+                    a.entities_taken().iter().for_each(|t| add(t));
                 }
             }
             Listed::Metric => {
@@ -2867,7 +2882,7 @@ impl Ontology {
             each(self.guard_entities(c), 1);
         }
         for a in self.actions.values() {
-            each(a.inputs.values().filter(|t| self.types.contains_key(*t)).cloned().collect(), 2);
+            each(a.entities_taken().into_iter().filter(|t| self.types.contains_key(t)).collect(), 2);
         }
         out
     }
