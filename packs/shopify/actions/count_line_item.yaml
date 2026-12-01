@@ -1,0 +1,15 @@
+action: count_line_item
+description: >
+  A read-out guard, not a write. Call it before counting a line item in gross
+  sales, product or SKU revenue, units sold, or a product's share of the basket.
+  Pass the line and the order it is on. The order's revenue rules run on the
+  order (test and cancelled orders block; pending payments, other currencies,
+  back-dating and refunds explain), and the line's own rule runs on the line: a
+  gift card purchase is a liability Shopify leaves out of sales until the card is
+  spent, so counting it and the order that spends it counts the money twice.
+inputs:
+  order: Order
+  line: LineItem
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, revenue]

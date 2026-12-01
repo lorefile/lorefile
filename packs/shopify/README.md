@@ -7,7 +7,7 @@ A Shopify MCP server gives an agent orders, line items, customers and refunds. I
 - **Meaning for every object.** Shop, Order, LineItem, Product, Variant, Customer, Fulfillment, Refund, DiscountCode, each described the way Shopify actually behaves: money as strings in the shop currency, `processed_at` as the reporting date, `financial_status` for the money and `fulfillment_status` for the goods, `current_total_price` as what is left after refunds, personal data flagged.
 - **The revenue rules Shopify's own reports apply.** Test orders are never revenue (block). Cancelled orders net to zero (block). Pending or authorized payments are booked, not collected (info). Multi-currency orders carry a shop-currency conversion (info). Back-dated or imported orders report at `processed_at` (info). Refunded orders are counted once, either net or with the refund on its own day (info). Gift card purchases are liabilities (warn).
 - **Attribution semantics.** `source_name` is the sales channel that took the order, not the channel that earned it; the customer journey (first and last visit, UTMs, referrer) is where attribution lives; `customer_order_index` is how to tell a first order; a discount code is proof of use, not of channel, and unlimited codes leak within days.
-- **15 rules and four actions.** Three writes (`cancel_order`, `refund_order`, `create_discount_code`) with Shopify's own preconditions (only unfulfilled orders cancel, only captured money refunds, within what is left on the order, percentages between 0 and 100) and approvers, and one read-out guard, `attribute_order`, to call before counting or crediting an order.
+- **15 rules and five actions.** Three writes (`cancel_order`, `refund_order`, `create_discount_code`) with Shopify's own preconditions (only unfulfilled orders cancel, only captured money refunds, within what is left on the order, percentages between 0 and 100) and approvers, and two read-out guards: `attribute_order`, to call before counting or crediting an order, and `count_line_item`, to call before counting a line in gross sales, product revenue or units sold (it runs the order's rules and the line's own: a gift card purchase is not a sale).
 - **A glossary**: GMV, AOV, net sales, total sales, sales channel, new customer, SKU, return, coupon.
 
 The pack holds no data and never calls Shopify. `where_is("Order")` names the tool and parameters on your Shopify MCP server and carries an equivalent Admin GraphQL query in `graphql`, for servers that expose a raw query tool. Tool names use the common `get_orders` shape; change `tool:` in each `types/*.yaml` if yours differ. Lines marked `# TODO verify` flag details the author was not certain of.
@@ -70,3 +70,5 @@ shopify-ontology  describe("Refund")                              → restock_ty
 ```bash
 ./target/debug/lorefile validate --dir packs/shopify
 ```
+
+It validates with zero errors and zero warnings.
