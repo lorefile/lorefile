@@ -208,12 +208,12 @@ fn metric_source(ont: &Ontology, body: &Json, what: &str) -> Result<Mapping, Str
     Ok(m)
 }
 
-/// `basis` from a request: transactional, attributed, modelled or experimental.
+/// `basis` from a request: one of `Basis::ALL` (format 4 added five words to the first four).
 fn basis(body: &Json) -> Result<Option<String>, String> {
     match field(body, "basis") {
         "" => Ok(None),
-        b @ ("transactional" | "attributed" | "modelled" | "experimental") => Ok(Some(b.to_string())),
-        other => Err(format!("basis must be transactional, attributed, modelled or experimental, not `{}`", other)),
+        "modeled" => Ok(Some("modelled".into())),
+        b => crate::schema::Basis::parse(b).map(|x| Some(x.word().to_string())).ok_or_else(|| format!("basis must be one of {}, not `{}`", crate::schema::Basis::words(), b)),
     }
 }
 

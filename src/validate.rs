@@ -751,9 +751,10 @@ pub fn validate(ont: &Ontology) -> Report {
         if m.owner.trim().is_empty() {
             r.warn_on("W109", &m.file, ("metric", &m.name), format!("metric `{}` has no owner (who decides what it means)", m.name));
         }
-        let sources: Vec<&crate::schema::MetricSource> = m.source.iter().chain(m.variants.iter().map(|v| &v.source)).collect();
-        if sources.is_empty() && m.sql.is_none() {
-            r.err_on("E013", &m.file, ("metric", &m.name), format!("metric `{}` says nothing about where it comes from: add source, variants or sql", m.name));
+        // a variant derived from other metrics has no source of its own (format 4)
+        let sources: Vec<&crate::schema::MetricSource> = m.source.iter().chain(m.variants.iter().filter(|v| !(v.derived.is_some() && v.source.is_empty())).map(|v| &v.source)).collect();
+        if sources.is_empty() && m.sql.is_none() && m.derived.is_none() && !m.variants.iter().any(|v| v.derived.is_some()) {
+            r.err_on("E013", &m.file, ("metric", &m.name), format!("metric `{}` says nothing about where it comes from: add source, variants, derived or sql", m.name));
         }
         for s in sources {
             match ont.sources.get(&s.connection) {
@@ -838,6 +839,8 @@ pub fn validate(ont: &Ontology) -> Report {
     decision_checks(ont, &mut r);
     // E031, E032, W140: an action's `does:` (format 4)
     does_checks(ont, &mut r);
+    // E033, W144–W146: metrics as structure, derived metrics and the basis rule (format 4)
+    metric_shape_checks(ont, &mut r);
 
     // glossary
     for g in &ont.glossary {
@@ -1025,6 +1028,175 @@ fn does_checks(ont: &Ontology, r: &mut Report) {
                     r.warn_on("W140", &a.file, ("action", &a.name), format!("action `{}` does {}, which writes back {}, and the action takes no {}: its guardrails never see the row it changes", a.name, f.name, w.entity, w.entity));
                 }
             }
+        }
+    }
+}
+
+/// Whether a recipe's filter pins a column to one value: it says `column =`, `column ==` or
+/// `column in (…)` with one value, or fills it from a parameter (`{{column}}`, `{{param}}`).
+fn pins(filter: &str, params: &indexmap::IndexMap<String, serde_yaml::Value>, col: &str) -> bool {
+    let f = filter.to_lowercase();
+    let c = col.to_lowercase();
+    let re = regex::Regex::new(&format!(r"(^|[^a-z0-9_.]){}\s*(==|=|\bin\b|\bis\b)", regex::escape(&c))).unwrap();
+    re.is_match(&f) || params.keys().any(|k| k.eq_ignore_ascii_case(col)) || f.contains(&format!("{{{{{}}}}}", c))
+}
+
+/// One recipe of a metric, as (metric, what it is called in words, source, its own must_fix and
+/// window param), for the checks below.
+type Recipe<'a> = (&'a crate::schema::MetricDef, String, &'a crate::schema::MetricSource, Vec<String>, Option<String>);
+
+/// E033: a derived metric that names a metric (or a `metric[variant]`) there is not, or an op
+/// that is not add, subtract, multiply, divide or ratio. W144: a recipe that sums a table a metric
+/// declares `must_fix` for without pinning each of those columns. W145: `time`, `window` or
+/// `cohort` that can't be right (a field its entity lacks, a default outside the values, a zone
+/// that is no zone). W146: a derived metric that adds or subtracts numbers of different basis or
+/// unit without `combines:` those bases, or a `combines:` with no decision behind it.
+fn metric_shape_checks(ont: &Ontology, r: &mut Report) {
+    use crate::schema::{Basis, MetricDef};
+    let recipes: Vec<Recipe> = ont
+        .metrics
+        .values()
+        .flat_map(|m| {
+            let own: Vec<Recipe> = m.source.iter().map(|s| (m, m.name.clone(), s, m.must_fix.clone(), m.window.as_ref().map(|w| w.param.clone()))).collect();
+            let vars: Vec<Recipe> = m.variants.iter().filter(|v| !v.source.is_empty()).map(|v| {
+                let mf = if v.must_fix.is_empty() { m.must_fix.clone() } else { v.must_fix.clone() };
+                let win = v.window.as_ref().or(m.window.as_ref()).map(|w| w.param.clone());
+                (m, format!("{} [{}]", m.name, v.name.clone().unwrap_or_else(|| v.when.clone())), &v.source, mf, win)
+            }).collect();
+            own.into_iter().chain(vars)
+        })
+        .collect();
+    // W144: the columns a sum of each table must pin, from every metric that declares them
+    let mut pinned_for: HashMap<(String, String), (Vec<String>, String)> = HashMap::new();
+    for (m, _, s, mf, _) in &recipes {
+        if !mf.is_empty() && !s.table.is_empty() {
+            let e = pinned_for.entry((s.connection.clone(), s.table.to_lowercase())).or_insert_with(|| (Vec::new(), m.name.clone()));
+            for c in mf {
+                if !e.0.iter().any(|x| x.eq_ignore_ascii_case(c)) {
+                    e.0.push(c.clone());
+                }
+            }
+        }
+    }
+    for (m, what, s, _, window) in &recipes {
+        let Some((cols, declared_by)) = pinned_for.get(&(s.connection.clone(), s.table.to_lowercase())) else { continue };
+        let measure = s.measure.to_lowercase();
+        if !(measure.contains("sum") || measure.contains("count") || measure.contains("avg")) {
+            continue;
+        }
+        let loose: Vec<&String> = cols.iter().filter(|c| !pins(&s.filter, &s.params, c) && !window.as_deref().map(|w| w.eq_ignore_ascii_case(c)).unwrap_or(false)).collect();
+        if !loose.is_empty() {
+            let names: Vec<String> = loose.iter().map(|c| format!("`{}`", c)).collect();
+            r.warn_on("W144", &m.file, ("metric", &m.name), format!("metric {} sums `{}` without pinning {} ({} says a sum must: one row per {} each), so it adds the same rows several times: filter each to one value, or make it the metric's `window` parameter", what, s.table, and_words(&names.iter().map(|x| x.as_str()).collect::<Vec<_>>()), declared_by, cols.join(" × ")));
+        }
+    }
+    // W145: time, window, cohort
+    let span_re = regex::Regex::new(r"^\d+(\.\d+)?(d|h|m|s)$").unwrap();
+    let has_field = |entity: &str, f: &str| ont.type_(entity).map(|t| t.properties.keys().any(|k| k.eq_ignore_ascii_case(f))).unwrap_or(true);
+    for m in ont.metrics.values() {
+        let times = m.time.iter().map(|t| (m.name.clone(), t)).chain(m.variants.iter().filter_map(|v| v.time.as_ref().map(|t| (format!("{} [{}]", m.name, v.name.clone().unwrap_or_else(|| v.when.clone())), t))));
+        for (what, t) in times {
+            if let Some(of) = &t.of {
+                if ont.type_(of).is_none() {
+                    r.warn_on("W145", &m.file, ("metric", &m.name), format!("metric {}: `time.of: {}` is no entity here", what, of));
+                } else if !has_field(of, &t.field) {
+                    r.warn_on("W145", &m.file, ("metric", &m.name), format!("metric {}: `time.field: {}` is not a field of {}", what, t.field, of));
+                }
+            }
+            if let Some(z) = t.zone.as_deref().map(str::trim).filter(|z| !z.is_empty()) {
+                let ok = z.eq_ignore_ascii_case("utc") || z.parse::<chrono_tz::Tz>().is_ok() || (z.starts_with("{{") && z.ends_with("}}")) || z.split_once('.').map(|(e, f)| ont.type_(e).is_some() && has_field(e, f)).unwrap_or(false);
+                if !ok {
+                    r.warn_on("W145", &m.file, ("metric", &m.name), format!("metric {}: `time.zone: {}` is not UTC, a time zone name, `{{{{time_zone}}}}` or `Entity.field`", what, z));
+                }
+            }
+        }
+        let windows = m.window.iter().map(|w| (m.name.clone(), w)).chain(m.variants.iter().filter_map(|v| v.window.as_ref().map(|w| (format!("{} [{}]", m.name, v.when), w))));
+        for (what, w) in windows {
+            if let (Some(d), false) = (&w.default, w.values.is_empty()) {
+                if !w.values.contains(d) {
+                    r.warn_on("W145", &m.file, ("metric", &m.name), format!("metric {}: the window's default `{}` is not one of its values", what, crate::ontology::yaml_words(d)));
+                }
+            }
+            if let Some(dir) = w.direction.as_deref().filter(|d| !matches!(*d, "before" | "after")) {
+                r.warn_on("W145", &m.file, ("metric", &m.name), format!("metric {}: the window's `direction: {}` is not before or after", what, dir));
+            }
+        }
+        if let Some(c) = &m.cohort {
+            if let Some(w) = c.outcome_within.as_deref() {
+                if crate::rules::compile(&format!("duration(\"{}\") > duration(\"0s\")", w.trim())).is_err() || !span_re.is_match(w.trim()) {
+                    r.warn_on("W145", &m.file, ("metric", &m.name), format!("metric {}: `cohort.outcome_within: {}` is not a span like 30d", m.name, w));
+                }
+            }
+        }
+    }
+    // E033, W146: derived metrics and the basis rule
+    let basis_of = |name: &str| -> Result<(Vec<Basis>, Vec<String>), String> {
+        let (mname, var) = match name.split_once('[') {
+            Some((a, b)) => (a.trim(), Some(b.trim_end_matches(']').trim())),
+            None => (name.trim(), None),
+        };
+        let m: &MetricDef = ont.metrics.get(mname).ok_or_else(|| format!("there is no metric `{}`", mname))?;
+        let unit = |u: &Option<crate::schema::UnitSpec>| u.as_ref().map(|x| x.words()).into_iter().collect::<Vec<_>>();
+        match var {
+            Some(v) => {
+                let x = m.variants.iter().find(|x| x.name.as_deref().map(|n| n.eq_ignore_ascii_case(v)).unwrap_or(false) || x.when.trim() == v).ok_or_else(|| format!("metric `{}` has no variant named `{}` (give it `name: {}`)", mname, v, v))?;
+                Ok((x.basis.or(m.basis).into_iter().collect(), if x.unit.is_some() { unit(&x.unit) } else { unit(&m.unit) }))
+            }
+            None => {
+                let mut b: Vec<Basis> = m.basis.into_iter().collect();
+                for x in &m.variants {
+                    if let Some(vb) = x.basis {
+                        if !b.contains(&vb) {
+                            b.push(vb);
+                        }
+                    }
+                }
+                Ok((b, unit(&m.unit)))
+            }
+        }
+    };
+    for m in ont.metrics.values() {
+        let deriveds = m.derived.iter().map(|d| (m.name.clone(), d, m.basis, m.unit.as_ref())).chain(m.variants.iter().filter_map(|v| v.derived.as_ref().map(|d| (format!("{} [{}]", m.name, v.name.clone().unwrap_or_else(|| v.when.clone())), d, v.basis.or(m.basis), v.unit.as_ref().or(m.unit.as_ref())))));
+        for (what, d, _own_basis, _own_unit) in deriveds {
+            let op = d.op.trim().to_ascii_lowercase();
+            if !matches!(op.as_str(), "add" | "subtract" | "multiply" | "divide" | "ratio") {
+                r.err_on("E033", &m.file, ("metric", &m.name), format!("metric {}: `derived.op: {}` is not add, subtract, multiply, divide or ratio", what, d.op));
+            }
+            if d.from.len() < 2 {
+                r.err_on("E033", &m.file, ("metric", &m.name), format!("metric {}: a derived metric is made from two or more metrics (`from:`)", what));
+            }
+            let mut bases: Vec<Basis> = Vec::new();
+            let mut units: Vec<String> = Vec::new();
+            for f in &d.from {
+                match basis_of(f) {
+                    Err(e) => r.err_on("E033", &m.file, ("metric", &m.name), format!("metric {}: derived from `{}`, and {}", what, f, e)),
+                    Ok((bs, us)) => {
+                        for b in bs {
+                            if !bases.contains(&b) {
+                                bases.push(b);
+                            }
+                        }
+                        for u in us {
+                            if !units.contains(&u) {
+                                units.push(u);
+                            }
+                        }
+                    }
+                }
+            }
+            if matches!(op.as_str(), "add" | "subtract") {
+                let declared = |b: &Basis| m.combines.contains(b);
+                if bases.len() > 1 && !bases.iter().all(declared) {
+                    let words: Vec<&str> = bases.iter().map(|b| b.word()).collect();
+                    r.warn_on("W146", &m.file, ("metric", &m.name), format!("metric {} {}s numbers of different basis ({}): they are never added, unless the metric says `combines: [{}]` with the decision behind it in `decided:`", what, op, words.join(", "), words.join(", ")));
+                }
+                if units.len() > 1 {
+                    r.warn_on("W146", &m.file, ("metric", &m.name), format!("metric {} {}s numbers in different units ({}): convert one first, or keep them side by side", what, op, units.join(", ")));
+                }
+            }
+        }
+        if !m.combines.is_empty() && m.decided.is_empty() {
+            r.warn_on("W146", &m.file, ("metric", &m.name), format!("metric {} says `combines: [{}]`: adding numbers of different basis is a decision, so say who made it, when and where (`decided:`)", m.name, m.combines.iter().map(|b| b.word()).collect::<Vec<_>>().join(", ")));
         }
     }
 }

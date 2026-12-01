@@ -770,10 +770,10 @@ pub fn choices(ont: &Ontology, kind: Listed, n: &Narrow, marks: Option<&Marks>) 
             let bs = ont.metrics.get(name).map(Ontology::bases_of).unwrap_or_default();
             if bs.is_empty() { vec!["none".to_string()] } else { bs.into_iter().map(str::to_string).collect() }
         });
-        let rank = |w: &str| ["transactional", "attributed", "modelled", "experimental", "none"].iter().position(|x| *x == w).unwrap_or(9);
+        let rank = |w: &str| crate::schema::Basis::ALL.iter().position(|x| x.word() == w).unwrap_or(if w == "none" { 20 } else { 30 });
         b.sort_by_key(|v| rank(v[0].as_str().unwrap_or("")));
         out.insert("basis".into(), json!(b));
-        let mut g = count_by("grain", &|name| ont.metrics.get(name).map(|m| m.grain.trim().to_lowercase()).filter(|g| !g.is_empty()).into_iter().collect());
+        let mut g = count_by("grain", &|name| ont.metrics.get(name).map(|m| m.grain.words().to_lowercase()).filter(|g| !g.is_empty()).into_iter().collect());
         g.sort_by(|a, b| b[1].as_u64().cmp(&a[1].as_u64()).then(a[0].as_str().cmp(&b[0].as_str())));
         out.insert("grain".into(), json!(g));
     }

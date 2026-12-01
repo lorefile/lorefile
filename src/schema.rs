@@ -725,9 +725,38 @@ pub struct MetricDef {
     /// Several definitions chosen by a condition: one per product line, market, channel.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<MetricVariant>,
-    /// day | week | month | campaign …: the level the number is meaningful at.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub grain: String,
+    /// day | week | month | campaign …: the level the number is meaningful at; or, format 4,
+    /// `{ per: [date, channel], table: [order_id, line_id] }`.
+    #[serde(default, skip_serializing_if = "Grain::is_empty")]
+    pub grain: Grain,
+    /// Format 4: which timestamp it is booked on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<TimeSpec>,
+    /// Format 4: the table's dimensions a sum must pin to one value (a model, a window).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub must_fix: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<UnitSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<EventsSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cohort: Option<CohortSpec>,
+    /// A segment read as of the period (`Plan.tier`): the plan the customer had then, not now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
+    /// How long until a period's number stops changing (`7d`), and how often it is refreshed (`15m`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settles_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refreshed: Option<String>,
+    /// Format 4: made from other metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived: Option<DerivedSpec>,
+    /// Format 4: bases this metric adds on purpose (with the decision behind it in `decided:`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub combines: Vec<Basis>,
     /// A full SQL definition when a source recipe is not enough.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sql: Option<String>,
@@ -750,7 +779,7 @@ pub struct MetricDef {
 /// What kind of number a metric is. The grade in `trust.yaml` says who stands
 /// behind the definition; `basis` says what the number is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Basis {
     /// Counted from the business's own records: what happened.
     Transactional,
@@ -760,17 +789,175 @@ pub enum Basis {
     Modelled,
     /// Read from a controlled test, for that test's cells and dates only.
     Experimental,
+    /// What people say (a survey's answers): format 4.
+    SelfReported,
+    /// What a contract says will be paid (recurring revenue, an exposure): format 4.
+    Contracted,
+    /// What a schedule says will happen (the next bill): format 4.
+    Scheduled,
+    /// A shared amount split by a rule (a cloud bill across customers): format 4.
+    Allocated,
+    /// A price offered and not yet agreed (an open pipeline's value): format 4.
+    Quoted,
 }
 
 impl Basis {
+    /// Every basis word, the first four as format 3 had them.
+    pub const ALL: [Basis; 9] = [Basis::Transactional, Basis::Attributed, Basis::Modelled, Basis::Experimental, Basis::SelfReported, Basis::Contracted, Basis::Scheduled, Basis::Allocated, Basis::Quoted];
+
     pub fn word(&self) -> &'static str {
         match self {
             Basis::Transactional => "transactional",
             Basis::Attributed => "attributed",
             Basis::Modelled => "modelled",
             Basis::Experimental => "experimental",
+            Basis::SelfReported => "self_reported",
+            Basis::Contracted => "contracted",
+            Basis::Scheduled => "scheduled",
+            Basis::Allocated => "allocated",
+            Basis::Quoted => "quoted",
         }
     }
+
+    pub fn parse(s: &str) -> Option<Basis> {
+        let w = s.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+        Basis::ALL.into_iter().find(|b| b.word() == w)
+    }
+
+    /// The words, joined: "transactional, attributed, …, quoted".
+    pub fn words() -> String {
+        Basis::ALL.iter().map(|b| b.word()).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Added in format 4.
+    pub fn is_format_4(&self) -> bool {
+        matches!(self, Basis::SelfReported | Basis::Contracted | Basis::Scheduled | Basis::Allocated | Basis::Quoted)
+    }
+}
+
+/// A metric's grain: the old words (`day`, `campaign`), or as structure (format 4): what one
+/// number is per, and what one row of its table is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Grain {
+    Words(String),
+    Spec(GrainSpec),
+}
+
+impl Default for Grain {
+    fn default() -> Self {
+        Grain::Words(String::new())
+    }
+}
+
+impl Grain {
+    /// "day", or "per attribution_date, channel" for a structured grain.
+    pub fn words(&self) -> String {
+        match self {
+            Grain::Words(w) => w.trim().to_string(),
+            Grain::Spec(g) => g.per.join(", "),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.words().is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrainSpec {
+    /// What one number is per: `[attribution_date, channel]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub per: Vec<String>,
+    /// What one row of the table is: `[purchase_event_id, touchpoint_event_id, credit_model, window_days]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub table: Vec<String>,
+}
+
+/// Which timestamp a number is booked on, of which entity, in which zone (format 4).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeSpec {
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+    /// `UTC`, an IANA name, `{{time_zone}}` (the space's), or `Entity.field` (a row's own zone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+}
+
+/// A lookback or attribution window a number depends on (format 4): which parameter picks it,
+/// the values it may take, the default, what it counts from and which way.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowSpec {
+    pub param: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<Yaml>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Yaml>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    /// `before` or `after` the anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+}
+
+/// What a number is counted in (format 4): a word (`USD`, `MAR`, `credits`, `orders`), or the
+/// field each row's currency is in (`{currency_from: currency}`, never converted).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UnitSpec {
+    Word(String),
+    From(UnitFrom),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitFrom {
+    pub currency_from: String,
+}
+
+impl UnitSpec {
+    /// "USD", or "the currency in `currency`".
+    pub fn words(&self) -> String {
+        match self {
+            UnitSpec::Word(w) => w.trim().to_string(),
+            UnitSpec::From(f) => format!("the currency in `{}`", f.currency_from),
+        }
+    }
+}
+
+/// Which events count (format 4): names or patterns ending in `*`, and the ones left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventsSpec {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+}
+
+/// A cohort number (format 4): rows grouped by one date, the outcome counted within a window.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CohortSpec {
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_within: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_field: Option<String>,
+}
+
+/// A metric made from other metrics (format 4): `revenue[collected]` names a variant by its
+/// `name:`. The basis rule applies to the inputs: never add numbers of different basis, unless the
+/// metric says `combines:` those bases with the decision behind it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DerivedSpec {
+    pub from: Vec<String>,
+    /// add, subtract, multiply, divide (or ratio).
+    pub op: String,
 }
 
 /// A recipe for fetching a metric: a connection plus a table or an MCP tool,
@@ -792,14 +979,36 @@ pub struct MetricSource {
     pub measure: String,
 }
 
+impl MetricSource {
+    /// No recipe at all (a derived variant's).
+    pub fn is_empty(&self) -> bool {
+        self.connection.is_empty() && self.table.is_empty() && self.tool.is_empty() && self.filter.is_empty() && self.measure.is_empty() && self.params.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricVariant {
     /// A condition in plain words or CEL: `product_line == "saas"`.
     pub when: String,
+    /// A short name, so a derived metric can say `revenue[collected]` (format 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default)]
     pub description: String,
+    /// Where it comes from; empty for a variant `derived:` from other metrics.
+    #[serde(default, skip_serializing_if = "MetricSource::is_empty")]
     pub source: MetricSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived: Option<DerivedSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<UnitSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<TimeSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub must_fix: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowSpec>,
     /// When variants differ (store orders are transactional, Meta's count is attributed); wins over the metric's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub basis: Option<Basis>,

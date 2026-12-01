@@ -536,7 +536,7 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
                 let from_user = m.source.iter().chain(m.variants.iter().map(|v| &v.source)).any(|s| after.sources.get(&s.connection).map(|x| learn::is_from_user(&x.kind)).unwrap_or(false));
                 out.push(json!({
                     "kind": "metric", "op": "add", "name": m.name, "label": label(&m.name), "sentence": sentence, "as_written": as_written,
-                    "description": m.description, "grain": m.grain, "owner": m.owner, "basis": m.basis.map(|b| b.word()), "caveats": m.caveats,
+                    "description": m.description, "grain": m.grain.words(), "owner": m.owner, "basis": m.basis.map(|b| b.word()), "caveats": m.caveats,
                     "from": m.source.as_ref().map(|s| format!("{}.{}", s.connection, if s.tool.is_empty() { &s.table } else { &s.tool })),
                     "preview": if from_user { Json::from("Lorefile can't preview this metric: the rows stay with the agent.") } else { Json::Null },
                 }));
@@ -553,7 +553,7 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
                 }
                 diffs.extend(diff_text("description", &b.description, &m.description));
                 diffs.extend(diff_text("owner", &b.owner, &m.owner));
-                diffs.extend(diff_text("grain", &b.grain, &m.grain));
+                diffs.extend(diff_text("grain", &b.grain.words(), &m.grain.words()));
                 diffs.extend(diff_text("caveats", &b.caveats, &m.caveats));
                 diffs.extend(diff_text("basis", b.basis.map(|x| x.word()).unwrap_or(""), m.basis.map(|x| x.word()).unwrap_or("")));
                 let words_only = !recipe_changed;
@@ -1564,9 +1564,9 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 74] = [
-    "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143",
+const CODES: [&str; 78] = [
+    "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146",
 ];
 
 /// An error remembered at Accept, as the diagnostic it was.

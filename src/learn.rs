@@ -1506,8 +1506,8 @@ fn metric_op(ont: &Ontology, at: &Bound, known: &[Known], a: &Answers, said: &mu
         }
     }
     if let Some(b) = nonempty(&a.basis) {
-        if !matches!(b.as_str(), "transactional" | "attributed" | "modelled" | "experimental") {
-            return Err("answers.basis is transactional, attributed, modelled or experimental".into());
+        if crate::schema::Basis::parse(&b).is_none() {
+            return Err(format!("answers.basis is one of {}", crate::schema::Basis::words()));
         }
         op["basis"] = json!(b);
     }
