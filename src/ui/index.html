@@ -1868,7 +1868,7 @@ function stamp(t, opts){
 // says it for all of them; a row that differs would bring the stamps back.
 const stampKey = (t) => [t.grade, t.changed_since ? 'changed' : '', String(t.by || ''), String(t.at || '').slice(0, 10)].join('|');
 function sameStamp(ts){ if (!ts || ts.length < 8) return null; const k0 = stampKey(ts[0]); return ts.every(t => stampKey(t) === k0) ? ts[0] : null; }
-function stampLine(t, n, noun, many){ const s = stampWords(t).say.replace(/\.\s*$/, ''); return `<div class="stamp-line">${stamp(t, { small: true, oneLine: true })}<span class="hint">All ${esc(plural(n, noun, many))} shown: ${esc(s.charAt(0).toLowerCase() + s.slice(1))}.</span></div>`; }
+function stampLine(t, n, noun, many){ const s = stampWords(t).say.replace(/\.\s*$/, ''); return `<div class="stamp-line">${stamp(t, { small: true, oneLine: true })}<span class="hint">The ${esc(plural(n, noun, many))} on this page: ${esc(s.charAt(0).toLowerCase() + s.slice(1))}.</span></div>`; }
 // rows that share one stamp: the line, then the rows without their stamp column
 function stampedRows(ts, rowsHtml, noun, many){ const s = sameStamp(ts); return (s ? stampLine(s, ts.length, noun, many) : '') + `<div class="lg-rows${s ? ' same' : ''}">${rowsHtml}</div>`; }
 const SRC_KIND = { from_user: 'files people give agents', mcp: 'agents fetch rows with tools', csv: 'readable here', parquet: 'readable here', duckdb: 'readable here', s3: 'files in a bucket', http: 'an HTTP API' };
@@ -1879,6 +1879,8 @@ const lightIcon = (l) => l === 'red' ? icon('stop', 'sm') : l === 'amber' ? icon
 const lightWords = (l) => l === 'red' ? 'wrong: agents may get wrong answers' : l === 'amber' ? 'look at it' : l === 'green' ? 'a person stands behind it' : 'nothing to fix';
 const reduced = () => { try { return matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } };
 const cutTo = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+// the same, cut at the last whole word that fits
+const cutWords = (s, n) => { s = String(s || ''); if (s.length <= n) return s; const at = s.lastIndexOf(' ', n - 1); return s.slice(0, at > n / 2 ? at : n - 1).replace(/[,;:·]$/, '') + '…'; };
 // words that fit a width in the drawings: measured in the drawing's own font, cut with "…" (the full words go in the tooltip)
 const MEASURE = document.createElement('canvas').getContext('2d');
 const drawFont = (size, weight, family) => `${weight || TOKEN('--fw-strong')} ${parseFloat(TOKEN(size || '--fs-read')) || 15}px ${TOKEN(family || '--sans')}`;
@@ -5238,7 +5240,8 @@ async function runTry(name){
   }
   const r = await post(B + '/api/check', { action: name, inputs });
   const text = r.content && r.content[0] ? r.content[0].text : '';
-  let rep; try { rep = JSON.parse(text); } catch (e) { rep = { verdict: 'fail', summary: text, results: [], suggestions: [], notes: [] }; }
+  let rep; try { rep = JSON.parse(text); } catch (e) { rep = { verdict: 'unknown', summary: text, results: [], suggestions: [], notes: [], error: true }; }
+  if (r.isError) rep.error = true;
   ui.tryResult = { action: name, rep }; render();
 }
 // the verdict: one line that says it all (blocked; allowed, with a warning; allowed; can't tell · how many rules
@@ -5246,18 +5249,22 @@ async function runTry(name){
 function verdictHtml(R){
   const rs = R.results || [], errs = rs.filter(x => x.error), failed = rs.filter(x => !x.passed && !x.error), passed = rs.filter(x => x.passed && !x.error);
   const stops = failed.filter(x => x.severity === 'block'), warns = failed.filter(x => x.severity === 'warn'), notes = failed.filter(x => x.severity !== 'block' && x.severity !== 'warn');
-  const word = R.verdict === 'fail' ? 'Blocked' : R.verdict === 'warn' ? 'Allowed, with a warning' : R.verdict === 'pass' ? 'Allowed' : "Can't tell";
+  // nothing was checked (a refused call, an answer in words): say so in the server's words, with no sign-off clause
+  const bare = R.error || !rs.length;
+  const word = bare ? "Can't tell" : R.verdict === 'fail' ? 'Blocked' : R.verdict === 'warn' ? 'Allowed, with a warning' : R.verdict === 'pass' ? 'Allowed' : "Can't tell";
   const parts = [];
-  if (stops.length) parts.push(`${plural(stops.length, 'rule')} stop${stops.length === 1 ? 's' : ''} it`);
+  if (bare) parts.push(String(R.summary || 'nothing was checked').replace(/\s+/g, ' ').trim());
+  if (!bare && stops.length) parts.push(`${plural(stops.length, 'rule')} stop${stops.length === 1 ? 's' : ''} it`);
   if (warns.length) parts.push(`${warns.length} warn${warns.length === 1 ? 's' : ''}`);
   if (notes.length) parts.push(plural(notes.length, 'note'));
   if (errs.length) parts.push(`${plural(errs.length, 'rule')} could not be evaluated`);
-  if (!parts.length) parts.push(rs.length ? `all ${plural(rs.length, 'rule')} pass` : 'no rule applies');
-  parts.push(R.requires_approval_from ? `sign-off: ${R.requires_approval_from}` : 'nobody is named to sign off');
+  if (!bare && !parts.length) parts.push(`all ${plural(rs.length, 'rule')} pass`);
+  if (!bare) parts.push(R.requires_approval_from ? `Sign-off: ${R.requires_approval_from}` : 'nobody is named to sign off');
   const mark = (x) => x.error ? `<span class="res-i">${icon('warn', 'sm')}</span>` : x.passed ? `<span class="res-i ok">${icon('ok', 'sm')}</span>` : x.severity === 'block' ? `<span class="res-i bad">${icon('stop', 'sm')}</span>` : `<span class="res-i warn">${icon('warn', 'sm')}</span>`;
   // each rule says why it ran; in a space written before format 3, one 0.2.0 did not run says so
   const row = (x) => `<div class="res">${mark(x)}<span>${tag(sevLabel[x.severity] || x.severity, sevTone(x.severity), 'caps small')} ${esc(x.name)} <span class="mono muted">${esc(x.id)}</span> <span class="muted">${esc(x.message)}${x.error ? ' · ' + esc(x.error) : ''}</span>${x.because ? `<span class="hint res-why">Runs because ${ticks(x.because)}.</span>` : ''}${x.upgrade ? `<span class="hint res-up">${icon('warn', 'sm')} ${ticks(x.upgrade.charAt(0).toUpperCase() + x.upgrade.slice(1))}.</span>` : ''}${x.note ? `<span class="hint res-why">${esc(x.note.charAt(0).toUpperCase() + x.note.slice(1))}.</span>` : ''}</span></div>`;
-  let h = `<div class="verdict ${esc(R.verdict || 'unknown')}" role="status"><span>${esc(word)}</span><span class="vsub">· ${esc(parts.join(' · '))}</span></div>`;
+  let h = `<div class="verdict ${esc(bare ? 'unknown' : (R.verdict || 'unknown'))}" role="status"><span>${esc(word)}</span><span class="vsub">· ${esc(parts.join(' · '))}</span></div>`;
+  if (!bare && R.verdict === 'unknown' && R.summary) h += `<div class="hint">${esc(R.summary)}</div>`;
   h += stops.concat(warns, notes, errs).map(row).join('');
   if (passed.length) h += `<details class="mt-1"><summary class="hint">Passed · ${passed.length}</summary>${passed.map(row).join('')}</details>`;
   h += (R.skipped || []).map(x => `<div class="res"><span class="res-i">${icon('minus', 'sm')}</span><span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">skipped: ${esc(x.reason)}</span></span></div>`).join('');
@@ -5273,6 +5280,7 @@ async function hubBody(d, own, inh){
   const name = d.name, L = (kind, limit) => api(listUrl(kind, { about: name, limit })).then(r => (r && !r.error ? r : { rows: [], total: 0 })).catch(() => ({ rows: [], total: 0 }));
   const [ML, AL, WL, GL] = await Promise.all([L('metric', 50), L('action', 50), L('word', 50), L('guardrail', 100)]);
   [ML, AL, WL, GL].forEach(x => noteGrades(x.rows || []));
+  for (const m of ML.rows || []) if (m && m.name === undefined) m.name = m.metric;   // the list names a metric under `metric`
   const sec = (title, n, body, more) => `<section class="hub-sec"><h3 class="hub-h"><span>${esc(title)}${n !== undefined ? ` · ${grouped(n)}` : ''}</span>${more || ''}</h3>${body}</section>`;
   const none = (s) => `<div class="hint">${esc(s)}</div>`;
   const tabLink = (tab, label) => `<button type="button" class="lnk" onclick="switchTab('${tab}')">${esc(label)}</button>`;
@@ -5290,23 +5298,24 @@ async function hubBody(d, own, inh){
   h += sec('Links', links.length, links.length ? `<p class="hub-line">${links.slice(0, 6).join(' · ')}${links.length > 6 ? ` · … ${links.length - 6} more` : ''}</p>` : none('No links yet: a link says how two entities meet.'), tabLink('links', links.length ? 'Show all' : 'Add one'));
   // numbers about it: the metrics that count it, each with its sentence and its stamp
   const mrows = (ML.rows || []).map(m => { const t = TR('metric', m.name), acts = gradeActs('metric', m.name); return `<div class="lg"><span class="lg-stamp">${stamp(t, { small: true, oneLine: true })}</span><div class="lg-line hub-row"><button type="button" class="lnk title-s" onclick="go('logic',${jq(m.name)})">${esc(m.label || labelOf(m.name))}</button><span class="f-kind mono">${esc(m.name)}</span>${m.basis ? tag(m.basis) : ''}</div><div class="lg-say"><p class="say-ro">${esc(m.sentence || (m.sentences || []).filter(Boolean)[0] || m.description || 'Counted by its own recipe.')}</p>${acts ? `<div class="gr-act">${acts}</div>` : ''}</div></div>`; });
-  h += sec('Numbers about it', ML.total || 0, mrows.length ? stampedRows((ML.rows || []).map(m => TR('metric', m.name)), mrows.join(''), 'metric') + (ML.total > mrows.length ? `<div class="hint">${grouped(ML.total - mrows.length)} more on Logic.</div>` : '') : none(`No metric counts ${aAn(name)} yet. An agent that reports on it can save the number it used.`), `<button type="button" class="lnk" onclick="ui.mf={area:'',basis:'',grain:'',owner:'',grade:''};go('logic')">Logic</button>`);
+  h += sec('Numbers about it', ML.total || 0, mrows.length ? stampedRows((ML.rows || []).map(m => TR('metric', m.name)), mrows.join(''), 'metric') + (ML.total > mrows.length ? `<div class="hint">${grouped(ML.total - mrows.length)} more on Logic.</div>` : '') : none(`No metric is counted from the rows ${aAn(name)} reads${src ? ` (${src.connection}${src.table ? ' · ' + src.table : ''})` : ''}. An agent that reports on it can save the number it used.`), `<button type="button" class="lnk" onclick="ui.mf={area:'',basis:'',grain:'',owner:'',grade:''};go('logic')">Logic</button>`);
   // rules that hold: on it, its parents and its links; then the conditions for one step, which sit on its actions
   const grows = (GL.rows || []).map(c => `<div class="lg"><span class="lg-stamp">${stamp(TR('guardrail', c.id), { small: true, oneLine: true })}</span><div class="lg-line hub-row">${tag(sevLabel[c.severity] || c.severity, sevTone(c.severity), 'caps')}<button type="button" class="lnk g-name" onclick="go('rules',${jq(c.id)})">${esc(c.name)}</button><span class="f-kind mono">${esc(c.id)}</span>${c.applies_to && c.applies_to !== name ? `<span class="f-kind">on ${esc(c.applies_to)}</span>` : ''}</div>${c.checked_by_words ? `<div class="lg-say"><p class="hint">${ticks(c.checked_by_words)}</p></div>` : ''}</div>`);
   const onActs = (d.on_actions || []).map(x => `<div class="hub-row"><button type="button" class="lnk" onclick="go('actions',${jq(x.action)})">${esc(human(x.action))}</button><span class="f-kind">checks</span><span class="mono hint">${(x.rules || []).map(id => esc(id)).join(', ')}</span></div>`);
   const when = GL.rows && GL.rows[0] && GL.rows[0].when ? `<span class="hint">${esc(cap(GL.rows[0].when))}</span>` : '';
-  h += sec('Rules that hold', (GL.total || 0) + onActs.length, (grows.length ? stampedRows((GL.rows || []).map(c => TR('guardrail', c.id)), grows.join(''), 'guardrail') : none(`No rule is on ${aAn(name)} yet.`)) + (onActs.length ? `<div class="hint lg-sub">Conditions for one step, on the actions that take ${esc(aAn(name))} · ${onActs.length}</div>${onActs.join('')}` : ''), ro() ? when : `<span class="row">${when}<button type="button" class="lnk" onclick="ui.rf.applies=${jq(name)};go('rules','new')">Add a guardrail</button></span>`);
+  const onRules = (d.on_actions || []).reduce((n, x) => n + ((x.rules || []).length), 0);
+  h += sec('Rules that hold', GL.total || 0, (grows.length ? stampedRows((GL.rows || []).map(c => TR('guardrail', c.id)), grows.join(''), 'guardrail') : none(`No rule is on ${aAn(name)} yet.`)) + (onActs.length ? `<div class="hint lg-sub">Conditions for one step, on the ${esc(plural(onActs.length, 'action'))} that take ${esc(aAn(name))} · ${esc(plural(onRules, 'rule'))}</div>${onActs.join('')}` : ''), ro() ? when : `<span class="row">${when}<button type="button" class="lnk" onclick="ui.rf.applies=${jq(name)};go('rules','new')">Add a guardrail</button></span>`);
   // what agents may do with it: each action, what it takes, how many rules stop it or warn, who signs off, Try it
   const shown = (AL.rows || []).slice(0, ui.hubAll === name ? 50 : 8);
   const dd = await Promise.all(shown.map(a => describe(a.action).catch(() => ({}))));
-  const arows = shown.map((a, i) => { const x = dd[i] || {}, cs = x.checks || [], st = cs.filter(c => c.severity === 'block').length, wn = cs.filter(c => c.severity === 'warn').length; const takes = Object.values(a.inputs || {}).map(t => aAn(t)).join(' and ') || 'nothing'; const counts = [st ? `stops on ${plural(st, 'rule')}` : '', wn ? `warns on ${wn}` : ''].filter(Boolean).join(', ') || (cs.length ? `${plural(cs.length, 'rule')} checked` : 'checks nothing'); const who = a.requires_approval_from ? `sign-off: ${cutTo(a.requires_approval_from, 60)}` : ''; return `<div class="hub-row"><button type="button" class="lnk title-s" onclick="go('actions',${jq(a.action)})">${esc(human(a.action))}</button><span class="f-kind">takes ${esc(takes)}</span><span class="f-kind">· ${esc(counts)}</span>${who ? `<span class="f-kind">· ${esc(who)}</span>` : ''}<button type="button" class="small push" onclick="go('actions',${jq(a.action)})">Try it</button></div>`; });
+  const arows = shown.map((a, i) => { const x = dd[i] || {}, cs = x.checks || [], st = cs.filter(c => c.severity === 'block').length, wn = cs.filter(c => c.severity === 'warn').length, nt = cs.length - st - wn, sk = (x.skips || []).length; const takes = Object.values(a.inputs || {}).map(t => aAn(t)).join(' and ') || 'nothing'; const counts = [st ? `stops on ${plural(st, 'rule')}` : '', wn ? `warns on ${wn}` : '', nt ? `notes on ${nt}` : ''].filter(Boolean).join(', ') || (cs.length ? `${plural(cs.length, 'rule')} checked` : 'checks nothing'); const skips = sk ? ` · skips ${sk} with a reason` : ''; const who = a.requires_approval_from ? `Sign-off: ${cutWords(a.requires_approval_from, 80)}` : ''; return `<div class="hub-row"><button type="button" class="lnk title-s" onclick="go('actions',${jq(a.action)})">${esc(human(a.action))}</button><span class="f-kind">takes ${esc(takes)}</span><span class="f-kind">· ${esc(counts)}${esc(skips)}</span>${who ? `<span class="f-kind">· ${esc(who)}</span>` : ''}<button type="button" class="small push" onclick="go('actions',${jq(a.action)})">Try it</button></div>`; });
   h += sec('What agents may do with it', AL.total || 0, arows.length ? arows.join('') + (AL.total > shown.length ? `<div><button class="small" onclick="ui.hubAll=${jq(name)};switchTab('about')">Show all ${grouped(AL.total)}</button></div>` : '') : none(`No action takes ${aAn(name)} yet. An action is something an agent may do, with the rules checked first.`), `<button type="button" class="lnk" onclick="go('actions')">Actions</button>`);
   // the words people use for it
   const wrows = (WL.rows || []).map(g => { const t = TR('term', g.term), acts = gradeActs('term', g.term); return `<div class="lg"><span class="lg-stamp">${stamp(t, { small: true, oneLine: true })}</span><div class="lg-line hub-row"><span class="serif">“${esc(g.term)}”</span>${g.two_meanings ? `<span class="warnc">${icon('warn', 'sm')} also means ${(g.also_means || []).map(m => esc(m)).join(', ')}</span>` : ''}${g.description ? `<span class="hint">${esc(cutTo(g.description, 90))}</span>` : ''}${acts ? `<span class="gr-act">${acts}</span>` : ''}</div></div>`; });
   h += sec('Words people use', WL.total || 0, wrows.length ? stampedRows((WL.rows || []).map(g => TR('term', g.term)), wrows.join(''), 'word') : none(`No other word for ${aAn(name)} yet. When people say one thing and mean this, write it down.`), `<button type="button" class="lnk" onclick="ui.wf={area:'',grade:'',about:${jq(name)},sort:''};delete LISTS.words;go('words')">Words</button>`);
   // the proposals waiting that touch it (describe's `waiting`, as MCP gives it)
-  if ((d.waiting || []).length) h += sec('Waiting for review', d.waiting.length, d.waiting.map(x => `<div class="nt-look"><span>${esc(x.words)}${(x.what || []).length ? `: <span class="mono">${esc(x.what.slice(0, 4).join(', '))}${x.what.length > 4 ? ', …' : ''}</span>` : ''}</span><button class="small" onclick="go('review',${jq(x.id)})">Review</button></div>`).join(''));
-  h += `<div class="hint mt-1">Agents read the same with <span class="mono">describe("${esc(name)}")</span>: its fields, links and rules, the actions that take it, the metrics that count it, its words and what waits.</div>`;
+  if ((d.waiting || []).length) h += sec('Waiting for review', d.waiting.length, d.waiting.map(x => `<div class="nt-look"><span>${esc(x.words)}${Array.isArray(x.what) && x.what.length ? `: <span class="mono">${esc(x.what.slice(0, 4).join(', '))}${x.what.length > 4 ? ', …' : ''}</span>` : ''}</span><button class="small" onclick="go('review',${jq(x.id)})">Review</button></div>`).join(''));
+  h += `<div class="hint mt-1">Agents read the same with <span class="mono">describe("${esc(name)}")</span> (its fields, links and rules, the actions that take it, the metrics that count it) and <span class="mono">list(kind="word", about="${esc(name)}")</span> for its words; what waits for review is the page's own.</div>`;
   return h;
 }
 
@@ -5328,7 +5337,7 @@ async function loadNeeds(){
 function renderNeedsPill(){
   const b = $('h-needs'); if (!b) return; const n = NEEDS && NEEDS.total;
   b.hidden = !n;
-  if (n) { b.innerHTML = `<span class="long">Needs you</span>${tag(grouped(n), 'warn')}`; b.title = 'What waits for a person: proposals, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings'; b.setAttribute('aria-label', `Needs you: ${n} to look at`); }
+  if (n) { b.innerHTML = `<span class="long">Needs you</span>${tag(grouped(n), 'warn')}`; b.title = 'What waits for a person: proposals, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds'; b.setAttribute('aria-label', `Needs you: ${n} to look at`); }
 }
 async function renderNeeds(v){
   v.innerHTML = main(loadingHtml('Counting what waits…'), '', 'reading');
@@ -5346,8 +5355,11 @@ async function renderNeeds(v){
   h += sec('Numbers nobody owns', g.metrics, f.metricsNoOwner.filter(Boolean).slice(0, 20).map(m => `<div class="nt-look"><span>${link('logic', m.name, m.label || labelOf(m.name))} <span class="hint mono">${esc(m.name)}</span></span><span class="hint">name who decides what it means</span></div>`).join(''), `<button type="button" class="lnk" onclick="ui.focusOwner=true;go('logic')">Logic</button>`);
   h += sec('Guardrails nobody signs off', g.rules, f.noOwner.filter(Boolean).slice(0, 20).map(c => `<div class="nt-look"><span>${tag(sevLabel[c.severity] || c.severity, sevTone(c.severity), 'caps small')} ${link('rules', c.id, c.name)} <span class="hint mono">${esc(c.id)}</span></span></div>`).join(''), link('rules', '', 'Guardrails'));
   if (g.unreached) { let un = { rows: [] }; try { un = await api(listUrl('guardrail', { coverage: 'unreached', limit: 20 })); } catch (e) {} const rows = (un && un.rows) || []; h += sec('Rules no action checks', g.unreached, rows.map(x => `<div class="nt-look"><span>${tag(sevLabel[x.severity] || x.severity, sevTone(x.severity), 'caps small')} ${link('rules', x.id, x.name)} <span class="hint">on ${esc(x.applies_to)}</span></span></div>`).join('') + (g.unreached > rows.length ? `<div class="hint">${grouped(g.unreached - rows.length)} more under Coverage.</div>` : ''), link('rules', 'coverage', 'Coverage')); }
-  h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(d => `<div class="nt-look"><span>${esc(d.message)}</span></div>`).join(''), link('words', '', 'Words'));
-  h += sec('Fields no column feeds', g.nocol, (O.diagnostics || []).filter(d => d.code === 'W133').slice(0, 10).map(d => `<div class="nt-look"><span>${esc(d.message)}</span></div>`).join(''), link('diagnostics', '', 'Every warning'));
+  // a warning's row opens what it is about: the word (W117, which starts with the word in quotes) or the entity's Data tab (W133, which starts with "type `Name`:")
+  const wordRow = (d) => { const m = /^[“"]([^”"]+)[”"]/.exec(d.message || ''); return `<div class="nt-look"><span>${m ? `<button type="button" class="lnk" onclick="LQ.words=${jq(m[1])};delete LISTS.words;go('words')">“${esc(m[1])}”</button>${esc(d.message.slice(m[0].length))}` : esc(d.message)}</span></div>`; };
+  const typeRow = (d) => { const m = /^type `([^`]+)`: ?/.exec(d.message || ''); return `<div class="nt-look"><span>${m ? `<button type="button" class="lnk" onclick="ui.typeTab='data';go('entities',${jq(m[1])})">${esc(m[1])}</button>: ${esc(d.message.slice(m[0].length))}` : esc(d.message)}</span></div>`; };
+  h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(wordRow).join(''), link('words', '', 'Words'));
+  h += sec('Rules that never see a value: a field no column feeds', g.nocol, (O.diagnostics || []).filter(d => d.code === 'W133').slice(0, 10).map(typeRow).join('') + (g.nocol > 10 ? `<div class="hint">${grouped(g.nocol - 10)} more under Every warning.</div>` : ''), link('diagnostics', '', 'Every warning'));
   const body = h || `<div class="card"><b>Nothing waits for you</b><div class="hint">Proposals, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.</div></div>`;
   v.innerHTML = main(pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Needs you', desc: 'Everything that waits for a person, in one list. Each row opens the thing it is about.' }) + (g.total ? nameBar() : '') + body, '', 'reading');
 }
