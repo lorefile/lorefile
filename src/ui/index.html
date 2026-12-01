@@ -1235,6 +1235,8 @@ function onHash(){
   if (screen === 'map') screen = 'graph';
   let arg = rest.join('/'); if (screen === 'review' && arg.endsWith('/map')) arg = arg.slice(0, -4) + '/graph';
   const prev = route; route = { screen: screen || 'home', arg }; ui.editor = null; ui.pick = null; DRAWER = null; if (prev.screen !== route.screen || prev.arg !== route.arg) { ui.say = null; ui.saved = null; }
+  // before the summary has loaded there is nothing to draw: boot() renders the route once it has
+  if (!O) return;
   // one #graph/… to another moves the centre in place, without building the whole screen again
   if (prev.screen === 'graph' && route.screen === 'graph' && $('gr-rows') && PL) { renderNav(); drawGraph(false); return; }
   renderNav(); render();
