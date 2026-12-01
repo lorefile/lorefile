@@ -1202,3 +1202,125 @@ fn item7_validate_says_what_a_binding_cant_do() {
     assert!(w.iter().any(|m| m.contains("`rows: everything`")), "{:?}", w);
     assert!(w.iter().any(|m| m.contains("`resolved: maybe`")), "{:?}", w);
 }
+
+// ---------------- item 3: other spaces and overrides; item 2: a rule that reads a metric ----------------
+
+/// An agency's space beside one client's, on one server: the agency closes an engagement only once
+/// the client's margin is accepted in the client's own space.
+fn agency_beside_client() -> (Space, PathBuf, PathBuf) {
+    let sp = Space::new(
+        "xspace",
+        &[
+            ("agency/ontology.yaml", "name: agency\nversion: 0.1.0\nformat: 4\n"),
+            ("agency/sources/crm.yaml", "connection: crm\nkind: mcp\nserver: crm\ndescription: The agency's CRM.\n"),
+            ("agency/types/engagement.yaml", "type: Engagement\ndescription: Work for one client.\nproperties:\n  engagement_id: { type: string, key: true, description: The id. }\n  client_space: { type: string, description: The client's space on this server. }\n"),
+            ("agency/logic/metrics.yaml", "metrics:\n  - metric: managed_starts\n    description: Managed engagements started this quarter.\n    owner: Sales lead\n    source: { connection: crm, tool: count_starts, measure: count }\n"),
+            (
+                "agency/constraints/eng.yaml",
+                "constraints:\n  - { id: EN-001, name: The client's margin is accepted in its space, applies_to: Engagement, rule: 'accepted(engagement.client_space + \":metric:contribution_margin\")', severity: block, rationale: Profit is quoted only on a margin the client signed off. }\n  - { id: EN-002, name: The client space defines revenue, applies_to: close_engagement, rule: 'defined(\"acme:metric:revenue\")', severity: warn, rationale: A close-out report reads it. }\n  - { id: EN-003, name: Ten managed starts a quarter, applies_to: close_engagement, rule: 'metric(\"managed_starts\") >= 10', severity: warn, rationale: Below ten capacity planning changes. }\n",
+            ),
+            ("agency/actions/close.yaml", "action: close_engagement\ndescription: Close an engagement with its report.\ninputs: { engagement: Engagement }\n"),
+            ("acme/ontology.yaml", "name: acme\nversion: 0.1.0\nformat: 4\n"),
+            ("acme/sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: The client's warehouse.\n"),
+            ("acme/types/order.yaml", "type: Order\ndescription: A store order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n"),
+            ("acme/logic/metrics.yaml", "metrics:\n  - metric: revenue\n    description: Store revenue.\n    owner: Analytics team\n    source: { connection: wh, table: orders, measure: sum(total) }\n  - metric: contribution_margin\n    description: Revenue less the direct costs, as the client agreed.\n    owner: Finance lead\n    source: { connection: wh, table: margin, measure: avg(margin_pct) }\n"),
+        ],
+    );
+    let (agency, acme) = (sp.0.join("agency"), sp.0.join("acme"));
+    (sp, agency, acme)
+}
+
+#[test]
+fn item3_a_rule_reads_another_spaces_definition_and_whether_it_is_accepted() {
+    let (_sp, agency, acme) = agency_beside_client();
+    let ds = diags(&agency);
+    assert!(errors(&ds).is_empty() && coded(&ds, "W150").is_empty() && coded(&ds, "W104").is_empty(), "{:?}", ds);
+    let e = "engagement={\"engagement_id\":\"E-1\",\"client_space\":\"acme\"}";
+    // defined there, not accepted yet
+    let (v, rs, _) = check(&agency, "close_engagement", &[e, "--metric", "managed_starts=12"]);
+    assert_eq!(v, "fail", "{:?}", rs);
+    assert!(outcome(&rs, "EN-001").map(|o| !o.1 && o.2.is_none()).unwrap_or(false), "{:?}", rs);
+    assert!(outcome(&rs, "EN-002").map(|o| o.1).unwrap_or(false), "{:?}", rs);
+    // a person accepts it in the client's space: the agency's check sees it
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["trust", "accept", "contribution_margin", "--by", "Finance lead", "--no-examples", "--dir"]).arg(&acme).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let (v, rs, _) = check(&agency, "close_engagement", &[e, "--metric", "managed_starts=12"]);
+    assert_eq!(v, "pass", "{:?}", rs);
+    // a space not on this server: said, never a pass
+    let (v, rs, _) = check(&agency, "close_engagement", &["engagement={\"engagement_id\":\"E-2\",\"client_space\":\"beta\"}", "--metric", "managed_starts=12"]);
+    assert_eq!(v, "unknown", "{:?}", rs);
+    assert!(outcome(&rs, "EN-001").and_then(|o| o.2.clone()).unwrap_or_default().contains("no space `beta`"), "{:?}", rs);
+    // validate reads a literal reference
+    fs::write(agency.join("constraints/more.yaml"), "constraints:\n  - { id: EN-010, name: A wrong reference, applies_to: close_engagement, rule: 'defined(\"acme:metric:nothing\") || defined(\"beta:Order\") || defined(\"acme-only\")', severity: info, rationale: For the test. }\n  - { id: EN-011, name: An unknown metric, applies_to: close_engagement, rule: 'metric(\"nothing\") > 0', severity: info, rationale: For the test. }\n").unwrap();
+    let w = coded(&diags(&agency), "W150");
+    assert!(w.iter().any(|m| m.contains("space `acme` has no metric `nothing`")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("no space `beta`")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("`acme-only` is not a reference")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("no metric `nothing` here")), "{:?}", w);
+}
+
+#[test]
+fn item2_a_rule_reads_a_metric_value_the_agent_passes() {
+    let (_sp, agency, acme) = agency_beside_client();
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["trust", "accept", "contribution_margin", "--by", "Finance lead", "--no-examples", "--dir"]).arg(&acme).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let e = "engagement={\"engagement_id\":\"E-1\",\"client_space\":\"acme\"}";
+    // without the value the rule can't be evaluated, and the answer says which value to pass
+    let (v, rs, _) = check(&agency, "close_engagement", &[e]);
+    assert_eq!(v, "unknown", "{:?}", rs);
+    assert!(outcome(&rs, "EN-003").and_then(|o| o.2.clone()).unwrap_or_default().contains("needs the value of metric `managed_starts`"), "{:?}", rs);
+    let (v, rs, _) = check(&agency, "close_engagement", &[e, "--metric", "managed_starts=7"]);
+    assert_eq!(v, "warn", "{:?}", rs);
+    assert!(outcome(&rs, "EN-003").map(|o| !o.1).unwrap_or(false), "{:?}", rs);
+    // over MCP: `metrics` beside `inputs`
+    let r = mcp(&agency, false, &[("validate", json!({"action": "close_engagement", "inputs": {"engagement": {"engagement_id": "E-1", "client_space": "acme"}}, "metrics": {"managed_starts": 11}}))]);
+    let rep: Json = serde_json::from_str(&text(&r[0])).unwrap_or_else(|_| panic!("{}", text(&r[0])));
+    assert_eq!(rep["verdict"], "pass", "{}", rep);
+}
+
+#[test]
+fn item3_an_override_records_the_base_it_read_and_says_when_the_base_changes() {
+    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: client-base }\nparams:\n  dataset: acme_shop\n");
+    fs::create_dir_all(acme.join("logic")).unwrap();
+    fs::write(acme.join("logic/revenue.yaml"), "metrics:\n  - metric: revenue\n    description: Store revenue, as this client counts it.\n    owner: Analytics team\n    source: { connection: wh, table: acme_shop.orders, measure: sum(total) }\n").unwrap();
+    let o = coded(&diags(&acme), "W147");
+    let m = o.iter().find(|m| m.contains("metric revenue overrides")).cloned().unwrap_or_else(|| panic!("{:?}", o));
+    let fp = m.rsplit("base: ").next().and_then(|r| r.split(' ').next()).unwrap_or_else(|| panic!("{}", m)).to_string();
+    // recorded: said once, no warning
+    fs::write(acme.join("ontology.yaml"), format!("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - {{ space: client-base }}\nparams:\n  dataset: acme_shop\noverrides:\n  - {{ kind: metric, name: revenue, base: {} }}\n", fp)).unwrap();
+    let ds = diags(&acme);
+    assert!(coded(&ds, "W147").iter().all(|m| !m.contains("metric revenue")) && coded(&ds, "W151").is_empty(), "{:?}", ds);
+    // the base changes underneath
+    let base = acme.parent().unwrap().join("client-base/logic/metrics.yaml");
+    let text = fs::read_to_string(&base).unwrap().replace("description: Store revenue.", "description: Store revenue, net of refunds.");
+    fs::write(&base, text).unwrap();
+    let w = coded(&diags(&acme), "W151");
+    assert!(w.iter().any(|m| m.contains("metric revenue from space client-base changed since this space overrode it") && m.contains(&fp)), "{:?}", w);
+    // a record of an override the space no longer makes
+    fs::remove_file(acme.join("logic/revenue.yaml")).unwrap();
+    let w = coded(&diags(&acme), "W151");
+    assert!(w.iter().any(|m| m.contains("no longer overrides")), "{:?}", w);
+}
+
+#[test]
+fn item2_the_spaces_time_zone_survives_ossie_and_turtle() {
+    let sp = Space::new("tz", &[("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 4\ntime_zone: America/New_York\n"), ("types/order.yaml", "type: Order\ndescription: An order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n")]);
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(args).output().unwrap();
+        assert!(out.status.success(), "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+    let dir = sp.0.to_str().unwrap().to_string();
+    let (exp, ttl) = (sp.0.join("out-ossie"), sp.0.join("out.ttl"));
+    run(&["export", "--ossie", "--no-examples", "--dir", &dir, "--out", exp.to_str().unwrap()]);
+    run(&["export", "--rdf", "--no-examples", "--dir", &dir, "--out", ttl.to_str().unwrap()]);
+    let stem = fs::read_dir(&exp).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(".semantic_model.yaml")).unwrap().to_string_lossy().trim_end_matches(".semantic_model.yaml").to_string();
+    let (a, b) = (std::env::temp_dir().join(format!("lorefile-f4-tz-a-{}", std::process::id())), std::env::temp_dir().join(format!("lorefile-f4-tz-b-{}", std::process::id())));
+    let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+    run(&["import", "--from-ossie", &format!("{}.semantic_model.yaml", stem), "--ontology", &format!("{}.ontology.yaml", stem), "--mapping", &format!("{}.mapping.yaml", stem), "--into", a.to_str().unwrap()]);
+    run(&["import", "--from-rdf", ttl.to_str().unwrap(), "--into", b.to_str().unwrap()]);
+    for d in [&a, &b] {
+        let m = fs::read_to_string(d.join("ontology.yaml")).unwrap();
+        assert!(m.contains("time_zone: America/New_York") && m.contains("format: 4"), "{}", m);
+    }
+    let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+}

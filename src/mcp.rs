@@ -240,7 +240,8 @@ fn tool_list() -> Json {
             "inputSchema": { "type": "object", "properties": {
                 "action": { "type": "string", "description": "Action name, e.g. 'switch_supplier'" },
                 "inputs": { "type": "object", "description": "input name → key value (e.g. \"V-10422\") or an inline record (e.g. {\"tier\": 3}) when the data is not readable here; a value input (string, integer, number, boolean, date, datetime, enum) takes the value itself (e.g. \"won\"), and an optional one may be left out", "additionalProperties": true },
-                "kinds": { "type": "object", "description": "input name → the kind of entity this input is, when it is a kind of the type the action takes (e.g. {\"sale\": \"PromoSale\"}); its guardrails apply too. For an input that takes one of several entities (`EmailThread | SlackThread`), the one it is, when the key or the row's fields can't tell", "additionalProperties": { "type": "string" } }
+                "kinds": { "type": "object", "description": "input name → the kind of entity this input is, when it is a kind of the type the action takes (e.g. {\"sale\": \"PromoSale\"}); its guardrails apply too. For an input that takes one of several entities (`EmailThread | SlackThread`), the one it is, when the key or the row's fields can't tell", "additionalProperties": { "type": "string" } },
+                "metrics": { "type": "object", "description": "metric name → its value, read by you with the metric's recipe, for a rule that says metric(\"name\") (e.g. {\"managed_starts\": 7}); Lorefile never computes a metric", "additionalProperties": true }
             }, "required": ["action", "inputs"] }
         },
         {
@@ -1228,7 +1229,12 @@ impl<'a> Server<'a> {
                     Some(Json::Object(o)) => o.iter().filter_map(|(k, v)| v.as_str().map(|x| (k.clone(), x.to_string()))).collect(),
                     _ => IndexMap::new(),
                 };
-                match rules::check_action_with(ont, &self.data, &action, &inputs, &kinds) {
+                // the values of metrics a rule reads with `metric("name")`, read by the agent (format 4)
+                let metrics: IndexMap<String, Json> = match args.get("metrics") {
+                    Some(Json::Object(o)) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                    _ => IndexMap::new(),
+                };
+                match rules::check_action_full(ont, &self.data, &action, &inputs, &kinds, &metrics) {
                     Ok(rep) => Self::text(Self::pretty(&json!(rep)), false),
                     Err(e) => Self::text(e.to_string(), true),
                 }

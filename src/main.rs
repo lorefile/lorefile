@@ -126,6 +126,9 @@ enum Cmd {
         /// one it is when it takes one of several (`EmailThread | SlackThread`).
         #[arg(long = "kind")]
         kinds: Vec<String>,
+        /// name=value: a metric's value, read with its recipe, for a rule that says metric("name").
+        #[arg(long = "metric")]
+        metrics: Vec<String>,
     },
     /// Run one read-only SQL statement (SELECT/WITH) over the ontology tables and data views, via DuckDB.
     Query {
@@ -760,7 +763,7 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Check { action, inputs, kinds } => {
+        Cmd::Check { action, inputs, kinds, metrics } => {
             let data = DataLayer::new(ont);
             let raw = parse_inputs(&inputs)?;
             let mut said: IndexMap<String, String> = IndexMap::new();
@@ -768,7 +771,9 @@ fn main() -> Result<()> {
                 let (input, entity) = k.split_once('=').ok_or_else(|| anyhow::anyhow!("--kind takes input=Entity, not `{}`", k))?;
                 said.insert(input.trim().to_string(), entity.trim().to_string());
             }
-            let rep = rules::check_action_with(ont, &data, &action, &raw, &said)?;
+            // `--metric managed_starts=7`: a number when it reads as one
+            let metric_values = parse_inputs(&metrics)?;
+            let rep = rules::check_action_full(ont, &data, &action, &raw, &said, &metric_values)?;
             if cli.json {
                 print_json(&rep);
             } else {

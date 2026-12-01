@@ -22,6 +22,9 @@ pub struct Override {
     pub name: String,
     pub from: String,
     pub file: String,
+    /// The fingerprint of the base's version, as compiled from its file: what a space records in
+    /// `overrides:` and `validate` compares (format 4).
+    pub base: String,
 }
 
 /// The values `params:` gives: a scalar is a value; a mapping declares the param (`description`,
@@ -523,7 +526,12 @@ fn merge(raw: &mut Raw, used: Raw, used_manifest: Option<Manifest>, label: &str)
                 let n = ($name)(&x);
                 if let Some(mine) = raw.$field.iter().find(|y| ($name)(y) == n) {
                     let file = file_of(mine);
-                    raw.overrides.push(Override { kind: $kind, name: n, from: label.to_string(), file });
+                    let mut v = serde_json::to_value(&x).unwrap_or(serde_json::Value::Null);
+                    if let Some(o) = v.as_object_mut() {
+                        o.remove("file");
+                    }
+                    let base = crate::trust::fingerprint(&v);
+                    raw.overrides.push(Override { kind: $kind, name: n, from: label.to_string(), file, base });
                     continue;
                 }
                 raw.$field.push(x);

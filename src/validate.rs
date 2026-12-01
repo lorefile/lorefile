@@ -175,11 +175,25 @@ pub fn validate(ont: &Ontology) -> Report {
     for k in &ont.kind_problems {
         r.err_on(k.code, &k.file, ("entity", &k.entity), k.message.clone());
     }
-    // W147: a used definition this space writes again overrides it (format 4)
+    // W147: a used definition this space writes again overrides it (format 4); recorded in
+    // `overrides:` with the base's fingerprint it is said once, and W151 says when the base moves
     for o in &ont.overrides {
         let on: (&'static str, &str) = match o.kind { "metric" => ("metric", &o.name), "guardrail" => ("guardrail", &o.name), "action" => ("action", &o.name), "function" => ("function", &o.name), "source" => ("source", &o.name), _ => ("entity", &o.name) };
-        r.warn_on("W147", &o.file, on, format!("{} {} overrides the one from {}: this space's is the one that counts, and a change to the {}'s won't reach it", o.kind, o.name, o.from, o.from.split(' ').next().unwrap_or("base")));
+        let base = o.from.split(' ').next().unwrap_or("base");
+        match ont.manifest.overrides.iter().find(|n| n.kind.eq_ignore_ascii_case(o.kind) && n.name == o.name) {
+            None => r.warn_on("W147", &o.file, on, format!("{} {} overrides the one from {}: this space's is the one that counts, and a change to the {}'s won't reach it. If that is meant, record it in ontology.yaml, `overrides: [{{ kind: {}, name: {}, base: {} }}]`, and `validate` will say when the {}'s changes", o.kind, o.name, o.from, base, o.kind, o.name, o.base, base)),
+            Some(n) if n.base.trim() == o.base => {}
+            Some(n) => r.warn_on("W151", "ontology.yaml", on, format!("{} {} from {} changed since this space overrode it (it recorded base {}, it is now {}): read what changed in the {}'s, then bring this space's up to date and record `base: {}`", o.kind, o.name, o.from, n.base.trim(), o.base, base, o.base)),
+        }
     }
+    for n in &ont.manifest.overrides {
+        if !ont.overrides.iter().any(|o| o.kind.eq_ignore_ascii_case(&n.kind) && o.name == n.name) {
+            r.warn_on("W151", "ontology.yaml", ("entity", &n.name), format!("ontology.yaml records an override of {} {}, which this space no longer overrides: remove the record", n.kind, n.name));
+        }
+    }
+    // W150: a reference to another space's definition in a rule that names no space or no
+    // definition on this server (format 4)
+    ref_checks(ont, &mut r);
     // W148: params used and not filled, or filled outside what the base allows (format 4)
     param_checks(ont, &mut r);
     // W142: the space's time zone is an IANA name today() can read
@@ -1009,6 +1023,26 @@ fn placeholder_problem(ont: &Ontology, inputs: &indexmap::IndexMap<String, Strin
 /// (by `with:`, by the same name, or as the one input of that entity); a value input the action
 /// doesn't fill is the agent's to supply. W140: it writes back an entity the action doesn't take,
 /// or `with:` names an input the function has not or a placeholder the action can't fill.
+/// W150: `defined("space:kind:name")` or `accepted(…)` with a literal reference that names a
+/// space not beside this one, a definition that space hasn't, or is no reference at all; and
+/// `metric("name")` naming no metric here.
+fn ref_checks(ont: &Ontology, r: &mut Report) {
+    for c in ont.constraints.values() {
+        let Ok(program) = rules::compile(&c.rule) else { continue };
+        for (func, arg) in rules::literal_calls(&program, &["defined", "accepted", "metric"]) {
+            if func == "metric" {
+                if !ont.metrics.contains_key(&arg) {
+                    r.warn_on("W150", &c.file, ("guardrail", &c.id), format!("rule {} reads metric(\"{}\"), and there is no metric `{}` here", c.id, arg, arg));
+                }
+                continue;
+            }
+            if let Err(why) = rules::resolve_ref(ont, &arg, func == "accepted") {
+                r.warn_on("W150", &c.file, ("guardrail", &c.id), format!("rule {} calls {}(\"{}\"), and {}", c.id, func, arg, why));
+            }
+        }
+    }
+}
+
 /// E035: a binding that can't work: `convert:` on a field the entity hasn't or with a conversion
 /// Lorefile doesn't know, a copy on a source that isn't declared, `rows: kinds` on an entity with
 /// rows of its own. W149: one that is doubtful: a copy with no key or a lag that is no span, an

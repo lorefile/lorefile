@@ -270,12 +270,13 @@ pub fn compile(rule: &str) -> Result<Program, String> {
 }
 
 /// The functions and macros a rule may call: CEL's own, and Lorefile's arithmetic.
-pub const KNOWN_FUNCTIONS: [&str; 38] = [
+pub const KNOWN_FUNCTIONS: [&str; 41] = [
     "size", "contains", "startsWith", "endsWith", "matches", "string", "int", "uint", "double", "bytes", "bool", "type", "dyn",
     "timestamp", "duration", "getFullYear", "getMonth", "getDate", "getDayOfMonth", "getDayOfWeek", "getDayOfYear", "getHours", "getMinutes", "getSeconds", "getMilliseconds",
     "has", "all", "exists", "exists_one", "map", "filter", "max", "min",
-    // Lorefile's own (0.3.4): the clock in the space's time zone, two spans overlapping, one row's linked rows, a duration in days
-    "today", "now", "overlaps", "rows", "days",
+    // Lorefile's own (0.3.4): the clock in the space's time zone, two spans overlapping, one row's linked rows, a duration in days,
+    // a metric's value the agent passed, a definition in this or another space and whether a person accepted it
+    "today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted",
 ];
 
 /// The functions a compiled rule calls that the rule language doesn't have (`now`, before 0.3.4
@@ -714,12 +715,219 @@ pub fn eval_expr(e: &cel::IdedExpr, vars: &IndexMap<String, Json>) -> Result<boo
     let _ = ctx.add_function("now", fn_now);
     let _ = ctx.add_function("overlaps", fn_overlaps);
     let _ = ctx.add_function("days", fn_days);
+    let _ = ctx.add_function("metric", fn_metric);
+    let _ = ctx.add_function("defined", fn_defined);
+    let _ = ctx.add_function("accepted", fn_accepted);
     let expr = numeric(e, &mut Vec::new());
     match ctx.resolve(&expr) {
         Ok(Value::Bool(b)) => Ok(b),
         Ok(other) => Err(format!("rule returned {:?}, expected true/false", other)),
         Err(e) => Err(e.to_string()),
     }
+}
+
+// ---------------- metric values and other spaces (0.3.4) ----------------
+
+thread_local! {
+    /// The values of metrics the agent passed with a check (`metrics: {name: value}`): what
+    /// `metric("name")` reads. Lorefile never computes a metric.
+    static METRICS: std::cell::RefCell<IndexMap<String, Json>> = std::cell::RefCell::new(IndexMap::new());
+    /// The folder of the space a check runs in, for `defined()` and `accepted()`, and the spaces
+    /// read beside it during that check.
+    static SPACE: std::cell::RefCell<Option<CheckSpaces>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The folder of the space a check runs in, and the spaces beside it read so far (by name; `None`
+/// for a name no space has).
+type CheckSpaces = (std::path::PathBuf, HashMap<String, Option<Ontology>>);
+
+/// Sets the metric values `metric()` reads while a check evaluates its rules; text that reads as a
+/// number or as true/false is read as one (`--metric managed_starts=7`).
+pub fn set_metric_values(v: IndexMap<String, Json>) {
+    let read = |x: Json| match &x {
+        Json::String(s) => match s.trim() {
+            "true" => json!(true),
+            "false" => json!(false),
+            t => t.parse::<i64>().map(|i| json!(i)).or_else(|_| t.parse::<f64>().map(|f| json!(f))).unwrap_or(x),
+        },
+        _ => x,
+    };
+    METRICS.with(|m| *m.borrow_mut() = v.into_iter().map(|(k, x)| (k, read(x))).collect());
+}
+
+/// Sets the space a check runs in (its folder), for `defined()` and `accepted()`.
+pub fn set_space(root: &std::path::Path) {
+    SPACE.with(|s| *s.borrow_mut() = Some((root.to_path_buf(), HashMap::new())));
+}
+
+/// The kinds a reference may name: `acme:metric:revenue`.
+pub const REF_KINDS: [&str; 8] = ["entity", "metric", "guardrail", "action", "function", "word", "source", "link"];
+
+/// `acme:metric:revenue` → (space, Some(kind), name); `acme:Engagement` → (space, None, name).
+pub fn parse_ref(s: &str) -> Option<(String, Option<String>, String)> {
+    let parts: Vec<&str> = s.trim().splitn(3, ':').map(str::trim).collect();
+    match parts.as_slice() {
+        [space, name] if !space.is_empty() && !name.is_empty() => Some((space.to_string(), None, name.to_string())),
+        [space, kind, name] if !space.is_empty() && !name.is_empty() && REF_KINDS.contains(&kind.to_ascii_lowercase().as_str()) => Some((space.to_string(), Some(kind.to_ascii_lowercase()), name.to_string())),
+        _ => None,
+    }
+}
+
+/// The folder of the space a reference names, beside `root` on this server: a folder of that
+/// name, or one whose `ontology.yaml` says `name:` so.
+fn sibling_space(root: &std::path::Path, space: &str) -> Option<std::path::PathBuf> {
+    let parent = root.parent()?;
+    let own_name = |dir: &std::path::Path| -> Option<String> {
+        let text = std::fs::read_to_string(dir.join("ontology.yaml")).ok()?;
+        serde_yaml::from_str::<serde_yaml::Value>(&text).ok()?.get("name")?.as_str().map(|s| s.to_string())
+    };
+    if own_name(root).map(|n| n.eq_ignore_ascii_case(space)).unwrap_or(false) || root.file_name().map(|f| f.to_string_lossy().eq_ignore_ascii_case(space)).unwrap_or(false) {
+        return Some(root.to_path_buf());
+    }
+    let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(parent).ok()?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.join("ontology.yaml").is_file()).collect();
+    dirs.sort();
+    dirs.iter().find(|d| d.file_name().map(|f| f.to_string_lossy().eq_ignore_ascii_case(space)).unwrap_or(false)).or_else(|| dirs.iter().find(|d| own_name(d).map(|n| n.eq_ignore_ascii_case(space)).unwrap_or(false))).cloned()
+}
+
+/// Where a reference's definition is in one space: its kind word and its name there.
+fn find_in(ont: &Ontology, kind: Option<&str>, name: &str) -> Option<(&'static str, String)> {
+    let try_kind = |k: &str| -> Option<(&'static str, String)> {
+        match k {
+            "entity" => ont.type_(name).map(|t| ("entity", t.name.clone())),
+            "metric" => ont.metrics.get(name).map(|m| ("metric", m.name.clone())),
+            "guardrail" => ont.constraint(name).map(|c| ("guardrail", c.id.clone())),
+            "action" => ont.action(name).map(|a| ("action", a.name.clone())),
+            "function" => ont.functions.get(name).map(|f| ("function", f.name.clone())),
+            "word" => ont.glossary.iter().find(|g| g.term.eq_ignore_ascii_case(name)).map(|g| ("word", g.term.clone())),
+            "source" => ont.sources.get(name).map(|s| ("source", s.connection.clone())),
+            "link" => ont.relationship(name).first().map(|r| ("link", r.qualified())),
+            _ => None,
+        }
+    };
+    match kind {
+        Some(k) => try_kind(k),
+        None => REF_KINDS.iter().find_map(|k| try_kind(k)),
+    }
+}
+
+/// Whether a person accepted (or checked) a definition: its grade, unchanged since. Entities are
+/// graded by their binding; actions, functions, sources and links carry no grade.
+fn accepted_in(ont: &Ontology, kind: &str, name: &str) -> Result<bool, String> {
+    use crate::trust::Kind as TK;
+    let k = match kind {
+        "metric" => TK::Metric,
+        "guardrail" => TK::Guardrail,
+        "word" => TK::Term,
+        "entity" => TK::Binding,
+        other => return Err(format!("{} {} carries no grade: accepted() reads metrics, guardrails, words and entities' bindings", crate::ontology::a_an(other), name)),
+    };
+    let st = ont.grade_of(k, name);
+    Ok(!st.changed && matches!(st.grade, Some(Grade::Accepted) | Some(Grade::Checked)))
+}
+
+/// Resolves `space:kind:name` from a space: whether it is defined there and, when asked, whether
+/// a person accepted it. An error in words when the reference names no space on this server or
+/// is no reference.
+pub fn resolve_ref(ont: &Ontology, s: &str, want_accepted: bool) -> Result<bool, String> {
+    let (space, kind, name) = parse_ref(s).ok_or_else(|| format!("`{}` is not a reference: write `space:kind:name` (kind one of {}) or `space:name`", s, REF_KINDS.join(", ")))?;
+    let dir = sibling_space(&ont.root, &space).ok_or_else(|| format!("there is no space `{}` beside this one on this server", space))?;
+    let other = crate::loader::load(&dir).map(Ontology::from_raw).map_err(|e| format!("space `{}` could not be read ({:#})", space, e))?;
+    match find_in(&other, kind.as_deref(), &name) {
+        None => Err(format!("space `{}` has no {}`{}`", space, kind.as_deref().map(|k| format!("{} ", k)).unwrap_or_default(), name)),
+        Some((k, n)) if want_accepted => accepted_in(&other, k, &n),
+        Some(_) => Ok(true),
+    }
+}
+
+/// `defined` or `accepted` of a reference while a check runs: the spaces it names are read once
+/// per check.
+fn ref_value(func: &str, s: &str) -> Result<bool, String> {
+    let (space, kind, name) = parse_ref(s).ok_or_else(|| format!("`{}` is not a reference: write `space:kind:name` or `space:name`", s))?;
+    SPACE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let Some((root, loaded)) = slot.as_mut() else { return Err("no space is set for this check".to_string()) };
+        let key = space.to_ascii_lowercase();
+        if !loaded.contains_key(&key) {
+            let ont = sibling_space(root, &space).and_then(|d| crate::loader::load(&d).ok()).map(Ontology::from_raw);
+            loaded.insert(key.clone(), ont);
+        }
+        let Some(other) = loaded.get(&key).and_then(|o| o.as_ref()) else { return Err(format!("there is no space `{}` beside this one on this server", space)) };
+        match find_in(other, kind.as_deref(), &name) {
+            None => Ok(false),
+            Some((k, n)) if func == "accepted" => accepted_in(other, k, &n),
+            Some(_) => Ok(true),
+        }
+    })
+}
+
+fn one_text(func: &str, args: &[Value]) -> Result<String, cel::ExecutionError> {
+    match args {
+        [Value::String(s)] => Ok(s.to_string()),
+        [Value::Null] => Err(cel::ExecutionError::function_error(func, "got null, not a name")),
+        _ => Err(cel::ExecutionError::function_error(func, "takes one name in quotes")),
+    }
+}
+
+/// `metric("name")`: the value the agent passed for that metric with the check.
+fn fn_metric(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    let name = one_text("metric", &args)?;
+    match METRICS.with(|m| m.borrow().get(&name).cloned()) {
+        Some(v) => Ok(json_to_cel(&v)),
+        None => Err(cel::ExecutionError::function_error("metric", format!("needs the value of metric `{}`: read it with its recipe (describe(\"{}\")) and pass it with the check, metrics: {{\"{}\": …}}", name, name, name))),
+    }
+}
+
+/// `defined("space:kind:name")`: the definition exists in that space on this server.
+fn fn_defined(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    let s = one_text("defined", &args)?;
+    ref_value("defined", &s).map(Value::Bool).map_err(|e| cel::ExecutionError::function_error("defined", e))
+}
+
+/// `accepted("space:kind:name")`: it exists there and a person accepted or checked it.
+fn fn_accepted(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    let s = one_text("accepted", &args)?;
+    ref_value("accepted", &s).map(Value::Bool).map_err(|e| cel::ExecutionError::function_error("accepted", e))
+}
+
+/// Calls of these functions with one string literal: (function, argument), for `validate`.
+pub fn literal_calls(p: &Program, names: &[&str]) -> Vec<(String, String)> {
+    use cel::common::ast::{Expr, LiteralValue};
+    fn walk(x: &cel::IdedExpr, names: &[&str], out: &mut Vec<(String, String)>) {
+        match &x.expr {
+            Expr::Call(c) => {
+                if c.target.is_none() && names.contains(&c.func_name.as_str()) {
+                    if let [a] = c.args.as_slice() {
+                        if let Expr::Literal(LiteralValue::String(s)) = &a.expr {
+                            out.push((c.func_name.clone(), s.to_string()));
+                        }
+                    }
+                }
+                if let Some(t) = &c.target {
+                    walk(t, names, out);
+                }
+                c.args.iter().for_each(|a| walk(a, names, out));
+            }
+            Expr::Select(s) => walk(&s.operand, names, out),
+            Expr::Comprehension(c) => {
+                for y in [&c.iter_range, &c.accu_init, &c.loop_cond, &c.loop_step, &c.result] {
+                    walk(y, names, out);
+                }
+            }
+            Expr::List(l) => l.elements.iter().for_each(|y| walk(y, names, out)),
+            Expr::Map(m) => {
+                for en in &m.entries {
+                    if let cel::common::ast::EntryExpr::MapEntry(me) = &en.expr {
+                        walk(&me.key, names, out);
+                        walk(&me.value, names, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(p.expression(), names, &mut out);
+    out
 }
 
 // ---------------- action checks ----------------
@@ -1770,14 +1978,18 @@ fn verdict_of(results: &[RuleResult]) -> &'static str {
     }
 }
 
-/// Can this action be taken with these inputs? (`check_action_with` with no `kinds`.)
+/// Can this action be taken with these inputs? (`check_action_full` with no `kinds` or metrics.)
 #[cfg(test)]
 pub fn check_action(ont: &Ontology, data: &DataLayer, action_name: &str, raw: &IndexMap<String, Json>) -> Result<CheckReport> {
-    check_action_with(ont, data, action_name, raw, &IndexMap::new())
+    check_action_full(ont, data, action_name, raw, &IndexMap::new(), &IndexMap::new())
 }
 
-/// `check_action` with `kinds`: input name → the kind of entity it is, when that is a kind of the type the action takes.
-pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, raw: &IndexMap<String, Json>, kinds: &IndexMap<String, String>) -> Result<CheckReport> {
+/// The main entry point: can this action be taken with these inputs? `kinds`: input name → the
+/// kind of entity it is (a kind of the type the action takes, or which of several it takes);
+/// `metrics`: the values of metrics the agent read, what `metric("name")` in a rule reads.
+pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, raw: &IndexMap<String, Json>, kinds: &IndexMap<String, String>, metrics: &IndexMap<String, Json>) -> Result<CheckReport> {
+    set_metric_values(metrics.clone());
+    set_space(&ont.root);
     let action = ont.action(action_name).ok_or_else(|| {
         anyhow!("unknown action `{}`. Known actions: {}", action_name, ont.actions.keys().cloned().collect::<Vec<_>>().join(", "))
     })?;
