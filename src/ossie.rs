@@ -2075,7 +2075,8 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
     }
 
     let header = format!("# Imported from Apache Ossie{} by `lorefile import`.\n", if model_name.is_empty() { String::new() } else { format!(" ({})", model_name) });
-    let files = layout.files.into_iter().filter_map(|(path, (kind, objs))| kind.map(|k| (path, render(k, objs, &header)))).collect();
+    let mut files: Vec<(String, String)> = layout.files.into_iter().filter_map(|(path, (kind, objs))| kind.map(|k| (path, render(k, objs, &header)))).collect();
+    crate::format4::mark_imported(&mut files);
     let trust: Option<TrustBook> = root.get("trust").map(|t| crate::trust::claims_from_json(t, &mut notes));
     Ok(Imported { files, trust, notes, entities: n_entities, links: n_links, metrics: n_metrics, terms: n_terms })
 }

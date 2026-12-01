@@ -106,6 +106,22 @@ fn compiled(space: &Path, bundle: &Json) -> Json {
     })
 }
 
+
+/// A space built on others (`uses:`) comes back from an export flat: its bases' definitions as its
+/// own files under `uses/`, and the variants its params rule out left out of the export, so a
+/// metric's `not_here` (those variants) is the one thing the flat copy can't say.
+fn composed(space: &Path) -> bool {
+    fs::read_to_string(space.join("ontology.yaml")).map(|t| t.lines().any(|l| l.starts_with("uses:"))).unwrap_or(false)
+}
+
+fn without_not_here(mut d: Json) -> Json {
+    if let Some(o) = d.as_object_mut() {
+        o.remove("not_here");
+        o.remove("not_here_words");
+    }
+    d
+}
+
 fn round_trip(space: &Path) {
     let name = space.file_name().unwrap().to_string_lossy().to_string();
     {
@@ -122,13 +138,22 @@ fn round_trip(space: &Path) {
             let after = json(&["export", "--ossie"], &imp);
             let (a, b) = (compiled(space, &before), compiled(&imp, &before));
             assert_eq!(a["summary"], b["summary"], "{}: the summary changed", name);
-            assert_eq!(a["stats"], b["stats"], "{}: the counts changed", name);
+            // a composed space's files are its own few; the flat copy holds its bases' files too
+    let counts = |c: &Json| { let mut c = c.clone(); if composed(space) { if let Some(o) = c.as_object_mut() { o.remove("files"); } } c };
+    assert_eq!(counts(&a["stats"]), counts(&b["stats"]), "{}: the counts changed", name);
             for (n, d) in a["entities"].as_object().unwrap() {
                 assert_eq!(d, &b["entities"][n], "{}: entity {} changed", name, n);
             }
             for (n, d) in a["metrics"].as_object().unwrap() {
-                assert_eq!(d, &b["metrics"][n], "{}: metric {} changed", name, n);
+                if composed(space) {
+                    assert_eq!(without_not_here(d.clone()), without_not_here(b["metrics"][n].clone()), "{}: metric {} changed", name, n);
+                } else {
+                    assert_eq!(d, &b["metrics"][n], "{}: metric {} changed", name, n);
+                }
             }
+            // a format-4 space comes back as format 4, with no warning asking for it
+            let w118: Vec<Json> = json(&["validate"], &imp)["diagnostics"].as_array().cloned().unwrap_or_default().into_iter().filter(|d| d["code"] == "W118").collect();
+            assert!(w118.is_empty(), "{}: the import asks for a format number: {:?}", name, w118);
             for doc in ["semantic_model", "ontology", "mapping"] {
                 assert_eq!(before[doc], after[doc], "{}: exporting the imported space gave a different {}", name, doc);
             }

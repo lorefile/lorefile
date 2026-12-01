@@ -77,6 +77,43 @@ fn variant_needs_4(x: &Yaml) -> bool {
     ["name", "derived", "unit", "time", "must_fix", "window"].iter().any(|k| has(x, k)) || new_basis(x)
 }
 
+/// An importer's files (path, text), with the format they need set in the `ontology.yaml` it made,
+/// as a save would: 4 when any uses something format 4 added, 3 when an action skips a rule (the
+/// importers already say 3 for sub-areas, field sets, samples and shared logic files). An import
+/// then reads as what it is, and an older Lorefile refuses it in words.
+pub fn mark_imported(files: &mut [(String, String)]) {
+    let parsed: Vec<(String, Yaml)> = files.iter().filter_map(|(p, text)| serde_yaml::from_str::<Yaml>(text).ok().map(|v| (p.clone(), v))).collect();
+    let need = if parsed.iter().any(|(p, v)| needs_4(p, v)) {
+        4
+    } else if parsed.iter().any(|(_, v)| items(v, "action", "actions").into_iter().any(|a| any_seq(a, "skips", |_| true))) {
+        3
+    } else {
+        return;
+    };
+    if let Some((_, text)) = files.iter_mut().find(|(p, _)| p == "ontology.yaml") {
+        let mut out: Vec<String> = Vec::new();
+        let mut set = false;
+        for line in text.lines() {
+            if !set && line.starts_with("format:") {
+                let had: u32 = line["format:".len()..].trim().parse().unwrap_or(0);
+                out.push(format!("format: {}", had.max(need)));
+                set = true;
+            } else {
+                out.push(line.to_string());
+            }
+        }
+        if !set {
+            // after `version:` when there is one, else at the end
+            let line = format!("format: {}", need);
+            match out.iter().position(|l| l.starts_with("version:")) {
+                Some(i) => out.insert(i + 1, line),
+                None => out.push(line),
+            }
+        }
+        *text = out.join("\n") + "\n";
+    }
+}
+
 /// Does this file's text use something format 4 added?
 pub fn needs_4(file: &str, v: &Yaml) -> bool {
     if file == "ontology.yaml" && (has(v, "time_zone") || has(v, "uses") || has(v, "params")) {

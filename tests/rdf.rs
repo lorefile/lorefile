@@ -90,6 +90,22 @@ fn compiled(space: &Path, names: &[String]) -> Json {
     })
 }
 
+
+/// A space built on others (`uses:`) comes back from an export flat: its bases' definitions as its
+/// own files under `uses/`, and the variants its params rule out left out of the export, so a
+/// metric's `not_here` (those variants) is the one thing the flat copy can't say.
+fn composed(space: &Path) -> bool {
+    fs::read_to_string(space.join("ontology.yaml")).map(|t| t.lines().any(|l| l.starts_with("uses:"))).unwrap_or(false)
+}
+
+fn without_not_here(mut d: Json) -> Json {
+    if let Some(o) = d.as_object_mut() {
+        o.remove("not_here");
+        o.remove("not_here_words");
+    }
+    d
+}
+
 fn round_trip(space: &Path) {
     let name = space.file_name().unwrap().to_string_lossy().to_string();
     let work = scratch(&format!("rt-{}", name));
@@ -100,10 +116,18 @@ fn round_trip(space: &Path) {
     let all = names(space);
     let (a, b) = (compiled(space, &all), compiled(&imp, &all));
     assert_eq!(a["summary"], b["summary"], "{}: the summary changed", name);
-    assert_eq!(a["stats"], b["stats"], "{}: the counts changed", name);
+    // a composed space's files are its own few; the flat copy holds its bases' files too
+    let counts = |c: &Json| { let mut c = c.clone(); if composed(space) { if let Some(o) = c.as_object_mut() { o.remove("files"); } } c };
+    assert_eq!(counts(&a["stats"]), counts(&b["stats"]), "{}: the counts changed", name);
     for (n, d) in a["described"].as_object().unwrap() {
-        assert_eq!(d, &b["described"][n], "{}: {} changed", name, n);
+        if composed(space) {
+            assert_eq!(without_not_here(d.clone()), without_not_here(b["described"][n].clone()), "{}: {} changed", name, n);
+        } else {
+            assert_eq!(d, &b["described"][n], "{}: {} changed", name, n);
+        }
     }
+    let w118: Vec<Json> = json(&["validate"], &imp)["diagnostics"].as_array().cloned().unwrap_or_default().into_iter().filter(|d| d["code"] == "W118").collect();
+    assert!(w118.is_empty(), "{}: the import asks for a format number: {:?}", name, w118);
     let again = work.join("again.ttl");
     export(&imp, &again);
     assert_eq!(fs::read_to_string(&ttl).unwrap(), fs::read_to_string(&again).unwrap(), "{}: exporting the imported space gave different Turtle", name);
