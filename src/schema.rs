@@ -33,6 +33,10 @@ pub struct Manifest {
     /// misreading it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<u32>,
+    /// The business's own time zone (format 4), an IANA name such as `America/New_York`: what
+    /// `today()` reads and what a bare date in a rule means. UTC when it says none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
 }
 
 /// The newest file format this binary reads.

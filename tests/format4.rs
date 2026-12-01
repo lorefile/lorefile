@@ -231,7 +231,7 @@ fn rough_edges() -> Space {
             ("logic/metrics.yaml", "metrics:\n  - metric: revenue\n    description: Paid orders.\n    owner: Finance team\n    source: { connection: shop, table: orders, measure: sum(total) }\nfunctions:\n  - function: update_stage\n    description: Move a deal.\n    runs: { kind: mcp, server: shop, tool: TODO_update_stage }\n"),
             ("glossary/sales.yaml", "terms:\n  - { term: Order Form, means: Plan, description: What sales sends. }\n  - { term: takings, means: revenue, description: Money in. }\n"),
             ("glossary/billing.yaml", "terms:\n  - { term: Order Form, means: revenue, description: What billing reads. }\n"),
-            ("constraints/plans.yaml", "constraints:\n  - { id: PL-001, name: Plan bundles are named, applies_to: Plan, rule: self.package != \"\", severity: warn }\n  - { id: PL-002, name: Not stale, applies_to: Plan, rule: now() > timestamp(\"2020-01-01T00:00:00Z\"), severity: warn }\n"),
+            ("constraints/plans.yaml", "constraints:\n  - { id: PL-001, name: Plan bundles are named, applies_to: Plan, rule: self.package != \"\", severity: warn }\n  - { id: PL-002, name: Not stale, applies_to: Plan, rule: yesterday() > timestamp(\"2020-01-01T00:00:00Z\"), severity: warn }\n"),
         ],
     )
 }
@@ -254,7 +254,7 @@ fn b3defg_validate_says_what_used_to_fail_later_or_point_at_the_wrong_file() {
     assert!(w.iter().any(|m| m.contains("Plan.package") && m.contains("self.package")), "{:?}", w);
     // e: a function the rule language lacks, said at validate, not at check time
     let w = coded(&ds, "W104");
-    assert!(w.iter().any(|m| m.contains("PL-002") && m.contains("now()")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("PL-002") && m.contains("yesterday()")), "{:?}", w);
     // f: an unknown kind, a placeholder kind and a placeholder tool
     let w = coded(&ds, "W138");
     assert!(w.iter().any(|m| m.contains("`later`") && m.contains("placeholder")), "{:?}", w);
@@ -519,3 +519,118 @@ fn item6_set_does_links_an_existing_action_and_refuses_an_unknown_function() {
     assert_eq!(f["writes_back"].as_array().map(|a| a.len()), Some(2), "{}", f);
     assert_eq!(f["runs"]["steps"].as_array().map(|a| a.len()), Some(2), "{}", f);
 }
+
+// ---------------- item 2: rules that count, check existence and know today ----------------
+
+fn cli_at(dir: &Path, now: &str, args: &[&str]) -> Json {
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).env("LOREFILE_NOW", now).args(args).args(["--json", "--no-examples", "--dir"]).arg(dir).output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{:?}: {}{}", args, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+fn services() -> Space {
+    Space::new(
+        "agg",
+        &[
+            ("ontology.yaml", "name: services\nversion: 0.1.0\nformat: 4\ntime_zone: America/New_York\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: The tracker's rows.\n"),
+            ("sources/warehouse.yaml", "connection: warehouse\nkind: bigquery\ndescription: Not read here.\n"),
+            ("types/engagement.yaml", "type: Engagement\ndescription: A client engagement.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: engagements, key: id }\n"),
+            ("types/decision.yaml", "type: Decision\ndescription: A decision about an engagement.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  engagement_id: { type: string, description: The engagement. }\n  status: { type: enum, values: [captured, accepted], description: Where it is. }\nrelationships:\n  for_engagement: { to: Engagement, cardinality: many-to-one, via: engagement_id, description: The engagement. }\nsource: { connection: files, table: decisions, key: id }\n"),
+            ("types/question.yaml", "type: Question\ndescription: An open question.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  engagement_id: { type: string, description: The engagement. }\n  blocking: { type: boolean, description: Blocks work. }\nrelationships:\n  blocks: { to: Engagement, cardinality: many-to-one, via: engagement_id, description: The engagement it blocks. }\nsource: { connection: warehouse, table: questions, key: id }\n"),
+            ("types/plan.yaml", "type: Plan\ndescription: A workspace's plan.\nproperties:\n  plan_id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: FREE or PAID. }\n  past_due_since: { type: date, description: When the card failed. }\n"),
+            ("types/promo.yaml", "type: Promo\ndescription: A promotion.\nproperties:\n  promo_id: { type: string, key: true, description: The id. }\n  starts_on: { type: date, description: First day. }\n  ends_on: { type: date, description: Last day; empty while it runs. }\n"),
+            ("types/test.yaml", "type: Test\ndescription: A holdout test.\nproperties:\n  test_id: { type: string, key: true, description: The id. }\n  starts_on: { type: date, description: First day. }\n  ends_on: { type: date, description: Last day. }\n"),
+            ("data/engagements.csv", "id\nE1\nE2\n"),
+            ("data/decisions.csv", "id,engagement_id,status\nD1,E1,captured\nD2,E1,accepted\nD3,E2,accepted\n"),
+            (
+                "constraints/rules.yaml",
+                "constraints:\n  - { id: ENG-001, name: No run while a decision is unsaved, applies_to: start_run, rule: 'count(rows(engagement, \"Decision.for_engagement\"), d, d.status != \"accepted\") == 0', severity: block, rationale: Decisions first. }\n  - { id: ENG-002, name: No run while a question blocks, applies_to: start_run, rule: '!exists(rows(engagement, \"Question.blocks\"), q, q.blocking == true)', severity: block, rationale: Answer first. }\n  - { id: PL-001, name: Past due drops to free after seven days, applies_to: Plan, rule: 'past_due_since == null || plan == \"FREE\" || today() - past_due_since <= duration(\"7d\")', severity: warn, rationale: Grace period. }\n  - { id: PL-002, name: Today is a business day here, applies_to: check_today, rule: 'today() == \"2026-11-30\" && days(today() - \"2026-11-20\") == 10 && \"2026-11-20\" + duration(\"10d\") == today()', severity: warn, rationale: Test of the clock. }\n  - { id: TS-001, name: No test during a promotion, applies_to: plan_test, rule: '!overlaps(promo.starts_on, promo.ends_on, test.starts_on, test.ends_on)', severity: block, rationale: Confounded. }\n",
+            ),
+            ("actions/start_run.yaml", "action: start_run\ndescription: Start a model run.\ninputs: { engagement: Engagement }\n"),
+            ("actions/check_plan.yaml", "action: check_plan\ndescription: Look at a plan.\ninputs: { plan: Plan }\n"),
+            ("actions/check_today.yaml", "action: check_today\ndescription: Look at the clock.\ninputs: { plan: Plan }\n"),
+            ("actions/plan_test.yaml", "action: plan_test\ndescription: Plan a test.\ninputs: { promo: Promo, test: Test }\n"),
+        ],
+    )
+}
+
+fn verdict_of(j: &Json, id: &str) -> (bool, Option<String>) {
+    let r = j["results"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("{} not in {}", id, j));
+    (r["passed"].as_bool().unwrap(), r["error"].as_str().map(|s| s.to_string()))
+}
+
+#[test]
+fn item2_a_rule_counts_linked_rows_read_here() {
+    let sp = services();
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty() && coded(&ds, "W104").is_empty() && coded(&ds, "W142").is_empty(), "{:?}", ds);
+    let q = r#"engagement={"id":"E1","Question.blocks":[]}"#;
+    let j = cli(&sp.0, &["check", "start_run", q]);
+    assert_eq!(verdict_of(&j, "ENG-001"), (false, None), "E1 has a captured decision: {}", j);
+    let j = cli(&sp.0, &["check", "start_run", r#"engagement={"id":"E2","Question.blocks":[]}"#]);
+    assert_eq!(verdict_of(&j, "ENG-001"), (true, None), "{}", j);
+    assert_eq!(j["verdict"], "pass", "{}", j);
+}
+
+#[test]
+fn item2_rows_not_read_here_are_asked_for_as_a_list() {
+    let sp = services();
+    let j = cli(&sp.0, &["check", "start_run", "engagement=E2"]);
+    let (passed, err) = verdict_of(&j, "ENG-002");
+    assert!(!passed && err.as_deref().unwrap_or("").contains("pass them as a list") && err.as_deref().unwrap_or("").contains("Question.blocks"), "{}", j);
+    assert_eq!(j["verdict"], "unknown", "{}", j);
+    let j = cli(&sp.0, &["check", "start_run", r#"engagement={"id":"E2","Question.blocks":[{"id":"Q1","engagement_id":"E2","blocking":true}]}"#]);
+    assert_eq!(verdict_of(&j, "ENG-002"), (false, None), "{}", j);
+    assert_eq!(j["verdict"], "fail");
+}
+
+#[test]
+fn item2_today_is_the_spaces_day_and_dates_subtract() {
+    let sp = services();
+    // 03:00 UTC on 1 Dec is still 30 Nov in New York
+    let j = cli_at(&sp.0, "2026-12-01T03:00:00Z", &["check", "check_today", r#"plan={"plan_id":"P0"}"#]);
+    assert_eq!(verdict_of(&j, "PL-002"), (true, None), "{}", j);
+    let late = r#"plan={"plan_id":"P1","plan":"PAID","past_due_since":"2026-11-20"}"#;
+    let j = cli_at(&sp.0, "2026-12-01T15:00:00Z", &["check", "check_plan", late]);
+    assert_eq!(verdict_of(&j, "PL-001"), (false, None), "11 days past due: {}", j);
+    let j = cli_at(&sp.0, "2026-11-25T15:00:00Z", &["check", "check_plan", late]);
+    assert_eq!(verdict_of(&j, "PL-001"), (true, None), "5 days past due: {}", j);
+}
+
+#[test]
+fn item2_overlaps_reads_open_ended_spans() {
+    let sp = services();
+    let j = cli(&sp.0, &["check", "plan_test", r#"promo={"promo_id":"S1","starts_on":"2026-03-01","ends_on":null}"#, r#"test={"test_id":"T1","starts_on":"2026-04-01","ends_on":"2026-04-28"}"#]);
+    assert_eq!(verdict_of(&j, "TS-001"), (false, None), "a promotion still running overlaps: {}", j);
+    let j = cli(&sp.0, &["check", "plan_test", r#"promo={"promo_id":"S1","starts_on":"2026-03-01","ends_on":"2026-03-03"}"#, r#"test={"test_id":"T1","starts_on":"2026-03-04","ends_on":"2026-04-28"}"#]);
+    assert_eq!(verdict_of(&j, "TS-001"), (true, None), "the day after ends: {}", j);
+    let j = cli(&sp.0, &["check", "plan_test", r#"promo={"promo_id":"S1","starts_on":"2026-03-01","ends_on":"2026-03-04"}"#, r#"test={"test_id":"T1","starts_on":"2026-03-04","ends_on":"2026-04-28"}"#]);
+    assert_eq!(verdict_of(&j, "TS-001"), (false, None), "sharing the last day: {}", j);
+}
+
+#[test]
+fn item2_validate_checks_rows_and_the_time_zone() {
+    let sp = services();
+    sp.write("ontology.yaml", "name: services\nversion: 0.1.0\nformat: 4\ntime_zone: Mars/Olympus\n");
+    sp.write("constraints/bad.yaml", "constraints:\n  - { id: BAD-1, name: Bad link, applies_to: start_run, rule: 'count(rows(engagement, \"Nope.none\"), d, true) == 0', severity: warn }\n  - { id: BAD-2, name: Bad name, applies_to: start_run, rule: 'count(rows(client, \"Decision.for_engagement\"), d, true) == 0', severity: warn }\n");
+    let ds = diags(&sp.0);
+    assert!(coded(&ds, "W142").iter().any(|m| m.contains("Mars/Olympus")), "{:?}", ds);
+    let w = coded(&ds, "W104");
+    assert!(w.iter().any(|m| m.contains("BAD-1") && m.contains("no link `Nope.none`")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("BAD-2") && m.contains("`client`")), "{:?}", w);
+}
+
+#[test]
+fn item2_a_guardrails_sql_runs_on_rows_read_here() {
+    let sp = services();
+    sp.write("constraints/sql.yaml", "constraints:\n  - id: DEC-SQL\n    name: Each engagement has at most one captured decision\n    applies_to: Decision\n    rule: \"true\"\n    sql: \"select engagement_id, count(*) as n from Decision where status = 'captured' group by engagement_id having count(*) > 0\"\n    severity: warn\n  - id: DEC-ROW\n    name: This engagement has no captured decision\n    applies_to: start_run\n    rule: \"true\"\n    sql: \"select id from Decision where engagement_id = {{engagement.id}} and status = 'captured'\"\n    severity: warn\n");
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--rows", "--json", "--no-examples", "--dir"]).arg(&sp.0).output().unwrap();
+    let j: Json = serde_json::from_slice(&out.stdout).unwrap();
+    let w = coded(j["diagnostics"].as_array().unwrap(), "W143");
+    assert!(w.iter().any(|m| m.contains("DEC-SQL") && m.contains("1 row")), "{:?}", w);
+    let j = cli(&sp.0, &["check", "start_run", r#"engagement={"id":"E1","Question.blocks":[]}"#]);
+    assert_eq!(verdict_of(&j, "DEC-ROW"), (false, None), "{}", j);
+    let j = cli(&sp.0, &["check", "start_run", r#"engagement={"id":"E2","Question.blocks":[]}"#]);
+    assert_eq!(verdict_of(&j, "DEC-ROW"), (true, None), "{}", j);
+}
+

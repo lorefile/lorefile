@@ -174,11 +174,93 @@ pub fn reserved_hint(err: &str) -> String {
     }
 }
 
+/// The rule language's own shorthands (0.4.0), written out as plain CEL: `count(xs, x, P)` is
+/// `(xs).filter(x, P).size()`, `exists(xs, x, P)` is `(xs).exists(x, P)`, `all(xs, x, P)` is
+/// `(xs).all(x, P)`, and `duration("7d")` is `duration("168h")` (CEL knows hours, not days).
+pub fn sugar(text: &str) -> String {
+    let mut out = text.to_string();
+    // innermost first: a shorthand inside another is written out on the next pass
+    for _ in 0..16 {
+        match sugar_once(&out) {
+            Some(next) => out = next,
+            None => break,
+        }
+    }
+    days_to_hours(&out)
+}
+
+/// One `count(`, `exists(` or `all(` with three arguments, written out; `None` when there is none.
+fn sugar_once(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut hit: Option<(usize, usize, &str)> = None;
+    scan(s, |i, _| {
+        for name in ["count", "exists", "all"] {
+            let n = name.len();
+            if bytes[i..].starts_with(name.as_bytes()) && bytes.get(i + n) == Some(&b'(') {
+                let before = if i == 0 { b' ' } else { bytes[i - 1] };
+                if !(before.is_ascii_alphanumeric() || before == b'_' || before == b'.') {
+                    hit = Some((i, i + n, name));
+                    return true;
+                }
+            }
+        }
+        false
+    });
+    let (start, open, name) = hit?;
+    // the matching close bracket, and the commas at its own level
+    let inner_start = open + 1;
+    let mut depth = 0i32;
+    let mut close = None;
+    let mut commas = Vec::new();
+    scan(&s[open..], |i, d| {
+        let c = bytes[open + i];
+        if c == b'(' && d == 0 && i == 0 {
+            depth = 1;
+            return false;
+        }
+        if depth == 1 && d == 1 && c == b',' {
+            commas.push(open + i);
+        }
+        // `scan` gives a closing bracket the depth outside it
+        if c == b')' && d == 0 && i > 0 {
+            close = Some(open + i);
+            return true;
+        }
+        false
+    });
+    let close = close?;
+    if commas.len() != 2 {
+        return None;
+    }
+    let a = s[inner_start..commas[0]].trim();
+    let x = s[commas[0] + 1..commas[1]].trim();
+    let p = s[commas[1] + 1..close].trim();
+    let body = match name {
+        "count" => format!("({}).filter({}, {}).size()", a, x, p),
+        "exists" => format!("({}).exists({}, {})", a, x, p),
+        _ => format!("({}).all({}, {})", a, x, p),
+    };
+    Some(format!("{}{}{}", &s[..start], body, &s[close + 1..]))
+}
+
+/// `duration("7d")` → `duration("168h")`, `duration("1.5d")` → `duration("36h")`.
+fn days_to_hours(s: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r#"duration\(\s*(["'])(\d+(?:\.\d+)?)d(["'])\s*\)"#).unwrap());
+    re.replace_all(s, |c: &regex::Captures| {
+        let days: f64 = c[2].parse().unwrap_or(0.0);
+        let hours = days * 24.0;
+        let h = if hours.fract() == 0.0 { format!("{}", hours as i64) } else { format!("{}", hours) };
+        format!("duration({}{}h{})", &c[1], h, &c[3])
+    })
+    .to_string()
+}
+
 pub fn compile(rule: &str) -> Result<Program, String> {
     if let Some(why) = too_big(rule) {
         return Err(why);
     }
-    let text = desugar(rule);
+    let text = sugar(&desugar(rule));
     // each `implies` is spelled out in brackets: `a implies b implies c` is `!(a) || (!(b) || (c))`
     let d = bracket_depth(&text);
     if d > MAX_RULE_DEPTH {
@@ -188,10 +270,12 @@ pub fn compile(rule: &str) -> Result<Program, String> {
 }
 
 /// The functions and macros a rule may call: CEL's own, and Lorefile's arithmetic.
-pub const KNOWN_FUNCTIONS: [&str; 33] = [
+pub const KNOWN_FUNCTIONS: [&str; 38] = [
     "size", "contains", "startsWith", "endsWith", "matches", "string", "int", "uint", "double", "bytes", "bool", "type", "dyn",
     "timestamp", "duration", "getFullYear", "getMonth", "getDate", "getDayOfMonth", "getDayOfWeek", "getDayOfYear", "getHours", "getMinutes", "getSeconds", "getMilliseconds",
     "has", "all", "exists", "exists_one", "map", "filter", "max", "min",
+    // Lorefile's own (0.4.0): the clock in the space's time zone, two spans overlapping, one row's linked rows, a duration in days
+    "today", "now", "overlaps", "rows", "days",
 ];
 
 /// The functions a compiled rule calls that the rule language doesn't have (`now`, before 0.4.0
@@ -235,6 +319,47 @@ pub fn placeholders(v: &serde_yaml::Value) -> Vec<String> {
         }
     }
     walk(v, &mut out);
+    out
+}
+
+/// Every `rows(name, "Link")` a compiled rule calls, as (name, link); a call that is not that shape
+/// is `("", "")`, which `validate` says is wrong.
+pub fn rows_calls(p: &Program) -> Vec<(String, String)> {
+    use cel::common::ast::{EntryExpr, Expr, LiteralValue};
+    fn walk(e: &cel::IdedExpr, out: &mut Vec<(String, String)>) {
+        match &e.expr {
+            Expr::Call(c) => {
+                if c.func_name == "rows" && c.target.is_none() {
+                    match (c.args.first().map(|a| &a.expr), c.args.get(1).map(|a| &a.expr), c.args.len()) {
+                        (Some(Expr::Ident(n)), Some(Expr::Literal(LiteralValue::String(l))), 2) => out.push((n.clone(), l.to_string())),
+                        _ => out.push((String::new(), String::new())),
+                    }
+                }
+                if let Some(t) = &c.target {
+                    walk(t, out);
+                }
+                c.args.iter().for_each(|a| walk(a, out));
+            }
+            Expr::Select(s) => walk(&s.operand, out),
+            Expr::Comprehension(c) => {
+                for x in [&c.iter_range, &c.accu_init, &c.loop_cond, &c.loop_step, &c.result] {
+                    walk(x, out);
+                }
+            }
+            Expr::List(l) => l.elements.iter().for_each(|x| walk(x, out)),
+            Expr::Map(m) => {
+                for en in &m.entries {
+                    if let EntryExpr::MapEntry(me) = &en.expr {
+                        walk(&me.key, out);
+                        walk(&me.value, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(p.expression(), &mut out);
     out
 }
 
@@ -361,12 +486,140 @@ fn two(args: &[Value]) -> (Value, Value) {
 
 fn num_add(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
     let (a, b) = two(&args);
+    if let Some(v) = date_math(&a, &b, 1) {
+        return v;
+    }
     a + b
 }
 
 fn num_sub(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
     let (a, b) = two(&args);
+    if let Some(v) = date_math(&a, &b, -1) {
+        return v;
+    }
     a - b
+}
+
+// ---------------- the clock and dates (0.4.0) ----------------
+
+thread_local! {
+    /// The space's time zone for `today()` (`time_zone:` in ontology.yaml; UTC when it says none),
+    /// set by the check that is evaluating.
+    static ZONE: std::cell::Cell<Option<chrono_tz::Tz>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sets the time zone `today()` reads while a check evaluates its rules.
+pub fn set_zone(z: Option<chrono_tz::Tz>) {
+    ZONE.with(|c| c.set(z));
+}
+
+/// Now: the system clock, or `LOREFILE_NOW` (an RFC 3339 time) so a test or a what-if runs on a
+/// fixed day.
+pub fn clock_now() -> chrono::DateTime<chrono::Utc> {
+    std::env::var("LOREFILE_NOW").ok().and_then(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).ok()).map(|d| d.with_timezone(&chrono::Utc)).unwrap_or_else(chrono::Utc::now)
+}
+
+/// `today()`: the date in the space's time zone, as text a date field compares with (`2026-12-01`).
+fn fn_today(cel::extractors::Arguments(_args): cel::extractors::Arguments) -> cel::ResolveResult {
+    let now = clock_now();
+    let d = match ZONE.with(|c| c.get()) {
+        Some(z) => now.with_timezone(&z).date_naive(),
+        None => now.date_naive(),
+    };
+    Ok(Value::String(Arc::new(d.format("%Y-%m-%d").to_string())))
+}
+
+/// `now()`: the instant, in UTC, as text a datetime field compares with (`2026-12-01T13:45:00Z`).
+fn fn_now(cel::extractors::Arguments(_args): cel::extractors::Arguments) -> cel::ResolveResult {
+    Ok(Value::String(Arc::new(clock_now().format("%Y-%m-%dT%H:%M:%SZ").to_string())))
+}
+
+/// A date (`2026-11-20`, midnight in the space's zone) or a datetime (RFC 3339, or without a zone,
+/// read as UTC) as an instant; a timestamp as it is.
+fn as_instant(v: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    match v {
+        Value::Timestamp(t) => Some(t.with_timezone(&chrono::Utc)),
+        Value::String(s) => {
+            let s = s.trim();
+            if let Ok(d) = chrono::DateTime::parse_from_rfc3339(s) {
+                return Some(d.with_timezone(&chrono::Utc));
+            }
+            if let Ok(d) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f").or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f")) {
+                return Some(d.and_utc());
+            }
+            let day = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?;
+            let midnight = day.and_hms_opt(0, 0, 0)?;
+            Some(match ZONE.with(|c| c.get()) {
+                Some(z) => midnight.and_local_timezone(z).earliest().map(|t| t.with_timezone(&chrono::Utc)).unwrap_or_else(|| midnight.and_utc()),
+                None => midnight.and_utc(),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn is_date_only(v: &Value) -> bool {
+    matches!(v, Value::String(s) if chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").is_ok())
+}
+
+/// Arithmetic on dates written as text: two dates (or datetimes) subtract to a duration
+/// (`today() - asked_on > duration("5d")`), and a date plus or minus a duration is a date
+/// (`trial_started_on + duration("30d")`), a datetime one a datetime. `None` when neither side is
+/// one, so numbers and CEL's own durations and timestamps add as before.
+fn date_math(a: &Value, b: &Value, sign: i32) -> Option<cel::ResolveResult> {
+    let as_text = |v: &Value| matches!(v, Value::String(_));
+    match (a, b) {
+        (x, y) if sign < 0 && (as_text(x) || as_text(y)) && !matches!(y, Value::Duration(_)) => {
+            let (ta, tb) = (as_instant(x)?, as_instant(y)?);
+            Some(Ok(Value::Duration(ta - tb)))
+        }
+        (x, Value::Duration(d)) if as_text(x) => {
+            let t = as_instant(x)?;
+            let moved = if sign > 0 { t + *d } else { t - *d };
+            Some(Ok(Value::String(Arc::new(if is_date_only(x) {
+                match ZONE.with(|c| c.get()) {
+                    Some(z) => moved.with_timezone(&z).date_naive().format("%Y-%m-%d").to_string(),
+                    None => moved.date_naive().format("%Y-%m-%d").to_string(),
+                }
+            } else {
+                moved.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+            }))))
+        }
+        _ => None,
+    }
+}
+
+/// `days(d)`: a duration in whole days, so `days(today() - asked_on) > 5` reads as it says.
+fn fn_days(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    match args.first() {
+        Some(Value::Duration(d)) => Ok(Value::Int(d.num_days())),
+        Some(other) => Err(cel::ExecutionError::function_error("days", format!("needs a duration (today() - a date), not {:?}", other))),
+        None => Err(cel::ExecutionError::function_error("days", "needs a duration")),
+    }
+}
+
+/// `overlaps(a_start, a_end, b_start, b_end)`: whether two spans of dates or datetimes share any
+/// moment. An empty or null end is still going; an empty start is from always.
+fn fn_overlaps(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    if args.len() != 4 {
+        return Err(cel::ExecutionError::function_error("overlaps", "takes four dates: a_start, a_end, b_start, b_end"));
+    }
+    let open = |v: &Value| matches!(v, Value::Null) || matches!(v, Value::String(s) if s.trim().is_empty());
+    let at = |v: &Value, what: &str| -> Result<Option<chrono::DateTime<chrono::Utc>>, cel::ExecutionError> {
+        if open(v) {
+            return Ok(None);
+        }
+        as_instant(v).map(Some).ok_or_else(|| cel::ExecutionError::function_error("overlaps", format!("{} is not a date or a datetime", what)))
+    };
+    let (a0, a1, b0, b1) = (at(&args[0], "a_start")?, at(&args[1], "a_end")?, at(&args[2], "b_start")?, at(&args[3], "b_end")?);
+    // a span that ends on a date runs to the end of that day
+    let end = |v: &Value, t: Option<chrono::DateTime<chrono::Utc>>| t.map(|x| if is_date_only(v) { x + chrono::Duration::days(1) } else { x });
+    let (a1, b1) = (end(&args[1], a1), end(&args[3], b1));
+    let starts_before_other_ends = |s: Option<chrono::DateTime<chrono::Utc>>, e: Option<chrono::DateTime<chrono::Utc>>| match (s, e) {
+        (Some(s), Some(e)) => s < e,
+        _ => true,
+    };
+    Ok(Value::Bool(starts_before_other_ends(a0, b1) && starts_before_other_ends(b0, a1)))
 }
 
 fn num_mul(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
@@ -442,7 +695,13 @@ fn numeric(e: &cel::IdedExpr, accus: &mut Vec<String>) -> cel::IdedExpr {
 }
 
 /// Evaluate a compiled rule with the given variables. Ok(true) means the rule holds.
+#[cfg(test)]
 pub fn eval(program: &Program, vars: &IndexMap<String, Json>) -> Result<bool, String> {
+    eval_expr(program.expression(), vars)
+}
+
+/// `eval` of an expression (a rule with its `rows(…)` already replaced by their lists).
+pub fn eval_expr(e: &cel::IdedExpr, vars: &IndexMap<String, Json>) -> Result<bool, String> {
     let mut ctx = Context::default();
     for (k, v) in vars {
         ctx.add_variable_from_value(k.clone(), json_to_cel(v));
@@ -451,7 +710,11 @@ pub fn eval(program: &Program, vars: &IndexMap<String, Json>) -> Result<bool, St
     let _ = ctx.add_function(NUMERIC[1].1, num_sub);
     let _ = ctx.add_function(NUMERIC[2].1, num_mul);
     let _ = ctx.add_function(NUMERIC[3].1, num_div);
-    let expr = numeric(program.expression(), &mut Vec::new());
+    let _ = ctx.add_function("today", fn_today);
+    let _ = ctx.add_function("now", fn_now);
+    let _ = ctx.add_function("overlaps", fn_overlaps);
+    let _ = ctx.add_function("days", fn_days);
+    let expr = numeric(e, &mut Vec::new());
     match ctx.resolve(&expr) {
         Ok(Value::Bool(b)) => Ok(b),
         Ok(other) => Err(format!("rule returned {:?}, expected true/false", other)),
@@ -810,9 +1073,23 @@ fn linked(ont: &Ontology, data: &DataLayer, rel: &crate::ontology::Relationship,
     if !f.resolved || !t.resolved || f.key.is_empty() || t.key.is_empty() {
         return Linked::NotLookedUp;
     }
+    link_holds(ont, data, rel, (&f.record, &f.key), (&t.record, &t.key))
+}
+
+/// `linked` on two rows and their keys (the link's start, then its end).
+fn link_holds(ont: &Ontology, data: &DataLayer, rel: &crate::ontology::Relationship, f: (&Record, &String), t: (&Record, &String)) -> Linked {
+    #[derive(Clone, Copy)]
+    struct End<'a> {
+        record: &'a Record,
+        key: &'a String,
+    }
+    let (f, t) = (End { record: f.0, key: f.1 }, End { record: t.0, key: t.1 });
+    if f.key.is_empty() || t.key.is_empty() {
+        return Linked::NotLookedUp;
+    }
     let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
     if let Some(src) = &rel.source {
-        return match data.link_pair(rel, &f.key, &t.key) {
+        return match data.link_pair(rel, f.key, t.key) {
             Some(true) => Linked::Yes,
             Some(false) => Linked::No(format!("no row of `{}` has {} and {}", src.table, f.key, t.key)),
             None => Linked::NotLookedUp,
@@ -823,20 +1100,20 @@ fn linked(ont: &Ontology, data: &DataLayer, rel: &crate::ontology::Relationship,
         let Some((holder, other)) = via_holder(ont, rel, via).map(|on_from| if on_from { (f, t) } else { (t, f) }) else { return Linked::NotLookedUp };
         let found = holder.record.iter().find(|(k, _)| k.eq_ignore_ascii_case(via)).map(|(_, v)| v);
         return match found.and_then(key_text) {
-            Some(v) if same(&v, &other.key) => Linked::Yes,
+            Some(v) if same(&v, other.key) => Linked::Yes,
             Some(v) => Linked::No(format!("{}'s {} is {}", holder.key, via, v)),
             None => Linked::NotLookedUp,
         };
     }
     // no table and no `via:`: one row names the other by the other's key, never by its own
     let key_field = |ty: &str| ont.type_(ty).and_then(|x| x.key_property());
-    for (holder, other, holder_ty, other_ty) in [(f, t, &rel.from, &rel.to), (t, f, &rel.to, &rel.from)] {
+    for (holder, other, holder_ty, other_ty) in [(&f, &t, &rel.from, &rel.to), (&t, &f, &rel.to, &rel.from)] {
         let Some(kf) = key_field(other_ty) else { continue };
         if key_field(holder_ty).map(|own| own.eq_ignore_ascii_case(&kf)).unwrap_or(false) {
             continue;
         }
         let Some(v) = holder.record.get(&kf).and_then(key_text) else { continue };
-        return if same(&v, &other.key) { Linked::Yes } else { Linked::No(format!("{}'s {} is {}", holder.key, kf, v)) };
+        return if same(&v, other.key) { Linked::Yes } else { Linked::No(format!("{}'s {} is {}", holder.key, kf, v)) };
     }
     Linked::NotLookedUp
 }
@@ -851,6 +1128,163 @@ pub fn via_holder(ont: &Ontology, rel: &crate::ontology::Relationship, via: &str
         Some(false)
     } else {
         None
+    }
+}
+
+/// A guardrail's `sql:` run through the SQL door with `{{name.field}}` filled from the rows this
+/// evaluation binds (each as an SQL literal): holds when it returns no row.
+pub fn sql_holds(data: &DataLayer, sql: &str, vars: &IndexMap<String, Json>) -> Result<bool, String> {
+    let filled = fill_sql(sql, vars)?;
+    match data.query(&filled, 5) {
+        Ok(r) => Ok(r.rows.is_empty()),
+        Err(e) => Err(format!("its `sql:` could not run here ({}); the rows it reads must be readable here (csv, parquet or duckdb in the space)", e)),
+    }
+}
+
+/// `{{name.field}}` in a guardrail's SQL replaced by that value as an SQL literal ('text' with
+/// quotes doubled, numbers and booleans as they are, NULL); a name the rule doesn't bind is an error.
+pub fn fill_sql(sql: &str, vars: &IndexMap<String, Json>) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = sql;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        let j = after.find("}}").ok_or("a `{{` in the guardrail's sql: is never closed")?;
+        let name = after[..j].trim();
+        let v = match name.split_once('.') {
+            Some((head, field)) => vars.get(head).and_then(|r| r.get(field)).cloned(),
+            None => vars.get(name).cloned(),
+        };
+        let lit = match v {
+            None => return Err(format!("its `sql:` names `{{{{{}}}}}`, which this check binds to no value", name)),
+            Some(Json::Null) => "NULL".to_string(),
+            Some(Json::Bool(b)) => b.to_string().to_uppercase(),
+            Some(Json::Number(n)) => n.to_string(),
+            Some(Json::String(s)) => format!("'{}'", s.replace('\'', "''")),
+            Some(other) => format!("'{}'", other.to_string().replace('\'', "''")),
+        };
+        out.push_str(&lit);
+        rest = &after[j + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// The rows `rows(x, "Link")` names, for one row `x` of entity `ty`: the rows at the link's other
+/// end (the start's rows that point at `x` when `x` is at its end, the end's rows `x` points at
+/// otherwise). A list passed inline in `x`'s row under the link's name is taken as it is; else
+/// they are read here and matched by the link (its table, its `via:`, or the key a row names).
+/// An error in words when they can't be read here, or the link can't tell.
+fn linked_rows(ont: &Ontology, data: &DataLayer, link: &str, ty: &str, rec: &Record) -> Result<Vec<Json>, String> {
+    let rels = ont.relationship(link);
+    let at_end: Vec<&crate::ontology::Relationship> = rels.iter().copied().filter(|r| ont.is_a(ty, &r.to)).collect();
+    let at_start: Vec<&crate::ontology::Relationship> = rels.iter().copied().filter(|r| ont.is_a(ty, &r.from)).collect();
+    let (rel, incoming) = match (at_end.first(), at_start.first()) {
+        (Some(r), _) => (*r, true),
+        (None, Some(r)) => (*r, false),
+        _ if rels.is_empty() => return Err(format!("there is no link `{}`", link)),
+        _ => return Err(format!("`{}` is a link of {} → {}, and this row is {}", link, rels[0].from, rels[0].to, crate::ontology::a_an(ty))),
+    };
+    // passed inline: a list under the link's name, qualified or bare
+    for k in [rel.qualified(), rel.name.clone(), link.to_string()] {
+        if let Some(Json::Array(a)) = rec.iter().find(|(x, _)| x.eq_ignore_ascii_case(&k)).map(|(_, v)| v) {
+            return Ok(a.clone());
+        }
+    }
+    let other = if incoming { &rel.from } else { &rel.to };
+    let Some(ot) = ont.type_(other) else { return Err(format!("{} is not an entity here", other)) };
+    let pass = format!("pass them as a list in the row, under \"{}\"", rel.qualified());
+    if !data.is_local(ot) {
+        return Err(format!("needs the {} rows linked by `{}`, which are not readable here: {}", ot.name, rel.qualified(), pass));
+    }
+    let rows = data.instances(&ot.name).map_err(|e| format!("could not read {} rows ({}): {}", ot.name, e, pass))?;
+    let this_t = ont.type_(ty);
+    let key_of_rec = |r: &Record, t: Option<&TypeDef>| t.map(|t| key_of(r, t)).unwrap_or_default();
+    let this_key = key_of_rec(rec, this_t);
+    let mut out = Vec::new();
+    for r in &rows {
+        let other_key = key_of_rec(r, Some(ot));
+        let verdict = if incoming { link_holds(ont, data, rel, (r, &other_key), (rec, &this_key)) } else { link_holds(ont, data, rel, (rec, &this_key), (r, &other_key)) };
+        match verdict {
+            Linked::Yes => out.push(Json::Object(r.iter().map(|(k, v)| (k.clone(), v.clone())).collect())),
+            Linked::No(_) => {}
+            Linked::NotLookedUp => return Err(format!("can't tell which {} rows `{}` links to this one: say `via: <field>` on the link, or {}", ot.name, rel.qualified(), pass)),
+        }
+    }
+    Ok(out)
+}
+
+/// A rule's `rows(x, "Link")` calls, each replaced by a variable holding that list for this
+/// evaluation. `x` must be a name the rule binds to a row (an input, `self`, a link's end).
+/// Returns the expression to evaluate, or why a list could not be had.
+fn with_rows(ont: &Ontology, data: &DataLayer, e: &cel::IdedExpr, vars: &mut IndexMap<String, Json>, types: &HashMap<String, String>) -> Result<cel::IdedExpr, String> {
+    use cel::common::ast::{Expr, LiteralValue};
+    let mut out = e.clone();
+    let mut problem: Option<String> = None;
+    let mut n = 0usize;
+    fn walk(x: &mut cel::IdedExpr, f: &mut dyn FnMut(&mut cel::IdedExpr) -> bool) {
+        if f(x) {
+            return;
+        }
+        match &mut x.expr {
+            Expr::Call(c) => {
+                if let Some(t) = &mut c.target {
+                    walk(t, f);
+                }
+                for a in c.args.iter_mut() {
+                    walk(a, f);
+                }
+            }
+            Expr::Select(s) => walk(&mut s.operand, f),
+            Expr::Comprehension(c) => {
+                walk(&mut c.iter_range, f);
+                walk(&mut c.accu_init, f);
+                walk(&mut c.loop_cond, f);
+                walk(&mut c.loop_step, f);
+                walk(&mut c.result, f);
+            }
+            Expr::List(l) => l.elements.iter_mut().for_each(|y| walk(y, f)),
+            Expr::Map(m) => {
+                for en in m.entries.iter_mut() {
+                    if let cel::common::ast::EntryExpr::MapEntry(me) = &mut en.expr {
+                        walk(&mut me.key, f);
+                        walk(&mut me.value, f);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(&mut out, &mut |x| {
+        let Expr::Call(c) = &x.expr else { return false };
+        if c.func_name != "rows" || c.target.is_some() {
+            return false;
+        }
+        let (Some(Expr::Ident(name)), Some(Expr::Literal(LiteralValue::String(link)))) = (c.args.first().map(|a| &a.expr), c.args.get(1).map(|a| &a.expr)) else {
+            problem.get_or_insert_with(|| "rows() takes a row's name and a link in quotes: rows(order, \"Refund.for_order\")".into());
+            return true;
+        };
+        let (Some(ty), Some(Json::Object(row))) = (types.get(name), vars.get(name)) else {
+            problem.get_or_insert_with(|| format!("rows() reads the links of a row the rule names (an input, `self`); `{}` is not one", name));
+            return true;
+        };
+        let rec: Record = row.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        match linked_rows(ont, data, link, ty, &rec) {
+            Ok(list) => {
+                let var = format!("__rows_{}", n);
+                n += 1;
+                vars.insert(var.clone(), Json::Array(list));
+                x.expr = Expr::Ident(var);
+            }
+            Err(e) => {
+                problem.get_or_insert(e);
+            }
+        }
+        true
+    });
+    match problem {
+        Some(p) => Err(p),
+        None => Ok(out),
     }
 }
 
@@ -995,12 +1429,48 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
             bindings.push((recs.keys().cloned().collect(), vars));
         }
 
-        for (bound_to, vars) in bindings {
+        for (bound_to, mut vars) in bindings {
             let labels: Vec<String> = bound_to
                 .iter()
                 .map(|b| recs.get(b).map(|ri| format!("{}={}", b, if ri.key.is_empty() { "?".into() } else { ri.key.clone() })).unwrap_or(b.clone()))
                 .collect();
-            match eval(&program, &vars) {
+            // the entity each name this evaluation binds stands for: what `rows(x, "Link")` needs
+            let mut types: HashMap<String, String> = HashMap::new();
+            for (name, ri) in &recs {
+                types.insert(name.clone(), ri.checked_as.first().cloned().unwrap_or(ri.type_name.clone()));
+            }
+            if let [only] = bound_to.as_slice() {
+                if let Some(ri) = recs.get(only) {
+                    let ty = ri.checked_as.first().cloned().unwrap_or(ri.type_name.clone());
+                    for n in ont.self_and_ancestors(&ty) {
+                        types.insert(snake(&n), ty.clone());
+                    }
+                    types.insert("self".into(), ty.clone());
+                }
+            }
+            if let [f, t] = bound_to.as_slice() {
+                for (end, input) in [("from", f), ("to", t)] {
+                    if let Some(ri) = recs.get(input) {
+                        types.insert(end.into(), ri.type_name.clone());
+                        types.insert(snake(&ri.type_name), ri.type_name.clone());
+                    }
+                }
+            }
+            let expr = match with_rows(ont, data, program.expression(), &mut vars, &types) {
+                Ok(e) => e,
+                Err(why) => {
+                    results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(why), grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None });
+                    continue;
+                }
+            };
+            // a guardrail's `sql:` about this check's rows (it names `{{input.field}}`): a query over the
+            // rows read here that returns the rows that break it; it holds when none come back, after
+            // the rule itself holds. A whole-table query is `validate --rows`'s, never every action's.
+            let outcome = match (eval_expr(&expr, &vars), c.sql.as_deref().map(str::trim).filter(|q| q.contains("{{"))) {
+                (Ok(true), Some(q)) => sql_holds(data, q, &vars),
+                (other, _) => other,
+            };
+            match outcome {
                 Ok(true) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: true, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("holds for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None }),
                 Ok(false) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("violated for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None }),
                 Err(e) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None }),
@@ -1126,6 +1596,8 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     })?;
     let mut notes = Vec::new();
     let mut read = Vec::new();
+    // `today()` reads the space's own time zone (format 4)
+    set_zone(ont.manifest.time_zone.as_deref().and_then(|z| z.trim().parse::<chrono_tz::Tz>().ok()));
     let inputs = resolve_inputs(ont, data, action, raw, kinds, &mut notes, &mut read)?;
     let plan = ont.check_plan(action);
     let mut results = evaluate_all(ont, data, action, &plan, &inputs, &mut notes);
@@ -1306,6 +1778,18 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shorthands_are_written_out_as_plain_cel() {
+        assert_eq!(sugar(r#"count(rows(e, "D.for_e"), d, d.ok) == 0"#), r#"(rows(e, "D.for_e")).filter(d, d.ok).size() == 0"#);
+        assert_eq!(sugar(r#"exists(xs, x, x.a == "count(1, 2, 3)")"#), r#"(xs).exists(x, x.a == "count(1, 2, 3)")"#);
+        assert_eq!(sugar("all(xs, x, count(x.ys, y, y > 1) > 0)"), "(xs).all(x, (x.ys).filter(y, y > 1).size() > 0)");
+        assert_eq!(sugar(r#"d < duration("7d") && e > duration('1.5d')"#), r#"d < duration("168h") && e > duration('36h')"#);
+        // a member call and a name that ends in the word are left alone
+        assert_eq!(sugar("xs.all(x, x > 0) && recount(a, b, c)"), "xs.all(x, x > 0) && recount(a, b, c)");
+        let p = compile(r#"count([1, 2, 3], n, n > 1) == 2 && exists([1], n, n == 1) && all([2, 4], n, n % 2 == 0)"#).unwrap();
+        assert_eq!(eval(&p, &IndexMap::new()), Ok(true));
+    }
+
     use super::*;
 
     #[test]

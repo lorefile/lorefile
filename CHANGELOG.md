@@ -32,6 +32,12 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - **`does:` on an action**: one function, or `[{when, function, with}]` when it depends on the inputs. `with:` fills a function input from `{{input.field}}`. `validate` refuses a `does:` whose function doesn't exist or whose inputs can't be filled (E031, E032), and warns when the function writes back an entity the action doesn't take (W140). `describe(action)` returns each function's contract. Lorefile still never calls it.
 - **Functions**: `writes_back` as a list, `runs.steps` for several calls, `auth: session_only | api_key | oauth | none`, and `{{input.field}}` in arguments, checked (W141). Ops: `set_does`, and `add_action` / `add_function` take the new fields.
 
+### Rules that count, check existence and know today
+
+- **`rows(x, "Link")`** in a rule is one row's linked rows (an engagement's decisions), read here or passed in the row as a list under the link's name; `count(xs, x, P)`, `exists(xs, x, P)` and `all(xs, x, P)` count and test them. Rows that can't be read here are asked for in words, and the answer is `unknown`. W104 for a `rows()` that names no link or no row.
+- **`today()` and `now()`**, in the time zone `ontology.yaml` names (`time_zone: America/New_York`; W142 for a name that isn't one), with date arithmetic on dates written as text (`today() - asked_on > duration("5d")`, `duration("7d")` allowed), `days()` and `overlaps(a_start, a_end, b_start, b_end)`. `LOREFILE_NOW` fixes the clock for tests.
+- **A guardrail's `sql:` runs**: in a check when it names that check's rows (`{{input.field}}`, filled in), and every whole-table one with `lorefile validate --rows` (W143 for rows that break it).
+
 ## 0.3.3 (2026-12-01, merged to `main`, not published: it ships inside 0.3.4)
 
 - **The entity page opens on About**, where its numbers, rules, actions and words meet ([README](README.md#the-page-screen-by-screen)): where it sits and where its rows live, its fields and links in one line each, the metrics that count it, the guardrails on it, its parents and its links (each with its verb) and the conditions for one step on the actions that take it, each action with what it takes, how many rules stop it or warn, who signs off and Try it, the words people use for it, and the proposals waiting that touch it. Every row opens the thing's own page; `describe` and `list(kind="word", about=…)` give agents the same. The Guardrails tab is gone (its rows are on About); Notes keeps the area, owner, source and IRI.

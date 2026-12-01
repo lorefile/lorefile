@@ -384,6 +384,15 @@ fn field_words(p: &Property) -> String {
     format!("is {}", field_kind_words(p))
 }
 
+/// A JSON value as words: text as it is, anything else as written.
+pub(crate) fn yaml_words_json(v: &Json) -> String {
+    match v {
+        Json::String(s) => s.clone(),
+        Json::Null => "null".into(),
+        other => other.to_string(),
+    }
+}
+
 pub(crate) fn yaml_words(v: &Yaml) -> String {
     match v {
         Yaml::String(s) => s.clone(),
@@ -1083,6 +1092,9 @@ impl Ontology {
         let mut out = Vec::new();
         if self.relationships.iter().any(|r| r.via.is_some()) {
             out.push("a link's `via:`");
+        }
+        if self.manifest.time_zone.is_some() {
+            out.push("`time_zone:`");
         }
         if !crate::decisions::all(self).iter().all(|r| r.on == "skip" || r.on == "waiver") {
             out.push("`decided:`");
