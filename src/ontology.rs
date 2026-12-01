@@ -1094,8 +1094,8 @@ impl Ontology {
         out
     }
 
-    /// What this space uses that format 4 brought (Lorefile 0.4.0), in words; empty when nothing.
-    /// Lorefile 0.3.x refuses each as an unknown key, so the space says `format: 4` and an older
+    /// What this space uses that format 4 brought (Lorefile 0.3.4), in words; empty when nothing.
+    /// Lorefile 0.3.3 and earlier refuse each as an unknown key, so the space says `format: 4` and an older
     /// binary asks to be upgraded instead.
     pub fn format_4_uses(&self) -> Vec<&'static str> {
         let mut out = Vec::new();

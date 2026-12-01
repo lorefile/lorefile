@@ -682,7 +682,7 @@ pub struct SourceDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<String>,
     /// Whether the system exists yet: `live` (absent is live), `planned` (decided, being built) or
-    /// `proposed` (an idea). Every binding on a source that isn't live says so (0.4.0 item 12). Not
+    /// `proposed` (an idea). Every binding on a source that isn't live says so (0.3.4 item 12). Not
     /// a format change: an older Lorefile reads it as a plain setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,

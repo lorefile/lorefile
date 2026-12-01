@@ -1,4 +1,4 @@
-//! Lorefile 0.4.0, end to end with the real binary: what a check decides about links (B1), what a
+//! Lorefile 0.3.4, end to end with the real binary: what a check decides about links (B1), what a
 //! row that leaves a field out reads (B2), and the format-4 additions. Every space here is a
 //! made-up business written for the test.
 

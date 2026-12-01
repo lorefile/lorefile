@@ -1,6 +1,6 @@
-//! What format 4 (Lorefile 0.4.0) added, found in a file's YAML text: a save that brings in the
-//! first of them writes `format: 4` into `ontology.yaml` in the same commit, so Lorefile 0.3
-//! refuses the space in words instead of stopping at an unknown key.
+//! What format 4 (Lorefile 0.3.4) added, found in a file's YAML text: a save that brings in the
+//! first of them writes `format: 4` into `ontology.yaml` in the same commit, so Lorefile 0.3.3
+//! and earlier refuse the space in words instead of stopping at an unknown key.
 
 use serde_yaml::Value as Yaml;
 

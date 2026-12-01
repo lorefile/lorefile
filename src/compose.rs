@@ -1,4 +1,4 @@
-//! A space built on a shared base (format 4, 0.4.0 item 3). `uses:` in `ontology.yaml` loads
+//! A space built on a shared base (format 4, 0.3.4 item 3). `uses:` in `ontology.yaml` loads
 //! shipped packs and other spaces into this one, each under a `prefix:` when asked (`Campaign`
 //! becomes `MetaCampaign`, `pause_campaign` `meta_pause_campaign`, the word "ROAS" "Meta ROAS"), and
 //! `params:` fills `{{name}}` wherever the files say it. Nothing is copied: the used files are read

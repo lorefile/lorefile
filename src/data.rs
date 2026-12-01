@@ -592,7 +592,7 @@ impl<'a> DataLayer<'a> {
     }
 
     /// The rows written in the entity's own `instances:`. A field it declares that a row leaves
-    /// out reads as null, as a file's missing column does (0.4.0, B2): one area adding a field to
+    /// out reads as null, as a file's missing column does (0.3.4, B2): one area adding a field to
     /// another's entity breaks none of its rows. A check whose rule reads one says so.
     fn inline_rows(t: &TypeDef) -> Vec<Record> {
         t.instances

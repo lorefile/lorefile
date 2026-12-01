@@ -1,4 +1,4 @@
-//! Decisions (format 4, 0.4.0 item 1): who decided a definition, when and where, kept as
+//! Decisions (format 4, 0.3.4 item 1): who decided a definition, when and where, kept as
 //! structure on the definition itself. This module gathers every decision in a space, one row
 //! each, for `list(kind="decision")`, the SQL `decisions` table, People's counts and the review
 //! board, and checks them (W139). Lorefile keeps a pointer and our words, never the thread.
@@ -305,7 +305,7 @@ fn carry(old: &Yaml, new: &mut serde_yaml::Mapping) -> usize {
 }
 
 /// An agent's whole new text of a file, with every decision the old text had that the new one
-/// left out put back (0.4.0 item 1: decisions are kept through every rewrite). Only the items
+/// left out put back (0.3.4 item 1: decisions are kept through every rewrite). Only the items
 /// that lost one are written again. Returns the text and how many it put back.
 pub fn keep(old_text: &str, new_text: &str, file: &str) -> (String, usize) {
     let (Ok(old), Ok(new)) = (serde_yaml::from_str::<Yaml>(old_text), serde_yaml::from_str::<Yaml>(new_text)) else { return (new_text.to_string(), 0) };
