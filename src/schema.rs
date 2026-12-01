@@ -45,6 +45,21 @@ pub struct Manifest {
     /// declares one as `{ description, values, default }`; a space using it fills it with a value.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub params: IndexMap<String, Yaml>,
+    /// The used definitions this space overrides on purpose, each with the fingerprint of the
+    /// base's version it was written against (format 4): `validate` says when the base changes
+    /// underneath (W151) instead of warning about the override itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<OverrideNote>,
+}
+
+/// One override a space records: what it overrides and the base version it read (`base:`, the
+/// fingerprint `validate` gives).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverrideNote {
+    pub kind: String,
+    pub name: String,
+    pub base: String,
 }
 
 /// One base a space uses: a shipped `pack:` or a `space:` beside it, and a prefix for its names.

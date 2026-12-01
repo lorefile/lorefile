@@ -47,6 +47,13 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - `resolved: elsewhere` on a link: no field here names the other end, so a check never reads two rows as "not linked" and W135 stops asking for `via:`.
 - E035 and W149 say what a binding can't do or does doubtfully. Turtle now carries a link's `via:`, `resolved:` and decisions, and an entity's copies (a link's `via:` was lost before).
 
+### Other spaces, overrides and a metric's value
+
+- `defined("acme:metric:revenue")` and `accepted(…)` in a rule: whether a space beside this one on the server defines it, and whether a person accepted it there; the reference may be a field's value (`engagement.client_space + ":metric:contribution_margin"`). `validate` checks a written one (W150).
+- `metric("managed_starts") >= 10`: a rule reads a metric's value the agent passes with the check (`metrics: {…}` on MCP `validate`, `--metric name=value` on the CLI). Lorefile never computes it; without it the rule says which value to pass.
+- An override of a used definition is recorded with the base version's fingerprint (`overrides: [{ kind, name, base }]` in ontology.yaml); `validate` then says when the base changes underneath (W151) instead of warning about the override.
+- The space's `time_zone:` now travels through Ossie and Turtle (it was left behind, so an imported space read `today()` in UTC).
+
 ### Rules that count, check existence and know today
 
 - **`rows(x, "Link")`** in a rule is one row's linked rows (an engagement's decisions), read here or passed in the row as a list under the link's name; `count(xs, x, P)`, `exists(xs, x, P)` and `all(xs, x, P)` count and test them. Rows that can't be read here are asked for in words, and the answer is `unknown`. W104 for a `rows()` that names no link or no row.

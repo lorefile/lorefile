@@ -484,6 +484,10 @@ pub fn export(ont: &Ontology) -> Graph {
         b.add(v(SH, "declare"), Obj::Node(vec![(v(SH, "prefix"), lit(p)), (v(SH, "namespace"), any_uri(base))]));
     }
     b.add(v(LF, "formatVersion"), int(export_format(ont)));
+    // the zone `today()` reads (format 4)
+    if let Some(z) = &ont.manifest.time_zone {
+        b.add(v(LF, "timeZone"), lit(z));
+    }
     blocks.push(b);
 
     // ---- domains: one SKOS concept scheme each
@@ -2856,6 +2860,9 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             m["namespace"] = json!(n);
         }
         m["prefixes"] = json!(manifest_prefixes);
+        if let Some(z) = onto.as_ref().and_then(|o| g.text(o, &v(LF, "timeZone"))) {
+            m["time_zone"] = json!(z);
+        }
         // kinds are format 2, sub-areas, field sets, samples and shared logic files 3: an older
         // Lorefile refuses the space plainly instead of misreading it
         let logic_shared = {

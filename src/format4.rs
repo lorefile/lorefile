@@ -132,7 +132,7 @@ pub fn mark_imported(files: &mut [(String, String)]) {
 
 /// Does this file's text use something format 4 added?
 pub fn needs_4(file: &str, v: &Yaml) -> bool {
-    if file == "ontology.yaml" && (has(v, "time_zone") || has(v, "uses") || has(v, "params")) {
+    if file == "ontology.yaml" && (has(v, "time_zone") || has(v, "uses") || has(v, "params") || has(v, "overrides")) {
         return true;
     }
     if items(v, "type", "types").into_iter().any(type_needs_4) {
