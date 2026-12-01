@@ -11,17 +11,17 @@ terms:
     means: CrmPipelineStage
     description: The stage a lost deal ends in; needs a lost reason.
   - term: bookings
-    means: CrmDeal
-    description: Won deals by close time (crm_bookings); agreed, not billed.
+    means: crm_bookings
+    description: Won deals by close time; agreed, not billed.
   - term: weighted pipeline
-    means: CrmDeal
-    description: Open amounts times their stages' default probabilities; quoted, not revenue.
+    means: crm_open_pipeline
+    description: Open amounts times their stages' default probabilities (the weighted variant); quoted, not revenue.
   - term: stage history
     means: CrmStageChange
     description: The moves of a deal between stages; only from when the CRM started keeping it.
   - term: win rate
-    means: CrmStageChange
-    description: Deals that reached closed won over deals that entered a stage; crm_stage_conversion.
+    means: crm_stage_conversion
+    description: Deals that reached closed won over deals that entered a stage, from stage history.
   - term: opportunity
     means: CrmDeal
   - term: lifecycle stage
