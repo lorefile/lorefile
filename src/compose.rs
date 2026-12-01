@@ -1,0 +1,671 @@
+//! A space built on a shared base (format 4, 0.4.0 item 3). `uses:` in `ontology.yaml` loads
+//! shipped packs and other spaces into this one, each under a `prefix:` when asked (`Campaign`
+//! becomes `MetaCampaign`, `pause_campaign` `meta_pause_campaign`, the word "ROAS" "Meta ROAS"), and
+//! `params:` fills `{{name}}` wherever the files say it. Nothing is copied: the used files are read
+//! where they are, every time. A definition this space writes under a used name overrides it, and
+//! the override is said (W147).
+
+use crate::loader::Raw;
+use crate::ontology::snake;
+use crate::schema::{Manifest, UseSpec};
+use indexmap::IndexMap;
+use serde_yaml::{Mapping, Value as Yaml};
+use std::path::Path;
+
+/// How deep `uses:` may go (a base that uses a base …).
+const MAX_DEPTH: usize = 4;
+
+/// One definition this space overrides: what kind, its name, and what it came from.
+#[derive(Debug, Clone)]
+pub struct Override {
+    pub kind: &'static str,
+    pub name: String,
+    pub from: String,
+    pub file: String,
+}
+
+/// The values `params:` gives: a scalar is a value; a mapping declares the param (`description`,
+/// `values`, `default`), and its `default` is the value until a space using it fills one.
+pub fn param_values(m: &Manifest) -> IndexMap<String, String> {
+    m.params
+        .iter()
+        .filter_map(|(k, v)| {
+            let val = match v {
+                Yaml::Mapping(mm) => mm.get(Yaml::String("value".into())).or_else(|| mm.get(Yaml::String("default".into()))).cloned(),
+                other => Some(other.clone()),
+            }?;
+            Some((k.clone(), crate::ontology::yaml_words(&val)))
+        })
+        .collect()
+}
+
+/// `text` with each `{{name}}` of a known param replaced by its value. Other `{{…}}` (a function's
+/// inputs, a guardrail's SQL) are left as they are.
+pub fn fill(text: &str, values: &IndexMap<String, String>) -> String {
+    if values.is_empty() || !text.contains("{{") {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        match after.find("}}") {
+            Some(j) => {
+                let name = after[..j].trim();
+                match values.get(name) {
+                    Some(v) => out.push_str(v),
+                    None => {
+                        out.push_str("{{");
+                        out.push_str(&after[..j]);
+                        out.push_str("}}");
+                    }
+                }
+                rest = &after[j + 2..];
+            }
+            None => {
+                out.push_str(&rest[i..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The files one `uses:` entry names, as (path inside it, text): a shipped pack by name, or a
+/// space beside this one (a folder in the same folder of spaces, or a path relative to it).
+fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>), String> {
+    match (u.pack.as_deref(), u.space.as_deref()) {
+        (Some(p), None) => {
+            let files = crate::spaces::pack_files(p.trim());
+            if files.is_empty() {
+                return Err(format!("`uses: {{pack: {}}}`: no pack of that name ships with this Lorefile (packs: {})", p, crate::spaces::pack_names().join(", ")));
+            }
+            Ok((format!("pack {}", p.trim()), files))
+        }
+        (None, Some(s)) => {
+            let s = s.trim();
+            if s.contains("..") || Path::new(s).is_absolute() {
+                return Err(format!("`uses: {{space: {}}}` names a space beside this one by its folder name", s));
+            }
+            let dir = root.parent().map(|p| p.join(s)).filter(|d| d.join("ontology.yaml").exists()).ok_or_else(|| format!("`uses: {{space: {}}}`: there is no space `{}` beside this one", s, s))?;
+            let mut files = Vec::new();
+            for e in walkdir::WalkDir::new(&dir).sort_by_file_name().into_iter().filter_entry(|e| {
+                let n = e.file_name().to_string_lossy();
+                !(n == "data" || n.starts_with('.') || n == "target")
+            }) {
+                let Ok(e) = e else { continue };
+                let p = e.path();
+                let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+                if !e.file_type().is_file() || !(ext == "yaml" || ext == "yml") {
+                    continue;
+                }
+                let rel = p.strip_prefix(&dir).unwrap_or(p).to_string_lossy().replace('\\', "/");
+                if rel == "trust.yaml" || rel == "people.yaml" {
+                    continue;
+                }
+                if let Ok(t) = std::fs::read_to_string(p) {
+                    files.push((rel, t));
+                }
+            }
+            Ok((format!("space {}", s), files))
+        }
+        _ => Err("each `uses:` entry names one `pack:` or one `space:`".into()),
+    }
+}
+
+/// The names a prefix renames, from a used base's files: entity → `PrefixEntity`, action, metric
+/// and function → `prefix_name`, word → `Prefix word`, area → `Prefix area`.
+#[derive(Default)]
+struct Renames {
+    types: IndexMap<String, String>,
+    snakes: IndexMap<String, String>,
+    named: IndexMap<String, String>,
+    terms: IndexMap<String, String>,
+    areas: IndexMap<String, String>,
+    /// Each link's name → the entity it starts at (renamed), so a rule on a bare link name stays
+    /// on this base's link once another base brings a link of the same name.
+    links: IndexMap<String, Vec<String>>,
+}
+
+impl Renames {
+    fn of(values: &[(String, Yaml)], prefix: &str) -> Renames {
+        let mut r = Renames::default();
+        let low = snake(prefix);
+        let each = |v: &Yaml, one: &str, many: &str| -> Vec<Yaml> {
+            if v.get(one).is_some() {
+                vec![v.clone()]
+            } else {
+                v.get(many).and_then(|l| l.as_sequence()).cloned().unwrap_or_default()
+            }
+        };
+        for (_, v) in values {
+            for t in each(v, "type", "types") {
+                if let Some(n) = t.get("type").and_then(|x| x.as_str()) {
+                    let new = format!("{}{}", prefix, n);
+                    r.snakes.insert(snake(n), snake(&new));
+                    if let Some(rels) = t.get("relationships").and_then(|x| x.as_mapping()) {
+                        for k in rels.keys().filter_map(|k| k.as_str()) {
+                            r.links.entry(k.to_string()).or_default().push(new.clone());
+                        }
+                    }
+                    r.types.insert(n.to_string(), new);
+                }
+            }
+            for x in each(v, "relationship", "relationships") {
+                if let (Some(n), Some(f)) = (x.get("relationship").and_then(|y| y.as_str()), x.get("from").and_then(|y| y.as_str())) {
+                    r.links.entry(n.to_string()).or_default().push(format!("{}{}", prefix, f));
+                }
+            }
+            for (one, many) in [("action", "actions"), ("metric", "metrics"), ("function", "functions")] {
+                for x in each(v, one, many) {
+                    if let Some(n) = x.get(one).and_then(|y| y.as_str()) {
+                        r.named.insert(n.to_string(), format!("{}_{}", low, n));
+                    }
+                }
+            }
+            if v.get("functions").is_some() || v.get("metrics").is_some() {
+                for many in ["functions", "metrics"] {
+                    for x in v.get(many).and_then(|l| l.as_sequence()).cloned().unwrap_or_default() {
+                        let one = &many[..many.len() - 1];
+                        if let Some(n) = x.get(one).and_then(|y| y.as_str()) {
+                            r.named.insert(n.to_string(), format!("{}_{}", low, n));
+                        }
+                    }
+                }
+            }
+            for t in v.get("terms").and_then(|l| l.as_sequence()).cloned().unwrap_or_default() {
+                if let Some(n) = t.get("term").and_then(|x| x.as_str()) {
+                    r.terms.insert(n.to_string(), format!("{} {}", prefix, n));
+                }
+            }
+            for d in v.get("domains").and_then(|l| l.as_sequence()).cloned().unwrap_or_default() {
+                if let Some(n) = d.get("name").and_then(|x| x.as_str()) {
+                    r.areas.insert(n.to_string(), format!("{} {}", prefix, n));
+                }
+            }
+        }
+        r
+    }
+
+    fn ty(&self, n: &str) -> String {
+        self.types.get(n).cloned().unwrap_or_else(|| n.to_string())
+    }
+    /// `Type.link` with its type renamed; a bare link name as it is.
+    fn link(&self, n: &str) -> String {
+        match n.split_once('.') {
+            Some((t, l)) => format!("{}.{}", self.ty(t), l),
+            None => n.to_string(),
+        }
+    }
+    /// A rule's `applies_to` that is a bare name of one of this base's links, written with its
+    /// entity (`MetaAd.in_campaign`), so it guards this base's link and no other's.
+    fn guarded_link(&self, n: &str) -> Option<String> {
+        if n.contains('.') || self.types.contains_key(n) || self.named.contains_key(n) {
+            return None;
+        }
+        match self.links.get(n).map(|v| v.as_slice()) {
+            Some([one]) => Some(format!("{}.{}", one, n)),
+            _ => None,
+        }
+    }
+    fn any(&self, n: &str) -> String {
+        self.types.get(n).or_else(|| self.named.get(n)).cloned().unwrap_or_else(|| self.link(n))
+    }
+    fn area(&self, a: &str) -> String {
+        match a.split_once(crate::schema::AREA_SEP) {
+            Some((top, sub)) => format!("{}{}{}", self.areas.get(top.trim()).cloned().unwrap_or_else(|| top.to_string()), crate::schema::AREA_SEP, sub),
+            None => self.areas.get(a.trim()).cloned().unwrap_or_else(|| a.to_string()),
+        }
+    }
+}
+
+/// A rule's text with the given identifiers renamed: outside strings, never right after a `.`
+/// (a field of the same name stays a field).
+fn rename_idents(rule: &str, map: &IndexMap<String, String>) -> String {
+    if map.is_empty() {
+        return rule.to_string();
+    }
+    let mut out = String::new();
+    let chars: Vec<char> = rule.chars().collect();
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' && i + 1 < chars.len() {
+                out.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let after_dot = start > 0 && chars[start - 1] == '.';
+            match map.get(&word) {
+                Some(new) if !after_dot => out.push_str(new),
+                _ => out.push_str(&word),
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn s(v: &Yaml) -> Option<String> {
+    v.as_str().map(|x| x.to_string())
+}
+
+fn set(m: &mut Mapping, k: &str, v: String) {
+    m.insert(Yaml::String(k.into()), Yaml::String(v));
+}
+
+/// One used file's value with every name the prefix renames renamed.
+fn rename_value(v: &mut Yaml, r: &Renames, types_fields: &IndexMap<String, Vec<String>>) {
+    let Some(root) = v.as_mapping_mut() else { return };
+    let key = |k: &str| Yaml::String(k.into());
+    // a list file or a single item
+    let lists = ["types", "relationships", "constraints", "actions", "metrics", "functions", "terms", "domains"];
+    let mut items: Vec<&mut Mapping> = Vec::new();
+    // one item when the file names one (a type file has `relationships:` of its own, as a map)
+    let single = ["type", "relationship", "action", "metric", "function", "term", "connection"].iter().any(|k| root.contains_key(key(k))) || !lists.iter().any(|l| root.get(key(l)).map(|v| v.is_sequence()).unwrap_or(false));
+    if single {
+        items.push(root);
+    } else {
+        for (k, x) in root.iter_mut() {
+            if lists.contains(&k.as_str().unwrap_or("")) {
+                if let Some(seq) = x.as_sequence_mut() {
+                    items.extend(seq.iter_mut().filter_map(|i| i.as_mapping_mut()));
+                }
+            }
+        }
+    }
+    for m in items {
+        if let Some(n) = m.get(key("type")).and_then(s) {
+            set(m, "type", r.ty(&n));
+            if let Some(e) = m.get(key("extends")).and_then(s) {
+                set(m, "extends", r.ty(&e));
+            }
+            if let Some(d) = m.get(key("domain")).and_then(s) {
+                set(m, "domain", r.area(&d));
+            }
+            if let Some(Yaml::Mapping(rels)) = m.get_mut(key("relationships")) {
+                for (_, rel) in rels.iter_mut() {
+                    if let Some(rm) = rel.as_mapping_mut() {
+                        if let Some(t) = rm.get(key("to")).and_then(s) {
+                            set(rm, "to", r.ty(&t));
+                        }
+                    }
+                }
+            }
+        } else if let Some(_n) = m.get(key("relationship")).and_then(s) {
+            for end in ["from", "to"] {
+                if let Some(t) = m.get(key(end)).and_then(s) {
+                    set(m, end, r.ty(&t));
+                }
+            }
+        } else if m.contains_key(key("applies_to")) && m.contains_key(key("rule")) {
+            let applies = m.get(key("applies_to")).and_then(s).unwrap_or_default();
+            let renamed = r.any(&applies);
+            // the names its rule binds: an entity's own snake_case name (and its parents'); a link's ends
+            let mut idents: IndexMap<String, String> = IndexMap::new();
+            if let Some(new) = r.types.get(&applies) {
+                let fields = types_fields.get(&applies).cloned().unwrap_or_default();
+                if let Some(sn) = r.snakes.get(&snake(&applies)) {
+                    if !fields.contains(&snake(&applies)) {
+                        idents.insert(snake(&applies), sn.clone());
+                    }
+                }
+                let _ = new;
+            } else if applies.contains('.') || !r.named.contains_key(&applies) {
+                for (old, new) in &r.snakes {
+                    idents.insert(old.clone(), new.clone());
+                }
+            }
+            set(m, "applies_to", r.guarded_link(&applies).unwrap_or(renamed));
+            if let Some(rule) = m.get(key("rule")).and_then(s) {
+                set(m, "rule", rename_idents(&rule, &idents));
+            }
+        } else if let Some(n) = m.get(key("action")).and_then(s) {
+            set(m, "action", r.named.get(&n).cloned().unwrap_or(n));
+            if let Some(Yaml::Mapping(ins)) = m.get_mut(key("inputs")) {
+                for (_, t) in ins.iter_mut() {
+                    if let Some(x) = s(t) {
+                        *t = Yaml::String(r.ty(&x));
+                    }
+                }
+            }
+            if let Some(Yaml::Sequence(effs)) = m.get_mut(key("effects")) {
+                for e in effs.iter_mut() {
+                    for k in ["create", "remove"] {
+                        if let Some(em) = e.get_mut(k).and_then(|x| x.as_mapping_mut()) {
+                            if let Some(rel) = em.get(key("relationship")).and_then(s) {
+                                set(em, "relationship", r.link(&rel));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(Yaml::String(f)) = m.get(key("does")).cloned() {
+                set(m, "does", r.named.get(&f).cloned().unwrap_or(f));
+            }
+        } else if let Some(n) = m.get(key("metric")).and_then(s) {
+            set(m, "metric", r.named.get(&n).cloned().unwrap_or(n));
+        } else if let Some(n) = m.get(key("function")).and_then(s) {
+            set(m, "function", r.named.get(&n).cloned().unwrap_or(n));
+            for io in ["inputs", "outputs"] {
+                if let Some(Yaml::Mapping(x)) = m.get_mut(key(io)) {
+                    for (_, t) in x.iter_mut() {
+                        if let Some(y) = s(t) {
+                            *t = Yaml::String(r.ty(&y));
+                        }
+                    }
+                }
+            }
+            if let Some(Yaml::Mapping(w)) = m.get_mut(key("writes_back")) {
+                if let Some(e) = w.get(key("entity")).and_then(s) {
+                    set(w, "entity", r.ty(&e));
+                }
+            }
+        } else if let Some(t) = m.get(key("term")).and_then(s) {
+            set(m, "term", r.terms.get(&t).cloned().unwrap_or(t));
+            if let Some(means) = m.get(key("means")).and_then(s) {
+                set(m, "means", r.any(&means));
+            }
+        } else if m.contains_key(key("name")) && m.contains_key(key("types")) {
+            // an area of the base's ontology.yaml
+            if let Some(n) = m.get(key("name")).and_then(s) {
+                set(m, "name", r.area(&n));
+            }
+            if let Some(Yaml::Sequence(ts)) = m.get_mut(key("types")) {
+                for t in ts.iter_mut() {
+                    if let Some(x) = s(t) {
+                        *t = Yaml::String(r.ty(&x));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Loads every `uses:` entry of `raw`'s manifest into it (format 4). A used definition this space
+/// also writes is overridden, and said. Problems go to `raw.problems`.
+pub fn apply(raw: &mut Raw, root: &Path) {
+    let mut chain = vec![root.to_string_lossy().to_string()];
+    apply_at(raw, root, 0, &mut chain);
+}
+
+fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
+    let Some(manifest) = raw.manifest.clone() else { return };
+    if manifest.uses.is_empty() {
+        return;
+    }
+    if depth >= MAX_DEPTH {
+        raw.problems.push(format!("ontology.yaml: `uses:` goes more than {} levels deep", MAX_DEPTH));
+        return;
+    }
+    let values = param_values(&manifest);
+    for u in &manifest.uses {
+        let (label, files) = match used_files(u, root) {
+            Ok(x) => x,
+            Err(e) => {
+                raw.problems.push(format!("ontology.yaml: {}", e));
+                continue;
+            }
+        };
+        if chain.contains(&label) {
+            raw.problems.push(format!("ontology.yaml: `uses:` goes round in a circle through {}", label));
+            continue;
+        }
+        // the base's own params are its defaults; this space's values win
+        let base_manifest: Option<Manifest> = files.iter().find(|(r, _)| r == "ontology.yaml").and_then(|(_, t)| serde_yaml::from_str(t).ok());
+        let mut vals = base_manifest.as_ref().map(param_values).unwrap_or_default();
+        for (k, v) in &values {
+            vals.insert(k.clone(), v.clone());
+        }
+        for (k, v) in base_manifest.as_ref().map(|m| m.params.clone()).unwrap_or_default() {
+            raw.declared_params.entry(k).or_insert(v);
+        }
+        let prefix = u.prefix.as_deref().map(str::trim).filter(|p| !p.is_empty());
+        let mut parsed: Vec<(String, Yaml)> = Vec::new();
+        for (rel, text) in &files {
+            match serde_yaml::from_str::<Yaml>(&fill(text, &vals)) {
+                Ok(v) => parsed.push((rel.clone(), v)),
+                Err(e) => raw.problems.push(format!("{} › {}: invalid YAML: {}", label, rel, e)),
+            }
+        }
+        if let Some(p) = prefix {
+            let renames = Renames::of(&parsed, p);
+            let mut fields: IndexMap<String, Vec<String>> = IndexMap::new();
+            for (_, v) in &parsed {
+                let all = if v.get("type").is_some() { vec![v.clone()] } else { v.get("types").and_then(|l| l.as_sequence()).cloned().unwrap_or_default() };
+                for t in all {
+                    if let (Some(n), Some(ps)) = (t.get("type").and_then(|x| x.as_str()), t.get("properties").and_then(|x| x.as_mapping())) {
+                        fields.insert(n.to_string(), ps.keys().filter_map(|k| k.as_str().map(|x| x.to_string())).collect());
+                    }
+                }
+            }
+            for (_, v) in parsed.iter_mut() {
+                rename_value(v, &renames, &fields);
+            }
+        }
+        // load them as their own space, with its own `uses:`
+        let mut used = Raw { root: root.to_path_buf(), ..Default::default() };
+        let mut used_manifest: Option<Manifest> = None;
+        for (rel, v) in parsed {
+            let shown = format!("uses/{}/{}", label.replace(' ', "-"), rel);
+            if rel == "ontology.yaml" {
+                used_manifest = serde_yaml::from_value(v).ok();
+                continue;
+            }
+            crate::loader::classify_value(&mut used, &shown, v);
+        }
+        // its own bases, whose areas come up with it
+        used.manifest = used_manifest;
+        if used.manifest.as_ref().map(|m| !m.uses.is_empty()).unwrap_or(false) {
+            let base_root = u.space.as_deref().and_then(|s| root.parent().map(|p| p.join(s.trim()))).unwrap_or_else(|| root.to_path_buf());
+            chain.push(label.clone());
+            apply_at(&mut used, &base_root, depth + 1, chain);
+            chain.pop();
+        }
+        raw.problems.append(&mut used.problems);
+        let used_manifest = used.manifest.take();
+        merge(raw, used, used_manifest, &label);
+    }
+}
+
+/// `used` laid under `raw`: what `raw` writes under the same name wins (an override, said).
+fn merge(raw: &mut Raw, used: Raw, used_manifest: Option<Manifest>, label: &str) {
+    macro_rules! take {
+        ($field:ident, $kind:expr, $name:expr) => {
+            for x in used.$field {
+                let n = ($name)(&x);
+                if let Some(mine) = raw.$field.iter().find(|y| ($name)(y) == n) {
+                    let file = file_of(mine);
+                    raw.overrides.push(Override { kind: $kind, name: n, from: label.to_string(), file });
+                    continue;
+                }
+                raw.$field.push(x);
+            }
+        };
+    }
+    trait Filed {
+        fn filed(&self) -> String;
+    }
+    fn file_of<T: Filed>(x: &T) -> String {
+        x.filed()
+    }
+    impl Filed for crate::schema::TypeDef {
+        fn filed(&self) -> String {
+            self.file.clone()
+        }
+    }
+    impl Filed for crate::schema::RelationshipStandalone {
+        fn filed(&self) -> String {
+            self.file.clone()
+        }
+    }
+    impl Filed for crate::schema::Constraint {
+        fn filed(&self) -> String {
+            self.file.clone()
+        }
+    }
+    impl Filed for crate::schema::ActionDef {
+        fn filed(&self) -> String {
+            self.file.clone()
+        }
+    }
+    impl Filed for crate::schema::SourceDef {
+        fn filed(&self) -> String {
+            self.file.clone()
+        }
+    }
+    impl Filed for crate::schema::GlossaryTerm {
+        fn filed(&self) -> String {
+            self.file.clone()
+        }
+    }
+    impl Filed for crate::schema::MetricDef {
+        fn filed(&self) -> String {
+            self.file.clone()
+        }
+    }
+    impl Filed for crate::schema::FunctionDef {
+        fn filed(&self) -> String {
+            self.file.clone()
+        }
+    }
+    impl Filed for crate::schema::FieldSet {
+        fn filed(&self) -> String {
+            self.file.clone()
+        }
+    }
+    take!(types, "entity", |x: &crate::schema::TypeDef| x.name.clone());
+    take!(relationships, "link", |x: &crate::schema::RelationshipStandalone| format!("{}.{}", x.from, x.name));
+    take!(constraints, "guardrail", |x: &crate::schema::Constraint| x.id.clone());
+    take!(actions, "action", |x: &crate::schema::ActionDef| x.name.clone());
+    take!(sources, "source", |x: &crate::schema::SourceDef| x.connection.clone());
+    take!(glossary, "word", |x: &crate::schema::GlossaryTerm| format!("{}={}", x.term.to_lowercase(), x.means));
+    take!(metrics, "metric", |x: &crate::schema::MetricDef| x.name.clone());
+    take!(functions, "function", |x: &crate::schema::FunctionDef| x.name.clone());
+    take!(field_sets, "field set", |x: &crate::schema::FieldSet| x.name.clone());
+    // the used files are not this space's: they stay out of its Files (each definition's `file`
+    // says `uses/<base>/…`, where it came from)
+    raw.overrides.extend(used.overrides);
+    // its areas, after this space's own
+    if let (Some(m), Some(base)) = (raw.manifest.as_mut(), used_manifest) {
+        for d in base.domains {
+            if !m.domains.iter().any(|x| x.name == d.name) {
+                m.domains.push(d);
+            }
+        }
+    }
+    raw.used.push(label.to_string());
+}
+
+/// The variants a space's params rule out, left out of the compiled metric: a variant whose `when`
+/// reads only params (`connector_tool == "airbyte"`) and is false for the values given. What was
+/// left out is kept on the metric (`not_here`) so `describe` can say so.
+pub fn drop_variants(raw: &mut Raw) {
+    let mut values = IndexMap::new();
+    for (k, v) in &raw.declared_params {
+        if let Some(x) = match v {
+            Yaml::Mapping(m) => m.get(Yaml::String("default".into())).cloned(),
+            other => Some(other.clone()),
+        } {
+            values.insert(k.clone(), crate::ontology::yaml_words(&x));
+        }
+    }
+    if let Some(m) = &raw.manifest {
+        for (k, v) in param_values(m) {
+            values.insert(k, v);
+        }
+    }
+    if values.is_empty() {
+        return;
+    }
+    let vars: IndexMap<String, serde_json::Value> = values.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
+    for m in raw.metrics.iter_mut() {
+        let mut kept = Vec::new();
+        for v in m.variants.drain(..) {
+            let rules_out = crate::rules::compile(&v.when).ok().filter(|p| {
+                let used = crate::rules::variables_of(p);
+                !used.is_empty() && used.iter().all(|n| vars.contains_key(n))
+            });
+            match rules_out.map(|p| crate::rules::eval_expr(p.expression(), &vars)) {
+                Some(Ok(false)) => m.not_here.push(v.when.clone()),
+                _ => kept.push(v),
+            }
+        }
+        m.variants = kept;
+    }
+}
+
+/// `lorefile new <name> --from <base> --param k=v`: a new space beside the base, one
+/// ontology.yaml that uses it and fills its params. Refuses a folder that exists, a base that
+/// doesn't, and a param the base doesn't declare.
+pub fn new_space(folder: &Path, name: &str, from: &str, params: &[String]) -> Result<serde_json::Value, String> {
+    let name = name.trim();
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("a space's name is letters, digits, `-` and `_`, like `acme`".into());
+    }
+    let dir = folder.join(name);
+    if dir.exists() {
+        return Err(format!("{} exists already; pick another name", dir.display()));
+    }
+    let (use_spec, base_manifest): (UseSpec, Option<Manifest>) = match from.strip_prefix("pack:") {
+        Some(p) => {
+            let files = crate::spaces::pack_files(p.trim());
+            if files.is_empty() {
+                return Err(format!("no pack `{}` ships with this Lorefile (packs: {})", p, crate::spaces::pack_names().join(", ")));
+            }
+            let m = files.iter().find(|(r, _)| r == "ontology.yaml").and_then(|(_, t)| serde_yaml::from_str(t).ok());
+            (UseSpec { pack: Some(p.trim().to_string()), ..Default::default() }, m)
+        }
+        None => {
+            let base = folder.join(from.trim());
+            let text = std::fs::read_to_string(base.join("ontology.yaml")).map_err(|_| format!("there is no space `{}` in {}", from, folder.display()))?;
+            (UseSpec { space: Some(from.trim().to_string()), ..Default::default() }, serde_yaml::from_str(&text).ok())
+        }
+    };
+    let declared = base_manifest.as_ref().map(|m| m.params.clone()).unwrap_or_default();
+    let mut filled: IndexMap<String, Yaml> = IndexMap::new();
+    for p in params {
+        let (k, v) = p.split_once('=').ok_or_else(|| format!("a param is name=value, not `{}`", p))?;
+        let (k, v) = (k.trim(), v.trim());
+        if !declared.is_empty() && !declared.contains_key(k) {
+            return Err(format!("`{}` declares no param `{}` (it declares {})", from, k, declared.keys().cloned().collect::<Vec<_>>().join(", ")));
+        }
+        filled.insert(k.to_string(), Yaml::String(v.to_string()));
+    }
+    let missing: Vec<String> = declared.iter().filter(|(k, d)| !filled.contains_key(*k) && d.get("default").is_none()).map(|(k, _)| k.clone()).collect();
+    let manifest = Manifest { name: name.to_string(), version: "0.1.0".into(), format: Some(crate::schema::FORMAT), uses: vec![use_spec], params: filled, ..Default::default() };
+    let text = format!("# Built on {} (`uses:`): its definitions load here, nothing is copied.\n{}", from, serde_yaml::to_string(&manifest).map_err(|e| e.to_string())?);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("could not make {}: {}", dir.display(), e))?;
+    std::fs::write(dir.join("ontology.yaml"), &text).map_err(|e| format!("could not write {}: {}", dir.display(), e))?;
+    let words = if missing.is_empty() {
+        format!("Made {} on {}. Validate it with `lorefile validate --dir {}`.", dir.display(), from, dir.display())
+    } else {
+        format!("Made {} on {}. Still to fill in its ontology.yaml `params:`: {}.", dir.display(), from, missing.join(", "))
+    };
+    Ok(serde_json::json!({ "space": name, "dir": dir.display().to_string(), "uses": from, "missing_params": missing, "words": words }))
+}

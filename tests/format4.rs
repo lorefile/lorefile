@@ -756,3 +756,80 @@ fn item5_metric_structure_needs_format_4_and_the_basis_filter_knows_the_new_word
     assert!(text(&r[0]).contains("survey_share") && text(&r[0]).contains("1 in all"), "{}", text(&r[0]));
 }
 
+// ---------------- item 3: spaces built on a shared base ----------------
+
+#[test]
+fn item3_the_three_packs_compose_into_one_space_with_prefixes_and_no_copied_files() {
+    let sp = Space::new("uses", &[("ontology.yaml", "name: client-a\nversion: 0.1.0\nformat: 4\nuses:\n  - { pack: shopify }\n  - { pack: meta-ads, prefix: Meta }\n  - { pack: google-ads, prefix: Google }\n")]);
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty(), "{:?}", errors(&ds));
+    let files: Vec<String> = fs::read_dir(&sp.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
+    assert_eq!(files, vec!["ontology.yaml".to_string()], "nothing copied");
+    for name in ["Order", "MetaCampaign", "GoogleCampaign", "meta_pause_campaign", "google_pause_campaign"] {
+        let j = cli(&sp.0, &["describe", name]);
+        assert!(j.get("name").is_some() || j.get("action").is_some(), "{} is here: {}", name, j);
+    }
+    let roas = cli(&sp.0, &["describe", "Meta ROAS"]);
+    assert!(roas.to_string().contains("Meta"), "{}", roas);
+    // a pack's rules still run on its own actions, under the new names
+    let a = cli(&sp.0, &["describe", "meta_pause_campaign"]);
+    assert!(a["inputs"].to_string().contains("MetaCampaign"), "{}", a);
+}
+
+fn client_base_and(client: &str) -> (Space, PathBuf) {
+    let sp = Space::new(
+        "base",
+        &[
+            ("client-base/ontology.yaml", "name: client-base\nversion: 0.1.0\nformat: 4\nparams:\n  connector_tool: { description: Which copy of the store the warehouse has., values: [airbyte, fivetran], default: airbyte }\n  dataset: { description: The client's dataset. }\n"),
+            ("client-base/sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: The client's warehouse.\n"),
+            ("client-base/types/order.yaml", "type: Order\ndescription: A store order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: \"{{dataset}}.orders\", key: order_id }\n"),
+            ("client-base/logic/metrics.yaml", "metrics:\n  - metric: revenue\n    description: Store revenue.\n    owner: Analytics team\n    variants:\n      - { when: connector_tool == \"airbyte\", source: { connection: wh, table: \"{{dataset}}.raw_orders\", measure: sum(total) } }\n      - { when: connector_tool == \"fivetran\", source: { connection: wh, table: \"{{dataset}}.order\", measure: sum(total) } }\n"),
+            ("acme/ontology.yaml", client),
+        ],
+    );
+    let acme = sp.0.join("acme");
+    (sp, acme)
+}
+
+#[test]
+fn item3_a_client_space_fills_the_bases_params() {
+    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: client-base }\nparams:\n  connector_tool: fivetran\n  dataset: acme_shop\n");
+    let ds = diags(&acme);
+    assert!(errors(&ds).is_empty() && coded(&ds, "W148").is_empty(), "{:?}", ds);
+    let m = cli(&acme, &["describe", "revenue"]);
+    let v = m["variants"].as_array().unwrap();
+    assert_eq!(v.len(), 1, "{}", m);
+    assert_eq!(v[0]["source"]["table"], "acme_shop.order");
+    assert_eq!(m["not_here"], json!(["connector_tool == \"airbyte\""]));
+    assert_eq!(cli(&acme, &["describe", "Order"])["source"]["table"], "acme_shop.orders");
+}
+
+#[test]
+fn item3_unfilled_or_wrong_params_and_overrides_are_said() {
+    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: client-base }\nparams:\n  connector_tool: stitch\n");
+    fs::create_dir_all(acme.join("sources")).unwrap();
+    fs::write(acme.join("sources/wh.yaml"), "connection: wh\nkind: bigquery\ndescription: The client's own warehouse project.\nproject: acme-dw\n").unwrap();
+    let ds = diags(&acme);
+    let w = coded(&ds, "W148");
+    assert!(w.iter().any(|m| m.contains("stitch")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("Order's binding") && m.contains("{{dataset}}")), "{:?}", w);
+    let o = coded(&ds, "W147");
+    assert!(o.iter().any(|m| m.contains("source wh overrides the one from space client-base")), "{:?}", o);
+    // stitch matches neither variant, so both are left out, and describe says so
+    let m = cli(&acme, &["describe", "revenue"]);
+    assert_eq!(m["not_here"].as_array().map(|a| a.len()), Some(2), "{}", m);
+}
+
+#[test]
+fn item3_lorefile_new_makes_a_client_space_in_one_command() {
+    let (sp, _acme) = client_base_and("name: acme\nversion: 0.1.0\n");
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["new", "beta", "--from", "client-base", "--param", "connector_tool=airbyte", "--param", "dataset=beta_shop", "--json", "--dir"]).arg(&sp.0).output().unwrap();
+    let j: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+    assert_eq!(j["missing_params"], json!([]), "{}", j);
+    let beta = sp.0.join("beta");
+    assert!(errors(&diags(&beta)).is_empty(), "{:?}", diags(&beta));
+    assert_eq!(cli(&beta, &["describe", "revenue"])["variants"][0]["source"]["table"], "beta_shop.raw_orders");
+    // a param the base doesn't declare is refused
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["new", "gamma", "--from", "client-base", "--param", "colour=blue", "--dir"]).arg(&sp.0).output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("colour"), "{}", String::from_utf8_lossy(&out.stderr));
+}

@@ -381,6 +381,24 @@ fn extract_builtin(dest: &Path) -> Result<Vec<Space>> {
 }
 
 /// The examples and packs inside the binary: (name, group), in order.
+/// A shipped pack's files as (path inside the pack, text), for `uses: [{pack: …}]` (format 4);
+/// empty when no pack has that name. Its README and other non-YAML files are left out.
+pub fn pack_files(name: &str) -> Vec<(String, String)> {
+    let head = format!("{}/", name);
+    builtin::FILES
+        .iter()
+        .filter(|(g, rel, _)| *g == "pack" && rel.starts_with(&head) && (rel.ends_with(".yaml") || rel.ends_with(".yml")))
+        .filter_map(|(_, rel, bytes)| std::str::from_utf8(bytes).ok().map(|t| (rel[head.len()..].to_string(), t.to_string())))
+        .collect()
+}
+
+/// The names of the shipped packs.
+pub fn pack_names() -> Vec<String> {
+    let mut out: Vec<String> = builtin::FILES.iter().filter(|(g, _, _)| *g == "pack").filter_map(|(_, rel, _)| rel.split('/').next().map(|x| x.to_string())).collect();
+    out.dedup();
+    out
+}
+
 pub fn builtin_names() -> Vec<(String, String)> {
     let mut seen: Vec<(String, String)> = Vec::new();
     for (group, rel, _) in builtin::FILES {

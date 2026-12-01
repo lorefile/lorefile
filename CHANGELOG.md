@@ -44,6 +44,12 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - **Five new basis words**: `self_reported`, `contracted`, `scheduled`, `allocated`, `quoted`, never added to each other or the first four.
 - **Derived metrics**: `derived: {from: [revenue[collected], cost_to_serve[direct]], op: subtract}` on a metric or a variant (with a variant's new `name:`). Adding numbers of different basis warns (W146) unless the metric says `combines:` those bases with the decision behind it; a name that is no metric is E033.
 
+### Spaces built on a shared base
+
+- **`uses:` in `ontology.yaml`** loads shipped packs and spaces beside this one into it, each under a `prefix:` when asked (`MetaCampaign`, `meta_pause_campaign`, "Meta ROAS"), with nothing copied: the three packs now compose into one space. A definition the space writes under a used name overrides it (W147).
+- **`params:`** fill `{{name}}` in every file; a base declares them (description, values, default) and a space using it fills them. A variant whose `when` the params rule out is left out, and `describe` says so. W148 for a param nobody filled or a value the base doesn't allow.
+- **`lorefile new <name> --from <space> --param k=v`** makes a client space in one command.
+
 ## 0.3.3 (2026-12-01, merged to `main`, not published: it ships inside 0.3.4)
 
 - **The entity page opens on About**, where its numbers, rules, actions and words meet ([README](README.md#the-page-screen-by-screen)): where it sits and where its rows live, its fields and links in one line each, the metrics that count it, the guardrails on it, its parents and its links (each with its verb) and the conditions for one step on the actions that take it, each action with what it takes, how many rules stop it or warn, who signs off and Try it, the words people use for it, and the proposals waiting that touch it. Every row opens the thing's own page; `describe` and `list(kind="word", about=…)` give agents the same. The Guardrails tab is gone (its rows are on About); Notes keeps the area, owner, source and IRI.

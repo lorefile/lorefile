@@ -4,6 +4,7 @@
 mod areas;
 mod branch;
 mod bundle;
+mod compose;
 mod data;
 mod decisions;
 #[cfg(feature = "duckdb")]
@@ -205,6 +206,19 @@ enum Cmd {
     },
     /// Write a small starter ontology into a folder.
     Init { path: Option<PathBuf> },
+    /// Make a space built on another (format 4): `lorefile new acme --from client-base --param
+    /// business_model=d2c --param time_zone=America/New_York`. It is written beside the base (in
+    /// the folder `--dir` names) as one ontology.yaml that uses the base and fills its params.
+    New {
+        /// The new space's folder name.
+        name: String,
+        /// The space (a folder beside it) or `pack:<name>` it is built on.
+        #[arg(long)]
+        from: String,
+        /// A param's value, `name=value`, as often as needed.
+        #[arg(long = "param")]
+        params: Vec<String>,
+    },
     /// The examples: built in, added here, and the large ones fetched only when you ask by name.
     Examples {
         #[command(subcommand)]
@@ -516,6 +530,16 @@ fn main() -> Result<()> {
         let target = path.clone().unwrap_or_else(|| PathBuf::from("ontology"));
         return init(&target);
     }
+    if let Cmd::New { name, from, params } = &cli.cmd {
+        let folder = resolve_dir(cli.dir.clone());
+        let r = compose::new_space(&folder, name, from, params).map_err(|e| anyhow::anyhow!(e))?;
+        if cli.json {
+            print_json(&r);
+        } else {
+            println!("{}", r["words"].as_str().unwrap_or(""));
+        }
+        return Ok(());
+    }
     if let Cmd::Examples { op } = &cli.cmd {
         return examples_cmd(op.as_ref().unwrap_or(&ExamplesCmd::List), &resolve_dir(cli.dir.clone()), cli.json);
     }
@@ -803,7 +827,7 @@ fn main() -> Result<()> {
         }
         Cmd::Export { ossie: false, rdf: true, format, out } => export_rdf(ont, report, format.as_deref(), out)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Examples { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Examples { .. } => unreachable!(),
     }
     Ok(())
 }

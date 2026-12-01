@@ -77,7 +77,7 @@ fn variant_needs_4(x: &Yaml) -> bool {
 
 /// Does this file's text use something format 4 added?
 pub fn needs_4(file: &str, v: &Yaml) -> bool {
-    if file == "ontology.yaml" && has(v, "time_zone") {
+    if file == "ontology.yaml" && (has(v, "time_zone") || has(v, "uses") || has(v, "params")) {
         return true;
     }
     if items(v, "type", "types").into_iter().any(type_needs_4) {

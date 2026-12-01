@@ -221,6 +221,12 @@ pub struct Ontology {
     /// Files that did not load, each with the names it looks like it defines (read from its
     /// text), so `validate` can say which later errors follow from it.
     pub failed_files: Vec<(String, Vec<String>)>,
+    /// What `uses:` loaded (format 4): "pack shopify", "space client-base".
+    pub used: Vec<String>,
+    /// The used definitions this space writes again, and so overrides (W147).
+    pub overrides: Vec<crate::compose::Override>,
+    /// The params the used bases declare, and this space's own (`params:`).
+    pub declared_params: IndexMap<String, Yaml>,
     /// Lookups `from_raw` builds once, so no question walks every link, area or entity.
     idx: Index,
     /// Everyone who owns, reviews or approves something (`people::answering`), worked out the
@@ -477,6 +483,9 @@ impl Ontology {
             format: raw.format.unwrap_or(1),
             failed_files: raw.failed,
             logic_files: raw.logic_files,
+            used: raw.used,
+            overrides: raw.overrides,
+            declared_params: raw.declared_params,
             ..Default::default()
         };
         for fs in raw.field_sets {
@@ -1095,6 +1104,9 @@ impl Ontology {
         }
         if self.manifest.time_zone.is_some() {
             out.push("`time_zone:`");
+        }
+        if !self.manifest.uses.is_empty() || !self.manifest.params.is_empty() {
+            out.push("`uses:` or `params:`");
         }
         if !crate::decisions::all(self).iter().all(|r| r.on == "skip" || r.on == "waiver") {
             out.push("`decided:`");
@@ -1922,6 +1934,16 @@ impl Ontology {
             j["iri"] = json!(self.iri_metric(&m.name));
             if let Some(n) = self.metric_kinds_note(m) {
                 j["kinds_note"] = json!(n);
+            }
+            if !m.not_here.is_empty() {
+                j["not_here"] = json!(m.not_here);
+                j["not_here_words"] = json!(format!("Left out here, by this space's params: the variant{} when {}", if m.not_here.len() == 1 { "" } else { "s" }, m.not_here.join("; when ")));
+            }
+            if let Some(o) = self.overrides.iter().find(|o| o.kind == "metric" && o.name == m.name) {
+                j["overrides"] = json!(o.from);
+            }
+            if m.file.starts_with("uses/") {
+                j["from_base"] = json!(m.file.split('/').nth(1).unwrap_or("").replace('-', " "));
             }
             if self.graded.has_file {
                 j["trust"] = self.grade_of(TKind::Metric, &m.name).to_json(TKind::Metric);
