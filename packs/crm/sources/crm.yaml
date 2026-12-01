@@ -1,0 +1,16 @@
+connection: crm
+kind: mcp
+server: crm
+description: >
+  Your CRM's MCP server, as the agent has it configured, talking to the CRM
+  with the agent's own login. It searches and reads deals, contacts and
+  companies and updates a deal. This ontology never calls it. The tool names
+  in this pack (search_deals, get_deal_history, search_contacts, update_deal
+  and so on) are placeholders in the common shape: change `tool:` on each
+  binding and in logic/crm.yaml to your server's names, and `server:` here to
+  the name you gave the server.
+owner: Sales operations team
+authority: system_of_record
+sensitivity: personal
+retention: as the CRM keeps records
+tool_note: "TODO verify: every tool name, against your CRM's MCP server"

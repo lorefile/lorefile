@@ -1,0 +1,100 @@
+types:
+  - type: CrmDeal
+    description: >
+      A sales opportunity as the CRM holds it now: one pipeline, one stage, an
+      amount, an expected close date. Everything on it is current state. The
+      stage it is in today says nothing about when it got there or where it
+      was last month; that is CrmStageChange. amount is the seller's estimate
+      until the deal is won, and often edited after; close_date is a forecast
+      until the deal closes, then (in most CRMs) the day it closed. A won deal
+      is booked, not billed: the invoice and the money are in the billing
+      system. Deals are often created twice (by a form and by a rep), and
+      test deals are common; both inflate pipeline.
+    domain: Pipeline
+    properties:
+      deal_id:               { type: string, key: true, description: "The CRM's own id" }
+      name:                  string
+      pipeline:              { type: string, description: "Pipeline id; stages belong to one pipeline" }
+      stage:                 { type: string, description: "Stage id, not its label; labels get renamed" }
+      amount:                { type: number, description: "In `currency`; an estimate until won" }
+      currency:              string
+      close_date:            { type: date, description: "Expected until closed; then usually the day it closed" }
+      closed_at:             { type: datetime, description: "When it entered a closed stage, if the CRM records it" }
+      is_closed:             boolean
+      is_won:                boolean
+      lost_reason:           string
+      owner_id:              { type: string, description: "The rep who owns it" }
+      company_id:            string
+      primary_contact_id:    string
+      lead_source:           { type: string, description: "Where the deal came from, as the CRM's property records it; a sales label, not marketing attribution" }
+      created_at:            datetime
+      last_stage_change_at:  { type: datetime, description: "When it entered its current stage" }
+    relationships:
+      in_stage:     { to: CrmPipelineStage, cardinality: many-to-one }
+      moved_by:     { to: CrmStageChange, cardinality: one-to-many }
+      with_company: { to: CrmCompany, cardinality: many-to-one }
+      with_contact: { to: CrmContact, cardinality: many-to-one }
+    source:
+      connection: crm
+      tool: search_deals
+      params: { properties: [name, pipeline, stage, amount, currency, close_date, closed_at, is_closed, is_won, owner_id], limit: 100 }
+    owner: salesops@yourcompany.example
+    tags: [crm, pipeline]
+
+  - type: CrmPipelineStage
+    description: >
+      One stage of one pipeline, in order, with whether it is closed and won.
+      Reference data: each CRM and each business has its own list, so the rows
+      below are an EXAMPLE to replace with yours (read them from the CRM's
+      pipeline settings). probability is the CRM's default for weighting open
+      pipeline, set by someone once and rarely revisited; it is not a measured
+      win rate.
+    domain: Pipeline
+    properties:
+      stage_id:      { type: string, key: true, description: "The id deals carry in `stage`" }
+      pipeline:      string
+      label:         { type: string, description: "What people see; can be renamed without changing the id" }
+      display_order: integer
+      probability:   { type: number, description: "Default weight 0 to 1; a setting, not a measured rate" }
+      is_closed:     boolean
+      is_won:        boolean
+    instances:
+      - { stage_id: lead,        pipeline: default, label: "Lead",        display_order: 1, probability: 0.05, is_closed: false, is_won: false }
+      - { stage_id: qualified,   pipeline: default, label: "Qualified",   display_order: 2, probability: 0.2,  is_closed: false, is_won: false }
+      - { stage_id: proposal,    pipeline: default, label: "Proposal",    display_order: 3, probability: 0.5,  is_closed: false, is_won: false }
+      - { stage_id: negotiation, pipeline: default, label: "Negotiation", display_order: 4, probability: 0.7,  is_closed: false, is_won: false }
+      - { stage_id: closed_won,  pipeline: default, label: "Closed won",  display_order: 5, probability: 1.0,  is_closed: true,  is_won: true }
+      - { stage_id: closed_lost, pipeline: default, label: "Closed lost", display_order: 6, probability: 0.0,  is_closed: true,  is_won: false }
+    owner: salesops@yourcompany.example
+    tags: [crm, pipeline, reference, example]
+
+  - type: CrmStageChange
+    description: >
+      One move of one deal from a stage to another: the history the deal itself
+      does not keep. CRMs record it in different ways (a property history, a
+      field-history table, an events feed, a date-entered property per stage),
+      and only from the day it was switched on: a deal that moved before then
+      has no change rows, and an import that set stages directly has none
+      either. Conversion and time-in-stage need these rows; a snapshot of
+      current stages cannot give them. The same shape is the change an agent
+      describes before moving a deal (made by the agent, with the target
+      stage), since an action's inputs are rows, not values.
+    domain: Pipeline
+    properties:
+      change_id:   { type: string, key: true, description: "The CRM's history id, or made by the agent: deal_id|to_stage|time" }
+      deal_id:     string
+      pipeline:    string
+      from_stage:  { type: string, description: "Stage id before the move; empty for a new deal" }
+      to_stage:    { type: string, description: "Stage id after the move" }
+      changed_at:  datetime
+      changed_by:  { type: string, description: "A user, an automation, an integration or an import" }
+      change_source: { type: enum, values: [ui, api, automation, import, integration, unknown] }
+      lost_reason: { type: string, description: "Required by most teams when to_stage is closed and lost" }
+    relationships:
+      of_deal: { to: CrmDeal, cardinality: many-to-one }
+    source:
+      connection: crm
+      tool: get_deal_history
+      params: { deal_id: "<CrmDeal.deal_id>", property: stage }
+    owner: salesops@yourcompany.example
+    tags: [crm, pipeline, history]

@@ -1,0 +1,12 @@
+action: crm_check_marketing_consent
+description: >
+  A read-out guard, not a write. Call it before adding a contact to a
+  marketing send, a sequence or an ad platform's customer list: pass the
+  contact and the consent record for that channel and purpose. It blocks
+  anything but granted, unwithdrawn consent, and warns about imported lists.
+inputs:
+  contact: CrmContact
+  consent: CrmConsent
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, consent]

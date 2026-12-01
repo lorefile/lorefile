@@ -1,0 +1,84 @@
+types:
+  - type: CrmContact
+    description: >
+      A person the business talks to. Email, name and phone are personal data:
+      aggregate, do not copy. lifecycle_stage (subscriber, lead, MQL, SQL,
+      opportunity, customer) is a label the CRM or a rep moves forward; like a
+      deal's stage it keeps no history of its own. original_source is how the
+      CRM first saw the person, often from a tracking cookie, and is a sales
+      label, not marketing attribution. Whether marketing may write to the
+      person is not a field here: it is CrmConsent, per channel and purpose.
+    domain: People and companies
+    properties:
+      contact_id:      { type: string, key: true }
+      email:           { type: string, description: "Personal data" }
+      name:            { type: string, description: "Personal data" }
+      company_id:      string
+      lifecycle_stage: { type: string, description: "subscriber, lead, marketingqualifiedlead, salesqualifiedlead, opportunity, customer, ... as your CRM names them" }
+      owner_id:        string
+      original_source: { type: string, description: "How the CRM first saw the person; not attribution" }
+      country_code:    string
+      created_at:      datetime
+    relationships:
+      at_company: { to: CrmCompany, cardinality: many-to-one }
+      consents:   { to: CrmConsent, cardinality: one-to-many }
+    source:
+      connection: crm
+      tool: search_contacts
+      params: { properties: [email, company_id, lifecycle_stage, owner_id, created_at], limit: 100 }
+    owner: salesops@yourcompany.example
+    tags: [crm, contacts, pii]
+
+  - type: CrmCompany
+    description: >
+      An organisation deals and contacts belong to. domain is the usual way to
+      match it to other systems, and is not unique: subsidiaries share one,
+      and free-mail domains are not companies.
+    domain: People and companies
+    properties:
+      company_id: { type: string, key: true }
+      name:       string
+      domain:     { type: string, description: "Website domain; not unique" }
+      industry:   string
+      employees:  integer
+      owner_id:   string
+      created_at: datetime
+    source:
+      connection: crm
+      tool: search_companies
+      params: { properties: [name, domain, industry, employees, owner_id], limit: 100 }
+    owner: salesops@yourcompany.example
+    tags: [crm, companies]
+
+  - type: CrmConsent
+    description: >
+      One person's permission for one channel and one purpose: marketing
+      email, a newsletter, SMS, sales calls. status granted is permission you
+      can show: when, how (a form, a checkout box, a call), and under which
+      wording. pending is a double opt-in not yet confirmed, which is not
+      permission. withdrawn is final until the person grants it again; an
+      unsubscribe link or a complaint withdraws it. lawful_basis says why you
+      may process the data at all (consent, legitimate interest, contract),
+      which is not the same as permission to market. CRMs keep this as
+      subscription types, opt-in properties or a consent object; read yours
+      into this shape.
+    domain: People and companies
+    properties:
+      consent_id:   { type: string, key: true, description: "The CRM's id, or made by the agent: contact_id|channel|purpose" }
+      contact_id:   string
+      channel:      { type: enum, values: [email, sms, phone, post, ads_audience] }
+      purpose:      { type: string, description: "Marketing, newsletter, product updates, events ... as your CRM names its subscription types" }
+      status:       { type: enum, values: [granted, pending, withdrawn, never_asked] }
+      lawful_basis: { type: enum, values: [consent, legitimate_interest, contract, legal_obligation, unknown] }
+      captured_at:  datetime
+      captured_via: { type: enum, values: [form, checkout, call, event, import, api, unknown], description: "import means the evidence is wherever the list came from" }
+      wording_version: { type: string, description: "Which consent text the person saw" }
+      withdrawn_at: datetime
+    relationships:
+      of_contact: { to: CrmContact, cardinality: many-to-one }
+    source:
+      connection: crm
+      tool: get_contact_subscriptions
+      params: { contact_id: "<CrmContact.contact_id>" }
+    owner: salesops@yourcompany.example
+    tags: [crm, consent, pii]

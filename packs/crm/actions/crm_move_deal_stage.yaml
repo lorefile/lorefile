@@ -1,0 +1,16 @@
+action: crm_move_deal_stage
+description: >
+  Move a deal to another stage of its pipeline. The agent describes the move
+  as a CrmStageChange row (from the stage the deal is in, to the target, with
+  a lost reason when the target is closed and lost) and passes the target
+  stage's row. The operation it leads to is the function crm_update_deal_stage.
+inputs:
+  deal: CrmDeal
+  change: CrmStageChange
+  to_stage: CrmPipelineStage
+requires_approval_from: The deal's owner; Sales lead to reopen a closed deal or to mark one won
+side_effects: >
+  Updates the deal's stage on the crm MCP server. The CRM writes its own
+  history entry (when history is on), may set or clear close dates, and runs
+  any workflow on the stage (tasks, emails, a handover to billing).
+tags: [write, pipeline]
