@@ -1,6 +1,6 @@
 name: amplitude
 version: 0.1.0
-format: 3
+format: 4
 description: >
   What Amplitude's product events mean to someone counting active users,
   accounts and funnels. Amplitude's MCP server returns charts and query
@@ -12,6 +12,12 @@ description: >
   is not a group; that anonymous events count devices; and that staff and QA
   traffic is product usage only if nobody left it out. Every entity starts
   with Amplitude, so the pack loads beside the others.
+params:
+  amplitude_project_id:
+    description: >
+      Your Amplitude project's id. The warehouse export's table is named
+      after it (EVENTS_ plus the id); check your table's name.
+    default: your_project_id
 domains:
   - name: Events
     description: Projects, the events they collect, and the accounts events can belong to.
