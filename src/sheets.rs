@@ -2038,16 +2038,33 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
             cx.notes.dropped.push(format!("{}: args on {}, which says nowhere it runs", r.at, name));
         }
         if r.has("writes_back") {
-            let t: Vec<&str> = r.get("writes_back").split_whitespace().collect();
-            let mut w = Map::new();
-            w.insert("entity".into(), json!(t.first().copied().unwrap_or("")));
-            if let Some(c) = t.get(1) {
-                w.insert("connection".into(), json!(c));
+            // "Entity [connection [table]]", several separated by `;` (format 4)
+            let all: Vec<Json> = r
+                .get("writes_back")
+                .split(';')
+                .map(|one| one.split_whitespace().collect::<Vec<&str>>())
+                .filter(|t| !t.is_empty())
+                .map(|t| {
+                    let mut w = Map::new();
+                    w.insert("entity".into(), json!(t[0]));
+                    if let Some(c) = t.get(1) {
+                        w.insert("connection".into(), json!(c));
+                    }
+                    if let Some(tb) = t.get(2) {
+                        w.insert("table".into(), json!(tb));
+                    }
+                    Json::Object(w)
+                })
+                .collect();
+            match all.len() {
+                0 => {}
+                1 => {
+                    m.insert("writes_back".into(), all[0].clone());
+                }
+                _ => {
+                    m.insert("writes_back".into(), Json::Array(all));
+                }
             }
-            if let Some(tb) = t.get(2) {
-                w.insert("table".into(), json!(tb));
-            }
-            m.insert("writes_back".into(), Json::Object(w));
         }
         let callers = list(r.get("may_be_called_by"));
         if !callers.is_empty() {
@@ -2844,7 +2861,7 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
     for f in ont.functions.values() {
         let runs = f.runs.as_ref().map(|r| match r.kind.as_str() { "mcp" => format!("mcp {} {}", r.server, r.tool), "http" => format!("http {}{}", r.url, if r.method.is_empty() { String::new() } else { format!(" {}", r.method) }), other => other.to_string() }).unwrap_or_default();
         let args = f.runs.as_ref().map(|r| kv(&r.args, "=")).unwrap_or_default();
-        let wb = f.writes_back.as_ref().map(|w| [w.entity.as_str(), w.connection.as_str(), w.table.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        let wb = f.writes_back_all().iter().map(|w| [w.entity.as_str(), w.connection.as_str(), w.table.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("; ");
         put("functions", vec![("name", f.name.clone()), ("description", f.description.clone()), ("inputs", f.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("outputs", f.outputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("runs", runs), ("args", args), ("writes_back", wb), ("owner", f.owner.clone()), ("caveats", f.caveats.clone()), ("may_be_called_by", f.may_be_called_by.join(", ")), ("tags", f.tags.join(", "))]);
     }
     let mut out = Vec::new();

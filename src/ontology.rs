@@ -29,6 +29,9 @@ pub struct Relationship {
     /// The field that holds the other end's key (format 4); a check decides "linked" by it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// Who decided the link, when and where (format 4).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
     pub file: String,
 }
 
@@ -307,6 +310,11 @@ pub fn function_runs_brief(f: &FunctionDef) -> String {
     match &f.runs {
         None => "nowhere declared yet".to_string(),
         Some(r) => match r.kind.as_str() {
+            "mcp" if !r.steps.is_empty() => format!(
+                "{} calls, in order: {}",
+                r.steps.len(),
+                r.steps.iter().map(|st| format!("`{}` on `{}`{}", st.tool, if st.server.is_empty() { r.server.as_str() } else { st.server.as_str() }, if st.args.is_empty() { String::new() } else { format!(" with {}", serde_json::to_string(&st.args).unwrap_or_default()) })).collect::<Vec<_>>().join(", then ")
+            ),
             "mcp" => format!("call tool `{}` on the `{}` MCP server{}", r.tool, r.server, if r.args.is_empty() { String::new() } else { format!(" with {}", serde_json::to_string(&r.args).unwrap_or_default()) }),
             "http" => format!("{} {}", if r.method.is_empty() { "POST" } else { r.method.as_str() }, r.url),
             "manual" => "a person does it; record the request".to_string(),
@@ -496,6 +504,7 @@ impl Ontology {
                     source: r.source.clone(),
                     iri: r.iri.clone(),
                     via: r.via.clone(),
+                    decided: r.decided.clone(),
                     file: t.file.clone(),
                 });
             }
@@ -512,6 +521,7 @@ impl Ontology {
                 source: r.source,
                 iri: r.iri,
                 via: r.via,
+                decided: r.decided,
                 file: r.file,
             };
             if !link_names.insert((rel.from.clone(), rel.name.clone())) {
@@ -1073,6 +1083,21 @@ impl Ontology {
         let mut out = Vec::new();
         if self.relationships.iter().any(|r| r.via.is_some()) {
             out.push("a link's `via:`");
+        }
+        if !crate::decisions::all(self).iter().all(|r| r.on == "skip" || r.on == "waiver") {
+            out.push("`decided:`");
+        }
+        if self.types.values().any(|t| !t.waivers.is_empty()) || self.actions.values().any(|a| !a.waivers.is_empty()) {
+            out.push("`waivers:`");
+        }
+        if self.actions.values().any(|a| a.skips.iter().any(|k| k.by.is_some() || k.at.is_some() || k.source.is_some())) {
+            out.push("a skip's `by`, `at` or `source`");
+        }
+        if self.actions.values().any(|a| a.does.is_some()) {
+            out.push("an action's `does:`");
+        }
+        if self.functions.values().any(|f| f.auth.is_some() || matches!(f.writes_back, Some(crate::schema::OneOrMany::Many(_))) || f.runs.as_ref().map(|r| !r.steps.is_empty()).unwrap_or(false)) {
+            out.push("a function's `auth:`, `steps:` or several `writes_back`");
         }
         out
     }
@@ -1858,7 +1883,7 @@ impl Ontology {
             j["name"] = json!(f.name);
             j["how"] = json!(function_runs_brief(f));
             j["iri"] = json!(self.iri_function(&f.name));
-            j["used_by_actions"] = json!(self.actions.values().filter(|a| a.tags.iter().any(|t| t == &format!("does:{}", f.name))).map(|a| a.name.clone()).collect::<Vec<_>>());
+            j["used_by_actions"] = json!(self.actions.values().filter(|a| a.tags.iter().any(|t| t == &format!("does:{}", f.name)) || a.does_steps().map(|s| s.iter().any(|st| st.function == f.name)).unwrap_or(false)).map(|a| a.name.clone()).collect::<Vec<_>>());
             crate::people::describe_owner(self, &mut j, &f.owner);
             return Some(j);
         }
@@ -2059,6 +2084,37 @@ impl Ontology {
             if plan["not_run"].as_array().map(|v| !v.is_empty()).unwrap_or(false) {
                 j["not_run"] = plan["not_run"].clone();
             }
+            // the function that does it (format 4): the contract an agent reads before it calls the
+            // tool with its own login; Lorefile never calls it
+            if let Ok(steps) = a.does_steps() {
+                if !steps.is_empty() {
+                    j["does"] = json!(steps.iter().map(|st| {
+                        let mut d = json!({ "function": st.function });
+                        if !st.when.is_empty() {
+                            d["when"] = json!(st.when);
+                        }
+                        if !st.with.is_empty() {
+                            d["with"] = serde_json::to_value(&st.with).unwrap_or(Json::Null);
+                        }
+                        if let Some(f) = self.functions.get(&st.function) {
+                            d["contract"] = json!({ "description": f.description, "inputs": f.inputs, "outputs": f.outputs, "runs": f.runs, "how": function_runs_brief(f), "writes_back": f.writes_back_all(), "auth": f.auth, "caveats": f.caveats });
+                            // the values the action doesn't fill: the agent writes them (a subject, a body)
+                            let supplies: Vec<&String> = f.inputs.iter().filter(|(n, t)| !st.with.contains_key(*n) && !a.inputs.contains_key(*n) && self.type_(t).is_none()).map(|(n, _)| n).collect();
+                            if !supplies.is_empty() {
+                                d["agent_supplies"] = json!(supplies);
+                            }
+                        }
+                        d
+                    }).collect::<Vec<_>>());
+                    j["does_words"] = json!(format!("Lorefile never runs it: once the check passes and approval is given, call {} with your own access", steps.iter().map(|st| if st.when.is_empty() { format!("`{}`", st.function) } else { format!("`{}` when {}", st.function, st.when) }).collect::<Vec<_>>().join(", or ")));
+                }
+            }
+            if !a.decided.is_empty() {
+                j["decided"] = json!(a.decided);
+            }
+            if !a.waivers.is_empty() {
+                j["waivers"] = json!(a.waivers);
+            }
             return Some(j);
         }
         if let Some(c) = self.constraint(name) {
@@ -2158,8 +2214,11 @@ impl Ontology {
         if let Some(f) = self.functions.get(name) {
             let io = |m: &IndexMap<String, String>| m.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ");
             let mut md = format!("# {} (function)\n\n{}\n\nInputs: {}\nOutputs: {}\nHow: {}\n", f.name, f.description.trim(), io(&f.inputs), io(&f.outputs), function_runs_brief(f));
-            if let Some(w) = &f.writes_back {
+            for w in f.writes_back_all() {
                 md.push_str(&format!("Writes back: {} → {}{}\n", w.entity, w.connection, if w.table.is_empty() { String::new() } else { format!(".{}", w.table) }));
+            }
+            if let Some(a) = &f.auth {
+                md.push_str(&format!("Auth: {}\n", a));
             }
             if !f.may_be_called_by.is_empty() {
                 md.push_str(&format!("May be called by: {}\n", f.may_be_called_by.join(", ")));
@@ -2292,7 +2351,7 @@ impl Ontology {
         };
         let functions: Vec<&FunctionDef> = match scope {
             None => self.functions.values().collect(),
-            Some(_) => self.functions.values().filter(|f| f.inputs.values().chain(f.outputs.values()).any(|t| inside(t)) || f.writes_back.as_ref().map(|w| inside(&w.entity)).unwrap_or(false)).collect(),
+            Some(_) => self.functions.values().filter(|f| f.inputs.values().chain(f.outputs.values()).any(|t| inside(t)) || f.writes_back_all().iter().any(|w| inside(&w.entity))).collect(),
         };
         let words: Vec<&GlossaryTerm> = match scope {
             None => self.glossary.iter().collect(),
@@ -2663,7 +2722,7 @@ impl Ontology {
             Listed::Function => {
                 if let Some(f) = self.functions.get(name) {
                     f.inputs.values().chain(f.outputs.values()).for_each(|t| add(t));
-                    if let Some(w) = &f.writes_back {
+                    for w in f.writes_back_all() {
                         add(&w.entity);
                     }
                 }

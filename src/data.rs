@@ -232,7 +232,7 @@ fn grouped(n: u64) -> String {
 const SQL_KINDS: [&str; 19] = ["postgres", "postgresql", "mysql", "mariadb", "snowflake", "bigquery", "sqlserver", "mssql", "oracle", "redshift", "databricks", "duckdb", "sqlite", "clickhouse", "trino", "presto", "athena", "synapse", "sql"];
 
 /// The ontology tables' names: an entity called one of these gets no view (`duck.rs`).
-const ONTOLOGY_TABLES: [&str; 6] = ["nodes", "properties", "edges", "constraints", "actions", "sources"];
+const ONTOLOGY_TABLES: [&str; 7] = ["nodes", "properties", "edges", "constraints", "actions", "sources", "decisions"];
 
 /// A name as SQL writes it: as it is when it is a plain lower-case word, else in double quotes.
 fn sql_ident(s: &str) -> String {
@@ -598,7 +598,9 @@ impl<'a> DataLayer<'a> {
         t.instances
             .iter()
             .map(|inst| {
-                let mut rec: Record = inst.iter().map(|(k, v)| (k.clone(), yaml_to_json(v))).collect();
+                // a row's `decided:` is who decided it, not a field (unless the entity declares one)
+                let decided_is_field = t.properties.contains_key("decided");
+                let mut rec: Record = inst.iter().filter(|(k, _)| decided_is_field || k.as_str() != "decided").map(|(k, v)| (k.clone(), yaml_to_json(v))).collect();
                 for p in t.properties.keys() {
                     if !rec.keys().any(|k| k.eq_ignore_ascii_case(p)) {
                         rec.insert(p.clone(), Json::Null);
@@ -1158,7 +1160,7 @@ impl<'a> DataLayer<'a> {
         Ok(json!({
             "duckdb": db.version(),
             "fenced": db.fenced,
-            "tables": ["nodes", "properties", "edges", "constraints", "actions", "sources"],
+            "tables": ["nodes", "properties", "edges", "constraints", "actions", "sources", "decisions"],
             "views": views,
             "skipped": db.skipped,
             "not_readable": db.unreadable,

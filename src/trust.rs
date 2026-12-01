@@ -237,7 +237,9 @@ pub fn things(ont: &Ontology, k: Kind) -> IndexMap<String, Json> {
             // description added to the entity does not disturb the binding's grade
             for t in ont.types.values() {
                 if let Some(s) = &t.source {
-                    out.insert(t.name.clone(), json!({ "entity": t.name, "key": t.key_property(), "source": s, READS: reads(vec![s.connection.as_str()]) }));
+                    // a decision on the binding is words: it is no part of what was graded
+                    let src = without(serde_json::to_value(s).unwrap_or(Json::Null), &["decided"]);
+                    out.insert(t.name.clone(), json!({ "entity": t.name, "key": t.key_property(), "source": src, READS: reads(vec![s.connection.as_str()]) }));
                 } else if t.is_where_kind() {
                     // a kind that picks its parent's rows: graded on its own, and re-pointing the
                     // parent's source changes what was graded, so it reads "changed since" too
@@ -279,19 +281,21 @@ pub fn things(ont: &Ontology, k: Kind) -> IndexMap<String, Json> {
 /// keeps a checked grade; changing the rest makes it accepted.
 fn recipe(k: Kind, v: &Json) -> Json {
     match k {
+        // who decided it, when and where (`decided:`) are words too: recording a decision changes no number
         Kind::Metric => {
-            let mut r = without(v.clone(), &["description", "caveats", "owner", "tags"]);
+            let mut r = without(v.clone(), &["description", "caveats", "owner", "tags", "decided"]);
             if let Some(vs) = r.get_mut("variants").and_then(|x| x.as_array_mut()) {
                 for x in vs.iter_mut() {
                     if let Some(m) = x.as_object_mut() {
                         m.remove("description");
+                        m.remove("decided");
                     }
                 }
             }
             r
         }
-        Kind::Guardrail => without(v.clone(), &["name", "description", "rationale", "owner", "tags"]),
-        Kind::Term => without(v.clone(), &["description"]),
+        Kind::Guardrail => without(v.clone(), &["name", "description", "rationale", "owner", "tags", "decided"]),
+        Kind::Term => without(v.clone(), &["description", "decided"]),
         Kind::Binding => v.clone(),
     }
 }

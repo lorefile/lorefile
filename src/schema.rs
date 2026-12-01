@@ -185,6 +185,9 @@ pub struct Property {
     /// A standard identity for this field (absolute, or `prefix:local`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iri: Option<String>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
 }
 
 fn default_string() -> String {
@@ -211,6 +214,9 @@ pub struct RelationshipInline {
     /// decides "linked" by it. It is a field of the link's start, or else of its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
 }
 
 /// A relationship declared in its own file under `relationships/`.
@@ -234,6 +240,9 @@ pub struct RelationshipStandalone {
     /// The field that holds the other end's key (format 4), as on an inline link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
     /// Set by the loader: which file this came from.
     #[serde(skip_deserializing)]
     pub file: String,
@@ -258,6 +267,9 @@ pub struct TypeSource {
     pub tool: String,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub params: IndexMap<String, Yaml>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
 }
 
 /// Where the rows for a relationship (an edge table) live.
@@ -314,6 +326,13 @@ pub struct TypeDef {
     /// `instances` and `validate` read these rows instead, saying so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<TypeSource>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
+    /// Approved exceptions to a rule for one row of this entity (format 4): unlike a skip, which
+    /// turns a rule off for every row an action takes, a waiver lets one row through one rule.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waivers: Vec<Waiver>,
     /// Set by the loader: which file this came from.
     #[serde(skip_deserializing)]
     pub file: String,
@@ -466,6 +485,9 @@ pub struct Constraint {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iri: Option<String>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -498,6 +520,14 @@ pub struct Skip {
     pub id: String,
     #[serde(default)]
     pub reason: String,
+    /// Who decided the exception and when (format 4; BACKLOG #23): a name or a role, and a date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    pub at: Option<String>,
+    /// Where it was decided: one source, as a decision's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<DecisionSource>,
 }
 
 /// `actions/*.yaml` — the things an agent is allowed to do.
@@ -530,8 +560,63 @@ pub struct ActionDef {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iri: Option<String>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
+    /// Approved exceptions to a rule for one row an input carries, in this action only (format 4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waivers: Vec<Waiver>,
+    /// The function that does it (format 4): an action is the gate, a function the operation.
+    /// `does: send_report`, `does: { function: send_report, with: { to: "{{client.email}}" } }`, or a
+    /// list of `{ when: 'run.kind == "train"', function: train_model }`. Lorefile never calls it.
+    /// Kept as written and read by `does_steps`, so a mistake is said in words (E031).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub does: Option<Yaml>,
     #[serde(skip_deserializing)]
     pub file: String,
+}
+
+/// One function an action's `does:` names: when (a rule over the action's inputs; empty is
+/// always), which function, and how its inputs are filled (`{{input}}` or `{{input.field}}`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DoesStep {
+    pub when: String,
+    pub function: String,
+    pub with: IndexMap<String, Yaml>,
+}
+
+impl ActionDef {
+    /// The functions `does:` names, read from what is written; an error in words when it is not
+    /// a name, a `{function, when, with}` or a list of them.
+    pub fn does_steps(&self) -> Result<Vec<DoesStep>, String> {
+        let Some(v) = &self.does else { return Ok(Vec::new()) };
+        let one = |v: &Yaml| -> Result<DoesStep, String> {
+            match v {
+                Yaml::String(name) => Ok(DoesStep { function: name.trim().to_string(), ..Default::default() }),
+                Yaml::Mapping(m) => {
+                    let mut step = DoesStep::default();
+                    for (k, x) in m {
+                        match k.as_str().unwrap_or("") {
+                            "function" => step.function = x.as_str().map(|s| s.trim().to_string()).ok_or("`function` is the function's name")?,
+                            "when" => step.when = x.as_str().map(|s| s.trim().to_string()).ok_or("`when` is a rule over the action's inputs, in quotes")?,
+                            "with" => step.with = serde_yaml::from_value(x.clone()).map_err(|_| "`with` maps each of the function's inputs to a value, `{{input}}` or `{{input.field}}`".to_string())?,
+                            other => return Err(format!("a `does:` entry takes function, when and with, not `{}`", other)),
+                        }
+                    }
+                    if step.function.is_empty() {
+                        return Err("a `does:` entry names its `function`".into());
+                    }
+                    Ok(step)
+                }
+                _ => Err("`does:` is a function's name, `{function, when, with}`, or a list of them".into()),
+            }
+        };
+        match v {
+            Yaml::Null => Ok(Vec::new()),
+            Yaml::Sequence(l) => l.iter().map(one).collect(),
+            other => Ok(vec![one(other)?]),
+        }
+    }
 }
 
 /// `sources/*.yaml`
@@ -562,6 +647,9 @@ pub struct SourceDef {
     /// How long it keeps rows, in words: `90 days`, `7 years`, `until the flight closes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<String>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
     /// Everything else (account, database, host…). Secrets stay in env vars.
     #[serde(flatten)]
     pub config: IndexMap<String, Yaml>,
@@ -599,6 +687,9 @@ pub struct GlossaryTerm {
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iri: Option<String>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
     /// Set by the loader: which file the word is written in (`glossary.yaml`, `glossary/sales.yaml`).
     /// Never written to a file.
     #[serde(skip)]
@@ -645,6 +736,9 @@ pub struct MetricDef {
     /// What kind of number this is: counted, attributed, modelled or read from a test.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub basis: Option<Basis>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -705,6 +799,9 @@ pub struct MetricVariant {
     /// When variants differ (store orders are transactional, Meta's count is attributed); wins over the metric's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub basis: Option<Basis>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
 }
 
 /// An operation agents can run: a contract (typed inputs and outputs) and a
@@ -725,9 +822,14 @@ pub struct FunctionDef {
     pub outputs: IndexMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs: Option<Runs>,
-    /// Where the result lands, if the agent is expected to store it.
+    /// Where the result lands, if the agent is expected to store it: one entity, or several
+    /// (format 4) when it changes one and the agent records another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub writes_back: Option<WritesBack>,
+    pub writes_back: Option<OneOrMany<WritesBack>>,
+    /// Who can make the call (format 4): `session_only` (only a person signed in, in a browser),
+    /// `api_key`, `oauth` or `none`. Lorefile holds no credential either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
     /// Agent roles that may call it (matched against the agent's declared name).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_be_called_by: Vec<String>,
@@ -737,6 +839,9 @@ pub struct FunctionDef {
     pub caveats: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Who decided this, when and where (format 4): a list, newest last, each with its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -759,9 +864,41 @@ pub struct Runs {
     pub url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub method: String,
+    /// Several calls, in order, for one operation (format 4): each a tool (and its args) on the
+    /// same server, or another `server` when it says one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<RunStep>,
 }
 
+/// One call of a function that is several (format 4).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunStep {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server: String,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub args: IndexMap<String, Yaml>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub method: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+impl FunctionDef {
+    /// Every entity it writes back, whether `writes_back:` says one or a list.
+    pub fn writes_back_all(&self) -> Vec<WritesBack> {
+        self.writes_back.as_ref().map(|w| w.all()).unwrap_or_default()
+    }
+}
+
+/// The words a function's `auth:` takes.
+pub const FUNCTION_AUTH: [&str; 4] = ["session_only", "api_key", "oauth", "none"];
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WritesBack {
     pub entity: String,
@@ -913,4 +1050,100 @@ pub struct ActionsFile {
 #[serde(deny_unknown_fields)]
 pub struct SourcesFile {
     pub sources: Vec<SourceDef>,
+}
+
+// ---- decisions (format 4): who decided a definition, when and where ----
+
+/// One decision behind a definition: who decided it (a name or a role, as owners are), the date
+/// it was decided (not the date a person accepted it), where (a pointer, never the thread's text),
+/// and the decision in our own words. Kept on every rewrite, shown with its link, never fetched.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    /// A short id another decision can name in `supersedes` (`D-3`); optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub by: String,
+    /// The decision's date, `2026-11-20`.
+    #[serde(default, deserialize_with = "scalar")]
+    pub at: String,
+    /// Where it was decided: one source, or two or more (a conflict names each side).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<OneOrMany<DecisionSource>>,
+    /// Our words, never a quote from the thread: capped and checked (W139).
+    #[serde(default)]
+    pub statement: String,
+    /// `decided` (absent means decided), `open` (asked, not settled) or `conflict` (two sources disagree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// The id of the earlier decision on the same definition this one replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    pub supersedes: Option<String>,
+}
+
+impl Decision {
+    /// `decided`, `open` or `conflict`, as written (lower case); absent is decided.
+    pub fn status_word(&self) -> String {
+        self.status.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).unwrap_or_else(|| "decided".into())
+    }
+    pub fn sources(&self) -> Vec<DecisionSource> {
+        self.source.as_ref().map(|s| s.all()).unwrap_or_default()
+    }
+}
+
+/// Where a decision was made: the kind of place (`gmail`, `slack`, `call`, `document`, `contract`,
+/// `meeting`, `url`), the place's own id for it, and a link a person can open.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionSource {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// The kinds of place a decision is pointed at.
+pub const DECISION_SOURCES: [&str; 7] = ["gmail", "slack", "call", "document", "contract", "meeting", "url"];
+
+/// An approved exception to one rule, for one row (format 4): on an entity, for that row in every
+/// action; on an action, for that row in this action only (`input` names which input's row).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waiver {
+    /// The guardrail's id.
+    pub rule: String,
+    /// The row's key.
+    #[serde(deserialize_with = "scalar")]
+    pub row: String,
+    /// On an action: the input whose row it is; absent, any input's row with that key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    #[serde(default)]
+    pub by: String,
+    #[serde(default, deserialize_with = "scalar")]
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<DecisionSource>,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// A YAML scalar (a date, a number, a word) read as text: `at: 2026-11-20` and `row: 42` both work.
+fn scalar<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Yaml::deserialize(d)?;
+    Ok(match v {
+        Yaml::Null => String::new(),
+        Yaml::String(s) => s,
+        Yaml::Bool(b) => b.to_string(),
+        Yaml::Number(n) => n.to_string(),
+        other => return Err(serde::de::Error::custom(format!("expected a date, a number or words, not {:?}", other))),
+    })
+}
+
+fn scalar_opt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let s = scalar(d)?;
+    Ok(if s.is_empty() { None } else { Some(s) })
 }

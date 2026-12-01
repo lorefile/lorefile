@@ -3873,11 +3873,28 @@ function boardHtml(){
     body += boardRow(t, false, subs.length, open);
     if (open) body += shownSubs.map(s => boardRow(s, true, 0, false)).join('');
   }
-  const sum = `<div class="bd-sum"><span><b>${fmtN(done)} of ${fmtN(total)}</b> definitions accepted by a person</span>${r.has_file ? '' : '<span class="hint">No grades yet: nobody has accepted anything here.</span>'}${r.outside ? `<span class="hint">${fmtN(r.outside)} in no area (Looks right takes them one at a time)</span>` : ''}</div>`;
+  const sum = `<div class="bd-sum"><span><b>${fmtN(done)} of ${fmtN(total)}</b> definitions accepted by a person</span>${r.has_file ? '' : '<span class="hint">No grades yet: nobody has accepted anything here.</span>'}${r.outside ? `<span class="hint">${fmtN(r.outside)} in no area (Looks right takes them one at a time)</span>` : ''}</div>` + settleHtml(r.to_settle || []);
   const opts = [['all', 'Every area'], ['left', 'With something left'], ['none', 'Not started'], ['done', 'Done']].map(([k, w]) => `<option value="${k}" ${show === k ? 'selected' : ''}>${w}</option>`).join('');
   const allOpen = tops.every(t => !subsOf(t).length || ui.bd.open[t.area]);
   const tools = `<div class="bd-tools"><label class="hint" for="bd-show">Show</label><select id="bd-show" onchange="ui.bd.show=this.value;renderBoardAgain()">${opts}</select>${tops.some(t => subsOf(t).length) && !narrowed ? `<button type="button" class="lnk quiet small" onclick="bdOpenAll(${!allOpen})">${allOpen ? 'Hide the sub-areas' : 'Show every sub-area'}</button>` : ''}</div>`;
   return roBanner() + head + sum + tools + `<div class="lg-rows">${body || `<div class="hint">No area matches.</div>`}</div>`;
+}
+// decisions to settle (format 4): an open question or two sources that disagree, each with where it was said (a link,
+// never fetched) and the definition it is on; agents ask the same with list(kind="decision", status="open")
+const settleGo = (d) => ({ metric: 'metric', variant: 'metric', guardrail: 'constraint', word: 'term', action: 'action', skip: 'action', link: 'type' })[d.on] || 'type';
+// where a decision was made: its link a person opens (Lorefile never fetches it), or the place's own id
+const srcLink = (s) => s.link && /^https?:\/\//.test(s.link) ? `<a href="${esc(s.link)}" target="_blank" rel="noopener noreferrer">${esc(s.kind || 'source')}${s.ref ? ' ' + esc(s.ref) : ''}</a>` : `${esc(s.kind || 'source')}${s.ref ? ' ' + esc(s.ref) : ''}`;
+// who decided a definition, when and where, newest last: on a metric's page (its variants' too) and a guardrail's
+function decidedHtml(list){
+  if (!list || !list.length) return '';
+  const one = (d) => { const src = [].concat(d.source || []); return `<div class="drow"><span class="hint">${esc(d.when ? 'when ' + d.when : (d.status && d.status !== 'decided' ? d.status : 'decided'))}</span><span>${esc(d.statement || '')}<br><span class="hint">${esc(d.by || 'someone')}${d.at ? ', ' + esc(d.at) : ''}${src.length ? ' · ' + src.map(srcLink).join(' · ') : ''}${d.when && d.status && d.status !== 'decided' ? ' · ' + esc(d.status) : ''}</span></span></div>`; };
+  return `<h4 class="lg-h">Decided</h4><div class="details">${list.map(one).join('')}</div>`;
+}
+function settleHtml(list){
+  if (!list.length) return '';
+  const where = srcLink;
+  const row = (d) => `<div class="card need rv-card"><div class="row"><b>${d.status === 'conflict' ? 'Two sources disagree' : 'Open question'}</b><span class="hint">${esc(d.on)} ${esc(d.name)}</span><span class="push"></span><button type="button" class="small" onclick="openHit(${jq(settleGo(d))},${jq(d.open.split('.')[0])})">Show</button></div><div>${esc(d.statement)}</div><div class="hint">${esc(d.by || 'someone')}${d.at ? ', ' + esc(d.at) : ''}${(d.sources || []).length ? ' · ' + d.sources.map(where).join(' · ') : ''}</div></div>`;
+  return `<div class="mt-1"><span class="hint strong">To settle · ${fmtN(list.length)}</span>${list.map(row).join('')}</div>`;
 }
 function bdOpenAll(on){ ui.bd.open = {}; if (on) (BOARD.areas || []).filter(a => !a.sub).forEach(a => { ui.bd.open[a.area] = true; }); renderBoardAgain(); }
 // ---------- "In use, not reviewed", by area (screen-gaps batch 4, Agents #2) ----------
@@ -4684,6 +4701,7 @@ async function renderMetric(v, name){
     ${more ? `<div class="say-ro">${more}</div>` : ''}${m.description ? `<p class="muted">${esc(m.description)}</p>` : ''}
     ${m.caveats ? `<div class="card"><b>Caveat</b><div>${esc(m.caveats)}</div></div>` : ''}
     ${ownerLine(m)}
+    ${decidedHtml([...(d.decided || []), ...(d.variants || []).flatMap(x => (x.decided || []).map(y => Object.assign({ when: x.when }, y)))])}
     <h4 class="lg-h">What it counts</h4>
     <div class="details">${drow('Counts', countsLine)}${drow('Area', areaLine)}${drow('Basis', bases.length ? bases.map(b => `${esc(b)}: ${esc(BASIS_WORDS[b] || '')}`).join('<br>') : '<span class="hint">not said</span>')}${drow('Per', m.grain ? esc(m.grain) : '<span class="hint">not said</span>')}${d.kinds_note ? drow('Kinds', esc(d.kinds_note)) : ''}</div>
     <h4 class="lg-h">How it is counted</h4>
@@ -5076,7 +5094,7 @@ async function renderRules(v){
   const why = `<div class="lg no-line"><span class="lg-stamp">${stamp(TR('guardrail', c.id))}</span><div class="lg-say">${c.rationale ? `<p class="say-ro">${esc(c.rationale)}</p>` : `<p class="say-ro none">No reason written down yet. Why does this guardrail exist?</p>`}${gradeActs('guardrail', c.id) ? `<div class="gr-act mt-1">${gradeActs('guardrail', c.id)}</div>` : ''}</div></div>`;
   // the actions whose check runs it, or none; those that skip it, with their reason
   const by = c.checked_by ? c : await describe(c.id);
-  const facts2 = `<dl class="notes-dl rule-dl"><dt>Signs off</dt><dd>${ownerPicker('guardrail', c.id, c.owner || '')}${c.owner ? '' : '<span class="warnc small">Nobody signs off on it yet.</span>'}</dd><dt>Checked</dt><dd>${esc(cap(c.when || whenOf(c)))}</dd><dt>Checked by</dt><dd>${checkedByHtml(by.checked_by || [])}</dd><dt>How it is written</dt><dd><code class="block">${esc(c.rule)}</code></dd>${c.rationale ? '' : ''}</dl>`;
+  const facts2 = `<dl class="notes-dl rule-dl"><dt>Signs off</dt><dd>${ownerPicker('guardrail', c.id, c.owner || '')}${c.owner ? '' : '<span class="warnc small">Nobody signs off on it yet.</span>'}</dd><dt>Checked</dt><dd>${esc(cap(c.when || whenOf(c)))}</dd><dt>Checked by</dt><dd>${checkedByHtml(by.checked_by || [])}</dd><dt>How it is written</dt><dd><code class="block">${esc(c.rule)}</code></dd>${c.rationale ? '' : ''}</dl>` + decidedHtml(by.decided || c.decided);
   v.innerHTML = listCol(list, at, 'Guardrails') + main(back + roBanner() + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${head}</div></div>` + why + facts2 + nameBar(), '', 'reading');
 }
 // the server's words mark names with backticks (for agents); the page sets them in mono
@@ -5166,7 +5184,9 @@ async function renderActions(v){
   const result = R ? verdictHtml(R) : '';
   const head = pageHead({ eyebrow: `<span class="caps">Chapter 6 of 6 · Build</span> · <span class="mono">${esc(d.file)}</span>`, title: esc(human(d.name)), tools: yamlBtn(d.file, d.name, 'action') });
   const effects = (d.effects||[]).length ? d.effects.map(e => e.create ? `creates ${esc(e.create.relationship)}` : (e.remove ? `removes ${esc(e.remove.relationship)}` : '')).filter(Boolean).join(', ') : '';
-  const facts2 = `<dl class="notes-dl rule-dl"><dt>Sign-off</dt><dd>${esc(d.requires_approval_from || 'nobody named')}</dd><dt>Then</dt><dd>${esc(d.side_effects || 'nothing written down')}</dd>${effects ? `<dt>Links it changes</dt><dd>${effects}</dd>` : ''}</dl>`;
+  // the function that does it (format 4): Lorefile names it, an agent calls it with its own access
+  const doneBy = (d.does || []).map(x => `<div><span class="mono">${esc(x.function)}</span>${x.when ? ` <span class="hint">when <span class="mono">${esc(x.when)}</span></span>` : ''}${x.contract && x.contract.how ? ` <span class="hint">· ${esc(x.contract.how)}</span>` : ''}</div>`).join('');
+  const facts2 = `<dl class="notes-dl rule-dl"><dt>Sign-off</dt><dd>${esc(d.requires_approval_from || 'nobody named')}</dd>${doneBy ? `<dt>Done by</dt><dd>${doneBy}</dd>` : ''}<dt>Then</dt><dd>${esc(d.side_effects || 'nothing written down')}</dd>${effects ? `<dt>Links it changes</dt><dd>${effects}</dd>` : ''}</dl>`;
   const tryCard = `<div class="card try-card"><b class="title-s">Try it, exactly as an agent would</b><div class="hint">Nothing runs: Lorefile checks the guardrails against the row you pick or type and says what would happen, as validate does for an agent.</div><div class="stack-form wide">${form || '<div class="hint">It takes no inputs.</div>'}<div class="row"><button class="primary" onclick="runTry(${jq(name)})">Run the checks</button></div></div>${result}</div>`;
   v.innerHTML = listCol(list, '', 'Actions') + main(phoneBack('Actions', "go('actions')") + roBanner() + head + (d.description ? `<p class="say-ro">${esc(d.description)}</p>` : '') + `<h4 class="lg-h">Checks before it happens</h4>` + (checks || '<div class="hint">None: nothing is on what it takes, and it lists nothing in checks.</div>') + facts2 + tryCard, '', 'reading');
 }
@@ -5267,7 +5287,7 @@ function verdictHtml(R){
   if (!bare && R.verdict === 'unknown' && R.summary) h += `<div class="hint">${esc(R.summary)}</div>`;
   h += stops.concat(warns, notes, errs).map(row).join('');
   if (passed.length) h += `<details class="mt-1"><summary class="hint">Passed · ${passed.length}</summary>${passed.map(row).join('')}</details>`;
-  h += (R.skipped || []).map(x => `<div class="res"><span class="res-i">${icon('minus', 'sm')}</span><span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">skipped: ${esc(x.reason)}</span></span></div>`).join('');
+  h += (R.skipped || []).map(x => `<div class="res"><span class="res-i">${icon('minus', 'sm')}</span><span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">skipped: ${esc(x.reason)}${x.decided ? ' (' + esc(x.decided) + ')' : ''}</span></span></div>`).join('');
   if (R.suggestions && R.suggestions.length) h += `<h4>Would pass instead</h4>` + R.suggestions.map(s => `<div><span class="mono">${esc(s.input)}</span> → ${esc(s.label)}</div>`).join('');
   h += (R.notes || []).map(n => `<div class="hint">${esc(n)}</div>`).join('');
   return h;
