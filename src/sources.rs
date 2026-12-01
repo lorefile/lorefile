@@ -521,6 +521,59 @@ pub fn describe_more(ont: &Ontology, data: &crate::data::DataLayer, proposals: &
 /// The four fields' and the settings' warnings: an `authority:` or `sensitivity:` that is not one of
 /// the known words, an owner that is not a name (W129), and a setting that could be a secret (W130).
 /// (code, file, connection, message).
+/// The kinds of system Lorefile knows by name: those it reads here (csv, parquet, duckdb,
+/// postgres, s3 …), those agents query with their own access, and the other places rows are
+/// commonly kept. Another word is kept as written and warned about (W138): it is declared only.
+pub const KNOWN_KINDS: [&str; 58] = [
+    "csv", "parquet", "duckdb", "json", "jsonl", "postgres", "postgresql", "mysql", "mariadb", "sqlite", "s3", "gcs", "azure_blob", "iceberg", "delta",
+    "snowflake", "bigquery", "redshift", "databricks", "sqlserver", "mssql", "oracle", "clickhouse", "trino", "presto", "athena", "synapse", "sql",
+    "mongodb", "mongo", "firestore", "dynamodb", "elasticsearch", "bigtable", "kafka",
+    "mcp", "api", "http", "rest", "graphql", "webhook", "from_user", "file", "excel", "sheets", "google_sheets", "airtable", "notion",
+    "salesforce", "hubspot", "stripe", "shopify", "gmail", "email", "slack", "sftp", "manual", "crm",
+];
+
+/// A placeholder written where a real name is not known yet: `TODO`, `TBD`, `FIXME`, `XXX` or
+/// `placeholder`, alone or as a part of a name (`TODO_update_deal_stage`).
+pub fn is_placeholder(s: &str) -> bool {
+    let l = s.trim().to_ascii_lowercase();
+    l.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "todo" | "tbd" | "fixme" | "xxx" | "placeholder" | "changeme"))
+}
+
+/// W138, B3f and item 12: what is only declared, said once per thing. A source of a kind Lorefile
+/// doesn't know, a source, binding or function naming a placeholder (`kind: todo`,
+/// `tool: TODO_update_deal_stage`): nothing reads or calls it, and an agent should not try.
+pub fn placeholders(ont: &Ontology) -> Vec<(String, (&'static str, String), String)> {
+    let mut out = Vec::new();
+    for s in ont.sources.values() {
+        let k = s.kind.trim();
+        if is_placeholder(k) {
+            out.push((s.file.clone(), ("source", s.connection.clone()), format!("source `{}` says `kind: {}`, a placeholder: it is declared only, and nothing here or in an agent can read it yet", s.connection, k)));
+        } else if !KNOWN_KINDS.iter().any(|x| x.eq_ignore_ascii_case(k)) {
+            out.push((s.file.clone(), ("source", s.connection.clone()), format!("source `{}` says `kind: {}`, which Lorefile doesn't know: it is declared only (agents read it as words)", s.connection, k)));
+        }
+    }
+    for t in ont.types.values() {
+        for (what, b) in [("source", t.source.as_ref()), ("sample", t.sample.as_ref())] {
+            let Some(b) = b else { continue };
+            for (field, v) in [("table", &b.table), ("tool", &b.tool)] {
+                if is_placeholder(v) {
+                    out.push((t.file.clone(), ("entity", t.name.clone()), format!("{}'s `{}:` names `{}: {}`, a placeholder: say where its rows are once that is known", t.name, what, field, v)));
+                }
+            }
+        }
+    }
+    for f in ont.functions.values() {
+        if let Some(r) = &f.runs {
+            for (field, v) in [("tool", &r.tool), ("server", &r.server), ("url", &r.url)] {
+                if is_placeholder(v) {
+                    out.push((f.file.clone(), ("function", f.name.clone()), format!("function `{}` runs `{}: {}`, a placeholder: an agent can't call it yet", f.name, field, v)));
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn warnings(ont: &Ontology) -> Vec<(&'static str, String, String, String)> {
     let mut out = Vec::new();
     for s in ont.sources.values() {

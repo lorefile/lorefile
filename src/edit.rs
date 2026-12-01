@@ -463,6 +463,9 @@ fn uses_kinds(text: &str) -> bool {
 /// metrics and functions, or an action that `skips:` a rule; 2 for kinds, `people.yaml` or an area colour; else 1.
 pub fn format_needed(file: &str, text: &str) -> u32 {
     let Ok(v) = serde_yaml::from_str::<Yaml>(text) else { return 1 };
+    if crate::format4::needs_4(file, &v) {
+        return 4;
+    }
     let on_type = |m: &Yaml| m.get("type").is_some() && (m.get("includes").is_some() || m.get("sample").is_some());
     let types3 = on_type(&v) || v.get("types").and_then(|t| t.as_sequence()).map(|l| l.iter().any(on_type)).unwrap_or(false);
     let domains = v.get("domains").and_then(|d| d.as_sequence());

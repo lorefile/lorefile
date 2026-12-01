@@ -175,8 +175,11 @@ pub fn validate(ont: &Ontology) -> Report {
     for k in &ont.kind_problems {
         r.err_on(k.code, &k.file, ("entity", &k.entity), k.message.clone());
     }
+    let four = ont.format_4_uses();
     let three = ont.format_3_uses();
-    if !three.is_empty() && ont.format < 3 && ont.newer_format.is_none() {
+    if !four.is_empty() && ont.format < 4 && ont.newer_format.is_none() {
+        r.warn("W118", "ontology.yaml", format!("this space uses {}; add `format: 4` to ontology.yaml so older Lorefile says to upgrade (Lorefile 0.3 will not load it, and the next save through Lorefile writes it)", and_words(&four)));
+    } else if !three.is_empty() && ont.format < 3 && ont.newer_format.is_none() {
         r.warn("W118", "ontology.yaml", format!("this space uses {}; add `format: 3` to ontology.yaml so older Lorefile says to upgrade (Lorefile 0.2.0 will not load it, and the next save through Lorefile writes it)", and_words(&three)));
     } else if ont.uses_format_2() && ont.format < 2 && ont.newer_format.is_none() {
         r.warn("W118", "ontology.yaml", "this space uses kinds, `distinct:`, area colours or people.yaml; add `format: 2` to ontology.yaml so older Lorefile says to upgrade (Lorefile 0.1.0 will not load it, and the next save through Lorefile writes it)");
@@ -284,6 +287,10 @@ pub fn validate(ont: &Ontology) -> Report {
             if p.kind == "enum" && p.values.is_empty() {
                 r.warn_on("W105", &t.file, ("entity", &t.name), format!("`{}.{}` is an enum with no `values`", t.name, pn));
             }
+            // W137: a field named by a word CEL keeps for itself can't be read by its bare name (B3d)
+            if rules::RESERVED.contains(&pn.as_str()) {
+                r.warn_on("W137", &t.file, ("entity", &t.name), format!("`{}.{}`: `{}` is a word the rule language keeps for itself, so a rule can't read it by its bare name; write `self.{}` (or `{}.{}`), or rename the field", t.name, pn, pn, pn, crate::ontology::snake(&t.name), pn));
+            }
         }
         if let Some(s) = &t.source {
             match ont.sources.get(&s.connection) {
@@ -375,6 +382,10 @@ pub fn validate(ont: &Ontology) -> Report {
     for (code, file, conn, msg) in crate::sources::warnings(ont) {
         r.warn_on(code, &file, ("source", &conn), msg);
     }
+    // W138: unknown source kinds and placeholder names: declared only (B3f, item 12)
+    for (file, (kind, name), msg) in crate::sources::placeholders(ont) {
+        r.warn_on("W138", &file, (kind, &name), msg);
+    }
 
     // relationships
     for rel in &ont.relationships {
@@ -398,6 +409,22 @@ pub fn validate(ont: &Ontology) -> Report {
                 }
             }
         }
+        // `via:` names the field holding the other end's key: a field of one of its two ends
+        if let Some(via) = rel.via.as_deref() {
+            if via.trim().is_empty() || (ont.types.contains_key(&rel.from) && ont.types.contains_key(&rel.to) && rules::via_holder(ont, rel, via.trim()).is_none()) {
+                r.err_on("E030", &rel.file, ("entity", &rel.from), format!("link `{}` says `via: {}`, but neither {} nor {} has a field `{}`: name the field that holds the other end's key", rel.qualified(), via, rel.from, rel.to, via.trim()));
+            }
+        }
+        // W135: a guarded link whose two ends are keyed by one name, with no `via:` and no table of
+        // its own, so a check can't tell two rows apart (a row's own key is never its link)
+        if rel.via.is_none() && rel.source.is_none() && !ont.rules_on_link(rel).is_empty() {
+            let kf = |ty: &str| ont.type_(ty).and_then(|t| t.key_property());
+            if let (Some(a), Some(b)) = (kf(&rel.from), kf(&rel.to)) {
+                if a.eq_ignore_ascii_case(&b) {
+                    r.warn_on("W135", &rel.file, ("entity", &rel.from), format!("link `{}` has guardrails, and {} and {} are both keyed `{}`, so a check can't tell whether two rows are linked and runs its rules as \"treated as linked\": say which field holds the {}'s key, `via: <field>`", rel.qualified(), rel.from, rel.to, a, rel.to));
+                }
+            }
+        }
     }
 
     // constraints
@@ -406,6 +433,10 @@ pub fn validate(ont: &Ontology) -> Report {
         let kind = ont.kind_of(&c.applies_to);
         if kind.is_none() {
             r.err_on("E004", &c.file, ("guardrail", &c.id), format!("rule {} applies_to `{}`, which is not a type, relationship, or action", c.id, c.applies_to));
+        }
+        // W136: one rule for a guardrail's name, here and in `add_constraint` (B3c)
+        if let Err(why) = crate::patch::guardrail_name_ok(c.name.trim()) {
+            r.warn_on("W136", &c.file, ("guardrail", &c.id), format!("guardrail {}: {}", c.id, why));
         }
         if c.severity == Severity::Block && c.rationale.trim().is_empty() {
             r.warn_on("W102", &c.file, ("guardrail", &c.id), format!("blocking rule {} has no rationale", c.id));
@@ -420,36 +451,14 @@ pub fn validate(ont: &Ontology) -> Report {
             }
         }
         match rules::compile(&c.rule) {
-            Err(e) => r.err_on("E009", &c.file, ("guardrail", &c.id), format!("rule {} does not parse: {}", c.id, e)),
+            Err(e) => r.err_on("E009", &c.file, ("guardrail", &c.id), format!("rule {} does not parse: {}{}", c.id, e, rules::reserved_hint(&e))),
             Ok(program) => {
                 // which names may the rule use?
-                let allowed: Vec<String> = match kind {
-                    Some(Kind::Type) => {
-                        let t = ont.type_(&c.applies_to).unwrap();
-                        let mut v: Vec<String> = t.properties.keys().cloned().collect();
-                        // a rule on a kind may name its parents too (`sale.` as well as `promo_sale.`)
-                        for n in ont.self_and_ancestors(&t.name) {
-                            v.push(snake(&n));
-                        }
-                        v.push("self".into());
-                        v
-                    }
-                    Some(Kind::Relationship) => {
-                        let mut v = vec!["from".to_string(), "to".to_string(), "edge".to_string()];
-                        for rel in ont.relationship(&c.applies_to) {
-                            v.push(snake(&rel.from));
-                            v.push(snake(&rel.to));
-                        }
-                        v
-                    }
-                    Some(Kind::Action) => {
-                        let a = ont.action(&c.applies_to).unwrap();
-                        let mut v: Vec<String> = a.inputs.keys().cloned().collect();
-                        v.push("action".into());
-                        v
-                    }
-                    _ => vec![],
-                };
+                let allowed = rule_names(ont, c);
+                // a function the rule language doesn't have fails at check time: said here (B3e)
+                for f in rules::unknown_functions(&program) {
+                    r.warn_on("W104", &c.file, ("guardrail", &c.id), format!("rule {} calls `{}()`, which the rule language doesn't have, so a check can't evaluate it", c.id, f));
+                }
                 if !allowed.is_empty() {
                     for var in rules::variables_of(&program) {
                         if !allowed.iter().any(|a| a == &var) {
@@ -776,7 +785,7 @@ pub fn validate(ont: &Ontology) -> Report {
     // glossary
     for g in &ont.glossary {
         if ont.kind_of(&g.means).is_none() {
-            r.warn_on("W108", "glossary.yaml", ("term", &g.term), format!("glossary term `{}` means `{}`, which does not exist", g.term, g.means));
+            r.warn_on("W108", g.file_or_default(), ("term", &g.term), format!("glossary term `{}` means `{}`, which does not exist", g.term, g.means));
         }
     }
 
@@ -834,7 +843,16 @@ pub fn validate(ont: &Ontology) -> Report {
                 None => r.err("E016", &file_of(ont, first), format!("IRI <{}> names {}; each thing needs its own IRI", c.iri, what)),
             }
         } else {
-            r.warn("W112", &file_of(ont, &c.keys[0]), format!("{} get the same derived IRI <{}>; set `iri:` on one of them so other tools can tell them apart", what, c.iri));
+            // every file the clashing things are written in, when they are in more than one (B3g)
+            let mut files: Vec<String> = Vec::new();
+            for k in &c.keys {
+                let f = file_of(ont, k);
+                if !f.is_empty() && !files.contains(&f) {
+                    files.push(f);
+                }
+            }
+            let in_files = if files.len() > 1 { format!(" (in {})", files.join(" and ")) } else { String::new() };
+            r.warn("W112", &file_of(ont, &c.keys[0]), format!("{} get the same derived IRI <{}>{}; set `iri:` on one of them so other tools can tell them apart", what, c.iri, in_files));
         }
     }
 
@@ -863,6 +881,39 @@ pub fn validate(ont: &Ontology) -> Report {
 
 /// A filter's AND-ed terms, each said one way: case, spaces and quotes ignored, `==` as `=`,
 /// `NOT x` and `x != true` as `x=false`. Sorted, so their order does not matter.
+/// The names a guardrail's rule can read, by what it applies to: an entity's fields, its own and
+/// its parents' snake_case names and `self`; a link's two ends by their snake_case names, `from`,
+/// `to` and `edge`; an action's inputs and `action`. Empty when it applies to nothing known.
+pub fn rule_names(ont: &Ontology, c: &crate::schema::Constraint) -> Vec<String> {
+    match ont.kind_of(&c.applies_to) {
+        Some(Kind::Type) => {
+            let t = ont.type_(&c.applies_to).unwrap();
+            let mut v: Vec<String> = t.properties.keys().cloned().collect();
+            // a rule on a kind may name its parents too (`sale.` as well as `promo_sale.`)
+            for n in ont.self_and_ancestors(&t.name) {
+                v.push(snake(&n));
+            }
+            v.push("self".into());
+            v
+        }
+        Some(Kind::Relationship) => {
+            let mut v = vec!["from".to_string(), "to".to_string(), "edge".to_string()];
+            for rel in ont.relationship(&c.applies_to) {
+                v.push(snake(&rel.from));
+                v.push(snake(&rel.to));
+            }
+            v
+        }
+        Some(Kind::Action) => {
+            let a = ont.action(&c.applies_to).unwrap();
+            let mut v: Vec<String> = a.inputs.keys().cloned().collect();
+            v.push("action".into());
+            v
+        }
+        _ => vec![],
+    }
+}
+
 fn filter_terms(f: &str) -> Vec<String> {
     static AND: OnceLock<Option<regex::Regex>> = OnceLock::new();
     let lower = f.to_lowercase().replace(['\'', '"', '(', ')'], "");
@@ -1066,12 +1117,15 @@ fn said_twice(ont: &Ontology, r: &mut Report) {
         let folded = g.term.to_ascii_lowercase();
         for h in same_word[&folded].iter().filter(|&&j| j > i).map(|&j| &ont.glossary[j]) {
             if g.means != h.means {
-                twice(r, ont, "W117", "glossary.yaml", ("term", &h.term), [format!("term:{}={}", h.term, h.means), format!("term:{}={}", g.term, g.means)],
-                    format!("\"{}\" means both {} and {}: agents will pick one at random.", h.term, g.means, h.means));
+                // both files, when the two meanings are written in two (B3g)
+                let (fg, fh) = (g.file_or_default(), h.file_or_default());
+                let files = if fg == fh { String::new() } else { format!(" ({} says {}; {} says {})", fg, g.means, fh, h.means) };
+                twice(r, ont, "W117", fh, ("term", &h.term), [format!("term:{}={}", h.term, h.means), format!("term:{}={}", g.term, g.means)],
+                    format!("\"{}\" means both {} and {}: agents will pick one at random.{}", h.term, g.means, h.means, files));
             }
         }
         if let Some(t) = named.get(&folded).and_then(|v| v.iter().find(|t| t.name != g.means)) {
-            twice(r, ont, "W117", "glossary.yaml", ("term", &g.term), [format!("term:{}={}", g.term, g.means), format!("entity:{}", t.name)],
+            twice(r, ont, "W117", g.file_or_default(), ("term", &g.term), [format!("term:{}={}", g.term, g.means), format!("entity:{}", t.name)],
                 format!("\"{}\" is an entity, and also a word for {}.", t.name, g.means));
         }
     }
@@ -1365,7 +1419,7 @@ fn file_of(ont: &Ontology, key: &Key) -> String {
         Key::Space | Key::Domain(_) => "ontology.yaml".into(),
         Key::Entity(t) | Key::Field(t, _) => ont.types.get(t).map(|t| t.file.clone()).unwrap_or_default(),
         Key::Link(from, name) => ont.relationships.iter().find(|r| &r.from == from && &r.name == name).map(|r| r.file.clone()).unwrap_or_default(),
-        Key::Term(_) => "glossary.yaml".into(),
+        Key::Term(i) => ont.glossary.get(*i).map(|g| g.file_or_default().to_string()).unwrap_or_else(|| "glossary.yaml".into()),
         Key::Guardrail(id) => ont.constraints.get(id).map(|c| c.file.clone()).unwrap_or_default(),
         Key::Action(n) => ont.actions.get(n).map(|a| a.file.clone()).unwrap_or_default(),
         Key::Metric(n) => ont.metrics.get(n).map(|m| m.file.clone()).unwrap_or_default(),

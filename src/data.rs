@@ -523,18 +523,6 @@ impl<'a> DataLayer<'a> {
         }
     }
 
-    /// Are this type's rows read from a file or table (csv, or a kind DuckDB reads), where a
-    /// declared field with no column reads as null? Inline `instances:` are taken as written.
-    pub fn rows_from_file(&self, t: &TypeDef) -> bool {
-        if let Some(base) = t.rows_of.as_ref().filter(|_| t.is_where_kind()).and_then(|b| self.ont.types.get(b)) {
-            return self.rows_from_file(base);
-        }
-        match self.binding_of(t) {
-            Some((src, _)) => src.kind.eq_ignore_ascii_case("csv") || duck_kind(&src.kind),
-            None => false,
-        }
-    }
-
     /// The fields `t` declares that the file or table its rows are read from here has no column
     /// for, with where that is (`data/flights.csv`). Each reads as null in every row, as an empty
     /// cell does, on purpose: one area adding a field to another's entity breaks no rule. W133 and
@@ -603,11 +591,39 @@ impl<'a> DataLayer<'a> {
         std::path::Path::new(&folder).join(file).display().to_string()
     }
 
+    /// The rows written in the entity's own `instances:`. A field it declares that a row leaves
+    /// out reads as null, as a file's missing column does (0.4.0, B2): one area adding a field to
+    /// another's entity breaks none of its rows. A check whose rule reads one says so.
     fn inline_rows(t: &TypeDef) -> Vec<Record> {
         t.instances
             .iter()
-            .map(|inst| inst.iter().map(|(k, v)| (k.clone(), yaml_to_json(v))).collect())
+            .map(|inst| {
+                let mut rec: Record = inst.iter().map(|(k, v)| (k.clone(), yaml_to_json(v))).collect();
+                for p in t.properties.keys() {
+                    if !rec.keys().any(|k| k.eq_ignore_ascii_case(p)) {
+                        rec.insert(p.clone(), Json::Null);
+                    }
+                }
+                rec
+            })
             .collect()
+    }
+
+    /// The fields `t` declares that its inline `instances:` row keyed `key` leaves out (read as
+    /// null); empty when no inline row has that key. A `where` kind answers for its parent's rows.
+    pub fn inline_absent(&self, t: &TypeDef, key: &str) -> Vec<String> {
+        let base = t.rows_of.as_ref().filter(|_| t.is_where_kind()).and_then(|b| self.ont.types.get(b)).unwrap_or(t);
+        let kp = base.key_property();
+        let hit = base.instances.iter().find(|inst| {
+            let v = kp.as_ref().and_then(|k| inst.get(k)).or_else(|| inst.get("id")).or_else(|| inst.get("name"));
+            match v.map(yaml_to_json) {
+                Some(Json::String(s)) => s.eq_ignore_ascii_case(key),
+                Some(Json::Number(n)) => n.to_string() == key,
+                _ => false,
+            }
+        });
+        let Some(inst) = hit else { return Vec::new() };
+        t.properties.keys().filter(|p| !inst.keys().any(|k| k.eq_ignore_ascii_case(p))).cloned().collect()
     }
 
     fn csv_rows(&self, src: &SourceDef, binding: &TypeSource, props: &IndexMap<String, Property>) -> Result<Vec<Record>> {
@@ -659,16 +675,13 @@ impl<'a> DataLayer<'a> {
         // a kind that picks its parent's rows: the parent's rows that match, never a union
         if t.is_where_kind() {
             let base = t.rows_of.clone().unwrap_or_default();
-            let from_file = self.ont.types.get(&base).map(|b| self.rows_from_file(b)).unwrap_or(false);
             let rows: Vec<Record> = if self.ont.types.contains_key(&base) { self.instances(&base)? } else { vec![] };
             let rows: Vec<Record> = rows
                 .into_iter()
                 .filter(|r| Self::where_matches(r, &t.where_all, &props))
                 .map(|mut r| {
                     type_kind_fields(&mut r, &props);
-                    if from_file {
-                        null_missing(&mut r, &props);
-                    }
+                    null_missing(&mut r, &props);
                     r
                 })
                 .collect();
@@ -720,12 +733,9 @@ impl<'a> DataLayer<'a> {
                 return Ok(None);
             }
             let props = Self::props_of(t);
-            let from_file = self.ont.types.get(&base).map(|b| self.rows_from_file(b)).unwrap_or(false);
             return Ok(self.find(&base, key)?.filter(|r| Self::where_matches(r, &t.where_all, &props)).map(|mut r| {
                 type_kind_fields(&mut r, &props);
-                if from_file {
-                    null_missing(&mut r, &props);
-                }
+                null_missing(&mut r, &props);
                 r
             }));
         }

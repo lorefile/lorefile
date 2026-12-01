@@ -26,6 +26,9 @@ pub struct Relationship {
     /// The `iri:` written on the link, if any (`Ontology::iris` has the resolved one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub iri: Option<String>,
+    /// The field that holds the other end's key (format 4); a check decides "linked" by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     pub file: String,
 }
 
@@ -492,6 +495,7 @@ impl Ontology {
                     properties: r.properties.iter().map(|(k, v)| (k.clone(), v.normalize())).collect(),
                     source: r.source.clone(),
                     iri: r.iri.clone(),
+                    via: r.via.clone(),
                     file: t.file.clone(),
                 });
             }
@@ -507,6 +511,7 @@ impl Ontology {
                 properties: r.properties.iter().map(|(k, v)| (k.clone(), v.normalize())).collect(),
                 source: r.source,
                 iri: r.iri,
+                via: r.via,
                 file: r.file,
             };
             if !link_names.insert((rel.from.clone(), rel.name.clone())) {
@@ -1061,6 +1066,17 @@ impl Ontology {
         out
     }
 
+    /// What this space uses that format 4 brought (Lorefile 0.4.0), in words; empty when nothing.
+    /// Lorefile 0.3.x refuses each as an unknown key, so the space says `format: 4` and an older
+    /// binary asks to be upgraded instead.
+    pub fn format_4_uses(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.relationships.iter().any(|r| r.via.is_some()) {
+            out.push("a link's `via:`");
+        }
+        out
+    }
+
     pub fn uses_format_3(&self) -> bool {
         !self.format_3_uses().is_empty()
     }
@@ -1129,7 +1145,7 @@ impl Ontology {
             iris.put(Key::Link(r.from.clone(), r.name.clone()), r.iri.as_deref(), &r.file, &terms);
         }
         for (i, g) in self.glossary.iter().enumerate() {
-            iris.put(Key::Term(i), g.iri.as_deref(), "glossary.yaml", &terms);
+            iris.put(Key::Term(i), g.iri.as_deref(), g.file_or_default(), &terms);
         }
         for c in self.constraints.values() {
             iris.put(Key::Guardrail(c.id.clone()), c.iri.as_deref(), &c.file, &terms);
@@ -1646,7 +1662,7 @@ impl Ontology {
                     name: g.term.clone(),
                     snippet: format!("means {}{}", g.means, if g.description.is_empty() { String::new() } else { format!(" — {}", truncate(&g.description, 100)) }),
                     score: s,
-                    file: "glossary.yaml".into(),
+                    file: g.file_or_default().into(),
                     next: None,
                 });
             }
@@ -2053,6 +2069,8 @@ impl Ontology {
                 j["trust"] = self.grade_of(TKind::Guardrail, &c.id).to_json(TKind::Guardrail);
             }
             j["applies_to_kind"] = json!(self.kind_of(&c.applies_to));
+            // the names its rule can read: a link's ends by their snake_case names (`team_member`)
+            j["can_read"] = json!(crate::validate::rule_names(self, c));
             j["file"] = json!(c.file);
             // the actions whose check runs it (or skips it, with the reason), or none
             let by = self.checked_by(&c.id);
@@ -2074,6 +2092,15 @@ impl Ontology {
         }
         if let Some(fs) = self.field_set(name) {
             return Some(self.describe_field_set(fs));
+        }
+        // a word for something that isn't an entity (a metric, a function, an action): what it
+        // means, said as the word's (B3a; a word for an entity is found by `type_` above)
+        let lower = name.trim().to_lowercase();
+        if let Some(g) = self.glossary.iter().find(|g| g.term.to_lowercase() == lower && !g.means.eq_ignore_ascii_case(name.trim())) {
+            if let Some(mut j) = self.describe(&g.means) {
+                j["word"] = json!({ "term": g.term, "means": g.means, "words": format!("\"{}\" is a word for {} `{}`", g.term, self.kind_of(&g.means).map(|k| k.word()).unwrap_or("the thing"), g.means) });
+                return Some(j);
+            }
         }
         None
     }
@@ -2170,6 +2197,14 @@ impl Ontology {
             return Some(md);
         }
         let j = self.describe(name)?;
+        // a word for a metric, a function or an action: that one's page, said as the word's
+        if let (Some(means), Some(words)) = (j.pointer("/word/means").and_then(|x| x.as_str()), j.pointer("/word/words").and_then(|x| x.as_str())) {
+            if !means.eq_ignore_ascii_case(name.trim()) {
+                if let Some(md) = self.describe_markdown(means) {
+                    return Some(format!("{}.\n\n{}", words, md));
+                }
+            }
+        }
         let mut md = String::new();
         match j["kind"].as_str().unwrap_or("") {
             "type" => {

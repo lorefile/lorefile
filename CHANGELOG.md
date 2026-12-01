@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased (0.4.0)
+
+What a space can say grows (format 4), and every check reads one way. The syntax and the reasons are in `specs/2026-12-01-0.4.0-format.md`.
+
+### Upgrading from 0.3
+
+- **Format 4 spaces don't load in 0.3.** A space that uses anything new below says `format: 4`, written by Lorefile in the same save, and Lorefile 0.3 refuses it with one sentence asking for an upgrade. A space that uses none of it stays as it was; every existing space and the three packs load unchanged.
+- **A field a row leaves out now reads as null, in every row.** A declared field missing from a row passed inline to `check`, or from an inline `instances:` row, used to make each rule that read it "could not evaluate". It now reads as null, as a file's missing column already did, and the check's notes name each one ("`manual_hold` is not in the row passed as `order`; read as null (OR-001 reads it)"). A rule that used to answer `unknown` may now pass or fail on the null. `has(x.field)` is true for a declared field on every path.
+- **A row's own key is never read as its link.** A link's rule on two inputs used to be skipped as "not linked" when both entities were keyed `id`, because the check read one row's own `id` as the other's key. It now runs, "treated as linked", unless the link says which field holds the other end's key (`via:`). An action that passed may now block.
+
+### Checks you can trust
+
+- **`via:` on a link** names the field that holds the other end's key (`for_workspace: { to: Workspace, via: workspace_id }`), so a check knows whether two rows are linked. E030 for a field neither end has; W135 for a guarded link whose ends are keyed by one name with no `via:`.
+- **`describe` follows a word** to the metric, function or action it means, instead of "nothing named". A guardrail's `describe` lists `can_read`, the names its rule can use.
+- **`set_metric` keeps the file's comments.** It, and every op that edits a type or an action, writes only the item's own lines again; other items' lines and comments stay as written.
+- **One rule for a guardrail's name**, in `add_constraint` and in `validate` (W136): commas, apostrophes and up to 160 characters, no `<`, `>` or backtick.
+- **New warnings:** W137 (a field named by a word the rule language keeps, such as `package`: read it as `self.package`), W104 for a call to a function the rule language doesn't have (it failed only at check time), W138 (an unknown source kind, or a `TODO`-style placeholder in a source, a binding or a function: declared only).
+- **W117 and W112 name the right files** when words live in `glossary/<area>.yaml`.
+
 ## 0.3.3 (2026-12-01, merged to `main`, not published: it ships inside 0.3.4)
 
 - **The entity page opens on About**, where its numbers, rules, actions and words meet ([README](README.md#the-page-screen-by-screen)): where it sits and where its rows live, its fields and links in one line each, the metrics that count it, the guardrails on it, its parents and its links (each with its verb) and the conditions for one step on the actions that take it, each action with what it takes, how many rules stop it or warn, who signs off and Try it, the words people use for it, and the proposals waiting that touch it. Every row opens the thing's own page; `describe` and `list(kind="word", about=…)` give agents the same. The Guardrails tab is gone (its rows are on About); Notes keeps the area, owner, source and IRI.

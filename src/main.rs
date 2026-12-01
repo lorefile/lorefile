@@ -9,6 +9,7 @@ mod data;
 mod duck;
 mod edit;
 mod examples;
+mod format4;
 mod iri;
 mod learn;
 mod review;
