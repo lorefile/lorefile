@@ -1,0 +1,28 @@
+terms:
+  - term: Airbyte connection
+    means: AirbyteConnection
+    description: One source syncing into one destination on a schedule.
+  - term: stream
+    means: AirbyteConnection
+    description: One table or endpoint of a source (orders, customers); one destination table each.
+  - term: stream prefix
+    means: AirbyteConnection
+    description: Text put in front of every table name a connection writes, e.g. raw_.
+  - term: full refresh
+    means: AirbyteConnection
+    description: A sync mode that copies, and bills, every row on every sync.
+  - term: Airbyte credit
+    means: AirbyteJob
+    description: Airbyte Cloud's billing unit, spent per million rows or per GB synced.
+  - term: Data Worker
+    means: AirbyteJob
+    description: The capacity unit of Airbyte's capacity-based plans; billed instead of volume.
+  - term: Clear
+    means: AirbyteJob
+    description: The app's name for a reset job, which empties a stream's tables.
+  - term: Direct-Load
+    means: AirbyteShopifyOrder
+    description: The BigQuery destination's loading mode since 2025; one typed table per stream, no raw tables.
+  - term: deleted record
+    means: AirbyteShopifyOrder
+    description: The record Airbyte writes for a Shopify order deleted at the source; deleted_at set, other fields empty.

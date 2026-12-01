@@ -1,0 +1,12 @@
+action: airbyte_count_sync_volume
+description: >
+  A read-out guard, not a write. Call it before counting a sync job's rows or
+  bytes as billed volume: pass the job, its connection and the connection's
+  source (whose type sets the unit).
+inputs:
+  job: AirbyteJob
+  connection: AirbyteConnection
+  source: AirbyteSource
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, usage]

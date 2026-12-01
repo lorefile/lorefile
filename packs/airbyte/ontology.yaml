@@ -1,0 +1,22 @@
+name: airbyte
+version: 0.1.0
+format: 3
+description: >
+  What Airbyte's copies of other systems mean, and what Airbyte bills for.
+  Airbyte syncs each connection (a source into a destination) on a schedule
+  and, on its cloud plans, bills credits by volume: rows for API sources,
+  gigabytes for database and file sources. This pack says what the copies are
+  (one typed table per stream, named with the connection's stream prefix; a
+  copy, a sync behind; a deleted Shopify order arriving as an empty record
+  with deleted_at; Shopify's order tags kept as one comma-separated string),
+  what drives the bill (volume per sync, every row on every full refresh, the
+  first sync included), and how fresh a copy is. Every entity starts with
+  Airbyte, so the pack loads beside the Shopify pack (the record) and the
+  Fivetran pack (the same orders, another shape).
+domains:
+  - name: Connections
+    description: Workspaces, sources, destinations, the connections between them, and their sync jobs.
+    types: [AirbyteWorkspace, AirbyteSource, AirbyteDestination, AirbyteConnection, AirbyteJob]
+  - name: Shopify copy
+    description: Shopify orders as Airbyte lands them, and the rule for leaving tagged orders out.
+    types: [AirbyteShopifyOrder, AirbyteShopifyTagRule]
