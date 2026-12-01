@@ -1,0 +1,13 @@
+action: amplitude_quote_count
+description: >
+  A read-out guard, not a write. Call it before quoting an active-user,
+  active-account, funnel or retention number: pass how it was asked as an
+  AmplitudeQuery. It warns when an event property stands in for an account,
+  internal traffic was not left out, a timestamp other than event_time was
+  used or the counted events were not named, and says when days were cut in
+  another zone than the project's.
+inputs:
+  query: AmplitudeQuery
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis]

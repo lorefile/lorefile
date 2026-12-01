@@ -1,0 +1,117 @@
+types:
+  - type: AmplitudeProject
+    description: >
+      One Amplitude project: one stream of events with its own taxonomy and
+      its own time zone (UTC unless changed). Charts and the dashboard API
+      cut days and weeks in that zone; ingestion, raw data and exports stay
+      in UTC. Test and development traffic belongs in a separate project:
+      once mixed into production it can only be filtered out, never removed
+      without a block filter that drops it for good.
+    domain: Events
+    properties:
+      project_id:  { type: string, key: true }
+      name:        string
+      time_zone:   { type: string, description: "The project's zone for charts, an IANA name; UTC by default" }
+      environment: { type: enum, values: [production, development, staging] }
+      has_accounts_add_on: { type: boolean, description: "Group analytics (Accounts) is on; without it, group properties don't exist" }
+    source:
+      connection: amplitude
+      tool: get_amplitude_context
+      params: {}
+    owner: product-analytics@yourcompany.example
+    tags: [amplitude, projects]
+
+  - type: AmplitudeEvent
+    description: >
+      One thing a user or a device did, as Amplitude stores it. It has several
+      timestamps, all UTC. client_event_time is when the device says it
+      happened; client_upload_time when the device sent it;
+      server_received_time when Amplitude got it; server_upload_time when it
+      was ingested (what export files are keyed by); processed_time when it
+      was processed. event_time is client_event_time corrected by the gap
+      between the device's and Amplitude's clocks when that gap is over a
+      minute, and it is what charts use. Identity: user_id is yours, set
+      after sign-in; device_id is per device; amplitude_id is Amplitude's
+      merge of the two. Before sign-in an event has only a device, so one
+      person on two devices counts twice. user_properties describe the user
+      at the time of the event; group_properties belong to the accounts the
+      event names in `groups`, which exist only with the Accounts add-on and
+      only when the app sends them. An event property such as workspace_id is
+      just a property of that event: not a group, not on events that don't
+      carry it. session_id is the session's start in milliseconds, -1 for
+      none.
+    domain: Events
+    properties:
+      event_key:            { type: string, key: true, description: "insert_id, or the export's uuid" }
+      event_type:           { type: string, description: "The event's name" }
+      event_time:           { type: datetime, description: "Corrected client time; what charts use" }
+      client_event_time:    datetime
+      client_upload_time:   datetime
+      server_received_time: datetime
+      server_upload_time:   { type: datetime, description: "Ingestion time; export ranges are keyed by it" }
+      processed_time:       datetime
+      user_id:              { type: string, description: "Yours; null before sign-in" }
+      device_id:            string
+      amplitude_id:         integer
+      session_id:           { type: integer, description: "Session start in ms since epoch; -1 for none" }
+      event_properties:     json
+      user_properties:      { type: json, description: "Personal data may be here" }
+      groups:               { type: json, description: "Accounts the event belongs to, {group_type: value}; empty without the Accounts add-on" }
+      group_properties:     json
+      platform:             string
+      app_version:          string
+      country:              string
+      ip_address:           { type: string, description: "Personal data" }
+      is_internal:          { type: boolean, description: "Filled in by the agent by the business's own rule: staff, QA, test accounts, internal IPs" }
+    relationships:
+      in_project: { to: AmplitudeProject, cardinality: many-to-one }
+      for_group:  { to: AmplitudeGroup, cardinality: many-to-many, description: "Through `groups`" }
+    source:
+      connection: amplitude_export
+      table: "EVENTS_<project_id>"   # TODO verify: the export table's name in your warehouse
+    owner: product-analytics@yourcompany.example
+    tags: [amplitude, events, pii]
+
+  - type: AmplitudeGroup
+    description: >
+      An account (a company, a workspace, a team) that events can belong to,
+      with the Accounts add-on: a group type (company) and a value (its id),
+      with group properties set through Group Identify. A project has at most
+      five group types, an event at most ten values. Groups and their
+      properties apply to events sent after they were set, never to older
+      ones.
+    domain: Events
+    properties:
+      group_key:        { type: string, key: true, description: "Made by the agent: group_type|group_value" }
+      group_type:       { type: string, description: "e.g. company, workspace" }
+      group_value:      { type: string, description: "The account's id" }
+      group_properties: json
+    source:
+      connection: amplitude
+      tool: get_group_types
+      params: {}
+    owner: product-analytics@yourcompany.example
+    tags: [amplitude, groups]
+
+  - type: AmplitudeQuery
+    description: >
+      Made by the agent, never stored: how a number it is about to quote was
+      asked (active users, active accounts, a funnel, retention), passed
+      inline to validate amplitude_quote_count. Two numbers from Amplitude
+      agree only when they count the same unit, over the same events, on the
+      same timestamp, with days cut in the same zone, and with the same
+      traffic left out.
+    domain: Reading
+    properties:
+      query_key:         { type: string, key: true, description: "Made by the agent: the chart id, or a short name" }
+      query_source:      { type: enum, values: [chart, export, warehouse], description: "A chart (or the MCP query tool), the Export API, or a warehouse export" }
+      unit_kind:         { type: enum, values: [user, device, group, event_property], description: "What is counted distinct" }
+      unit_name:         { type: string, description: "The group type or the event property, when unit_kind says one" }
+      events_included:   { type: json, description: "The event types that count, e.g. [\"report_viewed\", \"study_created\"]" }
+      events_excluded:   json
+      timestamp_used:    { type: enum, values: [event_time, client_event_time, client_upload_time, server_received_time, server_upload_time, processed_time] }
+      day_zone:          { type: string, description: "The zone days were cut in" }
+      project_time_zone: string
+      excludes_internal: { type: boolean, description: "Staff, QA and test traffic was left out (a filter, a segment, a cohort, or a separate project)" }
+    owner: product-analytics@yourcompany.example
+    tags: [amplitude, read]

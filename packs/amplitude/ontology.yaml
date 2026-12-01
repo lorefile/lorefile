@@ -1,0 +1,21 @@
+name: amplitude
+version: 0.1.0
+format: 3
+description: >
+  What Amplitude's product events mean to someone counting active users,
+  accounts and funnels. Amplitude's MCP server returns charts and query
+  results; this pack says what is behind them: that an event has several
+  timestamps and charts use event_time, a corrected client time; that charts
+  cut days in the project's time zone while exports are UTC; that a user
+  property belongs to a person and a group property to an account only when
+  the account was sent as a group, so an event property such as workspace_id
+  is not a group; that anonymous events count devices; and that staff and QA
+  traffic is product usage only if nobody left it out. Every entity starts
+  with Amplitude, so the pack loads beside the others.
+domains:
+  - name: Events
+    description: Projects, the events they collect, and the accounts events can belong to.
+    types: [AmplitudeProject, AmplitudeEvent, AmplitudeGroup]
+  - name: Reading
+    description: A count an agent is about to quote, and how it was asked.
+    types: [AmplitudeQuery]

@@ -1,0 +1,102 @@
+constraints:
+  # Always true of an event.
+  - id: AMP-001
+    name: An anonymous event counts a device, not a person
+    applies_to: AmplitudeEvent
+    rule: user_id != null && user_id != ""
+    severity: info
+    rationale: >
+      Before sign-in an event has only a device_id. A person on a phone and a
+      laptop is two users until they sign in on both; clearing cookies makes
+      a new one. Counts of users before sign-in are counts of devices.
+    owner: product-analytics@yourcompany.example
+    tags: [identity]
+
+  - id: AMP-002
+    name: The device clock was off
+    applies_to: AmplitudeEvent
+    rule: event_time == client_event_time
+    severity: info
+    rationale: >
+      Amplitude moved event_time from what the device said, because the
+      device's clock and Amplitude's differed by more than a minute. Charts
+      use event_time; a query on client_event_time puts this event elsewhere.
+    owner: product-analytics@yourcompany.example
+    tags: [time]
+
+  - id: AMP-003
+    name: Staff and QA events are not usage
+    applies_to: AmplitudeEvent
+    rule: is_internal != true
+    severity: warn
+    rationale: >
+      Your own team's clicks, QA runs and test accounts look like product use.
+      Leave them out by the business's rule (a block or drop filter, a
+      segment, an internal cohort, or a separate development project), and
+      say which.
+    owner: product-analytics@yourcompany.example
+    tags: [traffic]
+
+  # Conditions for quoting a count.
+  - id: AMP-010
+    name: An event property is not a group
+    applies_to: amplitude_quote_count
+    rule: query.unit_kind != "event_property"
+    severity: warn
+    rationale: >
+      Counting distinct values of an event property (workspace_id) misses
+      every event that doesn't carry it, has no group properties to segment
+      by, and is not how Amplitude's uniques work. Send the account as a
+      group (Accounts add-on) for charts, or count it in a warehouse export,
+      and say how many events had no value.
+    owner: product-analytics@yourcompany.example
+    tags: [groups]
+
+  - id: AMP-011
+    name: Staff and QA traffic was left out
+    applies_to: amplitude_quote_count
+    rule: query.excludes_internal == true
+    severity: warn
+    rationale: >
+      Product usage is customers' use. A count with the team's own traffic in
+      it overstates usage, most in small accounts and in new features the
+      team is testing. Say how it was left out.
+    owner: product-analytics@yourcompany.example
+    tags: [traffic]
+
+  - id: AMP-012
+    name: Charts count on event_time
+    applies_to: amplitude_quote_count
+    rule: query.timestamp_used == "event_time"
+    severity: warn
+    rationale: >
+      Another timestamp puts events on other days: server_upload_time is when
+      Amplitude ingested an event, which for an app that batches offline
+      events can be days later. A count from export files (keyed by upload
+      time) will not match a chart until re-cut by event_time.
+    owner: product-analytics@yourcompany.example
+    tags: [time]
+
+  - id: AMP-013
+    name: Days cut in another zone than the project's
+    applies_to: amplitude_quote_count
+    rule: query.day_zone == query.project_time_zone
+    severity: info
+    rationale: >
+      Charts cut days and weeks in the project's time zone; exports and the
+      warehouse are UTC. The same day's count differs by the hours between
+      the zones. Say which zone, and re-cut one side before comparing.
+    owner: product-analytics@yourcompany.example
+    tags: [time]
+
+  - id: AMP-014
+    name: Which events count as active is said
+    applies_to: amplitude_quote_count
+    rule: query.events_included != null && size(query.events_included) > 0
+    severity: warn
+    rationale: >
+      "Any event" counts sign-ins, page views, session starts and events the
+      SDK sends by itself, so a user who opened the app and left is active.
+      Name the events that mean using the product, and the ones left out.
+    owner: product-analytics@yourcompany.example
+    tags: [definitions]
