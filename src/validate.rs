@@ -449,7 +449,14 @@ pub fn validate(ont: &Ontology) -> Report {
         // `via:` names the field holding the other end's key: a field of one of its two ends
         if let Some(via) = rel.via.as_deref() {
             if via.trim().is_empty() || (ont.types.contains_key(&rel.from) && ont.types.contains_key(&rel.to) && rules::via_holder(ont, rel, via.trim()).is_none()) {
-                r.err_on("E030", &rel.file, ("entity", &rel.from), format!("link `{}` says `via: {}`, but neither {} nor {} has a field `{}`: name the field that holds the other end's key", rel.qualified(), via, rel.from, rel.to, via.trim()));
+                let v = via.trim();
+                let own_key_of = |ty: &str| ont.type_(ty).map(|t| !t.composite_key() && t.key_property().map(|k| k.eq_ignore_ascii_case(v)).unwrap_or(false)).unwrap_or(false);
+                let words = match (own_key_of(&rel.from), own_key_of(&rel.to)) {
+                    (true, _) => format!("link `{}` says `via: {}`, but `{}` is {}'s own key and {} has no field `{}`: name the field of one end that holds the other end's key", rel.qualified(), via, v, rel.from, rel.to, v),
+                    (_, true) => format!("link `{}` says `via: {}`, but `{}` is {}'s own key and {} has no field `{}`: name the field of one end that holds the other end's key", rel.qualified(), via, v, rel.to, rel.from, v),
+                    _ => format!("link `{}` says `via: {}`, but neither {} nor {} has a field `{}`: name the field that holds the other end's key", rel.qualified(), via, rel.from, rel.to, v),
+                };
+                r.err_on("E030", &rel.file, ("entity", &rel.from), words);
             }
         }
         // W135: a guarded link whose two ends are keyed by one name, with no `via:` and no table of
@@ -1451,7 +1458,7 @@ fn decision_checks(ont: &Ontology, r: &mut Report) {
             }
         }
         for p in probs {
-            r.warn_on("W139", &row.file, (on.0, &on.1), format!("the decision on {} {}", what, p));
+            r.warn_on("W139", &row.file, (on.0, &on.1), format!("the decision on {}: {}", what, p));
         }
     }
     // a waiver names a rule that exists, and on an action an input it has
@@ -1527,16 +1534,22 @@ fn param_checks(ont: &Ontology, r: &mut Report) {
 }
 
 /// `validate --rows` (0.3.4): each guardrail's `sql:` that names no `{{…}}`, run over the rows
-/// read here; W143 for each that returns rows (they break it), with how many and the first few.
-/// A query that can't run here (its tables are not readable) is said once, as W143 too.
+/// read here, unmasked, so a guardrail about a personal field compares the value itself; W143 for
+/// each that returns rows (they break it), with how many and the first few, a personal or
+/// restricted field's value masked in those. A query that can't run here (its tables are not
+/// readable) is said once, as W143 too.
 pub fn rows_report(ont: &Ontology, data: &crate::data::DataLayer) -> Vec<Diag> {
     let mut r = Report::default();
+    let masked: Vec<String> = ont.types.values().flat_map(|t| t.masked_fields()).collect();
+    let shown = |k: &str, v: &serde_json::Value| -> String {
+        if !v.is_null() && masked.iter().any(|f| f.eq_ignore_ascii_case(k)) { crate::data::MASKED.to_string() } else { crate::ontology::yaml_words_json(v) }
+    };
     for c in ont.constraints.values() {
         let Some(q) = c.sql.as_deref().map(str::trim).filter(|q| !q.is_empty() && !q.contains("{{")) else { continue };
-        match data.query(q, 6) {
+        match data.query_raw(q, 6) {
             Ok(res) if res.rows.is_empty() => {}
             Ok(res) => {
-                let first: Vec<String> = res.rows.iter().take(3).map(|row| row.values().take(3).map(crate::ontology::yaml_words_json).collect::<Vec<_>>().join(" · ")).collect();
+                let first: Vec<String> = res.rows.iter().take(3).map(|row| row.iter().take(3).map(|(k, v)| shown(k, v)).collect::<Vec<_>>().join(" · ")).collect();
                 let n = if res.truncated { format!("more than {}", res.rows.len()) } else { res.row_count.to_string() };
                 r.warn_on("W143", &c.file, ("guardrail", &c.id), format!("guardrail {}: its sql finds {} row{} that break it, such as {}", c.id, n, if res.row_count == 1 { "" } else { "s" }, first.join("; ")));
             }

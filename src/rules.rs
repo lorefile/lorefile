@@ -279,6 +279,11 @@ pub const KNOWN_FUNCTIONS: [&str; 41] = [
     "today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted",
 ];
 
+/// Lorefile's own functions (the last of `KNOWN_FUNCTIONS`): their errors are written in words that
+/// name the function themselves, so a check's answer shows them without CEL's "Error executing
+/// function 'metric':" in front.
+const OWN_FUNCTIONS: [&str; 8] = ["today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted"];
+
 /// The functions a compiled rule calls that the rule language doesn't have (`now`, before 0.3.4
 /// gave it one): `check` would answer "could not evaluate", so `validate` says it first (W104).
 /// Operators (`_==_`, `@in`, `!_` …) are not functions here.
@@ -594,8 +599,8 @@ fn date_math(a: &Value, b: &Value, sign: i32) -> Option<cel::ResolveResult> {
 fn fn_days(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
     match args.first() {
         Some(Value::Duration(d)) => Ok(Value::Int(d.num_days())),
-        Some(other) => Err(cel::ExecutionError::function_error("days", format!("needs a duration (today() - a date), not {:?}", other))),
-        None => Err(cel::ExecutionError::function_error("days", "needs a duration")),
+        Some(other) => Err(cel::ExecutionError::function_error("days", format!("days() needs a duration (today() - a date), not {:?}", other))),
+        None => Err(cel::ExecutionError::function_error("days", "days() needs a duration")),
     }
 }
 
@@ -603,14 +608,14 @@ fn fn_days(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel:
 /// moment. An empty or null end is still going; an empty start is from always.
 fn fn_overlaps(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
     if args.len() != 4 {
-        return Err(cel::ExecutionError::function_error("overlaps", "takes four dates: a_start, a_end, b_start, b_end"));
+        return Err(cel::ExecutionError::function_error("overlaps", "overlaps() takes four dates: a_start, a_end, b_start, b_end"));
     }
     let open = |v: &Value| matches!(v, Value::Null) || matches!(v, Value::String(s) if s.trim().is_empty());
     let at = |v: &Value, what: &str| -> Result<Option<chrono::DateTime<chrono::Utc>>, cel::ExecutionError> {
         if open(v) {
             return Ok(None);
         }
-        as_instant(v).map(Some).ok_or_else(|| cel::ExecutionError::function_error("overlaps", format!("{} is not a date or a datetime", what)))
+        as_instant(v).map(Some).ok_or_else(|| cel::ExecutionError::function_error("overlaps", format!("overlaps(): {} is not a date or a datetime", what)))
     };
     let (a0, a1, b0, b1) = (at(&args[0], "a_start")?, at(&args[1], "a_end")?, at(&args[2], "b_start")?, at(&args[3], "b_end")?);
     // a span that ends on a date runs to the end of that day
@@ -722,7 +727,16 @@ pub fn eval_expr(e: &cel::IdedExpr, vars: &IndexMap<String, Json>) -> Result<boo
     match ctx.resolve(&expr) {
         Ok(Value::Bool(b)) => Ok(b),
         Ok(other) => Err(format!("rule returned {:?}, expected true/false", other)),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(error_words(e)),
+    }
+}
+
+/// An evaluation error in words. One of Lorefile's own functions says what is wrong itself
+/// ("metric() needs the value of metric `x`: …"), without CEL's "Error executing function 'x':".
+fn error_words(e: cel::ExecutionError) -> String {
+    match e {
+        cel::ExecutionError::FunctionError { function, message } if OWN_FUNCTIONS.contains(&function.as_str()) => message,
+        other => other.to_string(),
     }
 }
 
@@ -741,9 +755,9 @@ thread_local! {
 /// for a name no space has).
 type CheckSpaces = (std::path::PathBuf, HashMap<String, Option<Ontology>>);
 
-/// Sets the metric values `metric()` reads while a check evaluates its rules; text that reads as a
-/// number or as true/false is read as one (`--metric managed_starts=7`).
-pub fn set_metric_values(v: IndexMap<String, Json>) {
+/// The metric values a check was given, as `metric()` reads them: text that reads as a number or as
+/// true/false is read as one (`--metric managed_starts=7`).
+pub fn metric_values_read(v: IndexMap<String, Json>) -> IndexMap<String, Json> {
     let read = |x: Json| match &x {
         Json::String(s) => match s.trim() {
             "true" => json!(true),
@@ -752,7 +766,12 @@ pub fn set_metric_values(v: IndexMap<String, Json>) {
         },
         _ => x,
     };
-    METRICS.with(|m| *m.borrow_mut() = v.into_iter().map(|(k, x)| (k, read(x))).collect());
+    v.into_iter().map(|(k, x)| (k, read(x))).collect()
+}
+
+/// Sets the metric values `metric()` reads while a check evaluates its rules (`metric_values_read`).
+pub fn set_metric_values(v: IndexMap<String, Json>) {
+    METRICS.with(|m| *m.borrow_mut() = metric_values_read(v));
 }
 
 /// Sets the space a check runs in (its folder), for `defined()` and `accepted()`.
@@ -863,8 +882,8 @@ fn ref_value(func: &str, s: &str) -> Result<bool, String> {
 fn one_text(func: &str, args: &[Value]) -> Result<String, cel::ExecutionError> {
     match args {
         [Value::String(s)] => Ok(s.to_string()),
-        [Value::Null] => Err(cel::ExecutionError::function_error(func, "got null, not a name")),
-        _ => Err(cel::ExecutionError::function_error(func, "takes one name in quotes")),
+        [Value::Null] => Err(cel::ExecutionError::function_error(func, format!("{}() got null, not a name", func))),
+        _ => Err(cel::ExecutionError::function_error(func, format!("{}() takes one name in quotes", func))),
     }
 }
 
@@ -873,7 +892,7 @@ fn fn_metric(cel::extractors::Arguments(args): cel::extractors::Arguments) -> ce
     let name = one_text("metric", &args)?;
     match METRICS.with(|m| m.borrow().get(&name).cloned()) {
         Some(v) => Ok(json_to_cel(&v)),
-        None => Err(cel::ExecutionError::function_error("metric", format!("needs the value of metric `{}`: read it with its recipe (describe(\"{}\")) and pass it with the check, metrics: {{\"{}\": …}}", name, name, name))),
+        None => Err(cel::ExecutionError::function_error("metric", format!("metric() needs the value of metric `{}`: read it with its recipe (describe(\"{}\")) and pass it with the check (`--metric {}=…` on the CLI, `metrics: {{\"{}\": …}}` over MCP)", name, name, name, name))),
     }
 }
 
@@ -1148,6 +1167,18 @@ fn label_of(rec: &Record, t: &TypeDef) -> String {
     }
 }
 
+/// A row's label as a check's answer shows it ("Bea Example (o2)"): with a personal or restricted
+/// value masked (format 4), and the key alone when the name, or the key itself, is one.
+fn shown_label(ont: &Ontology, rec: &Record, t: &TypeDef, key: &str) -> String {
+    let mut shown = vec![rec.clone()];
+    crate::data::mask_rows(ont, &t.name, &mut shown);
+    let name_masked = shown[0].get("name").and_then(|v| v.as_str()) == Some(crate::data::MASKED);
+    if name_masked || key_of(&shown[0], t) != key {
+        return key.to_string();
+    }
+    label_of(&shown[0], t)
+}
+
 /// Turn raw inputs (key strings or inline records) into records.
 /// The `where` kinds below `declared` that a record matches, deepest first (siblings both, when their `where`s overlap).
 fn where_kinds_matching(ont: &Ontology, declared: &str, rec: &Record) -> Vec<String> {
@@ -1300,7 +1331,8 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
 /// that declares every field it carries. Otherwise an error that says how to tell.
 fn pick_entity(ont: &Ontology, data: &DataLayer, input: &str, spec: &InputSpec, v: &Json, said: Option<&String>) -> Result<String> {
     let alts: Vec<&TypeDef> = spec.entities.iter().filter_map(|e| ont.type_(e)).collect();
-    let say = |why: &str| anyhow!("`{}` takes {}, and {}: say which with `kinds: {{\"{}\": \"{}\"}}`", input, spec.words(), why, input, alts.first().map(|t| t.name.as_str()).unwrap_or("…"));
+    let first = alts.first().map(|t| t.name.as_str()).unwrap_or("…");
+    let say = |why: &str| anyhow!("`{}` may be {}, and {}: say which with `kinds: {{\"{}\": \"{}\"}}` over MCP, or `--kind {}={}` on the CLI", input, spec.words(), why, input, first, input, first);
     if let Some(k) = said {
         let kt = ont.type_(k).ok_or_else(|| anyhow!("`kinds.{}` names {}, which is no entity here", input, k))?;
         return alts.iter().find(|a| ont.is_a(&kt.name, &a.name)).map(|a| a.name.clone()).ok_or_else(|| anyhow!("`{}` takes {}, and {} is none of them", input, spec.words(), kt.name));
@@ -1321,9 +1353,17 @@ fn pick_entity(ont: &Ontology, data: &DataLayer, input: &str, spec: &InputSpec, 
     };
     match hits.as_slice() {
         [one] => Ok(one.clone()),
-        [] if matches!(v, Json::Object(_)) => Err(say("no one of them declares every field this row carries")),
+        [] if matches!(v, Json::Object(_)) => Err(say("none of them declares every field the row passed carries")),
         [] => Err(say("no rows read here have that key")),
-        many => Err(say(&format!("it could be {}", many.join(" or ")))),
+        many => {
+            // "both" / "each of them" when every one fits, else the ones that do
+            let which = match (many.len() == alts.len(), many.len()) {
+                (true, 2) => "both".to_string(),
+                (true, _) => "each of them".to_string(),
+                _ => many.join(" and "),
+            };
+            Err(if matches!(v, Json::Object(_)) { say(&format!("the row passed fits {}", which)) } else { say(&format!("rows of {} have that key", which)) })
+        }
     }
 }
 
@@ -1476,23 +1516,32 @@ fn link_holds(ont: &Ontology, data: &DataLayer, rel: &crate::ontology::Relations
 }
 
 /// Which end of a link holds its `via:` field: `Some(true)` the start, `Some(false)` the end,
-/// `None` when neither declares it (E030).
+/// `None` when neither does (E030). The holder carries the other end's key, so an end whose own key
+/// field is the `via` field never is one: a Workspace keyed `workspace_id` with
+/// `has_connectors: { to: Connector, via: workspace_id }` is linked through the Connector's
+/// `workspace_id`, never through its own.
 pub fn via_holder(ont: &Ontology, rel: &crate::ontology::Relationship, via: &str) -> Option<bool> {
-    let declares = |ty: &str| ont.type_(ty).map(|t| t.properties.keys().any(|p| p.eq_ignore_ascii_case(via))).unwrap_or(false);
-    if declares(&rel.from) {
+    let holds = |ty: &str| {
+        let Some(t) = ont.type_(ty) else { return false };
+        let own_key = !t.composite_key() && t.key_property().map(|k| k.eq_ignore_ascii_case(via)).unwrap_or(false);
+        !own_key && t.properties.keys().any(|p| p.eq_ignore_ascii_case(via))
+    };
+    if holds(&rel.from) {
         Some(true)
-    } else if declares(&rel.to) {
+    } else if holds(&rel.to) {
         Some(false)
     } else {
         None
     }
 }
 
-/// A guardrail's `sql:` run through the SQL door with `{{name.field}}` filled from the rows this
-/// evaluation binds (each as an SQL literal): holds when it returns no row.
+/// A guardrail's `sql:` run through Lorefile's own door with `{{name.field}}` filled from the rows
+/// this evaluation binds (each as an SQL literal): holds when it returns no row. It reads the rows
+/// unmasked, like the rule itself does, so a guardrail about a personal field compares the value
+/// and not `•••`; only the verdict leaves here.
 pub fn sql_holds(data: &DataLayer, sql: &str, vars: &IndexMap<String, Json>) -> Result<bool, String> {
     let filled = fill_sql(sql, vars)?;
-    match data.query(&filled, 5) {
+    match data.query_raw(&filled, 5) {
         Ok(r) => Ok(r.rows.is_empty()),
         Err(e) => Err(format!("its `sql:` could not run here ({}); the rows it reads must be readable here (csv, parquet or duckdb in the space)", e)),
     }
@@ -1531,8 +1580,9 @@ pub fn fill_sql(sql: &str, vars: &IndexMap<String, Json>) -> Result<String, Stri
 /// end (the start's rows that point at `x` when `x` is at its end, the end's rows `x` points at
 /// otherwise). A list passed inline in `x`'s row under the link's name is taken as it is; else
 /// they are read here and matched by the link (its table, its `via:`, or the key a row names).
-/// An error in words when they can't be read here, or the link can't tell.
-fn linked_rows(ont: &Ontology, data: &DataLayer, link: &str, ty: &str, rec: &Record) -> Result<Vec<Json>, String> {
+/// An error in words when they can't be read here, or the link can't tell. With the rows, the
+/// entity they are rows of.
+fn linked_rows(ont: &Ontology, data: &DataLayer, link: &str, ty: &str, rec: &Record) -> Result<(String, Vec<Json>), String> {
     let rels = ont.relationship(link);
     let at_end: Vec<&crate::ontology::Relationship> = rels.iter().copied().filter(|r| ont.is_a(ty, &r.to)).collect();
     let at_start: Vec<&crate::ontology::Relationship> = rels.iter().copied().filter(|r| ont.is_a(ty, &r.from)).collect();
@@ -1542,13 +1592,13 @@ fn linked_rows(ont: &Ontology, data: &DataLayer, link: &str, ty: &str, rec: &Rec
         _ if rels.is_empty() => return Err(format!("there is no link `{}`", link)),
         _ => return Err(format!("`{}` is a link of {} → {}, and this row is {}", link, rels[0].from, rels[0].to, crate::ontology::a_an(ty))),
     };
+    let other = if incoming { &rel.from } else { &rel.to };
     // passed inline: a list under the link's name, qualified or bare
     for k in [rel.qualified(), rel.name.clone(), link.to_string()] {
         if let Some(Json::Array(a)) = rec.iter().find(|(x, _)| x.eq_ignore_ascii_case(&k)).map(|(_, v)| v) {
-            return Ok(a.clone());
+            return Ok((other.clone(), a.clone()));
         }
     }
-    let other = if incoming { &rel.from } else { &rel.to };
     let Some(ot) = ont.type_(other) else { return Err(format!("{} is not an entity here", other)) };
     let pass = format!("pass them as a list in the row, under \"{}\"", rel.qualified());
     if rel.resolved.is_some() {
@@ -1571,13 +1621,14 @@ fn linked_rows(ont: &Ontology, data: &DataLayer, link: &str, ty: &str, rec: &Rec
             Linked::NotLookedUp => return Err(format!("can't tell which {} rows `{}` links to this one: say `via: <field>` on the link, or {}", ot.name, rel.qualified(), pass)),
         }
     }
-    Ok(out)
+    Ok((ot.name.clone(), out))
 }
 
 /// A rule's `rows(x, "Link")` calls, each replaced by a variable holding that list for this
 /// evaluation. `x` must be a name the rule binds to a row (an input, `self`, a link's end).
-/// Returns the expression to evaluate, or why a list could not be had.
-fn with_rows(ont: &Ontology, data: &DataLayer, e: &cel::IdedExpr, vars: &mut IndexMap<String, Json>, types: &HashMap<String, String>) -> Result<cel::IdedExpr, String> {
+/// Returns the expression to evaluate, or why a list could not be had. Each list's entity goes
+/// into `types` under the list's name, as the row's own does.
+fn with_rows(ont: &Ontology, data: &DataLayer, e: &cel::IdedExpr, vars: &mut IndexMap<String, Json>, types: &mut HashMap<String, String>) -> Result<cel::IdedExpr, String> {
     use cel::common::ast::{Expr, LiteralValue};
     let mut out = e.clone();
     let mut problem: Option<String> = None;
@@ -1630,10 +1681,11 @@ fn with_rows(ont: &Ontology, data: &DataLayer, e: &cel::IdedExpr, vars: &mut Ind
         };
         let rec: Record = row.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         match linked_rows(ont, data, link, ty, &rec) {
-            Ok(list) => {
+            Ok((entity, list)) => {
                 let var = format!("__rows_{}", n);
                 n += 1;
                 vars.insert(var.clone(), Json::Array(list));
+                types.insert(var.clone(), entity);
                 x.expr = Expr::Ident(var);
             }
             Err(e) => {
@@ -1646,6 +1698,64 @@ fn with_rows(ont: &Ontology, data: &DataLayer, e: &cel::IdedExpr, vars: &mut Ind
         Some(p) => Err(p),
         None => Ok(out),
     }
+}
+
+/// The values of masked fields (personal, restricted; format 4) in the rows an evaluation binds,
+/// as text, longest first: what an error's words may not repeat. Each name's entity is in `types`
+/// (a `rows()` list's is the link's other end).
+fn masked_values(ont: &Ontology, vars: &IndexMap<String, Json>, types: &HashMap<String, String>) -> Vec<String> {
+    let as_record = |o: &serde_json::Map<String, Json>| -> Record { o.iter().map(|(k, v)| (k.clone(), v.clone())).collect() };
+    let text = |v: &Json| match v {
+        Json::String(s) if !s.is_empty() => Some(s.clone()),
+        Json::Number(n) => Some(n.to_string()),
+        Json::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (name, v) in vars {
+        let Some(ty) = types.get(name) else { continue };
+        let rows: Vec<Record> = match v {
+            Json::Object(o) => vec![as_record(o)],
+            Json::Array(a) => a.iter().filter_map(Json::as_object).map(as_record).collect(),
+            _ => continue,
+        };
+        let mut shown = rows.clone();
+        crate::data::mask_rows(ont, ty, &mut shown);
+        for (raw, m) in rows.iter().zip(&shown) {
+            for (k, v) in raw {
+                if m.get(k) != Some(v) {
+                    if let Some(t) = text(v) {
+                        if !out.contains(&t) {
+                            out.push(t);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    out
+}
+
+/// `text` with each value in `hidden` replaced by `•••` where it stands whole (not inside a longer
+/// word or number), so the rest of the message stays: "Unsupported binary operator 'add':
+/// String("•••"), Int(1)".
+fn scrub(text: String, hidden: &[String]) -> String {
+    let whole = |c: Option<char>| c.map(|c| !c.is_alphanumeric()).unwrap_or(true);
+    let mut out = text;
+    for h in hidden.iter().filter(|h| !h.is_empty()) {
+        let mut done = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(i) = rest.find(h.as_str()) {
+            let (before, after) = (rest[..i].chars().next_back(), rest[i + h.len()..].chars().next());
+            done.push_str(&rest[..i]);
+            done.push_str(if whole(before) && whole(after) { crate::data::MASKED } else { h });
+            rest = &rest[i + h.len()..];
+        }
+        done.push_str(rest);
+        out = done;
+    }
+    out
 }
 
 /// Runs an action's plan (`Ontology::check_plan`) against its resolved inputs: every rule on the
@@ -1892,10 +2002,10 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
                     }
                 }
             }
-            let expr = match with_rows(ont, data, program.expression(), &mut vars, &types) {
+            let expr = match with_rows(ont, data, program.expression(), &mut vars, &mut types) {
                 Ok(e) => e,
                 Err(why) => {
-                    results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(why), grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None });
+                    results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(scrub(why, &masked_values(ont, &vars, &types))), grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None });
                     continue;
                 }
             };
@@ -1908,8 +2018,10 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
             };
             match outcome {
                 Ok(true) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: true, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("holds for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None }),
-                Ok(false) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("violated for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None }),
-                Err(e) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None }),
+                // an info rule that does not hold is a note, not a violation
+                Ok(false) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("{} for {}", if c.severity == Severity::Info { "noted" } else { "violated" }, labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None }),
+                // an error's words never repeat a personal or restricted value the rows hold
+                Err(e) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(scrub(e, &masked_values(ont, &vars, &types))), grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None }),
             }
         }
     }
@@ -2030,7 +2142,8 @@ pub fn check_action(ont: &Ontology, data: &DataLayer, action_name: &str, raw: &I
 /// kind of entity it is (a kind of the type the action takes, or which of several it takes);
 /// `metrics`: the values of metrics the agent read, what `metric("name")` in a rule reads.
 pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, raw: &IndexMap<String, Json>, kinds: &IndexMap<String, String>, metrics: &IndexMap<String, Json>) -> Result<CheckReport> {
-    set_metric_values(metrics.clone());
+    let metric_values = metric_values_read(metrics.clone());
+    set_metric_values(metric_values.clone());
     set_space(&ont.root);
     let action = ont.action(action_name).ok_or_else(|| {
         anyhow!("unknown action `{}`. Known actions: {}", action_name, ont.actions.keys().cloned().collect::<Vec<_>>().join(", "))
@@ -2039,11 +2152,39 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     let mut read = Vec::new();
     // `today()` reads the space's own time zone (format 4)
     set_zone(ont.manifest.time_zone.as_deref().and_then(|z| z.trim().parse::<chrono_tz::Tz>().ok()));
-    let inputs = resolve_inputs(ont, data, action, raw, kinds, &mut notes, &mut read)?;
+    let mut inputs = resolve_inputs(ont, data, action, raw, kinds, &mut notes, &mut read)?;
     let plan = ont.check_plan(action);
     let mut results = evaluate_all(ont, data, action, &plan, &inputs, &mut notes);
     // a waiver lets one row through one rule: on the action, or on the row's entity (format 4)
     apply_waivers(ont, action, &inputs, &mut results, &mut notes);
+    // a metric's value the caller passed, read by a rule (format 4): said, so nobody takes it for
+    // a number Lorefile read. Lorefile never computes a metric
+    let mut metrics_read: Vec<(String, String)> = Vec::new();
+    if !metric_values.is_empty() {
+        let mut seen: Vec<&str> = Vec::new();
+        for r in &results {
+            if seen.contains(&r.id.as_str()) {
+                continue;
+            }
+            seen.push(r.id.as_str());
+            let Some(c) = ont.constraint(&r.id) else { continue };
+            let Ok(p) = compile(&c.rule) else { continue };
+            for (_, name) in literal_calls(&p, &["metric"]) {
+                let Some(v) = metric_values.get(&name) else { continue };
+                let shown = match v {
+                    Json::String(s) => format!("{:?}", s),
+                    other => other.to_string(),
+                };
+                let note = format!("{} read `{}` = {} as you passed it; Lorefile did not compute it", r.id, name, shown);
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+                if !metrics_read.iter().any(|(n, _)| *n == name) {
+                    metrics_read.push((name, shown));
+                }
+            }
+        }
+    }
     // why each rule ran; in a space written before format 3, the ones 0.2.0 did not run here
     let before_3 = ont.format < 3;
     for r in results.iter_mut() {
@@ -2105,6 +2246,10 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
             }
         }
     }
+    // a metric value the caller passed is relied on as given: no person here read it
+    for (name, shown) in &metrics_read {
+        unverified.push(format!("metric {} = {}: passed with the check as the caller read it, not computed by Lorefile", name, shown));
+    }
     // a key no row matched: rules that needed its fields could not run, so the
     // answer is "unknown", never "blocked" (an agent would repeat a wrong reason)
     let missing: Vec<&ResolvedInput> = inputs.iter().filter(|i| !i.resolved).collect();
@@ -2151,7 +2296,8 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
                 let mut scratch = Vec::new();
                 let alt_results = evaluate_all(ont, data, action, &plan, &alt, &mut scratch);
                 if verdict_of(&alt_results) != "fail" {
-                    suggestions.push(Suggestion { input: input.clone(), replace_with: ck, label: label_of(&cand, t) });
+                    let label = shown_label(ont, &cand, t, &ck);
+                    suggestions.push(Suggestion { input: input.clone(), replace_with: ck, label });
                     found += 1;
                     if found >= 5 {
                         break;
@@ -2173,7 +2319,7 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
             .collect()
     };
     let (blocks, warns, infos) = (failed_at(Severity::Block), failed_at(Severity::Warn), failed_at(Severity::Info));
-    let tail = |label: &str, ids: &Vec<String>| if ids.is_empty() { String::new() } else { format!("; {} {}: {}", ids.len(), label, ids.join(", ")) };
+    let tail = |label: &str, ids: &Vec<String>| if ids.is_empty() { String::new() } else { format!("; {}: {}", crate::review::plural(ids.len(), label), ids.join(", ")) };
     let summary = match verdict {
         "unknown" => {
             let mut parts: Vec<String> = missing.iter().map(|m| format!("`{}` = {} was not found in {} data", m.name, m.key, m.type_name)).collect();
@@ -2183,9 +2329,9 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
             format!("{} could not be checked: {}. Fetch the missing rows or fields with your own connector and pass them inline.", action.name, parts.join("; "))
         }
         "pass" if infos.is_empty() => format!("{} may proceed: all {} rules hold.", action.name, results.len()),
-        "pass" => format!("{} may proceed{}.", action.name, tail("note(s)", &infos)),
-        "warn" => format!("{} may proceed with warnings: {}{}.", action.name, warns.join(", "), tail("note(s)", &infos)),
-        _ => format!("{} is blocked by {}{}{}.", action.name, blocks.join(", "), tail("warning(s)", &warns), tail("note(s)", &infos)),
+        "pass" => format!("{} may proceed{}.", action.name, tail("note", &infos)),
+        "warn" => format!("{} may proceed with warnings: {}{}.", action.name, warns.join(", "), tail("note", &infos)),
+        _ => format!("{} is blocked by {}{}{}.", action.name, blocks.join(", "), tail("warning", &warns), tail("note", &infos)),
     };
     let summary = if unverified.is_empty() { summary } else { format!("{} Not reviewed by a person: {}.", summary, unverified.join("; ")) };
     // rows read from a sample (format 3): said in the answer, so nobody takes a verdict on sample
@@ -2201,6 +2347,16 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     }
     notes.extend(samples.iter().cloned());
     let summary = if samples.is_empty() { summary } else { format!("{} Read from sample rows, not the real ones: {}.", summary, samples.iter().map(|x| x.trim_end_matches('.')).collect::<Vec<_>>().join("; ")) };
+
+    // the rows as the answer shows them: a personal or restricted value masked (format 4), as
+    // `instances` and the page show it. Every rule above read the values themselves
+    for ri in inputs.iter_mut() {
+        let mut rows = vec![std::mem::take(&mut ri.record)];
+        for ty in std::iter::once(&ri.type_name).chain(ri.checked_as.iter()) {
+            crate::data::mask_rows(ont, ty, &mut rows);
+        }
+        ri.record = rows.pop().unwrap_or_default();
+    }
 
     Ok(CheckReport {
         action: action.name.clone(),

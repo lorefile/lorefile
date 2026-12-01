@@ -580,8 +580,25 @@ impl<'a> DataLayer<'a> {
         self.ont.types.values().find(|t| words.iter().any(|w| w.eq_ignore_ascii_case(&t.name))).and_then(|t| self.user_file_hint(&t.name))
     }
 
+    /// Lorefile's own SQL (a guardrail's `sql:`, `validate --rows`): the same statement and guard as
+    /// `query`, run over the unmasked rows, so a rule about a personal or restricted field reads the
+    /// value itself. Its result is a verdict; it is never what a person or an agent reads.
+    #[cfg(feature = "duckdb")]
+    pub fn query_raw(&self, sql: &str, limit: usize) -> Result<QueryResult> {
+        let db = self.db()?;
+        db.query_raw(sql, limit).map_err(|e| match self.user_file_named(sql) {
+            Some(h) => anyhow!("{}", h),
+            None => e,
+        })
+    }
+
     #[cfg(not(feature = "duckdb"))]
     pub fn query(&self, _sql: &str, _limit: usize) -> Result<QueryResult> {
+        anyhow::bail!("this binary was built without the `duckdb` feature; rebuild with default features to use query")
+    }
+
+    #[cfg(not(feature = "duckdb"))]
+    pub fn query_raw(&self, _sql: &str, _limit: usize) -> Result<QueryResult> {
         anyhow::bail!("this binary was built without the `duckdb` feature; rebuild with default features to use query")
     }
 

@@ -1546,7 +1546,13 @@ fn record_in_text(text: &str, file: &str, target: &Target, ds: &[Decision]) -> R
                 return Err(format!("{} has a field called `decided`, so a decision can't be written on its rows; record it on {} instead", name, name));
             }
             let rows = m.get_mut(key("instances")).and_then(|i| i.as_sequence_mut()).ok_or_else(|| format!("{} has no inline rows (`instances:`)", name))?;
-            let r = rows.iter_mut().filter_map(|r| r.as_mapping_mut()).find(|r| r.values().any(|v| crate::ontology::yaml_words(v) == *row)).ok_or_else(|| format!("{} has no inline row {}", name, row))?;
+            // a composite key (format 4) is its parts joined with `|`: the row holds every part
+            let parts: Vec<&str> = row.split('|').map(str::trim).filter(|p| !p.is_empty()).collect();
+            let r = rows
+                .iter_mut()
+                .filter_map(|r| r.as_mapping_mut())
+                .find(|r| !parts.is_empty() && parts.iter().all(|p| r.values().any(|v| crate::ontology::yaml_words(v) == *p)))
+                .ok_or_else(|| format!("{} has no inline row {}", name, row))?;
             push_decisions(r, ds)
         }),
     }
@@ -2645,10 +2651,28 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             // one inline row of an entity, added or changed: reference rows and settings
             let t = field(body, "type").to_string();
             let ty = ont.type_(&t).ok_or_else(|| format!("no entity named `{}`", t))?;
-            let kp = ty.key_property().ok_or_else(|| format!("{} has no key field, so a row can't be named", ty.name))?;
+            // every key field, in order: a composite key (format 4) names its row by their values joined with `|`
+            let keys = ty.key_properties();
+            if keys.is_empty() {
+                return Err(format!("{} has no key field, so a row can't be named", ty.name));
+            }
+            let kp = keys.join("|");
             let row_key = match body.get("key") { Some(Json::String(s)) => s.trim().to_string(), Some(Json::Number(n)) => n.to_string(), _ => String::new() };
             if row_key.is_empty() {
                 return Err(format!("set_row needs `key`: the row's {}", kp));
+            }
+            let parts: Vec<String> = if keys.len() > 1 { row_key.split('|').map(|p| p.trim().to_string()).collect() } else { vec![row_key.clone()] };
+            if parts.len() != keys.len() || parts.iter().any(|p| p.is_empty()) {
+                return Err(format!(
+                    "{} is keyed by {}, so a row's key is their {} values joined with `|` (like `{}`); `{}` has {} part{}",
+                    ty.name,
+                    keys.iter().map(|k| format!("`{}`", k)).collect::<Vec<_>>().join(" and "),
+                    keys.len(),
+                    keys.iter().map(|k| format!("<{}>", k)).collect::<Vec<_>>().join("|"),
+                    row_key,
+                    parts.iter().filter(|p| !p.is_empty()).count(),
+                    if parts.iter().filter(|p| !p.is_empty()).count() == 1 { "" } else { "s" }
+                ));
             }
             let set = body.get("set").and_then(|v| v.as_object()).filter(|o| !o.is_empty()).ok_or("`set` maps each field to its new value: {\"margin\": 0.42}")?;
             for (f, v) in set {
@@ -2666,13 +2690,16 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let name = ty.name.clone();
             let (file, out) = edit_type_file(ws, &name, |m| {
                 let mut rows: Vec<Yaml> = m.get(key("instances")).and_then(|v| v.as_sequence()).cloned().unwrap_or_default();
-                let pos = rows.iter().position(|r| r.get(kp.as_str()).map(|v| crate::ontology::yaml_words(v) == row_key).unwrap_or(false));
+                // the row whose every key field holds its part of the key
+                let pos = rows.iter().position(|r| keys.iter().zip(&parts).all(|(k, p)| r.get(k.as_str()).map(|v| crate::ontology::yaml_words(v) == *p).unwrap_or(false)));
                 let row = match pos {
                     Some(i) => &mut rows[i],
                     None => {
                         added = true;
                         let mut r = Mapping::new();
-                        r.insert(key(&kp), Yaml::String(row_key.clone()));
+                        for (k, p) in keys.iter().zip(&parts) {
+                            r.insert(key(k), Yaml::String(p.clone()));
+                        }
                         rows.push(Yaml::Mapping(r));
                         rows.last_mut().unwrap()
                     }
