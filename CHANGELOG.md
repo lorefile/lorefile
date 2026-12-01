@@ -49,6 +49,7 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - **`uses:` in `ontology.yaml`** loads shipped packs and spaces beside this one into it, each under a `prefix:` when asked (`MetaCampaign`, `meta_pause_campaign`, "Meta ROAS"), with nothing copied: the three packs now compose into one space. A definition the space writes under a used name overrides it (W147).
 - **`params:`** fill `{{name}}` in every file; a base declares them (description, values, default) and a space using it fills them. A variant whose `when` the params rule out is left out, and `describe` says so. W148 for a param nobody filled or a value the base doesn't allow.
 - **`lorefile new <name> --from <space> --param k=v`** makes a client space in one command.
+- **An export of a space built on others is flat**: its bases' definitions come out as its own (under `uses/<pack>/`), without the variants its params rule out, and an import gives a flat space that means the same, its definitions in the same order. An import (Ossie or Turtle) of a format-4 space says `format: 4`, and Turtle says `lorefile:formatVersion 4`; an import whose actions skip a rule says `format: 3`, as the Google Ads and Meta Ads packs need (it said none).
 
 ### Smaller additions
 

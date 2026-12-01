@@ -967,7 +967,7 @@ lorefile export --ossie --dir spaces/brand-one --out ossie/
 lorefile import --from-ossie sales.semantic_model.yaml --ontology sales.ontology.yaml --mapping sales.mapping.yaml --into spaces/sales --report
 ```
 
-Entities with a table become datasets, fields become fields, metrics become SQL, links with key columns become joins, every entity becomes a concept carrying its IRI, and each link's sentence becomes a verbalization. Guardrails, actions, functions, sources, owners and anything else Ossie has no word for ride in a `lorefile` extension that Ossie readers must keep, so an export imported back is identical. Ossie's own validator accepts the exports of the examples; the packs' exports have no datasets, because their entities come from MCP tools, and the export says so.
+Entities with a table become datasets, fields become fields, metrics become SQL, links with key columns become joins, every entity becomes a concept carrying its IRI, and each link's sentence becomes a verbalization. Guardrails, actions, functions, sources, owners and anything else Ossie has no word for ride in a `lorefile` extension that Ossie readers must keep, so an export imported back is identical. A space built on others (`uses:`) exports flat: its packs' definitions come out as its own, under `uses/<pack>/` paths, without the variants its params rule out, and comes back as one flat space that means the same. Ossie's own validator accepts the exports of the examples; the packs' exports have no datasets, because their entities come from MCP tools, and the export says so.
 
 **OWL, SKOS and SHACL** are the W3C's ontology world: Protégé, GraphDB, Stardog, TopBraid and LinkML read them, and so does any company's existing ontology file.
 

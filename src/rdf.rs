@@ -37,14 +37,17 @@ use std::path::{Component, Path, PathBuf};
 /// Bumped if the shape of the `lorefile:` vocabulary ever changes.
 /// The newest format this build reads and writes. A format-1 space is still written as 1, so a
 /// 0.1.0 Lorefile imports it; one with kinds, `distinct:` pairs or area colours is written as 2.
-pub const FORMAT_VERSION: i64 = 3;
+pub const FORMAT_VERSION: i64 = 4;
 
 fn export_format(ont: &Ontology) -> i64 {
     let format_2 = ont.types.values().any(|t| t.extends.is_some() || t.where_.is_some())
         || ont.trust.as_ref().map(|b| !b.distinct.is_empty()).unwrap_or(false)
         || ont.manifest.domains.iter().any(|d| d.color.is_some());
-    // sub-areas, field sets, `sample:`, metrics and functions in one file: written as 3 only then
-    if ont.uses_format_3() {
+    // anything format 4 added: 4; sub-areas, field sets, `sample:`, metrics and functions in one
+    // file: written as 3 only then
+    if !ont.format_4_uses().is_empty() {
+        4
+    } else if ont.uses_format_3() {
         3
     } else if format_2 {
         2
@@ -2898,7 +2901,8 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
         "# Imported from {} by `lorefile import --from-rdf`.\n",
         path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()
     );
-    let files = layout.files.into_iter().map(|(p, (k, objs))| (p, render(k, objs, &header))).collect();
+    let mut files: Vec<(String, String)> = layout.files.into_iter().map(|(p, (k, objs))| (p, render(k, objs, &header))).collect();
+    crate::format4::mark_imported(&mut files);
     let trust = if crate::trust::is_empty(&claimed) { None } else { Some(claimed) };
     Ok(Imported { files, trust, notes: out_notes, counts })
 }

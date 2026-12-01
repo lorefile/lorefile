@@ -412,6 +412,22 @@ fn rename_value(v: &mut Yaml, r: &Renames, types_fields: &IndexMap<String, Vec<S
 pub fn apply(raw: &mut Raw, root: &Path) {
     let mut chain = vec![root.to_string_lossy().to_string()];
     apply_at(raw, root, 0, &mut chain);
+    // a space built on others lists its definitions in the order of their files, as the same files
+    // laid out flat load (an export imported back): its own, then each base's under `uses/`
+    if raw.manifest.as_ref().map(|m| !m.uses.is_empty()).unwrap_or(false) {
+        fn by_file<T>(xs: &mut [T], file: impl Fn(&T) -> &str) {
+            xs.sort_by(|a, b| Path::new(file(a)).components().cmp(Path::new(file(b)).components()));
+        }
+        by_file(&mut raw.types, |x| &x.file);
+        by_file(&mut raw.relationships, |x| &x.file);
+        by_file(&mut raw.constraints, |x| &x.file);
+        by_file(&mut raw.actions, |x| &x.file);
+        by_file(&mut raw.sources, |x| &x.file);
+        by_file(&mut raw.glossary, |x| &x.file);
+        by_file(&mut raw.metrics, |x| &x.file);
+        by_file(&mut raw.functions, |x| &x.file);
+        by_file(&mut raw.field_sets, |x| &x.file);
+    }
 }
 
 fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
