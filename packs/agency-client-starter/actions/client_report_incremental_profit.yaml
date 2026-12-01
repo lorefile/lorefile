@@ -1,7 +1,7 @@
 action: client_report_incremental_profit
 description: >
   A read-out guard, not a write. Call it before quoting incremental profit
-  for this client (a readout, a quarterly review, a guarantee): pass the
+  for this client (a readout, a quarterly review, a business case): pass the
   settings row by its key (settings=this-client) and the read as a
   ClientProfitRead. It blocks profit without a signed-off margin, profit read
   from anything but a holdout or a forward-tested model, a read whose basis
