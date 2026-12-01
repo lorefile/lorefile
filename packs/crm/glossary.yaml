@@ -1,0 +1,47 @@
+terms:
+  - term: pipeline
+    means: CrmDeal
+    description: The ordered stages deals move through; also the open deals in them (crm_open_pipeline).
+  - term: deal stage
+    means: CrmPipelineStage
+  - term: closed won
+    means: CrmPipelineStage
+    description: The stage a won deal ends in; is_won true.
+  - term: closed lost
+    means: CrmPipelineStage
+    description: The stage a lost deal ends in; needs a lost reason.
+  - term: bookings
+    means: CrmDeal
+    description: Won deals by close time (crm_bookings); agreed, not billed.
+  - term: weighted pipeline
+    means: CrmDeal
+    description: Open amounts times their stages' default probabilities; quoted, not revenue.
+  - term: stage history
+    means: CrmStageChange
+    description: The moves of a deal between stages; only from when the CRM started keeping it.
+  - term: win rate
+    means: CrmStageChange
+    description: Deals that reached closed won over deals that entered a stage; crm_stage_conversion.
+  - term: opportunity
+    means: CrmDeal
+  - term: lifecycle stage
+    means: CrmContact
+    description: subscriber, lead, MQL, SQL, opportunity, customer; a label with no history.
+  - term: MQL
+    means: CrmContact
+    description: Marketing qualified lead; a lifecycle stage set by a rule or a person.
+  - term: SQL
+    means: CrmContact
+    description: Sales qualified lead; a lifecycle stage.
+  - term: opt-in
+    means: CrmConsent
+    description: Consent granted for a channel and purpose.
+  - term: double opt-in
+    means: CrmConsent
+    description: Consent confirmed by clicking a link; pending until then, and pending is not consent.
+  - term: unsubscribe
+    means: CrmConsent
+    description: Withdrawing consent; status withdrawn.
+  - term: lawful basis
+    means: CrmConsent
+    description: Why the data may be processed at all; not the same as permission to market.

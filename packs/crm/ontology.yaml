@@ -1,0 +1,22 @@
+name: crm
+version: 0.1.0
+format: 3
+description: >
+  What a CRM's sales and consent records mean, for any CRM (HubSpot,
+  Salesforce, Pipedrive, Attio and the rest): deals moving through a pipeline,
+  the stage changes that are their history, the contacts and companies behind
+  them, and the consent that says whom marketing may write to. The CRM's MCP
+  server returns the current state; this pack says that a deal's stage today
+  is not its history, that a stage history needs change events the CRM may
+  not have kept, that open pipeline is quoted money and not revenue, that a
+  won deal is booked and not billed, and that a contact is not marketable
+  without consent you can show. Every entity starts with Crm, so the pack
+  loads beside the others. Tool names are placeholders: set them to your
+  CRM's server.
+domains:
+  - name: Pipeline
+    description: Deals, the stages they move through, and every move.
+    types: [CrmDeal, CrmPipelineStage, CrmStageChange]
+  - name: People and companies
+    description: Who the deals are with, and what they agreed to receive.
+    types: [CrmContact, CrmCompany, CrmConsent]

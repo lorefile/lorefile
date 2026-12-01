@@ -1,0 +1,118 @@
+# What a CRM's numbers mean, and the one write an agent makes through it.
+#
+# Basis. Bookings, conversion and marketable contacts are the CRM's own records
+# (transactional). Open pipeline is quoted: amounts a seller expects, weighted
+# or not. The format has no word for quoted yet, so crm_open_pipeline carries
+# no `basis:` and says it in words and a `basis-quoted` tag. Never add pipeline
+# to bookings, and never add bookings to revenue from a billing system.
+metrics:
+  - metric: crm_open_pipeline
+    description: >
+      The amounts of open deals, by pipeline and stage, as of now: what sellers
+      expect to win. Unweighted is the plain sum; weighted multiplies each
+      deal by its stage's default probability.
+    variants:
+      - when: weighting == "unweighted"
+        description: Sum of amount over open deals.
+        source:
+          connection: crm
+          tool: search_deals
+          params: { filter: { is_closed: false }, properties: [amount, currency, pipeline, stage, close_date] }
+          measure: sum(amount), by pipeline, stage and currency
+      - when: weighting == "weighted"
+        description: Sum of amount x the stage's probability (CrmPipelineStage.probability).
+        source:
+          connection: crm
+          tool: search_deals
+          params: { filter: { is_closed: false }, properties: [amount, currency, pipeline, stage, close_date] }
+          measure: sum(amount x stage probability), by pipeline and currency
+    grain: snapshot as of the moment it is read, per pipeline and currency
+    owner: salesops@yourcompany.example
+    caveats: >
+      Basis: quoted (the format has no word for it yet). Neither variant is
+      revenue or bookings, and they are never added to either. Stage
+      probabilities are settings someone typed, not measured win rates; a
+      measured rate comes from crm_stage_conversion. Duplicate and test deals
+      inflate it; amounts are sellers' estimates. There is no history: last
+      quarter's pipeline needs a snapshot taken then.
+    tags: [crm, pipeline, basis-quoted]
+
+  - metric: crm_bookings
+    description: >
+      Won deals, by the time they closed: count and amount. Validate doubtful
+      deals with crm_count_won_deal.
+    source:
+      connection: crm
+      tool: search_deals
+      params: { filter: { is_won: true }, properties: [amount, currency, closed_at, close_date, pipeline] }
+      measure: count and sum(amount), by month of closed_at (close_date when the CRM has no closed_at), per currency
+    grain: month, per currency
+    basis: transactional
+    owner: salesops@yourcompany.example
+    caveats: >
+      A booking is a sale agreed, not billed and not collected: the billing
+      system's revenue is a different, later number, and the two are never
+      added. Deals reopened and re-won move between months. Months are in the
+      CRM account's time zone unless your query says otherwise.
+    tags: [crm, bookings]
+
+  - metric: crm_stage_conversion
+    description: >
+      Of the deals that entered a stage in a period, the share that later
+      reached another (the next stage, or closed won), from stage changes.
+      A cohort by the date each deal entered the first stage.
+    source:
+      connection: crm
+      tool: get_deal_history
+      params: { property: stage }
+      measure: "count distinct deal_id reaching <to stage> / count distinct deal_id entering <from stage>, by month entered"
+    grain: month of entering the first stage
+    basis: transactional
+    owner: salesops@yourcompany.example
+    caveats: >
+      Needs stage history (CrmStageChange). Deals that moved before history was
+      switched on, or were imported straight into a stage, have no rows: leave
+      their cohorts out rather than guess. Recent cohorts are still converting.
+      Deals that skipped a stage never "entered" it; say whether you count them.
+    tags: [crm, pipeline, history]
+
+  - metric: crm_marketable_contacts
+    description: >
+      Contacts whose consent for a channel and purpose is granted and not
+      withdrawn: whom marketing may write to.
+    source:
+      connection: crm
+      tool: search_contacts
+      params: { filter: { subscription_status: granted }, properties: [email, lifecycle_stage] }
+      filter: consent granted for the channel and purpose asked, not withdrawn
+      measure: count distinct contact_id
+    grain: snapshot, per channel and purpose
+    basis: transactional
+    owner: salesops@yourcompany.example
+    caveats: >
+      Per channel and purpose: email marketing consent is not SMS consent, and
+      a newsletter is not a sales sequence. A contact is not a person: some
+      people have two records.
+    tags: [crm, consent]
+
+functions:
+  - function: crm_update_deal_stage
+    description: >
+      Moves a deal to a stage. The crm_move_deal_stage action is the gate: it
+      checks the deal is where the agent thinks, the stage is in the deal's
+      pipeline, a win has an amount and a loss a reason, and names the
+      approver; this is the operation it leads to.
+    inputs: { deal_id: string, to_stage: string, lost_reason: string }
+    outputs: { stage: string, last_stage_change_at: datetime }
+    runs:
+      kind: mcp
+      server: crm
+      tool: update_deal
+      args: { deal_id: "{{deal_id}}", properties: { stage: "{{to_stage}}", lost_reason: "{{lost_reason}}" } }
+    writes_back: { entity: CrmDeal, connection: crm }
+    owner: salesops@yourcompany.example
+    caveats: >
+      "# TODO verify: the tool and property names on your CRM's server." With no
+      write tool, a person moves the deal in the CRM; the gate is the same. The
+      CRM writes the history row itself; never write one by hand.
+    tags: [crm, write, pipeline]

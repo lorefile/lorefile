@@ -1,0 +1,11 @@
+action: crm_count_won_deal
+description: >
+  A read-out guard, not a write. Call it before counting a deal in bookings
+  or a win rate. It blocks deals that are not won and explains missing close
+  times and amounts. A booking is not revenue: the invoice and the money are
+  in the billing system.
+inputs:
+  deal: CrmDeal
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, bookings]
