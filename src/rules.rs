@@ -1734,6 +1734,31 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
                     }
                 }
             }
+            // a rule on a field set (format 4): each input whose entity includes it, once per
+            // include, reading the set's fields by the set's own names (a prefix taken off)
+            Some(Kind::FieldSet) => {
+                let set = ont.field_set(&c.applies_to).cloned().unwrap_or_default();
+                for (name, ri) in recs.iter().filter(|(_, ri)| ri.value.is_none()) {
+                    let ty = ri.checked_as.first().cloned().unwrap_or(ri.type_name.clone());
+                    for inc in ont.includes_of(&ty, &set.name) {
+                        let mut vars: IndexMap<String, Json> = ri.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                        let mut own = serde_json::Map::new();
+                        for f in set.properties.keys() {
+                            let v = ri.record.iter().find(|(k, _)| k.eq_ignore_ascii_case(&inc.field_name(f))).map(|(_, v)| v.clone()).unwrap_or(Json::Null);
+                            vars.insert(f.clone(), v.clone());
+                            own.insert(f.clone(), v);
+                        }
+                        let obj = Json::Object(own);
+                        vars.insert(snake(&set.name), obj.clone());
+                        vars.insert("self".into(), obj);
+                        bindings.push((vec![name.clone()], vars));
+                    }
+                }
+                if bindings.is_empty() {
+                    notes.push(format!("{} is a rule on the field set `{}`, and no input's entity includes it, so it does not apply here", c.id, set.name));
+                    continue;
+                }
+            }
             Some(Kind::Relationship) => {
                 let rels = ont.relationship(&c.applies_to);
                 for e in &action.effects {

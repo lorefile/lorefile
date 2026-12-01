@@ -211,6 +211,10 @@ impl Ontology {
                         let words = if on == t.name { is.clone() } else { format!("{}, a kind of {}", is, on) };
                         add(&mut found, c, Because { how: if on == t.name { "input" } else { "parent" }, inputs: vec![input.clone()], words });
                     }
+                    // a rule on a field set the input's entity includes (format 4)
+                    Some(Kind::FieldSet) => {
+                        add(&mut found, c, Because { how: "input", inputs: vec![input.clone()], words: format!("{}, which includes the fields of `{}`", is, c.applies_to) });
+                    }
                     Some(Kind::Relationship) if !link_rules.iter().any(|x| x.id == c.id) => link_rules.push(c),
                     _ => {}
                 }

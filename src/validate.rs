@@ -469,7 +469,7 @@ pub fn validate(ont: &Ontology) -> Report {
     for c in ont.constraints.values() {
         let kind = ont.kind_of(&c.applies_to);
         if kind.is_none() {
-            r.err_on("E004", &c.file, ("guardrail", &c.id), format!("rule {} applies_to `{}`, which is not a type, relationship, or action", c.id, c.applies_to));
+            r.err_on("E004", &c.file, ("guardrail", &c.id), format!("rule {} applies_to `{}`, which is not a type, relationship, action or field set", c.id, c.applies_to));
         }
         // W136: one rule for a guardrail's name, here and in `add_constraint` (B3c)
         if let Err(why) = crate::patch::guardrail_name_ok(c.name.trim()) {
@@ -1541,6 +1541,14 @@ pub fn rule_names(ont: &Ontology, c: &crate::schema::Constraint) -> Vec<String> 
             let a = ont.action(&c.applies_to).unwrap();
             let mut v: Vec<String> = a.inputs.keys().cloned().collect();
             v.push("action".into());
+            v
+        }
+        // a field set: its own fields, by the names the set gives them, `self` and the set's name
+        Some(Kind::FieldSet) => {
+            let f = ont.field_set(&c.applies_to).unwrap();
+            let mut v: Vec<String> = f.properties.keys().cloned().collect();
+            v.push(snake(&f.name));
+            v.push("self".into());
             v
         }
         _ => vec![],
