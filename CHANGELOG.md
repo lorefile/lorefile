@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.3.3 (2026-12-01)
+## 0.3.3 (2026-12-01, merged to `main`, not published: it ships inside 0.3.4)
 
-- **The entity page opens on About**, where its numbers, rules, actions and words meet ([README](README.md#the-page-screen-by-screen)): where it sits and where its rows live, its fields and links in one line each, the metrics that count it, the guardrails on it, its parents and its links (each with its verb) and the conditions for one step on the actions that take it, each action with what it takes, how many rules stop it or warn, who signs off and Try it, the words people use for it, and the proposals waiting that touch it. Every row opens the thing's own page, and `describe` gives agents the same. The Guardrails tab is gone (its rows are on About); Notes keeps the area, owner, source and IRI.
+- **The entity page opens on About**, where its numbers, rules, actions and words meet ([README](README.md#the-page-screen-by-screen)): where it sits and where its rows live, its fields and links in one line each, the metrics that count it, the guardrails on it, its parents and its links (each with its verb) and the conditions for one step on the actions that take it, each action with what it takes, how many rules stop it or warn, who signs off and Try it, the words people use for it, and the proposals waiting that touch it. Every row opens the thing's own page; `describe` and `list(kind="word", about=…)` give agents the same. The Guardrails tab is gone (its rows are on About); Notes keeps the area, owner, source and IRI.
 - **Severity reads as a verb** wherever a rule is shown: stops, warns, notes. The files still say `block`, `warn` and `info`, and so does `describe`.
 - **Stamps collapse on a long list**: eight or more rows with the same stamp say it once in a line above them ("All 30 metrics shown: unverified, imported by … on 29 Nov, not reviewed") and the rows carry none; one row that differs brings every stamp back. On Logic, Words, an action's checks and About.
 - **Try it picks a row.** An action's inputs are picked from the rows read here or the sample (the key, then a few values that tell rows apart), with "Type a row…" (one box per declared field) where no rows are here. The answer is one line ("Blocked · 1 rule stops it · sign-off: Support Lead"), then the rules that failed, the ones that passed folded, and the skips with their reasons: the same check `validate` gives an agent. The box that asked for "a key, or inline JSON" is gone.
@@ -10,6 +10,21 @@
 - **Two specs and their research**: [specs/2026-12-01-landscape-comparison.md](specs/2026-12-01-landscape-comparison.md), Lorefile against Databricks Genie, Palantir, Fabric IQ, the semantic layers, the catalogue and knowledge-graph tools and Apache Ossie, with what to copy and the page proposal this release builds; [specs/2026-12-01-hosted-plan.md](specs/2026-12-01-hosted-plan.md), the hosted version on Google Cloud, planned as 0.4.0; and the six research notes with their sources under `specs/research/2026-12-01-landscape/`.
 
 Checked by hand in a headless browser at 1280 px and at phone width on the ecommerce example and a copy of the airport space; not Safari, Firefox, real devices or a screen reader. The test suite passes (429 tests), including the token and handler-quoting tests over the page.
+
+Fixed after the merge, from the 0.3.3 release review (engineering, security, ontology):
+
+- The About tab's metric rows read a name the list does not carry, so every metric there wore "Ungraded" whatever its grade, with a blank name, a dead link and Looks right aimed at nothing. The e-commerce example never showed it, because no metric is counted from the rows its Order reads.
+- Try it with nothing picked, or any answer the server gives in words, read "Blocked · no rule applies"; it now reads "Can't tell" with the server's sentence, and an unknown verdict shows its reason under the line.
+- "Rules that hold" counted the actions under it as rules; the heading counts rules, and the conditions line says how many rules sit on how many actions. Each action's line also says what it notes and skips; "Sign-off" is spelled one way; the collapsed stamp line says "The 30 metrics on this page".
+- Needs you: a two-meanings row opens its word and a no-column row opens its entity's Data tab; that group is named for a reviewer ("Rules that never see a value").
+- The README's sample output said 0.3.2; the words table has rows for the verbs (stops, warns, notes) and the verdict words; `describe` is no longer said to give an entity's words (`list(kind="word", about=…)` does).
+
+Known issues:
+
+- What agents are told still says `block`, `warn` and "informational" (`summary`, `describe`, `validate`) while the page says stops, warns and notes; the keys stay, the sentences follow in 0.3.4.
+- Needs you counts words with two meanings and fields no column feeds from the summary's diagnostics, which a large space caps at 200, so those two counts can be low there.
+- `tests/oauth_http.rs` binds ports 7150 to 7160, which collided with the reviewers' own servers; a later release moves them.
+- The page still has no automated test of its own; the first fix above is what one would have caught.
 
 ## 0.3.2 (2026-12-01)
 
