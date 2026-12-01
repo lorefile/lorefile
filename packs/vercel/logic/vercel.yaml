@@ -1,7 +1,6 @@
 # What Vercel's numbers mean. Charges are transactional (Vercel's own bill).
-# A tenant's share is allocated: a rule's split, not a bill. The format has no
-# word for that yet, so vercel_tenant_cost_share carries no `basis:` and says
-# it in words and a `basis-allocated` tag.
+# A tenant's share is allocated: a rule's split, not a bill, kept beside the
+# charges and never added to them.
 metrics:
   - metric: vercel_cost_by_project
     description: >
@@ -14,6 +13,8 @@ metrics:
       filter: charge_category = 'Usage'
       measure: sum(billed_cost), by Tags.ProjectId and month of charge_period_start (UTC), per billing_currency
     grain: UTC month x project
+    time: { field: charge_period_start, of: VercelCharge, zone: UTC }
+    unit: { currency_from: billing_currency }
     basis: transactional
     owner: finance@yourcompany.example
     caveats: >
@@ -36,9 +37,10 @@ metrics:
       filter: charge_category = 'Usage'
       measure: sum(consumed_quantity), by Tags.ProjectId, sku_id and consumed_unit
     grain: UTC month x project x SKU, in each SKU's own unit
+    time: { field: charge_period_start, of: VercelCharge, zone: UTC }
     basis: transactional
     owner: eng@yourcompany.example
-    caveats: Each SKU has its own unit (CPU hours, GB, requests); quantities of different SKUs are never added.
+    caveats: Each SKU has its own unit (CPU hours, GB, requests), in consumed_unit; quantities of different SKUs are never added.
     tags: [vercel, usage]
 
   - metric: vercel_tenant_cost_share
@@ -53,10 +55,12 @@ metrics:
       filter: charge_category = 'Usage' and Tags.ProjectId = '<project>'
       measure: project usage cost x (tenant's driver / everyone's driver), the driver from the app's logs, analytics or database
     grain: month x project x tenant
+    time: { field: charge_period_start, of: VercelCharge, zone: UTC }
+    unit: { currency_from: billing_currency }
+    basis: allocated
     owner: finance@yourcompany.example
     caveats: >
-      Basis: allocated (the format has no word for it yet): a rule's split,
-      not a bill. Quoted only once someone agreed the rule (VC-020), always
-      with its driver, never added to costs a bill names directly. Report the
-      part of the driver matched to no tenant.
-    tags: [vercel, costs, allocation, basis-allocated]
+      A rule's split, not a bill. Quoted only once someone agreed the rule
+      (VC-020), always with its driver, never added to costs a bill names
+      directly. Report the part of the driver matched to no tenant.
+    tags: [vercel, costs, allocation]

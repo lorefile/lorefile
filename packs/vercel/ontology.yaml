@@ -1,6 +1,6 @@
 name: vercel
 version: 0.1.0
-format: 3
+format: 4
 description: >
   What Vercel's projects, deployments and charges mean to someone asking what
   is live and what it costs. Vercel bills a team, and breaks the cost down by
