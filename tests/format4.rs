@@ -1324,3 +1324,40 @@ fn item2_the_spaces_time_zone_survives_ossie_and_turtle() {
     }
     let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
 }
+
+// ---------------- item 4: composite keys ----------------
+
+#[test]
+fn item4_a_composite_key_finds_a_row_by_every_key_field() {
+    let sp = Space::new(
+        "ckey",
+        &[
+            ("ontology.yaml", "name: model\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Model inputs.\n"),
+            ("data/days.csv", "date,location,spend,orders\n2026-11-01,NYC,120,4\n2026-11-01,LA,0,3\n2026-11-02,NYC,90,0\n"),
+            ("types/day.yaml", "type: ModellingDay\ndescription: One day in one place, as a model reads it.\nproperties:\n  date: { type: date, key: true, description: The day. }\n  location: { type: string, key: true, description: The place. }\n  spend: { type: number, description: Spend that day. }\n  orders: { type: integer, description: Orders that day. }\nsource: { connection: files, table: days, key: [date, location] }\n"),
+            ("constraints/day.yaml", "constraints:\n  - { id: MD-001, name: Orders without spend are said, applies_to: ModellingDay, rule: modelling_day.spend > 0 || modelling_day.orders == 0, severity: warn, rationale: A day with orders and no spend is organic or a gap. }\n"),
+            ("actions/use.yaml", "action: use_day\ndescription: Put a day into the model.\ninputs: { day: ModellingDay }\n"),
+        ],
+    );
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty() && coded(&ds, "W149").is_empty() && coded(&ds, "W118").is_empty(), "{:?}", ds);
+    let (v, rs, _) = check(&sp.0, "use_day", &["day=2026-11-01|LA"]);
+    assert_eq!(v, "warn", "{:?}", rs);
+    let (v, _, _) = check(&sp.0, "use_day", &["day=2026-11-01|NYC"]);
+    assert_eq!(v, "pass");
+    let (v, _, notes) = check(&sp.0, "use_day", &["day=2026-11-01"]);
+    assert_eq!(v, "unknown", "half a key finds no row: {:?}", notes);
+    let d = cli(&sp.0, &["describe", "ModellingDay"]);
+    assert_eq!(d["key_fields"], json!(["date", "location"]), "{}", d);
+    let w = cli(&sp.0, &["where", "ModellingDay"]);
+    assert!(w["recipe"].is_object() || w["readable_here"] == true, "{}", w);
+    // a binding whose key names fewer columns than the key has fields
+    sp.write("types/day.yaml", &sp.read("types/day.yaml").replace("key: [date, location]", "key: [date, location, channel]"));
+    let w = coded(&diags(&sp.0), "W149");
+    assert!(w.iter().any(|m| m.contains("names 3 columns") && m.contains("2 key fields")), "{:?}", w);
+    // without `format: 4`
+    sp.write("ontology.yaml", "name: model\nversion: 0.1.0\n");
+    let w = coded(&diags(&sp.0), "W118");
+    assert!(w.iter().any(|m| m.contains("a composite key")), "{:?}", w);
+}

@@ -1138,6 +1138,9 @@ impl Ontology {
         if self.types.values().any(|t| said(&t.source) || said(&t.sample) || !t.copies.is_empty() || t.rows.is_some()) || self.relationships.iter().any(|r| r.resolved.is_some()) {
             out.push("a binding's `filter:` or `convert:`, `copies:`, `rows: kinds` or a link's `resolved:`");
         }
+        if self.types.values().any(|t| t.composite_key() || t.source.as_ref().map(|b| b.key.contains(',')).unwrap_or(false)) {
+            out.push("a composite key");
+        }
         let shaped = |m: &MetricDef| {
             m.time.is_some() || !m.must_fix.is_empty() || m.window.is_some() || m.unit.is_some() || m.events.is_some() || m.cohort.is_some() || m.as_of.is_some() || m.settles_after.is_some() || m.refreshed.is_some() || matches!(m.grain, Grain::Spec(_))
         };
@@ -2107,6 +2110,12 @@ impl Ontology {
             }
             if t.rows_are_kinds() {
                 j["rows_are_kinds"] = json!(format!("{}'s rows are its kinds' rows, each found by its own key.", t.name));
+            }
+            // a composite key (format 4): its fields, and how a row's key is written
+            if t.composite_key() {
+                let ks = t.key_properties();
+                j["key_fields"] = json!(ks);
+                j["key_words"] = json!(format!("A row's key is its {} joined with `|`, e.g. `{}`.", ks.join(", "), ks.iter().map(|k| format!("<{}>", k)).collect::<Vec<_>>().join("|")));
             }
             if let Some(s) = &t.sample {
                 let kind = self.sources.get(&s.connection).map(|x| x.kind.clone()).unwrap_or_else(|| "unknown".into());
