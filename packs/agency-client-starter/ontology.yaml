@@ -1,0 +1,27 @@
+name: agency-client-starter
+version: 0.1.0
+format: 3
+description: >
+  A starting space for one client of a marketing-measurement agency: what this
+  client's numbers mean, as agreed with the client, and who agreed each part.
+  It holds the client's settings (business model, connector tool, currency,
+  time zone, the contribution margin the client signed off, the order tags
+  left out of revenue), success by business model (D2C, retail and
+  omnichannel, lead generation, B2B subscription), revenue from whichever
+  connector copies the store, a channel taxonomy and control variables whose
+  rows say who agreed them, and incremental profit read from a holdout
+  (experimental) and from a forward-tested model (modelled), shown side by
+  side and never added. Two read-out guards hold the line: profit is quoted
+  only from a holdout or a forward-tested model, and only with a margin the
+  client signed off; and no channel goes into a model unless someone agreed
+  it with the client. Copy it per client, fill in the settings row, delete the
+  variants that don't apply, and load it beside the packs for the client's
+  systems (Shopify, Meta Ads, Google Ads, Fivetran or Airbyte, a CRM, Stripe).
+  Every name starts with Client or client_, so it loads beside them.
+domains:
+  - name: Client settings
+    description: The one row of facts every definition here depends on, and the reads an agent checks before quoting profit.
+    types: [ClientSettings, ClientProfitRead]
+  - name: Modelling inputs
+    description: The channels, controls and daily rows a model or a holdout is built on, as agreed with the client.
+    types: [ClientChannel, ClientControlVariable, ClientModellingDay]

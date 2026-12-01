@@ -1,0 +1,12 @@
+connection: measurement
+kind: mcp
+server: measurement
+description: >
+  The agency's measurement platform's MCP server: experiments (holdouts, geo
+  tests) and marketing mix models with their results and accuracy checks.
+  Tool names in this space are placeholders (get_experiment_results,
+  get_model_results); set them, and `server:`, to your platform's.
+owner: Measurement team
+authority: model_output
+sensitivity: restricted
+tool_note: "TODO set: tool names on your measurement platform's MCP server"

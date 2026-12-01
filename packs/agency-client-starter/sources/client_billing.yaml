@@ -1,0 +1,10 @@
+connection: client_billing
+kind: mcp
+server: stripe
+description: >
+  The client's billing system's MCP server (Stripe here), for subscription
+  clients whose success is new paid subscriptions. The Stripe pack describes
+  its objects; set `server:` to the client's server.
+owner: Client lead analyst
+authority: system_of_record
+sensitivity: personal

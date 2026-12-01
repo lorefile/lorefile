@@ -1,0 +1,14 @@
+connection: client_warehouse
+kind: bigquery
+description: >
+  The warehouse where the client's systems are copied (by Fivetran or
+  Airbyte): store orders, ad platforms' spend, sometimes a CRM. A copy, a sync
+  behind the systems of record. The Fivetran and Airbyte packs describe the
+  copies' shapes; this space reads them for the client's own definitions.
+  BigQuery here; change `kind` and the settings for another warehouse.
+owner: Client lead analyst
+authority: copy
+sensitivity: personal
+retention: as the agency's agreement with the client says
+project: ${CLIENT_WAREHOUSE_PROJECT}
+dataset: ${CLIENT_WAREHOUSE_DATASET}

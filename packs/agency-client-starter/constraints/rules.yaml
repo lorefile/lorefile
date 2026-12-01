@@ -1,0 +1,141 @@
+constraints:
+  # Always true of a settings row an agent may rely on.
+  - id: ACS-001
+    name: The reporting currency is set
+    applies_to: ClientSettings
+    rule: reporting_currency != null && reporting_currency != ""
+    severity: block
+    rationale: >
+      Without it an agent can't tell which rows count and which are reported
+      apart; ad platforms report in each account's currency, the store in its
+      own.
+    owner: Client lead analyst
+    tags: [settings]
+
+  - id: ACS-002
+    name: The reporting time zone is set
+    applies_to: ClientSettings
+    rule: reporting_time_zone != null && reporting_time_zone != ""
+    severity: block
+    rationale: >
+      A day counted in UTC and a day counted in the store's zone give
+      different daily revenue, and tests and models read days.
+    owner: Client lead analyst
+    tags: [settings, time]
+
+  - id: ACS-003
+    name: A left-out tag says who decided it
+    applies_to: ClientSettings
+    rule: excluded_order_tags == null || size(excluded_order_tags) == 0 || (excluded_tags_decided_by != null && excluded_tags_decided_by != "")
+    severity: warn
+    rationale: >
+      Leaving orders out of revenue is a decision the client makes. Without who
+      and where, the next analyst can't tell a decision from a habit, and
+      re-asks or reverses it.
+    owner: Client lead analyst
+    tags: [settings, revenue]
+
+  # Conditions for quoting incremental profit.
+  - id: ACS-010
+    name: Profit needs a margin the client signed off
+    applies_to: client_report_incremental_profit
+    rule: settings.contribution_margin_pct != null && settings.margin_signed_off_by != null && settings.margin_signed_off_by != ""
+    severity: block
+    rationale: >
+      Incremental profit multiplies incremental revenue by the contribution
+      margin. A platform default or the agency's guess turns the number into a
+      guess presented as a fact. Until the client signs a margin off, quote
+      incremental revenue, not profit.
+    owner: Client lead analyst
+    tags: [profit]
+
+  - id: ACS-011
+    name: Only a holdout or a forward-tested model is proof
+    applies_to: client_report_incremental_profit
+    rule: read.source_kind in ["holdout", "forward_tested_model"]
+    severity: block
+    rationale: >
+      A holdout the client approved measures what the marketing caused; a
+      model checked on weeks it never saw has earned some trust. Platform
+      ROAS and multi-touch credit are attributed, a survey is what buyers say,
+      and an untested model is a fit to the past: none is proof of profit.
+    owner: Client lead analyst
+    tags: [profit, proof]
+
+  - id: ACS-012
+    name: The read carries its own basis
+    applies_to: client_report_incremental_profit
+    rule: (read.source_kind != "holdout" || read.basis == "experimental") && (read.source_kind != "forward_tested_model" || read.basis == "modelled")
+    severity: block
+    rationale: >
+      A holdout's number is experimental and a model's is modelled. They
+      answer the same question two ways: show them side by side, never add
+      them, and never pass one off as the other.
+    owner: Client lead analyst
+    tags: [profit, basis]
+
+  - id: ACS-013
+    name: A forward test means weeks the model never saw
+    applies_to: client_report_incremental_profit
+    rule: read.source_kind != "forward_tested_model" || (read.forward_test_weeks != null && read.forward_test_weeks > 0)
+    severity: block
+    rationale: >
+      A model is forward-tested when it predicted weeks left out of its fit
+      and was checked against them. Say how many weeks; how many is enough is
+      the agency's standard to write down.
+    owner: Client lead analyst
+    tags: [profit, proof]
+
+  - id: ACS-014
+    name: The client approved the holdout
+    applies_to: client_report_incremental_profit
+    rule: read.source_kind != "holdout" || (read.holdout_approved_by != null && read.holdout_approved_by != "")
+    severity: warn
+    rationale: >
+      A holdout the client never agreed to (its regions, its length, what was
+      held out) is a result the client can dispute. Record who approved it.
+    owner: Client lead analyst
+    tags: [profit, proof]
+
+  - id: ACS-015
+    name: Profit uses the signed-off margin
+    applies_to: client_report_incremental_profit
+    rule: read.margin_used == null || read.margin_used == settings.contribution_margin_pct
+    severity: block
+    rationale: The number was worked out with another margin than the one the client signed off; work it out again.
+    owner: Client lead analyst
+    tags: [profit]
+
+  # Conditions for putting a channel into a model.
+  - id: ACS-020
+    name: No channel nobody agreed
+    applies_to: client_prepare_model_input
+    rule: channel.decided_by != null && channel.decided_by != "" && channel.decided_in != null && channel.decided_in != ""
+    severity: block
+    rationale: >
+      A channel nobody agreed with the client is the analyst's guess, and the
+      next analyst will guess differently. Each ClientChannel row says who
+      agreed it and where, so the model can be rebuilt the same way by someone
+      else. The check takes one channel at a time.
+    owner: Client lead analyst
+    tags: [modelling]
+
+  - id: ACS-021
+    name: The promotion calendar has arrived
+    applies_to: client_prepare_model_input
+    rule: settings.promo_calendar_received_on != null
+    severity: warn
+    rationale: >
+      Without the promotions, the model credits a sale week to whatever media
+      ran that week. Ask the client before the first fit.
+    owner: Client lead analyst
+    tags: [modelling]
+
+  - id: ACS-022
+    name: Not modelled on its own
+    applies_to: client_prepare_model_input
+    rule: channel.in_model == true
+    severity: info
+    rationale: This channel is folded into another or into a control; its spend won't get a contribution of its own. Say so in the readout.
+    owner: Client lead analyst
+    tags: [modelling]
