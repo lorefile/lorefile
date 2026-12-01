@@ -7,7 +7,7 @@ Teams run real things in spreadsheets: a delivery tracker, a decision log, a bud
 - **What makes a tab a table.** SheetsSpreadsheet (locale and time zone), SheetsTab (header row, key column, merged cells, protection), SheetsAppend (the row an agent is about to add, made by the agent).
 - **Rules for reading.** One header row names the columns; a record is found by its key, never its row number; merged cells break the table (warn); formatted values follow the sheet's locale (info); the tab is in the file you mean (block). The read-out guard `sheets_read_tab` runs them.
 - **Rules for appending.** The row goes to the tab it names and follows its header (block); nothing is written as a formula by accident: append RAW, or the rule blocks values starting with `=`, `+`, `@` or `-` before a letter (block); insert rows, don't overwrite (warn); a protected table refuses most writers (info). The write action `sheets_append_row` runs them.
-- **The append as a write-back, two ways.** `sheets_append_values` on a Sheets MCP server (RAW, INSERT_ROWS), and `sheets_append_row_by_hand` (`runs: manual`) when no server can write to the file: the agent prepares the row and a person pastes it as values. One gate for both. `sheets_read_values` reads a range unformatted, with dates as strings.
+- **The append as a write-back, two ways.** `sheets_append_values` on a Sheets MCP server (RAW, INSERT_ROWS), and `sheets_append_row_by_hand` (`runs: manual`, `auth: session_only`: only a person signed in, in a browser) when no server can write to the file: the agent prepares the row and a person pastes it as values. One gate for both: the action's `does:` names `sheets_append_values`, and the by-hand path stays in its words, since no field of the row says which path is open. `sheets_read_values` reads a range unformatted, with dates as strings.
 - **10 rules, two actions, three functions, a glossary** (spreadsheet, tab, header row, A1 range, serial number date, append, USER_ENTERED).
 
 The pack holds no data and never calls Google. Tool names (`get_values`, `append_values`, `get_spreadsheet`) are placeholders in the Sheets API's shape, with the API path beside each; change `tool:` to your server's names.
@@ -30,7 +30,7 @@ source:
   params: { spreadsheet_id: "<id>", range: "'Decisions'!A1:H", value_render_option: UNFORMATTED_VALUE }
 ```
 
-A tab nobody can reach yet (the tracker is still being set up) is said in the description for now.
+A tab nobody can reach yet (the tracker is still being set up) goes on a source of its own with `status: proposed` (or `planned`), so `where_is` says that system doesn't exist yet.
 
 ## Load both in Claude Desktop
 
