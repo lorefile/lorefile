@@ -1,0 +1,69 @@
+# What Amplitude's numbers mean. All transactional: the product's own records
+# of what users did. Validate the way each was asked with amplitude_quote_count.
+metrics:
+  - metric: amplitude_active_units
+    description: >
+      Distinct users, or accounts, who did at least one of the named events in
+      a day, week or month, in the project's time zone, staff and QA left out.
+      Users count people after sign-in and devices before; accounts need the
+      Accounts add-on.
+    variants:
+      - when: unit == "user"
+        description: Uniques by user (Amplitude's merge of user_id and device_id).
+        source:
+          connection: amplitude
+          tool: query_amplitude_data
+          params: { events: "<the named events>", metric: uniques, interval: week, segment: "<internal traffic excluded>" }
+          measure: uniques per interval
+        basis: transactional
+      - when: unit == "group"
+        description: Uniques by group type (accounts), with the Accounts add-on.
+        source:
+          connection: amplitude
+          tool: query_amplitude_data
+          params: { events: "<the named events>", metric: uniques, group_by_type: "<group type>", interval: week, segment: "<internal traffic excluded>" }
+          measure: unique groups per interval
+        basis: transactional
+    grain: day, week or month in the project's time zone
+    owner: product-analytics@yourcompany.example
+    caveats: >
+      Which events count is a definition someone decides and writes down
+      (AMP-014). Users before sign-in are devices (AMP-001). An account counted
+      by an event property is not a group count (AMP-010). Weeks start on the
+      project's setting. Users and accounts are different units: never added.
+    tags: [amplitude, usage]
+
+  - metric: amplitude_funnel_conversion
+    description: >
+      Of the units that did the first step, the share that did every next
+      step in order within the conversion window: by user, or by account with
+      the Accounts add-on.
+    source:
+      connection: amplitude
+      tool: query_amplitude_data
+      params: { funnel: ["<step 1>", "<step 2>"], conversion_window: "<days>", counted_by: user, segment: "<internal traffic excluded>" }
+      measure: units completing the last step / units entering the first, in the window
+    grain: cohort of the first step's day, project time zone
+    basis: transactional
+    owner: product-analytics@yourcompany.example
+    caveats: >
+      The window, the step order (this order, or any order) and the unit
+      decide the number; say all three. Recent cohorts are still inside
+      their window. A funnel by user and one by account answer different
+      questions.
+    tags: [amplitude, funnels]
+
+  - metric: amplitude_retention
+    description: >
+      Of the units that did a starting event in a period, the share that did a
+      returning event in each later period.
+    source:
+      connection: amplitude
+      tool: query_amplitude_data
+      params: { retention: { start_event: "<event>", return_event: "<event>" }, interval: week, segment: "<internal traffic excluded>" }
+      measure: returning units in period N / starting units, per starting cohort
+    grain: starting cohort x later period, project time zone
+    basis: transactional
+    owner: product-analytics@yourcompany.example
+    caveats: Anonymous users who sign in on another device look like churn and a new user. Say the start and return events.
+    tags: [amplitude, retention]

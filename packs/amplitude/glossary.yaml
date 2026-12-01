@@ -1,0 +1,43 @@
+terms:
+  - term: event_time
+    means: AmplitudeEvent
+    description: The client's time corrected for clock drift; what Amplitude's charts use.
+  - term: server_upload_time
+    means: AmplitudeEvent
+    description: When Amplitude ingested an event; what export files are keyed by.
+  - term: user property
+    means: AmplitudeEvent
+    description: A property of the user, as of the event.
+  - term: event property
+    means: AmplitudeEvent
+    description: A property of one event; not a group.
+  - term: insert_id
+    means: AmplitudeEvent
+    description: The id Amplitude de-duplicates events on.
+  - term: active user
+    means: AmplitudeQuery
+    description: A user who did one of the named events in the period; amplitude_active_units.
+  - term: DAU
+    means: AmplitudeQuery
+    description: Daily active users, in the project's time zone.
+  - term: WAU
+    means: AmplitudeQuery
+    description: Weekly active users.
+  - term: project time zone
+    means: AmplitudeProject
+    description: The zone Amplitude's charts cut days in; exports stay UTC.
+  - term: Accounts add-on
+    means: AmplitudeGroup
+    description: Amplitude's group analytics; without it there are no groups or group properties.
+  - term: group property
+    means: AmplitudeGroup
+    description: A property of an account, set by Group Identify; applies to later events only.
+  - term: internal traffic
+    means: AmplitudeEvent
+    description: Staff, QA and test events; left out by a filter, a segment, a cohort or a separate project.
+  - term: block filter
+    means: AmplitudeProject
+    description: Drops events at ingestion, for good.
+  - term: drop filter
+    means: AmplitudeProject
+    description: Hides events at query time; can be undone.

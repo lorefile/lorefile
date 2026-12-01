@@ -1,0 +1,15 @@
+connection: amplitude_export
+kind: bigquery
+description: >
+  Raw events outside Amplitude: a warehouse export (one row per event), or
+  files from the Export API. Both are UTC, and the Export API and daily files
+  are keyed by server_upload_time (when Amplitude ingested the event), not by
+  when it happened, so a day of files is not a day of events. BigQuery here;
+  Snowflake and S3 exports work the same. The agent queries it with its own
+  connector.
+owner: Product analytics team
+authority: copy
+sensitivity: personal
+retention: as the warehouse keeps it
+project: ${WAREHOUSE_PROJECT}
+dataset: ${AMPLITUDE_EXPORT_DATASET}

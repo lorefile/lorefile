@@ -1,0 +1,14 @@
+connection: amplitude
+kind: mcp
+server: amplitude
+description: >
+  Amplitude's MCP server, with the agent's own Amplitude login: it searches the
+  event taxonomy (get_amp_taxonomy, search_amp_data_taxonomy), queries event
+  data (query_amplitude_data), reads saved charts (get_amplitude_charts) and
+  cohorts, and lists group types (get_group_types). Its answers are charts
+  and aggregates, cut in the project's time zone. This ontology never calls
+  it.
+owner: Product analytics team
+authority: system_of_record
+sensitivity: personal
+retention: as the Amplitude plan keeps events

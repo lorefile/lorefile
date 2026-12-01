@@ -1,0 +1,12 @@
+action: amplitude_count_event
+description: >
+  A read-out guard, not a write. Call it on a doubtful event before counting
+  it (in a warehouse query, or when a chart looks wrong): pass the event with
+  is_internal filled in by the business's rule. It says when the event counts
+  a device rather than a person, when its time was corrected, and when it is
+  staff or QA traffic.
+inputs:
+  event: AmplitudeEvent
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis]
