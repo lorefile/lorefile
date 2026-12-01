@@ -158,8 +158,8 @@ pub fn null_missing(rec: &mut Record, props: &IndexMap<String, Property>) {
 /// Align a typed value (from Parquet, DuckDB, Postgres…) with the property's
 /// declared kind so both data paths hand rules identical records: strings are
 /// coerced like CSV cells, `number` properties are always floats, `integer`
-/// properties are integers when the value is whole.
-#[cfg(feature = "duckdb")]
+/// properties are integers when the value is whole. The CSV reader uses it too, for a value a
+/// conversion or a JSON path gave (format 4).
 pub fn coerce_json(v: Json, prop: &Property) -> Json {
     match (&v, prop.kind.as_str()) {
         (Json::String(s), _) => coerce(s, prop),
