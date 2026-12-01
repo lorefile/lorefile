@@ -38,6 +38,15 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - `check` reads an either-or input as the entity `kinds` names (`--kind input=Entity` on the CLI), whose rows have the key, or that declares the row's fields, and runs only that entity's rules; it asks for `kinds` when it can't tell. An optional input left out is null to a rule, and its entity's rules do not apply. A value is checked against what the input takes and read by rules as it is.
 - `describe` returns `input_kinds` and how to pass each; the page's Try it picks the entity, leaves an optional input out and offers an enum's values; `add_action` takes the new spellings; a used base renames each entity an input may be. E005 and E007 say what an input can't take.
 
+### Bindings that say more
+
+- `filter:` on a binding keeps only the rows whose column, or path inside a JSON column, holds one of the values given; `instances`, `check` and the SQL door read only those, and `where_is` puts the filter in the agent's query.
+- `convert:` turns a column into its field: `cents`, `unix_seconds`, `unix_millis` or `{ divide_by: n }`; a column written `metadata.plan` is a path inside the JSON in `metadata`.
+- `copies:` on an entity: further bindings of the same rows (`authority: copy`, `lag:`), listed by `where_is` and `describe` with their recipes; the record wins when they disagree.
+- `rows: kinds` on a parent: its rows are its kinds' rows, read each through its own binding and looked up by each kind's own key; `check` reads a row as the kind it came from, and SQL sees one view of them all.
+- `resolved: elsewhere` on a link: no field here names the other end, so a check never reads two rows as "not linked" and W135 stops asking for `via:`.
+- E035 and W149 say what a binding can't do or does doubtfully. Turtle now carries a link's `via:`, `resolved:` and decisions, and an entity's copies (a link's `via:` was lost before).
+
 ### Rules that count, check existence and know today
 
 - **`rows(x, "Link")`** in a rule is one row's linked rows (an engagement's decisions), read here or passed in the row as a list under the link's name; `count(xs, x, P)`, `exists(xs, x, P)` and `all(xs, x, P)` count and test them. Rows that can't be read here are asked for in words, and the answer is `unknown`. W104 for a `rows()` that names no link or no row.

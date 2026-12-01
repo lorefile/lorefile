@@ -29,6 +29,9 @@ pub struct Relationship {
     /// The field that holds the other end's key (format 4); a check decides "linked" by it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// `resolved: elsewhere` (format 4): no field here names the other end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
     /// Who decided the link, when and where (format 4).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
@@ -522,6 +525,7 @@ impl Ontology {
                     source: r.source.clone(),
                     iri: r.iri.clone(),
                     via: r.via.clone(),
+                    resolved: r.resolved.clone(),
                     decided: r.decided.clone(),
                     file: t.file.clone(),
                 });
@@ -539,6 +543,7 @@ impl Ontology {
                 source: r.source,
                 iri: r.iri,
                 via: r.via,
+                resolved: r.resolved,
                 decided: r.decided,
                 file: r.file,
             };
@@ -1128,6 +1133,10 @@ impl Ontology {
         }
         if self.actions.values().any(|a| a.inputs.values().any(|s| crate::schema::InputSpec::parse(s).is_format_4())) {
             out.push("an optional, either-or or value input");
+        }
+        let said = |b: &Option<crate::schema::TypeSource>| b.as_ref().map(|b| !b.filter.is_empty() || !b.convert.is_empty()).unwrap_or(false);
+        if self.types.values().any(|t| said(&t.source) || said(&t.sample) || !t.copies.is_empty() || t.rows.is_some()) || self.relationships.iter().any(|r| r.resolved.is_some()) {
+            out.push("a binding's `filter:` or `convert:`, `copies:`, `rows: kinds` or a link's `resolved:`");
         }
         let shaped = |m: &MetricDef| {
             m.time.is_some() || !m.must_fix.is_empty() || m.window.is_some() || m.unit.is_some() || m.events.is_some() || m.cohort.is_some() || m.as_of.is_some() || m.settles_after.is_some() || m.refreshed.is_some() || matches!(m.grain, Grain::Spec(_))
@@ -2068,7 +2077,7 @@ impl Ontology {
                 j["kinds"] = json!(kinds.iter().map(|k| json!({ "name": k, "how": self.types.get(k).map(|x| self.kind_how(x)).unwrap_or_default() })).collect::<Vec<_>>());
                 j["kinds_words"] = json!(format!("Kinds of {}: {}", t.name, kinds.iter().map(|k| format!("{} ({})", k, self.types.get(k).map(|x| self.kind_how(x)).unwrap_or_default())).collect::<Vec<_>>().join(", ")));
                 let separate: Vec<&String> = kinds.iter().filter(|k| self.types.get(*k).map(|x| x.source.is_some()).unwrap_or(false)).collect();
-                if !separate.is_empty() {
+                if !separate.is_empty() && !t.rows_are_kinds() {
                     j["rows_note"] = json!(format!("{}'s rows don't include {}'s own rows: never add the two.", t.name, separate.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(" or ")));
                 }
             }
@@ -2082,6 +2091,22 @@ impl Ontology {
                 if self.graded.has_file {
                     j["source"]["trust"] = self.grade_of(TKind::Binding, &t.name).to_json(TKind::Binding);
                 }
+                // which rows it keeps and how columns become fields (format 4)
+                if !s.filter.is_empty() {
+                    j["source"]["filter"] = json!(s.filter);
+                    j["source"]["filter_words"] = json!(format!("Only the rows where {}.", crate::data::filter_words(&s.filter)));
+                }
+                if !s.convert.is_empty() {
+                    j["source"]["convert"] = json!(s.convert.iter().map(|(f, c)| (f.clone(), json!(c.words()))).collect::<serde_json::Map<String, Json>>());
+                }
+            }
+            // copies of its rows elsewhere (format 4): the record is `source:`
+            if !t.copies.is_empty() {
+                j["copies"] = json!(t.copies);
+                j["copies_words"] = json!(format!("Copies of its rows: {}. The record ({}) wins when they disagree.", t.copies.iter().map(|c| format!("{}.{}{}", c.connection, if c.table.is_empty() { c.tool.as_str() } else { c.table.as_str() }, c.lag.as_deref().map(|l| format!(", up to {} behind", l)).unwrap_or_default())).collect::<Vec<_>>().join("; "), t.source.as_ref().map(|s| s.connection.clone()).unwrap_or_else(|| "none named".into())));
+            }
+            if t.rows_are_kinds() {
+                j["rows_are_kinds"] = json!(format!("{}'s rows are its kinds' rows, each found by its own key.", t.name));
             }
             if let Some(s) = &t.sample {
                 let kind = self.sources.get(&s.connection).map(|x| x.kind.clone()).unwrap_or_else(|| "unknown".into());
@@ -2126,7 +2151,7 @@ impl Ontology {
                         "kind": "relationship", "name": r.name, "qualified": r.qualified(), "iri": self.iri_link(r),
                         "from": r.from, "to": r.to, "cardinality": r.cardinality,
                         "description": r.description, "properties": props, "constraints": cons,
-                        "source": r.source, "file": r.file,
+                        "source": r.source, "file": r.file, "via": r.via, "resolved": r.resolved,
                         "cel_variables": [snake(&r.from), snake(&r.to), "from", "to"],
                     })
                 })

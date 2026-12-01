@@ -244,6 +244,10 @@ pub struct RelationshipInline {
     /// decides "linked" by it. It is a field of the link's start, or else of its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// `resolved: elsewhere` (format 4): no field here names the other end (the pairs live in
+    /// another system), so a check never decides "not linked" from these rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
@@ -270,6 +274,9 @@ pub struct RelationshipStandalone {
     /// The field that holds the other end's key (format 4), as on an inline link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// `resolved: elsewhere` (format 4), as on an inline link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
@@ -300,6 +307,82 @@ pub struct TypeSource {
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
+    /// Only the rows that match (format 4): a column, or a path inside a JSON column
+    /// (`metadata.type`), → one value or a list, all to match. The table holds other rows too.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub filter: IndexMap<String, OneOrMany<Yaml>>,
+    /// How a column's value becomes the field's (format 4): `cents` (divided by 100),
+    /// `unix_seconds` or `unix_millis` (a time), or `{ divide_by: 1000 }`. Field → conversion.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub convert: IndexMap<String, Convert>,
+}
+
+/// The conversions a binding's `convert:` knows by name.
+pub const CONVERT_WORDS: [&str; 3] = ["cents", "unix_seconds", "unix_millis"];
+
+/// One field's conversion (format 4): a word (`cents`, `unix_seconds`, `unix_millis`) or a divisor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Convert {
+    Word(String),
+    Divide { divide_by: f64 },
+}
+
+impl Convert {
+    /// "divided by 100", "Unix seconds to a time".
+    pub fn words(&self) -> String {
+        match self {
+            Convert::Word(w) if w == "cents" => "cents, divided by 100".into(),
+            Convert::Word(w) if w == "unix_seconds" => "Unix seconds, read as a time".into(),
+            Convert::Word(w) if w == "unix_millis" => "Unix milliseconds, read as a time".into(),
+            Convert::Word(w) => w.clone(),
+            Convert::Divide { divide_by } => format!("divided by {}", divide_by),
+        }
+    }
+}
+
+impl TypeSource {
+    /// A column written as a path inside a JSON column (`metadata.plan`): the column and the path.
+    pub fn path_of(col: &str) -> Option<(&str, &str)> {
+        col.split_once('.').filter(|(c, p)| !c.is_empty() && !p.is_empty())
+    }
+}
+
+/// Another binding of an entity's rows (format 4): a copy elsewhere (`authority: copy`, how far
+/// behind it is) that analysts read, while `source:` stays the record and wins when they disagree.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyBinding {
+    pub connection: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub table: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub columns: IndexMap<String, String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub params: IndexMap<String, Yaml>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub filter: IndexMap<String, OneOrMany<Yaml>>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub convert: IndexMap<String, Convert>,
+    /// How far behind the record it can be: `1h`, `1d`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    pub lag: Option<String>,
+    /// `copy`, said or not: a copy never outranks the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+impl CopyBinding {
+    /// The copy as a binding, for the recipes `where_is` gives.
+    pub fn binding(&self) -> TypeSource {
+        TypeSource { connection: self.connection.clone(), table: self.table.clone(), key: self.key.clone(), columns: self.columns.clone(), tool: self.tool.clone(), params: self.params.clone(), filter: self.filter.clone(), convert: self.convert.clone(), decided: Vec::new() }
+    }
 }
 
 /// Where the rows for a relationship (an edge table) live.
@@ -367,6 +450,14 @@ pub struct TypeDef {
     /// turns a rule off for every row an action takes, a waiver lets one row through one rule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waivers: Vec<Waiver>,
+    /// Copies of these rows elsewhere (format 4): further bindings, each with `authority: copy`
+    /// and its lag; `source:` is the record and wins when they disagree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<CopyBinding>,
+    /// `rows: kinds` (format 4): this parent's rows are its kinds' rows, each kind bound on its
+    /// own and found by its own key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<String>,
     /// Set by the loader: which file this came from.
     #[serde(skip_deserializing)]
     pub file: String,
@@ -409,6 +500,10 @@ impl TypeDef {
     /// The binding rows are read through: the sample when there is one, else the source.
     pub fn rows_binding(&self) -> Option<&TypeSource> {
         self.sample.as_ref().or(self.source.as_ref())
+    }
+    /// `rows: kinds`: its rows are its kinds'.
+    pub fn rows_are_kinds(&self) -> bool {
+        self.rows.as_deref().map(|r| r.trim().eq_ignore_ascii_case("kinds")).unwrap_or(false)
     }
     /// A `where` kind: its rows are its parent's that match.
     pub fn is_where_kind(&self) -> bool {

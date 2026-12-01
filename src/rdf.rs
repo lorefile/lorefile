@@ -618,6 +618,13 @@ pub fn export(ont: &Ontology) -> Graph {
             if !t.forbidden.is_empty() {
                 b.add(v(LF, "forbidden"), json_lit(&to_json(&t.forbidden)));
             }
+            // its copies elsewhere, and `rows: kinds` (format 4)
+            if !t.copies.is_empty() {
+                b.add(v(LF, "copies"), json_lit(&to_json(&t.copies)));
+            }
+            if let Some(rows) = &t.rows {
+                b.add(v(LF, "rows"), lit(rows));
+            }
             b.add(v(LF, "file"), lit(&t.file));
             b.add(v(LF, "order"), int(ti as i64));
             blocks.push(b);
@@ -711,6 +718,16 @@ pub fn export(ont: &Ontology) -> Graph {
             }
             if let Some(src) = &r.source {
                 ps_props.push((v(LF, "edgeSource"), json_lit(&to_json(src))));
+            }
+            // format 4: the field that holds the other end's key, `resolved: elsewhere`, decisions
+            if let Some(via) = &r.via {
+                ps_props.push((v(LF, "via"), lit(via)));
+            }
+            if let Some(res) = &r.resolved {
+                ps_props.push((v(LF, "resolved"), lit(res)));
+            }
+            if !r.decided.is_empty() {
+                ps_props.push((v(LF, "decided"), json_lit(&to_json(&r.decided))));
             }
             if is_standalone(ont, r) {
                 ps_props.push((v(LF, "file"), lit(&r.file)));
@@ -2149,10 +2166,13 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             if let Some(x) = g.json(&id, &v(LF, "sample")) {
                 j["sample"] = x;
             }
-            for k in ["decided", "waivers", "forbidden"] {
+            for k in ["decided", "waivers", "forbidden", "copies"] {
                 if let Some(x) = g.json(&id, &v(LF, k)) {
                     j[k] = x;
                 }
+            }
+            if let Some(x) = g.text(&id, &v(LF, "rows")) {
+                j["rows"] = json!(x);
             }
         } else {
             let mut parents: Vec<String> = g.iris(&id, &v(RDFS, "subClassOf")).into_iter().filter(|p| !reserved(p) && p != &v(OWL, "Thing")).collect();
@@ -2230,6 +2250,14 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
                 if let Some(src) = g.json(&ps, &v(LF, "edgeSource")) {
                     l["source"] = src;
                 }
+                for k in ["via", "resolved"] {
+                    if let Some(x) = g.text(&ps, &v(LF, k)) {
+                        l[k] = json!(x);
+                    }
+                }
+                if let Some(x) = g.json(&ps, &v(LF, "decided")) {
+                    l["decided"] = x;
+                }
                 if path != iri::derive(&ns, &Key::Link(ename.clone(), fname.clone()), &[]) {
                     l["iri"] = json!(path);
                 }
@@ -2239,8 +2267,10 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
                 match file {
                     Some(f) if Some(&f) != ent_file.as_ref() || !owned => {
                         let mut s = json!({ "relationship": fname, "iri": l["iri"].clone(), "from": ename, "to": l["to"].clone(), "cardinality": l["cardinality"].clone(), "description": l["description"].clone(), "properties": l["properties"].clone() });
-                        if let Some(src) = l.get("source") {
-                            s["source"] = src.clone();
+                        for k in ["source", "via", "resolved", "decided"] {
+                            if let Some(x) = l.get(k) {
+                                s[k] = x.clone();
+                            }
                         }
                         standalone.push(Standalone { json: s, file: f, order: g.int(&ps, &v(LF, "order")).unwrap_or(0) });
                     }

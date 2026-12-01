@@ -18,7 +18,12 @@ fn has(m: &Yaml, key: &str) -> bool {
 
 /// Does this mapping's `links` (an inline type's `relationships:`) say something format 4 added?
 fn link_needs_4(r: &Yaml) -> bool {
-    has(r, "via") || has(r, "decided")
+    has(r, "via") || has(r, "decided") || has(r, "resolved")
+}
+
+/// A binding that keeps only some rows or converts a column (format 4).
+fn binding_needs_4(b: &Yaml) -> bool {
+    decided(b) || has(b, "filter") || has(b, "convert")
 }
 
 /// A list of decisions that says something (`decided: []` doesn't).
@@ -45,8 +50,10 @@ fn type_needs_4(t: &Yaml) -> bool {
         || props.map(|p| p.values().any(|f| has(f, "sensitivity"))).unwrap_or(false)
         || props.map(|p| p.values().any(decided)).unwrap_or(false)
         || t.get("relationships").and_then(|r| r.as_mapping()).map(|r| r.values().any(link_needs_4)).unwrap_or(false)
-        || t.get("source").map(decided).unwrap_or(false)
-        || t.get("sample").map(decided).unwrap_or(false)
+        || t.get("source").map(binding_needs_4).unwrap_or(false)
+        || t.get("sample").map(binding_needs_4).unwrap_or(false)
+        || has(t, "copies")
+        || has(t, "rows")
         || (!field_named_decided && any_seq(t, "instances", |row| row.get("decided").is_some()))
 }
 

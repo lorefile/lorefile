@@ -440,7 +440,7 @@ pub fn validate(ont: &Ontology) -> Report {
         }
         // W135: a guarded link whose two ends are keyed by one name, with no `via:` and no table of
         // its own, so a check can't tell two rows apart (a row's own key is never its link)
-        if rel.via.is_none() && rel.source.is_none() && !ont.rules_on_link(rel).is_empty() {
+        if rel.via.is_none() && rel.source.is_none() && rel.resolved.is_none() && !ont.rules_on_link(rel).is_empty() {
             let kf = |ty: &str| ont.type_(ty).and_then(|t| t.key_property());
             if let (Some(a), Some(b)) = (kf(&rel.from), kf(&rel.to)) {
                 if a.eq_ignore_ascii_case(&b) {
@@ -877,6 +877,7 @@ pub fn validate(ont: &Ontology) -> Report {
     decision_checks(ont, &mut r);
     // E031, E032, W140: an action's `does:` (format 4)
     does_checks(ont, &mut r);
+    binding_checks(ont, &mut r);
     // E033, W144–W146: metrics as structure, derived metrics and the basis rule (format 4)
     metric_shape_checks(ont, &mut r);
 
@@ -1008,6 +1009,70 @@ fn placeholder_problem(ont: &Ontology, inputs: &indexmap::IndexMap<String, Strin
 /// (by `with:`, by the same name, or as the one input of that entity); a value input the action
 /// doesn't fill is the agent's to supply. W140: it writes back an entity the action doesn't take,
 /// or `with:` names an input the function has not or a placeholder the action can't fill.
+/// E035: a binding that can't work: `convert:` on a field the entity hasn't or with a conversion
+/// Lorefile doesn't know, a copy on a source that isn't declared, `rows: kinds` on an entity with
+/// rows of its own. W149: one that is doubtful: a copy with no key or a lag that is no span, an
+/// authority other than `copy`, `rows:` another word or with no kind that has rows, a link's
+/// `resolved:` another word or beside a `via:` or a table of its own (format 4, item 7).
+fn binding_checks(ont: &Ontology, r: &mut Report) {
+    use crate::schema::{Convert, CONVERT_WORDS};
+    let span_re = regex::Regex::new(r"^\d+(\.\d+)?(d|h|m|s)$").unwrap();
+    for t in ont.types.values() {
+        let mut converts: Vec<(&str, &indexmap::IndexMap<String, Convert>)> = Vec::new();
+        if let Some(b) = &t.source {
+            converts.push(("its binding", &b.convert));
+        }
+        if let Some(b) = &t.sample {
+            converts.push(("its sample", &b.convert));
+        }
+        for (i, c) in t.copies.iter().enumerate() {
+            let which = format!("copy {} (`{}`)", i + 1, c.connection);
+            if !ont.sources.contains_key(&c.connection) {
+                r.err_on("E035", &t.file, ("entity", &t.name), format!("{}: {} names no source here; declare it under sources/", t.name, which));
+            }
+            if c.key.trim().is_empty() && t.key_property().is_some() && c.tool.is_empty() {
+                r.warn_on("W149", &t.file, ("entity", &t.name), format!("{}: {} says no `key`, so its rows can't be matched to the record's", t.name, which));
+            }
+            if let Some(l) = c.lag.as_deref().filter(|l| !span_re.is_match(l.trim())) {
+                r.warn_on("W149", &t.file, ("entity", &t.name), format!("{}: {}'s `lag: {}` is not a span like 1h or 1d", t.name, which, l));
+            }
+            if let Some(a) = c.authority.as_deref().filter(|a| !a.trim().eq_ignore_ascii_case("copy")) {
+                r.warn_on("W149", &t.file, ("entity", &t.name), format!("{}: {} says `authority: {}`; a copy is `copy`, and `source:` stays the record", t.name, which, a));
+            }
+        }
+        let copy_converts: Vec<(String, &indexmap::IndexMap<String, Convert>)> = t.copies.iter().enumerate().map(|(i, c)| (format!("copy {}", i + 1), &c.convert)).collect();
+        for (which, conv) in converts.iter().map(|(w, c)| (w.to_string(), *c)).chain(copy_converts) {
+            for (f, c) in conv {
+                if !t.properties.keys().any(|p| p.eq_ignore_ascii_case(f)) {
+                    r.err_on("E035", &t.file, ("entity", &t.name), format!("{}: {} converts `{}`, which is not one of its fields", t.name, which, f));
+                }
+                match c {
+                    Convert::Word(w) if !CONVERT_WORDS.contains(&w.as_str()) => r.err_on("E035", &t.file, ("entity", &t.name), format!("{}: {} converts `{}` by `{}`; Lorefile knows {} and `{{ divide_by: n }}`", t.name, which, f, w, CONVERT_WORDS.join(", "))),
+                    Convert::Divide { divide_by } if *divide_by == 0.0 => r.err_on("E035", &t.file, ("entity", &t.name), format!("{}: {} divides `{}` by 0", t.name, which, f)),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(rows) = &t.rows {
+            if !t.rows_are_kinds() {
+                r.warn_on("W149", &t.file, ("entity", &t.name), format!("{}: `rows: {}` is not a word Lorefile knows; `rows: kinds` says its rows are its kinds'", t.name, rows));
+            } else if t.source.is_some() || t.sample.is_some() {
+                r.err_on("E035", &t.file, ("entity", &t.name), format!("{} says `rows: kinds` and has rows of its own (`source:` or `sample:`); keep one", t.name));
+            } else if !ont.types.values().any(|k| k.parent.as_deref() == Some(t.name.as_str()) && !k.is_where_kind() && (k.rows_binding().is_some() || !k.instances.is_empty())) {
+                r.warn_on("W149", &t.file, ("entity", &t.name), format!("{} says `rows: kinds`, and none of its kinds has rows yet", t.name));
+            }
+        }
+    }
+    for rel in &ont.relationships {
+        let Some(res) = rel.resolved.as_deref() else { continue };
+        if !res.trim().eq_ignore_ascii_case("elsewhere") {
+            r.warn_on("W149", &rel.file, ("entity", &rel.from), format!("link `{}` says `resolved: {}`; the word is `elsewhere`", rel.qualified(), res));
+        } else if rel.via.is_some() || rel.source.is_some() {
+            r.warn_on("W149", &rel.file, ("entity", &rel.from), format!("link `{}` is resolved elsewhere and also says how it is resolved here (`via:` or a table of its own); keep one", rel.qualified()));
+        }
+    }
+}
+
 fn does_checks(ont: &Ontology, r: &mut Report) {
     for a in ont.actions.values() {
         let steps = match a.does_steps() {

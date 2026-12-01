@@ -1049,3 +1049,156 @@ fn item9_a_used_base_renames_each_entity_an_input_may_be() {
     assert_eq!(d["inputs"]["about"], "DeskNote?", "{}", d);
     assert_eq!(d["inputs"]["on"], "date", "{}", d);
 }
+
+// ---------------- item 7: bindings that say more ----------------
+
+/// A made-up SaaS billing export: subscriptions in a file whose amounts are cents, whose period
+/// end is Unix seconds and whose plan sits inside a JSON column; only workspace plans count.
+fn billing_export() -> Space {
+    Space::new(
+        "bind",
+        &[
+            ("ontology.yaml", "name: billing\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: The billing export.\n"),
+            ("sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: The warehouse.\n"),
+            ("sources/app.yaml", "connection: app\nkind: postgres\ndescription: The app's database.\n"),
+            ("data/subs.csv", "id,amount,current_period_end,metadata,status\nsub_1,4900,1767225600,\"{\"\"type\"\": \"\"workspace_plan\"\", \"\"plan\"\": \"\"team\"\"}\",active\nsub_2,9900,1767225600,\"{\"\"type\"\": \"\"addon\"\", \"\"plan\"\": \"\"seats\"\"}\",active\nsub_3,0,1764547200,\"{\"\"type\"\": \"\"workspace_plan\"\", \"\"plan\"\": \"\"free\"\"}\",canceled\n"),
+            (
+                "types/sub.yaml",
+                "type: Subscription\ndescription: A workspace plan subscription.\nproperties:\n  subscription_id: { type: string, key: true, description: The id. }\n  amount: { type: number, description: Dollars a period. }\n  period_end: { type: date, description: When the period ends. }\n  plan: { type: string, description: The plan. }\n  status: { type: string, description: Its status. }\nsource:\n  connection: files\n  table: subs\n  key: id\n  columns: { subscription_id: id, period_end: current_period_end, plan: metadata.plan }\n  filter: { metadata.type: workspace_plan }\n  convert: { amount: cents, period_end: unix_seconds }\ncopies:\n  - { connection: wh, table: stripe_subscriptions, key: id, lag: 1h, columns: { subscription_id: id }, description: The warehouse copy the analysts read. }\n",
+            ),
+        ],
+    )
+}
+
+fn with_billing_rules(sp: &Space) {
+    sp.write("constraints/billing.yaml", "constraints:\n  - { id: SB-001, name: A live plan is paid, applies_to: Subscription, rule: 'subscription.status != \"active\" || subscription.amount > 0', severity: block, rationale: A live plan at zero is a mistake. }\n  - { id: SB-002, name: Renew before the period ends, applies_to: Subscription, rule: 'subscription.period_end >= \"2025-12-15\"', severity: warn, rationale: Late renewals lapse. }\n");
+    sp.write("actions/renew.yaml", "action: renew_plan\ndescription: Renew a plan.\ninputs: { subscription: Subscription }\n");
+}
+
+#[test]
+fn item7_a_binding_keeps_only_its_rows_and_converts_columns() {
+    let sp = billing_export();
+    with_billing_rules(&sp);
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty() && coded(&ds, "W118").is_empty() && coded(&ds, "W133").is_empty(), "{:?}", ds);
+    let rows = cli(&sp.0, &["instances", "Subscription"]);
+    let rows = rows["rows"].as_array().cloned().unwrap_or_else(|| panic!("{}", rows));
+    assert_eq!(rows.len(), 2, "the add-on is not a workspace plan: {:?}", rows);
+    let one = rows.iter().find(|r| r["subscription_id"] == "sub_1").unwrap();
+    assert_eq!(one["amount"], json!(49.0), "{}", one);
+    assert_eq!(one["period_end"], "2026-01-01", "{}", one);
+    assert_eq!(one["plan"], "team", "{}", one);
+    // the SQL door reads the same rows
+    let q = cli(&sp.0, &["query", "select subscription_id, amount, plan from Subscription order by subscription_id"]);
+    assert_eq!(q["rows"].as_array().map(|r| r.len()), Some(2), "{}", q);
+    assert_eq!(q["rows"][0]["amount"], json!(49.0), "{}", q);
+    assert_eq!(q["rows"][0]["plan"], "team", "{}", q);
+    // a check reads converted values; a row the filter leaves out is not found
+    let (v, rs, _) = check(&sp.0, "renew_plan", &["subscription=sub_1"]);
+    assert_eq!(v, "pass", "{:?}", rs);
+    let (v, rs, _) = check(&sp.0, "renew_plan", &["subscription=sub_3"]);
+    assert_eq!(v, "warn", "{:?}", rs);
+    assert!(outcome(&rs, "SB-002").map(|o| !o.1).unwrap_or(false), "{:?}", rs);
+    let (v, _, notes) = check(&sp.0, "renew_plan", &["subscription=sub_2"]);
+    assert_eq!(v, "unknown", "{:?}", notes);
+    assert!(notes.iter().any(|n| n.contains("sub_2 was not found")), "{:?}", notes);
+}
+
+#[test]
+fn item7_where_is_and_describe_say_the_filter_conversions_and_copies() {
+    let sp = billing_export();
+    let w = cli(&sp.0, &["where", "Subscription"]);
+    assert_eq!(w["filter"]["metadata.type"], "workspace_plan", "{}", w);
+    assert_eq!(w["convert"]["amount"], "cents, divided by 100", "{}", w);
+    assert_eq!(w["copies"][0]["lag"], "1h", "{}", w);
+    assert_eq!(w["copies"][0]["authority"], "copy", "{}", w);
+    assert!(w["copies"][0]["recipe"]["query"].as_str().unwrap_or("").contains("stripe_subscriptions"), "{}", w);
+    assert!(w["hint"].as_str().unwrap().contains("The record (`files`) wins when they disagree"), "{}", w);
+    let d = cli(&sp.0, &["describe", "Subscription"]);
+    assert!(d["source"]["filter_words"].as_str().unwrap_or("").contains("metadata.type is workspace_plan"), "{}", d);
+    assert!(d["copies_words"].as_str().unwrap_or("").contains("wh.stripe_subscriptions, up to 1h behind"), "{}", d);
+    // the same binding without `format: 4` asks for it
+    sp.write("ontology.yaml", "name: billing\nversion: 0.1.0\nformat: 3\n");
+    let w = coded(&diags(&sp.0), "W118");
+    assert!(w.iter().any(|m| m.contains("a binding's `filter:` or `convert:`")), "{:?}", w);
+}
+
+/// An invoice is either the billing provider's or one written by hand: the parent's rows are its
+/// kinds', each keyed its own way.
+fn invoices() -> Space {
+    Space::new(
+        "kinds",
+        &[
+            ("ontology.yaml", "name: invoices\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Exports.\n"),
+            ("data/provider_invoices.csv", "invoice_id,amount,paid\nin_1,120,true\nin_2,80,false\n"),
+            ("types/invoice.yaml", "type: Invoice\ndescription: An invoice, whoever issued it.\nproperties:\n  amount: { type: number, description: What it asks for. }\n  paid: { type: boolean, description: Paid in full. }\nrows: kinds\n"),
+            ("types/provider.yaml", "type: ProviderInvoice\ndescription: An invoice the billing provider issued.\nextends: Invoice\nproperties:\n  invoice_id: { type: string, key: true, description: The provider's id. }\nsource: { connection: files, table: provider_invoices, key: invoice_id }\n"),
+            ("types/manual.yaml", "type: ManualInvoice\ndescription: An invoice written by hand.\nextends: Invoice\nproperties:\n  number: { type: string, key: true, description: Its number. }\n  signed_by: { type: string, description: Who signed it. }\ninstances:\n  - { number: M-7, amount: 500, paid: false }\n"),
+            ("constraints/inv.yaml", "constraints:\n  - { id: IN-001, name: A hand invoice is signed, applies_to: ManualInvoice, rule: manual_invoice.signed_by != null, severity: block, rationale: Unsigned paper is not an invoice. }\n  - { id: IN-002, name: Only unpaid invoices are chased, applies_to: Invoice, rule: invoice.paid != true, severity: block, rationale: Chasing a paid invoice annoys the customer. }\n"),
+            ("actions/chase.yaml", "action: chase_invoice\ndescription: Remind the customer to pay.\ninputs: { invoice: Invoice }\n"),
+        ],
+    )
+}
+
+#[test]
+fn item7_a_parents_rows_are_its_kinds_each_found_by_its_own_key() {
+    let sp = invoices();
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty() && coded(&ds, "W149").is_empty(), "{:?}", ds);
+    let rows = cli(&sp.0, &["instances", "Invoice"]);
+    assert_eq!(rows["rows"].as_array().map(|r| r.len()), Some(3), "{}", rows);
+    let q = cli(&sp.0, &["query", "select amount from Invoice order by amount"]);
+    assert_eq!(q["rows"].as_array().map(|r| r.len()), Some(3), "{}", q);
+    let w = cli(&sp.0, &["where", "Invoice"]);
+    assert_eq!(w["rows_of_kinds"].as_array().map(|r| r.len()), Some(2), "{}", w);
+    assert!(w["hint"].as_str().unwrap().contains("ProviderInvoice in files.provider_invoices (key invoice_id)"), "{}", w);
+    // a key one kind has: read as that kind, and its rules run
+    let (v, rs, notes) = check(&sp.0, "chase_invoice", &["invoice=M-7"]);
+    assert_eq!(v, "fail", "{:?} {:?}", rs, notes);
+    assert!(outcome(&rs, "IN-001").map(|o| !o.1).unwrap_or(false), "{:?}", rs);
+    assert!(notes.iter().any(|n| n.contains("`invoice` = M-7 is a ManualInvoice")), "{:?}", notes);
+    let (v, rs, _) = check(&sp.0, "chase_invoice", &["invoice=in_1"]);
+    assert_eq!(v, "fail");
+    assert!(outcome(&rs, "IN-002").map(|o| !o.1).unwrap_or(false) && outcome(&rs, "IN-001").is_none(), "{:?}", rs);
+    let (v, _, _) = check(&sp.0, "chase_invoice", &["invoice=in_2"]);
+    assert_eq!(v, "pass");
+}
+
+#[test]
+fn item7_a_link_resolved_elsewhere_is_never_read_as_not_linked() {
+    let sp = connectors(None);
+    // both keyed `id`, a guarded link, no field here naming the workspace: W135 until it says where
+    assert_eq!(coded(&diags(&sp.0), "W135").len(), 1);
+    sp.write("ontology.yaml", "name: connectors\nversion: 0.1.0\nformat: 4\n");
+    sp.write("types/connector.yaml", "type: Connector\ndescription: A data connector.\nproperties:\n  id: { type: string, key: true, description: The id. }\nrelationships:\n  for_workspace: { to: Workspace, cardinality: many-to-one, description: The workspace it belongs to; the app keeps the pairs., resolved: elsewhere }\n");
+    let ds = diags(&sp.0);
+    assert!(coded(&ds, "W135").is_empty() && errors(&ds).is_empty(), "{:?}", ds);
+    let j = cli(&sp.0, &["check", "pause_connector", "workspace={\"id\":\"ws1\",\"locked\":true}", "connector={\"id\":\"c2\"}"]);
+    let r = j["results"].as_array().unwrap().iter().find(|r| r["id"] == "CN-001").cloned().unwrap_or_else(|| panic!("{}", j));
+    assert_eq!(r["passed"], false, "{}", j);
+    assert_eq!(r["note"], "treated as linked; the link was not looked up", "{}", j);
+    let d = cli(&sp.0, &["describe", "Connector.for_workspace"]);
+    assert_eq!(d["resolved"], "elsewhere", "{}", d);
+}
+
+#[test]
+fn item7_validate_says_what_a_binding_cant_do() {
+    let sp = billing_export();
+    sp.write("types/bad.yaml", "type: Charge\ndescription: A charge.\nproperties:\n  charge_id: { type: string, key: true, description: The id. }\n  amount: { type: number, description: Dollars. }\nsource:\n  connection: files\n  table: subs\n  key: id\n  convert: { total: cents, amount: pennies }\ncopies:\n  - { connection: nowhere, table: charges, key: id }\n  - { connection: wh, table: charges, lag: soon, authority: record }\n  - { connection: wh, table: charges_raw }\n");
+    sp.write("types/parent.yaml", "type: Payment\ndescription: A payment.\nproperties:\n  amount: { type: number, description: Dollars. }\nrows: kinds\nsource: { connection: files, table: subs }\n");
+    sp.write("types/odd.yaml", "type: Refund\ndescription: A refund.\nproperties:\n  refund_id: { type: string, key: true, description: The id. }\nrows: everything\nrelationships:\n  of_charge: { to: Charge, cardinality: many-to-one, description: The charge it returns., resolved: maybe }\n");
+    let ds = diags(&sp.0);
+    let e = coded(&ds, "E035");
+    assert!(e.iter().any(|m| m.contains("converts `total`, which is not one of its fields")), "{:?}", e);
+    assert!(e.iter().any(|m| m.contains("by `pennies`")), "{:?}", e);
+    assert!(e.iter().any(|m| m.contains("`nowhere`") && m.contains("names no source")), "{:?}", e);
+    assert!(e.iter().any(|m| m.contains("Payment says `rows: kinds` and has rows of its own")), "{:?}", e);
+    let w = coded(&ds, "W149");
+    assert!(w.iter().any(|m| m.contains("`lag: soon`")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("`authority: record`")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("copy 3") && m.contains("no `key`")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("`rows: everything`")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("`resolved: maybe`")), "{:?}", w);
+}

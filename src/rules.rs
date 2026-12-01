@@ -1023,7 +1023,15 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
                         if ont.types.get(&reads).map(|x| x.source.is_some() || x.sample.is_some()).unwrap_or(false) && !read.contains(&reads) {
                             read.push(reads);
                         }
-                        let checked_as = checked_kinds(ont, &declared.name, said.as_deref(), &rec, input, notes);
+                        // a parent whose rows are its kinds' (format 4): the kind whose rows have the key
+                        let from_kind = if t.rows_are_kinds() && said.is_none() { data.find_kind(&t.name, &key)?.map(|(k, _)| k).filter(|k| k != &t.name) } else { None };
+                        let checked_as = match from_kind {
+                            Some(k) => {
+                                notes.push(format!("`{}` = {} is {} ({}'s rows are its kinds')", input, key, crate::ontology::a_an(&k), t.name));
+                                vec![k]
+                            }
+                            None => checked_kinds(ont, &declared.name, said.as_deref(), &rec, input, notes),
+                        };
                         // a row of the parent checked as a kind: the kind's own fields typed as it declares them
                         for k in &checked_as {
                             if let Some(kt) = ont.types.get(k) {
@@ -1206,7 +1214,9 @@ fn link_holds(ont: &Ontology, data: &DataLayer, rel: &crate::ontology::Relations
         key: &'a String,
     }
     let (f, t) = (End { record: f.0, key: f.1 }, End { record: t.0, key: t.1 });
-    if f.key.is_empty() || t.key.is_empty() {
+    // a link resolved elsewhere (format 4): no field here names the other end, so these rows can
+    // never say "not linked"
+    if f.key.is_empty() || t.key.is_empty() || rel.resolved.is_some() {
         return Linked::NotLookedUp;
     }
     let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
@@ -1316,6 +1326,9 @@ fn linked_rows(ont: &Ontology, data: &DataLayer, link: &str, ty: &str, rec: &Rec
     let other = if incoming { &rel.from } else { &rel.to };
     let Some(ot) = ont.type_(other) else { return Err(format!("{} is not an entity here", other)) };
     let pass = format!("pass them as a list in the row, under \"{}\"", rel.qualified());
+    if rel.resolved.is_some() {
+        return Err(format!("`{}` is resolved elsewhere, so no field here says which {} rows it links: {}", rel.qualified(), ot.name, pass));
+    }
     if !data.is_local(ot) {
         return Err(format!("needs the {} rows linked by `{}`, which are not readable here: {}", ot.name, rel.qualified(), pass));
     }
