@@ -5297,7 +5297,7 @@ function verdictHtml(R){
   const rs = R.results || [], errs = rs.filter(x => x.error), failed = rs.filter(x => !x.passed && !x.error), passed = rs.filter(x => x.passed && !x.error);
   const stops = failed.filter(x => x.severity === 'block'), warns = failed.filter(x => x.severity === 'warn'), notes = failed.filter(x => x.severity !== 'block' && x.severity !== 'warn');
   // nothing was checked (a refused call, an answer in words): say so in the server's words, with no sign-off clause
-  const bare = R.error || !rs.length;
+  const bare = !!R.error || (!rs.length && R.verdict !== 'pass' && R.verdict !== 'warn' && R.verdict !== 'fail');
   const word = bare ? "Can't tell" : R.verdict === 'fail' ? 'Blocked' : R.verdict === 'warn' ? 'Allowed, with a warning' : R.verdict === 'pass' ? 'Allowed' : "Can't tell";
   const parts = [];
   if (bare) parts.push(String(R.summary || 'nothing was checked').replace(/\s+/g, ' ').trim());
@@ -5305,7 +5305,7 @@ function verdictHtml(R){
   if (warns.length) parts.push(`${warns.length} warn${warns.length === 1 ? 's' : ''}`);
   if (notes.length) parts.push(plural(notes.length, 'note'));
   if (errs.length) parts.push(`${plural(errs.length, 'rule')} could not be evaluated`);
-  if (!bare && !parts.length) parts.push(`all ${plural(rs.length, 'rule')} pass`);
+  if (!bare && !parts.length) parts.push(rs.length ? `all ${plural(rs.length, 'rule')} pass` : 'no rule applies');
   if (!bare) parts.push(R.requires_approval_from ? `Sign-off: ${R.requires_approval_from}` : 'nobody is named to sign off');
   const mark = (x) => x.error ? `<span class="res-i">${icon('warn', 'sm')}</span>` : x.passed ? `<span class="res-i ok">${icon('ok', 'sm')}</span>` : x.severity === 'block' ? `<span class="res-i bad">${icon('stop', 'sm')}</span>` : `<span class="res-i warn">${icon('warn', 'sm')}</span>`;
   // each rule says why it ran; in a space written before format 3, one 0.2.0 did not run says so
