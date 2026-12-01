@@ -135,7 +135,7 @@ fn try_it_shows_a_check_that_could_not_run_in_the_servers_words_never_as_blocked
     }
     // verdictHtml as the page has it, with the page's helpers it calls stubbed plainly
     let script = format!(
-        "{}\nconst ticks = (s) => esc(s);\nconst plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');\nconst icon = () => '';\nconst tag = (s) => s;\nconst sevLabel = {{}};\nconst sevTone = () => '';\n{}\nconsole.log(JSON.stringify([\n  verdictHtml({{ verdict: 'unknown', summary: 'missing input `outcome` (one of kept, won, lost)', results: [], suggestions: [], notes: [], error: true }}),\n  verdictHtml({{ verdict: 'fail', results: [{{ id: 'R-1', name: 'r', severity: 'block', passed: false, message: 'violated' }}], requires_approval_from: 'Finance' }}),\n]));\n",
+        "{}\nconst ticks = (s) => esc(s);\nconst plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');\nconst icon = () => '';\nconst tag = (s) => s;\nconst sevLabel = {{}};\nconst sevTone = () => '';\n{}\nconsole.log(JSON.stringify([\n  verdictHtml({{ verdict: 'unknown', summary: 'missing input `outcome` (one of kept, won, lost)', results: [], suggestions: [], notes: [], error: true }}),\n  verdictHtml({{ verdict: 'fail', results: [{{ id: 'R-1', name: 'r', severity: 'block', passed: false, message: 'violated' }}], requires_approval_from: 'Finance' }}),\n  verdictHtml({{ verdict: 'pass', summary: 'file_note may proceed: all 0 rules hold.', results: [], suggestions: [], notes: [] }}),\n  verdictHtml({{ verdict: 'unknown', summary: 'No row with key N-9', results: [], suggestions: [], notes: [] }}),\n]));\n",
         page_snippet("const esc = (s)", "}[c]));"),
         page_snippet("function verdictHtml(R){", "  return h;\n}"),
     );
@@ -145,6 +145,10 @@ fn try_it_shows_a_check_that_could_not_run_in_the_servers_words_never_as_blocked
     assert!(got[0].contains("Can&#39;t tell") || got[0].contains("Can't tell"), "{}", got[0]);
     assert!(got[0].contains("missing input `outcome` (one of kept, won, lost)") && !got[0].contains("Blocked") && !got[0].contains("ign-off"), "{}", got[0]);
     assert!(got[1].contains("Blocked") && got[1].contains("Sign-off: Finance"), "a real block still reads as one: {}", got[1]);
+    // an action with no rules that passes reads "Allowed · no rule applies", as 0.3.2 did; an
+    // unknown with no rules still reads "Can't tell" with its reason
+    assert!(got[2].contains(">Allowed<") && got[2].contains("no rule applies") && got[2].contains("nobody is named to sign off") && !got[2].contains("t tell"), "{}", got[2]);
+    assert!((got[3].contains("Can&#39;t tell") || got[3].contains("Can't tell")) && got[3].contains("No row with key N-9"), "{}", got[3]);
 }
 
 /// A hash change before the summary has loaded draws nothing (boot() renders the route once it

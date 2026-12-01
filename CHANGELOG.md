@@ -38,6 +38,7 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - `check` reads an either-or input as the entity `kinds` names (`--kind input=Entity` on the CLI), whose rows have the key, or that declares the row's fields, and runs only that entity's rules; it asks for `kinds` when it can't tell. An optional input left out is null to a rule, and its entity's rules do not apply. A value is checked against what the input takes and read by rules as it is.
 - `describe` returns `input_kinds` and how to pass each; the page's Try it picks the entity, leaves an optional input out and offers an enum's values; `add_action` takes the new spellings; a used base renames each entity an input may be. E005 and E007 say what an input can't take.
 - A link opened before the page has loaded no longer throws in the side menu.
+- Try it on an action with no rules reads "Allowed · no rule applies" again; it read "Can't tell" (a regression in the unpublished 0.3.3 fixes).
 
 ### Bindings that say more
 
