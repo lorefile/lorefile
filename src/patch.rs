@@ -324,7 +324,7 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "record_check" => (&["name", "against", "note"], &["kind"]),
         "add_skip" => (&["action", "id", "reason"], &[]),
         "remove_skip" => (&["action", "id"], &[]),
-        // format 4: decisions, and the ops a decision needs (0.4.0 item 1)
+        // format 4: decisions, and the ops a decision needs (0.3.4 item 1)
         "add_decision" => (&["kind", "name", "decided"], &["when", "field", "link", "row", "binding"]),
         "add_variant" => (&["metric", "when"], &["description", "connection", "table", "tool", "params", "filter", "measure", "basis"]),
         "set_filter" => (&["metric", "?filter"], &["when"]),
@@ -545,7 +545,7 @@ fn edit_action_file(ws: &Workspace, name: &str, f: impl FnOnce(&mut Mapping) -> 
 
 /// Change one item of a file (a single-item file, or the `list:` entry whose `id_key` is `id`):
 /// `f` changes its mapping, and only that item's lines are written again, so every other item's
-/// lines and comments stay as written (0.4.0, B3b: `set_metric` used to drop the comments of every
+/// lines and comments stay as written (0.3.4, B3b: `set_metric` used to drop the comments of every
 /// other metric in the file). When the item can't be found as text, or the spliced text would not
 /// read back as the change, the whole file is written from the mapping, as before.
 pub(crate) fn edit_item(text: &str, file: &str, list: &str, id_key: &str, id: &str, f: impl FnOnce(&mut Mapping) -> Result<(), String>) -> Result<String, String> {

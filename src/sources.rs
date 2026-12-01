@@ -577,7 +577,7 @@ pub fn placeholders(ont: &Ontology) -> Vec<(String, (&'static str, String), Stri
     out
 }
 
-/// A source's `status:` words (0.4.0 item 12): live (absent is live), planned, proposed.
+/// A source's `status:` words (0.3.4 item 12): live (absent is live), planned, proposed.
 pub const SOURCE_STATUS: [&str; 3] = ["live", "planned", "proposed"];
 
 /// "planned" or "proposed" when the source doesn't exist yet; `None` when it is live.

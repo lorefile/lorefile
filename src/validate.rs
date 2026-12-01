@@ -191,7 +191,7 @@ pub fn validate(ont: &Ontology) -> Report {
     let four = ont.format_4_uses();
     let three = ont.format_3_uses();
     if !four.is_empty() && ont.format < 4 && ont.newer_format.is_none() {
-        r.warn("W118", "ontology.yaml", format!("this space uses {}; add `format: 4` to ontology.yaml so older Lorefile says to upgrade (Lorefile 0.3 will not load it, and the next save through Lorefile writes it)", and_words(&four)));
+        r.warn("W118", "ontology.yaml", format!("this space uses {}; add `format: 4` to ontology.yaml so older Lorefile says to upgrade (Lorefile 0.3.3 and earlier will not load it, and the next save through Lorefile writes it)", and_words(&four)));
     } else if !three.is_empty() && ont.format < 3 && ont.newer_format.is_none() {
         r.warn("W118", "ontology.yaml", format!("this space uses {}; add `format: 3` to ontology.yaml so older Lorefile says to upgrade (Lorefile 0.2.0 will not load it, and the next save through Lorefile writes it)", and_words(&three)));
     } else if ont.uses_format_2() && ont.format < 2 && ont.newer_format.is_none() {
@@ -1345,7 +1345,7 @@ fn param_checks(ont: &Ontology, r: &mut Report) {
     }
 }
 
-/// `validate --rows` (0.4.0): each guardrail's `sql:` that names no `{{…}}`, run over the rows
+/// `validate --rows` (0.3.4): each guardrail's `sql:` that names no `{{…}}`, run over the rows
 /// read here; W143 for each that returns rows (they break it), with how many and the first few.
 /// A query that can't run here (its tables are not readable) is said once, as W143 too.
 pub fn rows_report(ont: &Ontology, data: &crate::data::DataLayer) -> Vec<Diag> {

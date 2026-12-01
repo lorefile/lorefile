@@ -1,12 +1,12 @@
 # Changelog
 
-## Unreleased (0.4.0)
+## Unreleased (0.3.4)
 
-What a space can say grows (format 4), and every check reads one way. The syntax and the reasons are in `specs/2026-12-01-0.4.0-format.md`.
+What a space can say grows (format 4), and every check reads one way. The syntax and the reasons are in `specs/2026-12-01-0.3.4-format.md`.
 
-### Upgrading from 0.3
+### Upgrading from 0.3.3 and earlier
 
-- **Format 4 spaces don't load in 0.3.** A space that uses anything new below says `format: 4`, written by Lorefile in the same save, and Lorefile 0.3 refuses it with one sentence asking for an upgrade. A space that uses none of it stays as it was; every existing space and the three packs load unchanged.
+- **Format 4 spaces don't load in 0.3.3 or earlier.** A space that uses anything new below says `format: 4`, written by Lorefile in the same save, and Lorefile 0.3.3 and earlier refuse it with one sentence asking for an upgrade. A space that uses none of it stays as it was; every existing space and the three packs load unchanged.
 - **A field a row leaves out now reads as null, in every row.** A declared field missing from a row passed inline to `check`, or from an inline `instances:` row, used to make each rule that read it "could not evaluate". It now reads as null, as a file's missing column already did, and the check's notes name each one ("`manual_hold` is not in the row passed as `order`; read as null (OR-001 reads it)"). A rule that used to answer `unknown` may now pass or fail on the null. `has(x.field)` is true for a declared field on every path.
 - **A row's own key is never read as its link.** A link's rule on two inputs used to be skipped as "not linked" when both entities were keyed `id`, because the check read one row's own `id` as the other's key. It now runs, "treated as linked", unless the link says which field holds the other end's key (`via:`). An action that passed may now block.
 

@@ -174,7 +174,7 @@ pub fn reserved_hint(err: &str) -> String {
     }
 }
 
-/// The rule language's own shorthands (0.4.0), written out as plain CEL: `count(xs, x, P)` is
+/// The rule language's own shorthands (0.3.4), written out as plain CEL: `count(xs, x, P)` is
 /// `(xs).filter(x, P).size()`, `exists(xs, x, P)` is `(xs).exists(x, P)`, `all(xs, x, P)` is
 /// `(xs).all(x, P)`, and `duration("7d")` is `duration("168h")` (CEL knows hours, not days).
 pub fn sugar(text: &str) -> String {
@@ -274,11 +274,11 @@ pub const KNOWN_FUNCTIONS: [&str; 38] = [
     "size", "contains", "startsWith", "endsWith", "matches", "string", "int", "uint", "double", "bytes", "bool", "type", "dyn",
     "timestamp", "duration", "getFullYear", "getMonth", "getDate", "getDayOfMonth", "getDayOfWeek", "getDayOfYear", "getHours", "getMinutes", "getSeconds", "getMilliseconds",
     "has", "all", "exists", "exists_one", "map", "filter", "max", "min",
-    // Lorefile's own (0.4.0): the clock in the space's time zone, two spans overlapping, one row's linked rows, a duration in days
+    // Lorefile's own (0.3.4): the clock in the space's time zone, two spans overlapping, one row's linked rows, a duration in days
     "today", "now", "overlaps", "rows", "days",
 ];
 
-/// The functions a compiled rule calls that the rule language doesn't have (`now`, before 0.4.0
+/// The functions a compiled rule calls that the rule language doesn't have (`now`, before 0.3.4
 /// gave it one): `check` would answer "could not evaluate", so `validate` says it first (W104).
 /// Operators (`_==_`, `@in`, `!_` …) are not functions here.
 pub fn unknown_functions(p: &Program) -> Vec<String> {
@@ -500,7 +500,7 @@ fn num_sub(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel:
     a - b
 }
 
-// ---------------- the clock and dates (0.4.0) ----------------
+// ---------------- the clock and dates (0.3.4) ----------------
 
 thread_local! {
     /// The space's time zone for `today()` (`time_zone:` in ontology.yaml; UTC when it says none),
