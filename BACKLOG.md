@@ -159,7 +159,7 @@ Built: export of the semantic model, ontology and mapping (all three pass Ossie'
 
 ## Hosted version, later
 
-Decided 2026-11-26: the project launches as Lorefile, open source only, and the hosted plan (then called Stella Cloud) waits. Nothing in this section is being built. It is collected here from ARCHITECTURE.md (§10, §11, §17.6 to §17.8), DEPLOY.md (§2C and the status table), PRODUCTION.md (§2) and the backlog above, so the design is not lost. The rules stand: a hosted copy runs the same open-source binary, never executes, and holds no third-party credentials. What it would add is one safe copy of each space that agents read, SSO and roles, an audit log, and GitHub sync.
+Decided 2026-12-01: the hosted version ships as **0.4.0**, built to [specs/2026-12-01-hosted-plan.md](specs/2026-12-01-hosted-plan.md); what follows is the 2026-11-26 sketch it grew from. Decided 2026-11-26: the project launches as Lorefile, open source only, and the hosted plan (then called Stella Cloud) waits. It is collected here from ARCHITECTURE.md (§10, §11, §17.6 to §17.8), DEPLOY.md (§2C and the status table), PRODUCTION.md (§2) and the backlog above, so the design is not lost. The rules stand: a hosted copy runs the same open-source binary, never executes, and holds no third-party credentials. What it would add is one safe copy of each space that agents read, SSO and roles, an audit log, and GitHub sync.
 
 **What it would be.** The one copy, kept:
 

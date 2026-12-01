@@ -284,6 +284,20 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .res-i{display:inline-flex;flex:0 0 auto;padding-top:var(--sp-1)}.res-i.ok{color:var(--ok)}.res-i.bad{color:var(--stop)}.res-i.warn{color:var(--warn)}
 .res-why,.res-up{display:block}.res-up{color:var(--warn)}.res-up .ic{vertical-align:-2px}
 .try-card{gap:var(--sp-3);margin-top:var(--sp-4)}
+/* the entity page's About tab and the Needs-you list: sections of one-line rows (landscape spec 2026-12-01, Part 4) */
+.hub-sec{display:flex;flex-direction:column;gap:var(--sp-2);margin-top:var(--sp-5)}
+.hub-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-3);margin:0;padding-bottom:var(--sp-1);border-bottom:var(--hair) solid var(--rule);font-size:var(--fs-micro);font-weight:var(--fw-strong);letter-spacing:var(--caps-track);text-transform:uppercase;color:var(--ink-2)}
+.hub-h .lnk,.hub-h .hint{font-size:var(--fs-small);font-weight:var(--fw-normal);letter-spacing:0;text-transform:none}
+.hub-line{font:var(--fw-normal) var(--fs-read)/var(--lh-read) var(--serif);margin:0}
+.hub-meta{display:flex;flex-wrap:wrap;gap:var(--sp-1) var(--sp-4);font-size:var(--fs-small);color:var(--ink-2)}
+.hub-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp-2) var(--sp-3);line-height:1.5}
+/* rows that share one stamp: the line above says it, the rows lose the stamp column */
+.lg-rows.same .lg{grid-template-columns:minmax(0,1fr);grid-template-areas:"line" "say"}.lg-rows.same .lg.no-line{grid-template-areas:"say"}.lg-rows.same .lg-stamp{display:none}
+.stamp-line{display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-3);padding:var(--sp-2) 0}
+/* Try it: the verdict line, then the rules; inputs picked from the rows read here, or typed field by field */
+.verdict{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp-2) var(--sp-3)}.verdict .vsub{font-weight:var(--fw-normal)}
+.try-in{display:flex;flex-direction:column;gap:var(--sp-2)}.try-row{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--w-stamp),1fr));gap:var(--sp-2) var(--sp-4)}
+.hneeds{gap:var(--sp-2);padding:0 var(--sp-3);border:var(--hair) solid var(--warn);border-radius:var(--r-control);background:var(--warn-soft);color:var(--warn);font-size:var(--fs-small);white-space:nowrap}.hneeds[hidden]{display:none}
 .pp-menu{position:static;box-shadow:none;margin-top:var(--sp-2)}
 .failed{background:var(--stop-soft);color:var(--stop);border-radius:var(--r-card);padding:var(--sp-4);display:flex;gap:var(--sp-3);align-items:center;flex-wrap:wrap}
 /* Notes about an entity */
@@ -438,6 +452,7 @@ mark.hit{background:none;color:var(--accent);text-decoration:underline;text-deco
   .spacepick{padding:0 var(--sp-2);background:transparent}
   .hpill,.jump-key{display:none}
   .hme,.hdraft .short{display:none}.hdraft{padding:0 var(--sp-2)}
+  .hneeds .long{display:none}.hneeds{padding:0 var(--sp-2)}
   .jump{display:none}
   .hbtn{height:var(--h-touch);min-width:var(--h-touch)}
   body.jumping .jump{display:flex;position:fixed;inset:0;z-index:var(--z-modal);background:var(--card)}
@@ -743,6 +758,7 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
     </div>
     <span class="hspace"></span>
     <span id="h-draft" class="hdraft" role="status" hidden></span>
+    <button type="button" class="hbtn hneeds" id="h-needs" hidden onclick="go('needs')"></button>
     <span id="h-mode" class="hpill"></span>
     <button type="button" class="hbtn phone-only" id="h-search" aria-label="Find or jump to" onclick="jumpOpen(true)"><svg class="ic" aria-hidden="true"><use href="#g-search"/></svg></button>
     <button type="button" class="hbtn hme" id="h-me" hidden onclick="askName('change')"></button>
@@ -763,7 +779,7 @@ const SPACE = SP ? decodeURIComponent(SP) : null;
 const B = SP ? '/s/' + SP : '';
 const spaceUrl = (id, hash) => '/s/' + encodeURIComponent(id) + '/' + (hash || '#home');
 let route = { screen: 'home', arg: '' };
-const ui = { mapSel: null, typeTab: 'fields', ruleFilter: 'all', ruleQuery: '', search: '', lf: { from: '', name: '', to: '', card: 'many-to-one', desc: '' }, rf: { name: '', applies: '', field: '', op: '==', value: '', rule: '', sev: 'block', why: '', who: '' }, tryInputs: {}, tryResult: null, cov: { tab: 'unreached', area: '' }, skipAt: null, skipWhy: '', sql: "select n.name, n.source_kind, count(c.id) as rules\nfrom nodes n left join constraints c on c.applies_to = n.name\ngroup by all order by rules desc", sqlOut: null, editor: null, newType: null, showProposal: null };
+const ui = { mapSel: null, typeTab: 'about', ruleFilter: 'all', ruleQuery: '', search: '', lf: { from: '', name: '', to: '', card: 'many-to-one', desc: '' }, rf: { name: '', applies: '', field: '', op: '==', value: '', rule: '', sev: 'block', why: '', who: '' }, tryInputs: {}, tryTyped: {}, tryResult: null, cov: { tab: 'unreached', area: '' }, skipAt: null, skipWhy: '', sql: "select n.name, n.source_kind, count(c.id) as rules\nfrom nodes n left join constraints c on c.applies_to = n.name\ngroup by all order by rules desc", sqlOut: null, editor: null, newType: null, showProposal: null };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // a value written into a click handler is a JS string inside an HTML attribute, and the browser undoes the HTML
@@ -859,6 +875,8 @@ function renderMe(){
 }
 // --- the person's draft: their edits from the page wait on drafts/<name> until they publish them ---
 let DRAFT = null;
+// what waits for a person, counted once per load (Needs you); filled by loadNeeds
+let NEEDS = null;
 async function loadDraft(){ try { DRAFT = await api(B + '/api/draft'); } catch (e) { DRAFT = null; } renderDraft(); }
 function renderDraft(){
   const el = $('h-draft'); if (!el) return;
@@ -1019,7 +1037,10 @@ async function acceptAreaGo(){
 }
 const snake = (s) => String(s).replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[-\s]+/g, '_').toLowerCase();
 const human = (s) => String(s).replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
-const sevLabel = { block: 'stop', warn: 'warn', info: 'note' };
+// severity is carried by the verb, as Stripe's Review / Block and Power Apps' Recommendation / Error are
+// (landscape spec 2026-12-01, Part 4, move 2); the files still say block, warn and info
+const sevLabel = { block: 'stops', warn: 'warns', info: 'notes' };
+const sevTone = (s) => s === 'block' ? 'stop' : s === 'warn' ? 'warn' : 'plain';
 const sev = (s) => `<span class="sev ${s}">${sevLabel[s] || s}</span>`;
 const owner = (o) => o ? human(String(o).split('@')[0]) + (o.includes('@') ? ' team' : '') : 'no one named yet';
 // the fourteen area colours by name, in palette order. The page draws them as --area-1 … --area-14 (design system Part 4;
@@ -1186,7 +1207,7 @@ async function loadSummary(){
   try { const sp = await api('/api/spaces'); if (sp && sp.spaces) { SPACES = sp; renderSpacePicker(); } } catch (e) {}
   LOADED_AT = Date.now(); PEOPLE_AT = 0; loadPeople();
   if (O.editable && !(O.space && O.space.builtin)) await loadDraft(); else { DRAFT = null; renderDraft(); }
-  renderMe();
+  renderMe(); loadNeeds();
   const f = facts(); const s = O.stats;
   $('h-sp-name').textContent = (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = O.manifest.name + (O.manifest.version ? ' v' + O.manifest.version : '');
   const modeLong = O.editable ? (historyUnknown(O.history) ? 'edit mode · history unknown right now' : O.commit_edits ? 'edit mode · history on' : (nested() ? 'edit mode · changes stay uncommitted' : 'edit mode · history off')) : (O.space && O.space.builtin ? (O.space.downloaded ? 'downloaded ' : 'shipped ') + O.space.group + ' · read-only' : 'read-only');
@@ -1623,7 +1644,7 @@ function renderNav(){
     ['rules', 'Guardrails', 'shield', f.rules.length ? `${f.rules.length} · ${f.noOwner.length ? f.noOwner.length + ' with no sign-off' : 'every one signed off'}` : 'none yet', f.noOwner.length],
     ['actions', 'Actions', 'bolt', (PAGED() ? PCOUNT('actions') : (O.actions||[]).length) ? `${plural(PAGED() ? PCOUNT('actions') : (O.actions||[]).length, 'thing')} agents may do` : 'none yet', 0]
   ];
-  const use = [['usage', 'How to use it', 'chat', 'what agents can answer now', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], ['areas', 'Review board', 'ok', 'area by area: what is accepted', 0], ['people', 'People', 'people', 'who owns and decides', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'Files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
+  const use = [['needs', 'Needs you', 'warn', 'what waits for a person', (NEEDS && NEEDS.total) || 0], ['usage', 'How to use it', 'chat', 'what agents can answer now', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], ['areas', 'Review board', 'ok', 'area by area: what is accepted', 0], ['people', 'People', 'people', 'who owns and decides', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'Files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
   const row = (k, t, g, s, count, lead, active, done) => `<button type="button" class="step${active ? ' active' : ''}" ${active ? 'aria-current="page"' : ''} title="${esc(t + ': ' + s)}" aria-label="${esc(t + ': ' + s + (count ? ` (${count} to look at)` : ''))}" onclick="go('${k}')"><span class="lead">${lead ? `<span class="num">${lead}</span>` : ''}${icon(g, 'ng' + (lead ? ' folded-only' : ''))}</span><span class="t">${esc(t)}</span><span class="st">${count ? tag(String(count), 'warn') : (done ? `<span class="done">${icon('check', 'sm')}</span>` : '')}</span></button>`;
   let h = panelHead('nav', 'Contents') + '<div class="nav-scroll">';
   h += row('home', 'Home', 'home', 'how things are', 0, '', HOME_SCREENS.includes(route.screen), false);
@@ -1720,7 +1741,7 @@ async function render(){
   const v = $('view'), here = route.screen + '/' + route.arg, m = v.querySelector('.main');
   const same = here === RENDERED, top = same && m ? m.scrollTop : 0, wtop = same ? window.scrollY : 0;
   const idx = v.querySelector('.list .panel-scroll'), itop = idx && RENDERED.split('/')[0] === route.screen ? idx.scrollTop : 0;
-  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderUsage, files: renderFiles, settings: renderSettings, history: renderHistory }[route.screen] || renderHome;
+  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, needs: renderNeeds, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderUsage, files: renderFiles, settings: renderSettings, history: renderHistory }[route.screen] || renderHome;
   await fn(v);
   RENDERED = here; applyPanels();
   if (same) { const m2 = v.querySelector('.main'); if (m2 && top) m2.scrollTop = top; if (wtop) window.scrollTo(0, wtop); }
@@ -1822,8 +1843,9 @@ const MONTHS = ['January','February','March','April','May','June','July','August
 const longDate = (at) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(at || ''); return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]}` : (at || ''); };
 // the stamp beside a graded statement (design system Part 9): who stands behind it, in small capitals, never colour alone.
 // t is a trust entry (TR(kind, name)), or { grade: 'undescribed' } for a field or description with no words yet.
-function stamp(t, opts){
-  const o = opts || {}; t = t || { grade: 'ungraded' };
+// a grade's words: the stamp's class, its short words, its second line, and the whole sentence
+function stampWords(t){
+  t = t || { grade: 'ungraded' };
   const who = whoSaid(t.by), when = shortDate(t.at);
   let cls, words, sub = '', say;
   if (t.grade === 'undescribed') { cls = 'undescribed'; words = 'Not described yet'; say = 'Not described yet: agents have no words for it'; }
@@ -1833,9 +1855,22 @@ function stamp(t, opts){
   else if (t.grade === 'proposed' && importedBy(t.by)) { cls = 'proposed'; words = 'Imported'; sub = 'Not reviewed'; say = `Imported by ${who} on ${longDate(t.at)}, not reviewed: agents say it is unverified`; }
   else if (t.grade === 'proposed') { cls = 'proposed'; words = 'Agent wrote'; sub = 'Not reviewed'; say = `Written by ${agentWho(t.by)} on ${longDate(t.at)}, not reviewed: agents say it is unverified`; }
   else { cls = 'ungraded'; words = 'Ungraded'; say = 'Ungraded: nobody has said who stands behind this yet'; }
-  const two = sub && !o.oneLine;
-  return `<span class="stamp ${cls}${o.big ? ' big' : ''}${o.small ? ' small' : ''}" role="img" aria-label="${esc(say)}" title="${esc(t.say || say)}"><span>${esc(words)}${sub && !two ? ' · ' + esc(sub) : ''}</span>${two ? `<span>${esc(sub)}</span>` : ''}</span>`;
+  return { cls, words, sub, say: t.say || say };
 }
+function stamp(t, opts){
+  const o = opts || {}; t = t || { grade: 'ungraded' };
+  const { cls, words, sub, say } = stampWords(t);
+  const two = sub && !o.oneLine;
+  return `<span class="stamp ${cls}${o.big ? ' big' : ''}${o.small ? ' small' : ''}" role="img" aria-label="${esc(say)}" title="${esc(say)}"><span>${esc(words)}${sub && !two ? ' · ' + esc(sub) : ''}</span>${two ? `<span>${esc(sub)}</span>` : ''}</span>`;
+}
+// a long list whose rows all carry one stamp says it once, in a line above the rows, and the rows carry none
+// (landscape spec 2026-12-01, Part 4, move 2). Rule 2 of the design system holds: nothing is silent, the line
+// says it for all of them; a row that differs would bring the stamps back.
+const stampKey = (t) => [t.grade, t.changed_since ? 'changed' : '', String(t.by || ''), String(t.at || '').slice(0, 10)].join('|');
+function sameStamp(ts){ if (!ts || ts.length < 8) return null; const k0 = stampKey(ts[0]); return ts.every(t => stampKey(t) === k0) ? ts[0] : null; }
+function stampLine(t, n, noun, many){ const s = stampWords(t).say.replace(/\.\s*$/, ''); return `<div class="stamp-line">${stamp(t, { small: true, oneLine: true })}<span class="hint">All ${esc(plural(n, noun, many))} shown: ${esc(s.charAt(0).toLowerCase() + s.slice(1))}.</span></div>`; }
+// rows that share one stamp: the line, then the rows without their stamp column
+function stampedRows(ts, rowsHtml, noun, many){ const s = sameStamp(ts); return (s ? stampLine(s, ts.length, noun, many) : '') + `<div class="lg-rows${s ? ' same' : ''}">${rowsHtml}</div>`; }
 const SRC_KIND = { from_user: 'files people give agents', mcp: 'agents fetch rows with tools', csv: 'readable here', parquet: 'readable here', duckdb: 'readable here', s3: 'files in a bucket', http: 'an HTTP API' };
 const srcWords = (kind) => SRC_KIND[String(kind || '').toLowerCase()] || 'agents fetch rows';
 const LIGHTS = { red: ['✗', 'wrong', 'agents may get wrong answers'], amber: ['!', 'look at it', 'a person should check'], green: ['✓', 'a person stands behind it', ''], none: ['', 'no badge', 'nothing to fix, nobody has graded it'] };
@@ -4334,10 +4369,6 @@ function linkLine(here, from, name, to, card, desc, editable, attr){
   const id = 'l-' + from + '.' + name, ent = (n) => n === here ? `<b>${esc(n)}</b>` : `<button type="button" class="lnk" onclick="go('entities',${jq(n)})">${esc(n)}</button>`;
   return `<div class="lg l-row"${attr ? ' ' + attr : ''}><span class="lg-stamp">${stamp(desc ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line">${ent(from)} <span class="f-name">${esc(name)}</span> ${ent(to)}<span class="f-kind">${esc(card)}</span></div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, desc, { op: editable ? { op: 'set_relationship_description', type: from, relationship: name } : null, label: `the sentence for ${from} ${name} ${to}`, empty: 'No sentence yet. What does this link mean?' })}</div></div>`;
 }
-function ruleRow(c){
-  const tone = c.severity === 'block' ? 'stop' : c.severity === 'warn' ? 'warn' : 'plain';
-  return `<div class="lg g-row"><span class="lg-stamp">${stamp(TR('guardrail', c.id))}</span><div class="lg-line f-line">${tag(sevLabel[c.severity] || c.severity, tone, 'caps')}<button type="button" class="lnk g-name" onclick="go('rules',${jq(c.id)})">${esc(c.name)}</button><span class="f-kind mono">${esc(c.id)}</span></div><div class="lg-say">${c.rationale ? `<p class="say-ro">${esc(c.rationale)}</p>` : `<p class="say-ro none">No reason written down yet.</p>`}</div></div>`;
-}
 // Notes about one entity (the right panel; on a phone, the fold-out under the title)
 function entityNotes(d, ft, own, undesc){
   const terms = ft.terms || (O.glossary || []).filter(g => g.means === d.name);
@@ -4345,13 +4376,12 @@ function entityNotes(d, ft, own, undesc){
   const gradable = (src || rowsOf ? 1 : 0) + terms.length + d.constraints.length;
   const graded = ((src || rowsOf) && isGraded(TR('binding', d.name)) ? 1 : 0) + terms.filter(g => isGraded(TR('term', g.term))).length + d.constraints.filter(c => isGraded(TR('guardrail', c.id))).length;
   const sum = `On this page: ${own.length - undesc.length} of ${plural(own.length, 'field')} described${undesc.length ? `, ${undesc.length} not yet` : ''}${d.description ? '' : ', and no description'}.${gradable ? ` ${graded} of the ${gradable} things here that can be graded ${graded === 1 ? 'is' : 'are'} graded.` : ''}`;
-  let h = `<div class="nt-title"><h2>About ${esc(d.name)}</h2>${stamp(d.description ? { grade: 'ungraded' } : { grade: 'undescribed' }, { big: true })}</div><p class="hint">${esc(sum)}</p><p class="hint">Descriptions and field sentences have no grade yet, so their stamps say ungraded. The source, also-called words and guardrails can be graded.</p>`;
+  let h = `<div class="nt-title"><h2>About ${esc(d.name)}</h2>${stamp(d.description ? { grade: 'ungraded' } : { grade: 'undescribed' }, { big: true })}</div><p class="hint">${esc(sum)}</p><p class="hint">Descriptions and field sentences have no grade yet, so their stamps say ungraded. The source, the words people use and the guardrails can be graded; the About tab has them.</p>`;
   const row = (t, dd) => `<dt>${t}</dt><dd>${dd}</dd>`;
   let dl = row('Area', areaLine(d.name, d.domain, !!d.domain_follows, d.extends, 'page'));
   dl += row('Owner', ownerPicker('entity', d.name, d.owner || '') + (d.owner && d.owner.includes('@') ? `<span class="mono hint">${esc(d.owner)}</span>` : ''));
   if (d.extends) dl += row('A kind of', `<span><button type="button" class="lnk" onclick="go('entities',${jq(d.extends)})">${esc(d.extends)}</button>${d.rows ? ` <span class="hint">· ${esc(d.rows)}</span>` : ''}</span>`);
   if ((d.kinds || []).length) dl += row('Kinds', d.kinds.map(k => `<span><button type="button" class="lnk" onclick="go('entities',${jq(k.name)})">${esc(k.name)}</button> <span class="hint">${esc(k.how)}</span></span>`).join(''));
-  if (terms.length) dl += row('People also say', terms.map(g => `<div class="nt-term"><span class="serif">“${esc(g.term)}”</span>${stamp(TR('term', g.term), { small: true, oneLine: true })}</div><div class="gr-act">${gradeActs('term', g.term)}</div>`).join(''));
   const srcWordsFor = (s) => ['csv', 'parquet', 'duckdb'].includes(String(s.kind).toLowerCase()) ? 'readable here' : srcWords(s.kind);
   dl += row('Source', src ? `<span>${esc(src.connection)} → table ${esc(src.table || '')} <span class="hint">(${esc(srcWordsFor(src))})</span></span>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div>`
     : rowsOf ? `<span>${esc(d.extends)}'s rows where ${esc(ft.where)}</span>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div>`
@@ -4364,27 +4394,11 @@ function entityNotes(d, ft, own, undesc){
   if (!src && !rowsOf) look.push(['No data behind it', '']);
   if (!d.owner) look.push(['Nobody owns it yet', '']);
   h += `<div class="nt-sec"><div class="nt-sec-h">Look at</div>${look.length ? look.map(([t, b]) => `<div class="nt-look"><b>${esc(t)}</b>${b}</div>`).join('') : '<div class="hint">Nothing here: every field has words and it has data behind it.</div>'}</div>`;
-  // the waiting proposals that touch it, each with its review (describe's `waiting`, as MCP gives it)
-  if ((d.waiting || []).length) h += `<div class="nt-sec"><div class="nt-sec-h">Waiting for review</div>${d.waiting.map(x => `<div class="nt-look"><span>${esc(x.words)}${(x.what || []).length ? `: <span class="mono">${esc(x.what.slice(0, 4).join(', '))}${x.what.length > 4 ? ', …' : ''}</span>` : ''}</span><button class="small" onclick="go('review',${jq(x.id)})">Review</button></div>`).join('')}</div>`;
-  // what uses it: the actions that take it, the metrics that count it, the functions that use it
-  const used = usedInHtml(d);
-  if (used) h += `<div class="nt-sec"><div class="nt-sec-h">Used in</div>${used}</div>`;
-  // the rules on the actions that take it, which its own guardrails leave out (0.3.0 review, O5)
-  if (d.on_actions_words) h += `<div class="nt-sec"><div class="nt-sec-h">Guardrails on its actions</div><p class="hint">${esc(d.on_actions_words)}</p><div class="row"><button class="small" onclick="switchTab('rules')">See them by action</button></div></div>`;
+  // its words, what uses it, the rules on its actions and the proposals that touch it are on the About tab
   const advice = ft.advice || (O.advice || []).filter(x => (x.entities || []).includes(d.name));
   if (advice.length) h += `<div class="nt-sec"><div class="nt-sec-h">A suggestion, not a problem</div>${advice.map(x => `<div>${esc(x.text)}</div>`).join('')}<div class="hint">A common parent is made with the make_parent op, by an agent or in the YAML.</div></div>`;
   if (!ro() && !shipped()) h += `<div class="nt-sec">${nameBoxHtml('nb-name')}</div>`;
   return h;
-}
-// an entity's "Used in" (describe's actions, metrics and functions, the same lists as MCP `list(about=…)`)
-function usedInHtml(d){
-  const all = ui.usedAll === d.name;
-  const list = (names, open, noun) => { const shown = all ? names : names.slice(0, 8); return `<div><div class="hint">${esc(plural(names.length, noun))}</div><div class="row">${shown.map(n => `<button type="button" class="lnk" onclick="${open(n)}">${esc(n)}</button>`).join('')}${names.length > shown.length ? `<button class="small" onclick="ui.usedAll=${jq(d.name)};render()">Show all ${grouped(names.length)}</button>` : ''}</div></div>`; };
-  const parts = [];
-  if ((d.actions || []).length) parts.push(list(d.actions, n => `go('actions',${jq(n)})`, 'action'));
-  if ((d.metrics || []).length) parts.push(list(d.metrics, n => `openHit('metric',${jq(n)})`, 'metric'));
-  if ((d.functions || []).length) parts.push(list(d.functions, n => `openHit('function',${jq(n)})`, 'function'));
-  return parts.length ? `<div class="used-in">${parts.join('')}</div>` : '';
 }
 // "Add words": open the first sentence that has none, wherever it is on the page
 function addWords(id){
@@ -4418,7 +4432,10 @@ const graphTab = () => route.screen === 'entities' && ui.typeTab === 'graph';
 // one tab of the entity page, drawn on its own so a tab switch replaces only this panel
 async function thingsBody(d, own, inh){
   let body = '';
-  if (ui.typeTab === 'fields') {
+  if (ui.typeTab === 'rules') ui.typeTab = 'about';   // the Guardrails tab's rows live on About now
+  if (ui.typeTab === 'about') {
+    body = await hubBody(d, own, inh);
+  } else if (ui.typeTab === 'fields') {
     body = `<p class="hint lg-intro">Every field needs plain words. That sentence is what an agent reads when it decides what the field means.</p><div class="lg-rows">${own.map(p => fieldRow(p, d)).join('')}</div>`
       + (ro() ? '' : `<div class="lg-after"><button class="small" onclick="ui.typeTab='yaml';openEditor(${jq(d.file)},${jq(d.name)},'type')">${icon('plus', 'sm')} Add a field (edit YAML)</button></div>`)
       + await setSections(d)
@@ -4430,13 +4447,6 @@ async function thingsBody(d, own, inh){
     body = `<p class="hint lg-intro">How ${esc(d.name)} connects to other entities. Each link's sentence is what an agent reads when it follows it.</p>` + (out.concat(inc).length ? `<div class="lg-rows">${out.concat(inc).join('')}</div>` : (fromL.length ? '' : `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p></div>`))
       + (fromL.length ? `<h4 class="lg-h">From ${esc(d.extends)}</h4><div class="lg-rows">${fromL.join('')}</div>` : '')
       + (ro() ? '' : `<div class="lg-after"><button class="small" onclick="ui.lf.from=${jq(d.name)};ui.lfOpen=true;go('links')">${icon('plus', 'sm')} Add a link from ${esc(d.name)}</button></div>`);
-  } else if (ui.typeTab === 'rules') {
-    const own2 = d.constraints.filter(c => !c.from), inh2 = d.constraints.filter(c => c.from), onActs = d.on_actions || [];
-    body = `<p class="hint lg-intro">What agents check before they act on ${esc(d.name)}. The stamp says who stands behind each one.</p>` + (own2.length ? `<div class="lg-rows">${own2.map(ruleRow).join('')}</div>` : (inh2.length || onActs.length ? '' : `<div class="empty-st"><p>No guardrails yet. A guardrail is a rule agents check before acting, like <span class="serif">only unshipped orders can be cancelled</span>.</p></div>`))
-      + (inh2.length ? `<h4 class="lg-h">From ${esc(d.extends)}</h4><div class="lg-rows">${inh2.map(ruleRow).join('')}</div>` : '')
-      // a condition for one step sits on its action: those rules, by action (describe's on_actions, 0.3.0 review O5)
-      + (onActs.length ? `<h4 class="lg-h">On actions that take ${esc(aAn(d.name))}</h4><p class="hint">${esc(d.on_actions_words || '')}</p><div class="lg-rows">${onActs.map(x => `<div class="lg on-act"><span class="lg-stamp"></span><div class="lg-line"><button type="button" class="lnk" onclick="go('actions',${jq(x.action)})">${esc(x.action)}</button> <span class="mono hint">${x.rules.map(id => esc(id)).join(', ')}</span></div></div>`).join('')}</div>` : '')
-      + (ro() ? '' : `<div class="lg-after"><button class="small" onclick="ui.rf.applies=${jq(d.name)};go('rules','new')">${icon('plus', 'sm')} Add a guardrail for ${esc(d.name)}</button></div>`);
   } else if (ui.typeTab === 'graph') {
     body = `<p class="hint lg-intro">${esc(d.name)} in the middle, everything it touches around it. Click a neighbour to open its page here; double-click anything to open it.</p><div class="ent-graph"><div class="pl-toolbar emb"><span></span><button type="button" class="small view-more" aria-expanded="false" aria-controls="pl-bar" onclick="toggleViewTools(this)">View ${icon('more', 'sm')}</button><div id="pl-bar" class="pl-bar"></div></div><div id="ly-line" class="ly-line" role="status" aria-live="polite" hidden></div><div id="gr-crumbs" class="gr-crumbs"></div><figure class="plate"><div id="gr-stage" class="pl-stage gr-stage"></div><figcaption id="plate-cap" class="plate-cap"></figcaption></figure><div id="gr-rows" class="gr-rows"></div><div id="pl-live" class="sr" aria-live="polite"></div></div>`;
   } else if (ui.typeTab === 'data') {
@@ -4472,7 +4482,7 @@ async function renderThings(v){
   if (ui.editor && ui.editor.file === d.file) { v.innerHTML = L(main(editorHtml())); wireEditor(); return; }
   const ft = (await rowOf('entity', d.name, PAGED())) || {};
   const own = d.properties.filter(p => !p.from && !p.field_set), inh = d.properties.filter(p => p.from), undesc = own.filter(p => !(p.description || '').trim());
-  const tabs = [['fields', 'Fields'], ['links', 'Links'], ['rules', 'Guardrails'], ['data', 'Data'], ['graph', 'Graph'], ['yaml', 'YAML']].map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${ui.typeTab === k}" aria-controls="tab-panel" class="${ui.typeTab === k ? 'on' : ''}" onclick="switchTab('${k}')">${l}</button>`).join('');
+  const tabs = [['about', 'About'], ['fields', 'Fields'], ['links', 'Links'], ['data', 'Data'], ['graph', 'Graph'], ['yaml', 'YAML']].map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${ui.typeTab === k}" aria-controls="tab-panel" class="${ui.typeTab === k ? 'on' : ''}" onclick="switchTab('${k}')">${l}</button>`).join('');
   const body = await thingsBody(d, own, inh);
   const head = pageHead({ eyebrow: `<span class="mono">${esc(d.file)}</span>${d.extends ? ` · a kind of <button type="button" class="lnk" onclick="go('entities',${jq(d.extends)})">${esc(d.extends)}</button>` : ''}`, title: esc(d.name), tools: ro() ? '' : `<button class="small" onclick="newTypeForm(${jq(d.name)})">Make a kind of ${esc(d.name)}…</button>` });
   const desc = `<div class="lg no-line lg-desc"><span class="lg-stamp">${stamp(d.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-say" id="sayw-desc">${sayHtml('desc', d.description, { op: { op: 'set_type_description', type: d.name }, label: `the description of ${d.name}`, empty: `Not described yet. What is a ${d.name}, in plain words?` })}</div></div>`;
@@ -4637,7 +4647,7 @@ async function renderLogic(v){
   const emptyF = f.fns.length ? '' : `<div class="card need"><b>No functions yet</b><div class="muted">A function is a contract plus a pointer: inputs, outputs, and the MCP tool or endpoint that does the work. Forecasting, cancelling an order, moving a budget. Agents read it to know what to call.</div></div>`;
   const tools = ro() ? '' : `<button class="small" onclick="startNew('metric')">${icon('plus', 'sm')} New metric</button><button class="small" onclick="startNew('function')">${icon('plus', 'sm')} New function</button>`;
   v.innerHTML = main(roBanner() + stepHead(4, 'Logic', 'The metrics and the functions of this business, written down once so every agent uses the same ones.', tools) + intro + nameBar()
-    + `<h4 class="lg-h">Metrics · ${f.metrics.length}</h4>` + hintLine(['metric', 'function', 'source']) + (f.metrics.length ? gradeMeaning() : '') + emptyM + filters + lstBox('metrics', 'Filter metrics', ML) + narrowLine + looseNote + lstHead(ML) + (mcards ? `<div class="lg-rows">${mcards}</div>` : (LQ.metrics || narrowed ? (looseNote ? '' : '<div class="hint">No metrics match.</div>') : '')) + lstFoot(ML)
+    + `<h4 class="lg-h">Metrics · ${f.metrics.length}</h4>` + hintLine(['metric', 'function', 'source']) + (f.metrics.length ? gradeMeaning() : '') + emptyM + filters + lstBox('metrics', 'Filter metrics', ML) + narrowLine + looseNote + lstHead(ML) + (mcards ? stampedRows(ML.rows.map(m => TR('metric', m.name)), mcards, 'metric') : (LQ.metrics || narrowed ? (looseNote ? '' : '<div class="hint">No metrics match.</div>') : '')) + lstFoot(ML)
     + `<h4 class="lg-h">Functions · ${f.fns.length}</h4>` + emptyF + lstBox('fns', 'Filter functions', FL) + lstHead(FL) + (fcards ? `<div class="lg-rows">${fcards}</div>` : (LQ.fns ? '<div class="hint">No functions match.</div>' : '')) + lstFoot(FL), '', 'reading');
   if (ui.focusOwner) { ui.focusOwner = false; const b = document.querySelector('.owner-fix button'); if (b) { b.scrollIntoView({ block: 'center' }); b.focus(); } }
 }
@@ -4707,7 +4717,7 @@ async function renderWords(v){
     return `<div class="lg w-row" ${lstAt(L, i)}><span class="lg-stamp">${stamp(t)}</span><div class="lg-line w-line"><span class="title-s serif">“${esc(g.term)}”</span><span class="hint">means</span>${means}${g.area ? `<span class="hint">· ${esc(g.area)}</span>` : ''}${two}</div><div class="lg-say col">${g.description ? `<p class="say-ro">${esc(g.description)}</p>` : '<p class="say-ro none">No description yet.</p>'}${acts ? `<div class="gr-act">${acts}</div>` : ''}</div></div>`;
   }).join('');
   const empty = !f.words ? `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under People also say, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>` : (L.failed ? '' : '<div class="hint">No words match.</div>');
-  v.innerHTML = main(roBanner() + head + nameBar() + hintLine(['word', 'entity']) + (f.words ? gradeMeaning() : '') + filters + lstBox('words', 'Find a word', L, 'idx-q') + count + lstHead(L) + (rows ? `<div class="lg-rows">${rows}</div>` : empty) + lstFoot(L), '', 'reading');
+  v.innerHTML = main(roBanner() + head + nameBar() + hintLine(['word', 'entity']) + (f.words ? gradeMeaning() : '') + filters + lstBox('words', 'Find a word', L, 'idx-q') + count + lstHead(L) + (rows ? stampedRows(L.rows.map(g => TR('term', g.term)), rows, 'word') : empty) + lstFoot(L), '', 'reading');
 }
 
 // --- one field set (screen-gaps batch 5, Find #5): a search hit for it opens its fields and who includes it.
@@ -5047,7 +5057,7 @@ async function renderRules(v){
   const count = (s) => bySev[s] || 0;
   const tone = (s) => s === 'block' ? 'stop' : s === 'warn' ? 'warn' : 'plain';
   // the Index: filters at its top, guardrails grouped by what they are checked on
-  const filters = [['all', `All ${f.rules.length}`], ['block', `Stop ${count('block')}`], ['warn', `Warn ${count('warn')}`], ['info', `Note ${count('info')}`]].map(([k, l]) => `<button type="button" class="chip pick ${ui.ruleFilter===k?'on':''}" aria-pressed="${ui.ruleFilter===k}" onclick="ui.ruleFilter='${k}';render()">${l}</button>`).join('');
+  const filters = [['all', `All ${f.rules.length}`], ['block', `Stops ${count('block')}`], ['warn', `Warns ${count('warn')}`], ['info', `Notes ${count('info')}`]].map(([k, l]) => `<button type="button" class="chip pick ${ui.ruleFilter===k?'on':''}" aria-pressed="${ui.ruleFilter===k}" onclick="ui.ruleFilter='${k}';render()">${l}</button>`).join('');
   const adding = route.arg === 'new', covering = route.arg === 'coverage';
   const selId = adding || covering ? '' : (route.arg || (rules[0] && rules[0].id));
   let list = `<div class="row"><button class="small add-btn" ${ro()?'disabled':''} onclick="go('rules','new')">${icon('plus', 'sm')} New guardrail</button><button type="button" class="small ${covering ? 'on' : ''}" ${covering ? 'aria-current="page"' : ''} onclick="go('rules','coverage')">Coverage</button></div><div class="idx-filters">${filters}</div><label class="sr" for="rule-q">Filter guardrails</label><input id="rule-q" class="idx-q" placeholder="Filter by entity or words…" value="${esc(ui.ruleQuery)}" oninput="ui.ruleQuery=this.value;ruleTyped()">` + lstHead(RL);
@@ -5146,16 +5156,16 @@ async function renderActions(v){
   const inputs = Object.entries(d.inputs || {});
   const tone = (s) => s === 'block' ? 'stop' : s === 'warn' ? 'warn' : 'plain';
   const checks = actionRulesHtml(d, tone);
-  const form = inputs.map(([k, t]) => `<label class="label" for="try-${esc(k)}"><span class="mono">${esc(k)}</span> · ${esc(t)}</label><input id="try-${esc(k)}" class="mono" value="${esc(ui.tryInputs[name+'.'+k] || '')}" placeholder="${esc(t)} key, or inline JSON like {&quot;status&quot;:&quot;open&quot;}" oninput="ui.tryInputs[${jq(name + '.' + k)}]=this.value">`).join('');
-  let result = '';
+  // the inputs are picked from the rows read here (or the sample), or typed field by field; the answer is one
+  // verdict line, then the rules (landscape spec 2026-12-01, Part 4, move 3)
+  const P = {}; for (const [k, t] of inputs) P[k] = await pickRows(t);
+  const form = inputs.map(([k, t]) => tryField(name, k, t, P[k])).join('');
   const R = ui.tryResult && ui.tryResult.action === name ? ui.tryResult.rep : null;
-  const mark = (x) => x.passed ? `<span class="res-i ok">${icon('ok', 'sm')}</span>` : x.severity === 'block' ? `<span class="res-i bad">${icon('stop', 'sm')}</span>` : `<span class="res-i warn">${icon('warn', 'sm')}</span>`;
-  // each rule says why it ran; in a space written before format 3, one 0.2.0 did not run says so
-  if (R) result = `<div class="verdict ${R.verdict}" role="status">${esc(R.summary)}</div>` + (R.results||[]).map(x => `<div class="res">${mark(x)}<span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">${esc(x.message)}${x.error?' · '+esc(x.error):''}</span>${x.because ? `<span class="hint res-why">Runs because ${ticks(x.because)}.</span>` : ''}${x.upgrade ? `<span class="hint res-up">${icon('warn', 'sm')} ${ticks(x.upgrade.charAt(0).toUpperCase() + x.upgrade.slice(1))}.</span>` : ''}${x.note ? `<span class="hint res-why">${esc(x.note.charAt(0).toUpperCase() + x.note.slice(1))}.</span>` : ''}</span></div>`).join('') + (R.skipped||[]).map(x => `<div class="res"><span class="res-i">${icon('minus', 'sm')}</span><span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">skipped: ${esc(x.reason)}</span></span></div>`).join('') + (R.suggestions && R.suggestions.length ? `<h4>Would pass instead</h4>` + R.suggestions.map(s => `<div><span class="mono">${esc(s.input)}</span> → ${esc(s.label)}</div>`).join('') : '') + (R.requires_approval_from ? `<div class="mt-1"><span class="muted">Sign-off:</span> ${esc(R.requires_approval_from)}</div>` : '') + (R.notes||[]).map(n => `<div class="hint">${esc(n)}</div>`).join('');
+  const result = R ? verdictHtml(R) : '';
   const head = pageHead({ eyebrow: `<span class="caps">Chapter 6 of 6 · Build</span> · <span class="mono">${esc(d.file)}</span>`, title: esc(human(d.name)), tools: yamlBtn(d.file, d.name, 'action') });
   const effects = (d.effects||[]).length ? d.effects.map(e => e.create ? `creates ${esc(e.create.relationship)}` : (e.remove ? `removes ${esc(e.remove.relationship)}` : '')).filter(Boolean).join(', ') : '';
   const facts2 = `<dl class="notes-dl rule-dl"><dt>Sign-off</dt><dd>${esc(d.requires_approval_from || 'nobody named')}</dd><dt>Then</dt><dd>${esc(d.side_effects || 'nothing written down')}</dd>${effects ? `<dt>Links it changes</dt><dd>${effects}</dd>` : ''}</dl>`;
-  const tryCard = `<div class="card try-card"><b class="title-s">Try it, exactly as an agent would</b><div class="hint">Nothing runs: Lorefile checks the guardrails against what you type and says what would happen.</div><div class="stack-form wide">${form || '<div class="hint">It takes no inputs.</div>'}<div class="row"><button class="primary" onclick="runTry(${jq(name)})">Run the checks</button></div></div>${result}</div>`;
+  const tryCard = `<div class="card try-card"><b class="title-s">Try it, exactly as an agent would</b><div class="hint">Nothing runs: Lorefile checks the guardrails against the row you pick or type and says what would happen, as validate does for an agent.</div><div class="stack-form wide">${form || '<div class="hint">It takes no inputs.</div>'}<div class="row"><button class="primary" onclick="runTry(${jq(name)})">Run the checks</button></div></div>${result}</div>`;
   v.innerHTML = listCol(list, '', 'Actions') + main(phoneBack('Actions', "go('actions')") + roBanner() + head + (d.description ? `<p class="say-ro">${esc(d.description)}</p>` : '') + `<h4 class="lg-h">Checks before it happens</h4>` + (checks || '<div class="hint">None: nothing is on what it takes, and it lists nothing in checks.</div>') + facts2 + tryCard, '', 'reading');
 }
 // every guardrail an action's check runs: from its inputs (their entities, parents and links), when a row is of a
@@ -5174,7 +5184,7 @@ function actionRulesHtml(d, tone){
     ['When a row is of a kind', all.filter(c => c.when_kind)],
     ['Listed in checks', all.filter(c => !c.when_kind && (c.how || []).every(h => h === 'listed'))],
   ];
-  let h = groups.filter(([, cs]) => cs.length).map(([label, cs]) => `<div class="hint lg-sub">${esc(label)} · ${cs.length}</div><div class="lg-rows">${cs.map(c => row(c, because(c) + skipForm(c), skipBtn(c))).join('')}</div>`).join('');
+  let h = groups.filter(([, cs]) => cs.length).map(([label, cs]) => `<div class="hint lg-sub">${esc(label)} · ${cs.length}</div>` + stampedRows(cs.map(c => TR('guardrail', c.id)), cs.map(c => row(c, because(c) + skipForm(c), skipBtn(c))).join(''), 'guardrail')).join('');
   if (skips.length) h += `<div class="hint lg-sub">Skipped, each with its reason · ${skips.length}</div><div class="lg-rows">${skips.map(c => row(c, `<p class="say-ro">${ticks(c.reason)}</p><p class="hint">It would run because ${ticks(c.would_run_because || '')}.</p>`, tag('skipped', 'warn', 'small') + (canEdit ? `<button type="button" class="lnk quiet small push" onclick="unskipRule(${jq(d.name)},${jq(c.id)})">Run it again</button>` : ''))).join('')}</div>`;
   if (notRun.length) h += `<details class="mt-1"><summary class="hint">Not run here · ${notRun.length} rule${notRun.length === 1 ? '' : 's'} on its inputs' links</summary><div class="lg-rows">${notRun.map(c => row(c, `<p class="hint">${ticks(c.why)}</p>`)).join('')}</div></details>`;
   return h;
@@ -5186,13 +5196,160 @@ async function skipRule(action, id){
   if (r && r.written) { ui.skipAt = null; ui.skipWhy = ''; }
 }
 async function unskipRule(action, id){ await patch({ op: 'remove_skip', action, id }); }
+// --- Try it: rows picked from what is read here, or typed field by field; one verdict line, then the rules
+// (landscape spec 2026-12-01, Part 4, move 3). Nothing runs: it is the check an agent gets from validate. ---
+const PICK = {};
+// an input's rows: the entity's rows read here or its sample (format 3), with its key and declared fields
+async function pickRows(type){
+  if (PICK[type]) return PICK[type];
+  let r = null; try { r = await api(B + '/api/instances?name=' + encodeURIComponent(type) + '&limit=40'); } catch (e) { r = null; }
+  let d = {}; try { d = await describe(type); } catch (e) { d = {}; }
+  const rows = r && !r.error && Array.isArray(r.rows) ? r.rows.filter(x => x && typeof x === 'object') : [];
+  const key = d.key || (rows[0] ? Object.keys(rows[0])[0] : '');
+  PICK[type] = { rows, total: (r && r.total) || 0, key, fields: (d.properties || []).filter(p => !p.from), sample: r && r.from_sample ? String(r.from_sample) : '' };
+  return PICK[type];
+}
+// one input of the Try form: a picker over the rows (the key, then two or three values that tell rows apart),
+// "Type a row…" at its end; where no rows are read here, one box per declared field
+function tryField(name, k, t, P){
+  const id = name + '.' + k, cur = ui.tryInputs[id] || '', typed = ui.tryTyped[id] || {};
+  const show = (r) => { const vals = P.fields.filter(p => p.name !== P.key).slice(0, 3).map(p => r[p.name]).filter(v => v !== undefined && v !== null && v !== '' && typeof v !== 'object').map(v => cutTo(String(v), 18)); return `${r[P.key]}${vals.length ? ' · ' + vals.join(' · ') : ''}`; };
+  const opts = P.rows.filter(r => r[P.key] !== undefined && r[P.key] !== null).map(r => { const v = String(r[P.key]); return `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(show(r))}</option>`; }).join('');
+  const typing = !P.rows.length || cur === '__type';
+  const pick = P.rows.length ? `<select id="try-${esc(k)}" onchange="tryPick(${jq(name)},${jq(k)},this.value)"><option value="" ${!cur ? 'selected' : ''}>Pick ${esc(aAn(t))}…</option>${opts}<option value="__type" ${cur === '__type' ? 'selected' : ''}>Type a row…</option></select>` : '';
+  const boxes = typing ? `<div class="try-row">${P.fields.map(p => `<div><label class="label" for="try-${esc(k)}-${esc(p.name)}"><span class="mono">${esc(p.name)}</span> · ${esc(p.type || 'string')}</label><input id="try-${esc(k)}-${esc(p.name)}" class="mono" value="${esc(typed[p.name] === undefined ? '' : typed[p.name])}" placeholder="${esc(cutTo(p.description || '', 40))}" oninput="tryType(${jq(name)},${jq(k)},${jq(p.name)},this.value)"></div>`).join('')}</div>` : '';
+  const note = P.rows.length ? (P.sample ? ' <span class="hint">· sample rows, not the truth</span>' : '') : ' <span class="hint">· no rows are read here, so type one</span>';
+  return `<div class="try-in"><label class="label" for="try-${esc(k)}"><span class="mono">${esc(k)}</span> · ${esc(t)}${note}</label>${pick}${boxes}</div>`;
+}
+function tryPick(name, k, v){ ui.tryInputs[name + '.' + k] = v; ui.tryResult = null; render(); }
+function tryType(name, k, field, v){ const id = name + '.' + k; (ui.tryTyped[id] = ui.tryTyped[id] || {})[field] = v; }
+// a typed row, each value as its field's type says: numbers as numbers, true and false as booleans, the rest as text
+function typedRow(P, typed){
+  const row = {};
+  for (const p of P.fields) { const v = typed[p.name]; if (v === undefined || String(v).trim() === '') continue; const s = String(v).trim(), ty = String(p.type || '').toLowerCase(); row[p.name] = (ty === 'integer' || ty === 'number') && !isNaN(Number(s)) ? Number(s) : ty === 'boolean' && (s === 'true' || s === 'false') ? s === 'true' : s; }
+  return row;
+}
 async function runTry(name){
   const d = await describe(name); const inputs = {};
-  for (const k of Object.keys(d.inputs || {})) { let v = (ui.tryInputs[name+'.'+k] || '').trim(); if (!v) continue; if (v.startsWith('{')) { try { v = JSON.parse(v); } catch (e) {} } inputs[k] = v; }
+  for (const [k, t] of Object.entries(d.inputs || {})) {
+    const id = name + '.' + k, P = await pickRows(t), cur = (ui.tryInputs[id] || '').trim();
+    if (P.rows.length && cur && cur !== '__type') inputs[k] = cur;
+    else { const row = typedRow(P, ui.tryTyped[id] || {}); if (Object.keys(row).length) inputs[k] = row; }
+  }
   const r = await post(B + '/api/check', { action: name, inputs });
   const text = r.content && r.content[0] ? r.content[0].text : '';
   let rep; try { rep = JSON.parse(text); } catch (e) { rep = { verdict: 'fail', summary: text, results: [], suggestions: [], notes: [] }; }
   ui.tryResult = { action: name, rep }; render();
+}
+// the verdict: one line that says it all (blocked; allowed, with a warning; allowed; can't tell · how many rules
+// stop it and warn · who signs off), then the rules that failed, the ones that passed folded, what was skipped
+function verdictHtml(R){
+  const rs = R.results || [], errs = rs.filter(x => x.error), failed = rs.filter(x => !x.passed && !x.error), passed = rs.filter(x => x.passed && !x.error);
+  const stops = failed.filter(x => x.severity === 'block'), warns = failed.filter(x => x.severity === 'warn'), notes = failed.filter(x => x.severity !== 'block' && x.severity !== 'warn');
+  const word = R.verdict === 'fail' ? 'Blocked' : R.verdict === 'warn' ? 'Allowed, with a warning' : R.verdict === 'pass' ? 'Allowed' : "Can't tell";
+  const parts = [];
+  if (stops.length) parts.push(`${plural(stops.length, 'rule')} stop${stops.length === 1 ? 's' : ''} it`);
+  if (warns.length) parts.push(`${warns.length} warn${warns.length === 1 ? 's' : ''}`);
+  if (notes.length) parts.push(plural(notes.length, 'note'));
+  if (errs.length) parts.push(`${plural(errs.length, 'rule')} could not be evaluated`);
+  if (!parts.length) parts.push(rs.length ? `all ${plural(rs.length, 'rule')} pass` : 'no rule applies');
+  parts.push(R.requires_approval_from ? `sign-off: ${R.requires_approval_from}` : 'nobody is named to sign off');
+  const mark = (x) => x.error ? `<span class="res-i">${icon('warn', 'sm')}</span>` : x.passed ? `<span class="res-i ok">${icon('ok', 'sm')}</span>` : x.severity === 'block' ? `<span class="res-i bad">${icon('stop', 'sm')}</span>` : `<span class="res-i warn">${icon('warn', 'sm')}</span>`;
+  // each rule says why it ran; in a space written before format 3, one 0.2.0 did not run says so
+  const row = (x) => `<div class="res">${mark(x)}<span>${tag(sevLabel[x.severity] || x.severity, sevTone(x.severity), 'caps small')} ${esc(x.name)} <span class="mono muted">${esc(x.id)}</span> <span class="muted">${esc(x.message)}${x.error ? ' · ' + esc(x.error) : ''}</span>${x.because ? `<span class="hint res-why">Runs because ${ticks(x.because)}.</span>` : ''}${x.upgrade ? `<span class="hint res-up">${icon('warn', 'sm')} ${ticks(x.upgrade.charAt(0).toUpperCase() + x.upgrade.slice(1))}.</span>` : ''}${x.note ? `<span class="hint res-why">${esc(x.note.charAt(0).toUpperCase() + x.note.slice(1))}.</span>` : ''}</span></div>`;
+  let h = `<div class="verdict ${esc(R.verdict || 'unknown')}" role="status"><span>${esc(word)}</span><span class="vsub">· ${esc(parts.join(' · '))}</span></div>`;
+  h += stops.concat(warns, notes, errs).map(row).join('');
+  if (passed.length) h += `<details class="mt-1"><summary class="hint">Passed · ${passed.length}</summary>${passed.map(row).join('')}</details>`;
+  h += (R.skipped || []).map(x => `<div class="res"><span class="res-i">${icon('minus', 'sm')}</span><span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">skipped: ${esc(x.reason)}</span></span></div>`).join('');
+  if (R.suggestions && R.suggestions.length) h += `<h4>Would pass instead</h4>` + R.suggestions.map(s => `<div><span class="mono">${esc(s.input)}</span> → ${esc(s.label)}</div>`).join('');
+  h += (R.notes || []).map(n => `<div class="hint">${esc(n)}</div>`).join('');
+  return h;
+}
+
+// --- the entity page's About tab: where its numbers, rules, actions and words meet (landscape spec 2026-12-01,
+// Part 4, move 1). Every row opens the thing's own page; the lists behind the other tabs and screens are as before.
+// Each list comes from /api/list?about=<entity>, the rows MCP list(kind=…, about=…) gives an agent. ---
+async function hubBody(d, own, inh){
+  const name = d.name, L = (kind, limit) => api(listUrl(kind, { about: name, limit })).then(r => (r && !r.error ? r : { rows: [], total: 0 })).catch(() => ({ rows: [], total: 0 }));
+  const [ML, AL, WL, GL] = await Promise.all([L('metric', 50), L('action', 50), L('word', 50), L('guardrail', 100)]);
+  [ML, AL, WL, GL].forEach(x => noteGrades(x.rows || []));
+  const sec = (title, n, body, more) => `<section class="hub-sec"><h3 class="hub-h"><span>${esc(title)}${n !== undefined ? ` · ${grouped(n)}` : ''}</span>${more || ''}</h3>${body}</section>`;
+  const none = (s) => `<div class="hint">${esc(s)}</div>`;
+  const tabLink = (tab, label) => `<button type="button" class="lnk" onclick="switchTab('${tab}')">${esc(label)}</button>`;
+  // where it sits and where its rows are, in one line
+  const src = d.source && d.source.connection ? d.source : null;
+  const meta = [`Area ${esc(d.domain || 'none')}`, d.owner ? `Owner ${esc(owner(d.owner))}` : 'No owner yet', d.extends ? `a kind of <button type="button" class="lnk" onclick="go('entities',${jq(d.extends)})">${esc(d.extends)}</button>` : '', src ? `Rows in ${esc(src.connection)}${src.table ? ' · ' + esc(src.table) : ''} <span class="hint">(${esc(srcWords(src.kind))})</span> · ${tabLink('data', 'How an agent reads it')}` : (d.extends ? `Rows: ${esc(d.extends)}'s` : 'No data behind it yet')].filter(Boolean);
+  let h = `<div class="hub-meta">${meta.map(m => `<span>${m}</span>`).join('')}</div>`;
+  // fields and links: one line each; the tab has the rest
+  const undesc = own.filter(p => !(p.description || '').trim()).length;
+  const fieldsLine = own.length ? `<p class="hub-line">${own.slice(0, 8).map(p => `<span class="mono">${esc(p.name)}</span>`).join(' · ')}${own.length > 8 ? ` · … ${own.length - 8} more` : ''}${inh.length ? ` <span class="hint">· ${esc(plural(inh.length, 'field'))} from ${esc(d.extends)}</span>` : ''}</p>${undesc ? `<div class="hint">${esc(plural(undesc, 'field has', 'fields have').replace(/^1 fields have/, '1 field has'))} no plain words yet.</div>` : ''}` : none('No fields yet.');
+  h += sec('Fields', own.length + inh.length, fieldsLine, tabLink('fields', own.length ? 'Show all' : 'Add one'));
+  const cardWord = (c) => /one$/.test(String(c || '')) ? 'one' : 'many';
+  const outs = (d.relationships || []).map(r => r.description ? esc(r.description) : `${esc(d.name)} ${esc(linkWords(r.name))} ${cardWord(r.cardinality)} ${esc(r.to)}`), ins = (d.incoming || []).map(r => r.description ? esc(r.description) : `${esc(r.from)} ${esc(linkWords(r.name))} ${esc(d.name)}`);
+  const links = outs.concat(ins);
+  h += sec('Links', links.length, links.length ? `<p class="hub-line">${links.slice(0, 6).join(' · ')}${links.length > 6 ? ` · … ${links.length - 6} more` : ''}</p>` : none('No links yet: a link says how two entities meet.'), tabLink('links', links.length ? 'Show all' : 'Add one'));
+  // numbers about it: the metrics that count it, each with its sentence and its stamp
+  const mrows = (ML.rows || []).map(m => { const t = TR('metric', m.name), acts = gradeActs('metric', m.name); return `<div class="lg"><span class="lg-stamp">${stamp(t, { small: true, oneLine: true })}</span><div class="lg-line hub-row"><button type="button" class="lnk title-s" onclick="go('logic',${jq(m.name)})">${esc(m.label || labelOf(m.name))}</button><span class="f-kind mono">${esc(m.name)}</span>${m.basis ? tag(m.basis) : ''}</div><div class="lg-say"><p class="say-ro">${esc(m.sentence || (m.sentences || []).filter(Boolean)[0] || m.description || 'Counted by its own recipe.')}</p>${acts ? `<div class="gr-act">${acts}</div>` : ''}</div></div>`; });
+  h += sec('Numbers about it', ML.total || 0, mrows.length ? stampedRows((ML.rows || []).map(m => TR('metric', m.name)), mrows.join(''), 'metric') + (ML.total > mrows.length ? `<div class="hint">${grouped(ML.total - mrows.length)} more on Logic.</div>` : '') : none(`No metric counts ${aAn(name)} yet. An agent that reports on it can save the number it used.`), `<button type="button" class="lnk" onclick="ui.mf={area:'',basis:'',grain:'',owner:'',grade:''};go('logic')">Logic</button>`);
+  // rules that hold: on it, its parents and its links; then the conditions for one step, which sit on its actions
+  const grows = (GL.rows || []).map(c => `<div class="lg"><span class="lg-stamp">${stamp(TR('guardrail', c.id), { small: true, oneLine: true })}</span><div class="lg-line hub-row">${tag(sevLabel[c.severity] || c.severity, sevTone(c.severity), 'caps')}<button type="button" class="lnk g-name" onclick="go('rules',${jq(c.id)})">${esc(c.name)}</button><span class="f-kind mono">${esc(c.id)}</span>${c.applies_to && c.applies_to !== name ? `<span class="f-kind">on ${esc(c.applies_to)}</span>` : ''}</div>${c.checked_by_words ? `<div class="lg-say"><p class="hint">${ticks(c.checked_by_words)}</p></div>` : ''}</div>`);
+  const onActs = (d.on_actions || []).map(x => `<div class="hub-row"><button type="button" class="lnk" onclick="go('actions',${jq(x.action)})">${esc(human(x.action))}</button><span class="f-kind">checks</span><span class="mono hint">${(x.rules || []).map(id => esc(id)).join(', ')}</span></div>`);
+  const when = GL.rows && GL.rows[0] && GL.rows[0].when ? `<span class="hint">${esc(cap(GL.rows[0].when))}</span>` : '';
+  h += sec('Rules that hold', (GL.total || 0) + onActs.length, (grows.length ? stampedRows((GL.rows || []).map(c => TR('guardrail', c.id)), grows.join(''), 'guardrail') : none(`No rule is on ${aAn(name)} yet.`)) + (onActs.length ? `<div class="hint lg-sub">Conditions for one step, on the actions that take ${esc(aAn(name))} · ${onActs.length}</div>${onActs.join('')}` : ''), ro() ? when : `<span class="row">${when}<button type="button" class="lnk" onclick="ui.rf.applies=${jq(name)};go('rules','new')">Add a guardrail</button></span>`);
+  // what agents may do with it: each action, what it takes, how many rules stop it or warn, who signs off, Try it
+  const shown = (AL.rows || []).slice(0, ui.hubAll === name ? 50 : 8);
+  const dd = await Promise.all(shown.map(a => describe(a.action).catch(() => ({}))));
+  const arows = shown.map((a, i) => { const x = dd[i] || {}, cs = x.checks || [], st = cs.filter(c => c.severity === 'block').length, wn = cs.filter(c => c.severity === 'warn').length; const takes = Object.values(a.inputs || {}).map(t => aAn(t)).join(' and ') || 'nothing'; const counts = [st ? `stops on ${plural(st, 'rule')}` : '', wn ? `warns on ${wn}` : ''].filter(Boolean).join(', ') || (cs.length ? `${plural(cs.length, 'rule')} checked` : 'checks nothing'); const who = a.requires_approval_from ? `sign-off: ${cutTo(a.requires_approval_from, 60)}` : ''; return `<div class="hub-row"><button type="button" class="lnk title-s" onclick="go('actions',${jq(a.action)})">${esc(human(a.action))}</button><span class="f-kind">takes ${esc(takes)}</span><span class="f-kind">· ${esc(counts)}</span>${who ? `<span class="f-kind">· ${esc(who)}</span>` : ''}<button type="button" class="small push" onclick="go('actions',${jq(a.action)})">Try it</button></div>`; });
+  h += sec('What agents may do with it', AL.total || 0, arows.length ? arows.join('') + (AL.total > shown.length ? `<div><button class="small" onclick="ui.hubAll=${jq(name)};switchTab('about')">Show all ${grouped(AL.total)}</button></div>` : '') : none(`No action takes ${aAn(name)} yet. An action is something an agent may do, with the rules checked first.`), `<button type="button" class="lnk" onclick="go('actions')">Actions</button>`);
+  // the words people use for it
+  const wrows = (WL.rows || []).map(g => { const t = TR('term', g.term), acts = gradeActs('term', g.term); return `<div class="lg"><span class="lg-stamp">${stamp(t, { small: true, oneLine: true })}</span><div class="lg-line hub-row"><span class="serif">“${esc(g.term)}”</span>${g.two_meanings ? `<span class="warnc">${icon('warn', 'sm')} also means ${(g.also_means || []).map(m => esc(m)).join(', ')}</span>` : ''}${g.description ? `<span class="hint">${esc(cutTo(g.description, 90))}</span>` : ''}${acts ? `<span class="gr-act">${acts}</span>` : ''}</div></div>`; });
+  h += sec('Words people use', WL.total || 0, wrows.length ? stampedRows((WL.rows || []).map(g => TR('term', g.term)), wrows.join(''), 'word') : none(`No other word for ${aAn(name)} yet. When people say one thing and mean this, write it down.`), `<button type="button" class="lnk" onclick="ui.wf={area:'',grade:'',about:${jq(name)},sort:''};delete LISTS.words;go('words')">Words</button>`);
+  // the proposals waiting that touch it (describe's `waiting`, as MCP gives it)
+  if ((d.waiting || []).length) h += sec('Waiting for review', d.waiting.length, d.waiting.map(x => `<div class="nt-look"><span>${esc(x.words)}${(x.what || []).length ? `: <span class="mono">${esc(x.what.slice(0, 4).join(', '))}${x.what.length > 4 ? ', …' : ''}</span>` : ''}</span><button class="small" onclick="go('review',${jq(x.id)})">Review</button></div>`).join(''));
+  h += `<div class="hint mt-1">Agents read the same with <span class="mono">describe("${esc(name)}")</span>: its fields, links and rules, the actions that take it, the metrics that count it, its words and what waits.</div>`;
+  return h;
+}
+
+// --- Needs you: everything that waits for a person, counted once per load and listed on one page
+// (landscape spec 2026-12-01, Part 3, item 4) ---
+async function loadNeeds(){
+  if (!O || O.error) { NEEDS = null; renderNeedsPill(); return; }
+  const f = facts(), diag = (c) => (O.diagnostics || []).filter(d => d.code === c).length;
+  const g = { proposals: f.pending || 0, metrics: f.metricsNoOwner.length, rules: f.noOwner.length, two: diag('W117'), nocol: diag('W133'), inUse: 0, unreached: 0 };
+  const items = (O.trust && O.trust.items) || null;
+  const [iu, un] = await Promise.all([
+    !PAGED() && items ? Promise.resolve({ total: items.filter(x => x.grade === 'proposed' || x.changed_since).length }) : api(listUrl('graded', { review: 1, limit: 1 })).catch(() => ({})),
+    f.rules.length ? api(listUrl('guardrail', { coverage: 'unreached', limit: 1 })).catch(() => ({})) : Promise.resolve({}),
+  ]);
+  g.inUse = (iu && iu.total) || 0; g.unreached = (un && un.total) || 0;
+  g.total = g.proposals + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol;
+  NEEDS = g; renderNeedsPill(); if (route.screen !== 'needs') renderNav();
+}
+function renderNeedsPill(){
+  const b = $('h-needs'); if (!b) return; const n = NEEDS && NEEDS.total;
+  b.hidden = !n;
+  if (n) { b.innerHTML = `<span class="long">Needs you</span>${tag(grouped(n), 'warn')}`; b.title = 'What waits for a person: proposals, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings'; b.setAttribute('aria-label', `Needs you: ${n} to look at`); }
+}
+async function renderNeeds(v){
+  v.innerHTML = main(loadingHtml('Counting what waits…'), '', 'reading');
+  await loadNeeds(); if (route.screen !== 'needs') return;
+  const g = NEEDS || { total: 0 }, f = facts();
+  const sec = (title, n, body, more) => n ? `<section class="hub-sec"><h3 class="hub-h"><span>${esc(title)} · ${grouped(n)}</span>${more || ''}</h3>${body}</section>` : '';
+  const link = (screen, arg, label) => `<button type="button" class="lnk" onclick="go(${jq(screen)}${arg ? ',' + jq(arg) : ''})">${esc(label)}</button>`;
+  const pending = ((PR && PR.proposals) || []).filter(p => p.status === 'pending');
+  let h = sec('Proposals waiting', g.proposals, pending.slice(0, 10).map(p => `<div class="nt-look"><span>${esc(cap(p.summary || p.file))} <span class="hint">· ${esc(senderOf(p.via))} · ${esc(localWhen(p.created_at))}</span></span><button class="small" onclick="go('review',${jq(p.id)})">Review</button></div>`).join('') + (pending.length > 10 ? `<div class="hint">${grouped(pending.length - 10)} more on Agents.</div>` : ''), link('agents', '', 'Agents'));
+  if (g.inUse) {
+    let iu = await inUseHtml();
+    if (iu === null) { let rows = []; if (PAGED()) { try { rows = ((await api(listUrl('graded', { review: 1, limit: 10 }))).rows) || []; } catch (e) { rows = []; } } else rows = ((O.trust && O.trust.items) || []).filter(x => x.grade === 'proposed' || x.changed_since).slice(0, 10); iu = rows.map(iuRow).join('') + (g.inUse > rows.length ? `<div class="hint">${grouped(g.inUse - rows.length)} more on Agents.</div>` : ''); }
+    h += sec('In use, not reviewed', g.inUse, iu || '', link('agents', '', 'Agents'));
+  }
+  h += sec('Numbers nobody owns', g.metrics, f.metricsNoOwner.filter(Boolean).slice(0, 20).map(m => `<div class="nt-look"><span>${link('logic', m.name, m.label || labelOf(m.name))} <span class="hint mono">${esc(m.name)}</span></span><span class="hint">name who decides what it means</span></div>`).join(''), `<button type="button" class="lnk" onclick="ui.focusOwner=true;go('logic')">Logic</button>`);
+  h += sec('Guardrails nobody signs off', g.rules, f.noOwner.filter(Boolean).slice(0, 20).map(c => `<div class="nt-look"><span>${tag(sevLabel[c.severity] || c.severity, sevTone(c.severity), 'caps small')} ${link('rules', c.id, c.name)} <span class="hint mono">${esc(c.id)}</span></span></div>`).join(''), link('rules', '', 'Guardrails'));
+  if (g.unreached) { let un = { rows: [] }; try { un = await api(listUrl('guardrail', { coverage: 'unreached', limit: 20 })); } catch (e) {} const rows = (un && un.rows) || []; h += sec('Rules no action checks', g.unreached, rows.map(x => `<div class="nt-look"><span>${tag(sevLabel[x.severity] || x.severity, sevTone(x.severity), 'caps small')} ${link('rules', x.id, x.name)} <span class="hint">on ${esc(x.applies_to)}</span></span></div>`).join('') + (g.unreached > rows.length ? `<div class="hint">${grouped(g.unreached - rows.length)} more under Coverage.</div>` : ''), link('rules', 'coverage', 'Coverage')); }
+  h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(d => `<div class="nt-look"><span>${esc(d.message)}</span></div>`).join(''), link('words', '', 'Words'));
+  h += sec('Fields no column feeds', g.nocol, (O.diagnostics || []).filter(d => d.code === 'W133').slice(0, 10).map(d => `<div class="nt-look"><span>${esc(d.message)}</span></div>`).join(''), link('diagnostics', '', 'Every warning'));
+  const body = h || `<div class="card"><b>Nothing waits for you</b><div class="hint">Proposals, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.</div></div>`;
+  v.innerHTML = main(pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Needs you', desc: 'Everything that waits for a person, in one list. Each row opens the thing it is about.' }) + (g.total ? nameBar() : '') + body, '', 'reading');
 }
 
 // --- agents ---
