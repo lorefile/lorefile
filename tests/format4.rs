@@ -1411,3 +1411,44 @@ fn item10_personal_values_are_masked_where_rows_are_listed_and_read_by_checks() 
     }
     assert!(!all.contains("lee@example.com") && all.contains("o1"), "the export carries the row, not the email");
 }
+
+// ---------------- item 10: rules on a field set ----------------
+
+#[test]
+fn item10_a_rule_on_a_field_set_runs_on_every_entity_that_includes_it() {
+    let sp = Space::new(
+        "fset",
+        &[
+            ("ontology.yaml", "name: context\nversion: 0.1.0\nformat: 4\n"),
+            ("fields/pointer.yaml", "field_set: pointer\ndescription: Where a saved thing lives, and who saved it.\nproperties:\n  source_ref: { type: string, description: The id in the system it lives in. }\n  saved_by: { type: string, description: Who saved it. }\n"),
+            ("fields/planned.yaml", "field_set: planned_actual\ndescription: A planned time and what happened.\nproperties:\n  scheduled_at: { type: datetime, description: Planned. }\n  actual_at: { type: datetime, description: What happened. }\n"),
+            ("types/email.yaml", "type: EmailPointer\ndescription: A pointer to an email thread.\nincludes: [pointer]\nproperties:\n  pointer_id: { type: string, key: true, description: The id. }\n"),
+            ("types/chat.yaml", "type: ChatPointer\ndescription: A pointer to a chat thread.\nincludes: [pointer]\nproperties:\n  pointer_id: { type: string, key: true, description: The id. }\n"),
+            ("types/turn.yaml", "type: Turnaround\ndescription: An aircraft on the ground.\nincludes: [{ set: planned_actual, prefix: off_block }, { set: planned_actual, prefix: on_block }]\nproperties:\n  turn_id: { type: string, key: true, description: The id. }\n"),
+            ("constraints/sets.yaml", "constraints:\n  - { id: PT-001, name: A pointer says who saved it, applies_to: pointer, rule: saved_by != null, severity: block, rationale: Every saved pointer has an owner. }\n  - { id: PA-001, name: Nothing happens before it is planned, applies_to: planned_actual, rule: actual_at == null || scheduled_at != null, severity: warn, rationale: An actual time without a plan is a data gap. }\n"),
+            ("actions/a.yaml", "action: save_email\ndescription: Save an email pointer.\ninputs: { pointer: EmailPointer }\n"),
+            ("actions/b.yaml", "action: save_chat\ndescription: Save a chat pointer.\ninputs: { pointer: ChatPointer }\n"),
+            ("actions/c.yaml", "action: close_turn\ndescription: Close a turnaround.\ninputs: { turn: Turnaround }\n"),
+        ],
+    );
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty() && coded(&ds, "W104").is_empty() && coded(&ds, "W127").is_empty() && coded(&ds, "W118").is_empty(), "{:?}", ds);
+    // one rule, both pointer types
+    let (v, rs, _) = check(&sp.0, "save_email", &["pointer={\"pointer_id\":\"P1\",\"source_ref\":\"t-1\"}"]);
+    assert_eq!(v, "fail", "{:?}", rs);
+    assert!(outcome(&rs, "PT-001").map(|o| !o.1).unwrap_or(false), "{:?}", rs);
+    let (v, _, _) = check(&sp.0, "save_chat", &["pointer={\"pointer_id\":\"P2\",\"source_ref\":\"c-1\",\"saved_by\":\"Ana\"}"]);
+    assert_eq!(v, "pass");
+    // a set included twice: checked once per prefix
+    let j = cli(&sp.0, &["check", "close_turn", "turn={\"turn_id\":\"T1\",\"off_block_scheduled_at\":\"2026-12-01T09:00:00Z\",\"off_block_actual_at\":\"2026-12-01T09:05:00Z\",\"on_block_actual_at\":\"2026-12-01T08:55:00Z\"}"]);
+    let pa: Vec<&Json> = j["results"].as_array().unwrap().iter().filter(|r| r["id"] == "PA-001").collect();
+    assert_eq!(pa.len(), 2, "{}", j);
+    assert_eq!(pa.iter().filter(|r| r["passed"] == false).count(), 1, "{}", j);
+    assert_eq!(j["verdict"], "warn", "{}", j);
+    // the plan says why it runs, and a rule reading a field the set hasn't is W104
+    let d = cli(&sp.0, &["describe", "save_email"]);
+    assert!(d.to_string().contains("which includes the fields of `pointer`"), "{}", d);
+    sp.write("constraints/bad.yaml", "constraints:\n  - { id: PT-009, name: A wrong field, applies_to: pointer, rule: saved_on != null, severity: info, rationale: For the test. }\n");
+    let w = coded(&diags(&sp.0), "W104");
+    assert!(w.iter().any(|m| m.contains("PT-009") && m.contains("saved_on")), "{:?}", w);
+}

@@ -1141,6 +1141,9 @@ impl Ontology {
         if self.types.values().any(|t| t.composite_key() || t.source.as_ref().map(|b| b.key.contains(',')).unwrap_or(false)) {
             out.push("a composite key");
         }
+        if self.constraints.values().any(|c| self.kind_of(&c.applies_to) == Some(Kind::FieldSet)) {
+            out.push("a rule on a field set");
+        }
         let shaped = |m: &MetricDef| {
             m.time.is_some() || !m.must_fix.is_empty() || m.window.is_some() || m.unit.is_some() || m.events.is_some() || m.cohort.is_some() || m.as_of.is_some() || m.settles_after.is_some() || m.refreshed.is_some() || matches!(m.grain, Grain::Spec(_))
         };
@@ -1422,9 +1425,18 @@ impl Ontology {
             Some(Kind::Metric)
         } else if self.functions.contains_key(name) {
             Some(Kind::Function)
+        } else if self.field_set(name).is_some() {
+            // a rule on a field set runs on every entity that includes it (format 4)
+            Some(Kind::FieldSet)
         } else {
             None
         }
+    }
+
+    /// The includes of a field set on an entity, its parents' included: one per time it is included
+    /// (a set included twice, with two prefixes, is two).
+    pub fn includes_of<'a>(&'a self, entity: &str, set: &str) -> Vec<&'a crate::schema::Include> {
+        self.self_and_ancestors(entity).into_iter().filter_map(|n| self.types.get(&n)).flat_map(|t| t.includes.iter()).filter(|i| i.set().eq_ignore_ascii_case(set)).collect()
     }
 
     pub fn domain_of(&self, type_name: &str) -> Option<String> {
@@ -1477,6 +1489,12 @@ impl Ontology {
             // rules on its parents apply to a kind too, never the other way round
             let chain = self.self_and_ancestors(&t.name);
             keys.extend(chain.iter().map(|n| n.to_ascii_lowercase()));
+            // and the rules on the field sets it (or a parent) includes (format 4)
+            for n in &chain {
+                if let Some(x) = self.types.get(n) {
+                    keys.extend(x.includes.iter().map(|i| i.set().to_ascii_lowercase()));
+                }
+            }
             for r in self.links_touching(&chain) {
                 keys.push(r.name.to_ascii_lowercase());
                 keys.push(r.qualified().to_ascii_lowercase());

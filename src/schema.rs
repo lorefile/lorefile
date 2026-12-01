@@ -621,7 +621,8 @@ impl Include {
 }
 
 /// `fields/*.yaml`: a named group of fields entities include (readiness spec, decision 7). Fields
-/// only: no rows, no links, no guardrails, which is what keeps it from being a second kind of parent.
+/// only: no rows, no links, which is what keeps it from being a second kind of parent. A guardrail
+/// may apply to it (format 4): it then runs on every entity that includes it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FieldSet {
