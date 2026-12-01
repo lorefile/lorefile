@@ -539,6 +539,24 @@ impl TypeDef {
     pub fn rows_binding(&self) -> Option<&TypeSource> {
         self.sample.as_ref().or(self.source.as_ref())
     }
+    /// The fields whose values only some people may see (format 4): `sensitivity: personal` or
+    /// `restricted`. `instances`, the SQL door and exports show them masked.
+    pub fn masked_fields(&self) -> Vec<String> {
+        self.properties
+            .iter()
+            .filter(|(_, p)| matches!(p.normalize().sensitivity.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(), Some("personal") | Some("restricted")))
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+    /// Its inline rows as an export writes them: a personal or restricted field's value left out
+    /// (null), so an export never carries one (format 4).
+    pub fn instances_for_export(&self) -> Vec<IndexMap<String, Yaml>> {
+        let masked = self.masked_fields();
+        self.instances
+            .iter()
+            .map(|row| row.iter().map(|(k, v)| (k.clone(), if masked.iter().any(|f| f.eq_ignore_ascii_case(k)) && !v.is_null() { Yaml::Null } else { v.clone() })).collect())
+            .collect()
+    }
     /// `rows: kinds`: its rows are its kinds'.
     pub fn rows_are_kinds(&self) -> bool {
         self.rows.as_deref().map(|r| r.trim().eq_ignore_ascii_case("kinds")).unwrap_or(false)

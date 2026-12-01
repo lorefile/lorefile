@@ -79,6 +79,7 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - **A source that doesn't exist yet**: `status: planned` or `proposed` on a source, said by `where_is` and `describe` on every binding that uses it (W129 for another word). No format change.
 - **A word scoped to an area**: `{ term: trial, means: Offer, in: Sales }` beside `{ term: trial, means: Engagement, in: Delivery }` is no longer W117.
 - **Field sensitivity and forbidden fields**: `sensitivity:` on a field (shown by `describe`), and `forbidden: [subject, body]` on an entity: declaring one is E034, and a row passed with one is refused.
+- **Sensitivity honoured**: a personal or restricted value is masked (`•••`, empty kept empty) by `instances`, the page and the SQL door's views, while a check reads the value; exports leave it out of inline rows, and W152 warns about inline rows that hold one.
 
 ### Packs
 

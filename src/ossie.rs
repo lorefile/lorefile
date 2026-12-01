@@ -178,6 +178,10 @@ fn to_json<T: serde::Serialize>(v: &T) -> Result<Json> {
 /// An entity as its file says it: a kind that follows its parent's area says no area of its own.
 fn type_json(t: &TypeDef) -> Result<Json> {
     let mut j = to_json(t)?;
+    // a personal or restricted value in an inline row never leaves in an export (format 4)
+    if !t.instances.is_empty() && !t.masked_fields().is_empty() {
+        j["instances"] = to_json(&t.instances_for_export())?;
+    }
     if t.domain_follows {
         if let Some(o) = j.as_object_mut() {
             o.shift_remove("domain");

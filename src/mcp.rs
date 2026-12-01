@@ -1256,7 +1256,11 @@ impl<'a> Server<'a> {
                 }
                 if let Some(key) = Self::arg_str(args, &["key"]) {
                     return match self.data.find(&n, &key) {
-                        Ok(Some(r)) => Self::text(Self::pretty(&json!(r)), false),
+                        Ok(Some(r)) => {
+                            let mut one = vec![r];
+                            crate::data::mask_rows(ont, &n, &mut one);
+                            Self::text(Self::pretty(&json!(one[0])), false)
+                        }
                         Ok(None) => Self::text(format!("No {} with key '{}'", n, key), true),
                         Err(e) => Self::text(e.to_string(), true),
                     };
@@ -1266,7 +1270,9 @@ impl<'a> Server<'a> {
                     Ok(rows) => {
                         let total = rows.len();
                         let from = offset.unwrap_or(0);
-                        let shown: Vec<_> = rows.into_iter().skip(from).take(limit).collect();
+                        let mut shown: Vec<_> = rows.into_iter().skip(from).take(limit).collect();
+                        // personal and restricted values masked (format 4)
+                        crate::data::mask_rows(ont, &n, &mut shown);
                         let n_shown = shown.len();
                         let mut j = json!({ "name": n, "total": total, "shown": n_shown, "rows": shown });
                         // sample rows say so before anything is read from them (format 3)

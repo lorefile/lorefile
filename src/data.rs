@@ -246,6 +246,33 @@ pub fn filter_keeps(filter: &IndexMap<String, OneOrMany<serde_yaml::Value>>, get
     })
 }
 
+/// What a masked value shows instead of itself.
+pub const MASKED: &str = "•••";
+
+/// Rows as people and agents read them (`instances`, the page): a personal or restricted field's
+/// value masked (format 4), null kept null so "is it filled in" still reads. A check reads the
+/// values themselves.
+pub fn mask_rows(ont: &Ontology, type_name: &str, rows: &mut [Record]) {
+    let Some(t) = ont.type_(type_name) else { return };
+    let mut fields = t.masked_fields();
+    // a parent's rows carry its kinds' fields too
+    for k in ont.all_kinds_of(&t.name) {
+        if let Some(kt) = ont.types.get(&k) {
+            fields.extend(kt.masked_fields());
+        }
+    }
+    if fields.is_empty() {
+        return;
+    }
+    for r in rows.iter_mut() {
+        for (k, v) in r.iter_mut() {
+            if !v.is_null() && fields.iter().any(|f| f.eq_ignore_ascii_case(k)) {
+                *v = json!(MASKED);
+            }
+        }
+    }
+}
+
 /// Is this source kind read through DuckDB (everything readable except csv)?
 fn duck_kind(kind: &str) -> bool {
     #[cfg(feature = "duckdb")]

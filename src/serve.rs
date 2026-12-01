@@ -2553,7 +2553,8 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             match data.instances(&name) {
                 Ok(rows) => {
                     let total = rows.len();
-                    let shown: Vec<_> = rows.into_iter().take(limit).collect();
+                    let mut shown: Vec<_> = rows.into_iter().take(limit).collect();
+                    crate::data::mask_rows(&st.ont, &name, &mut shown);
                     let mut j = json!({ "type": name, "total": total, "rows": shown });
                     if let Some(n) = data.sample_note(&name) {
                         j["from_sample"] = json!(n);

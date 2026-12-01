@@ -597,7 +597,8 @@ pub fn export(ont: &Ontology) -> Graph {
                 b.add(v(LF, "source"), json_lit(&to_json(src)));
             }
             if !t.instances.is_empty() {
-                b.add(v(LF, "instances"), json_lit(&to_json(&t.instances)));
+                // a personal or restricted value in an inline row never leaves (format 4)
+                b.add(v(LF, "instances"), json_lit(&to_json(&t.instances_for_export())));
             }
             if let Some(p) = &t.parent {
                 b.add(v(RDFS, "subClassOf"), iri_o(&ont.iri_type(p)));
