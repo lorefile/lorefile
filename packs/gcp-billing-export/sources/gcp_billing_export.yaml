@@ -3,12 +3,13 @@ kind: bigquery
 description: >
   The Cloud Billing export to BigQuery: Google appends billing lines several
   times a day to tables in a dataset you chose when you switched the export
-  on. The standard usage cost table is gcp_billing_export_v1_<ACCOUNT>; the
-  detailed one, with a row per resource, is gcp_billing_export_resource_v1_<ACCOUNT>,
-  where <ACCOUNT> is the billing account id with dashes as underscores. The
-  export starts on the day it is switched on: there is no history before
-  that. The agent queries it with its own BigQuery connector and access;
-  this ontology never does.
+  on. The standard usage cost table is gcp_billing_export_v1_{{billing_account}};
+  the detailed one, with a row per resource, is
+  gcp_billing_export_resource_v1_{{billing_account}}. The param
+  `billing_account` (ontology.yaml) is the billing account id with dashes as
+  underscores. The export starts on the day it is switched on: there is no
+  history before that. The agent queries it with its own BigQuery connector
+  and access; this ontology never does.
 owner: Finance team
 authority: system_of_record
 sensitivity: internal

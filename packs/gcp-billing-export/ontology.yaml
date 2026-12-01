@@ -1,6 +1,6 @@
 name: gcp-billing-export
 version: 0.1.0
-format: 3
+format: 4
 description: >
   What Google Cloud's billing export to BigQuery means to someone answering
   "what did this cost, and whose cost was it?". The export is a table of
@@ -23,3 +23,16 @@ domains:
   - name: Allocation
     description: A share of a shared cost an agent works out before quoting it.
     types: [GcpCostShare]
+params:
+  billing_account:
+    description: >
+      Your Cloud Billing account id with dashes as underscores (01A2B3_C4D5E6_F7A8B9
+      for 01A2B3-C4D5E6-F7A8B9), as it appears in the export's table names. Fill
+      it here, or in the params of a space that uses this pack.
+    default: "<ACCOUNT>"
+  bigquery_region:
+    description: >
+      The BigQuery region your query jobs run in, lower case (us, eu,
+      europe-west2): the jobs view is read one region at a time. Fill it here,
+      or in the params of a space that uses this pack.
+    default: "<REGION>"

@@ -29,9 +29,8 @@ types:
       service_description:     { type: string, description: "service.description, e.g. BigQuery, Cloud Storage, Compute Engine" }
       sku_id:                  { type: string, description: "sku.id" }
       sku_description:         { type: string, description: "sku.description, e.g. Analysis, Active Logical Storage" }
-      usage_start_time:        { type: datetime, description: "UTC" }
+      usage_start_time:        { type: datetime, description: "UTC; ISO 8601 (2026-11-01T05:00:00Z) when passed to a check, which reads its month in Pacific time (GCP-002)" }
       usage_end_time:          { type: datetime, description: "UTC" }
-      usage_month:             { type: string, description: "Filled in by the agent: YYYYMM of usage_start_time in Pacific time, to compare with invoice_month" }
       project_id:              { type: string, description: "project.id; null for account-level charges (support, some subscriptions, tax)" }
       project_number:          { type: string, description: "project.number" }
       project_name:            { type: string, description: "project.name" }
@@ -63,7 +62,7 @@ types:
       price_tier_start_amount: { type: number, description: "price.tier_start_amount: tiered SKUs change price with volume" }
     source:
       connection: gcp_billing_export
-      table: gcp_billing_export_v1_<ACCOUNT>
+      table: gcp_billing_export_v1_{{billing_account}}
       columns:
         service_id: service.id
         service_description: service.description
@@ -103,7 +102,7 @@ types:
       resource_global_name: { type: string, description: "resource.global_name, e.g. //storage.googleapis.com/projects/_/buckets/<name>" }
     source:
       connection: gcp_billing_export
-      table: gcp_billing_export_resource_v1_<ACCOUNT>
+      table: gcp_billing_export_resource_v1_{{billing_account}}
       columns:
         resource_name: resource.name
         resource_global_name: resource.global_name
@@ -126,7 +125,7 @@ types:
     properties:
       job_id:                { type: string, key: true }
       project_id:            { type: string, description: "The project that ran, and paid for, the job" }
-      user_email:            { type: string, description: "Personal data: a person or a service account" }
+      user_email:            { type: string, sensitivity: personal, description: "Personal data: a person or a service account" }
       creation_time:         { type: datetime, description: "UTC" }
       job_type:              { type: enum, values: [QUERY, LOAD, COPY, EXTRACT] }
       statement_type:        { type: string, description: "SELECT, INSERT, MERGE, SCRIPT, ...; SCRIPT parents repeat their children's bytes" }
@@ -142,7 +141,7 @@ types:
       error_result:          json
     source:
       connection: bigquery_jobs
-      table: "`region-<REGION>`.INFORMATION_SCHEMA.JOBS_BY_PROJECT"
+      table: "`region-{{bigquery_region}}`.INFORMATION_SCHEMA.JOBS_BY_PROJECT"
     owner: data@yourcompany.example
     tags: [gcp, bigquery, costs]
 
