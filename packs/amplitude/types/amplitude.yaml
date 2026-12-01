@@ -55,20 +55,20 @@ types:
       amplitude_id:         integer
       session_id:           { type: integer, description: "Session start in ms since epoch; -1 for none" }
       event_properties:     json
-      user_properties:      { type: json, description: "Personal data may be here" }
+      user_properties:      { type: json, description: "Personal data may be here", sensitivity: personal }
       groups:               { type: json, description: "Accounts the event belongs to, {group_type: value}; empty without the Accounts add-on" }
       group_properties:     json
       platform:             string
       app_version:          string
       country:              string
-      ip_address:           { type: string, description: "Personal data" }
+      ip_address:           { type: string, description: "Personal data", sensitivity: personal }
       is_internal:          { type: boolean, description: "Filled in by the agent by the business's own rule: staff, QA, test accounts, internal IPs" }
     relationships:
       in_project: { to: AmplitudeProject, cardinality: many-to-one }
       for_group:  { to: AmplitudeGroup, cardinality: many-to-many, description: "Through `groups`" }
     source:
       connection: amplitude_export
-      table: "EVENTS_<project_id>"   # TODO verify: the export table's name in your warehouse
+      table: "EVENTS_{{amplitude_project_id}}"   # TODO verify: the export table's name in your warehouse
     owner: product-analytics@yourcompany.example
     tags: [amplitude, events, pii]
 

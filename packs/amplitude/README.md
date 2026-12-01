@@ -8,8 +8,9 @@ Amplitude's MCP server gives an agent charts and query results about product eve
 - **Rules on an event.** Anonymous events count devices; a corrected device clock; staff and QA events are not usage (`amplitude_count_event`).
 - **Rules on a number.** An event property is not a group; internal traffic was left out; charts count on event_time; the counted events are named (warn); days cut in another zone than the project's (info) (`amplitude_quote_count`).
 - **8 rules, two read-out guards, three metrics** (`amplitude_active_units` by user or by account, never added; `amplitude_funnel_conversion`; `amplitude_retention`; all transactional), and a glossary: event_time, server_upload_time, user and event property, insert_id, DAU, WAU, project time zone, Accounts add-on, group property, internal traffic, block and drop filters.
+- **Said as structure, not only in words** (format 4). Each metric is booked on `event_time` in the project's own zone (`time:` reads `AmplitudeProject.time_zone`); the active-units variants carry their units (`users`, `accounts`) and leave Amplitude's own autocapture and session events out (`events:`); "active user", "DAU" and "WAU" lead to `amplitude_active_units`; `ip_address` and `user_properties` are marked personal.
 
-The pack holds no data and never calls Amplitude. Metrics name `query_amplitude_data` on Amplitude's MCP server; raw events are bound to a warehouse export, `EVENTS_<project_id>` (check your table's name).
+The pack holds no data and never calls Amplitude. Metrics name `query_amplitude_data` on Amplitude's MCP server; raw events are bound to a warehouse export, `EVENTS_` plus your project id: set `amplitude_project_id` under `params:` in `ontology.yaml` (and check your table's name).
 
 ## Load both in Claude Desktop
 

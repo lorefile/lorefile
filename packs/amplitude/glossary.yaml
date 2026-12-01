@@ -15,14 +15,14 @@ terms:
     means: AmplitudeEvent
     description: The id Amplitude de-duplicates events on.
   - term: active user
-    means: AmplitudeQuery
-    description: A user who did one of the named events in the period; amplitude_active_units.
+    means: amplitude_active_units
+    description: A user who did one of the named events in the period.
   - term: DAU
-    means: AmplitudeQuery
+    means: amplitude_active_units
     description: Daily active users, in the project's time zone.
   - term: WAU
-    means: AmplitudeQuery
-    description: Weekly active users.
+    means: amplitude_active_units
+    description: Weekly active users, in the project's time zone.
   - term: project time zone
     means: AmplitudeProject
     description: The zone Amplitude's charts cut days in; exports stay UTC.

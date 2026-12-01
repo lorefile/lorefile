@@ -8,29 +8,40 @@ metrics:
       Users count people after sign-in and devices before; accounts need the
       Accounts add-on.
     variants:
-      - when: unit == "user"
+      - name: users
+        when: unit == "user"
         description: Uniques by user (Amplitude's merge of user_id and device_id).
         source:
           connection: amplitude
           tool: query_amplitude_data
           params: { events: "<the named events>", metric: uniques, interval: week, segment: "<internal traffic excluded>" }
           measure: uniques per interval
+        unit: users
         basis: transactional
-      - when: unit == "group"
+      - name: accounts
+        when: unit == "group"
         description: Uniques by group type (accounts), with the Accounts add-on.
         source:
           connection: amplitude
           tool: query_amplitude_data
           params: { events: "<the named events>", metric: uniques, group_by_type: "<group type>", interval: week, segment: "<internal traffic excluded>" }
           measure: unique groups per interval
+        unit: accounts
         basis: transactional
     grain: day, week or month in the project's time zone
+    time: { field: event_time, of: AmplitudeEvent, zone: AmplitudeProject.time_zone }
+    events:
+      # The business names the events that count (AMP-014); Amplitude's own
+      # autocapture and session events never do.
+      exclude: ["[Amplitude] *", session_start, session_end]   # TODO verify: the names your SDKs send
     owner: product-analytics@yourcompany.example
     caveats: >
       Which events count is a definition someone decides and writes down
-      (AMP-014). Users before sign-in are devices (AMP-001). An account counted
-      by an event property is not a group count (AMP-010). Weeks start on the
-      project's setting. Users and accounts are different units: never added.
+      (AMP-014); the events the SDK sends by itself never do (`events`).
+      Users before sign-in are devices (AMP-001). An account counted by an
+      event property is not a group count (AMP-010). Weeks start on the
+      project's setting. Users and accounts are different units (each
+      variant's `unit`): never added.
     tags: [amplitude, usage]
 
   - metric: amplitude_funnel_conversion
@@ -44,6 +55,7 @@ metrics:
       params: { funnel: ["<step 1>", "<step 2>"], conversion_window: "<days>", counted_by: user, segment: "<internal traffic excluded>" }
       measure: units completing the last step / units entering the first, in the window
     grain: cohort of the first step's day, project time zone
+    time: { field: event_time, of: AmplitudeEvent, zone: AmplitudeProject.time_zone }
     basis: transactional
     owner: product-analytics@yourcompany.example
     caveats: >
@@ -63,6 +75,7 @@ metrics:
       params: { retention: { start_event: "<event>", return_event: "<event>" }, interval: week, segment: "<internal traffic excluded>" }
       measure: returning units in period N / starting units, per starting cohort
     grain: starting cohort x later period, project time zone
+    time: { field: event_time, of: AmplitudeEvent, zone: AmplitudeProject.time_zone }
     basis: transactional
     owner: product-analytics@yourcompany.example
     caveats: Anonymous users who sign in on another device look like churn and a new user. Say the start and return events.
