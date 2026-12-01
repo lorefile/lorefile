@@ -27,23 +27,58 @@ pub struct Override {
     pub base: String,
 }
 
-/// The values `params:` gives: a scalar is a value; a mapping declares the param (`description`,
-/// `values`, `default`), and its `default` is the value until a space using it fills one.
+/// Whether a `params:` value may be written into the files it fills. A value is spliced into each
+/// file's text before the YAML is parsed, so one that could close a quoted string (`xx" || true`),
+/// start a new key or list item, or hide a `{{…}}` would change what the files define, not just a
+/// value in them, and `validate` would see nothing. Refused: a newline or carriage return, a
+/// double or single quote, `#`, `{{` or `}}`, a backslash, `: ` (a colon before whitespace) or a
+/// trailing colon, and a value that starts with whitespace or one of `- [ ] { } * & ! | > % @ \``.
+/// Everything else (letters, digits, spaces, `. , _ / + ( ) < > = ;`) is a value.
+pub fn param_value_ok(v: &str) -> Result<(), String> {
+    let inside = ['\n', '\r', '"', '\'', '#', '\\'].iter().any(|c| v.contains(*c)) || v.contains("{{") || v.contains("}}") || v.contains(": ") || v.contains(":\t") || v.ends_with(':');
+    let start = v.chars().next().map(|c| c.is_whitespace() || "-[]{}*&!|>%@`".contains(c)).unwrap_or(false);
+    if inside || start {
+        return Err("a value may not contain a quote, `#`, `{{`, a newline or `: `, or start with `-`, `[`, `{`, `*`, `&`, `!`, `|`, `>`, `%`, `@` or a backtick, because it is written into the files it fills".into());
+    }
+    Ok(())
+}
+
+/// Why a param's value is refused, said with the param's name and the value (one line, cut
+/// short), or `None` when the value is fine.
+pub fn param_problem(name: &str, v: &str) -> Option<String> {
+    let why = param_value_ok(v).err()?;
+    let mut shown: String = v.chars().take(60).map(|c| match c { '\n' => "\\n".to_string(), '\r' => "\\r".to_string(), '\t' => "\\t".to_string(), c => c.to_string() }).collect();
+    if v.chars().count() > 60 {
+        shown.push('…');
+    }
+    Some(format!("param `{}` holds `{}`: {}", name, shown, why))
+}
+
+/// The value one `params:` entry gives: a scalar is a value; a mapping declares the param
+/// (`description`, `values`, `default`), and its `default` is the value until a space using it
+/// fills one.
+fn param_value(v: &Yaml) -> Option<String> {
+    let val = match v {
+        Yaml::Mapping(mm) => mm.get(Yaml::String("value".into())).or_else(|| mm.get(Yaml::String("default".into()))).cloned(),
+        other => Some(other.clone()),
+    }?;
+    Some(crate::ontology::yaml_words(&val))
+}
+
+/// The values `params:` gives, each one that `param_value_ok` allows; a refused value fills
+/// nothing, and `param_problems` says why.
 pub fn param_values(m: &Manifest) -> IndexMap<String, String> {
-    m.params
-        .iter()
-        .filter_map(|(k, v)| {
-            let val = match v {
-                Yaml::Mapping(mm) => mm.get(Yaml::String("value".into())).or_else(|| mm.get(Yaml::String("default".into()))).cloned(),
-                other => Some(other.clone()),
-            }?;
-            Some((k.clone(), crate::ontology::yaml_words(&val)))
-        })
-        .collect()
+    m.params.iter().filter_map(|(k, v)| param_value(v).filter(|x| param_value_ok(x).is_ok()).map(|x| (k.clone(), x))).collect()
+}
+
+/// The `params:` values a manifest gives that may not be written into the files, each said.
+pub fn param_problems(m: &Manifest) -> Vec<String> {
+    m.params.iter().filter_map(|(k, v)| param_value(v).and_then(|x| param_problem(k, &x))).collect()
 }
 
 /// `text` with each `{{name}}` of a known param replaced by its value. Other `{{…}}` (a function's
-/// inputs, a guardrail's SQL) are left as they are.
+/// inputs, a guardrail's SQL) are left as they are, and so is a `{{name}}` whose value
+/// `param_value_ok` refuses, however it got here.
 pub fn fill(text: &str, values: &IndexMap<String, String>) -> String {
     if values.is_empty() || !text.contains("{{") {
         return text.to_string();
@@ -57,8 +92,8 @@ pub fn fill(text: &str, values: &IndexMap<String, String>) -> String {
             Some(j) => {
                 let name = after[..j].trim();
                 match values.get(name) {
-                    Some(v) => out.push_str(v),
-                    None => {
+                    Some(v) if param_value_ok(v).is_ok() => out.push_str(v),
+                    _ => {
                         out.push_str("{{");
                         out.push_str(&after[..j]);
                         out.push_str("}}");
@@ -278,14 +313,68 @@ fn s(v: &Yaml) -> Option<String> {
     v.as_str().map(|x| x.to_string())
 }
 
+fn key(k: &str) -> Yaml {
+    Yaml::String(k.into())
+}
+
 fn set(m: &mut Mapping, k: &str, v: String) {
     m.insert(Yaml::String(k.into()), Yaml::String(v));
+}
+
+/// An action's `does:` with each function it names renamed, in each form it is written: a name,
+/// `{ function, when, with }`, or a list of them. Its `when` reads the action's inputs, which keep
+/// their names, so it stays as written.
+fn rename_does(v: &mut Yaml, r: &Renames) {
+    match v {
+        Yaml::String(f) => {
+            if let Some(new) = r.named.get(f.trim()) {
+                *f = new.clone();
+            }
+        }
+        Yaml::Mapping(m) => {
+            if let Some(f) = m.get(key("function")).and_then(s) {
+                if let Some(new) = r.named.get(f.trim()) {
+                    set(m, "function", new.clone());
+                }
+            }
+        }
+        Yaml::Sequence(l) => l.iter_mut().for_each(|x| rename_does(x, r)),
+        _ => {}
+    }
+}
+
+/// A metric's (or one variant's) structure with the names it reads renamed: `time.of` is an
+/// entity, `time.zone` may be a row's own `Entity.field`, and `derived.from` names metrics, each
+/// with its `[variant]` as written. A link name quoted inside a rule's `rows(x, "Type.link")` is
+/// text to `rename_idents`, and stays as the base writes it.
+fn rename_metric_structure(m: &mut Mapping, r: &Renames) {
+    if let Some(Yaml::Mapping(t)) = m.get_mut(key("time")) {
+        if let Some(of) = t.get(key("of")).and_then(s) {
+            set(t, "of", r.ty(of.trim()));
+        }
+        if let Some(z) = t.get(key("zone")).and_then(s) {
+            if z.contains('.') && !z.contains("{{") {
+                set(t, "zone", r.link(z.trim()));
+            }
+        }
+    }
+    if let Some(Yaml::Mapping(d)) = m.get_mut(key("derived")) {
+        if let Some(Yaml::Sequence(from)) = d.get_mut(key("from")) {
+            for f in from.iter_mut() {
+                if let Some(x) = s(f) {
+                    let (name, variant) = x.find('[').map(|i| x.split_at(i)).unwrap_or((x.as_str(), ""));
+                    if let Some(new) = r.named.get(name.trim()) {
+                        *f = Yaml::String(format!("{}{}", new, variant));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// One used file's value with every name the prefix renames renamed.
 fn rename_value(v: &mut Yaml, r: &Renames, types_fields: &IndexMap<String, Vec<String>>) {
     let Some(root) = v.as_mapping_mut() else { return };
-    let key = |k: &str| Yaml::String(k.into());
     // a list file or a single item
     let lists = ["types", "relationships", "constraints", "actions", "metrics", "functions", "terms", "domains"];
     let mut items: Vec<&mut Mapping> = Vec::new();
@@ -374,11 +463,17 @@ fn rename_value(v: &mut Yaml, r: &Renames, types_fields: &IndexMap<String, Vec<S
                     }
                 }
             }
-            if let Some(Yaml::String(f)) = m.get(key("does")).cloned() {
-                set(m, "does", r.named.get(&f).cloned().unwrap_or(f));
+            if let Some(does) = m.get_mut(key("does")) {
+                rename_does(does, r);
             }
         } else if let Some(n) = m.get(key("metric")).and_then(s) {
             set(m, "metric", r.named.get(&n).cloned().unwrap_or(n));
+            rename_metric_structure(m, r);
+            if let Some(Yaml::Sequence(vs)) = m.get_mut(key("variants")) {
+                for v in vs.iter_mut().filter_map(|v| v.as_mapping_mut()) {
+                    rename_metric_structure(v, r);
+                }
+            }
         } else if let Some(n) = m.get(key("function")).and_then(s) {
             set(m, "function", r.named.get(&n).cloned().unwrap_or(n));
             for io in ["inputs", "outputs"] {
@@ -390,7 +485,14 @@ fn rename_value(v: &mut Yaml, r: &Renames, types_fields: &IndexMap<String, Vec<S
                     }
                 }
             }
-            if let Some(Yaml::Mapping(w)) = m.get_mut(key("writes_back")) {
+            // what it writes back: one `{ entity }` or a list of them
+            let mut backs: Vec<&mut Mapping> = Vec::new();
+            match m.get_mut(key("writes_back")) {
+                Some(Yaml::Mapping(w)) => backs.push(w),
+                Some(Yaml::Sequence(ws)) => backs.extend(ws.iter_mut().filter_map(|w| w.as_mapping_mut())),
+                _ => {}
+            }
+            for w in backs {
                 if let Some(e) = w.get(key("entity")).and_then(s) {
                     set(w, "entity", r.ty(&e));
                 }
@@ -463,6 +565,10 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
         }
         // the base's own params are its defaults; this space's values win
         let base_manifest: Option<Manifest> = files.iter().find(|(r, _)| r == "ontology.yaml").and_then(|(_, t)| serde_yaml::from_str(t).ok());
+        // a default the base writes is written into its files too, so it is held to the same check
+        for p in base_manifest.as_ref().map(param_problems).unwrap_or_default() {
+            raw.problems.push(format!("{} › ontology.yaml: {}", label, p));
+        }
         let mut vals = base_manifest.as_ref().map(param_values).unwrap_or_default();
         for (k, v) in &values {
             vals.insert(k.clone(), v.clone());
@@ -684,6 +790,10 @@ pub fn new_space(folder: &Path, name: &str, from: &str, params: &[String]) -> Re
         let (k, v) = (k.trim(), v.trim());
         if !declared.is_empty() && !declared.contains_key(k) {
             return Err(format!("`{}` declares no param `{}` (it declares {})", from, k, declared.keys().cloned().collect::<Vec<_>>().join(", ")));
+        }
+        // the value is written into the base's files when the space loads: refused before anything is written
+        if let Some(p) = param_problem(k, v) {
+            return Err(p);
         }
         filled.insert(k.to_string(), Yaml::String(v.to_string()));
     }
