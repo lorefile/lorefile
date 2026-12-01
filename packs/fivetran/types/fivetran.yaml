@@ -1,0 +1,164 @@
+types:
+  - type: FivetranConnection
+    description: >
+      One pipeline: one source account (a Shopify store, an ad account, a
+      database) into one destination schema. Fivetran now calls the source
+      type a connector (Shopify) and each pipeline built from it a connection;
+      its REST API moved from /connectors to /connections in 2025. For app
+      sources, the connection's name is its destination schema, chosen once:
+      two stores are two connections, two schemas. sync_frequency is minutes
+      between syncs, so a copy can be that far behind the source. The sync
+      and setup states (scheduled, syncing, paused, rescheduled; connected,
+      incomplete, broken) come from the REST API
+      (GET /v1/connections/{id}), not from the Platform Connector table.
+    domain: Connections
+    properties:
+      connection_id:        { type: string, key: true }
+      connection_name:      { type: string, description: "For app connectors, the destination schema name" }
+      connector_type_id:    { type: string, description: "The source type: shopify, facebook_ads, google_ads, ..." }
+      group_id:             { type: string, description: "The destination it loads (FivetranDestination.destination_id)" }
+      paused:               boolean
+      sync_frequency:       { type: integer, description: "Minutes between syncs" }
+      schedule_type:        { type: enum, values: [auto, manual], description: "From the REST API" }
+      setup_state:          { type: enum, values: [connected, incomplete, broken], description: "From the REST API" }
+      sync_state:           { type: enum, values: [scheduled, syncing, paused, rescheduled], description: "From the REST API: status.sync_state" }
+      is_historical_sync:   { type: boolean, description: "True while the first (free) sync is running" }
+      succeeded_at:         { type: datetime, description: "Last successful sync, from the REST API" }
+      hours_since_success:  { type: number, description: "Filled in by the agent: hours from succeeded_at to now" }
+      signed_up:            datetime
+    relationships:
+      loads_into: { to: FivetranDestination, cardinality: many-to-one }
+    source:
+      connection: fivetran_metadata
+      table: connection
+    owner: data@yourcompany.example
+    tags: [fivetran, connections]
+
+  - type: FivetranDestination
+    description: >
+      The warehouse a group of connections loads (Fivetran's API calls it a
+      group). MAR is counted separately per destination: the same Shopify
+      store loaded into two destinations is billed twice.
+    domain: Connections
+    properties:
+      destination_id: { type: string, key: true, description: "Also the group_id connections name" }
+      name:           string
+      region:         string
+      created_at:     datetime
+    source:
+      connection: fivetran_metadata
+      table: destination
+    owner: data@yourcompany.example
+    tags: [fivetran, connections]
+
+  - type: FivetranIncrementalMar
+    description: >
+      One table's new monthly active rows on one day, from the Platform
+      Connector's INCREMENTAL_MAR. MAR counts each primary key once per UTC
+      calendar month, per destination, connection and table, the first time
+      it is inserted, updated or deleted that month (deletes are paid since
+      2026). incremental_rows is how many keys were new to the month that day,
+      so a month's MAR is the sum over its days. free_type says whether those
+      rows are billed: PAID is; INITIAL_SYNC (the first sync of a connection
+      or table), FREE_RESYNC (re-synced rows that did not change), trials and
+      promotions are not. Since 2025 each connection is priced on its own MAR
+      by volume tiers, with a minimum per connection since 2026; the money is
+      on Fivetran's invoice, not in this table. Rows are keyed by connection
+      name; the old connector id column is gone.
+    domain: Usage
+    properties:
+      mar_key:          { type: string, key: true, description: "Made by the agent: connection_name|schema_name|table_name|measured_date|free_type|sync_type" }
+      destination_id:   string
+      connection_name:  { type: string, description: "Joins CONNECTION.connection_name" }
+      schema_name:      string
+      table_name:       string
+      measured_date:    { type: date, description: "The UTC day the rows became active" }
+      sync_type:        { type: enum, values: [HISTORICAL, INCREMENTAL, UNKNOWN] }
+      free_type:        { type: enum, values: [PAID, INITIAL_SYNC, FREE_RESYNC, CONNECTOR_TRIAL, ACCOUNT_TRIAL, TABLE_TRIAL, NON_CBP_ACCOUNT, PROMOTION, SYSTEM, PRIVATE_PREVIEW, FREE_DBT, FREE_PLAN, CAP_PROMOTION, LDP_LIMITED_RESYNC, REFUND, TRANSFORMATION_TRIAL, ACTIVATION_TRIAL, FREE_ACTIVATION] }
+      incremental_rows: { type: integer, description: "Primary keys new to the month on that day" }
+      updated_at:       datetime
+    relationships:
+      for_connection: { to: FivetranConnection, cardinality: many-to-one, description: "By connection_name, not by id" }
+    source:
+      connection: fivetran_metadata
+      table: incremental_mar
+    owner: data@yourcompany.example
+    tags: [fivetran, usage]
+
+  - type: FivetranShopifyOrder
+    description: >
+      A Shopify order as Fivetran copies it: the `order` table of the
+      connection's schema (<schema>.order; quote the name, `order` is a SQL
+      word). It is the same order as the Shopify pack's Order, a sync behind:
+      Shopify is the record. Its tags are not on this row: Fivetran splits
+      them into <schema>.order_tag, one row per tag, so leaving out orders
+      with a tag is an anti-join, and joining the tags in with a plain JOIN
+      repeats an order once per tag. A row deleted in Shopify stays, with
+      _fivetran_deleted true. Fivetran has two Shopify schemas (legacy and
+      GraphQL, the default for accounts made since August 2025); column names
+      differ between them for money fields.
+    domain: Shopify copy
+    properties:
+      id:                 { type: string, key: true, description: "Shopify's numeric order id" }
+      name:               { type: string, description: "#1001" }
+      created_at:         datetime
+      processed_at:       { type: datetime, description: "The date Shopify's reports use; the copy keeps it in UTC" }
+      cancelled_at:       datetime
+      test:               boolean
+      financial_status:   string
+      currency:           string
+      total_price:        { type: number, description: "Shop currency" }   # TODO verify: the money column names in the GraphQL schema
+      source_name:        string
+      customer_id:        string
+      tag_values:         { type: json, description: "Filled in by the agent: the `value` of every order_tag row for this order, e.g. [\"vip\", \"wholesale\"]; [] when it has none" }
+      _fivetran_deleted:  { type: boolean, description: "True when the order was deleted in Shopify" }
+      _fivetran_synced:   { type: datetime, description: "When Fivetran last wrote this row" }
+    relationships:
+      tagged:  { to: FivetranShopifyOrderTag, cardinality: one-to-many }
+    source:
+      connection: fivetran_warehouse
+      table: "<schema>.order"
+    owner: data@yourcompany.example
+    tags: [fivetran, shopify, copy]
+
+  - type: FivetranShopifyOrderTag
+    description: >
+      One tag on one Shopify order, from <schema>.order_tag: the order, the
+      tag's position and its text. An order with three tags has three rows,
+      so filter orders with EXISTS or NOT EXISTS on this table, never a JOIN,
+      which repeats each order once per tag. Compare tags case-insensitively
+      and trimmed: Shopify keeps what staff typed.
+    domain: Shopify copy
+    properties:
+      order_tag_key:    { type: string, key: true, description: "Made by the agent: order_id|index (the table's key is the pair)" }
+      order_id:         string
+      index:            { type: integer, description: "The tag's position on the order" }
+      value:            { type: string, description: "The tag as typed in Shopify" }
+      _fivetran_synced: datetime
+    relationships:
+      on_order: { to: FivetranShopifyOrder, cardinality: many-to-one }
+    source:
+      connection: fivetran_warehouse
+      table: "<schema>.order_tag"
+    owner: data@yourcompany.example
+    tags: [fivetran, shopify, copy]
+
+  - type: FivetranShopifyTagRule
+    description: >
+      The order tags this business leaves out of revenue and order counts
+      (wholesale, staff, replacement, test), with who decided it. One row,
+      passed to fivetran_count_shopify_order by its key. Empty means nothing
+      is left out. The same decision belongs in the Airbyte pack's
+      AirbyteShopifyTagRule when both tools are in use, until spaces can share
+      a setting.
+    domain: Shopify copy
+    properties:
+      rule_id:       { type: string, key: true, description: "default" }
+      excluded_tags: { type: json, description: "Tags whose orders are left out, compared case-insensitively, e.g. [\"wholesale\"]. Each is read as a regular expression: escape . + ( ) in a tag" }
+      decided_by:    { type: string, description: "Who decided which tags are left out" }
+      decided_on:    date
+      decided_in:    { type: string, description: "Where: a document, an email thread, a meeting" }
+    instances:
+      - { rule_id: default, excluded_tags: [], decided_by: null, decided_on: null, decided_in: null }
+    owner: data@yourcompany.example
+    tags: [fivetran, shopify, settings]

@@ -1,0 +1,17 @@
+connection: fivetran_warehouse
+kind: bigquery
+description: >
+  The warehouse Fivetran loads, BigQuery here (Snowflake, Redshift and
+  Databricks work the same; change `kind` and the settings). Each connection
+  lands in one schema (a dataset, in BigQuery), named once when the
+  connection is set up and never changed: shopify, shopify_store2,
+  facebook_ads. Every table carries _fivetran_synced (when Fivetran last
+  wrote the row) and, unless history mode is on, _fivetran_deleted (true
+  when the row was deleted at the source). A copy: the source system is the
+  record, and the copy is up to one sync interval behind it. The agent
+  queries it with its own warehouse connector.
+owner: Data platform team
+authority: copy
+sensitivity: personal
+retention: until deleted in the warehouse; Fivetran keeps deleted source rows, flagged
+project: ${WAREHOUSE_PROJECT}

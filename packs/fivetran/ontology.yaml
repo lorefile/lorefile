@@ -1,0 +1,24 @@
+name: fivetran
+version: 0.1.0
+format: 3
+description: >
+  What Fivetran's copies of other systems mean, and what Fivetran bills for.
+  Fivetran loads each connection (one Shopify store, one ad account) into its
+  own schema in your warehouse and bills by monthly active rows (MAR). This
+  pack says what the copies are (a copy, up to a sync behind; deleted source
+  rows kept and flagged with _fivetran_deleted; Shopify's order tags split
+  into a table of their own, one row per tag), what MAR counts (distinct
+  primary keys changed per table per UTC month, initial syncs free) and how
+  to read it from the Platform Connector. Every entity starts with Fivetran,
+  so the pack loads beside the Shopify pack (the system of record for the
+  same orders) and the Airbyte pack (the same orders, another shape).
+domains:
+  - name: Connections
+    description: The pipelines Fivetran runs, where they land, and how fresh they are.
+    types: [FivetranConnection, FivetranDestination]
+  - name: Usage
+    description: Monthly active rows, the thing Fivetran bills.
+    types: [FivetranIncrementalMar]
+  - name: Shopify copy
+    description: Shopify orders as Fivetran lands them, and the rule for leaving tagged orders out.
+    types: [FivetranShopifyOrder, FivetranShopifyOrderTag, FivetranShopifyTagRule]

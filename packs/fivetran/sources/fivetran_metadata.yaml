@@ -1,0 +1,16 @@
+connection: fivetran_metadata
+kind: bigquery
+description: >
+  Fivetran's Platform Connector: Fivetran's own records about your account,
+  loaded into a schema in the same warehouse (fivetran_metadata, called
+  fivetran_log in older set-ups). INCREMENTAL_MAR holds the MAR per table per
+  day; CONNECTION and DESTINATION list the pipelines; LOG holds sync events.
+  The Platform Connector itself is free. Connection ids replaced connector
+  ids in March 2025; older connections may still show the old tables and
+  columns.
+owner: Data platform team
+authority: system_of_record
+sensitivity: internal
+retention: as the warehouse keeps it
+project: ${WAREHOUSE_PROJECT}
+dataset: fivetran_metadata

@@ -1,0 +1,10 @@
+action: fivetran_count_paid_mar
+description: >
+  A read-out guard, not a write. Call it before counting an INCREMENTAL_MAR
+  row as billed usage. It blocks free rows and explains paid rows from a
+  re-sync.
+inputs:
+  mar: FivetranIncrementalMar
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, usage]
