@@ -893,3 +893,159 @@ fn item10_forbidden_fields_and_field_sensitivity() {
     sp.write("types/thread.yaml", "type: EmailPointer\ndescription: A pointer.\nforbidden: [subject]\nproperties:\n  thread_id: { type: string, key: true, description: The id. }\n  subject: { type: string, description: Oops. }\n");
     assert!(coded(&diags(&sp.0), "E034").iter().any(|m| m.contains("EmailPointer.subject")));
 }
+
+// ---------------- item 9: optional, either-or and value inputs ----------------
+
+/// A made-up decisions desk: a decision comes from an email, a chat thread or a call note; a
+/// proof client is optional; a deal moves to a stage named by value.
+fn desk(format: &str) -> Space {
+    Space::new(
+        "inputs",
+        &[
+            ("ontology.yaml", &format!("name: desk\nversion: 0.1.0\n{}", format)),
+            ("types/email.yaml", "type: EmailThread\ndescription: An email thread.\nproperties:\n  thread_id: { type: string, key: true, description: The id. }\n  from_domain: { type: string, description: The sender's domain. }\ninstances:\n  - { thread_id: T-1, from_domain: client.example }\n  - { thread_id: T-2, from_domain: spam.example }\n"),
+            ("types/chat.yaml", "type: ChatThread\ndescription: A chat thread.\nproperties:\n  thread_ts: { type: string, key: true, description: The id. }\n  archived: { type: boolean, description: Archived. }\ninstances:\n  - { thread_ts: C-1, archived: true }\n"),
+            ("types/call.yaml", "type: CallNote\ndescription: Notes from a call.\nproperties:\n  note_id: { type: string, key: true, description: The id. }\n  recorded: { type: boolean, description: Whether the call was recorded with consent. }\n"),
+            ("types/client.yaml", "type: Client\ndescription: A client.\nproperties:\n  client_id: { type: string, key: true, description: The id. }\n  consented: { type: boolean, description: Agreed to be named. }\n  anonymised: { type: boolean, description: Named only anonymously. }\n"),
+            ("types/deal.yaml", "type: Deal\ndescription: A deal.\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\n"),
+            (
+                "constraints/desk.yaml",
+                "constraints:\n  - { id: EM-001, name: Not from a spam domain, applies_to: EmailThread, rule: 'email_thread.from_domain != \"spam.example\"', severity: block, rationale: Spam is no decision. }\n  - { id: CH-001, name: An archived thread is history, applies_to: ChatThread, rule: chat_thread.archived != true, severity: warn, rationale: Someone may have changed their mind since. }\n  - { id: CA-001, name: A call note was recorded with consent, applies_to: CallNote, rule: call_note.recorded == true, severity: block, rationale: No consent means no record. }\n  - { id: CL-001, name: A named client agreed, applies_to: Client, rule: client.consented == true, severity: block, rationale: Only clients who agreed are named. }\n  - { id: CD-001, name: A proof client is anonymised, applies_to: capture_decision, rule: proof_client == null || proof_client.anonymised == true, severity: warn, rationale: Proof is shared outside. }\n  - { id: MD-001, name: A win has an amount, applies_to: move_deal, rule: 'target_stage != \"won\" || (amount != null && amount > 0)', severity: block, rationale: A win with no amount books nothing. }\n",
+            ),
+            ("actions/capture.yaml", "action: capture_decision\ndescription: Save a decision and where it was made.\ninputs:\n  source: EmailThread | ChatThread | CallNote\n  proof_client: Client?\n  decided_on: date\n"),
+            ("actions/move.yaml", "action: move_deal\ndescription: Move a deal to a stage.\ninputs:\n  deal: Deal\n  target_stage: enum[open, won, lost]\n  amount: { type: number, optional: true }\n"),
+        ],
+    )
+}
+
+fn check_err(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).arg("check").args(args).args(["--json", "--no-examples", "--dir"]).arg(dir).output().unwrap();
+    assert!(!out.status.success(), "{:?} should be refused: {}", args, String::from_utf8_lossy(&out.stdout));
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
+#[test]
+fn item9_an_either_or_input_is_read_as_the_entity_its_key_or_row_names() {
+    let sp = desk("format: 4\n");
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty() && coded(&ds, "W118").is_empty(), "{:?}", ds);
+    // a key only EmailThread's rows have: its rules run, the others' do not apply
+    let (v, rs, notes) = check(&sp.0, "capture_decision", &["source=T-2", "decided_on=2026-11-20"]);
+    assert_eq!(v, "fail", "{:?} {:?}", rs, notes);
+    assert!(outcome(&rs, "EM-001").map(|o| !o.1).unwrap_or(false), "{:?}", rs);
+    assert!(outcome(&rs, "CH-001").is_none() && outcome(&rs, "CA-001").is_none(), "{:?}", rs);
+    assert!(notes.iter().any(|n| n.contains("`source` was read as an EmailThread")), "{:?}", notes);
+    assert!(notes.iter().any(|n| n.starts_with("CA-001") && n.contains("`source` is an EmailThread") && n.contains("does not apply")), "{:?}", notes);
+    // a row whose fields only CallNote declares
+    let (v, rs, _) = check(&sp.0, "capture_decision", &["source={\"note_id\":\"N-1\",\"recorded\":false}", "decided_on=2026-11-20"]);
+    assert_eq!(v, "fail");
+    assert!(outcome(&rs, "CA-001").map(|o| !o.1).unwrap_or(false), "{:?}", rs);
+    assert!(outcome(&rs, "EM-001").is_none(), "{:?}", rs);
+    // a row any of them could be: say which, and `--kind` does
+    let e = check_err(&sp.0, &["capture_decision", "source={}", "decided_on=2026-11-20"]);
+    assert!(e.contains("say which with `kinds"), "{}", e);
+    let (v, rs, _) = check(&sp.0, "capture_decision", &["source=C-1", "decided_on=2026-11-20", "--kind", "source=ChatThread"]);
+    assert_eq!(v, "warn", "{:?}", rs);
+    assert!(outcome(&rs, "CH-001").map(|o| !o.1).unwrap_or(false), "{:?}", rs);
+    let e = check_err(&sp.0, &["capture_decision", "source=C-1", "decided_on=2026-11-20", "--kind", "source=Client"]);
+    assert!(e.contains("Client is none of them"), "{}", e);
+}
+
+#[test]
+fn item9_an_optional_input_left_out_reads_null_and_its_rules_do_not_apply() {
+    let sp = desk("format: 4\n");
+    let (v, rs, notes) = check(&sp.0, "capture_decision", &["source=T-1", "decided_on=2026-11-20"]);
+    assert_eq!(v, "pass", "{:?} {:?}", rs, notes);
+    assert!(outcome(&rs, "CL-001").is_none(), "{:?}", rs);
+    assert!(outcome(&rs, "CD-001").map(|o| o.1 && o.2.is_none()).unwrap_or(false), "{:?}", rs);
+    assert!(notes.iter().any(|n| n.contains("`proof_client` (a Client, optional) was not given")), "{:?}", notes);
+    // given, its entity's rules run and the action's rule reads it
+    let (v, rs, _) = check(&sp.0, "capture_decision", &["source=T-1", "decided_on=2026-11-20", "proof_client={\"client_id\":\"K-1\",\"consented\":false,\"anonymised\":false}"]);
+    assert_eq!(v, "fail");
+    assert!(outcome(&rs, "CL-001").map(|o| !o.1).unwrap_or(false), "{:?}", rs);
+    assert!(outcome(&rs, "CD-001").map(|o| !o.1).unwrap_or(false), "{:?}", rs);
+    // a required one left out is still refused
+    let e = check_err(&sp.0, &["capture_decision", "decided_on=2026-11-20"]);
+    assert!(e.contains("missing input `source`"), "{}", e);
+}
+
+#[test]
+fn item9_a_value_input_is_checked_and_read_as_it_is() {
+    let sp = desk("format: 4\n");
+    let (v, rs, _) = check(&sp.0, "move_deal", &["deal={\"deal_id\":\"D-1\"}", "target_stage=won"]);
+    assert_eq!(v, "fail", "{:?}", rs);
+    assert!(outcome(&rs, "MD-001").map(|o| !o.1 && o.2.is_none()).unwrap_or(false), "{:?}", rs);
+    let (v, _, _) = check(&sp.0, "move_deal", &["deal={\"deal_id\":\"D-1\"}", "target_stage=Won", "amount=1200"]);
+    assert_eq!(v, "pass");
+    let (v, _, _) = check(&sp.0, "move_deal", &["deal={\"deal_id\":\"D-1\"}", "target_stage=open"]);
+    assert_eq!(v, "pass");
+    let e = check_err(&sp.0, &["move_deal", "deal={\"deal_id\":\"D-1\"}", "target_stage=wonn"]);
+    assert!(e.contains("takes one of open, won, lost"), "{}", e);
+    let e = check_err(&sp.0, &["capture_decision", "source=T-1", "decided_on=2026-13-45"]);
+    assert!(e.contains("takes a date"), "{}", e);
+    let e = check_err(&sp.0, &["move_deal", "deal={\"deal_id\":\"D-1\"}", "target_stage=won", "amount=lots"]);
+    assert!(e.contains("takes a number"), "{}", e);
+    // describe says what each input takes, and how to pass it
+    let d = cli(&sp.0, &["describe", "move_deal"]);
+    assert_eq!(d["inputs"]["amount"], "number?", "{}", d);
+    assert_eq!(d["input_kinds"]["target_stage"]["values"], json!(["open", "won", "lost"]), "{}", d);
+    assert!(d["how_to_validate"].as_str().unwrap().contains("<one of open | won | lost>"), "{}", d);
+    let c = cli(&sp.0, &["describe", "capture_decision"]);
+    assert_eq!(c["input_kinds"]["source"]["entities"].as_array().map(|a| a.len()), Some(3), "{}", c);
+    assert!(c["how_to_validate"].as_str().unwrap().contains("kinds="), "{}", c);
+    // the check plan says when each alternative's rules run
+    let plan = cli(&sp.0, &["describe", "CA-001"]);
+    assert!(plan.to_string().contains("when `source` is a CallNote"), "{}", plan);
+}
+
+#[test]
+fn item9_validate_says_what_an_input_cant_take_and_needs_format_4() {
+    let sp = desk("format: 4\n");
+    sp.write("actions/bad.yaml", "action: bad_inputs\ndescription: Wrong on purpose.\ninputs:\n  stage: enum\n  mixed: string | Client\n  text: text\n  src: EmailThread | ChatThread\n  client: Client\neffects:\n  - create: { relationship: about, from: src, to: client }\n");
+    sp.write("types/email.yaml", &sp.read("types/email.yaml").replace("instances:", "relationships:\n  about: { to: Client, cardinality: many-to-one, description: The client it is about. }\ninstances:"));
+    let ds = diags(&sp.0);
+    let e5 = coded(&ds, "E005");
+    assert!(e5.iter().any(|m| m.contains("`stage`") && m.contains("enum[open, won, lost]")), "{:?}", e5);
+    assert!(e5.iter().any(|m| m.contains("`mixed`") && m.contains("takes entities only")), "{:?}", e5);
+    assert!(e5.iter().any(|m| m.contains("`text`") && m.contains("a value input takes string")), "{:?}", e5);
+    let e7 = coded(&ds, "E007");
+    assert!(e7.iter().any(|m| m.contains("`src`") && m.contains("one entity each")), "{:?}", e7);
+    // the new spellings without `format: 4`
+    let old = desk("format: 3\n");
+    let w = coded(&diags(&old.0), "W118");
+    assert!(w.iter().any(|m| m.contains("an optional, either-or or value input")), "{:?}", w);
+}
+
+#[test]
+fn item9_add_action_takes_the_new_spellings() {
+    let sp = desk("format: 4\n");
+    let r = mcp(&sp.0, true, &[("propose_patch", json!({"op": "add_action", "action": "log_call", "inputs": {"source": "EmailThread | CallNote", "client": "client?", "outcome": "enum[kept, lost]", "on": "date"}, "reason": "test"}))]);
+    let t = text(&r[0]);
+    let path = sp.0.join("actions/log_call.yaml");
+    assert!(path.exists(), "{}", t);
+    let written = sp.read("actions/log_call.yaml");
+    assert!(written.contains("source: EmailThread | CallNote") && written.contains("client: Client?") && written.contains("outcome: enum[kept, lost]") && written.contains("on: date"), "{}", written);
+    let r = mcp(&sp.0, true, &[("propose_patch", json!({"op": "add_action", "action": "log_more", "inputs": {"source": "EmailThread | Nothing"}, "reason": "test"}))]);
+    assert!(text(&r[0]).contains("not `Nothing`"), "{}", text(&r[0]));
+}
+
+#[test]
+fn item9_a_used_base_renames_each_entity_an_input_may_be() {
+    let sp = Space::new(
+        "inbase",
+        &[
+            ("base/ontology.yaml", "name: base\nversion: 0.1.0\nformat: 4\n"),
+            ("base/types/note.yaml", "type: Note\ndescription: A note.\nproperties:\n  note_id: { type: string, key: true, description: The id. }\n"),
+            ("base/types/mail.yaml", "type: Mail\ndescription: A mail.\nproperties:\n  mail_id: { type: string, key: true, description: The id. }\n"),
+            ("base/actions/file.yaml", "action: file_it\ndescription: File a note or a mail.\ninputs:\n  item: Note | Mail\n  about: Note?\n  on: date\n"),
+            ("acme/ontology.yaml", "name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: base, prefix: Desk }\n"),
+        ],
+    );
+    let acme = sp.0.join("acme");
+    let ds = diags(&acme);
+    assert!(errors(&ds).is_empty(), "{:?}", ds);
+    let d = cli(&acme, &["describe", "desk_file_it"]);
+    assert_eq!(d["inputs"]["item"], "DeskNote | DeskMail", "{}", d);
+    assert_eq!(d["inputs"]["about"], "DeskNote?", "{}", d);
+    assert_eq!(d["inputs"]["on"], "date", "{}", d);
+}

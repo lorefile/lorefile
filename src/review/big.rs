@@ -162,7 +162,7 @@ fn owners(o: &Ontology, kind: &str, name: &str) -> Vec<String> {
             }
             None => vec![],
         },
-        "action" => o.actions.get(name).and_then(|a| a.inputs.values().find_map(|t| type_in(o, t))).into_iter().collect(),
+        "action" => o.actions.get(name).and_then(|a| a.entities_taken().iter().find_map(|t| type_in(o, t))).into_iter().collect(),
         "word" => o.glossary.iter().find(|g| g.term == name).and_then(|g| o.type_(&g.means).map(|t| vec![t.name.clone()])).unwrap_or_default(),
         "metric" => o.metrics.get(name).map(|m| crate::plane::metric_entities(m, o).into_iter().take(1).collect()).unwrap_or_default(),
         "source" => {
@@ -291,8 +291,8 @@ fn needs_of(a: &Ontology, m: &Ontology, kind: &str, name: &str) -> Vec<(&'static
         }
         "action" => {
             if let Some(x) = a.actions.get(name) {
-                for t in x.inputs.values() {
-                    if let Some(e) = type_in(a, t).filter(|e| m.type_(e).is_none()) {
+                for t in x.entities_taken() {
+                    if let Some(e) = type_in(a, &t).filter(|e| m.type_(e).is_none()) {
                         out.push(("entity", e, "action"));
                     }
                 }

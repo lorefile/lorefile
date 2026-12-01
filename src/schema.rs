@@ -572,8 +572,11 @@ pub struct ActionDef {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    /// input name → type name
-    #[serde(default)]
+    /// input name → what it takes, as written: an entity (`Gate`), one of several
+    /// (`EmailThread | SlackThread`), optional (`Client?`), or a value (`string`, `integer`,
+    /// `number`, `boolean`, `date`, `datetime`, `enum[open, won]`). Format 4 also takes
+    /// `{ type, optional, values }` and keeps it in that short form. `ActionDef::input` reads it.
+    #[serde(default, deserialize_with = "action_inputs")]
     pub inputs: IndexMap<String, String>,
     #[serde(default)]
     pub effects: Vec<Effect>,
@@ -619,7 +622,177 @@ pub struct DoesStep {
     pub with: IndexMap<String, Yaml>,
 }
 
+/// The values an action input may take instead of an entity (format 4, item 9).
+pub const INPUT_VALUES: [&str; 6] = ["string", "integer", "number", "boolean", "date", "datetime"];
+
+/// What one action input takes, read from what is written (format 4, item 9).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct InputSpec {
+    /// The entities it may be, in the order written: one, or several for `A | B`; empty for a value.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub entities: Vec<String>,
+    /// The value it takes when it is no entity: string, integer, number, boolean, date, datetime or enum.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// For `enum[…]`: the values it may take.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
+    /// It may be left out (`Client?`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+}
+
+impl InputSpec {
+    /// `Gate`, `A | B`, `Client?`, `string`, `enum[open, won]?`; a word that names no value is
+    /// taken as an entity (`validate` says when there is none: E005).
+    pub fn parse(s: &str) -> InputSpec {
+        let mut t = s.trim();
+        let mut spec = InputSpec::default();
+        if let Some(x) = t.strip_suffix('?') {
+            spec.optional = true;
+            t = x.trim();
+        }
+        if t.len() >= 4 && t[..4].eq_ignore_ascii_case("enum") {
+            let rest = t[4..].trim();
+            if let Some(inner) = rest.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+                spec.value = Some("enum".into());
+                spec.values = inner.split([',', '|']).map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string()).filter(|v| !v.is_empty()).collect();
+                return spec;
+            }
+        }
+        let alts: Vec<String> = t.split('|').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        if let [one] = alts.as_slice() {
+            if let Some(v) = INPUT_VALUES.iter().find(|v| v.eq_ignore_ascii_case(one)) {
+                spec.value = Some(v.to_string());
+                return spec;
+            }
+        }
+        spec.entities = alts;
+        spec
+    }
+
+    /// Written back in its short form: `A | B`, `Client?`, `enum[open, won]`.
+    pub fn text(&self) -> String {
+        let base = match &self.value {
+            Some(v) if v == "enum" => format!("enum[{}]", self.values.join(", ")),
+            Some(v) => v.clone(),
+            None => self.entities.join(" | "),
+        };
+        if self.optional { format!("{}?", base) } else { base }
+    }
+
+    /// A value, not a row.
+    pub fn is_value(&self) -> bool {
+        self.value.is_some()
+    }
+
+    /// One of several entities.
+    pub fn is_either(&self) -> bool {
+        self.entities.len() > 1
+    }
+
+    /// Written with format 4's spellings: optional, either-or, or a value.
+    pub fn is_format_4(&self) -> bool {
+        self.optional || self.is_either() || self.is_value()
+    }
+
+    /// "a Gate", "an EmailThread, a SlackThread or a CallNote", "a date", "one of open, won"; with
+    /// ", optional" when it may be left out.
+    pub fn words(&self) -> String {
+        let a = |w: &str| if w.starts_with(|c: char| "AEIOUaeiou".contains(c)) { format!("an {}", w) } else { format!("a {}", w) };
+        let base = match (&self.value, self.entities.as_slice()) {
+            (Some(v), _) if v == "enum" => format!("one of {}", self.values.join(", ")),
+            (Some(v), _) => a(v),
+            (None, []) => "nothing".into(),
+            (None, [one]) => a(one),
+            (None, many) => {
+                let words: Vec<String> = many.iter().map(|e| a(e)).collect();
+                format!("{} or {}", words[..words.len() - 1].join(", "), words[words.len() - 1])
+            }
+        };
+        if self.optional { format!("{}, optional", base) } else { base }
+    }
+}
+
+/// An action's `inputs:`, each kept in its short form: `{ type: Client, optional: true }` is
+/// `Client?`, `{ type: enum, values: [a, b] }` is `enum[a, b]`, `{ type: [A, B] }` is `A | B`.
+fn action_inputs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IndexMap<String, String>, D::Error> {
+    let raw: Option<IndexMap<String, Yaml>> = Option::deserialize(d)?;
+    let mut out = IndexMap::new();
+    for (name, v) in raw.unwrap_or_default() {
+        let text = input_text(&v).map_err(|e| serde::de::Error::custom(format!("input `{}`: {}", name, e)))?;
+        out.insert(name, text);
+    }
+    Ok(out)
+}
+
+fn input_text(v: &Yaml) -> Result<String, String> {
+    let list = |x: &Yaml| -> Result<Vec<String>, String> {
+        match x {
+            Yaml::String(s) => Ok(vec![s.trim().to_string()]),
+            Yaml::Sequence(items) => items.iter().map(|i| match i {
+                Yaml::String(s) => Ok(s.trim().to_string()),
+                Yaml::Number(n) => Ok(n.to_string()),
+                Yaml::Bool(b) => Ok(b.to_string()),
+                _ => Err("each one is a name".to_string()),
+            }).collect(),
+            _ => Err("a name or a list of names".into()),
+        }
+    };
+    match v {
+        Yaml::String(s) => Ok(s.trim().to_string()),
+        Yaml::Mapping(m) => {
+            let (mut types, mut values, mut optional) = (Vec::new(), Vec::new(), false);
+            for (k, x) in m {
+                match k.as_str().unwrap_or("") {
+                    "type" | "one_of" => types = list(x)?,
+                    "values" => values = list(x)?,
+                    "optional" => optional = x.as_bool().ok_or("`optional` is true or false")?,
+                    other => return Err(format!("an input takes type (an entity, several, or a value), values (for an enum) and optional, not `{}`", other)),
+                }
+            }
+            let mut text = if !values.is_empty() {
+                if !(types.is_empty() || types.len() == 1 && types[0].eq_ignore_ascii_case("enum")) {
+                    return Err("`values` goes with `type: enum`".into());
+                }
+                format!("enum[{}]", values.join(", "))
+            } else if types.is_empty() {
+                return Err("say its `type`: an entity, several (`[EmailThread, SlackThread]`), or a value (string, integer, number, boolean, date, datetime, enum)".into());
+            } else {
+                types.join(" | ")
+            };
+            if optional {
+                text.push('?');
+            }
+            Ok(text)
+        }
+        _ => Err("an entity's name, `A | B`, `Name?`, a value (string, integer, number, boolean, date, datetime, enum[a, b]), or `{ type, optional, values }`".into()),
+    }
+}
+
 impl ActionDef {
+    /// What one input takes, read from what is written.
+    pub fn input(&self, name: &str) -> Option<InputSpec> {
+        self.inputs.get(name).map(|s| InputSpec::parse(s))
+    }
+
+    /// Each input with each entity it may be: an either-or input once per entity, a value input
+    /// never. What the check, `describe` and the views read as "the entities this action takes".
+    pub fn input_entities(&self) -> Vec<(String, String)> {
+        self.inputs.iter().flat_map(|(n, s)| InputSpec::parse(s).entities.into_iter().map(move |e| (n.clone(), e))).collect()
+    }
+
+    /// The entities it takes, once each, in the order written.
+    pub fn entities_taken(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (_, e) in self.input_entities() {
+            if !out.contains(&e) {
+                out.push(e);
+            }
+        }
+        out
+    }
+
     /// The functions `does:` names, read from what is written; an error in words when it is not
     /// a name, a `{function, when, with}` or a list of them.
     pub fn does_steps(&self) -> Result<Vec<DoesStep>, String> {

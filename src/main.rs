@@ -122,6 +122,10 @@ enum Cmd {
         action: String,
         /// input=value pairs; value may be a key or inline JSON like to='{"tier":3}'
         inputs: Vec<String>,
+        /// input=Entity: the kind of entity an input is (a kind of the one it takes), or which
+        /// one it is when it takes one of several (`EmailThread | SlackThread`).
+        #[arg(long = "kind")]
+        kinds: Vec<String>,
     },
     /// Run one read-only SQL statement (SELECT/WITH) over the ontology tables and data views, via DuckDB.
     Query {
@@ -756,10 +760,15 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Check { action, inputs } => {
+        Cmd::Check { action, inputs, kinds } => {
             let data = DataLayer::new(ont);
             let raw = parse_inputs(&inputs)?;
-            let rep = rules::check_action(ont, &data, &action, &raw)?;
+            let mut said: IndexMap<String, String> = IndexMap::new();
+            for k in &kinds {
+                let (input, entity) = k.split_once('=').ok_or_else(|| anyhow::anyhow!("--kind takes input=Entity, not `{}`", k))?;
+                said.insert(input.trim().to_string(), entity.trim().to_string());
+            }
+            let rep = rules::check_action_with(ont, &data, &action, &raw, &said)?;
             if cli.json {
                 print_json(&rep);
             } else {

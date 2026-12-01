@@ -326,7 +326,7 @@ fn uses_of_entity(ont: &Ontology, name: &str) -> Vec<String> {
         }
     }
     for a in ont.actions.values() {
-        if a.inputs.values().any(|t| t == name) {
+        if a.input_entities().iter().any(|(_, t)| t == name) {
             out.push(format!("the action {}", a.name));
         }
     }

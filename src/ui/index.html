@@ -779,7 +779,7 @@ const SPACE = SP ? decodeURIComponent(SP) : null;
 const B = SP ? '/s/' + SP : '';
 const spaceUrl = (id, hash) => '/s/' + encodeURIComponent(id) + '/' + (hash || '#home');
 let route = { screen: 'home', arg: '' };
-const ui = { mapSel: null, typeTab: 'about', ruleFilter: 'all', ruleQuery: '', search: '', lf: { from: '', name: '', to: '', card: 'many-to-one', desc: '' }, rf: { name: '', applies: '', field: '', op: '==', value: '', rule: '', sev: 'block', why: '', who: '' }, tryInputs: {}, tryTyped: {}, tryResult: null, cov: { tab: 'unreached', area: '' }, skipAt: null, skipWhy: '', sql: "select n.name, n.source_kind, count(c.id) as rules\nfrom nodes n left join constraints c on c.applies_to = n.name\ngroup by all order by rules desc", sqlOut: null, editor: null, newType: null, showProposal: null };
+const ui = { mapSel: null, typeTab: 'about', ruleFilter: 'all', ruleQuery: '', search: '', lf: { from: '', name: '', to: '', card: 'many-to-one', desc: '' }, rf: { name: '', applies: '', field: '', op: '==', value: '', rule: '', sev: 'block', why: '', who: '' }, tryInputs: {}, tryTyped: {}, tryWhich: {}, tryResult: null, cov: { tab: 'unreached', area: '' }, skipAt: null, skipWhy: '', sql: "select n.name, n.source_kind, count(c.id) as rules\nfrom nodes n left join constraints c on c.applies_to = n.name\ngroup by all order by rules desc", sqlOut: null, editor: null, newType: null, showProposal: null };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // a value written into a click handler is a JS string inside an HTML attribute, and the browser undoes the HTML
@@ -5178,8 +5178,10 @@ async function renderActions(v){
   const checks = actionRulesHtml(d, tone);
   // the inputs are picked from the rows read here (or the sample), or typed field by field; the answer is one
   // verdict line, then the rules (landscape spec 2026-12-01, Part 4, move 3)
-  const P = {}; for (const [k, t] of inputs) P[k] = await pickRows(t);
-  const form = inputs.map(([k, t]) => tryField(name, k, t, P[k])).join('');
+  // a value input is typed or chosen; one that takes one of several entities picks which first (format 4)
+  const K = d.input_kinds || {};
+  const P = {}; for (const [k, t] of inputs) P[k] = K[k] && K[k].value ? null : await pickRows(tryEntity(name, k, K[k]) || t);
+  const form = inputs.map(([k, t]) => K[k] && K[k].value ? tryValue(name, k, t, K[k]) : tryField(name, k, t, P[k], K[k])).join('');
   const R = ui.tryResult && ui.tryResult.action === name ? ui.tryResult.rep : null;
   const result = R ? verdictHtml(R) : '';
   const head = pageHead({ eyebrow: `<span class="caps">Chapter 6 of 6 · Build</span> · <span class="mono">${esc(d.file)}</span>`, title: esc(human(d.name)), tools: yamlBtn(d.file, d.name, 'action') });
@@ -5233,15 +5235,34 @@ async function pickRows(type){
 }
 // one input of the Try form: a picker over the rows (the key, then two or three values that tell rows apart),
 // "Type a row…" at its end; where no rows are read here, one box per declared field
-function tryField(name, k, t, P){
+// the entity an input is tried as: the one it takes, or for `A | B` the one picked (the first until then)
+function tryEntity(name, k, spec){
+  const es = (spec && spec.entities) || [];
+  return es.length > 1 ? (ui.tryWhich[name + '.' + k] || es[0]) : (es[0] || '');
+}
+// a value input: one of an enum's values or true/false from a list, the rest typed (a date as 2026-12-01)
+function tryValue(name, k, t, spec){
+  const id = name + '.' + k, cur = ui.tryInputs[id] || '';
+  const opt = spec.optional ? ' <span class="hint">· optional</span>' : '';
+  const choices = spec.value === 'enum' ? (spec.values || []) : spec.value === 'boolean' ? ['true', 'false'] : null;
+  const box = choices
+    ? `<select id="try-${esc(k)}" onchange="tryPick(${jq(name)},${jq(k)},this.value)"><option value="" ${!cur ? 'selected' : ''}>${spec.optional ? 'Leave it out' : 'Pick one…'}</option>${choices.map(c => `<option value="${esc(c)}" ${cur === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`
+    : `<input id="try-${esc(k)}" class="mono" value="${esc(cur)}" placeholder="${esc(spec.value === 'date' ? '2026-12-01' : spec.value === 'datetime' ? '2026-12-01T09:30:00Z' : spec.value)}" oninput="ui.tryInputs[${jq(id)}]=this.value">`;
+  return `<div class="try-in"><label class="label" for="try-${esc(k)}"><span class="mono">${esc(k)}</span> · ${esc(t)}${opt}</label>${box}</div>`;
+}
+function tryWhichSet(name, k, v){ const id = name + '.' + k; ui.tryWhich[id] = v; ui.tryInputs[id] = ''; ui.tryTyped[id] = {}; ui.tryResult = null; render(); }
+function tryField(name, k, t, P, spec){
   const id = name + '.' + k, cur = ui.tryInputs[id] || '', typed = ui.tryTyped[id] || {};
+  const alts = spec && (spec.entities || []).length > 1 ? spec.entities : null, ent = alts ? tryEntity(name, k, spec) : (spec && (spec.entities || [])[0]) || t;
+  const which = alts ? `<select id="try-${esc(k)}-which" aria-label="Which entity ${esc(k)} is" onchange="tryWhichSet(${jq(name)},${jq(k)},this.value)">${alts.map(e => `<option value="${esc(e)}" ${ent === e ? 'selected' : ''}>${esc(aAn(e))}</option>`).join('')}</select>` : '';
   const show = (r) => { const vals = P.fields.filter(p => p.name !== P.key).slice(0, 3).map(p => r[p.name]).filter(v => v !== undefined && v !== null && v !== '' && typeof v !== 'object').map(v => cutTo(String(v), 18)); return `${r[P.key]}${vals.length ? ' · ' + vals.join(' · ') : ''}`; };
   const opts = P.rows.filter(r => r[P.key] !== undefined && r[P.key] !== null).map(r => { const v = String(r[P.key]); return `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(show(r))}</option>`; }).join('');
   const typing = !P.rows.length || cur === '__type';
-  const pick = P.rows.length ? `<select id="try-${esc(k)}" onchange="tryPick(${jq(name)},${jq(k)},this.value)"><option value="" ${!cur ? 'selected' : ''}>Pick ${esc(aAn(t))}…</option>${opts}<option value="__type" ${cur === '__type' ? 'selected' : ''}>Type a row…</option></select>` : '';
+  const pick = P.rows.length ? `<select id="try-${esc(k)}" onchange="tryPick(${jq(name)},${jq(k)},this.value)"><option value="" ${!cur ? 'selected' : ''}>${spec && spec.optional ? 'Leave it out' : `Pick ${esc(aAn(ent))}…`}</option>${opts}<option value="__type" ${cur === '__type' ? 'selected' : ''}>Type a row…</option></select>` : '';
   const boxes = typing ? `<div class="try-row">${P.fields.map(p => `<div><label class="label" for="try-${esc(k)}-${esc(p.name)}"><span class="mono">${esc(p.name)}</span> · ${esc(p.type || 'string')}</label><input id="try-${esc(k)}-${esc(p.name)}" class="mono" value="${esc(typed[p.name] === undefined ? '' : typed[p.name])}" placeholder="${esc(cutTo(p.description || '', 40))}" oninput="tryType(${jq(name)},${jq(k)},${jq(p.name)},this.value)"></div>`).join('')}</div>` : '';
   const note = P.rows.length ? (P.sample ? ' <span class="hint">· sample rows, not the truth</span>' : '') : ' <span class="hint">· no rows are read here, so type one</span>';
-  return `<div class="try-in"><label class="label" for="try-${esc(k)}"><span class="mono">${esc(k)}</span> · ${esc(t)}${note}</label>${pick}${boxes}</div>`;
+  const opt = spec && spec.optional ? ' <span class="hint">· optional</span>' : '';
+  return `<div class="try-in"><label class="label" for="try-${esc(k)}"><span class="mono">${esc(k)}</span> · ${esc(t)}${opt}${note}</label>${which}${pick}${boxes}</div>`;
 }
 function tryPick(name, k, v){ ui.tryInputs[name + '.' + k] = v; ui.tryResult = null; render(); }
 function tryType(name, k, field, v){ const id = name + '.' + k; (ui.tryTyped[id] = ui.tryTyped[id] || {})[field] = v; }
@@ -5252,13 +5273,17 @@ function typedRow(P, typed){
   return row;
 }
 async function runTry(name){
-  const d = await describe(name); const inputs = {};
+  const d = await describe(name); const inputs = {}, kinds = {}, K = d.input_kinds || {};
   for (const [k, t] of Object.entries(d.inputs || {})) {
-    const id = name + '.' + k, P = await pickRows(t), cur = (ui.tryInputs[id] || '').trim();
+    const id = name + '.' + k, spec = K[k] || {}, cur = (ui.tryInputs[id] || '').trim();
+    // a value as it is typed: numbers as numbers, true and false as booleans; left empty, left out
+    if (spec.value) { if (cur) inputs[k] = (spec.value === 'integer' || spec.value === 'number') && !isNaN(Number(cur)) ? Number(cur) : spec.value === 'boolean' ? cur === 'true' : cur; continue; }
+    const ent = tryEntity(name, k, spec) || t, P = await pickRows(ent);
+    if ((spec.entities || []).length > 1) kinds[k] = ent;
     if (P.rows.length && cur && cur !== '__type') inputs[k] = cur;
     else { const row = typedRow(P, ui.tryTyped[id] || {}); if (Object.keys(row).length) inputs[k] = row; }
   }
-  const r = await post(B + '/api/check', { action: name, inputs });
+  const r = await post(B + '/api/check', { action: name, inputs, kinds });
   const text = r.content && r.content[0] ? r.content[0].text : '';
   let rep; try { rep = JSON.parse(text); } catch (e) { rep = { verdict: 'unknown', summary: text, results: [], suggestions: [], notes: [], error: true }; }
   if (r.isError) rep.error = true;

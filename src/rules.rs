@@ -785,6 +785,17 @@ pub struct ResolvedInput {
     pub absent: Vec<String>,
     #[serde(skip)]
     pub inline_row: bool,
+    /// A value input's value (format 4, item 9): `target_stage = "won"`. A rule reads it as it
+    /// is; no row, no fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<Json>,
+}
+
+impl ResolvedInput {
+    /// What a rule binds the input's name to: its value, or its row as an object.
+    pub fn json(&self) -> Json {
+        self.value.clone().unwrap_or_else(|| Json::Object(self.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect()))
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -936,8 +947,35 @@ fn where_kinds_matching(ont: &Ontology, declared: &str, rec: &Record) -> Vec<Str
 
 fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &IndexMap<String, Json>, kinds: &IndexMap<String, String>, notes: &mut Vec<String>, read: &mut Vec<String>) -> Result<Vec<ResolvedInput>> {
     let mut out = Vec::new();
-    for (input, type_name) in &action.inputs {
-        let declared = ont.type_(type_name).ok_or_else(|| anyhow!("action input `{}` has unknown type `{}`", input, type_name))?;
+    for (input, written) in &action.inputs {
+        let spec = InputSpec::parse(written);
+        // an optional input left out (or null) is not there: the rules on its rows don't run
+        let Some(v) = raw.get(input).filter(|v| !v.is_null()) else {
+            if spec.optional {
+                notes.push(if spec.is_value() {
+                    format!("`{}` ({}) was not given; a rule that names it reads null", input, spec.words())
+                } else {
+                    format!("`{}` ({}) was not given, so the rules on its rows do not run, and a rule that names it reads null", input, spec.words())
+                });
+                continue;
+            }
+            return Err(anyhow!("missing input `{}` ({}). Inputs: {}", input, spec.words(),
+                action.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")));
+        };
+        // a value, not a row: checked against what it takes, and read by rules as it is
+        if let Some(kind) = &spec.value {
+            let value = value_input(input, &spec, v)?;
+            let key = key_text(&value).unwrap_or_default();
+            out.push(ResolvedInput { name: input.clone(), type_name: kind.clone(), key, resolved: true, record: Record::new(), checked_as: Vec::new(), absent: Vec::new(), inline_row: false, value: Some(value) });
+            continue;
+        }
+        // one of several entities: the one `kinds` names, the one whose rows have the key, or the
+        // one whose fields the row's are
+        let type_name = if spec.is_either() { pick_entity(ont, data, input, &spec, v, kinds.get(input))? } else { spec.entities.first().cloned().unwrap_or_default() };
+        let declared = ont.type_(&type_name).ok_or_else(|| anyhow!("action input `{}` has unknown type `{}`", input, type_name))?;
+        if spec.is_either() {
+            notes.push(format!("`{}` was read as {} (it takes {})", input, crate::ontology::a_an(&declared.name), spec.words()));
+        }
         // producer extends: the agent may say this input is a kind of the type the action takes
         let mut said: Option<String> = None;
         if let Some(k) = kinds.get(input) {
@@ -945,13 +983,11 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
             if !ont.is_a(&kt.name, &declared.name) {
                 return Err(anyhow!("{} is not a kind of {}, so it can't be passed as `{}`", kt.name, declared.name, input));
             }
-            said = Some(kt.name.clone());
+            if kt.name != declared.name {
+                said = Some(kt.name.clone());
+            }
         }
         let t = said.as_ref().and_then(|k| ont.types.get(k)).unwrap_or(declared);
-        let Some(v) = raw.get(input) else {
-            return Err(anyhow!("missing input `{}` ({}). Inputs: {}", input, type_name,
-                action.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")));
-        };
         match v {
             Json::Object(o) => {
                 // a field the entity must never carry (format 4, item 10): refused, never read
@@ -974,7 +1010,7 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
                         }
                     }
                 }
-                out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: true, record: rec, checked_as, absent, inline_row: false });
+                out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: true, record: rec, checked_as, absent, inline_row: false, value: None });
             }
             other => {
                 let key = match other {
@@ -999,7 +1035,7 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
                         }
                         let absent = data.inline_absent(t, &key);
                         let inline_row = !absent.is_empty();
-                        out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: true, record: rec, checked_as, absent, inline_row })
+                        out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: true, record: rec, checked_as, absent, inline_row, value: None })
                     }
                     None if t.is_where_kind() && t.rows_of.as_ref().map(|b| data.find(b, &key).ok().flatten().is_some()).unwrap_or(false) => {
                         // consumer super: a row of the parent that is not this kind
@@ -1017,12 +1053,94 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
                         } else {
                             notes.push(format!("`{}` = {} could not be loaded ({} data is not readable here); fetch the row with your own connector and pass it inline, e.g. {}", input, key, t.name, example_record(t)));
                         }
-                        out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: false, record: rec, checked_as: said.clone().into_iter().collect(), absent: Vec::new(), inline_row: false });
+                        out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: false, record: rec, checked_as: said.clone().into_iter().collect(), absent: Vec::new(), inline_row: false, value: None });
                     }
                 }
             }
         }
     }
+    Ok(out)
+}
+
+/// Which of an either-or input's entities a value is (format 4, item 9): the one `kinds` names (or
+/// the one it is a kind of); for a key, the one whose rows read here have it; for a row, the one
+/// that declares every field it carries. Otherwise an error that says how to tell.
+fn pick_entity(ont: &Ontology, data: &DataLayer, input: &str, spec: &InputSpec, v: &Json, said: Option<&String>) -> Result<String> {
+    let alts: Vec<&TypeDef> = spec.entities.iter().filter_map(|e| ont.type_(e)).collect();
+    let say = |why: &str| anyhow!("`{}` takes {}, and {}: say which with `kinds: {{\"{}\": \"{}\"}}`", input, spec.words(), why, input, alts.first().map(|t| t.name.as_str()).unwrap_or("…"));
+    if let Some(k) = said {
+        let kt = ont.type_(k).ok_or_else(|| anyhow!("`kinds.{}` names {}, which is no entity here", input, k))?;
+        return alts.iter().find(|a| ont.is_a(&kt.name, &a.name)).map(|a| a.name.clone()).ok_or_else(|| anyhow!("`{}` takes {}, and {} is none of them", input, spec.words(), kt.name));
+    }
+    let hits: Vec<String> = match v {
+        Json::Object(o) => alts
+            .iter()
+            .filter(|a| {
+                let declares = |f: &str| std::iter::once(a.name.clone()).chain(ont.all_kinds_of(&a.name)).filter_map(|k| ont.types.get(&k)).any(|x| x.properties.keys().any(|p| p.eq_ignore_ascii_case(f)));
+                o.keys().all(|f| declares(f))
+            })
+            .map(|a| a.name.clone())
+            .collect(),
+        other => {
+            let key = key_text(other).unwrap_or_default();
+            alts.iter().filter(|a| data.find(&a.name, &key).ok().flatten().is_some()).map(|a| a.name.clone()).collect()
+        }
+    };
+    match hits.as_slice() {
+        [one] => Ok(one.clone()),
+        [] if matches!(v, Json::Object(_)) => Err(say("no one of them declares every field this row carries")),
+        [] => Err(say("no rows read here have that key")),
+        many => Err(say(&format!("it could be {}", many.join(" or ")))),
+    }
+}
+
+/// A value input's value, as it takes it: text for a string, a whole number, a number, true or
+/// false, a date (2026-12-01), a date and time (RFC 3339), or one of an enum's values. Numbers
+/// and booleans written as text are read as what they say.
+fn value_input(input: &str, spec: &InputSpec, v: &Json) -> Result<Json> {
+    let kind = spec.value.as_deref().unwrap_or("string");
+    let text = match v {
+        Json::String(s) => Some(s.trim().to_string()),
+        Json::Number(n) => Some(n.to_string()),
+        Json::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    let bad = || anyhow!("`{}` takes {}; {} is not one", input, spec.words(), v);
+    let out = match kind {
+        "string" => match v {
+            Json::String(_) | Json::Number(_) | Json::Bool(_) => Json::String(text.unwrap_or_default()),
+            _ => return Err(bad()),
+        },
+        "integer" => match (v, text.as_deref().and_then(|t| t.parse::<i64>().ok())) {
+            (Json::Number(n), _) if n.is_i64() || n.is_u64() => v.clone(),
+            (Json::String(_), Some(i)) => json!(i),
+            _ => return Err(bad()),
+        },
+        "number" => match (v, text.as_deref().and_then(|t| t.parse::<f64>().ok())) {
+            (Json::Number(_), _) => v.clone(),
+            (Json::String(_), Some(f)) => json!(f),
+            _ => return Err(bad()),
+        },
+        "boolean" => match (v, text.as_deref()) {
+            (Json::Bool(_), _) => v.clone(),
+            (Json::String(_), Some("true")) => json!(true),
+            (Json::String(_), Some("false")) => json!(false),
+            _ => return Err(bad()),
+        },
+        "date" => match text.as_deref().filter(|_| v.is_string()) {
+            Some(t) if chrono::NaiveDate::parse_from_str(t, "%Y-%m-%d").is_ok() => json!(t),
+            _ => return Err(anyhow!("`{}` takes a date written 2026-12-01; {} is not one", input, v)),
+        },
+        "datetime" => match text.as_deref().filter(|_| v.is_string()) {
+            Some(t) if chrono::DateTime::parse_from_rfc3339(t).is_ok() || chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%dT%H:%M:%S").is_ok() => json!(t),
+            _ => return Err(anyhow!("`{}` takes a date and time written 2026-12-01T09:30:00Z; {} is not one", input, v)),
+        },
+        "enum" => match text.as_deref().and_then(|t| spec.values.iter().find(|x| x.eq_ignore_ascii_case(t))) {
+            Some(x) => json!(x),
+            None => return Err(anyhow!("`{}` takes one of {}; {} is none of them", input, spec.values.join(", "), v)),
+        },
+        _ => return Err(bad()),
+    };
     Ok(out)
 }
 
@@ -1297,6 +1415,24 @@ fn with_rows(ont: &Ontology, data: &DataLayer, e: &cel::IdedExpr, vars: &mut Ind
 /// rows were checked as, and what `checks` lists, less what it skips.
 fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &CheckPlan, inputs: &[ResolvedInput], notes: &mut Vec<String>) -> Vec<RuleResult> {
     let recs: IndexMap<String, &ResolvedInput> = inputs.iter().map(|i| (i.name.clone(), i)).collect();
+    // optional inputs left out (format 4, item 9): null to a rule that names them, and the rules on
+    // their rows don't apply
+    let left_out: Vec<String> = action.inputs.keys().filter(|n| !recs.contains_key(*n)).cloned().collect();
+    // why a rule an input led to does not apply: that input was left out, or is another of its entities
+    let not_here = |p: &crate::reach::Planned| -> Vec<String> {
+        let mut why: Vec<String> = Vec::new();
+        for n in p.because.iter().flat_map(|b| b.inputs.iter()) {
+            let w = match (recs.get(n), action.input(n)) {
+                (None, Some(sp)) if sp.optional => format!("`{}` was not given", n),
+                (Some(ri), Some(sp)) if sp.is_either() => format!("`{}` is {}", n, crate::ontology::a_an(&ri.type_name)),
+                _ => continue,
+            };
+            if !why.contains(&w) {
+                why.push(w);
+            }
+        }
+        why
+    };
     let mut results = Vec::new();
     for p in &plan.runs {
         let c = p.rule;
@@ -1320,6 +1456,8 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
         let mut bindings: Vec<(Vec<String>, IndexMap<String, Json>)> = Vec::new();
         // said on each result of this rule (a link's rule on two inputs not looked up as linked)
         let mut link_note: Option<String> = None;
+        // a link an effect would make with an optional input that was left out
+        let mut link_left_out = false;
 
         match ont.kind_of(&c.applies_to) {
             Some(Kind::Type) => {
@@ -1350,6 +1488,13 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
                     notes.push(format!("{} is a rule on {} rows, and {}, so it does not apply here", c.id, t.name, other_kind.join("; ")));
                     continue;
                 }
+                if bindings.is_empty() {
+                    let why = not_here(p);
+                    if !why.is_empty() {
+                        notes.push(format!("{} is a rule on {} rows, and {}, so it does not apply here", c.id, t.name, why.join("; ")));
+                        continue;
+                    }
+                }
             }
             Some(Kind::Relationship) => {
                 let rels = ont.relationship(&c.applies_to);
@@ -1357,6 +1502,11 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
                     if let Some(edge) = &e.create {
                         let matches = rels.iter().any(|r| r.name.eq_ignore_ascii_case(&edge.relationship) || r.qualified().eq_ignore_ascii_case(&edge.relationship));
                         if !matches {
+                            continue;
+                        }
+                        if let Some(gone) = [&edge.from, &edge.to].into_iter().find(|n| left_out.contains(*n)) {
+                            notes.push(format!("{} is a rule on the link `{}`, and `{}` was not given, so the link is not made and it does not apply here", c.id, edge.relationship, gone));
+                            link_left_out = true;
                             continue;
                         }
                         if let (Some(f), Some(t)) = (recs.get(&edge.from), recs.get(&edge.to)) {
@@ -1372,8 +1522,7 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
                                     continue;
                                 }
                             };
-                            let fj = Json::Object(f.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-                            let tj = Json::Object(t.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+                            let (fj, tj) = (f.json(), t.json());
                             let mut vars = IndexMap::new();
                             vars.insert(snake(&rel.from), fj.clone());
                             vars.insert(snake(&rel.to), tj.clone());
@@ -1387,8 +1536,24 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
                 // no effect makes it, but both its ends are inputs: those two rows (and every input by
                 // name), when they are linked. Where the rows say they are not, the rule is about
                 // another pair and does not apply; where nothing here can say, it runs, and says so.
+                if bindings.is_empty() && link_left_out {
+                    continue;
+                }
                 if bindings.is_empty() {
                     if let Some(b) = plan.both_ends.get(&c.id) {
+                        // an end left out, or an either-or end that is another entity: not this link
+                        let off: Vec<String> = [(&b.from, &b.link.from), (&b.to, &b.link.to)]
+                            .into_iter()
+                            .filter_map(|(n, end)| match recs.get(n) {
+                                None => Some(format!("`{}` was not given", n)),
+                                Some(ri) if !ont.is_a(&ri.type_name, end) => Some(format!("`{}` is {}", n, crate::ontology::a_an(&ri.type_name))),
+                                _ => None,
+                            })
+                            .collect();
+                        if !off.is_empty() {
+                            notes.push(format!("{} is a rule on the link `{}`, and {}, so it does not apply here", c.id, b.link.qualified(), off.join("; ")));
+                            continue;
+                        }
                         if let (Some(f), Some(t)) = (recs.get(&b.from), recs.get(&b.to)) {
                             match linked(ont, data, b.link, f, t) {
                                 Linked::No(why) => {
@@ -1398,9 +1563,9 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
                                 Linked::Yes => {}
                                 Linked::NotLookedUp => link_note = Some(NOT_LOOKED_UP.to_string()),
                             }
-                            let fj = Json::Object(f.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-                            let tj = Json::Object(t.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-                            let mut vars: IndexMap<String, Json> = recs.iter().map(|(n, ri)| (n.clone(), Json::Object(ri.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect()))).collect();
+                            let (fj, tj) = (f.json(), t.json());
+                            let mut vars: IndexMap<String, Json> = recs.iter().map(|(n, ri)| (n.clone(), ri.json())).collect();
+                            vars.extend(left_out.iter().map(|n| (n.clone(), Json::Null)));
                             vars.insert("action".into(), json!(action.name));
                             vars.insert(snake(&b.link.from), fj.clone());
                             vars.insert(snake(&b.link.to), tj.clone());
@@ -1427,7 +1592,11 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
             // action-level: every input is a variable
             let mut vars = IndexMap::new();
             for (name, ri) in &recs {
-                vars.insert(name.clone(), Json::Object(ri.record.iter().map(|(k, v)| (k.clone(), v.clone())).collect()));
+                vars.insert(name.clone(), ri.json());
+            }
+            // an optional input left out is null: `proof_client == null || proof_client.anonymised`
+            for n in &left_out {
+                vars.insert(n.clone(), Json::Null);
             }
             vars.insert("action".into(), json!(action.name));
             bindings.push((recs.keys().cloned().collect(), vars));
@@ -1440,7 +1609,7 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
                 .collect();
             // the entity each name this evaluation binds stands for: what `rows(x, "Link")` needs
             let mut types: HashMap<String, String> = HashMap::new();
-            for (name, ri) in &recs {
+            for (name, ri) in recs.iter().filter(|(_, ri)| ri.value.is_none()) {
                 types.insert(name.clone(), ri.checked_as.first().cloned().unwrap_or(ri.type_name.clone()));
             }
             if let [only] = bound_to.as_slice() {
@@ -1588,7 +1757,8 @@ fn verdict_of(results: &[RuleResult]) -> &'static str {
     }
 }
 
-/// The main entry point: can this action be taken with these inputs?
+/// Can this action be taken with these inputs? (`check_action_with` with no `kinds`.)
+#[cfg(test)]
 pub fn check_action(ont: &Ontology, data: &DataLayer, action_name: &str, raw: &IndexMap<String, Json>) -> Result<CheckReport> {
     check_action_with(ont, data, action_name, raw, &IndexMap::new())
 }

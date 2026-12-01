@@ -490,7 +490,7 @@ pub fn validate(ont: &Ontology) -> Report {
                     }
                     let ty: Option<String> = match kind {
                         Some(Kind::Type) => ont.type_(&c.applies_to).filter(|t| name == "self" || ont.self_and_ancestors(&t.name).iter().any(|n| snake(n) == name)).map(|t| t.name.clone()),
-                        Some(Kind::Action) => ont.action(&c.applies_to).and_then(|a| a.inputs.get(&name)).and_then(|t| ont.type_(t)).map(|t| t.name.clone()),
+                        Some(Kind::Action) => ont.action(&c.applies_to).and_then(|a| a.input(&name)).and_then(|sp| sp.entities.first().cloned()).and_then(|t| ont.type_(&t)).map(|t| t.name.clone()),
                         Some(Kind::Relationship) => ont.relationship(&c.applies_to).first().and_then(|rel| if name == "from" || name == snake(&rel.from) { Some(rel.from.clone()) } else if name == "to" || name == snake(&rel.to) { Some(rel.to.clone()) } else { None }),
                         _ => None,
                     };
@@ -538,8 +538,8 @@ pub fn validate(ont: &Ontology) -> Report {
                         }
                     }
                     Some(Kind::Action) => {
-                        for (input, ty) in &ont.action(&c.applies_to).unwrap().inputs {
-                            heads.push((input.clone(), Owner::Type(ty.clone())));
+                        for (input, ty) in ont.action(&c.applies_to).unwrap().input_entities() {
+                            heads.push((input, Owner::Type(ty)));
                         }
                     }
                     _ => {}
@@ -604,9 +604,26 @@ pub fn validate(ont: &Ontology) -> Report {
                 }
             }
         }
-        for (input, ty) in &a.inputs {
-            if !ont.types.contains_key(ty) {
-                r.err_on("E005", &a.file, ("action", &a.name), format!("action `{}` input `{}` has unknown type `{}`", a.name, input, ty));
+        for (input, written) in &a.inputs {
+            let spec = crate::schema::InputSpec::parse(written);
+            if spec.value.as_deref() == Some("enum") && spec.values.is_empty() {
+                r.err_on("E005", &a.file, ("action", &a.name), format!("action `{}` input `{}` is an enum with no values: list them, `enum[open, won, lost]`", a.name, input));
+            }
+            for ty in &spec.entities {
+                if ont.types.contains_key(ty) {
+                    continue;
+                }
+                let value = crate::schema::INPUT_VALUES.iter().any(|v| v.eq_ignore_ascii_case(ty)) || ty.to_ascii_lowercase().starts_with("enum");
+                let msg = if value && spec.is_either() {
+                    format!("action `{}` input `{}` takes {}, and `{}` is a value: an input that takes one of several takes entities only", a.name, input, written.trim(), ty)
+                } else if ty.eq_ignore_ascii_case("enum") || ty.to_ascii_lowercase().starts_with("enum") {
+                    format!("action `{}` input `{}` is `{}`: write an enum's values in brackets, `enum[open, won, lost]`", a.name, input, written.trim())
+                } else if ["text", "str", "int", "float", "bool", "timestamp", "json"].contains(&ty.to_ascii_lowercase().as_str()) {
+                    format!("action `{}` input `{}` has unknown type `{}`: a value input takes string, integer, number, boolean, date, datetime or enum[…]", a.name, input, ty)
+                } else {
+                    format!("action `{}` input `{}` has unknown type `{}`", a.name, input, ty)
+                };
+                r.err_on("E005", &a.file, ("action", &a.name), msg);
             }
         }
         for id in &a.checks {
@@ -632,7 +649,7 @@ pub fn validate(ont: &Ontology) -> Report {
             // input takes the kind, its parent, or a kind of it); for no input it never applies
             if ont.kind_of(&c.applies_to) == Some(Kind::Type) {
                 if let Some(t) = ont.type_(&c.applies_to).filter(|t| t.parent.is_some()) {
-                    let can = a.inputs.values().any(|ty| ont.is_a(&t.name, ty) || ont.is_a(ty, &t.name));
+                    let can = a.input_entities().iter().any(|(_, ty)| ont.is_a(&t.name, ty) || ont.is_a(ty, &t.name));
                     if !can && !a.inputs.is_empty() {
                         let ins: Vec<String> = a.inputs.iter().map(|(n, ty)| format!("{}: {}", n, ty)).collect();
                         let parent = t.parent.clone().unwrap_or_default();
@@ -647,8 +664,8 @@ pub fn validate(ont: &Ontology) -> Report {
                 // the link each effect makes, found through its inputs' types; an effect whose
                 // link can't be told (W107 says so) counts by its name
                 let creates = a.effects.iter().filter_map(|e| e.create.as_ref()).any(|edge| {
-                    let ty = |input: &str| a.inputs.get(input).map(|t| t.as_str()).unwrap_or("");
-                    match ont.link_for(&edge.relationship, &[ty(&edge.from)], &[ty(&edge.to)]) {
+                    let ty = |input: &str| a.input(input).and_then(|sp| sp.entities.first().cloned()).unwrap_or_default();
+                    match ont.link_for(&edge.relationship, &[ty(&edge.from).as_str()], &[ty(&edge.to).as_str()]) {
                         Ok(made) => rels.iter().any(|x| std::ptr::eq(*x, made)),
                         Err(_) => rels.iter().any(|x| x.name.eq_ignore_ascii_case(&edge.relationship) || x.qualified().eq_ignore_ascii_case(&edge.relationship)),
                     }
@@ -669,11 +686,15 @@ pub fn validate(ont: &Ontology) -> Report {
                         r.err_on("E007", &a.file, ("action", &a.name), format!("action `{}` {}s unknown relationship `{}`", a.name, what, edge.relationship));
                     }
                     for side in [&edge.from, &edge.to] {
-                        if !a.inputs.contains_key(side) {
-                            r.err_on("E007", &a.file, ("action", &a.name), format!("action `{}` effect refers to `{}`, which is not an input", a.name, side));
+                        match a.input(side) {
+                            None => r.err_on("E007", &a.file, ("action", &a.name), format!("action `{}` effect refers to `{}`, which is not an input", a.name, side)),
+                            Some(sp) if sp.is_value() || sp.is_either() => r.err_on("E007", &a.file, ("action", &a.name), format!("action `{}` effect refers to `{}`, which takes {}: a link's ends are inputs of one entity each", a.name, side, sp.words())),
+                            _ => {}
                         }
                     }
-                    let (Some(ft), Some(tt)) = (a.inputs.get(&edge.from), a.inputs.get(&edge.to)) else { continue };
+                    let one = |input: &str| a.input(input).filter(|sp| !sp.is_either()).and_then(|sp| sp.entities.first().cloned());
+                    let (Some(ft), Some(tt)) = (one(&edge.from), one(&edge.to)) else { continue };
+                    let (ft, tt) = (&ft, &tt);
                     // two entities may declare a link of this name: the inputs' types say whose
                     let rel = match ont.link_for(&edge.relationship, &[ft.as_str()], &[tt.as_str()]) {
                         Ok(rel) => Some(rel),
@@ -965,15 +986,20 @@ fn placeholder_problem(ont: &Ontology, inputs: &indexmap::IndexMap<String, Strin
         Some((h, f)) => (h.trim(), Some(f.trim())),
         None => (ph.trim(), None),
     };
-    let Some(ty) = inputs.get(head) else {
+    let Some(written) = inputs.get(head) else {
         return Some(format!("and there is no input `{}` (inputs: {})", head, inputs.keys().cloned().collect::<Vec<_>>().join(", ")));
     };
     let field = field?;
     let first = field.split('.').next().unwrap_or(field);
-    match ont.type_(ty) {
-        Some(t) if !t.properties.contains_key(first) && !ont.all_kinds_of(&t.name).iter().any(|k| ont.types.get(k).map(|x| x.properties.contains_key(first)).unwrap_or(false)) => Some(format!("and {} has no field `{}`", t.name, first)),
-        Some(_) => None,
-        None => Some(format!("and `{}` is a {}, which has no fields", head, ty)),
+    // an input that may be one of several entities: the field must be on one of them
+    let spec = crate::schema::InputSpec::parse(written);
+    let types: Vec<&crate::schema::TypeDef> = spec.entities.iter().filter_map(|e| ont.type_(e)).collect();
+    let has = |t: &crate::schema::TypeDef| t.properties.contains_key(first) || ont.all_kinds_of(&t.name).iter().any(|k| ont.types.get(k).map(|x| x.properties.contains_key(first)).unwrap_or(false));
+    match types.as_slice() {
+        [] => Some(format!("and `{}` is {}, which has no fields", head, if spec.is_value() { spec.words() } else { crate::ontology::a_an(written.trim()) })),
+        ts if ts.iter().any(|t| has(t)) => None,
+        [t] => Some(format!("and {} has no field `{}`", t.name, first)),
+        ts => Some(format!("and none of {} has a field `{}`", ts.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "), first)),
     }
 }
 
@@ -991,7 +1017,11 @@ fn does_checks(ont: &Ontology, r: &mut Report) {
                 continue;
             }
         };
-        let takes = |ty: &str| a.inputs.iter().filter(|(_, t)| ont.type_(t).map(|x| ont.is_a(&x.name, ty) || ont.is_a(ty, &x.name)).unwrap_or(false)).map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        let takes = |ty: &str| {
+            let mut names: Vec<String> = a.input_entities().into_iter().filter(|(_, t)| ont.type_(t).map(|x| ont.is_a(&x.name, ty) || ont.is_a(ty, &x.name)).unwrap_or(false)).map(|(n, _)| n).collect();
+            names.dedup();
+            names
+        };
         for st in &steps {
             let Some(f) = ont.functions.get(&st.function) else {
                 let near = crate::ontology::nearest(&st.function, ont.functions.keys().map(|k| k.as_str()), 3);
@@ -1024,12 +1054,16 @@ fn does_checks(ont: &Ontology, r: &mut Report) {
                 if st.with.contains_key(input) {
                     continue;
                 }
-                if let Some(at) = a.inputs.get(input) {
-                    let fits = ont.type_(ty).zip(ont.type_(at)).map(|(want, have)| ont.is_a(&have.name, &want.name)).unwrap_or(true);
+                if let Some(at) = a.input(input) {
+                    // every entity the action's input may be must be the one the function takes
+                    let fits = match ont.type_(ty) {
+                        Some(want) => !at.entities.is_empty() && at.entities.iter().all(|e| ont.type_(e).map(|have| ont.is_a(&have.name, &want.name)).unwrap_or(true)),
+                        None => true,
+                    };
                     if fits {
                         continue;
                     }
-                    r.err_on("E032", &a.file, ("action", &a.name), format!("action `{}` does {}, whose input `{}` is {}, and the action's `{}` is {}: fill it with `with: {{ {}: \"{{{{…}}}}\" }}`", a.name, f.name, input, crate::ontology::a_an(ty), input, crate::ontology::a_an(at), input));
+                    r.err_on("E032", &a.file, ("action", &a.name), format!("action `{}` does {}, whose input `{}` is {}, and the action's `{}` is {}: fill it with `with: {{ {}: \"{{{{…}}}}\" }}`", a.name, f.name, input, crate::ontology::a_an(ty), input, at.words(), input));
                     continue;
                 }
                 // a value (a subject, a body, a count) the agent supplies itself; a record must come
