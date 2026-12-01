@@ -19,6 +19,19 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - **New warnings:** W137 (a field named by a word the rule language keeps, such as `package`: read it as `self.package`), W104 for a call to a function the rule language doesn't have (it failed only at check time), W138 (an unknown source kind, or a `TODO`-style placeholder in a source, a binding or a function: declared only).
 - **W117 and W112 name the right files** when words live in `glossary/<area>.yaml`.
 
+### Decisions: who decided, when and where
+
+- **`decided:` on any definition** (a metric and its variants, a guardrail, a word, an entity, a field, a link, a binding, an action, a function, a source) and on an inline row: who decided it (a name or a role), the date, where (`source: {kind: gmail|slack|call|document|contract|meeting|url, ref, link}`, a pointer Lorefile never fetches), what, in our own words, and `status: decided | open | conflict`. Kept through every rewrite; `describe` returns it; a metric's and a guardrail's pages show it.
+- **`list(kind="decision")`** over MCP (by status, who, the source's kind, the definition) and a SQL **`decisions` table**. `status: "open"` lists what is not settled, conflicts included. The review board lists them under "To settle". People counts what each person decided.
+- **Waivers**: `waivers: [{rule, row, by, at, source, reason}]` on an entity or an action lets one row through one rule, said in the check. **Skips say who and when**: `by`, `at` and `source` on a skip, said in the check's notes.
+- **Every `propose_patch` op takes `decided`**, and four ops are new: `add_variant` (a variant on an existing metric), `set_filter` (an existing metric's filter, a recipe change), `set_row` (one inline row) and `add_decision` (a decision on anything, or a part of it). A statement that looks copied from a message (a mail header, an address, a long quote) is refused (W139 when written by hand).
+- An agent's `propose_change` that leaves out a definition's decisions gets them back.
+
+### `does:`: an action names the function that does it
+
+- **`does:` on an action**: one function, or `[{when, function, with}]` when it depends on the inputs. `with:` fills a function input from `{{input.field}}`. `validate` refuses a `does:` whose function doesn't exist or whose inputs can't be filled (E031, E032), and warns when the function writes back an entity the action doesn't take (W140). `describe(action)` returns each function's contract. Lorefile still never calls it.
+- **Functions**: `writes_back` as a list, `runs.steps` for several calls, `auth: session_only | api_key | oauth | none`, and `{{input.field}}` in arguments, checked (W141). Ops: `set_does`, and `add_action` / `add_function` take the new fields.
+
 ## 0.3.3 (2026-12-01, merged to `main`, not published: it ships inside 0.3.4)
 
 - **The entity page opens on About**, where its numbers, rules, actions and words meet ([README](README.md#the-page-screen-by-screen)): where it sits and where its rows live, its fields and links in one line each, the metrics that count it, the guardrails on it, its parents and its links (each with its verb) and the conditions for one step on the actions that take it, each action with what it takes, how many rules stop it or warn, who signs off and Try it, the words people use for it, and the proposals waiting that touch it. Every row opens the thing's own page; `describe` and `list(kind="word", about=…)` give agents the same. The Guardrails tab is gone (its rows are on About); Notes keeps the area, owner, source and IRI.

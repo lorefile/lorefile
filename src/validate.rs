@@ -756,6 +756,17 @@ pub fn validate(ont: &Ontology) -> Report {
         match &f.runs {
             None => r.warn_on("W111", &f.file, ("function", &f.name), format!("function `{}` does not say where it runs (`runs: {{kind: mcp|http|manual}}`)", f.name)),
             Some(x) => match x.kind.as_str() {
+                // several calls (format 4): each a tool on the runs' server or its own
+                "mcp" if !x.steps.is_empty() => {
+                    for (i, st) in x.steps.iter().enumerate() {
+                        let server = if st.server.is_empty() { x.server.as_str() } else { st.server.as_str() };
+                        if st.tool.is_empty() || server.is_empty() {
+                            r.err_on("E014", &f.file, ("function", &f.name), format!("function `{}`: step {} names no `tool` (and the step or `runs` no `server`)", f.name, i + 1));
+                        } else if !ont.sources.values().any(|s| s.kind.eq_ignore_ascii_case("mcp") && (s.connection == server || s.server.as_deref() == Some(server))) {
+                            r.err_on("E014", &f.file, ("function", &f.name), format!("function `{}`: step {} runs on MCP server `{}`, which no `kind: mcp` source under sources/ declares", f.name, i + 1, server));
+                        }
+                    }
+                }
                 "mcp" => {
                     if x.server.is_empty() || x.tool.is_empty() {
                         r.err_on("E014", &f.file, ("function", &f.name), format!("function `{}` runs on MCP but names no `server` and `tool`", f.name));
@@ -772,7 +783,19 @@ pub fn validate(ont: &Ontology) -> Report {
                 other => r.err_on("E014", &f.file, ("function", &f.name), format!("function `{}`: runs.kind `{}` is not mcp, http or manual", f.name, other)),
             },
         }
-        if let Some(w) = &f.writes_back {
+        // W141: an argument's `{{…}}` names an input it has (and a field that input's entity has);
+        // `auth:` is one of the format's words
+        for (arg, v) in f.runs.iter().flat_map(|x| x.args.iter().chain(x.steps.iter().flat_map(|st| st.args.iter()))) {
+            for ph in crate::rules::placeholders(v) {
+                if let Some(why) = placeholder_problem(ont, &f.inputs, &ph) {
+                    r.warn_on("W141", &f.file, ("function", &f.name), format!("function `{}`: argument `{}` says `{{{{{}}}}}`, {}", f.name, arg, ph, why));
+                }
+            }
+        }
+        if let Some(a) = f.auth.as_deref().map(str::trim).filter(|a| !crate::schema::FUNCTION_AUTH.contains(a)) {
+            r.warn_on("W141", &f.file, ("function", &f.name), format!("function `{}`: `auth: {}` is not one of {}; it is kept as written", f.name, a, crate::schema::FUNCTION_AUTH.join(", ")));
+        }
+        for w in f.writes_back_all() {
             if !ont.types.contains_key(&w.entity) {
                 r.err_on("E005", &f.file, ("function", &f.name), format!("function `{}` writes back `{}`, which is not an entity", f.name, w.entity));
             }
@@ -781,6 +804,11 @@ pub fn validate(ont: &Ontology) -> Report {
             }
         }
     }
+
+    // W139: decisions (format 4): who, when, where and our own words; waivers and skips that say who
+    decision_checks(ont, &mut r);
+    // E031, E032, W140: an action's `does:` (format 4)
+    does_checks(ont, &mut r);
 
     // glossary
     for g in &ont.glossary {
@@ -881,6 +909,172 @@ pub fn validate(ont: &Ontology) -> Report {
 
 /// A filter's AND-ed terms, each said one way: case, spaces and quotes ignored, `==` as `=`,
 /// `NOT x` and `x != true` as `x=false`. Sorted, so their order does not matter.
+/// What is wrong with a `{{name}}` or `{{name.field}}` placeholder among `inputs` (a function's, or
+/// an action's): `None` when the name is one of them and the field one its entity has.
+fn placeholder_problem(ont: &Ontology, inputs: &indexmap::IndexMap<String, String>, ph: &str) -> Option<String> {
+    let (head, field) = match ph.split_once('.') {
+        Some((h, f)) => (h.trim(), Some(f.trim())),
+        None => (ph.trim(), None),
+    };
+    let Some(ty) = inputs.get(head) else {
+        return Some(format!("and there is no input `{}` (inputs: {})", head, inputs.keys().cloned().collect::<Vec<_>>().join(", ")));
+    };
+    let field = field?;
+    let first = field.split('.').next().unwrap_or(field);
+    match ont.type_(ty) {
+        Some(t) if !t.properties.contains_key(first) && !ont.all_kinds_of(&t.name).iter().any(|k| ont.types.get(k).map(|x| x.properties.contains_key(first)).unwrap_or(false)) => Some(format!("and {} has no field `{}`", t.name, first)),
+        Some(_) => None,
+        None => Some(format!("and `{}` is a {}, which has no fields", head, ty)),
+    }
+}
+
+/// E031: an action's `does:` that can't be read, names no function or has a `when` that does not
+/// parse. E032: a function input that is a record (an entity) none of the action's inputs fills
+/// (by `with:`, by the same name, or as the one input of that entity); a value input the action
+/// doesn't fill is the agent's to supply. W140: it writes back an entity the action doesn't take,
+/// or `with:` names an input the function has not or a placeholder the action can't fill.
+fn does_checks(ont: &Ontology, r: &mut Report) {
+    for a in ont.actions.values() {
+        let steps = match a.does_steps() {
+            Ok(s) => s,
+            Err(e) => {
+                r.err_on("E031", &a.file, ("action", &a.name), format!("action `{}`: {}", a.name, e));
+                continue;
+            }
+        };
+        let takes = |ty: &str| a.inputs.iter().filter(|(_, t)| ont.type_(t).map(|x| ont.is_a(&x.name, ty) || ont.is_a(ty, &x.name)).unwrap_or(false)).map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        for st in &steps {
+            let Some(f) = ont.functions.get(&st.function) else {
+                let near = crate::ontology::nearest(&st.function, ont.functions.keys().map(|k| k.as_str()), 3);
+                r.err_on("E031", &a.file, ("action", &a.name), format!("action `{}` does `{}`, and there is no function `{}`{}", a.name, st.function, st.function, if near.is_empty() { String::new() } else { format!(" (did you mean {}?)", near.join(", ")) }));
+                continue;
+            };
+            if !st.when.is_empty() {
+                match rules::compile(&st.when) {
+                    Err(e) => r.err_on("E031", &a.file, ("action", &a.name), format!("action `{}`: the `when` of `does: {}` does not parse: {}", a.name, st.function, e)),
+                    Ok(p) => {
+                        for v in rules::variables_of(&p) {
+                            if !a.inputs.contains_key(&v) {
+                                r.err_on("E031", &a.file, ("action", &a.name), format!("action `{}`: the `when` of `does: {}` reads `{}`, which is not one of its inputs ({})", a.name, st.function, v, a.inputs.keys().cloned().collect::<Vec<_>>().join(", ")));
+                            }
+                        }
+                    }
+                }
+            }
+            for (name, v) in &st.with {
+                if !f.inputs.contains_key(name) {
+                    r.warn_on("W140", &a.file, ("action", &a.name), format!("action `{}` fills `{}` of {}, which takes no input of that name ({})", a.name, name, f.name, f.inputs.keys().cloned().collect::<Vec<_>>().join(", ")));
+                }
+                for ph in rules::placeholders(v) {
+                    if let Some(why) = placeholder_problem(ont, &a.inputs, &ph) {
+                        r.warn_on("W140", &a.file, ("action", &a.name), format!("action `{}` fills {}'s `{}` with `{{{{{}}}}}`, {}", a.name, f.name, name, ph, why));
+                    }
+                }
+            }
+            for (input, ty) in &f.inputs {
+                if st.with.contains_key(input) {
+                    continue;
+                }
+                if let Some(at) = a.inputs.get(input) {
+                    let fits = ont.type_(ty).zip(ont.type_(at)).map(|(want, have)| ont.is_a(&have.name, &want.name)).unwrap_or(true);
+                    if fits {
+                        continue;
+                    }
+                    r.err_on("E032", &a.file, ("action", &a.name), format!("action `{}` does {}, whose input `{}` is {}, and the action's `{}` is {}: fill it with `with: {{ {}: \"{{{{…}}}}\" }}`", a.name, f.name, input, crate::ontology::a_an(ty), input, crate::ontology::a_an(at), input));
+                    continue;
+                }
+                // a value (a subject, a body, a count) the agent supplies itself; a record must come
+                // from what the action took, or its guardrails never saw it
+                if ont.type_(ty).is_none() || takes(ty).len() == 1 {
+                    continue;
+                }
+                let hint = if takes(ty).len() > 1 { format!("{} of its inputs are {}s, so say which", takes(ty).len(), ty) } else { format!("none of its inputs ({}) is one", a.inputs.keys().cloned().collect::<Vec<_>>().join(", ")) };
+                r.err_on("E032", &a.file, ("action", &a.name), format!("action `{}` does {}, whose input `{}` ({}) its inputs can't fill: {}; add `with: {{ {}: \"{{{{input.field}}}}\" }}`", a.name, f.name, input, ty, hint, input));
+            }
+            for w in f.writes_back_all() {
+                if ont.types.contains_key(&w.entity) && takes(&w.entity).is_empty() {
+                    r.warn_on("W140", &a.file, ("action", &a.name), format!("action `{}` does {}, which writes back {}, and the action takes no {}: its guardrails never see the row it changes", a.name, f.name, w.entity, w.entity));
+                }
+            }
+        }
+    }
+}
+
+/// W139: every decision checked (`decisions::problems`), an id named twice on one definition or a
+/// `supersedes` naming none, and each waiver's rule and row.
+fn decision_checks(ont: &Ontology, r: &mut Report) {
+    use std::collections::HashMap;
+    let rows = crate::decisions::all(ont);
+    let mut ids: HashMap<(String, String), usize> = HashMap::new();
+    for row in &rows {
+        if let Some(id) = &row.id {
+            *ids.entry((row.open.clone(), id.trim().to_string())).or_default() += 1;
+        }
+    }
+    let subject = |row: &crate::decisions::Row| -> (&'static str, String) {
+        match row.on {
+            "metric" | "variant" => ("metric", row.open.clone()),
+            "guardrail" => ("guardrail", row.open.clone()),
+            "word" => ("term", row.open.clone()),
+            "action" | "skip" => ("action", row.open.clone()),
+            "function" => ("function", row.open.clone()),
+            "source" => ("source", row.open.clone()),
+            "link" => ("entity", row.open.split('.').next().unwrap_or("").to_string()),
+            _ => ("entity", row.open.clone()),
+        }
+    };
+    for row in &rows {
+        let on = subject(row);
+        let what = format!("{} {}", row.on, row.name);
+        let mut probs: Vec<String> = Vec::new();
+        if matches!(row.on, "skip" | "waiver") {
+            if row.on == "waiver" && row.by.is_empty() {
+                probs.push("says no `by` (who approved the exception)".into());
+            }
+            if !row.at.is_empty() && chrono::NaiveDate::parse_from_str(&row.at, "%Y-%m-%d").is_err() {
+                probs.push(format!("`at: {}` is not a date like 2026-11-20", row.at));
+            }
+            if row.statement.is_empty() {
+                probs.push("says no reason".into());
+            }
+        } else {
+            let d = crate::schema::Decision { id: row.id.clone(), by: row.by.clone(), at: row.at.clone(), source: if row.sources.is_empty() { None } else { Some(crate::schema::OneOrMany::Many(row.sources.clone())) }, statement: row.statement.clone(), status: Some(row.status.clone()), supersedes: row.supersedes.clone() };
+            probs.extend(crate::decisions::problems(&d));
+            if let Some(id) = &row.id {
+                if ids.get(&(row.open.clone(), id.trim().to_string())).copied().unwrap_or(0) > 1 {
+                    probs.push(format!("the id `{}` is used by two decisions on it", id));
+                }
+            }
+            if let Some(sup) = &row.supersedes {
+                if !ids.contains_key(&(row.open.clone(), sup.trim().to_string())) {
+                    probs.push(format!("`supersedes: {}` names no decision on it (give the earlier one `id: {}`)", sup, sup));
+                }
+            }
+        }
+        for p in probs {
+            r.warn_on("W139", &row.file, (on.0, &on.1), format!("the decision on {} {}", what, p));
+        }
+    }
+    // a waiver names a rule that exists, and on an action an input it has
+    for t in ont.types.values() {
+        for w in &t.waivers {
+            if ont.constraint(&w.rule).is_none() {
+                r.warn_on("W139", &t.file, ("entity", &t.name), format!("{} waives {} for {}, and there is no guardrail {}", t.name, w.rule, w.row, w.rule));
+            }
+        }
+    }
+    for a in ont.actions.values() {
+        for w in &a.waivers {
+            if ont.constraint(&w.rule).is_none() {
+                r.warn_on("W139", &a.file, ("action", &a.name), format!("{} waives {} for {}, and there is no guardrail {}", a.name, w.rule, w.row, w.rule));
+            }
+            if let Some(i) = w.input.as_deref().filter(|i| !a.inputs.contains_key(*i)) {
+                r.warn_on("W139", &a.file, ("action", &a.name), format!("{} waives {} for {}'s row {}, and it has no input `{}`", a.name, w.rule, i, w.row, i));
+            }
+        }
+    }
+}
+
 /// The names a guardrail's rule can read, by what it applies to: an entity's fields, its own and
 /// its parents' snake_case names and `self`; a link's two ends by their snake_case names, `from`,
 /// `to` and `edge`; an action's inputs and `action`. Empty when it applies to nothing known.

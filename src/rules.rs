@@ -211,6 +211,33 @@ pub fn unknown_functions(p: &Program) -> Vec<String> {
     out
 }
 
+/// The `{{name}}` and `{{name.field}}` placeholders a function argument or a `does:` value holds,
+/// anywhere inside it, each as written between the braces.
+pub fn placeholders(v: &serde_yaml::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    fn walk(v: &serde_yaml::Value, out: &mut Vec<String>) {
+        match v {
+            serde_yaml::Value::String(s) => {
+                let mut rest = s.as_str();
+                while let Some(i) = rest.find("{{") {
+                    let after = &rest[i + 2..];
+                    let Some(j) = after.find("}}") else { break };
+                    let name = after[..j].trim();
+                    if !name.is_empty() && !out.iter().any(|x| x == name) {
+                        out.push(name.to_string());
+                    }
+                    rest = &after[j + 2..];
+                }
+            }
+            serde_yaml::Value::Sequence(l) => l.iter().for_each(|x| walk(x, out)),
+            serde_yaml::Value::Mapping(m) => m.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    walk(v, &mut out);
+    out
+}
+
 /// Top-level variable names a compiled rule references.
 pub fn variables_of(p: &Program) -> Vec<String> {
     let mut v: Vec<String> = p.references().variables().into_iter().map(|s| s.to_string()).collect();
@@ -464,6 +491,10 @@ pub struct RuleResult {
     /// whose link could not be looked up here, "treated as linked; the link was not looked up".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// A rule the row broke, let through by a waiver for that one row (format 4), in words: "waived
+    /// for O-7 by Finance lead, 2026-11-20 (gmail 7f3e91): a one-off goodwill refund".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waived: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -521,6 +552,59 @@ pub struct SkippedRule {
     pub name: String,
     pub severity: Severity,
     pub reason: String,
+    /// Who decided the skip and when, where the skip says (format 4): "Sales lead, 2026-11-20".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided: Option<String>,
+}
+
+/// "Sales lead, 2026-11-20 (gmail 7f3e91)": who decided an action's skip of a rule, when and
+/// where, as far as the skip says; `None` when it says none of it.
+fn skip_who(action: &ActionDef, id: &str) -> Option<String> {
+    let k = action.skips.iter().find(|k| k.id.eq_ignore_ascii_case(id))?;
+    who_when(k.by.as_deref().unwrap_or(""), k.at.as_deref().unwrap_or(""), k.source.as_ref())
+}
+
+/// "Finance lead, 2026-11-20 (gmail 7f3e91)", from what is given; `None` when nothing is.
+fn who_when(by: &str, at: &str, source: Option<&DecisionSource>) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if !by.trim().is_empty() {
+        parts.push(by.trim().to_string());
+    }
+    if !at.trim().is_empty() {
+        parts.push(at.trim().to_string());
+    }
+    let mut out = parts.join(", ");
+    if let Some(s) = source {
+        let src = format!("{}{}", s.kind.trim(), s.reference.as_deref().map(|r| format!(" {}", r.trim())).unwrap_or_default());
+        if !src.trim().is_empty() {
+            out = if out.is_empty() { src } else { format!("{} ({})", out, src) };
+        }
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// A broken rule let through for one row by a waiver: the action's own (for that input, or any),
+/// or the row's entity's (it, its parents, the kinds it was checked as). The result passes, says
+/// `waived`, and the notes say who approved it and why.
+fn apply_waivers(ont: &Ontology, action: &ActionDef, inputs: &[ResolvedInput], results: &mut [RuleResult], notes: &mut Vec<String>) {
+    for r in results.iter_mut().filter(|r| !r.passed && r.error.is_none()) {
+        let found = inputs.iter().filter(|ri| r.bound_to.contains(&ri.name) && !ri.key.is_empty()).find_map(|ri| {
+            let row = |w: &Waiver| w.rule.eq_ignore_ascii_case(&r.id) && w.row.trim().eq_ignore_ascii_case(ri.key.trim());
+            if let Some(w) = action.waivers.iter().find(|w| row(w) && w.input.as_deref().map(|i| i == ri.name).unwrap_or(true)) {
+                return Some((ri, w.clone()));
+            }
+            let kinds: Vec<String> = std::iter::once(ri.type_name.clone()).chain(ri.checked_as.iter().cloned()).flat_map(|k| ont.self_and_ancestors(&k)).collect();
+            kinds.iter().filter_map(|k| ont.types.get(k)).find_map(|t| t.waivers.iter().find(|w| row(w)).cloned()).map(|w| (ri, w))
+        });
+        if let Some((ri, w)) = found {
+            let who = who_when(&w.by, &w.at, w.source.as_ref()).unwrap_or_else(|| "a person".into());
+            let words = format!("waived for {} by {}: {}", ri.key, who, w.reason.trim());
+            notes.push(format!("{} broke for `{}` = {}, and is {}", r.id, ri.name, ri.key, words));
+            r.passed = true;
+            r.message = format!("{} ({})", r.message.replacen("violated", "broken", 1), words);
+            r.waived = Some(words);
+        }
+    }
 }
 
 /// A plausible inline record for a type, used in hints: `{"status": "open", "qty": 1}`.
@@ -791,7 +875,7 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
             Err(e) => {
                 // a rule refused for its size is shown by its start: the answer stays readable
                 let rule = if too_big(&c.rule).is_some() { crate::ontology::truncate(&c.rule, 120) } else { c.rule.clone() };
-                results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to: vec![], rule, message: "rule does not parse".into(), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None, note: None });
+                results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to: vec![], rule, message: "rule does not parse".into(), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None, note: None, waived: None });
                 continue;
             }
         };
@@ -917,9 +1001,9 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
                 .map(|b| recs.get(b).map(|ri| format!("{}={}", b, if ri.key.is_empty() { "?".into() } else { ri.key.clone() })).unwrap_or(b.clone()))
                 .collect();
             match eval(&program, &vars) {
-                Ok(true) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: true, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("holds for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None, note: link_note.clone() }),
-                Ok(false) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("violated for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None, note: link_note.clone() }),
-                Err(e) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None, note: link_note.clone() }),
+                Ok(true) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: true, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("holds for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None }),
+                Ok(false) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("violated for {}", labels.join(", ")), rationale: c.rationale.clone(), error: None, grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None }),
+                Err(e) => results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(e), grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None }),
             }
         }
     }
@@ -1045,6 +1129,8 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     let inputs = resolve_inputs(ont, data, action, raw, kinds, &mut notes, &mut read)?;
     let plan = ont.check_plan(action);
     let mut results = evaluate_all(ont, data, action, &plan, &inputs, &mut notes);
+    // a waiver lets one row through one rule: on the action, or on the row's entity (format 4)
+    apply_waivers(ont, action, &inputs, &mut results, &mut notes);
     // why each rule ran; in a space written before format 3, the ones 0.2.0 did not run here
     let before_3 = ont.format < 3;
     for r in results.iter_mut() {
@@ -1061,9 +1147,12 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     // a declared field a row left out (inline, or an inline `instances:` row): null, said
     notes.extend(absent_field_notes(ont, &inputs, &results));
     // what the action skips, each with its reason, said in the answer
-    let skipped: Vec<SkippedRule> = plan.skipped.iter().map(|(p, why)| SkippedRule { id: p.rule.id.clone(), name: p.rule.name.clone(), severity: p.rule.severity, reason: why.clone() }).collect();
+    let skipped: Vec<SkippedRule> = plan.skipped.iter().map(|(p, why)| SkippedRule { id: p.rule.id.clone(), name: p.rule.name.clone(), severity: p.rule.severity, reason: why.clone(), decided: skip_who(action, &p.rule.id) }).collect();
     for s in &skipped {
-        notes.push(format!("skipped {}: {}", s.id, s.reason));
+        match &s.decided {
+            Some(who) => notes.push(format!("skipped {} ({}): {}", s.id, who, s.reason)),
+            None => notes.push(format!("skipped {}: {}", s.id, s.reason)),
+        }
     }
     // what a person stands behind: each result's grade, and what was relied on unreviewed
     let mut unverified: Vec<String> = Vec::new();
@@ -1229,9 +1318,9 @@ mod tests {
 
     #[test]
     fn a_rule_that_cannot_run_is_unknown_unless_another_is_plainly_violated() {
-        let errored = RuleResult { id: "A".into(), name: "a".into(), severity: Severity::Block, passed: false, error: Some("no such key".into()), message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None, note: None };
-        let violated = RuleResult { id: "B".into(), name: "b".into(), severity: Severity::Block, passed: false, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None, note: None };
-        let fine = RuleResult { id: "C".into(), name: "c".into(), severity: Severity::Warn, passed: true, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None, note: None };
+        let errored = RuleResult { id: "A".into(), name: "a".into(), severity: Severity::Block, passed: false, error: Some("no such key".into()), message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None, note: None, waived: None };
+        let violated = RuleResult { id: "B".into(), name: "b".into(), severity: Severity::Block, passed: false, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None, note: None, waived: None };
+        let fine = RuleResult { id: "C".into(), name: "c".into(), severity: Severity::Warn, passed: true, error: None, message: String::new(), rationale: String::new(), bound_to: vec![], applies_to: String::new(), rule: String::new(), grade: None, because: String::new(), upgrade: None, note: None, waived: None };
         assert_eq!(verdict_of(&[errored.clone(), fine.clone()]), "unknown");
         assert_eq!(verdict_of(&[errored, violated]), "fail");
         assert_eq!(verdict_of(&[fine]), "pass");

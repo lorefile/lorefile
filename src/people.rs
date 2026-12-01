@@ -214,6 +214,8 @@ pub struct One {
     pub owns: IndexMap<&'static str, Vec<String>>,
     /// The actions whose `requires_approval_from` names them (People #3).
     pub approves: Vec<String>,
+    /// The definitions whose `decided:` names them as who decided (format 4): "metric revenue".
+    pub made: Vec<String>,
     pub decided: usize,
     pub last_seen: Option<String>,
     pub seen_in: Vec<&'static str>,
@@ -247,6 +249,9 @@ impl One {
         if !self.approves.is_empty() {
             parts.push(format!("approves {}", plural(self.approves.len(), "action")));
         }
+        if !self.made.is_empty() {
+            parts.push(format!("decided {}", plural(self.made.len(), "definition")));
+        }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
@@ -265,6 +270,9 @@ impl One {
         });
         if !self.approves.is_empty() {
             j["approves"] = json!(self.approves);
+        }
+        if !self.made.is_empty() {
+            j["made_decisions"] = json!(self.made);
         }
         if let Some(w) = self.does_words() {
             j["does_words"] = json!(w);
@@ -403,6 +411,19 @@ fn everyone(ont: &Ontology, extra: &[Seen]) -> (Vec<One>, IndexMap<&'static str,
                 if !e.approves.contains(&action) {
                     e.approves.push(action.clone());
                 }
+            }
+        }
+    }
+    // who decided which definitions (format 4): `decided:` names them, as owners are named
+    for d in crate::decisions::all(ont) {
+        if d.by.trim().is_empty() || owner_ok(d.by.trim()).is_err() {
+            continue;
+        }
+        see(&mut map, d.by.trim(), "decision", false, if d.at.is_empty() { None } else { Some(d.at.as_str()) });
+        if let Some(e) = map.get_mut(&key_of(d.by.trim())) {
+            let what = format!("{} {}", d.on, d.name);
+            if !e.made.contains(&what) {
+                e.made.push(what);
             }
         }
     }

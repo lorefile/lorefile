@@ -35,7 +35,7 @@ pub const MAX_INSTANCE_ROWS: usize = 10_000;
 /// Source kinds DuckDB reads directly: local files next to the ontology.
 pub const KINDS: &[&str] = &["csv", "parquet", "duckdb"];
 /// Names of the ontology tables; a type or relationship with one of these names gets no view.
-const RESERVED: &[&str] = &["nodes", "properties", "edges", "constraints", "actions", "sources"];
+const RESERVED: &[&str] = &["nodes", "properties", "edges", "constraints", "actions", "sources", "decisions"];
 
 pub fn is_duck_kind(kind: &str) -> bool {
     let k = kind.to_ascii_lowercase();
@@ -415,8 +415,34 @@ impl<'c> Builder<'c> {
              CREATE TABLE edges (relationship VARCHAR, qualified VARCHAR, from_type VARCHAR, to_type VARCHAR, cardinality VARCHAR, description VARCHAR, connection VARCHAR, source_kind VARCHAR, source_table VARCHAR, from_key VARCHAR, to_key VARCHAR, view_name VARCHAR, file VARCHAR, properties {j});
              CREATE TABLE constraints (id VARCHAR, name VARCHAR, applies_to VARCHAR, applies_to_kind VARCHAR, rule VARCHAR, severity VARCHAR, rationale VARCHAR, description VARCHAR, owner VARCHAR, tags VARCHAR[], sql VARCHAR, file VARCHAR);
              CREATE TABLE actions (name VARCHAR, description VARCHAR, inputs {j}, effects {j}, checks VARCHAR[], requires_approval_from VARCHAR, side_effects VARCHAR, tags VARCHAR[], file VARCHAR);
-             CREATE TABLE sources (connection VARCHAR, kind VARCHAR, path VARCHAR, description VARCHAR, readable_here BOOLEAN, config {j}, file VARCHAR, server VARCHAR, owner VARCHAR, authority VARCHAR, sensitivity VARCHAR, retention VARCHAR);"
+             CREATE TABLE sources (connection VARCHAR, kind VARCHAR, path VARCHAR, description VARCHAR, readable_here BOOLEAN, config {j}, file VARCHAR, server VARCHAR, owner VARCHAR, authority VARCHAR, sensitivity VARCHAR, retention VARCHAR);
+             CREATE TABLE decisions (on_kind VARCHAR, on_name VARCHAR, definition VARCHAR, id VARCHAR, decided_by VARCHAR, decided_at VARCHAR, status VARCHAR, statement VARCHAR, source_kind VARCHAR, source_ref VARCHAR, source_link VARCHAR, sources {j}, supersedes VARCHAR, file VARCHAR);"
         ))?;
+        // every decision behind a definition (format 4): what a decision log reads as a view
+        let decisions: Vec<String> = crate::decisions::all(ont)
+            .iter()
+            .map(|d| {
+                let first = d.sources.first();
+                format!(
+                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                    lit(d.on),
+                    lit(&d.name),
+                    lit(&d.open),
+                    lit_opt(d.id.as_deref().unwrap_or("")),
+                    lit(&d.by),
+                    lit_opt(&d.at),
+                    lit(&d.status),
+                    lit(&d.statement),
+                    lit_opt(first.map(|s| s.kind.as_str()).unwrap_or("")),
+                    lit_opt(first.and_then(|s| s.reference.as_deref()).unwrap_or("")),
+                    lit_opt(first.and_then(|s| s.link.as_deref()).unwrap_or("")),
+                    self.json_lit(&serde_json::to_value(&d.sources).unwrap_or(Json::Null)),
+                    lit_opt(d.supersedes.as_deref().unwrap_or("")),
+                    lit(&d.file),
+                )
+            })
+            .collect();
+        self.insert_rows("decisions", decisions)?;
 
         let mut nodes = Vec::new();
         let mut props = Vec::new();

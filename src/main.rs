@@ -5,6 +5,7 @@ mod areas;
 mod branch;
 mod bundle;
 mod data;
+mod decisions;
 #[cfg(feature = "duckdb")]
 mod duck;
 mod edit;

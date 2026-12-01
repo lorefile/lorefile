@@ -2,10 +2,11 @@
 //! row that leaves a field out reads (B2), and the format-4 additions. Every space here is a
 //! made-up business written for the test.
 
-use serde_json::Value as Json;
+use serde_json::{json, Value as Json};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// One temp folder per test: the process id and a counter, so parallel tests never share one.
@@ -39,6 +40,27 @@ impl Drop for Space {
 fn cli(dir: &Path, args: &[&str]) -> Json {
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(args).args(["--json", "--no-examples", "--dir"]).arg(dir).output().unwrap();
     serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{:?}: {}{}", args, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+/// One MCP session over stdio (`--allow-edit` when asked): one reply per request, in order.
+fn mcp(dir: &Path, edit: bool, calls: &[(&str, Json)]) -> Vec<Json> {
+    let mut args = vec!["mcp", "--dir", dir.to_str().unwrap(), "--no-examples"];
+    if edit {
+        args.extend(["--allow-edit", "--no-history"]);
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for (i, (tool, a)) in calls.iter().enumerate() {
+            writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":i + 1,"method":"tools/call","params":{"name":tool,"arguments":a}})).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+fn text(reply: &Json) -> String {
+    reply["result"]["content"][0]["text"].as_str().unwrap_or("").to_string()
 }
 
 fn diags(dir: &Path) -> Vec<Json> {
@@ -252,4 +274,248 @@ fn b3c_a_long_guardrail_name_with_a_comma_validates_and_an_angle_bracket_warns()
     let w = coded(&diags(&sp.0), "W136");
     assert_eq!(w.len(), 1, "{:?}", w);
     assert!(w[0].contains("PL-004"), "{}", w[0]);
+}
+
+// ---------------- item 1: decision notes ----------------
+
+const AGENCY_METRICS: &str = "# the client's numbers\nmetrics:\n  # kept: a comment on the first metric\n  - metric: revenue\n    description: Paid store orders.\n    owner: Analytics team\n    basis: transactional\n    source: { connection: store, table: orders, filter: \"channel != 'staff'\", measure: sum(total) }\n    decided:\n      - id: D-1\n        by: Head of finance\n        at: 2026-11-20\n        source: { kind: gmail, ref: 7f3e91ab04, link: \"https://mail.example/7f3e91ab04\" }\n        statement: Revenue excludes staff orders.\n      - by: Head of finance\n        at: 2026-11-22\n        source: { kind: call, ref: kickoff }\n        statement: Refunds are netted on the order's day.\n  # kept: a comment on the second metric\n  - metric: orders\n    description: Paid store orders, counted.\n    source: { connection: store, table: orders, measure: count(*) }\n  - metric: renewal_value\n    description: What a renewal is worth.\n    source: { connection: store, table: results, measure: sum(value) }\n    decided:\n      - by: Sales lead\n        statement: The pricing page says plans renew monthly; the order form says yearly.\n        status: conflict\n        source: [{ kind: document, ref: pricing-page }, { kind: document, ref: order-form }]\n";
+
+fn agency() -> Space {
+    Space::new(
+        "dec",
+        &[
+            ("ontology.yaml", "name: agency-client\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/store.yaml", "connection: store\nkind: bigquery\ndescription: The client's warehouse.\n"),
+            ("logic/metrics.yaml", AGENCY_METRICS),
+            ("types/settings.yaml", "type: Settings\ndescription: The client's settings, one row.\nproperties:\n  client_id: { type: string, key: true, description: The client. }\n  margin: { type: number, description: Contribution margin. }\n  currency: { type: string, description: Reporting currency. }\ninstances:\n  - { client_id: acme, currency: USD }\n"),
+            ("types/order.yaml", "type: Order\ndescription: A store order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  discount_pct: { type: number, description: Discount given. }\nwaivers:\n  - { rule: OR-001, row: O-7, by: Founder, at: 2026-11-21, reason: A launch-partner rate agreed once. }\n"),
+            ("constraints/orders.yaml", "constraints:\n  - { id: OR-001, name: Never discount, applies_to: Order, rule: discount_pct == null || discount_pct == 0, severity: block, rationale: Price integrity. }\n  - { id: OR-002, name: Orders are paid, applies_to: Order, rule: \"true\", severity: warn, rationale: Test. }\n"),
+            ("actions/refund.yaml", "action: refund_order\ndescription: Refund an order.\ninputs: { order: Order }\nskips:\n  - { id: OR-002, reason: A refund is how an unpaid order is undone., by: Finance lead, at: 2026-11-19, source: { kind: slack, ref: C01-finance } }\n"),
+            ("glossary.yaml", "terms:\n  - { term: takings, means: revenue, description: Money in. }\n"),
+        ],
+    )
+}
+
+#[test]
+fn item1_a_metric_carries_its_decisions_as_structure_and_describe_returns_them() {
+    let sp = agency();
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty(), "{:?}", ds);
+    assert!(coded(&ds, "W139").is_empty(), "{:?}", coded(&ds, "W139"));
+    let j = cli(&sp.0, &["describe", "revenue"]);
+    let d = j["decided"].as_array().unwrap();
+    assert_eq!(d.len(), 2, "{}", j);
+    assert_eq!(d[0]["by"], "Head of finance");
+    assert_eq!(d[0]["source"]["kind"], "gmail");
+    assert_eq!(d[1]["statement"], "Refunds are netted on the order's day.");
+}
+
+#[test]
+fn item1_list_and_sql_find_decisions_and_the_open_conflict() {
+    let sp = agency();
+    let open = text(&mcp(&sp.0, false, &[("list", json!({ "kind": "decision", "status": "open" }))])[0]);
+    assert!(open.contains("conflict · metric renewal_value") && open.contains("1 in all"), "open includes a conflict: {}", open);
+    let r = mcp(&sp.0, false, &[("list", json!({ "kind": "decision", "status": "conflict" })), ("list", json!({ "kind": "decision", "source_kind": "gmail" })), ("list", json!({ "kind": "decision", "about": "revenue" })), ("list", json!({ "kind": "decision", "by": "finance" }))]);
+    let conflict = text(&r[0]);
+    assert!(conflict.contains("conflict · metric renewal_value") && conflict.contains("1 in all"), "{}", conflict);
+    assert!(text(&r[1]).contains("Revenue excludes staff orders.") && text(&r[1]).contains("1 in all"), "{}", text(&r[1]));
+    assert!(text(&r[2]).contains("2 in all"), "{}", text(&r[2]));
+    // the skip and the waiver are decisions too
+    let by = text(&r[3]);
+    assert!(by.contains("skip refund_order skips OR-002") && by.contains("metric revenue"), "{}", by);
+    let q = cli(&sp.0, &["query", "select on_kind, on_name, status, decided_by, source_kind from decisions order by on_name, decided_at"]);
+    let rows = q["rows"].as_array().unwrap_or_else(|| panic!("{}", q));
+    assert!(rows.len() >= 5, "{}", q);
+    assert!(rows.iter().any(|r| r.to_string().contains("conflict")), "{}", q);
+}
+
+#[test]
+fn item1_set_metric_on_another_metric_keeps_the_decisions_and_comments() {
+    let sp = agency();
+    let r = mcp(&sp.0, true, &[("propose_patch", json!({ "op": "set_metric", "metric": "orders", "owner": "Analytics team", "reason": "owner" }))]);
+    assert!(!r[0]["result"]["isError"].as_bool().unwrap_or(false), "{}", r[0]);
+    let t = sp.read("logic/metrics.yaml");
+    assert!(t.contains("# kept: a comment on the first metric") && t.contains("# kept: a comment on the second metric"), "{}", t);
+    let j = cli(&sp.0, &["describe", "revenue"]);
+    assert_eq!(j["decided"].as_array().map(|a| a.len()), Some(2), "{}", t);
+    assert_eq!(cli(&sp.0, &["describe", "orders"])["owner"], "Analytics team");
+}
+
+#[test]
+fn item1_every_decision_kind_is_one_op() {
+    let sp = agency();
+    let dec = |what: &str| json!({ "by": "Head of finance", "at": "2026-11-25", "source": { "kind": "gmail", "ref": "abc123", "link": "https://mail.example/abc123" }, "statement": what });
+    let calls = vec![
+        // a variant on an existing metric
+        ("propose_patch", json!({ "op": "add_variant", "metric": "revenue", "when": "connector == \"copy_b\"", "connection": "store", "table": "orders_copy_b", "measure": "sum(total)", "decided": dec("The copy B rows count too."), "reason": "r" })),
+        // an existing metric's filter
+        ("propose_patch", json!({ "op": "set_filter", "metric": "revenue", "filter": "channel not in ('staff', 'sample')", "decided": dec("Samples are out too."), "reason": "r" })),
+        // a caveat
+        ("propose_patch", json!({ "op": "set_metric", "metric": "orders", "caveats": "A tracking change on 3 Nov breaks the series.", "decided": dec("The tracking break is a caveat."), "reason": "r" })),
+        // a guardrail
+        ("propose_patch", json!({ "op": "add_constraint", "applies_to": "Order", "name": "No discount over 30%, ever", "rule": "discount_pct == null || discount_pct <= 0.3", "severity": "block", "rationale": "Agreed cap.", "decided": dec("Discounts are capped at 30%."), "reason": "r" })),
+        // a word
+        ("propose_patch", json!({ "op": "add_term", "term": "net sales", "means": "Order", "decided": dec("Net sales means store orders."), "reason": "r" })),
+        // a field (a control variable)
+        ("propose_patch", json!({ "op": "add_property", "type": "Order", "property": "promo_active", "datatype": "boolean", "description": "A promotion ran that day.", "decided": dec("Promotions are a control."), "reason": "r" })),
+        // a row (the margin)
+        ("propose_patch", json!({ "op": "set_row", "type": "Settings", "key": "acme", "set": { "margin": 0.42 }, "decided": dec("The contribution margin is 42%."), "reason": "r" })),
+        // a decision on its own, on a business event's metric
+        ("propose_patch", json!({ "op": "add_decision", "kind": "metric", "name": "orders", "decided": dec("The autumn promotion is a one-off, not a trend."), "reason": "r" })),
+    ];
+    let r = mcp(&sp.0, true, &calls);
+    for (i, x) in r.iter().enumerate() {
+        assert!(!x["result"]["isError"].as_bool().unwrap_or(false), "op {}: {}", i, x);
+    }
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty(), "{:?}", ds);
+    assert!(coded(&ds, "W139").is_empty(), "{:?}", coded(&ds, "W139"));
+    let rows = text(&mcp(&sp.0, false, &[("list", json!({ "kind": "decision", "by": "Head of finance", "limit": 200 }))])[0]);
+    for (on, what) in [("variant revenue [connector == \"copy_b\"]", "copy B"), ("metric revenue", "Samples"), ("metric orders", "tracking break"), ("guardrail OR-003", "capped"), ("word net sales", "Net sales"), ("field Order.promo_active", "control"), ("row Settings:acme", "42%"), ("metric orders", "autumn promotion")] {
+        assert!(rows.lines().any(|l| l.contains(on) && l.contains(what)), "{} / {}: {}", on, what, rows);
+    }
+    let m = cli(&sp.0, &["describe", "revenue"]);
+    assert_eq!(m["source"]["filter"], "channel not in ('staff', 'sample')");
+    assert_eq!(m["decided"].as_array().unwrap().len(), 3, "{}", m);
+    let settings = sp.read("types/settings.yaml");
+    assert!(settings.contains("margin: 0.42"), "{}", settings);
+    // the row's decision is not a field: instances doesn't list it
+    let rows = cli(&sp.0, &["instances", "Settings"]);
+    assert!(!rows.to_string().contains("\"decided\""), "{}", rows);
+}
+
+#[test]
+fn item1_a_statement_is_our_own_words_and_a_rewrite_keeps_decisions() {
+    let sp = agency();
+    let r = mcp(&sp.0, true, &[
+        ("propose_patch", json!({ "op": "add_decision", "kind": "metric", "name": "orders", "decided": { "by": "Finance lead", "at": "2026-11-25", "statement": "On Tue Sam wrote: count it", "source": { "kind": "gmail" } }, "reason": "r" })),
+        ("propose_patch", json!({ "op": "add_decision", "kind": "metric", "name": "orders", "decided": { "by": "sam@client.example", "at": "2026-11-25", "statement": "Count it.", "source": { "kind": "gmail" } }, "reason": "r" })),
+        // a whole new text that leaves revenue's decisions out
+        ("propose_change", json!({ "file": "logic/metrics.yaml", "content": "metrics:\n  - metric: revenue\n    description: Paid store orders, net.\n    owner: Analytics team\n    basis: transactional\n    source: { connection: store, table: orders, filter: \"channel != 'staff'\", measure: sum(total) }\n  - metric: orders\n    description: Paid store orders, counted.\n    source: { connection: store, table: orders, measure: count(*) }\n  - metric: renewal_value\n    description: What a renewal is worth.\n    source: { connection: store, table: results, measure: sum(value) }\n", "reason": "tidy" })),
+    ]);
+    assert!(r[0]["result"]["isError"].as_bool().unwrap_or(false) && text(&r[0]).contains("own words"), "{}", r[0]);
+    assert!(r[1]["result"]["isError"].as_bool().unwrap_or(false), "{}", r[1]);
+    let j = cli(&sp.0, &["describe", "revenue"]);
+    assert_eq!(j["description"], "Paid store orders, net.");
+    assert_eq!(j["decided"].as_array().map(|a| a.len()), Some(2), "{}", sp.read("logic/metrics.yaml"));
+    assert_eq!(cli(&sp.0, &["describe", "renewal_value"])["decided"][0]["status"], "conflict");
+}
+
+#[test]
+fn item1_a_waiver_lets_one_row_through_and_a_skip_says_who_and_when() {
+    let sp = agency();
+    let (verdict, results, notes) = check(&sp.0, "refund_order", &[r#"order={"order_id":"O-7","discount_pct":0.5}"#]);
+    assert_eq!(verdict, "pass", "{:?} {:?}", results, notes);
+    assert!(notes.iter().any(|n| n.contains("OR-001") && n.contains("waived for O-7 by Founder, 2026-11-21")), "{:?}", notes);
+    assert!(notes.iter().any(|n| n == "skipped OR-002 (Finance lead, 2026-11-19 (slack C01-finance)): A refund is how an unpaid order is undone."), "{:?}", notes);
+    let (verdict, _, _) = check(&sp.0, "refund_order", &[r#"order={"order_id":"O-8","discount_pct":0.5}"#]);
+    assert_eq!(verdict, "fail");
+}
+
+#[test]
+fn item1_decisions_are_checked_and_need_format_4() {
+    let sp = agency();
+    sp.write("ontology.yaml", "name: agency-client\nversion: 0.1.0\n");
+    sp.write("constraints/more.yaml", "constraints:\n  - id: OR-009\n    name: Another\n    applies_to: Order\n    rule: \"true\"\n    decided: [{ by: Ops, at: yesterday, statement: x, status: maybe, source: { kind: fax } }]\n");
+    let ds = diags(&sp.0);
+    let w118 = coded(&ds, "W118");
+    assert!(w118.iter().any(|m| m.contains("format: 4") && m.contains("`decided:`") && m.contains("`waivers:`")), "{:?}", w118);
+    let w = coded(&ds, "W139");
+    assert!(w.iter().any(|m| m.contains("OR-009") && m.contains("not a date")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("maybe")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("fax")), "{:?}", w);
+}
+
+// ---------------- item 6: an action names the function that does it ----------------
+
+fn ops_team() -> Space {
+    Space::new(
+        "does",
+        &[
+            ("ontology.yaml", "name: ops-team\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/models.yaml", "connection: models\nkind: mcp\nserver: models\ndescription: The modelling service's MCP server.\n"),
+            ("sources/billing.yaml", "connection: billing\nkind: mcp\nserver: billing\ndescription: The billing provider's MCP server.\n"),
+            ("types/run.yaml", "type: ModelRun\ndescription: One model run.\nproperties:\n  run_id: { type: string, key: true, description: The id. }\n  kind: { type: enum, values: [train, accuracy], description: What it runs. }\n  study_id: { type: string, description: The study. }\n"),
+            ("types/study.yaml", "type: Study\ndescription: A modelling study.\nproperties:\n  study_id: { type: string, key: true, description: The id. }\n"),
+            ("types/invoice.yaml", "type: Invoice\ndescription: An invoice.\nproperties:\n  invoice_id: { type: string, key: true, description: The id. }\n  customer: { type: string, description: Who pays. }\n"),
+            (
+                "logic/functions.yaml",
+                "functions:\n  - function: train_model\n    description: Train a model for a study.\n    inputs: { study_id: string }\n    runs: { kind: mcp, server: models, tool: train_study, args: { study: \"{{study_id}}\" } }\n    writes_back: [{ entity: ModelRun }, { entity: Study }]\n  - function: check_accuracy\n    description: Check a model's accuracy.\n    inputs: { run: ModelRun }\n    runs: { kind: mcp, server: models, tool: check_accuracy, args: { study: \"{{run.study_id}}\" } }\n    writes_back: { entity: ModelRun }\n  - function: bill_customer\n    description: Create, fill and finalise an invoice.\n    inputs: { invoice: Invoice }\n    auth: api_key\n    runs:\n      kind: mcp\n      server: billing\n      steps:\n        - { tool: create_invoice, args: { customer: \"{{invoice.customer}}\" } }\n        - { tool: add_invoice_item }\n        - { tool: finalize_invoice }\n    writes_back: { entity: Invoice }\n  - function: pause_in_console\n    description: Pause in the admin console; a person signed in does it.\n    inputs: { invoice: Invoice }\n    auth: session_only\n    runs: { kind: manual }\n",
+            ),
+            ("actions/start_model_run.yaml", "action: start_model_run\ndescription: Start a model run.\ninputs: { run: ModelRun }\ndoes:\n  - { when: 'run.kind == \"train\"', function: train_model, with: { study_id: \"{{run.study_id}}\" } }\n  - { when: 'run.kind == \"accuracy\"', function: check_accuracy }\n"),
+            ("actions/issue.yaml", "action: issue_invoice\ndescription: Issue an invoice.\ninputs: { invoice: Invoice }\ndoes: bill_customer\n"),
+        ],
+    )
+}
+
+#[test]
+fn item6_an_action_names_its_function_and_describe_returns_the_contract() {
+    let sp = ops_team();
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty(), "{:?}", ds);
+    // train_model writes back Study too, which start_model_run doesn't take
+    let w = coded(&ds, "W140");
+    assert_eq!(w.len(), 1, "{:?}", w);
+    assert!(w[0].contains("writes back Study"), "{}", w[0]);
+    let j = cli(&sp.0, &["describe", "start_model_run"]);
+    let does = j["does"].as_array().unwrap_or_else(|| panic!("{}", j));
+    assert_eq!(does.len(), 2);
+    assert_eq!(does[0]["function"], "train_model");
+    assert_eq!(does[0]["when"], "run.kind == \"train\"");
+    assert_eq!(does[0]["contract"]["runs"]["tool"], "train_study");
+    assert!(j["does_words"].as_str().unwrap().contains("never runs it"), "{}", j);
+    let inv = cli(&sp.0, &["describe", "issue_invoice"]);
+    assert_eq!(inv["does"][0]["function"], "bill_customer", "{}", inv);
+    let f = cli(&sp.0, &["describe", "check_accuracy"]);
+    assert_eq!(f["used_by_actions"], json!(["start_model_run"]), "{}", f);
+}
+
+#[test]
+fn item6_validate_refuses_a_does_whose_inputs_cant_be_filled() {
+    let sp = ops_team();
+    sp.write("actions/bad.yaml", "actions:\n  - action: retrain\n    description: Takes a study, not the run the function needs.\n    inputs: { study: Study }\n    does: check_accuracy\n  - action: ghost\n    description: Names a function nobody wrote.\n    inputs: { run: ModelRun }\n    does: { function: train_modle }\n  - action: odd_when\n    description: Reads an input it doesn't have.\n    inputs: { run: ModelRun }\n    does: [{ when: 'study.kind == \"x\"', function: check_accuracy }]\n  - action: two_invoices\n    description: Which invoice?\n    inputs: { a: Invoice, b: Invoice }\n    does: bill_customer\n");
+    let ds = diags(&sp.0);
+    let e32 = coded(&ds, "E032");
+    assert!(e32.iter().any(|m| m.contains("retrain") && m.contains("`run`") && m.contains("with:")), "{:?}", e32);
+    // a value the action doesn't fill is the agent's to supply, and describe says so
+    sp.write("actions/free.yaml", "action: retrain_any\ndescription: The agent picks the study id.\ninputs: { run: ModelRun }\ndoes: train_model\n");
+    assert!(!coded(&diags(&sp.0), "E032").iter().any(|m| m.contains("retrain_any")));
+    assert_eq!(cli(&sp.0, &["describe", "retrain_any"])["does"][0]["agent_supplies"], json!(["study_id"]));
+    assert!(e32.iter().any(|m| m.contains("two_invoices") && m.contains("say which")), "{:?}", e32);
+    let e31 = coded(&ds, "E031");
+    assert!(e31.iter().any(|m| m.contains("ghost") && m.contains("train_modle") && m.contains("train_model")), "{:?}", e31);
+    assert!(e31.iter().any(|m| m.contains("odd_when") && m.contains("`study`")), "{:?}", e31);
+}
+
+#[test]
+fn item6_steps_auth_and_placeholders_are_checked() {
+    let sp = ops_team();
+    assert!(coded(&diags(&sp.0), "W141").is_empty());
+    let j = cli(&sp.0, &["describe", "issue_invoice"]);
+    let how = j["does"][0]["contract"]["how"].as_str().unwrap_or("").to_string();
+    assert!(how.contains("3 calls") && how.contains("`create_invoice` on `billing`") && how.contains("then `finalize_invoice`"), "{}", how);
+    assert_eq!(j["does"][0]["contract"]["auth"], "api_key");
+    sp.write("logic/more.yaml", "functions:\n  - function: oddity\n    description: A typo in a placeholder and an unknown auth word.\n    inputs: { invoice: Invoice }\n    auth: password\n    runs: { kind: mcp, server: billing, tool: x, args: { who: \"{{invoice.custmer}}\", n: \"{{count}}\" } }\n");
+    let w = coded(&diags(&sp.0), "W141");
+    assert!(w.iter().any(|m| m.contains("custmer")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("`count`")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("auth: password")), "{:?}", w);
+}
+
+#[test]
+fn item6_set_does_links_an_existing_action_and_refuses_an_unknown_function() {
+    let sp = ops_team();
+    sp.write("actions/void.yaml", "action: void_invoice\ndescription: Void an invoice.\ninputs: { invoice: Invoice }\n");
+    let r = mcp(&sp.0, true, &[
+        ("propose_patch", json!({ "op": "set_does", "action": "void_invoice", "does": "nope", "reason": "r" })),
+        ("propose_patch", json!({ "op": "set_does", "action": "void_invoice", "does": "pause_in_console", "reason": "r" })),
+        ("propose_patch", json!({ "op": "add_function", "function": "draft_email", "kind": "mcp", "server": "billing", "steps": [{ "tool": "draft" }, { "tool": "send" }], "auth": "oauth", "writes_back": ["Invoice", "Study"], "description": "Draft then send.", "reason": "r" })),
+    ]);
+    assert!(r[0]["result"]["isError"].as_bool().unwrap_or(false), "{}", r[0]);
+    assert!(!r[1]["result"]["isError"].as_bool().unwrap_or(false), "{}", r[1]);
+    assert!(!r[2]["result"]["isError"].as_bool().unwrap_or(false), "{}", r[2]);
+    assert!(sp.read("actions/void.yaml").contains("does: pause_in_console"), "{}", sp.read("actions/void.yaml"));
+    let f = cli(&sp.0, &["describe", "draft_email"]);
+    assert_eq!(f["writes_back"].as_array().map(|a| a.len()), Some(2), "{}", f);
+    assert_eq!(f["runs"]["steps"].as_array().map(|a| a.len()), Some(2), "{}", f);
 }

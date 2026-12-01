@@ -18,22 +18,82 @@ fn has(m: &Yaml, key: &str) -> bool {
 
 /// Does this mapping's `links` (an inline type's `relationships:`) say something format 4 added?
 fn link_needs_4(r: &Yaml) -> bool {
-    has(r, "via")
+    has(r, "via") || has(r, "decided")
+}
+
+/// A list of decisions that says something (`decided: []` doesn't).
+fn decided(m: &Yaml) -> bool {
+    match m.get("decided") {
+        Some(Yaml::Sequence(l)) => !l.is_empty(),
+        Some(Yaml::Mapping(_)) => true,
+        _ => false,
+    }
+}
+
+fn any_seq(m: &Yaml, key: &str, f: impl Fn(&Yaml) -> bool) -> bool {
+    m.get(key).and_then(|l| l.as_sequence()).map(|l| l.iter().any(f)).unwrap_or(false)
+}
+
+/// A type that says something format 4 added: `decided:` on it, a field, a link, its binding or
+/// sample, or an inline row (when it declares no field `decided`); `waivers:`.
+fn type_needs_4(t: &Yaml) -> bool {
+    let props = t.get("properties").and_then(|p| p.as_mapping());
+    let field_named_decided = props.map(|p| p.contains_key(Yaml::String("decided".into()))).unwrap_or(false);
+    decided(t)
+        || has(t, "waivers")
+        || props.map(|p| p.values().any(decided)).unwrap_or(false)
+        || t.get("relationships").and_then(|r| r.as_mapping()).map(|r| r.values().any(link_needs_4)).unwrap_or(false)
+        || t.get("source").map(decided).unwrap_or(false)
+        || t.get("sample").map(decided).unwrap_or(false)
+        || (!field_named_decided && any_seq(t, "instances", |row| row.get("decided").is_some()))
+}
+
+/// An action that says something format 4 added: `decided:`, `waivers:`, a skip that says who,
+/// when or where.
+fn action_needs_4(a: &Yaml) -> bool {
+    decided(a) || has(a, "waivers") || has(a, "does") || any_seq(a, "skips", |k| has(k, "by") || has(k, "at") || has(k, "source"))
+}
+
+/// A function that says something format 4 added: `decided:`, `auth:`, `writes_back` as a list,
+/// or `runs.steps`.
+fn function_needs_4(f: &Yaml) -> bool {
+    decided(f) || has(f, "auth") || f.get("writes_back").map(|w| w.is_sequence()).unwrap_or(false) || f.get("runs").map(|r| has(r, "steps")).unwrap_or(false)
 }
 
 /// Does this file's text use something format 4 added?
 pub fn needs_4(_file: &str, v: &Yaml) -> bool {
-    // a type's links
-    for t in items(v, "type", "types") {
-        if let Some(rels) = t.get("relationships").and_then(|r| r.as_mapping()) {
-            if rels.values().any(link_needs_4) {
-                return true;
-            }
-        }
+    if items(v, "type", "types").into_iter().any(type_needs_4) {
+        return true;
     }
     // a link in its own file
-    for r in items(v, "relationship", "relationships") {
-        if r.get("relationship").is_some() && link_needs_4(r) {
+    if items(v, "relationship", "relationships").into_iter().any(|r| r.get("relationship").is_some() && link_needs_4(r)) {
+        return true;
+    }
+    if items(v, "action", "actions").into_iter().any(action_needs_4) {
+        return true;
+    }
+    for c in items(v, "id", "constraints") {
+        if decided(c) {
+            return true;
+        }
+    }
+    for m in items(v, "metric", "metrics") {
+        if decided(m) || any_seq(m, "variants", decided) {
+            return true;
+        }
+    }
+    for f in items(v, "function", "functions") {
+        if function_needs_4(f) {
+            return true;
+        }
+    }
+    for g in v.get("terms").and_then(|t| t.as_sequence()).map(|l| l.iter().collect::<Vec<_>>()).unwrap_or_default() {
+        if decided(g) {
+            return true;
+        }
+    }
+    for s in items(v, "connection", "sources") {
+        if decided(s) {
             return true;
         }
     }
