@@ -1,0 +1,25 @@
+name: gcp-billing-export
+version: 0.1.0
+format: 3
+description: >
+  What Google Cloud's billing export to BigQuery means to someone answering
+  "what did this cost, and whose cost was it?". The export is a table of
+  billing lines: one service, one SKU, one project, one hour or so of usage.
+  This pack says what those lines are: that cost is gross and credits are
+  negative amounts beside it, that tax, adjustments and rounding are lines too
+  but are not usage, that the invoice month and the usage month differ at month
+  end, that no column is a row key, that a label only covers usage after it
+  was set, and how to split a shared BigQuery bill across the datasets (and so
+  the tenants) whose queries ran it. Every entity starts with Gcp, so the pack
+  loads beside the others without a clash. Load it next to a BigQuery
+  connector; Lorefile never queries the export.
+domains:
+  - name: Billing export
+    description: The rows Google writes into your billing dataset, standard and detailed.
+    types: [GcpBillingLine, GcpResourceLine]
+  - name: BigQuery jobs
+    description: The query history that drives how a shared BigQuery bill is split.
+    types: [GcpBigQueryJob]
+  - name: Allocation
+    description: A share of a shared cost an agent works out before quoting it.
+    types: [GcpCostShare]

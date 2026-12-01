@@ -1,0 +1,12 @@
+action: gcp_quote_cost_share
+description: >
+  A read-out guard, not a write. Call it before quoting a tenant's share of a
+  shared cost (a project's BigQuery bill, a shared bucket, a cluster): pass
+  the share as a GcpCostShare row. It blocks a split nobody agreed, a driver
+  from another month, bytes as the driver under a reservation, and a share
+  that is not a part of a whole; it warns when scripts would be counted twice.
+inputs:
+  share: GcpCostShare
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, allocation]

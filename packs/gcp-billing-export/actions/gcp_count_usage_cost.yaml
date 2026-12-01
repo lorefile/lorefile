@@ -1,0 +1,12 @@
+action: gcp_count_usage_cost
+description: >
+  A read-out guard, not a write. Call it before counting a billing line in the
+  cost of a service, a project, a label or a tenant. It blocks tax,
+  adjustments and rounding, and explains credits, month-end lines, other
+  currencies, account-level charges, unlabelled usage and Marketplace lines.
+  A detailed-export row passes as a GcpResourceLine (kinds: {line: GcpResourceLine}).
+inputs:
+  line: GcpBillingLine
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, analysis, costs]
