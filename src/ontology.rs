@@ -1108,6 +1108,18 @@ impl Ontology {
         if self.actions.values().any(|a| a.does.is_some()) {
             out.push("an action's `does:`");
         }
+        let shaped = |m: &MetricDef| {
+            m.time.is_some() || !m.must_fix.is_empty() || m.window.is_some() || m.unit.is_some() || m.events.is_some() || m.cohort.is_some() || m.as_of.is_some() || m.settles_after.is_some() || m.refreshed.is_some() || matches!(m.grain, Grain::Spec(_))
+        };
+        if self.metrics.values().any(|m| shaped(m) || m.variants.iter().any(|v| v.time.is_some() || !v.must_fix.is_empty() || v.window.is_some() || v.unit.is_some())) {
+            out.push("a metric's `time`, `grain`, `must_fix`, `window`, `unit`, `events`, `cohort`, `as_of` or settling");
+        }
+        if self.metrics.values().any(|m| m.derived.is_some() || !m.combines.is_empty() || m.variants.iter().any(|v| v.derived.is_some() || v.name.is_some())) {
+            out.push("a derived metric (`derived:`, `combines:`, a variant's `name`)");
+        }
+        if self.metrics.values().any(|m| m.basis.map(|b| b.is_format_4()).unwrap_or(false) || m.variants.iter().any(|v| v.basis.map(|b| b.is_format_4()).unwrap_or(false))) {
+            out.push("a basis format 4 added (self_reported, contracted, scheduled, allocated, quoted)");
+        }
         if self.functions.values().any(|f| f.auth.is_some() || matches!(f.writes_back, Some(crate::schema::OneOrMany::Many(_))) || f.runs.as_ref().map(|r| !r.steps.is_empty()).unwrap_or(false)) {
             out.push("a function's `auth:`, `steps:` or several `writes_back`");
         }
@@ -2244,10 +2256,34 @@ impl Ontology {
             return Some(md);
         }
         if let Some(m) = self.metrics.get(name) {
-            let mut md = format!("# {} (metric{})\n\n{}\n\n", m.name, if m.grain.is_empty() { String::new() } else { format!(", per {}", m.grain) }, m.description.trim());
+            let mut md = format!("# {} (metric{})\n\n{}\n\n", m.name, if m.grain.is_empty() { String::new() } else { format!(", per {}", m.grain.words()) }, m.description.trim());
             md.push_str(&format!("From: {}\n", metric_from(m)));
             if let Some(n) = self.metric_kinds_note(m) {
                 md.push_str(&format!("Kinds: {}\n", n));
+            }
+            // the metric as structure (format 4): what an agent must pin before it adds a number up
+            if let Some(t) = &m.time {
+                md.push_str(&format!("Booked on: `{}`{}{}\n", t.field, t.of.as_deref().map(|o| format!(" of {}", o)).unwrap_or_default(), t.zone.as_deref().map(|z| format!(", in {}", z)).unwrap_or_default()));
+            }
+            if let Grain::Spec(g) = &m.grain {
+                if !g.table.is_empty() {
+                    md.push_str(&format!("One row of its table: {}\n", g.table.join(" × ")));
+                }
+            }
+            if !m.must_fix.is_empty() {
+                md.push_str(&format!("Pin before you add it up: {} (one value each, or the rows are counted several times)\n", m.must_fix.join(", ")));
+            }
+            if let Some(w) = &m.window {
+                md.push_str(&format!("Window: `{}`{}{}{}\n", w.param, if w.values.is_empty() { String::new() } else { format!(", one of {}", w.values.iter().map(yaml_words).collect::<Vec<_>>().join(", ")) }, w.default.as_ref().map(|d| format!(", default {}", yaml_words(d))).unwrap_or_default(), w.anchor.as_deref().map(|a| format!(", counted {} {}", w.direction.as_deref().unwrap_or("from"), a)).unwrap_or_default()));
+            }
+            if let Some(u) = &m.unit {
+                md.push_str(&format!("Unit: {}\n", u.words()));
+            }
+            if let Some(d) = &m.derived {
+                md.push_str(&format!("Derived: {} of {}\n", d.op, d.from.join(", ")));
+            }
+            if !m.combines.is_empty() {
+                md.push_str(&format!("Combines on purpose: {} (see Decided)\n", m.combines.iter().map(|b| b.word()).collect::<Vec<_>>().join(" + ")));
             }
             if let Some(b) = Self::basis_words(m) {
                 md.push_str(&format!("Basis: {}\n", b));
@@ -2555,7 +2591,7 @@ impl Ontology {
                 md.push_str(&format!(
                     "- **{}**{}{}: {} — {}{}\n",
                     m.name,
-                    if m.grain.is_empty() { String::new() } else { format!(" (per {})", m.grain) },
+                    if m.grain.is_empty() { String::new() } else { format!(" (per {})", m.grain.words()) },
                     if tags.is_empty() { String::new() } else { format!(" [{}]", tags.join(" · ")) },
                     truncate(&m.description, 120),
                     metric_from(m),
@@ -3180,8 +3216,10 @@ impl Ontology {
                     let w = match w {
                         "modeled" => "modelled",
                         "none" | "not said" | "unsaid" | "missing" => "none",
-                        "transactional" | "attributed" | "modelled" | "experimental" => w,
-                        _ => return Err(format!("basis is one of transactional, attributed, modelled, experimental, or none (not said); not '{}'", w)),
+                        other => match crate::schema::Basis::parse(other) {
+                            Some(b) => b.word(),
+                            None => return Err(format!("basis is one of {}, or none (not said); not '{}'", crate::schema::Basis::words(), w)),
+                        },
                     };
                     if !out.iter().any(|o| o == w) {
                         out.push(w.to_string());
@@ -3271,7 +3309,7 @@ impl Ontology {
                 }
             }
             if let Some(g) = &m.grain {
-                if x.grain.trim().to_lowercase() != *g {
+                if x.grain.words().to_lowercase() != *g {
                     return false;
                 }
             }
@@ -3351,7 +3389,7 @@ impl Ontology {
                         Self::basis_words(m).map(|b| format!(" [{}]", b)).unwrap_or_default(),
                         mark(TKind::Metric, &m.name),
                         truncate(&m.description, 100),
-                        if m.grain.trim().is_empty() { String::new() } else { format!(" · per {}", m.grain.trim()) },
+                        if m.grain.is_empty() { String::new() } else { format!(" · per {}", m.grain.words()) },
                         if m.owner.trim().is_empty() { String::new() } else { format!(" · owner {}", m.owner.trim()) }
                     ),
                     None => format!("- {}", n),

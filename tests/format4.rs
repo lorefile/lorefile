@@ -634,3 +634,125 @@ fn item2_a_guardrails_sql_runs_on_rows_read_here() {
     assert_eq!(verdict_of(&j, "DEC-ROW"), (true, None), "{}", j);
 }
 
+// ---------------- items 4 and 5: metrics as structure, basis words, derived metrics ----------------
+
+const MEASURE_METRICS: &str = r#"metrics:
+  - metric: attributed_revenue
+    description: Revenue a channel is credited with, one attribution model and window at a time.
+    owner: Measurement team
+    basis: attributed
+    source: { connection: warehouse, table: touch_credits, filter: "credit_model = {{credit_model}}", measure: sum(revenue) }
+    time: { field: order_date, of: TouchCredit, zone: UTC }
+    grain: { per: [order_date, channel], table: [conversion_id, touchpoint_id, credit_model, window_days] }
+    must_fix: [credit_model, window_days]
+    window: { param: window_days, values: [7, 30, 90], default: 30, anchor: order_date, direction: before }
+    unit: { currency_from: currency }
+    settles_after: 7d
+  - metric: credited_revenue_all_models
+    description: A sum over every row, models and windows together.
+    owner: Measurement team
+    basis: attributed
+    source: { connection: warehouse, table: touch_credits, measure: sum(revenue) }
+  - metric: survey_share
+    description: The share of buyers who say a channel brought them.
+    owner: Measurement team
+    basis: self_reported
+    unit: share
+    source: { connection: warehouse, table: survey_answers, measure: avg(said_channel) }
+  - metric: mta_share
+    description: The share of credit a channel gets.
+    owner: Measurement team
+    basis: attributed
+    unit: share
+    source: { connection: warehouse, table: touch_credits, filter: "credit_model = 'linear' and window_days = 30", measure: avg(credit) }
+  - metric: blended_share
+    description: Survey and credit added (on purpose? no).
+    owner: Measurement team
+    derived: { from: [survey_share, mta_share], op: add }
+  - metric: revenue
+    description: Money in.
+    owner: Finance team
+    variants:
+      - { name: collected, when: "view == 'collected'", basis: transactional, unit: USD, source: { connection: warehouse, table: payments, measure: sum(amount) } }
+  - metric: cost_to_serve
+    description: What serving a client costs.
+    owner: Finance team
+    variants:
+      - { name: direct, when: "costs == 'direct'", basis: transactional, unit: USD, source: { connection: warehouse, table: direct_costs, measure: sum(amount) } }
+      - { name: allocated, when: "costs == 'allocated'", basis: allocated, unit: USD, source: { connection: warehouse, table: shared_costs, measure: sum(share) } }
+  - metric: margin_per_customer
+    description: Revenue collected less what the client costs.
+    owner: Finance team
+    variants:
+      - { name: after_direct, when: "costs == 'direct'", basis: transactional, derived: { from: ["revenue[collected]", "cost_to_serve[direct]"], op: subtract } }
+      - { name: after_allocated, when: "costs == 'allocated'", derived: { from: ["revenue[collected]", "cost_to_serve[allocated]"], op: subtract } }
+"#;
+
+fn measurement() -> Space {
+    Space::new(
+        "metrics",
+        &[
+            ("ontology.yaml", "name: measurement\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/warehouse.yaml", "connection: warehouse\nkind: bigquery\ndescription: The warehouse.\n"),
+            ("types/credit.yaml", "type: TouchCredit\ndescription: One touchpoint's credit for one conversion, under one model and window.\nproperties:\n  credit_id: { type: string, key: true, description: The id. }\n  order_date: { type: date, description: The conversion's day. }\n  channel: { type: string, description: The channel. }\n  credit_model: { type: string, description: The model. }\n  window_days: { type: integer, description: The window. }\n  revenue: { type: number, description: Credited revenue. }\n  currency: { type: string, description: The pixel's currency. }\n"),
+            ("logic/metrics.yaml", MEASURE_METRICS),
+        ],
+    )
+}
+
+#[test]
+fn item4_a_metric_carries_time_must_fix_and_window_and_an_unpinned_sum_warns() {
+    let sp = measurement();
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty(), "{:?}", ds);
+    let w = coded(&ds, "W144");
+    assert_eq!(w.len(), 1, "{:?}", w);
+    assert!(w[0].contains("credited_revenue_all_models") && w[0].contains("`credit_model`") && w[0].contains("`window_days`"), "{}", w[0]);
+    assert!(coded(&ds, "W145").is_empty(), "{:?}", coded(&ds, "W145"));
+    let j = cli(&sp.0, &["describe", "attributed_revenue"]);
+    assert_eq!(j["time"]["field"], "order_date", "{}", j);
+    assert_eq!(j["must_fix"], json!(["credit_model", "window_days"]));
+    assert_eq!(j["window"]["default"], 30);
+    assert_eq!(j["grain"]["table"].as_array().map(|a| a.len()), Some(4));
+    let md = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["describe", "attributed_revenue", "--no-examples", "--dir"]).arg(&sp.0).output().unwrap();
+    let md = String::from_utf8_lossy(&md.stdout).to_string();
+    assert!(md.contains("Pin before you add it up: credit_model, window_days") && md.contains("Window: `window_days`, one of 7, 30, 90, default 30"), "{}", md);
+    // a wrong field, zone and default are said
+    sp.write("logic/more.yaml", "metrics:\n  - metric: odd\n    description: Odd.\n    owner: Measurement team\n    source: { connection: warehouse, table: t, measure: count(*) }\n    time: { field: bought_on, of: TouchCredit, zone: Mars/Base }\n    window: { param: days, values: [7, 30], default: 14, direction: sideways }\n");
+    let w = coded(&diags(&sp.0), "W145");
+    assert_eq!(w.len(), 4, "{:?}", w);
+}
+
+#[test]
+fn item5_new_basis_words_and_derived_metrics_keep_bases_apart() {
+    let sp = measurement();
+    let ds = diags(&sp.0);
+    let w = coded(&ds, "W146");
+    // survey share (self-reported) + MTA credit (attributed): never added
+    assert!(w.iter().any(|m| m.contains("blended_share") && m.contains("self_reported") && m.contains("attributed")), "{:?}", w);
+    // margin after direct costs: one basis; after allocated: transactional and allocated
+    assert!(!w.iter().any(|m| m.contains("after_direct")), "{:?}", w);
+    assert!(w.iter().any(|m| m.contains("after_allocated") && m.contains("allocated")), "{:?}", w);
+    // saying the combination, with the decision behind it, quiets it
+    let t = sp.read("logic/metrics.yaml").replace("    description: Revenue collected less what the client costs.\n", "    description: Revenue collected less what the client costs.\n    combines: [transactional, allocated]\n    decided:\n      - { by: Finance lead, at: 2026-11-20, statement: Margin after allocated costs mixes counted and allocated numbers on purpose., source: { kind: meeting, ref: finance-review } }\n");
+    sp.write("logic/metrics.yaml", &t);
+    let w = coded(&diags(&sp.0), "W146");
+    assert!(!w.iter().any(|m| m.contains("margin_per_customer")), "{:?}", w);
+    // a derived metric naming nothing is an error
+    sp.write("logic/bad.yaml", "metrics:\n  - metric: ghost\n    description: From nothing.\n    owner: Finance team\n    derived: { from: [\"revenue[nope]\", missing_metric], op: blend }\n");
+    let e = coded(&diags(&sp.0), "E033");
+    assert!(e.iter().any(|m| m.contains("no variant named `nope`")), "{:?}", e);
+    assert!(e.iter().any(|m| m.contains("no metric `missing_metric`")), "{:?}", e);
+    assert!(e.iter().any(|m| m.contains("blend")), "{:?}", e);
+}
+
+#[test]
+fn item5_metric_structure_needs_format_4_and_the_basis_filter_knows_the_new_words() {
+    let sp = measurement();
+    sp.write("ontology.yaml", "name: measurement\nversion: 0.1.0\n");
+    let w = coded(&diags(&sp.0), "W118");
+    assert!(w.iter().any(|m| m.contains("format: 4") && m.contains("derived metric") && m.contains("self_reported")), "{:?}", w);
+    let r = mcp(&sp.0, false, &[("list", json!({ "kind": "metric", "basis": "self_reported" }))]);
+    assert!(text(&r[0]).contains("survey_share") && text(&r[0]).contains("1 in all"), "{}", text(&r[0]));
+}
+

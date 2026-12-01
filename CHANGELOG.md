@@ -38,6 +38,12 @@ What a space can say grows (format 4), and every check reads one way. The syntax
 - **`today()` and `now()`**, in the time zone `ontology.yaml` names (`time_zone: America/New_York`; W142 for a name that isn't one), with date arithmetic on dates written as text (`today() - asked_on > duration("5d")`, `duration("7d")` allowed), `days()` and `overlaps(a_start, a_end, b_start, b_end)`. `LOREFILE_NOW` fixes the clock for tests.
 - **A guardrail's `sql:` runs**: in a check when it names that check's rows (`{{input.field}}`, filled in), and every whole-table one with `lorefile validate --rows` (W143 for rows that break it).
 
+### Metrics as structure, new basis words, derived metrics
+
+- **A metric says how its number is made, as structure**: `time` (which timestamp, of which entity, in which zone), `grain: {per, table}`, `must_fix` (what a sum must pin), `window`, `unit`, `events`, `cohort`, `as_of`, `settles_after` and `refreshed`. `validate` warns when a recipe sums a table without pinning what a metric says it must (W144), and when the structure can't be right (W145).
+- **Five new basis words**: `self_reported`, `contracted`, `scheduled`, `allocated`, `quoted`, never added to each other or the first four.
+- **Derived metrics**: `derived: {from: [revenue[collected], cost_to_serve[direct]], op: subtract}` on a metric or a variant (with a variant's new `name:`). Adding numbers of different basis warns (W146) unless the metric says `combines:` those bases with the decision behind it; a name that is no metric is E033.
+
 ## 0.3.3 (2026-12-01, merged to `main`, not published: it ships inside 0.3.4)
 
 - **The entity page opens on About**, where its numbers, rules, actions and words meet ([README](README.md#the-page-screen-by-screen)): where it sits and where its rows live, its fields and links in one line each, the metrics that count it, the guardrails on it, its parents and its links (each with its verb) and the conditions for one step on the actions that take it, each action with what it takes, how many rules stop it or warn, who signs off and Try it, the words people use for it, and the proposals waiting that touch it. Every row opens the thing's own page; `describe` and `list(kind="word", about=…)` give agents the same. The Guardrails tab is gone (its rows are on About); Notes keeps the area, owner, source and IRI.

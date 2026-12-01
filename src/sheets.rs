@@ -1896,12 +1896,14 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
     let basis_of = |r: &Row, errors: &mut Vec<String>| -> Option<String> {
         match r.get("basis").to_ascii_lowercase().as_str() {
             "" => None,
-            b @ ("transactional" | "attributed" | "modelled" | "experimental") => Some(b.to_string()),
             "modeled" => Some("modelled".into()),
-            other => {
-                errors.push(format!("{}: basis `{}` is not transactional, attributed, modelled or experimental", r.at, other));
-                None
-            }
+            other => match crate::schema::Basis::parse(other) {
+                Some(b) => Some(b.word().to_string()),
+                None => {
+                    errors.push(format!("{}: basis `{}` is not one of {}", r.at, other, crate::schema::Basis::words()));
+                    None
+                }
+            },
         }
     };
     // area folder → (metrics, functions)
@@ -2847,7 +2849,7 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
         vec![("connection", s.connection.clone()), ("table_or_tool", if s.tool.is_empty() { s.table.clone() } else { s.tool.clone() }), ("filter", s.filter.clone()), ("measure", s.measure.clone()), ("params", kv(&s.params, "="))]
     };
     for m in ont.metrics.values() {
-        let mut c = vec![("name", m.name.clone()), ("description", m.description.clone()), ("grain", m.grain.clone()), ("basis", m.basis.map(|b| b.word().to_string()).unwrap_or_default()), ("owner", m.owner.clone()), ("caveats", m.caveats.clone()), ("sql", m.sql.clone().unwrap_or_default()), ("tags", m.tags.join(", "))];
+        let mut c = vec![("name", m.name.clone()), ("description", m.description.clone()), ("grain", m.grain.words()), ("basis", m.basis.map(|b| b.word().to_string()).unwrap_or_default()), ("owner", m.owner.clone()), ("caveats", m.caveats.clone()), ("sql", m.sql.clone().unwrap_or_default()), ("tags", m.tags.join(", "))];
         if let Some(s) = &m.source {
             c.extend(src_cells(s));
         }

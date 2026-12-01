@@ -291,9 +291,9 @@ fn agents_cannot_promote_themselves_or_overwrite_what_a_person_stands_behind() {
     let metric_with_grade = "metrics:\n  - metric: sneaky\n    description: x\n    owner: y\n    grade: checked\n    source: { connection: shop_bigquery, table: orders }\n";
     let replies = stdio_edit(&dir, &[call(1, "propose_change", serde_json::json!({"file":"logic/sneaky.yaml","content":metric_with_grade}))]);
     assert!(text(&replies[0]).contains("unknown field `grade`") && !dir.join("logic/sneaky.yaml").exists(), "{}", text(&replies[0]));
-    // basis: one of four words
+    // basis: one of the format's words (four, and five more since format 4)
     let replies = stdio_edit(&dir, &[call(1, "propose_patch", serde_json::json!({"op":"add_metric","metric":"guess","description":"x","connection":"shop_bigquery","table":"orders","basis":"guessed"}))]);
-    assert!(text(&replies[0]).contains("basis must be transactional, attributed, modelled or experimental"), "{}", text(&replies[0]));
+    assert!(text(&replies[0]).contains("basis must be one of transactional, attributed, modelled, experimental, self_reported"), "{}", text(&replies[0]));
     let _ = fs::remove_dir_all(&dir);
 }
 

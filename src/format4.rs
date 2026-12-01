@@ -60,6 +60,21 @@ fn function_needs_4(f: &Yaml) -> bool {
     decided(f) || has(f, "auth") || f.get("writes_back").map(|w| w.is_sequence()).unwrap_or(false) || f.get("runs").map(|r| has(r, "steps")).unwrap_or(false)
 }
 
+/// A basis word format 4 added.
+fn new_basis(m: &Yaml) -> bool {
+    m.get("basis").and_then(|b| b.as_str()).and_then(crate::schema::Basis::parse).map(|b| b.is_format_4()).unwrap_or(false)
+}
+
+/// A metric that says something format 4 added: structured time, grain, windows, units,
+/// events, cohorts, `as_of`, settling, `derived`, `combines`, or one of the new basis words.
+fn metric_needs_4(m: &Yaml) -> bool {
+    ["time", "must_fix", "window", "unit", "events", "cohort", "as_of", "settles_after", "refreshed", "derived", "combines"].iter().any(|k| has(m, k)) || m.get("grain").map(|g| g.is_mapping()).unwrap_or(false) || new_basis(m)
+}
+
+fn variant_needs_4(x: &Yaml) -> bool {
+    ["name", "derived", "unit", "time", "must_fix", "window"].iter().any(|k| has(x, k)) || new_basis(x)
+}
+
 /// Does this file's text use something format 4 added?
 pub fn needs_4(file: &str, v: &Yaml) -> bool {
     if file == "ontology.yaml" && has(v, "time_zone") {
@@ -81,7 +96,7 @@ pub fn needs_4(file: &str, v: &Yaml) -> bool {
         }
     }
     for m in items(v, "metric", "metrics") {
-        if decided(m) || any_seq(m, "variants", decided) {
+        if decided(m) || metric_needs_4(m) || any_seq(m, "variants", |x| decided(x) || variant_needs_4(x)) {
             return true;
         }
     }
