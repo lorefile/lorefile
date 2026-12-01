@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.4 (unreleased)
+## 0.3.4 (2026-12-01)
 
 What a space can say grows (format 4), and every check reads one way. The syntax and the reasons are in `specs/2026-12-01-0.3.4-format.md`. 0.3.3 was not published on its own: everything in its section below ships in 0.3.4 too.
 
