@@ -835,6 +835,9 @@ fn item3_lorefile_new_makes_a_client_space_in_one_command() {
     assert_eq!(j["missing_params"], json!([]), "{}", j);
     let beta = sp.0.join("beta");
     assert!(errors(&diags(&beta)).is_empty(), "{:?}", diags(&beta));
+    // the manifest says only what it means: no empty description or areas
+    let m = fs::read_to_string(beta.join("ontology.yaml")).unwrap();
+    assert!(!m.contains("description: ''") && !m.contains("domains: []") && m.contains("uses:"), "{}", m);
     assert_eq!(cli(&beta, &["describe", "revenue"])["variants"][0]["source"]["table"], "beta_shop.raw_orders");
     // a param the base doesn't declare is refused
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["new", "gamma", "--from", "client-base", "--param", "colour=blue", "--dir"]).arg(&sp.0).output().unwrap();
@@ -1451,4 +1454,34 @@ fn item10_a_rule_on_a_field_set_runs_on_every_entity_that_includes_it() {
     sp.write("constraints/bad.yaml", "constraints:\n  - { id: PT-009, name: A wrong field, applies_to: pointer, rule: saved_on != null, severity: info, rationale: For the test. }\n");
     let w = coded(&diags(&sp.0), "W104");
     assert!(w.iter().any(|m| m.contains("PT-009") && m.contains("saved_on")), "{:?}", w);
+}
+
+// ---------------- B3: validate narrowed to an area or a path ----------------
+
+#[test]
+fn b3_validate_narrows_to_an_area_or_a_path() {
+    let sp = Space::new(
+        "narrow",
+        &[
+            ("ontology.yaml", "name: firm\nversion: 0.1.0\n"),
+            ("types/billing/invoice.yaml", "type: Invoice\ndescription: An invoice.\ndomain: Billing\nproperties:\n  invoice_id: { type: string, key: true, description: The id. }\n"),
+            ("types/billing/refund.yaml", "type: Refund\ndescription: A refund.\ndomain: Billing / Refunds\nproperties:\n  refund_id: { type: string, key: true, description: The id. }\n"),
+            ("types/sales/deal.yaml", "type: Deal\ndescription: A deal.\ndomain: Sales\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\n"),
+            ("constraints/billing.yaml", "constraints:\n  - { id: BI-001, name: Invoices have an id, applies_to: Invoice, rule: invoice_id != null, severity: block }\n  - { id: RF-001, name: Refunds have an id, applies_to: Refund, rule: refund_id != null, severity: block }\n"),
+            ("constraints/sales.yaml", "constraints:\n  - { id: SA-001, name: Deals have an id, applies_to: Deal, rule: deal_id != null, severity: block }\n"),
+        ],
+    );
+    let ids = |args: &[&str]| -> Vec<String> {
+        let mut a = vec!["validate"];
+        a.extend_from_slice(args);
+        let mut v: Vec<String> = cli(&sp.0, &a)["diagnostics"].as_array().cloned().unwrap_or_default().into_iter().filter(|d| d["code"] == "W102").map(|d| d["message"].as_str().unwrap_or("").split_whitespace().nth(2).unwrap_or("").to_string()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(ids(&[]), vec!["BI-001", "RF-001", "SA-001"]);
+    // an area takes its sub-areas; a path takes the files under it
+    assert_eq!(ids(&["--area", "Billing"]), vec!["BI-001", "RF-001"]);
+    assert_eq!(ids(&["--area", "billing / refunds"]), vec!["RF-001"]);
+    assert_eq!(ids(&["--path", "constraints/sales"]), vec!["SA-001"]);
+    assert_eq!(ids(&["--area", "Sales", "--path", "constraints/billing"]), Vec::<String>::new());
 }

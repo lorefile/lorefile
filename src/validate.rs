@@ -1023,6 +1023,38 @@ fn placeholder_problem(ont: &Ontology, inputs: &indexmap::IndexMap<String, Strin
 /// (by `with:`, by the same name, or as the one input of that entity); a value input the action
 /// doesn't fill is the agent's to supply. W140: it writes back an entity the action doesn't take,
 /// or `with:` names an input the function has not or a placeholder the action can't fill.
+/// Whether a diagnostic is about an area (its subject's areas, or else those of the entities in
+/// its file; a sub-area counts as in its area) and in a file under a path (`validate --area`,
+/// `--path`). A diagnostic about the whole space (no subject, no entity's file) is in no area.
+pub fn diag_in(ont: &Ontology, d: &Diag, area: Option<&str>, path: Option<&str>) -> bool {
+    use crate::ontology::Listed;
+    if let Some(p) = path.map(|p| p.trim().trim_start_matches("./")).filter(|p| !p.is_empty()) {
+        if !d.file.starts_with(p) {
+            return false;
+        }
+    }
+    let Some(a) = area.map(str::trim).filter(|a| !a.is_empty()) else { return true };
+    let areas: Vec<String> = match &d.subject {
+        Some(s) => {
+            let kind = match s.kind {
+                "entity" => Some(Listed::Entity),
+                "link" => Some(Listed::Link),
+                "guardrail" => Some(Listed::Guardrail),
+                "action" => Some(Listed::Action),
+                "metric" => Some(Listed::Metric),
+                "function" => Some(Listed::Function),
+                "source" => Some(Listed::Source),
+                "word" => Some(Listed::Word),
+                "area" => Some(Listed::Area),
+                _ => None,
+            };
+            kind.map(|k| ont.areas_of(k, &s.name)).unwrap_or_default()
+        }
+        None => ont.types.values().filter(|t| !d.file.is_empty() && t.file == d.file).map(|t| ont.area_word(&t.name)).collect(),
+    };
+    areas.iter().any(|x| crate::ontology::in_area(x, a))
+}
+
 /// W150: `defined("space:kind:name")` or `accepted(…)` with a literal reference that names a
 /// space not beside this one, a definition that space hasn't, or is no reference at all; and
 /// `metric("name")` naming no metric here.
