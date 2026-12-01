@@ -2,12 +2,15 @@ action: sheets_append_row
 description: >
   Add one row to a tab used as a table. The agent reads the header first and
   describes the row as a SheetsAppend (values in header order, RAW or
-  USER_ENTERED, INSERT_ROWS or OVERWRITE). The operation it leads to is the
-  function sheets_append_values on a Sheets MCP server, or
-  sheets_append_row_by_hand when no server can write to the file.
+  USER_ENTERED, INSERT_ROWS or OVERWRITE). It is done by sheets_append_values
+  on a Sheets MCP server; when no server can write to the file, a person does
+  the same append with sheets_append_row_by_hand, behind the same checks.
 inputs:
   tab: SheetsTab
   append: SheetsAppend
+does:
+  - function: sheets_append_values
+    with: { spreadsheet_id: "{{tab.spreadsheet_id}}", values: "{{append.values}}" }
 requires_approval_from: The tab's owner, for any tab other people rely on
 side_effects: >
   Adds a row the whole sharing list sees at once. Formulas and conditional

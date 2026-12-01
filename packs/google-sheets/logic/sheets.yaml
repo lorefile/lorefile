@@ -1,7 +1,8 @@
 # The operations on a tab used as a table. The append is written twice: on an
 # MCP server that can write, and by a person when none can (a sheet shared
 # with someone whose agent has read access only, or a server with no append
-# tool). The sheets_append_row action is the gate for both.
+# tool). The sheets_append_row action is the gate for both; its `does:` names
+# the server's append, since no input of the action says which path is open.
 functions:
   - function: sheets_read_values
     description: >
@@ -51,6 +52,7 @@ functions:
     inputs: { spreadsheet_id: string, tab_title: string, values: json }
     outputs: { row_number: integer }
     runs: { kind: manual }
+    auth: session_only
     writes_back: { entity: SheetsTab, connection: google_sheets }
     owner: ops@yourcompany.example
     caveats: >

@@ -1,6 +1,6 @@
 name: google-sheets
 version: 0.1.0
-format: 3
+format: 4
 description: >
   What a Google Sheets tab means when a team uses it as a table: a tracker, a
   list of decisions, a budget, a log. A Sheets MCP server reads and appends
