@@ -1,0 +1,30 @@
+terms:
+  - term: MAR
+    means: FivetranIncrementalMar
+    description: Monthly active rows; distinct primary keys changed per table per UTC month. Fivetran's billing unit.
+  - term: monthly active rows
+    means: FivetranIncrementalMar
+  - term: paid MAR
+    means: FivetranIncrementalMar
+    description: MAR with free_type PAID; the metric fivetran_paid_mar.
+  - term: Platform Connector
+    means: FivetranIncrementalMar
+    description: Fivetran's own records loaded into your warehouse (fivetran_metadata, formerly fivetran_log).
+  - term: Fivetran connection
+    means: FivetranConnection
+    description: One pipeline from one source account into one schema.
+  - term: Fivetran connector
+    means: FivetranConnection
+    description: The source type (Shopify, Facebook Ads); each pipeline built from it is a connection.
+  - term: destination schema
+    means: FivetranConnection
+    description: The schema a connection loads into, named once at set-up.
+  - term: Fivetran soft delete
+    means: FivetranShopifyOrder
+    description: _fivetran_deleted true on a row deleted at the source.
+  - term: history mode
+    means: FivetranShopifyOrder
+    description: Keeps every version of a row (_fivetran_active, _fivetran_start, _fivetran_end) instead of _fivetran_deleted.
+  - term: order_tag
+    means: FivetranShopifyOrderTag
+    description: Fivetran's table of Shopify order tags, one row per tag.

@@ -1,0 +1,115 @@
+constraints:
+  # Always true of a Shopify order row in Fivetran's copy.
+  - id: FT-001
+    name: A row deleted in Shopify stays in the copy
+    applies_to: FivetranShopifyOrder
+    rule: _fivetran_deleted != true
+    severity: block
+    rationale: >
+      Fivetran keeps deleted source rows and sets _fivetran_deleted. Every
+      count and sum over the copy filters `_fivetran_deleted = false` (or
+      `_fivetran_active` under history mode), or deleted orders come back.
+    owner: data@yourcompany.example
+    tags: [copy, revenue]
+
+  - id: FT-002
+    name: Test orders are never revenue
+    applies_to: FivetranShopifyOrder
+    rule: test != true
+    severity: block
+    rationale: As in Shopify itself (the Shopify pack's SH-001), a test gateway placed the order and no money moved.
+    owner: data@yourcompany.example
+    tags: [revenue]
+
+  - id: FT-003
+    name: Cancelled orders net to zero
+    applies_to: FivetranShopifyOrder
+    rule: cancelled_at == null
+    severity: block
+    rationale: As in Shopify itself (SH-002). The copy keeps the cancelled order with cancelled_at set.
+    owner: data@yourcompany.example
+    tags: [revenue]
+
+  # Conditions for counting an order from the copy.
+  - id: FT-010
+    name: Orders with a left-out tag are not counted
+    applies_to: fivetran_count_shopify_order
+    rule: "!tag_rule.excluded_tags.exists(t, order.tag_values != null && order.tag_values.exists(v, string(v).matches('(?i)^\\\\s*' + t + '\\\\s*$')))"
+    severity: block
+    rationale: >
+      The business decided these orders are not marketing revenue
+      (FivetranShopifyTagRule says who and where). In Fivetran's copy the tags
+      are rows of order_tag, so in SQL the rule is
+      `NOT EXISTS (SELECT 1 FROM <schema>.order_tag t WHERE t.order_id = o.id
+      AND LOWER(TRIM(t.value)) IN (<left-out tags>))`. Never a JOIN: an order
+      with three tags would count three times.
+    owner: data@yourcompany.example
+    tags: [revenue, tags]
+
+  - id: FT-011
+    name: The order's tags were read
+    applies_to: fivetran_count_shopify_order
+    rule: order.tag_values != null
+    severity: warn
+    rationale: >
+      The order row has no tags; they are in order_tag. Without reading them
+      (an empty list when there are none), FT-010 cannot tell a wholesale
+      order from any other.
+    owner: data@yourcompany.example
+    tags: [tags]
+
+  # Conditions for counting MAR as billed.
+  - id: FT-020
+    name: Only PAID rows are billed
+    applies_to: fivetran_count_paid_mar
+    rule: mar.free_type == "PAID"
+    severity: block
+    rationale: >
+      Initial syncs, unchanged re-synced rows, trials and promotions are
+      recorded with their free_type and cost nothing. Paid MAR sums
+      incremental_rows where free_type = 'PAID'.
+    owner: data@yourcompany.example
+    tags: [usage]
+
+  - id: FT-021
+    name: A re-sync's changed rows are paid
+    applies_to: fivetran_count_paid_mar
+    rule: mar.free_type != "PAID" || mar.sync_type != "HISTORICAL"
+    severity: info
+    rationale: >
+      Paid rows from a historical sync come from a re-sync whose rows had
+      changed (unchanged ones are FREE_RESYNC). A re-sync of a large table can
+      be the month's biggest cost; say so beside the number.
+    owner: data@yourcompany.example
+    tags: [usage]
+
+  # Conditions for trusting the copy is current.
+  - id: FT-030
+    name: A paused connection's copy is frozen
+    applies_to: fivetran_check_freshness
+    rule: connection.paused != true
+    severity: warn
+    rationale: Nothing has synced since it was paused; the copy shows the source as it was then.
+    owner: data@yourcompany.example
+    tags: [copy]
+
+  - id: FT-031
+    name: A broken connection is not syncing
+    applies_to: fivetran_check_freshness
+    rule: connection.setup_state == null || connection.setup_state == "connected"
+    severity: warn
+    rationale: incomplete or broken means credentials or permissions failed; syncs stop until someone fixes the connection in Fivetran.
+    owner: data@yourcompany.example
+    tags: [copy]
+
+  - id: FT-032
+    name: The copy is more than two syncs behind
+    applies_to: fivetran_check_freshness
+    rule: connection.hours_since_success == null || connection.sync_frequency == null || connection.hours_since_success * 60 <= 2 * connection.sync_frequency
+    severity: warn
+    rationale: >
+      The last successful sync is older than two intervals: syncs are failing
+      or delayed. Today's and yesterday's numbers from the copy undercount;
+      read the source system for them.
+    owner: data@yourcompany.example
+    tags: [copy, time]

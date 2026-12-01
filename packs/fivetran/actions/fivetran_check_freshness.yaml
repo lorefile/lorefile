@@ -1,0 +1,11 @@
+action: fivetran_check_freshness
+description: >
+  A read-out guard, not a write. Call it before quoting a recent number from
+  a Fivetran copy: pass the connection with hours_since_success filled in
+  (from the REST API's succeeded_at). It warns when the connection is
+  paused, broken or more than two syncs behind.
+inputs:
+  connection: FivetranConnection
+requires_approval_from: none
+side_effects: None. Read-only.
+tags: [read, copy]
