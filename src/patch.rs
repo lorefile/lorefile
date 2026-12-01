@@ -262,6 +262,26 @@ fn plain_name(s: &str, what: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(format!("{} must start with a letter and use only letters, digits, spaces, `_`, `-` and `.` (got `{}`)", what, s)) }
 }
 
+/// The one rule for a guardrail's name, for `add_constraint` and `validate` alike (B3c; W136): one
+/// line of words, starting with a letter or a digit, at most 160 characters, with commas,
+/// apostrophes, quotes, `$`, `%` and brackets allowed, and no `<`, `>`, backtick or control
+/// character (the page shows names as text, never as markup).
+pub(crate) fn guardrail_name_ok(s: &str) -> Result<(), String> {
+    let n = s.chars().count();
+    let starts = s.chars().next().map(|c| c.is_alphanumeric()).unwrap_or(false);
+    let bad = s.chars().find(|c| c.is_control() || matches!(c, '<' | '>' | '`'));
+    if !starts {
+        return Err(format!("a guardrail name starts with a letter or a digit (got `{}`)", s));
+    }
+    if n > 160 {
+        return Err(format!("a guardrail name is at most 160 characters; this one is {}: say the rest in its rationale", n));
+    }
+    if let Some(c) = bad {
+        return Err(format!("a guardrail name is one line of words, without `<`, `>`, a backtick or a control character (got {:?})", c));
+    }
+    Ok(())
+}
+
 fn field<'a>(body: &'a Json, k: &str) -> &'a str {
     body.get(k).and_then(|v| v.as_str()).unwrap_or("").trim()
 }
@@ -499,23 +519,13 @@ fn insert_after(m: &mut Mapping, after: &str, k: &str, v: Yaml) {
 }
 
 /// Read a type's file, find its mapping (single `type:` file or an item of a
-/// `types:` list), let `f` change it, and return (file, new text).
+/// `types:` list), let `f` change it, and return (file, new text). Only the type's own lines are
+/// written again: the file's other items and comments stay as they are.
 fn edit_type_file(ws: &Workspace, type_name: &str, f: impl FnOnce(&mut Mapping) -> Result<(), String>) -> Result<(String, String), String> {
     let ont = ws.ont;
     let t = ont.type_(type_name).ok_or_else(|| format!("no type named `{}`", type_name))?;
     let text = ws.read(&t.file)?;
-    let mut doc: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{} does not parse: {}", t.file, e))?;
-    let root = doc.as_mapping_mut().ok_or_else(|| format!("{} is not a mapping", t.file))?;
-    let found = if let Some(Yaml::Sequence(items)) = root.get_mut(key("types")) {
-        items.iter_mut().filter_map(|i| i.as_mapping_mut()).find(|m| m.get(key("type")).and_then(|v| v.as_str()) == Some(&t.name))
-    } else if root.get(key("type")).and_then(|v| v.as_str()) == Some(&t.name) {
-        Some(root)
-    } else {
-        None
-    };
-    let m = found.ok_or_else(|| format!("could not find `{}` inside {}", t.name, t.file))?;
-    f(m)?;
-    let out = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
+    let out = edit_item(&text, &t.file, "types", "type", &t.name, f)?;
     Ok((t.file.clone(), out))
 }
 
@@ -523,19 +533,85 @@ fn edit_type_file(ws: &Workspace, type_name: &str, f: impl FnOnce(&mut Mapping) 
 fn edit_action_file(ws: &Workspace, name: &str, f: impl FnOnce(&mut Mapping) -> Result<(), String>) -> Result<(String, String), String> {
     let a = ws.ont.action(name).ok_or_else(|| format!("no action named `{}`", name))?;
     let text = ws.read(&a.file)?;
-    let mut doc: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{} does not parse: {}", a.file, e))?;
-    let root = doc.as_mapping_mut().ok_or_else(|| format!("{} is not a mapping", a.file))?;
-    let found = if let Some(Yaml::Sequence(items)) = root.get_mut(key("actions")) {
-        items.iter_mut().filter_map(|i| i.as_mapping_mut()).find(|m| m.get(key("action")).and_then(|v| v.as_str()) == Some(&a.name))
-    } else if root.get(key("action")).and_then(|v| v.as_str()) == Some(&a.name) {
-        Some(root)
-    } else {
-        None
-    };
-    let m = found.ok_or_else(|| format!("could not find `{}` inside {}", a.name, a.file))?;
-    f(m)?;
-    let out = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
+    let out = edit_item(&text, &a.file, "actions", "action", &a.name, f)?;
     Ok((a.file.clone(), out))
+}
+
+/// Change one item of a file (a single-item file, or the `list:` entry whose `id_key` is `id`):
+/// `f` changes its mapping, and only that item's lines are written again, so every other item's
+/// lines and comments stay as written (0.4.0, B3b: `set_metric` used to drop the comments of every
+/// other metric in the file). When the item can't be found as text, or the spliced text would not
+/// read back as the change, the whole file is written from the mapping, as before.
+pub(crate) fn edit_item(text: &str, file: &str, list: &str, id_key: &str, id: &str, f: impl FnOnce(&mut Mapping) -> Result<(), String>) -> Result<String, String> {
+    let mut doc: Yaml = serde_yaml::from_str(text).map_err(|e| format!("{} does not parse: {}", file, e))?;
+    let m = find_item(&mut doc, list, id_key, id).ok_or_else(|| format!("could not find `{}` inside {}", id, file))?;
+    f(m)?;
+    let after = m.clone();
+    if let Some(spliced) = splice_item(text, list, id_key, id, &after) {
+        if serde_yaml::from_str::<Yaml>(&spliced).map(|d| d == doc).unwrap_or(false) {
+            return Ok(spliced);
+        }
+    }
+    serde_yaml::to_string(&doc).map_err(|e| e.to_string())
+}
+
+/// `text` with one item's lines replaced by `item` written as block YAML at the item's indent.
+/// Comment and blank lines at the end of the item's lines (which belong to what follows), and a
+/// single-item file's leading comments, are kept. A flow item on one line (`- { id: X, … }`) is
+/// replaced whole.
+fn splice_item(text: &str, list: &str, id_key: &str, id: &str, item: &Mapping) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let (first, end, key_ind) = item_block(text, list, id_key, id).or_else(|| flow_item_line(text, list, id_key, id))?;
+    let body = serde_yaml::to_string(&Yaml::Mapping(item.clone())).ok()?;
+    let mut out: Vec<String> = lines[..first].iter().map(|l| l.to_string()).collect();
+    let mut last = end;
+    while last > first + 1 && (lines[last - 1].trim().is_empty() || lines[last - 1].trim_start().starts_with('#')) {
+        last -= 1;
+    }
+    if key_ind == 0 {
+        // a single-item file: its leading comments stay
+        out.extend(lines.iter().take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('#')).map(|l| l.to_string()));
+        out.extend(body.lines().map(|l| l.to_string()));
+    } else {
+        let dash = key_ind.saturating_sub(2);
+        for (i, l) in body.lines().enumerate() {
+            if i == 0 {
+                out.push(format!("{}- {}", " ".repeat(dash), l));
+            } else if l.is_empty() {
+                out.push(String::new());
+            } else {
+                out.push(format!("{}{}", " ".repeat(key_ind), l));
+            }
+        }
+    }
+    out.extend(lines[last..].iter().map(|l| l.to_string()));
+    let mut s = out.join("\n");
+    s.push('\n');
+    Some(s)
+}
+
+/// A flow item on one line of a list: `- { id: X, … }` (braces balanced on the line), as
+/// `item_block` gives an item: `(line, line + 1, key indent)`.
+fn flow_item_line(text: &str, list: &str, id_key: &str, id: &str) -> Option<(usize, usize, usize)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.iter().position(|l| l.trim_end() == format!("{}:", list))?;
+    for (i, l) in lines.iter().enumerate().skip(start + 1) {
+        let t = l.trim_start();
+        let ind = l.len() - t.len();
+        if !t.is_empty() && !t.starts_with('#') && ind == 0 && !t.starts_with("- ") {
+            break;
+        }
+        let Some(rest) = t.strip_prefix("- ") else { continue };
+        let rest = rest.trim();
+        if !rest.starts_with('{') || rest.matches('{').count() != rest.matches('}').count() {
+            continue;
+        }
+        let Ok(v) = serde_yaml::from_str::<Yaml>(rest) else { continue };
+        if v.get(id_key).map(|x| match x { Yaml::String(s) => s == id, Yaml::Number(n) => n.to_string() == id, _ => false }).unwrap_or(false) {
+            return Some((i, i + 1, ind + 2));
+        }
+    }
+    None
 }
 
 fn severity_ok(s: &str) -> Result<String, String> {
@@ -1418,7 +1494,7 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             if applies_to.is_empty() || name.is_empty() || rule.is_empty() {
                 return Err("a guardrail needs applies_to, name and rule".into());
             }
-            plain_name(&name, "a guardrail name")?;
+            guardrail_name_ok(&name)?;
             if !field(body, "id").is_empty() {
                 plain_name(field(body, "id"), "a guardrail id")?;
             }
@@ -1759,13 +1835,13 @@ pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
             }
             let file = m.file.clone();
             let text = ws.read(&file)?;
-            let mut doc: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{} does not parse: {}", file, e))?;
-            let items = doc.get_mut("metrics").and_then(|v| v.as_sequence_mut()).ok_or_else(|| format!("{} has no `metrics:` list", file))?;
-            let item = items.iter_mut().filter_map(|i| i.as_mapping_mut()).find(|i| i.get(key("metric")).and_then(|v| v.as_str()) == Some(name.as_str())).ok_or_else(|| format!("could not find `{}` inside {}", name, file))?;
-            for (k, v) in &set {
-                insert_after(item, "description", k, Yaml::String(v.clone()));
-            }
-            let out = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
+            // only this metric's lines are written again: the other metrics keep their comments
+            let out = edit_item(&text, &file, "metrics", "metric", &name, |item| {
+                for (k, v) in &set {
+                    insert_after(item, "description", k, Yaml::String(v.clone()));
+                }
+                Ok(())
+            })?;
             let what: Vec<String> = set.iter().map(|(k, v)| if *k == "owner" { format!("owner {}", v) } else { (*k).to_string() }).collect();
             Ok(Patch { file, text: out, kind: "metric".into(), name: name.clone(), summary: format!("set the {} of metric {}", what.join(", "), name) })
         }
@@ -2261,6 +2337,57 @@ mod tests {
 
     fn ecommerce() -> Ontology {
         load_ontology(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/ecommerce")).unwrap().0
+    }
+
+    /// A made-up space in a temp folder, one folder per call.
+    fn scratch(tag: &str, files: &[(&str, &str)]) -> (std::path::PathBuf, Ontology) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("lorefile-patch-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (rel, text) in files {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let ont = load_ontology(&dir).unwrap().0;
+        (dir, ont)
+    }
+
+    const TWO_METRICS: &str = "# the shop's numbers\nmetrics:\n  # decision: finance lead, 2026-11-20, the order-day thread\n  - metric: revenue\n    description: Paid orders, staff orders left out.\n    source: { connection: shop, table: orders, filter: \"channel != 'staff'\", measure: sum(total) }\n    basis: transactional\n  # decision: growth lead, 2026-11-21, the weekly call\n  - metric: orders\n    description: Paid orders.\n    source: { connection: shop, table: orders, measure: count(*) }\n";
+
+    #[test]
+    fn set_metric_rewrites_only_its_own_metric_and_keeps_every_other_comment() {
+        let (dir, ont) = scratch("setmetric", &[("ontology.yaml", "name: shop\n"), ("sources/shop.yaml", "connection: shop\nkind: bigquery\n"), ("logic/metrics.yaml", TWO_METRICS)]);
+        let p = plan(&ont, &json!({ "op": "set_metric", "metric": "orders", "owner": "Growth team" })).unwrap();
+        assert!(p.text.starts_with("# the shop's numbers\nmetrics:\n  # decision: finance lead, 2026-11-20, the order-day thread\n  - metric: revenue\n"), "{}", p.text);
+        assert!(p.text.contains("  # decision: growth lead, 2026-11-21, the weekly call\n  - metric: orders\n"), "{}", p.text);
+        assert!(p.text.contains("owner: Growth team"), "{}", p.text);
+        let doc: Yaml = serde_yaml::from_str(&p.text).unwrap();
+        assert_eq!(doc["metrics"][1]["owner"], "Growth team");
+        assert_eq!(doc["metrics"][0]["source"]["filter"], "channel != 'staff'");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_flow_style_item_is_rewritten_alone_too() {
+        let text = "metrics:\n  # kept\n  - { metric: a, description: A., source: { connection: s, table: t } }\n  # also kept\n  - { metric: b, description: B., source: { connection: s, table: t } }\n";
+        let out = edit_item(text, "logic/m.yaml", "metrics", "metric", "b", |m| {
+            m.insert(key("owner"), Yaml::String("Ops".into()));
+            Ok(())
+        })
+        .unwrap();
+        assert!(out.starts_with("metrics:\n  # kept\n  - { metric: a, description: A., source: { connection: s, table: t } }\n  # also kept\n  - metric: b\n"), "{}", out);
+        assert!(out.contains("    owner: Ops\n"), "{}", out);
+    }
+
+    #[test]
+    fn a_guardrail_name_validate_accepts_can_be_proposed() {
+        let ont = ecommerce();
+        let p = plan(&ont, &json!({ "op": "add_constraint", "applies_to": "Order", "name": "Don't refund twice, ever: it costs us 2%", "rule": "true", "severity": "warn" }));
+        assert!(p.is_ok(), "{:?}", p.err());
+        assert!(plan(&ont, &json!({ "op": "add_constraint", "applies_to": "Order", "name": "<script>", "rule": "true" })).is_err());
+        assert!(plan(&ont, &json!({ "op": "add_constraint", "applies_to": "Order", "name": "x".repeat(161), "rule": "true" })).is_err());
     }
 
     #[test]

@@ -36,7 +36,7 @@ pub struct Manifest {
 }
 
 /// The newest file format this binary reads.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// What separates an area from its sub-area in a path: `Airside / Stands`.
 pub const AREA_SEP: &str = " / ";
@@ -206,6 +206,11 @@ pub struct RelationshipInline {
     pub source: Option<EdgeSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iri: Option<String>,
+    /// The field that holds the other end's key (format 4): `via: workspace_id` on
+    /// `Connection.for_workspace` says a connection's `workspace_id` names its Workspace. A check
+    /// decides "linked" by it. It is a field of the link's start, or else of its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// A relationship declared in its own file under `relationships/`.
@@ -226,6 +231,9 @@ pub struct RelationshipStandalone {
     pub source: Option<EdgeSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iri: Option<String>,
+    /// The field that holds the other end's key (format 4), as on an inline link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     /// Set by the loader: which file this came from.
     #[serde(skip_deserializing)]
     pub file: String,
@@ -591,6 +599,17 @@ pub struct GlossaryTerm {
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iri: Option<String>,
+    /// Set by the loader: which file the word is written in (`glossary.yaml`, `glossary/sales.yaml`).
+    /// Never written to a file.
+    #[serde(skip)]
+    pub file: String,
+}
+
+impl GlossaryTerm {
+    /// The file it is written in, or `glossary.yaml` for a word made in memory.
+    pub fn file_or_default(&self) -> &str {
+        if self.file.is_empty() { "glossary.yaml" } else { &self.file }
+    }
 }
 
 // ---- list wrappers so a file can hold several objects ----

@@ -272,7 +272,10 @@ fn classify(raw: &mut Raw, rel: &str, value: Yaml) -> Result<()> {
         raw.people = Some(f);
     } else if has(&value, "terms") {
         let g: Glossary = serde_yaml::from_value(value).context("parsing glossary")?;
-        raw.glossary.extend(g.terms);
+        raw.glossary.extend(g.terms.into_iter().map(|mut t| {
+            t.file = rel.to_string();
+            t
+        }));
     } else if file_name == "ontology.yaml" || file_name == "ontology.yml" || has(&value, "domains") {
         let m: Manifest = serde_yaml::from_value(value).context("parsing manifest")?;
         if raw.manifest.is_some() {

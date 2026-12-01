@@ -149,6 +149,17 @@ impl Ontology {
         }
     }
 
+    /// The guardrails that guard this one link (written on its bare name or on `From.name`).
+    pub fn rules_on_link(&self, r: &Relationship) -> Vec<&Constraint> {
+        let mut on: Vec<&Constraint> = self.rules_on(&r.name);
+        for c in self.rules_on(&r.qualified()) {
+            if !on.iter().any(|x| x.id == c.id) {
+                on.push(c);
+            }
+        }
+        on.into_iter().filter(|c| self.links_guarded(c).iter().any(|g| std::ptr::eq(*g, r))).collect()
+    }
+
     /// The links an effect makes or removes, from its inputs' declared types: the one `link_for`
     /// finds, else every link of that name whose ends fit the inputs either way (the check then
     /// tells them apart through the rows' kinds).

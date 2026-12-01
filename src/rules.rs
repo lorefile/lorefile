@@ -162,6 +162,18 @@ pub fn too_big(rule: &str) -> Option<String> {
     None
 }
 
+/// Words the rule language (CEL) keeps for itself: a field of one of these names is read as
+/// `self.package` or `plan.package`, never bare (W137).
+pub const RESERVED: [&str; 21] = ["as", "break", "const", "continue", "else", "false", "for", "function", "if", "import", "in", "let", "loop", "namespace", "null", "package", "return", "true", "var", "void", "while"];
+
+/// What to do about a parse error that names a reserved word: " (`package` is a word …)".
+pub fn reserved_hint(err: &str) -> String {
+    match err.split("reserved identifier: ").nth(1).and_then(|r| r.split_whitespace().next()) {
+        Some(w) => format!(" (`{}` is a word the rule language keeps for itself: read the field as `self.{}`, or as `<input>.{}` on an action)", w, w, w),
+        None => String::new(),
+    }
+}
+
 pub fn compile(rule: &str) -> Result<Program, String> {
     if let Some(why) = too_big(rule) {
         return Err(why);
@@ -173,6 +185,30 @@ pub fn compile(rule: &str) -> Result<Program, String> {
         return Err(format!("it nests brackets {} deep once each `implies` is written out as `!(…) || (…)`; a rule may nest {} at most", d, MAX_RULE_DEPTH));
     }
     Program::compile(&text).map_err(|e| e.to_string())
+}
+
+/// The functions and macros a rule may call: CEL's own, and Lorefile's arithmetic.
+pub const KNOWN_FUNCTIONS: [&str; 33] = [
+    "size", "contains", "startsWith", "endsWith", "matches", "string", "int", "uint", "double", "bytes", "bool", "type", "dyn",
+    "timestamp", "duration", "getFullYear", "getMonth", "getDate", "getDayOfMonth", "getDayOfWeek", "getDayOfYear", "getHours", "getMinutes", "getSeconds", "getMilliseconds",
+    "has", "all", "exists", "exists_one", "map", "filter", "max", "min",
+];
+
+/// The functions a compiled rule calls that the rule language doesn't have (`now`, before 0.4.0
+/// gave it one): `check` would answer "could not evaluate", so `validate` says it first (W104).
+/// Operators (`_==_`, `@in`, `!_` …) are not functions here.
+pub fn unknown_functions(p: &Program) -> Vec<String> {
+    let mut out: Vec<String> = p
+        .references()
+        .functions()
+        .into_iter()
+        .filter(|f| f.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false))
+        .filter(|f| !KNOWN_FUNCTIONS.contains(f) && !NUMERIC.iter().any(|(_, n)| n == f))
+        .map(|f| f.to_string())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Top-level variable names a compiled rule references.
@@ -449,6 +485,12 @@ pub struct ResolvedInput {
     /// or the agent said so with `kinds`): their guardrails apply too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checked_as: Vec<String>,
+    /// Declared fields the row left out, read as null (B2): a row passed inline, or an inline
+    /// `instances:` row (`inline_row`). A file's missing column is said by `missing_column_notes`.
+    #[serde(skip)]
+    pub absent: Vec<String>,
+    #[serde(skip)]
+    pub inline_row: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -565,9 +607,23 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
         };
         match v {
             Json::Object(o) => {
-                let rec: Record = o.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                let mut rec: Record = o.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                let key = key_of(&rec, t);
                 let checked_as = checked_kinds(ont, &declared.name, said.as_deref(), &rec, input, notes);
-                out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key: key_of(&rec, t), resolved: true, record: rec, checked_as });
+                // a field the entity (or a kind it was checked as) declares that the row leaves
+                // out reads as null, as a file's missing column does (B2); a name it doesn't
+                // declare is still an error
+                let mut absent: Vec<String> = Vec::new();
+                for x in std::iter::once(t.name.as_str()).chain(checked_as.iter().map(|k| k.as_str())) {
+                    let Some(xt) = ont.types.get(x) else { continue };
+                    for p in xt.properties.keys() {
+                        if !rec.keys().any(|k| k.eq_ignore_ascii_case(p)) {
+                            rec.insert(p.clone(), Json::Null);
+                            absent.push(p.clone());
+                        }
+                    }
+                }
+                out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: true, record: rec, checked_as, absent, inline_row: false });
             }
             other => {
                 let key = match other {
@@ -586,13 +642,13 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
                             if let Some(kt) = ont.types.get(k) {
                                 let props: IndexMap<String, Property> = kt.properties.iter().map(|(n, p)| (n.clone(), p.normalize())).collect();
                                 crate::data::type_kind_fields(&mut rec, &props);
-                                // a field the kind declares that the file has no column for: null
-                                if data.rows_from_file(t) {
-                                    crate::data::null_missing(&mut rec, &props);
-                                }
+                                // a field the kind declares that the row has no value for: null
+                                crate::data::null_missing(&mut rec, &props);
                             }
                         }
-                        out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: true, record: rec, checked_as })
+                        let absent = data.inline_absent(t, &key);
+                        let inline_row = !absent.is_empty();
+                        out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: true, record: rec, checked_as, absent, inline_row })
                     }
                     None if t.is_where_kind() && t.rows_of.as_ref().map(|b| data.find(b, &key).ok().flatten().is_some()).unwrap_or(false) => {
                         // consumer super: a row of the parent that is not this kind
@@ -610,7 +666,7 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
                         } else {
                             notes.push(format!("`{}` = {} could not be loaded ({} data is not readable here); fetch the row with your own connector and pass it inline, e.g. {}", input, key, t.name, example_record(t)));
                         }
-                        out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: false, record: rec, checked_as: said.clone().into_iter().collect() });
+                        out.push(ResolvedInput { name: input.clone(), type_name: declared.name.clone(), key, resolved: false, record: rec, checked_as: said.clone().into_iter().collect(), absent: Vec::new(), inline_row: false });
                     }
                 }
             }
@@ -660,9 +716,12 @@ fn key_text(v: &Json) -> Option<String> {
 }
 
 /// Looks the link between two rows up. A link with its own table (`source:` with `from_key` and
-/// `to_key`) is linked when that table, read here, has the pair. A link with none is linked when
-/// one row names the other in a field called as the other entity's key (`subscription.plan_id`
-/// for `on_plan` to a Plan keyed by `plan_id`). Otherwise nothing here can say.
+/// `to_key`) is linked when that table, read here, has the pair. A link that says `via:` is linked
+/// when that field of the row that has it names the other row's key. A link with neither is
+/// linked when one row names the other in a field called as the other entity's key
+/// (`subscription.plan_id` for `on_plan` to a Plan keyed by `plan_id`), but never by a row's own
+/// key: two entities both keyed `id` can't be told apart that way (W135). Otherwise nothing here
+/// can say.
 fn linked(ont: &Ontology, data: &DataLayer, rel: &crate::ontology::Relationship, f: &ResolvedInput, t: &ResolvedInput) -> Linked {
     if !f.resolved || !t.resolved || f.key.is_empty() || t.key.is_empty() {
         return Linked::NotLookedUp;
@@ -675,14 +734,40 @@ fn linked(ont: &Ontology, data: &DataLayer, rel: &crate::ontology::Relationship,
             None => Linked::NotLookedUp,
         };
     }
-    // no table of its own: one row names the other by the other's key
+    // `via:` names the field: on the link's start, or else on its end
+    if let Some(via) = rel.via.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        let Some((holder, other)) = via_holder(ont, rel, via).map(|on_from| if on_from { (f, t) } else { (t, f) }) else { return Linked::NotLookedUp };
+        let found = holder.record.iter().find(|(k, _)| k.eq_ignore_ascii_case(via)).map(|(_, v)| v);
+        return match found.and_then(key_text) {
+            Some(v) if same(&v, &other.key) => Linked::Yes,
+            Some(v) => Linked::No(format!("{}'s {} is {}", holder.key, via, v)),
+            None => Linked::NotLookedUp,
+        };
+    }
+    // no table and no `via:`: one row names the other by the other's key, never by its own
     let key_field = |ty: &str| ont.type_(ty).and_then(|x| x.key_property());
-    for (holder, other, other_ty) in [(f, t, &rel.to), (t, f, &rel.from)] {
+    for (holder, other, holder_ty, other_ty) in [(f, t, &rel.from, &rel.to), (t, f, &rel.to, &rel.from)] {
         let Some(kf) = key_field(other_ty) else { continue };
+        if key_field(holder_ty).map(|own| own.eq_ignore_ascii_case(&kf)).unwrap_or(false) {
+            continue;
+        }
         let Some(v) = holder.record.get(&kf).and_then(key_text) else { continue };
         return if same(&v, &other.key) { Linked::Yes } else { Linked::No(format!("{}'s {} is {}", holder.key, kf, v)) };
     }
     Linked::NotLookedUp
+}
+
+/// Which end of a link holds its `via:` field: `Some(true)` the start, `Some(false)` the end,
+/// `None` when neither declares it (E030).
+pub fn via_holder(ont: &Ontology, rel: &crate::ontology::Relationship, via: &str) -> Option<bool> {
+    let declares = |ty: &str| ont.type_(ty).map(|t| t.properties.keys().any(|p| p.eq_ignore_ascii_case(via))).unwrap_or(false);
+    if declares(&rel.from) {
+        Some(true)
+    } else if declares(&rel.to) {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Runs an action's plan (`Ontology::check_plan`) against its resolved inputs: every rule on the
@@ -895,6 +980,39 @@ fn missing_column_notes(ont: &Ontology, data: &DataLayer, inputs: &[ResolvedInpu
     found.into_values().map(|(words, ids)| format!("{} ({} {} it)", words, ids.join(", "), if ids.len() == 1 { "reads" } else { "read" })).collect()
 }
 
+/// "`manual_override` is not in the row passed as `workspace`; read as null (PR-002 reads it)":
+/// for each input whose row (passed inline, or an inline `instances:` row) left out a declared
+/// field, the ones a rule that ran on it reads. Null on purpose, as a file's missing column is.
+fn absent_field_notes(ont: &Ontology, inputs: &[ResolvedInput], results: &[RuleResult]) -> Vec<String> {
+    let mut reads: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut out = Vec::new();
+    for ri in inputs.iter().filter(|ri| !ri.absent.is_empty()) {
+        let mut by_field: IndexMap<String, Vec<String>> = IndexMap::new();
+        for r in results.iter().filter(|r| r.bound_to.contains(&ri.name)) {
+            let fields = reads.entry(r.id.as_str()).or_insert_with(|| {
+                let Some(c) = ont.constraint(&r.id) else { return Vec::new() };
+                match compile(&c.rule) {
+                    Ok(p) => variables_of(&p).into_iter().chain(field_reads(&p).into_iter().map(|(_, f)| f)).collect(),
+                    Err(_) => Vec::new(),
+                }
+            });
+            for f in &ri.absent {
+                if fields.iter().any(|x| x.eq_ignore_ascii_case(f)) {
+                    let e = by_field.entry(f.clone()).or_default();
+                    if !e.contains(&r.id) {
+                        e.push(r.id.clone());
+                    }
+                }
+            }
+        }
+        for (f, ids) in by_field {
+            let whose = if ri.inline_row { format!("{}'s inline row {} (`instances:`)", ri.type_name, ri.key) } else { format!("the row passed as `{}`", ri.name) };
+            out.push(format!("`{}` is not in {}; read as null ({} {} it)", f, whose, ids.join(", "), if ids.len() == 1 { "reads" } else { "read" }));
+        }
+    }
+    out
+}
+
 /// A rule that could not be evaluated (a field the record does not have, a
 /// row that was not found) never counts as a violation: the answer is
 /// `unknown` unless some other rule is plainly violated.
@@ -940,6 +1058,8 @@ pub fn check_action_with(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     }
     // a field read as null because its file has no column: a pass on null is not one on a value
     notes.extend(missing_column_notes(ont, data, &inputs, raw, &results));
+    // a declared field a row left out (inline, or an inline `instances:` row): null, said
+    notes.extend(absent_field_notes(ont, &inputs, &results));
     // what the action skips, each with its reason, said in the answer
     let skipped: Vec<SkippedRule> = plan.skipped.iter().map(|(p, why)| SkippedRule { id: p.rule.id.clone(), name: p.rule.name.clone(), severity: p.rule.severity, reason: why.clone() }).collect();
     for s in &skipped {
