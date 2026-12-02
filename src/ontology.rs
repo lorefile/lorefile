@@ -1102,24 +1102,30 @@ impl Ontology {
     /// What this space uses that format 4 brought (Lorefile 0.3.4), in words; empty when nothing.
     /// Lorefile 0.3.3 and earlier refuse each as an unknown key, so the space says `format: 4` and an older
     /// binary asks to be upgraded instead.
-    pub fn format_4_uses(&self) -> Vec<&'static str> {
-        let mut out = Vec::new();
+    pub fn format_4_uses(&self) -> Vec<String> {
+        let mut out: Vec<&'static str> = Vec::new();
         if self.relationships.iter().any(|r| r.via.is_some()) {
             out.push("a link's `via:`");
         }
         if self.manifest.time_zone.is_some() {
             out.push("`time_zone:`");
         }
-        if !self.manifest.uses.is_empty() || !self.manifest.params.is_empty() {
-            out.push("`uses:` or `params:`");
+        if !self.manifest.uses.is_empty() || !self.manifest.params.is_empty() || !self.manifest.overrides.is_empty() {
+            out.push("`uses:`, `params:` or `overrides:`");
         }
-        if self.types.values().any(|t| !t.forbidden.is_empty() || t.own_properties().any(|(_, p)| matches!(p, PropertySpec::Full(x) if x.sensitivity.is_some()))) {
+        // every field a file writes: an entity's own, a field set's, a link's
+        // any field a file writes in its long form: an entity's own, a field set's, a link's
+        let any_field = |f: &dyn Fn(&crate::schema::Property) -> bool| -> bool {
+            let long = |p: &PropertySpec| matches!(p, PropertySpec::Full(x) if f(x));
+            self.types.values().any(|t| t.own_properties().any(|(_, p)| long(p))) || self.field_sets.values().any(|s| s.properties.values().any(long)) || self.relationships.iter().any(|r| r.properties.values().any(f))
+        };
+        if self.types.values().any(|t| !t.forbidden.is_empty()) || any_field(&|x| x.sensitivity.is_some()) {
             out.push("`forbidden:` or a field's `sensitivity`");
         }
         if self.glossary.iter().any(|g| g.scope.is_some()) {
             out.push("a word's `in:`");
         }
-        if !crate::decisions::all(self).iter().all(|r| r.on == "skip" || r.on == "waiver") {
+        if !crate::decisions::all(self).iter().all(|r| r.on == "skip" || r.on == "waiver") || any_field(&|x| !x.decided.is_empty()) {
             out.push("`decided:`");
         }
         if self.types.values().any(|t| !t.waivers.is_empty()) || self.actions.values().any(|a| !a.waivers.is_empty()) {
@@ -1159,19 +1165,73 @@ impl Ontology {
         if self.functions.values().any(|f| f.auth.is_some() || matches!(f.writes_back, Some(crate::schema::OneOrMany::Many(_))) || f.runs.as_ref().map(|r| !r.steps.is_empty()).unwrap_or(false)) {
             out.push("a function's `auth:`, `steps:` or several `writes_back`");
         }
+        let mut out: Vec<String> = out.into_iter().map(String::from).collect();
+        // the rule language (format freeze spec, step 5a): Lorefile's own functions, the shorthands,
+        // and a `sql:` template, read from each guardrail by the helper an import's files use too
+        let (mut functions, mut shorthands, mut template): (Vec<&str>, Vec<&str>, bool) = (Vec::new(), Vec::new(), false);
+        for c in self.constraints.values() {
+            let f = crate::rules::rule_format_4(&c.rule, c.sql.as_deref());
+            functions.extend(f.functions);
+            shorthands.extend(f.shorthands);
+            template |= f.template;
+        }
+        let named = |xs: &mut Vec<&str>, one: &str, many: &str| -> Option<String> {
+            xs.sort();
+            xs.dedup();
+            match xs.len() {
+                0 => None,
+                1 => Some(format!("{} {}", one, xs[0])),
+                n => Some(format!("{} {} and {}", many, xs[..n - 1].join(", "), xs[n - 1])),
+            }
+        };
+        let mut calls: Vec<String> = functions.iter().map(|f| format!("`{}()`", f)).collect();
+        calls.sort();
+        calls.dedup();
+        let mut calls: Vec<&str> = calls.iter().map(|c| c.as_str()).collect();
+        out.extend(named(&mut calls, "the rule function", "the rule functions"));
+        out.extend(named(&mut shorthands, "the shorthand", "the shorthands"));
+        if template {
+            out.push("a `{{…}}` template in a guardrail's `sql:`".into());
+        }
         out
     }
 
-    pub fn uses_format_3(&self) -> bool {
-        !self.format_3_uses().is_empty()
+    /// What this space uses that format 2 brought (kinds, `distinct:` pairs, area colours,
+    /// `people.yaml`), in words; empty when nothing. Lorefile 0.1.0 reads none of it.
+    pub fn format_2_uses(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.types.values().any(|t| t.extends.is_some() || t.where_.is_some()) {
+            out.push("kinds (`extends`, `where`)");
+        }
+        if self.trust.as_ref().map(|b| !b.distinct.is_empty()).unwrap_or(false) {
+            out.push("`distinct:`");
+        }
+        if self.manifest.domains.iter().any(|d| d.color.is_some()) {
+            out.push("area colours");
+        }
+        if self.people.is_some() {
+            out.push("people.yaml");
+        }
+        out
     }
 
-    /// Does the space use kinds at all (`extends`, `where`, or `distinct:` in trust.yaml)?
-    pub fn uses_format_2(&self) -> bool {
-        self.types.values().any(|t| t.extends.is_some() || t.where_.is_some())
-            || self.trust.as_ref().map(|b| !b.distinct.is_empty()).unwrap_or(false)
-            || self.people.is_some()
-            || self.manifest.domains.iter().any(|d| d.color.is_some())
+    /// The file format this space needs, and in words what needs it: 4, 3 or 2 with what that
+    /// format brought, or 1 and nothing. The one answer for a compiled space (format freeze spec,
+    /// step 5b): W118, every save, the exports and the tests ask it, so they can't drift apart.
+    pub fn format_needed(&self) -> (u32, Vec<String>) {
+        let four = self.format_4_uses();
+        if !four.is_empty() {
+            return (4, four);
+        }
+        let three = self.format_3_uses();
+        if !three.is_empty() {
+            return (3, three.into_iter().map(String::from).collect());
+        }
+        let two = self.format_2_uses();
+        if !two.is_empty() {
+            return (2, two.into_iter().map(String::from).collect());
+        }
+        (1, Vec::new())
     }
 
     /// Swap in another trust book (the one a save is about to write) and resolve again.

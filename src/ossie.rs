@@ -934,6 +934,12 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
     root_ext.insert("format".into(), json!(FORMAT));
     let mut manifest = Map::new();
     insert_if(&mut manifest, "version", json!(ont.manifest.version));
+    // the format the space needs (one answer: `format_needed`), so an import says it too, even when
+    // what needs it can't be seen in one file (a rule on a field set)
+    let need = ont.format_needed().0;
+    if need >= 2 {
+        manifest.insert("format".into(), json!(need));
+    }
     insert_if(&mut manifest, "domains", to_json(&ont.manifest.domains)?);
     insert_if(&mut manifest, "namespace", json!(ont.manifest.namespace));
     insert_if(&mut manifest, "prefixes", to_json(&ont.manifest.prefixes)?);
@@ -2002,10 +2008,17 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
             || entities.values().any(|e| e.json.get("includes").is_some() || e.json.get("sample").is_some())
             || manifest["domains"].as_array().map(|ds| ds.iter().any(|d| d["areas"].as_array().map(|a| !a.is_empty()).unwrap_or(false) || d.get("owner").is_some() || d.get("reviewer").is_some())).unwrap_or(false)
             || logic_shared(&root);
-        if three {
-            manifest["format"] = json!(3);
+        // what the files need, or what the export says the space needed when that is more
+        let said = manifest["format"].as_u64().unwrap_or(1);
+        let seen = if three {
+            3
         } else if entities.values().any(|e| e.json.get("extends").is_some()) {
-            manifest["format"] = json!(2);
+            2
+        } else {
+            1
+        };
+        if said.max(seen) >= 2 {
+            manifest["format"] = json!(said.max(seen));
         }
         layout.add(FileKind::Manifest, None, "ontology.yaml", manifest);
     }

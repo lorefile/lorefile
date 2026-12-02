@@ -202,14 +202,16 @@ pub fn validate(ont: &Ontology) -> Report {
             r.warn("W142", "ontology.yaml", format!("`time_zone: {}` is not a time zone name like America/New_York or Europe/London; today() reads UTC until it is", z));
         }
     }
-    let four = ont.format_4_uses();
-    let three = ont.format_3_uses();
-    if !four.is_empty() && ont.format < 4 && ont.newer_format.is_none() {
-        r.warn("W118", "ontology.yaml", format!("this space uses {}; add `format: 4` to ontology.yaml so older Lorefile says to upgrade (Lorefile 0.3.3 and earlier will not load it, and the next save through Lorefile writes it)", and_words(&four)));
-    } else if !three.is_empty() && ont.format < 3 && ont.newer_format.is_none() {
-        r.warn("W118", "ontology.yaml", format!("this space uses {}; add `format: 3` to ontology.yaml so older Lorefile says to upgrade (Lorefile 0.2.0 will not load it, and the next save through Lorefile writes it)", and_words(&three)));
-    } else if ont.uses_format_2() && ont.format < 2 && ont.newer_format.is_none() {
-        r.warn("W118", "ontology.yaml", "this space uses kinds, `distinct:`, area colours or people.yaml; add `format: 2` to ontology.yaml so older Lorefile says to upgrade (Lorefile 0.1.0 will not load it, and the next save through Lorefile writes it)");
+    // W118: the space uses what a newer format brought and says an older one (one answer: `format_needed`)
+    let (need, why) = ont.format_needed();
+    if need > ont.format && ont.newer_format.is_none() {
+        let older = match need {
+            4 => "Lorefile 0.3.3 and earlier",
+            3 => "Lorefile 0.2.0",
+            _ => "Lorefile 0.1.0",
+        };
+        let why: Vec<&str> = why.iter().map(|w| w.as_str()).collect();
+        r.warn("W118", "ontology.yaml", format!("this space uses {}; add `format: {}` to ontology.yaml so older Lorefile says to upgrade ({} will not load it, and the next save through Lorefile writes it)", and_words(&why), need, older));
     }
     for k in &ont.set_problems {
         if k.entity.is_empty() {

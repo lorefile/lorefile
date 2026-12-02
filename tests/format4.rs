@@ -1485,3 +1485,122 @@ fn b3_validate_narrows_to_an_area_or_a_path() {
     assert_eq!(ids(&["--path", "constraints/sales"]), vec!["SA-001"]);
     assert_eq!(ids(&["--area", "Sales", "--path", "constraints/billing"]), Vec::<String>::new());
 }
+
+// ---------------- the format freeze, N2: the rule language marks a space format 4 ----------------
+
+/// A format 3 space (it has a field set), with an order, its refunds, a span, a field named `rows`
+/// and a metric: what each family of format 4's rule spellings names.
+fn format3_shop() -> Space {
+    Space::new(
+        "f3shop",
+        &[
+            ("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 3\n"),
+            ("fields/span.yaml", "field_set: span\ndescription: When it runs.\nproperties:\n  starts_on: { type: date, description: First day. }\n  ends_on: { type: date, description: Last day. }\n"),
+            ("types/order.yaml", "type: Order\ndescription: One order.\nincludes: [span]\nproperties:\n  id: { type: string, key: true, description: The id. }\n  total: { type: number, description: What it cost. }\n  placed_at: { type: datetime, description: When it was placed. }\n  rows: { type: integer, description: How many lines it has. }\n"),
+            ("types/refund.yaml", "type: Refund\ndescription: Money sent back.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  order_id: { type: string, description: The order. }\n  amount: { type: number, description: How much. }\nrelationships:\n  for_order: { to: Order, cardinality: many-to-one, description: The order it refunds. }\n"),
+            ("logic/metrics.yaml", "metrics:\n  - metric: refund_rate\n    description: Refunds over orders.\n    owner: Finance\n    sql: select 1\n"),
+            ("actions/refund.yaml", "action: refund_order\ndescription: Send money back.\ninputs: { order: Order }\n"),
+        ],
+    )
+}
+
+/// Each rule, added to a format 3 space by `propose_patch` `add_constraint`, writes `format: 4` in
+/// the same save; written by hand instead, W118 names what needs it.
+fn marks_format_4(applies_to: &str, cases: &[(&str, &[&str])]) {
+    for (i, (rule, names)) in cases.iter().enumerate() {
+        let sp = format3_shop();
+        let r = mcp(&sp.0, true, &[("propose_patch", json!({ "op": "add_constraint", "applies_to": applies_to, "name": format!("Rule {}", i + 1), "rule": rule, "severity": "warn", "rationale": "For the test.", "reason": "r" }))]);
+        let manifest = sp.read("ontology.yaml");
+        assert!(manifest.contains("format: 4") && !manifest.contains("format: 3"), "{}: the save left {:?}: {}", rule, manifest, text(&r[0]));
+        assert!(errors(&diags(&sp.0)).is_empty() && coded(&diags(&sp.0), "W118").is_empty(), "{}: {:?}", rule, diags(&sp.0));
+
+        let sp = format3_shop();
+        sp.write("constraints/hand.yaml", &format!("constraints:\n  - {{ id: HD-001, name: By hand, applies_to: {}, rule: '{}', severity: warn, rationale: For the test. }}\n", applies_to, rule.replace('\'', "''")));
+        let w = coded(&diags(&sp.0), "W118");
+        for name in names.iter() {
+            assert!(w.iter().any(|m| m.contains(name) && m.contains("add `format: 4`")), "{}: W118 does not name {}: {:?}", rule, name, w);
+        }
+    }
+}
+
+/// Each rule stays format 3: the save leaves `format: 3`, and by hand there is no W118.
+fn stays_format_3(applies_to: &str, rules: &[&str]) {
+    for (i, rule) in rules.iter().enumerate() {
+        let sp = format3_shop();
+        let r = mcp(&sp.0, true, &[("propose_patch", json!({ "op": "add_constraint", "applies_to": applies_to, "name": format!("Rule {}", i + 1), "rule": rule, "severity": "warn", "rationale": "For the test.", "reason": "r" }))]);
+        assert!(sp.read("constraints/order.yaml").contains("Rule"), "{}: not saved: {}", rule, text(&r[0]));
+        assert!(sp.read("ontology.yaml").contains("format: 3"), "{}: {}", rule, sp.read("ontology.yaml"));
+        let ds = diags(&sp.0);
+        assert!(coded(&ds, "W118").is_empty() && errors(&ds).is_empty(), "{}: {:?}", rule, ds);
+    }
+}
+
+#[test]
+fn freeze_n2_the_clock_marks_format_4() {
+    marks_format_4("Order", &[("placed_at <= now()", &["the rule function `now()`"]), ("ends_on == null || ends_on >= today()", &["the rule function `today()`"])]);
+}
+
+#[test]
+fn freeze_n2_linked_rows_and_the_three_argument_shorthands_mark_format_4() {
+    marks_format_4(
+        "refund_order",
+        &[
+            (r#"count(rows(order, "Refund.for_order"), r, r.amount > 0) < 3"#, &["the rule function `rows()`", "the shorthand `count(xs, x, P)`"]),
+            (r#"!exists(rows(order, "Refund.for_order"), r, r.amount > 100)"#, &["`exists(xs, x, P)`"]),
+            (r#"all(rows(order, "Refund.for_order"), r, r.amount > 0)"#, &["`all(xs, x, P)`"]),
+        ],
+    );
+}
+
+#[test]
+fn freeze_n2_dates_mark_format_4() {
+    marks_format_4(
+        "Order",
+        &[
+            ("ends_on == null || days(ends_on - starts_on) <= 30", &["the rule function `days()`"]),
+            (r#"!overlaps(starts_on, ends_on, "2026-12-24", "2026-12-26")"#, &["the rule function `overlaps()`"]),
+            (r#"ends_on == null || ends_on - starts_on <= duration("7d")"#, &[r#"the shorthand `duration("7d")`"#]),
+        ],
+    );
+}
+
+#[test]
+fn freeze_n2_other_spaces_and_metrics_mark_format_4() {
+    marks_format_4(
+        "refund_order",
+        &[
+            (r#"metric("refund_rate") < 0.1"#, &["the rule function `metric()`"]),
+            (r#"defined("shop:metric:refund_rate")"#, &["the rule function `defined()`"]),
+            (r#"accepted("shop:metric:refund_rate")"#, &["the rule function `accepted()`"]),
+        ],
+    );
+}
+
+/// A guardrail with this `sql:`, as a whole constraints file (`add_constraint` takes no `sql:`).
+fn sql_rule(sql: &str) -> String {
+    format!("constraints:\n  - id: OR-001\n    name: No second refund\n    applies_to: refund_order\n    rule: \"true\"\n    sql: \"{}\"\n    severity: warn\n    rationale: For the test.\n", sql)
+}
+
+#[test]
+fn freeze_n2_a_sql_template_marks_format_4_and_plain_sql_does_not() {
+    let templated = sql_rule("select count(*) = 0 from refunds where order_id = '{{order.id}}'");
+    let sp = format3_shop();
+    let r = mcp(&sp.0, true, &[("propose_change", json!({ "file": "constraints/refunds.yaml", "content": templated, "reason": "r" }))]);
+    assert!(sp.read("ontology.yaml").contains("format: 4"), "{}: {}", sp.read("ontology.yaml"), text(&r[0]));
+    let sp = format3_shop();
+    sp.write("constraints/refunds.yaml", &templated);
+    let w = coded(&diags(&sp.0), "W118");
+    assert!(w.iter().any(|m| m.contains("a `{{…}}` template in a guardrail's `sql:`")), "{:?}", w);
+
+    let plain = sql_rule("select count(*) = 0 from refunds where amount < 0");
+    let sp = format3_shop();
+    let r = mcp(&sp.0, true, &[("propose_change", json!({ "file": "constraints/refunds.yaml", "content": plain, "reason": "r" }))]);
+    assert!(sp.read("constraints/refunds.yaml").contains("amount < 0"), "{}", text(&r[0]));
+    assert!(sp.read("ontology.yaml").contains("format: 3"), "{}", sp.read("ontology.yaml"));
+    assert!(coded(&diags(&sp.0), "W118").is_empty(), "{:?}", diags(&sp.0));
+}
+
+#[test]
+fn freeze_n2_cel_s_own_spellings_and_a_field_named_rows_stay_format_3() {
+    stays_format_3("Order", &["[total].exists(x, x >= 0.0)", r#"duration("168h") > duration("0s")"#, "self.rows >= 0"]);
+}
