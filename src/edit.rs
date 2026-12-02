@@ -1313,7 +1313,7 @@ pub fn person_only_from(root: &Path, before: &Ontology, files: &[(String, String
     let touches = files.iter().any(|(f, t)| {
         let rel = safe_rel_path(f).ok();
         let here = |file: &str| rel.as_deref().map(|r| r == file).unwrap_or(true);
-        t.contains("requires_approval_from") || t.to_ascii_lowercase().contains("website") || before.actions.values().any(|a| here(&a.file)) || before.sources.values().any(|s| crate::site::is_website(s) && here(&s.file))
+        t.contains("requires_approval_from") || t.to_ascii_lowercase().contains("website") || before.actions.values().any(|a| here(&a.file)) || before.sources.values().any(|s| crate::site::is_website(s) && here(&s.file)) || t.trim().is_empty()
     });
     if !touches {
         return vec![];
@@ -1330,19 +1330,37 @@ pub fn person_only_from(root: &Path, before: &Ontology, files: &[(String, String
 pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     let mut out = Vec::new();
     for (name, was) in &before.actions {
-        let now = after.actions.get(name).map(|a| a.requires_approval_from.trim().to_string());
-        if let Some(now) = now.filter(|n| n != was.requires_approval_from.trim()) {
-            out.push(if now.is_empty() { format!("it removes who approves `{}` (only a person changes an approval)", name) } else { format!("it changes who approves `{}` (only a person changes an approval)", name) });
+        let approver = was.requires_approval_from.trim();
+        match after.actions.get(name).map(|a| a.requires_approval_from.trim().to_string()) {
+            Some(now) if now != approver => out.push(if now.is_empty() { format!("it removes who approves `{}` (only a person changes an approval)", name) } else { format!("it changes who approves `{}` (only a person changes an approval)", name) }),
+            Some(_) => {}
+            // an action that needs approval and is gone: a rename, then the old name added back with no
+            // approver, would otherwise remove an approval in two saves (0.3.6 re-check, P1)
+            None if !approver.is_empty() => out.push(format!("it removes the action `{}`, which needs approval from {} (only a person removes or renames it)", name, approver)),
+            None => {}
         }
     }
-    let said = |s: &crate::schema::SourceDef| crate::site::read(s).map(|x| (x.url, x.account, x.pages, x.notes, s.config.get("pages").cloned(), s.config.get("notes").cloned()));
-    for (conn, s) in after.sources.iter().filter(|(_, s)| crate::site::is_website(s)) {
-        let was = before.sources.get(conn).filter(|b| crate::site::is_website(b)).and_then(said);
-        if was.is_none() {
-            out.push(format!("it adds the website source `{}` (a person reads what agents are told about a site first)", conn));
-        } else if was != said(s) {
-            out.push(format!("it changes the address, account, pages or notes of the website source `{}` (a person reads what agents are told about a site first)", conn));
+    // everything a website source says reaches agents, its other settings too (`where_is`'s `config`):
+    // any change to one, or to its kind, waits for a person (0.3.6 re-check, P1)
+    let said = |s: &crate::schema::SourceDef| -> Json {
+        let mut j = serde_json::to_value(s).unwrap_or(Json::Null);
+        if let Some(o) = j.as_object_mut() {
+            o.remove("file");
         }
+        j
+    };
+    let names: std::collections::BTreeSet<&String> = before.sources.keys().chain(after.sources.keys()).collect();
+    for conn in names {
+        let (was, now) = (before.sources.get(conn), after.sources.get(conn));
+        let website = was.is_some_and(crate::site::is_website) || now.is_some_and(crate::site::is_website);
+        if !website || was.map(said) == now.map(said) {
+            continue;
+        }
+        out.push(match (was, now) {
+            (None, _) => format!("it adds the website source `{}` (a person reads what agents are told about a site first)", conn),
+            (_, None) => format!("it removes the website source `{}` (a person decides what agents are told about a site)", conn),
+            _ => format!("it changes the website source `{}` (a person reads what agents are told about a site first)", conn),
+        });
     }
     out
 }
