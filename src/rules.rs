@@ -194,6 +194,11 @@ pub fn sugar(text: &str) -> String {
 /// not one), and `duration("7d")` (a duration in days; `duration("168h")` is CEL's own).
 pub fn shorthands(rule: &str) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
+    // a rule refused before it is parsed (too long, nested too deep: E009) is never written out,
+    // and walking it here would recurse as deep as it nests
+    if too_big(rule).is_some() {
+        return out;
+    }
     let mut s = desugar(rule);
     for _ in 0..16 {
         match sugar_once(&s) {
