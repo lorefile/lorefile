@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.5 (unreleased)
+
+The file format is frozen at format 4 until 1.0, and now exactly defined: [STABILITY.md](STABILITY.md) says what is promised before 1.0 and what may still change. Every 0.3.x and 0.4.x release reads and writes format 4 and adds no key, no value word, no kind of file and no rule function; format 5 comes once, with 1.0. This release fixes the places format 4 wasn't marked (0.3.4's two format known issues) and adds the tests and lists that keep the format from moving. No key is added, and no check answers differently. The plan and its reasons are in `specs/2026-12-02-format-freeze.md`.
+
+### Upgrading from 0.3.4
+
+- **A rule that uses format 4's rule language now marks its space format 4.** A guardrail that calls `today()`, `now()`, `rows()`, `days()`, `overlaps()`, `metric()`, `defined()` or `accepted()`, is written with `count(xs, x, P)`, `exists(xs, x, P)`, `all(xs, x, P)` or `duration("7d")`, or holds a `{{…}}` template in its `sql:`, needs format 4: Lorefile 0.3.3 loads such a space and fails at check time. So do `overrides:` in `ontology.yaml` and a field's `sensitivity` or `decided` in a field set or on a link, which 0.3.3 refuses as unknown keys. A space that uses one and says less gets W118 naming it; the save that brings one writes `format: 4`, and so does the next save of anything in a space that already needs it. Lorefile 0.3.3 then refuses the space in one sentence (E019). CEL's own `xs.exists(x, P)` and `duration("168h")`, a `sql:` with no `{{`, and subtracting two dates written as text stay format 3. Every shipped example and pack keeps its number.
+- **Every save asks the whole space which format it needs.** A save used to work out the number from each file's text alone, so a rule on a field set never wrote `format: 4` (only the whole space knows whether `applies_to: validity` names a field set or an entity). Now every save compiles the space first: the page, a draft, `propose_patch`, `propose_change`, `propose_bundle`, an import from sheets, Ossie or Turtle.
+- **The Ossie export says the format the space needs** in its Lorefile part, so an import gives back `format: 4` where no single file shows why; the Turtle export's `lorefile:formatVersion` gives the same number as before for every shipped space and fixture (a space whose only format 2 feature is `people.yaml` now says 2, as its `ontology.yaml` must).
+- **`lorefile --version` says the file format**: `lorefile 0.3.5 (file format 4)`. A script that reads the version takes the second word.
+
+### Checks whose answer changes
+
+None. Every check pinned in `tests/fixtures/verdicts/` (a pass, a fail and an unknown for every shipped example and pack) answers as it did in 0.3.4.
+
+### The format, written down and guarded
+
+- **[STABILITY.md](STABILITY.md)**: format 4 until 1.0; an older copy refuses a newer space instead of misreading it; a fix that changes what a check answers is announced here, under "Checks whose answer changes", with a warning or note that finds it in your space; guardrail ids never change. MCP tools, CLI flags, code meanings, messages, the page and the Lorefile parts of exports may still change before 1.0.
+- **`stability/format-4.txt`** lists every key, value word, kind of file and rule function of format 4, generated from the same structs and serde attributes the loader parses with. A test fails when the code and the list differ (printing each line that is new or gone), and another when the list and serde's own answer for a strict struct differ; CI fails when a released list is edited.
+- **`tests/fixtures/format4-everything/`** is one made-up space that uses every line of the list and every spelling inside a value (`Client?`, `A | B`, `enum[a, b]`, `{{param}}`, `Work / Delivery`, `2026-11-01|NYC`, `revenue[collected]`); a test fails when a line has no example there. It validates with no errors and no warnings and survives Ossie and Turtle round trips.
+- **`stability/mcp.txt`, `cli.txt`, `codes.txt` and `answers.txt`**: every MCP tool and argument, every command and flag, every E and W code, and the fields each read tool answers with. Before 1.0 all of it may change; now every change shows as a changed line in review.
+- **Pinned verdicts**: 59 checks in `tests/fixtures/verdicts/`, each with its answer and the rules it ran, on a fixed clock. **`stability/verdict-changes.toml`** lists every announced change to what a check answers, starting with 0.3.4's two (links and null fields); a pin that moves needs a line there, and the line needs its sentence in the CHANGELOG.
+- **[RELEASING.md](RELEASING.md)**: the shape of a release's CHANGELOG section, with its "Checks whose answer changes", and the release review's question: does any pinned verdict change, and does it have its five things?
+- E036 to E038 and W153 to W157 are kept for format 5 in the README's code table.
+
+### Fixed
+
+- 0.3.4's two format known issues: the rule functions and `sql:` templates did not mark a space format 4, and a save that added a rule on a field set did not write `format: 4` (#19).
+- The README's W118 row named formats 2 and 3 only: it now names what needs format 4 too, and says the next save writes the number. The code table had no row for E000 (a space with no entity).
+- `W131` was missing from the list of codes the review screen turns back into a diagnostic.
+
+### Known issues
+
+- A divisor in a binding's `convert:` (`{ divide_by: 100 }`) and a base's declaration of a param keep a key Lorefile doesn't read (`{ divide_by: 100, roundd: 2 }`) without a word. Changing that would refuse spaces 0.3.4 reads, so it waits for format 5; `stability/format-4.txt` says `any other key` for both.
+- 0.3.4's other known issues stand.
+
 ## 0.3.4 (2026-12-01)
 
 What a space can say grows (format 4), and every check reads one way. The syntax and the reasons are in `specs/2026-12-01-0.3.4-format.md`. 0.3.3 was not published on its own: everything in its section below ships in 0.3.4 too.
@@ -123,8 +159,8 @@ What agents and people read:
 
 - What agents are told still says `block`, `warn` and `info`, "violated" and "informational" (the CLI, `summary`, `describe`, `validate`), while the page says stops, warns and notes; only an info rule that does not hold now reads "noted for".
 - A prefix does not rename a link name quoted inside a rule (`rows(order, "FivetranShopifyOrder.tagged")`), so FT-010 warns W104 when the Fivetran pack is used under a prefix.
-- The new rule functions (`today()`, `rows()`, `count()`, `metric()`, `defined()` and the rest) and a `sql:` with `{{…}}` do not mark a space `format: 4`; only the new YAML keys do. Lorefile 0.3.3 loads such a space and fails at check time.
-- A save that adds a rule on a field set does not write `format: 4`; W118 asks for it, and the next save writes it.
+- The new rule functions (`today()`, `rows()`, `count()`, `metric()`, `defined()` and the rest) and a `sql:` with `{{…}}` do not mark a space `format: 4`; only the new YAML keys do. Lorefile 0.3.3 loads such a space and fails at check time. (Fixed in 0.3.5.)
+- A save that adds a rule on a field set does not write `format: 4`; W118 asks for it, and the next save writes it. (Fixed in 0.3.5.)
 - W135 warns only when both ends of a guarded link are keyed by one name; a guarded link that nothing here can resolve, with differently named keys, runs "treated as linked" without a warning.
 - The CSV reader and the DuckDB view read three things differently: a `unix_seconds` datetime (UTC text against the server's time zone), an array index in a JSON path (`metadata.items.0` is null in DuckDB), and a padded cell under `filter:` (kept by the CSV reader, left out by DuckDB). `instances`, `check` and the SQL door can then disagree.
 - `defined()` and `accepted()` load the other space from disk once in every check that calls them.
