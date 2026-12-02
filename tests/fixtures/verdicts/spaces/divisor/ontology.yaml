@@ -1,7 +1,9 @@
-# The 0.3.5 divisor fix (security review S5): a conversion that divides by a number that is no
-# finite number above 0. Until 0.3.5, `divide_by: -1` read 500000 as -500000, so a block on
-# `amount < 1000` passed; since 0.3.5 the field reads as null (the rule answers unknown), and
-# `validate` refuses the divisor (E035).
+# The 0.3.5 divisor fix (security review S5, re-check N1): a conversion that divides by a number
+# that is no finite number above 0. Until 0.3.5 Lorefile divided by it (`divide_by: -1` read 500000
+# as -500000, so a block on `amount < 1000` passed and one on `amount >= 0` failed), or for 0 read
+# the column unconverted (so `amount < 1000` failed). Since 0.3.5 `validate` refuses the divisor
+# (E035), the field reads as null, and every rule that names it answers unknown, whatever it says:
+# a rule that lets null through (`amount == null || …`) never passes on it.
 name: divisor
 version: 0.1.0
 format: 4

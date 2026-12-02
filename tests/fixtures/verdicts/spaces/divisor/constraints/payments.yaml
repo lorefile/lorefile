@@ -1,2 +1,5 @@
 constraints:
   - { id: PA-001, name: Small refunds only, applies_to: Payment, rule: payment.amount < 1000.0, severity: block, rationale: A large refund needs finance. }
+  - { id: PA-002, name: No negative amounts, applies_to: Payment, rule: payment.amount == null || payment.amount >= 0.0, severity: block, rationale: A negative payment is a mistake upstream. }
+  - { id: PA-003, name: A payment has an id, applies_to: Payment, rule: payment.payment_id != "", severity: block, rationale: The provider always sends one. }
+  - { id: FE-001, name: Small fees only, applies_to: Fee, rule: fee.amount < 1000.0, severity: block, rationale: A large fee needs finance. }

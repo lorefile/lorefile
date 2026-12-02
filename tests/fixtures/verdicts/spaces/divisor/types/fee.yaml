@@ -1,0 +1,6 @@
+type: Fee
+description: What the provider charged for a payment.
+source: { connection: payments, table: fees, key: fee_id, convert: { amount: { divide_by: 0 } } }
+properties:
+  fee_id: { type: string, key: true, description: The provider's id. }
+  amount: { type: number, description: The fee in pounds. }
