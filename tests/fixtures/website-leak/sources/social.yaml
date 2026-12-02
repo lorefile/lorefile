@@ -1,0 +1,40 @@
+connection: social
+kind: website
+description: The brand's page. LEAKDESC
+url: https://LEAKUSER:LEAKPASS1@social.example/base?sid=LEAKQUERY2#LEAKFRAG3
+account: LEAKACCT4-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+Cookie: LEAKCOOKIE5
+OTP: "123456LEAKOTP6"
+Session-Id: LEAKSESS7
+auth_cookie: LEAKAUTHCOOKIE8
+sessionid: LEAKSESSIONID9
+SessionToken: LEAKSESSTOK10
+csrf: LEAKCSRF11
+bearer: LEAKBEARER12
+jwt: LEAKJWT13
+PASSWORD: LEAKPW14
+Api-Key: LEAKAPIKEY15
+apiKey: LEAKAPIKEY16
+login:
+  user: LEAKNESTUSER17
+  cookie: LEAKNESTCOOKIE18
+  Password: LEAKNESTPW19
+headers:
+  - "Authorization: Bearer LEAKHDR20"
+  - { Cookie: LEAKHDRCOOKIE21 }
+mfa: LEAKMFA22
+pin: 4242LEAKPIN23
+refresh: LEAKREFRESH24
+storage_state: '{"cookies":[{"name":"sid","value":"LEAKSTATE25"}]}'
+pages:
+  posts: /acme/posts/*
+  reset: https://LEAKPGUSER26:LEAKPGPW27@social.example/reset/LEAKPATH28?code=LEAKPGQ29
+  magic: /magic/5f4dcc3b5aa765d61d8327deb882cf99LEAKHEX30
+  "LEAKPAGENAME31?x=1": /x
+  nested: { cookie: LEAKPAGENEST32 }
+notes:
+  - The switcher is top right.
+  - "Use the code 9911 LEAKNOTE33 when asked"
+  - "password is hunter2LEAKNOTE34"
+  - { cookie: LEAKNOTEMAP35 }
+sensitivity: internal

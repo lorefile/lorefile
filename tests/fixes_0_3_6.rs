@@ -225,6 +225,68 @@ fn m5_an_agent_with_the_token_cannot_accept_its_own_proposal() {
     assert_eq!(status, 200);
 }
 
+// ---------------- M1: a website source's secrets are never shown ----------------
+
+/// The planted values of tests/fixtures/website-leak found in `text`, less the description's
+/// (`LEAKDESC`), which 0.3.5 showed too: a description is meant to be read.
+fn leaks(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("LEAK") {
+        let word: String = rest[i..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        if word != "LEAKDESC" && !out.contains(&word) {
+            out.push(word.clone());
+        }
+        rest = &rest[i + 4..];
+    }
+    out
+}
+
+#[test]
+fn m1_no_secret_of_a_website_source_reaches_an_answer_the_page_or_an_export() {
+    let d = fixture("website-leak", "m1");
+    // validate says each one is never shown, without repeating it
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--no-examples", "--dir"]).arg(&d).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("W130"), "{}", said);
+    assert!(leaks(&said).is_empty(), "validate: {:?}", leaks(&said));
+    // MCP
+    let mut a = Agent::start(&d);
+    for (tool, args) in [
+        ("describe", json!({ "name": "social" })), ("where_is", json!({ "type": "Post" })), ("summary", json!({})),
+        ("summary", json!({ "task": "publish a post", "max_words": 300 })), ("search", json!({ "query": "social" })),
+        ("list", json!({ "kind": "source" })), ("query", json!({ "sql": "select * from sources" })), ("tables", json!({})),
+        ("where_is", json!({ "url": "https://social.example/acme/posts/1" })), ("instances", json!({ "type": "Post" })),
+    ] {
+        let (text, _) = a.call(tool, args.clone());
+        assert!(leaks(&text).is_empty(), "MCP {}({}) shows {:?}", tool, args, leaks(&text));
+    }
+    // the CLI
+    for args in [vec!["describe", "social"], vec!["where", "Post"], vec!["summary"], vec!["--json", "describe", "social"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(&args).args(["--no-examples", "--dir"]).arg(&d).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(leaks(&text).is_empty(), "CLI {:?} shows {:?}", args, leaks(&text));
+    }
+    // the page's endpoints
+    let _srv = serve(&d, 7668, &["--no-auth"]);
+    for path in ["/api/describe?name=social", "/api/summary", "/api/list?kind=source", "/api/search?q=social", "/api/where?name=Post", "/api/sources"] {
+        let (_, j) = http(7668, "GET", path, &[], "");
+        assert!(leaks(&j.to_string()).is_empty(), "{} shows {:?}", path, leaks(&j.to_string()));
+    }
+    // the exports
+    let work = scratch("m1-export");
+    let ttl = work.join("space.ttl");
+    assert!(Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["export", "--rdf", "--no-examples", "--dir"]).arg(&d).arg("--out").arg(&ttl).status().unwrap().success());
+    let t = fs::read_to_string(&ttl).unwrap();
+    assert!(leaks(&t).is_empty(), "Turtle shows {:?}", leaks(&t));
+    let ossie = work.join("ossie");
+    assert!(Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["export", "--ossie", "--no-examples", "--dir"]).arg(&d).arg("--out").arg(&ossie).status().unwrap().success());
+    for e in fs::read_dir(&ossie).unwrap() {
+        let t = fs::read_to_string(e.unwrap().path()).unwrap_or_default();
+        assert!(leaks(&t).is_empty(), "Ossie shows {:?}", leaks(&t));
+    }
+}
+
 // ---------------- M3: a space that said `kind: website` before 0.3.6 keeps its settings ----------------
 
 #[test]
@@ -248,6 +310,48 @@ fn m3_a_space_written_for_0_3_5_keeps_every_setting_and_never_says_open_with_no_
     let v: Json = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["ok"], true, "{}", v);
     assert!(v["diagnostics"].as_array().unwrap().iter().any(|x| x["code"] == "W158"), "{}", v);
+}
+
+// ---------------- S6, S7, S10: addresses, session names and notes, and the grade by address ----------------
+
+#[test]
+fn s6_s7_s10_addresses_secrets_and_grades_through_the_tools() {
+    let d = shop("s6");
+    let mut a = Agent::start_with(&d, &["--allow-edit", "--no-commit-edits"]);
+    // a page on a look-alike host is refused before anything is queued
+    let (text, error) = a.call("propose_patch", json!({ "op": "add_site_page", "connection": "social", "page": "login", "pattern": "https://social.example.evil.example/login", "reason": "r" }));
+    assert!(error, "{}", text);
+    // where_is with an empty url, or with nothing, says what's wrong
+    let (text, error) = a.call("where_is", json!({ "url": "" }));
+    assert!(error && !text.contains("unknown type"), "{}", text);
+    let (text, error) = a.call("where_is", json!({}));
+    assert!(error && text.contains("`type`") && text.contains("`url`"), "{}", text);
+    // a backslash before `@` is refused, never read as the site's host
+    let (text, error) = a.call("where_is", json!({ "url": "https://evil.example\\@social.example/acme/posts/1" }));
+    assert!(error, "{}", text);
+    // the default port is the site; a `;` part and a long hex segment are never echoed
+    let j = json_of(&a.tool("where_is", json!({ "url": "https://social.example:443/acme/posts/5f4dcc3b5aa765d61d8327deb882cf99;jsessionid=AB12CD34EF56" })));
+    assert_eq!(j["page"], "posts", "{}", j);
+    assert!(!j.to_string().contains("5f4dcc3b5aa765d61d8327deb882cf99") && !j.to_string().contains("AB12CD34EF56"), "{}", j);
+    // an agent's binding to a page is graded proposed, and the address answer says so
+    a.tool("propose_patch", json!({ "op": "add_type", "name": "Campaign", "description": "A campaign.", "properties": { "campaign_id": { "type": "string", "key": true } }, "reason": "r" }));
+    let mut a = Agent::start_with(&d, &["--allow-edit", "--no-commit-edits"]);
+    let bound = json_of(&a.tool("propose_patch", json!({ "op": "set_source", "type": "Campaign", "connection": "social", "table": "posts", "key": "campaign_id", "reason": "r" })));
+    assert_eq!(bound["written"], true, "{}", bound);
+    let mut a = Agent::start(&d);
+    let j = json_of(&a.tool("where_is", json!({ "url": "https://social.example/acme/posts/9" })));
+    assert!(j["hint"].as_str().unwrap_or("").contains("unverified"), "{}", j);
+    // a setting named like a session, nested or not, is W130 and never shown
+    write_files(&d, &[("sources/social.yaml", "connection: social\nkind: website\ndescription: The brand's page.\nurl: https://social.example\naccount: Acme Shop\npages:\n  posts: /acme/posts/*\nsessionId: SESSMARK1\nlogin: { csrf: SESSMARK2 }\nnotes:\n  - The password is SESSMARK3\n")]);
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["--json", "validate", "--no-examples", "--dir"]).arg(&d).output().unwrap();
+    let v: Json = serde_json::from_slice(&out.stdout).unwrap();
+    let w130 = v["diagnostics"].as_array().unwrap().iter().filter(|x| x["code"] == "W130").count();
+    assert!(w130 >= 3, "{}", v);
+    let mut a = Agent::start(&d);
+    for (tool, args) in [("where_is", json!({ "type": "Post" })), ("describe", json!({ "name": "social" })), ("query", json!({ "sql": "select * from sources" }))] {
+        let (text, _) = a.call(tool, args);
+        assert!(!text.contains("SESSMARK"), "{}: {}", tool, text);
+    }
 }
 
 // ---------------- S8: Leave out ----------------

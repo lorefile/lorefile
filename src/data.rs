@@ -457,21 +457,6 @@ fn agent_recipe_plain(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
     })
 }
 
-/// A website source's settings other than the four `crate::site` reads in the shape it reads them
-/// (`url` and `account` as text, `pages` as a map, `notes` as a list), with anything that could be a
-/// secret hidden as everywhere else: what `where_is` still lists, as 0.3.5 listed every setting.
-fn website_config(s: &SourceDef) -> serde_json::Map<String, Json> {
-    let mut out = crate::sources::safe_config(s);
-    let read = |k: &str| match (k, s.config.get(k)) {
-        ("url" | "account", Some(v)) => v.is_string(),
-        ("pages", Some(v)) => v.is_mapping(),
-        ("notes", Some(v)) => v.is_sequence(),
-        _ => false,
-    };
-    out.retain(|k, _| !read(k));
-    out
-}
-
 /// The recipe for rows read here: `instances`, or the SQL that opens them in Data & SQL.
 pub fn read_here_recipe(entity: &str, sample: bool) -> Json {
     let sql = view_query(entity);
@@ -1385,7 +1370,7 @@ impl<'a> DataLayer<'a> {
                         j["hint"] = j["recipe"]["words"].clone();
                         // every other setting, as 0.3.5 gave it (0.3.6 review, M3): a space that said
                         // `kind: website` before keeps `base_url`, `region` and a note written as one text
-                        let other = website_config(s);
+                        let other = crate::site::other_settings(s);
                         if !other.is_empty() {
                             j["config"] = json!(other);
                         }

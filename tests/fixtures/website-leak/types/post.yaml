@@ -1,0 +1,7 @@
+type: Post
+description: A post on the brand's page.
+properties:
+  post_id: { type: string, key: true }
+  author: string
+  list_size: integer
+source: { connection: social, table: posts, key: post_id }
