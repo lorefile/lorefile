@@ -1,0 +1,14 @@
+# Your own words go here too: add what you call things.
+terms:
+  - term: client
+    means: Person
+    description: A Person whose role is client; a Project names its client.
+  - term: login
+    means: Account
+    description: An account by name only. Never a password.
+  - term: recurring task
+    means: Routine
+    description: Something that happens on a schedule.
+  - term: engagement
+    means: Project
+    description: A piece of work for a client.

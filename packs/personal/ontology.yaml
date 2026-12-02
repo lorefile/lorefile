@@ -1,0 +1,15 @@
+name: personal
+version: 0.1.0
+format: 4
+description: One person's work, for the agents that help with it. Projects, where things live, routines and preferences. Names only, never a password.
+params:
+  owner:
+    description: Your name, as agents should say it. You approve what the actions here ask approval for.
+    default: Owner
+domains:
+  - name: Me
+    description: You, the people you work with, and how you like things done.
+    types: [Person, Preference]
+  - name: Work
+    description: Your projects and where their things live, by name only.
+    types: [Project, Account, Folder, Routine, Site]
