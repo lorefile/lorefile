@@ -1,0 +1,44 @@
+metrics:
+  - metric: revenue
+    description: What clients paid, by the day it was paid.
+    owner: Finance
+    basis: transactional
+    unit: GBP
+    grain: day
+    time: { field: issued_at, of: Invoice, zone: Europe/London }
+    source: { connection: studio, table: invoices, filter: "status = 'paid' and region = 'eu'", measure: sum(amount) }
+    variants:
+      - when: channel == "agency"
+        name: collected
+        description: Paid invoices in the US table.
+        source: { connection: studio, table: invoices, filter: "region = 'us'", measure: sum(amount) }
+        basis: transactional
+        unit: GBP
+        time: { field: issued_at, of: Invoice, zone: UTC }
+        must_fix: [region]
+        window: { param: lookback_days, values: [7, 30], default: 30, anchor: issued_at, direction: before }
+        decided: [{ by: Finance, at: 2026-11-01, statement: The US books in its own table. }]
+      - when: channel == "direct"
+        name: booked
+        description: Booked, from the two parts.
+        derived: { from: [revenue_parts, fees], op: add }
+functions:
+  - function: send_invoice
+    description: Send an invoice from the accounting tool.
+    inputs: { project: string, to: string }
+    outputs: { invoice_id: string }
+    runs:
+      kind: http
+      url: https://accounts.example/api/invoices
+      method: POST
+      args: { project: "{{project}}", to: "{{to}}" }
+      steps:
+        - { url: https://accounts.example/api/invoices, method: POST, description: Make the invoice. }
+        - { url: https://accounts.example/api/send, method: POST, description: Send it. }
+    writes_back: { entity: Project, connection: studio, table: projects }
+    auth: oauth
+    owner: Finance
+    caveats: Only between 9 and 5.
+    tags: [money]
+    may_be_called_by: [billing-agent]
+    decided: [{ by: Finance, at: 2026-11-01, statement: Invoices go out from the accounting tool only. }]

@@ -1,0 +1,61 @@
+constraints:
+  - id: PR-001
+    name: A project ends after it starts
+    applies_to: span
+    rule: ends_on == null || starts_on <= ends_on
+    severity: block
+    rationale: A span runs forward.
+  - id: PR-002
+    name: No project past its end without a review
+    description: Read with the space's own day.
+    applies_to: Project
+    rule: ends_on == null || ends_on >= today() || hours > 0
+    severity: warn
+    rationale: An overrun needs a look.
+    owner: Delivery lead
+    tags: [delivery]
+    iri: studio:PR-002
+    decided: [{ by: Delivery lead, at: 2026-11-01, statement: Overruns are reviewed weekly. }]
+  - id: PR-003
+    name: At most three open invoices on a project
+    applies_to: close_project
+    rule: 'count(rows(project, "Invoice.pays_for"), i, i.status != "paid") <= 3 && !exists(rows(project, "Invoice.pays_for"), i, i.amount < 0.0) && all(rows(project, "Invoice.pays_for"), i, i.amount >= 0.0)'
+    severity: warn
+    rationale: Chase before closing.
+  - id: PR-004
+    name: Close within a week of the end
+    applies_to: close_project
+    rule: 'project.ends_on == null || days(today() - project.ends_on) <= 7 || today() - project.ends_on <= duration("7d")'
+    severity: info
+    rationale: Closing late hides the work.
+  - id: PR-005
+    name: No close during the holiday shutdown
+    applies_to: close_project
+    rule: '!overlaps(project.starts_on, project.ends_on, "2026-12-24", "2026-12-26") && now() > timestamp("2026-01-01T00:00:00Z")'
+    severity: info
+    rationale: Nobody is in to sign off.
+  - id: PR-006
+    name: Utilisation is read before a close
+    applies_to: close_project
+    rule: 'metric("utilisation") >= 0.0 implies defined("format4-base:entity:Desk") || accepted("format4-base:entity:Desk")'
+    severity: info
+    rationale: The close-out report quotes it.
+  - id: PR-007
+    name: No second invoice for the same project in one day
+    applies_to: close_project
+    rule: 'true'
+    sql: "select count(*) <= 1 from invoices where project_id = '{{project.project_id}}'"
+    severity: info
+    rationale: A double bill angers a client.
+  - id: DH-001
+    name: No more than twelve hours a day in one place
+    applies_to: DailyHours
+    rule: hours <= 12.0
+    severity: warn
+    rationale: Tired people make mistakes.
+  - id: GS-001
+    name: One header row names the columns
+    applies_to: StudioSheetsTab
+    rule: header_row != null && header_row >= 1
+    severity: warn
+    rationale: The studio's tabs always say which row is the header.

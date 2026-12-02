@@ -445,6 +445,174 @@ pub fn same_as_checked_in(file: &str, generated: &str, why: &str) {
     }
 }
 
+/// The lines of the list a value uses: walked along the same schema the list is made from, so a
+/// key, a list's items (`path[]`), a map's values (`path.*`) and each definition count once seen.
+struct Walk<'a> {
+    defs: &'a BTreeMap<String, Json>,
+    used: BTreeSet<String>,
+}
+
+impl Walk<'_> {
+    fn def(&mut self, name: &str, v: &serde_yaml::Value) {
+        self.used.insert(name.to_string());
+        let s = self.defs.get(name).cloned().unwrap_or(Json::Null);
+        if s.get("properties").is_some() {
+            self.object(name, &s, v);
+        } else {
+            self.value(name, &s, v, false);
+        }
+    }
+
+    /// The keys of a mapping against an object schema.
+    fn object(&mut self, path: &str, s: &Json, v: &serde_yaml::Value) {
+        let Some(m) = v.as_mapping() else { return };
+        for (k, val) in m {
+            let k = k.as_str().unwrap_or_default();
+            if let Some(ps) = s["properties"].get(k) {
+                self.value(&format!("{}.{}", path, k), &ps.clone(), val, true);
+            } else if let Some(ap) = s.get("additionalProperties").filter(|ap| !matches!(ap, Json::Bool(false))) {
+                let ap = ap.clone();
+                let line = has_inline_object(&ap) || s.get("properties").is_some();
+                self.value(&format!("{}.*", path), &ap, val, line);
+            }
+        }
+    }
+
+    /// Does this alternative take a value of this YAML shape?
+    fn fits(&self, s: &Json, v: &serde_yaml::Value) -> bool {
+        let Some(o) = s.as_object() else { return true };
+        if o.contains_key("x-words") || o.is_empty() {
+            return !v.is_mapping() || o.get("x-words").and_then(|w| w.as_str()) == Some("any value");
+        }
+        if let Some(r) = o.get("$ref").and_then(|r| r.as_str()) {
+            let d = &self.defs[&label(r.rsplit('/').next().unwrap_or(r))];
+            return if d.get("properties").is_some() { v.is_mapping() } else { self.fits(d, v) };
+        }
+        if let Some(alts) = alternatives(s) {
+            return alts.iter().any(|a| self.fits(a, v));
+        }
+        if o.contains_key("enum") || o.contains_key("const") {
+            return !v.is_mapping() && !v.is_sequence();
+        }
+        let ts = types_of(o);
+        match v {
+            serde_yaml::Value::Sequence(_) => ts.contains(&"array"),
+            serde_yaml::Value::Mapping(_) => ts.contains(&"object"),
+            _ => ts.iter().any(|t| matches!(*t, "string" | "number" | "integer" | "boolean")),
+        }
+    }
+
+    /// A value at `path` (a line when `line`), against its schema.
+    fn value(&mut self, path: &str, s: &Json, v: &serde_yaml::Value, line: bool) {
+        if line {
+            self.used.insert(path.to_string());
+        }
+        let Some(o) = s.as_object() else { return };
+        if o.contains_key("x-words") {
+            return;
+        }
+        if let Some(r) = o.get("$ref").and_then(|r| r.as_str()) {
+            let name = label(r.rsplit('/').next().unwrap_or(r));
+            self.def(&name, v);
+            return;
+        }
+        if let Some(alts) = alternatives(s) {
+            let fitting: Vec<Json> = alts.into_iter().filter(|a| self.fits(a, v)).cloned().collect();
+            for a in &fitting {
+                self.value(path, a, v, false);
+            }
+            return;
+        }
+        let ts = types_of(o);
+        if let (true, Some(items), Some(list)) = (ts.contains(&"array"), o.get("items"), v.as_sequence()) {
+            let items = items.clone();
+            let inline = has_inline_object(&items);
+            for item in list {
+                self.value(&format!("{}[]", path), &items, item, inline);
+            }
+        }
+        if ts.contains(&"object") && v.is_mapping() {
+            if o.get("properties").is_some() {
+                self.object(path, s, v);
+            } else if let (Some(ap), Some(m)) = (o.get("additionalProperties").cloned(), v.as_mapping()) {
+                let inline = has_inline_object(&ap);
+                for val in m.values() {
+                    self.value(&format!("{}.*", path), &ap, val, inline);
+                }
+            }
+        }
+    }
+}
+
+/// The definition a file's top key picks, as the loader classifies it.
+fn root_of(rel: &str, v: &serde_yaml::Value) -> &'static str {
+    let has = |k: &str| v.get(k).is_some();
+    if has("type") {
+        "type"
+    } else if has("types") {
+        "types_file"
+    } else if has("relationship") {
+        "relationship_standalone"
+    } else if has("relationships") {
+        "relationships_file"
+    } else if has("constraints") {
+        "constraints_file"
+    } else if has("action") {
+        "action"
+    } else if has("actions") {
+        "actions_file"
+    } else if has("connection") {
+        "source"
+    } else if has("sources") {
+        "sources_file"
+    } else if has("metrics") && has("functions") {
+        "logic_file"
+    } else if has("field_set") {
+        "field_set"
+    } else if has("field_sets") {
+        "field_sets_file"
+    } else if has("metric") {
+        "metric"
+    } else if has("metrics") {
+        "metrics_file"
+    } else if has("function") {
+        "function"
+    } else if has("functions") {
+        "functions_file"
+    } else if has("terms") {
+        "glossary"
+    } else if rel.ends_with("ontology.yaml") || has("domains") {
+        "ontology"
+    } else {
+        "(unrecognised)"
+    }
+}
+
+/// The lines of `format_lines()` a folder's files use, and the kinds of file it has.
+pub fn used_by(dir: &std::path::Path) -> (BTreeSet<String>, BTreeSet<String>) {
+    let schema = schema();
+    let defs = defs(&schema);
+    let mut w = Walk { defs: &defs, used: BTreeSet::new() };
+    let mut kinds: BTreeSet<String> = BTreeSet::new();
+    for e in walkdir::WalkDir::new(dir).sort_by_file_name().into_iter().filter_map(|e| e.ok()) {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("yaml") {
+            continue;
+        }
+        let rel = p.strip_prefix(dir).unwrap().to_string_lossy().to_string();
+        let v: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+        let root = root_of(&rel, &v);
+        for k in file_kinds() {
+            let top = v.get(k.as_str()).is_some() || (k == "ontology.yaml" && rel == "ontology.yaml");
+            if top {
+                kinds.insert(k);
+            }
+        }
+        w.def(root, &v);
+    }
+    (w.used, kinds)
+}
+
 /// serde's own list of the keys a strict struct takes: the "expected one of" it answers for a key
 /// it doesn't know.
 fn serde_keys<T: serde::de::DeserializeOwned>() -> Vec<String> {
@@ -541,6 +709,28 @@ mod tests {
             assert!(inline || defs.contains(name), "{} is parsed but no kind of file reaches it", name);
         }
         assert!(seen > 50, "the scan found only {} structs", seen);
+    }
+
+    /// N5: every key line of the format's list is used by the everything fixture, and every kind
+    /// of file is there. A new key can't arrive without its example.
+    #[test]
+    fn the_fixture_uses_every_line() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format4-everything");
+        let (used, kinds) = used_by(&dir);
+        let mut unused: Vec<String> = Vec::new();
+        for l in format_lines() {
+            let path = l.split_whitespace().next().unwrap_or("").to_string();
+            if l.starts_with("rule ") || l.starts_with("word ") || path == "file" {
+                continue;
+            }
+            if !used.contains(&path) {
+                unused.push(l);
+            }
+        }
+        assert!(unused.is_empty(), "tests/fixtures/format4-everything uses none of these lines of the format; add an example of each:\n{}", unused.join("\n"));
+        // the kinds of file: `domains` is the manifest under another name, and one space has one manifest
+        let missing: Vec<String> = file_kinds().into_iter().filter(|k| !kinds.contains(k) && k != "domains").collect();
+        assert!(missing.is_empty(), "no file of these kinds in the fixture: {:?}", missing);
     }
 
     #[test]

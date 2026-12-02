@@ -378,3 +378,53 @@ fn n3_a_page_save_to_a_draft_branch_writes_the_number_on_the_draft() {
     assert!(fs::read_to_string(dir.join("ontology.yaml")).unwrap().contains("format: 3"), "main is untouched until Publish");
     let _ = fs::remove_dir_all(&s);
 }
+
+// ---------------- N5: the everything fixture ----------------
+
+fn everything() -> PathBuf {
+    root().join("tests/fixtures/format4-everything")
+}
+
+/// Every definition a space has, by kind and name, read from its Ossie export (which lists them all).
+fn definitions(space: &Path) -> Vec<String> {
+    let b = json(&["export", "--ossie"], space);
+    let mut out: Vec<String> = b["ontology"]["ontology"].as_array().unwrap().iter().map(|c| format!("concept {}", c["concept"].as_str().unwrap())).collect();
+    let ext = b["semantic_model"]["nonportable_extensions"].as_array().unwrap().iter().find(|e| e["vendor_name"] == "lorefile").cloned().unwrap();
+    for (list, key) in [("constraints", "id"), ("actions", "action"), ("functions", "function"), ("sources", "connection"), ("field_sets", "field_set"), ("glossary", "term")] {
+        for x in ext["data"][list].as_array().into_iter().flatten() {
+            out.push(format!("{} {}", list, x[key].as_str().unwrap_or("?")));
+        }
+    }
+    out.extend(ext["data"]["metric_order"].as_array().into_iter().flatten().map(|m| format!("metric {}", m.as_str().unwrap())));
+    out.sort();
+    out
+}
+
+#[test]
+fn n5_the_everything_fixture_validates_with_no_errors_and_no_warnings() {
+    let ds = diags(&everything());
+    assert!(ds.is_empty(), "{:#?}", ds);
+    let base = diags(&root().join("tests/fixtures/format4-base"));
+    assert!(base.is_empty(), "{:#?}", base);
+}
+
+#[test]
+fn n5_the_everything_fixture_survives_ossie_and_turtle_round_trips() {
+    let before = definitions(&everything());
+    assert!(before.len() > 40, "{:?}", before);
+    let work = scratch("n5-ossie");
+    let imp = ossie_round_trip(&everything(), &work);
+    assert_eq!(definitions(&imp), before, "an Ossie round trip changed the definitions");
+    let errors: Vec<Json> = diags(&imp).into_iter().filter(|d| d["level"] == "error").collect();
+    assert!(errors.is_empty(), "{:?}", errors);
+    assert!(fs::read_to_string(imp.join("ontology.yaml")).unwrap().contains("format: 4"));
+    let _ = fs::remove_dir_all(&work);
+
+    let work = scratch("n5-turtle");
+    let imp = turtle_round_trip(&everything(), &work);
+    assert_eq!(definitions(&imp), before, "a Turtle round trip changed the definitions");
+    let errors: Vec<Json> = diags(&imp).into_iter().filter(|d| d["level"] == "error").collect();
+    assert!(errors.is_empty(), "{:?}", errors);
+    assert!(fs::read_to_string(imp.join("ontology.yaml")).unwrap().contains("format: 4"));
+    let _ = fs::remove_dir_all(&work);
+}

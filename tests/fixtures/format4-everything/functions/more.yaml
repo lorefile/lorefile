@@ -1,0 +1,10 @@
+functions:
+  - function: record_hours
+    description: Record hours in the tracker.
+    inputs: { day: date }
+    runs: { kind: mcp, server: studio-tracker, tool: record }
+    auth: api_key
+  - function: tidy_desks
+    description: A person tidies the desks.
+    runs: { kind: manual }
+    auth: none

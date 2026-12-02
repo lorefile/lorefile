@@ -1,0 +1,11 @@
+connection: studio
+kind: csv
+path: data
+description: The studio's own exports, one CSV per table.
+owner: Operations
+authority: system_of_record
+sensitivity: internal
+retention: 7 years
+status: live
+decided:
+  - { id: D-1, by: Studio lead, at: 2026-11-02, statement: The exports are the record until the warehouse is built., source: { kind: meeting, ref: ops-2026-11-02, link: https://notes.example/ops/2026-11-02 } }
