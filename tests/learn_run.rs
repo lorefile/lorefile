@@ -80,7 +80,7 @@ fn newsletter(name: &str) -> PathBuf {
 fn example(answers: Option<Json>) -> Json {
     let mut j = json!({
         "run_name": "weekly newsletter, 5 Dec",
-        "run_at": "2026-12-05",
+        "run_at": "2026-11-28",
         "steps": [
             { "n": 14, "action": "send_newsletter", "result": "Refused: lists over 500 need approval" },
             { "n": 22, "action": "observe", "result": "Draft saved automatically (every 30s)" },
@@ -195,7 +195,7 @@ fn leave_out_one_claim_and_accept_writes_the_other_and_one_another_needs_is_refu
     let mut a = Agent::start_with(&d, &["--allow-edit"]);
     // claim 1 adds an action, claim 2 a guardrail on it, claim 3 a description
     let call = json!({
-        "run_name": "launch, 6 Dec", "run_at": "2026-12-06",
+        "run_name": "launch, 6 Dec", "run_at": "2026-11-29",
         "steps": [
             { "n": 3, "action": "observe", "result": "There is a Schedule button beside Send" },
             { "n": 4, "action": "schedule_newsletter", "result": "Refused: scheduling needs a subject line" },
@@ -312,7 +312,7 @@ fn a_claim_already_true_is_already_known() {
 fn it_is_refused_on_a_shipped_example() {
     let d = newsletter("shipped");
     let mut a = Agent::start_args(&["--allow-edit".to_string(), "--dir".to_string(), d.display().to_string()]);
-    let call = json!({ "space": "@ecommerce", "run_name": "r", "run_at": "2026-12-05", "steps": [{ "n": 1, "action": "observe", "result": "Orders list loads." }], "claims": [{ "op": "set_type_description", "type": "Order", "text": "One checkout.", "evidence_step": 1 }], "answers": { "by": "Sam", "confirmed": [] } });
+    let call = json!({ "space": "@ecommerce", "run_name": "r", "run_at": "2026-11-28", "steps": [{ "n": 1, "action": "observe", "result": "Orders list loads." }], "claims": [{ "op": "set_type_description", "type": "Order", "text": "One checkout.", "evidence_step": 1 }], "answers": { "by": "Sam", "confirmed": [] } });
     let (text, error) = a.call("learn_run", call);
     assert!(error, "{}", text);
 }
