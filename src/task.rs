@@ -55,7 +55,8 @@ pub fn summary(ont: &Ontology, ask: &Ask, ceiling: usize) -> Option<Result<Strin
     if let Some(n) = ask.max_words.filter(|n| *n < MIN_WORDS) {
         return Some(Err(format!("max_words is {}, and a summary needs at least {} words to say what it left out: ask for {} or more.", n, MIN_WORDS, MIN_WORDS)));
     }
-    let task = match ask.task.map(str::trim) {
+    let task = ask.task.map(clean);
+    let task = match task.as_deref().map(str::trim) {
         Some("") => return Some(Err("task is empty: say in a few words what you are about to do, such as \"refund an order\", or leave task out.".to_string())),
         t => t,
     };
@@ -72,6 +73,22 @@ pub fn summary(ont: &Ontology, ask: &Ask, ceiling: usize) -> Option<Result<Strin
         Some(t) => task_summary(&sc, t, max, ceiling),
         None => short_summary(&sc, None, max, ceiling),
     }))
+}
+
+/// The task as the answer matches and repeats it: line breaks and tabs as spaces, and no control
+/// or direction characters, which could hide or reorder what the header says.
+fn clean(task: &str) -> String {
+    task.chars()
+        .filter_map(|c| {
+            if c.is_whitespace() {
+                Some(' ')
+            } else if c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect()
 }
 
 /// Words as the budget counts them: split at whitespace, header and footer included.
@@ -110,6 +127,11 @@ pub fn matches(task_word: &str, text: &str) -> bool {
 fn text_words(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for tok in text.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()) {
+        // most words have no capital past the first letter: nothing to split
+        if !tok.chars().skip(1).any(char::is_uppercase) {
+            out.push(tok.to_lowercase());
+            continue;
+        }
         let parts = snake(tok);
         if parts.contains('_') {
             out.extend(parts.split('_').filter(|p| !p.is_empty()).map(|p| p.to_string()));
@@ -130,6 +152,18 @@ fn word_match(a: &str, b: &str) -> bool {
     ls >= 4 && long.starts_with(short)
 }
 
+/// In a description a task word needs four letters even to match itself (decision D3): `new`,
+/// `add` and `one` are in half the descriptions of a space, where `sku` and `mrr` in a name or a
+/// tag mean what they say.
+fn desc_match(a: &str, b: &str) -> bool {
+    a.chars().count() >= 4 && word_match(a, b)
+}
+
+/// How well a task word matches a definition: 3 by a name or an also-called word, 2 by a tag, 1
+/// by a description, 0 not at all.
+const NAMED: u32 = 3;
+const TAGGED: u32 = 2;
+
 /// One definition's texts, split into words once: its names (and also-called words), its tags,
 /// its descriptions.
 struct Fields {
@@ -144,23 +178,22 @@ impl Fields {
         Fields { names: split(&mut names.into_iter()), tags: split(&mut tags.into_iter()), descs: split(&mut descs.into_iter()) }
     }
 
-    /// Per task word: 3 for a name or an also-called word, 2 for a tag, 1 for a description, the
-    /// best of the three; added up over the task's words.
-    fn score(&self, task: &[String]) -> u32 {
-        let any = |list: &[String], w: &str| list.iter().any(|t| word_match(w, t));
+    /// Per task word, the best of 3 (a name or an also-called word), 2 (a tag) and 1 (a
+    /// description); the score is their sum.
+    fn levels(&self, task: &[String]) -> Vec<u32> {
         task.iter()
             .map(|w| {
-                if any(&self.names, w) {
-                    3
-                } else if any(&self.tags, w) {
-                    2
-                } else if any(&self.descs, w) {
+                if self.names.iter().any(|t| word_match(w, t)) {
+                    NAMED
+                } else if self.tags.iter().any(|t| word_match(w, t)) {
+                    TAGGED
+                } else if self.descs.iter().any(|t| desc_match(w, t)) {
                     1
                 } else {
                     0
                 }
             })
-            .sum()
+            .collect()
     }
 }
 
@@ -467,6 +500,9 @@ struct Sec {
 struct Entry {
     item: Item,
     lines: Vec<String>,
+    /// For an action: the warnings it runs that its lines don't show yet, counted on its last
+    /// line (`+2 warnings: constraints_for(…)`).
+    rest: Vec<String>,
 }
 
 impl Sec {
@@ -484,9 +520,8 @@ impl Sec {
         }
     }
 
-    /// The part's words and bytes with `dn` more entries of `dw` words and `db` bytes in all.
-    fn size(&self, dn: usize, dw: usize, db: usize) -> (usize, usize) {
-        let (n, w, b) = (self.entries.len() + dn, self.w + dw, self.b + db);
+    /// The part's words and bytes with `n` entries of `w` words and `b` bytes in all.
+    fn size(&self, n: usize, w: usize, b: usize) -> (usize, usize) {
         if n == 0 {
             (0, 0)
         } else if self.inline {
@@ -522,6 +557,8 @@ struct Draft<'s, 'a> {
     /// is written in full once and by its id after that.
     shown: HashSet<Item>,
     areas_shown: HashSet<String>,
+    /// Each rule a shown action runs → the first such action's entry, for where a warning goes.
+    runs: HashMap<String, usize>,
     tally: Tally,
     max: usize,
     ceiling: usize,
@@ -529,7 +566,7 @@ struct Draft<'s, 'a> {
 
 impl<'s, 'a> Draft<'s, 'a> {
     fn new(sc: &'s Scope<'a>, frame: Frame, secs: Vec<Sec>, max: usize, ceiling: usize) -> Draft<'s, 'a> {
-        Draft { sc, frame, secs, shown: HashSet::new(), areas_shown: HashSet::new(), tally: Tally::default(), max, ceiling }
+        Draft { sc, frame, secs, shown: HashSet::new(), areas_shown: HashSet::new(), runs: HashMap::new(), tally: Tally::default(), max, ceiling }
     }
 
     /// What the tally would be with these items shown too, and the areas they would add.
@@ -567,13 +604,16 @@ impl<'s, 'a> Draft<'s, 'a> {
         (t, areas)
     }
 
-    /// The whole answer's words and bytes (the header's count at its widest), with part `sec`
-    /// grown by `dn` entries, `dw` words and `db` bytes, and `tally` shown.
-    fn measure(&self, sec: usize, dn: usize, dw: usize, db: usize, tally: &Tally) -> (usize, usize) {
+    /// The whole answer's words and bytes (the header's count at its widest), with parts changed
+    /// to `(part, entries, words, bytes)`, and `tally` shown.
+    fn measure(&self, changes: &[(usize, usize, usize, usize)], tally: &Tally) -> (usize, usize) {
         // the header, and the blank line between the items and the footer
         let (mut w, mut b) = (self.frame.head_w, self.frame.head_b + 1);
         for (i, s) in self.secs.iter().enumerate() {
-            let (sw, sb) = if i == sec { s.size(dn, dw, db) } else { s.size(0, 0, 0) };
+            let (sw, sb) = match changes.iter().find(|c| c.0 == i) {
+                Some(&(_, n, cw, cb)) => s.size(n, cw, cb),
+                None => s.size(s.entries.len(), s.w, s.b),
+            };
             w += sw;
             b += sb;
         }
@@ -582,9 +622,26 @@ impl<'s, 'a> Draft<'s, 'a> {
     }
 
     /// Within both limits?
-    fn fits(&self, sec: usize, dn: usize, dw: usize, db: usize, tally: &Tally) -> bool {
-        let (w, b) = self.measure(sec, dn, dw, db, tally);
+    fn fits(&self, changes: &[(usize, usize, usize, usize)], tally: &Tally) -> bool {
+        let (w, b) = self.measure(changes, tally);
         w <= self.max && b <= self.ceiling
+    }
+
+    /// No room for anything more: the budget or the ceiling is reached. (An item could still fit
+    /// by taking a whole kind off `Left out`, but only one of a word or two; filling stops here.)
+    fn full(&self) -> bool {
+        let (w, b) = self.measure(&[], &self.tally);
+        w >= self.max || b >= self.ceiling
+    }
+
+    /// Whether an entry of at least `w` words and `b` bytes could go in part `sec`, before the
+    /// rest of it is worked out: what its other items take off `Left out` (a kind of rule, an
+    /// area) is allowed for, so a no here is certain.
+    fn could_fit(&self, sec: usize, w: usize, b: usize, item: &Item) -> bool {
+        let (tally, _) = self.after(std::iter::once(item));
+        let s = &self.secs[sec];
+        let (tw, tb) = self.measure(&[(sec, s.entries.len() + 1, s.w + w, s.b + b)], &tally);
+        tw <= self.max + SLACK_WORDS && tb <= self.ceiling + SLACK_BYTES
     }
 
     fn commit(&mut self, tally: Tally, areas: Vec<String>, items: impl IntoIterator<Item = Item>) {
@@ -594,34 +651,74 @@ impl<'s, 'a> Draft<'s, 'a> {
     }
 
     /// Put an item in part `sec`, whole, if the answer still fits; `also` are the things its lines
-    /// name too (an action's rules, an area's entities).
-    fn try_add(&mut self, sec: usize, item: Item, lines: Vec<String>, also: Vec<Item>) -> bool {
+    /// name too (an action's rules, an area's entities), `rest` the warnings it counts unshown.
+    fn try_add(&mut self, sec: usize, item: Item, lines: Vec<String>, also: Vec<Item>, rest: Vec<String>) -> bool {
+        self.try_add_moving(sec, item, lines, also, rest, &[])
+    }
+
+    /// `try_add`, taking the Rules entries at `moving` away: the new entry writes those rules
+    /// itself, under the action or entity they belong to.
+    fn try_add_moving(&mut self, sec: usize, item: Item, lines: Vec<String>, also: Vec<Item>, rest: Vec<String>, moving: &[usize]) -> bool {
         let (dw, db) = self.secs[sec].entry_size(&lines);
         let (tally, areas) = self.after(std::iter::once(&item).chain(also.iter()));
-        if !self.fits(sec, 1, dw, db, &tally) {
+        let s = &self.secs[sec];
+        let mut changes = vec![(sec, s.entries.len() + 1, s.w + dw, s.b + db)];
+        if !moving.is_empty() {
+            let r = &self.secs[RULES];
+            let (mw, mb) = moving.iter().fold((0, 0), |(w, b), &i| {
+                let (ew, eb) = r.entry_size(&r.entries[i].lines);
+                (w + ew, b + eb)
+            });
+            changes.push((RULES, r.entries.len() - moving.len(), r.w - mw, r.b - mb));
+        }
+        if !self.fits(&changes, &tally) {
             return false;
         }
         self.commit(tally, areas, std::iter::once(item.clone()).chain(also));
         let s = &mut self.secs[sec];
-        s.entries.push(Entry { item, lines });
+        s.entries.push(Entry { item, lines, rest });
         s.w += dw;
         s.b += db;
+        let mut gone = moving.to_vec();
+        gone.sort_unstable();
+        for &i in gone.iter().rev() {
+            let r = &mut self.secs[RULES];
+            let e = r.entries.remove(i);
+            let (ew, eb) = r.entry_size(&e.lines);
+            r.w -= ew;
+            r.b -= eb;
+        }
         true
     }
 
-    /// Add a line under entry `idx` of part `sec` (a warning under the action that runs it), if
-    /// the answer still fits.
-    fn try_attach(&mut self, sec: usize, idx: usize, line: String, item: Item) -> bool {
-        let (dw, db) = (word_count(&line), line.len() + 3);
+    /// The Rules entries, by the id of the rule each writes.
+    fn in_rules(&self) -> HashMap<String, usize> {
+        let Some(r) = self.secs.get(RULES).filter(|r| r.title == "Rules") else { return HashMap::new() };
+        r.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match &e.item {
+                Item::Guard(id) => Some((id.clone(), i)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Write entry `idx` of part `sec` again as `lines`, naming `item` too, if the answer still fits.
+    fn try_set_lines(&mut self, sec: usize, idx: usize, lines: Vec<String>, item: Item) -> bool {
+        let s = &self.secs[sec];
+        let (ow, ob) = s.entry_size(&s.entries[idx].lines);
+        let (nw, nb) = s.entry_size(&lines);
+        let (w, b) = (s.w - ow + nw, s.b - ob + nb);
         let (tally, areas) = self.after(std::iter::once(&item));
-        if !self.fits(sec, 0, dw, db, &tally) {
+        if !self.fits(&[(sec, s.entries.len(), w, b)], &tally) {
             return false;
         }
         self.commit(tally, areas, std::iter::once(item));
         let s = &mut self.secs[sec];
-        s.entries[idx].lines.push(line);
-        s.w += dw;
-        s.b += db;
+        s.entries[idx].lines = lines;
+        s.w = w;
+        s.b = b;
         true
     }
 
@@ -632,38 +729,64 @@ impl<'s, 'a> Draft<'s, 'a> {
         }
         let text = self.frame.finish(&format!("{}\n{}", body, self.frame.footer(&self.tally)));
         // what the filling counted is what was written: the same words, and no more bytes
-        let (w, b) = self.measure(usize::MAX, 0, 0, 0, &self.tally);
+        let (w, b) = self.measure(&[], &self.tally);
         debug_assert_eq!(word_count(&text), w, "{}", text);
         debug_assert!(text.len() <= b && b - text.len() <= self.max.to_string().len(), "{} bytes counted, {} written", b, text.len());
         text
     }
 }
 
+/// What an item's other names can take off `Left out` at most ("12 blocking rules," and "3
+/// areas,"), so `could_fit` never turns away an item that fits.
+const SLACK_WORDS: usize = 5;
+const SLACK_BYTES: usize = 40;
+
 // ---------- the task: hits, one hop, tiers ----------
 
 /// One thing the task reaches: its tier (1 first), its score in half points (a hop is half its
-/// parent's), and where it stands in the files.
+/// parent's), its own score as a hit (0 for a hop alone), and where it stands in the files.
 #[derive(Debug, Clone)]
 struct Cand {
     item: Item,
     tier: u8,
     score: u32,
+    hit: u32,
     order: usize,
 }
 
+/// What the task's words reach.
+struct Ranked {
+    /// Best first.
+    cands: Vec<Cand>,
+    /// The best hit's score, for the floor on what is added later.
+    best: u32,
+    /// The task's words that match no name, also-called word or tag in scope.
+    unnamed: Vec<String>,
+    /// Some definition matches at all.
+    any: bool,
+    /// Some task word matches a name, an also-called word or a tag. When none does, every hit is
+    /// in a description, which says nothing about the task ("send" in "sending goods back").
+    named: bool,
+}
+
 /// Every definition the task's words reach, best first: scored hits, then one hop from each hit at
-/// half its score, not followed further. Only those scoring at least a quarter of the best hit
-/// are kept, so one word of a two-word task in one description ("orders", in a marketing
-/// metric's) doesn't pull in half the space beside the action named for the task. Empty: no hit.
-fn rank(sc: &Scope, words: &[String]) -> Vec<Cand> {
+/// half its score, not followed further.
+///
+/// Only those scoring at least a quarter of the best hit are kept, so one word of a two-word task
+/// in one description ("orders", in a marketing metric's) doesn't pull in half the space beside
+/// the action named for the task (decision D2). The floor never drops an action that takes a
+/// matched entity, an action matched by a name, an also-called word or a tag, or a metric matched
+/// by its name or an also-called word: those are what the task is about.
+///
+/// The warnings that actions and entities run are not looked up here, for every hit, but in
+/// `task_summary`, for those shown.
+fn rank(sc: &Scope, words: &[String]) -> Ranked {
     let ont = sc.ont;
-    if words.is_empty() {
-        return Vec::new();
-    }
-    // the glossary words that mean each entity or action: its also-called words
+    // the glossary words that mean each entity, action or metric: its also-called words
     let mut also: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, g) in ont.glossary.iter().enumerate() {
-        if let Some(name) = ont.type_(&g.means).map(|t| t.name.clone()).or_else(|| ont.action(&g.means).map(|a| a.name.clone())) {
+        let target = ont.type_(&g.means).map(|t| t.name.clone()).or_else(|| ont.action(&g.means).map(|a| a.name.clone())).or_else(|| ont.metrics.get(&g.means).map(|m| m.name.clone()));
+        if let Some(name) = target {
             also.entry(name).or_default().push(i);
         }
     }
@@ -671,40 +794,62 @@ fn rank(sc: &Scope, words: &[String]) -> Vec<Cand> {
 
     let mut order: HashMap<Item, usize> = HashMap::new();
     let mut hits: HashMap<Item, u32> = HashMap::new();
-    let mut hit = |item: Item, f: Fields, order: &mut HashMap<Item, usize>| {
+    // matched by a name, an also-called word or a tag; `by_name`, by a name or an also-called word
+    let mut named: HashSet<Item> = HashSet::new();
+    let mut by_name: HashSet<Item> = HashSet::new();
+    let mut named_words = vec![false; words.len()];
+    let mut hit = |item: Item, f: Fields| {
         let n = order.len();
         order.insert(item.clone(), n);
-        let s = f.score(words);
+        let levels = f.levels(words);
+        for (seen, l) in named_words.iter_mut().zip(&levels) {
+            *seen |= *l >= TAGGED;
+        }
+        let s: u32 = levels.iter().sum();
         if s > 0 {
+            if levels.iter().any(|l| *l >= TAGGED) {
+                named.insert(item.clone());
+            }
+            if levels.contains(&NAMED) {
+                by_name.insert(item.clone());
+            }
             hits.insert(item, 2 * s);
         }
     };
     for a in &sc.actions {
         let names = std::iter::once(a.name.as_str()).chain(also_of(&a.name));
-        hit(Item::Action(a.name.clone()), Fields::new(names, a.tags.iter().map(|s| s.as_str()), [a.description.as_str()]), &mut order);
+        hit(Item::Action(a.name.clone()), Fields::new(names, a.tags.iter().map(|s| s.as_str()), [a.description.as_str()]));
     }
     for t in &sc.types {
         let names = std::iter::once(t.name.as_str()).chain(also_of(&t.name));
-        hit(Item::Entity(t.name.clone()), Fields::new(names, t.tags.iter().map(|s| s.as_str()), [t.description.as_str()]), &mut order);
+        hit(Item::Entity(t.name.clone()), Fields::new(names, t.tags.iter().map(|s| s.as_str()), [t.description.as_str()]));
     }
     for &i in &sc.words {
         let g = &ont.glossary[i];
-        hit(Item::Word(i), Fields::new([g.term.as_str()], [], [g.description.as_str()]), &mut order);
+        hit(Item::Word(i), Fields::new([g.term.as_str()], [], [g.description.as_str()]));
     }
     for c in &sc.guards {
-        hit(Item::Guard(c.id.clone()), Fields::new([c.id.as_str(), c.name.as_str()], c.tags.iter().map(|s| s.as_str()), [c.description.as_str(), c.rationale.as_str()]), &mut order);
+        hit(Item::Guard(c.id.clone()), Fields::new([c.id.as_str(), c.name.as_str()], c.tags.iter().map(|s| s.as_str()), [c.description.as_str(), c.rationale.as_str()]));
     }
     for m in &sc.metrics {
-        hit(Item::Metric(m.name.clone()), Fields::new([m.name.as_str()], m.tags.iter().map(|s| s.as_str()), [m.description.as_str()]), &mut order);
+        let names = std::iter::once(m.name.as_str()).chain(also_of(&m.name));
+        hit(Item::Metric(m.name.clone()), Fields::new(names, m.tags.iter().map(|s| s.as_str()), [m.description.as_str()]));
     }
     for f in &sc.functions {
-        hit(Item::Function(f.name.clone()), Fields::new([f.name.as_str()], f.tags.iter().map(|s| s.as_str()), [f.description.as_str()]), &mut order);
+        hit(Item::Function(f.name.clone()), Fields::new([f.name.as_str()], f.tags.iter().map(|s| s.as_str()), [f.description.as_str()]));
     }
     for s in &sc.sources {
-        hit(Item::Source(s.connection.clone()), Fields::new([s.connection.as_str()], [], [s.description.as_str()]), &mut order);
+        hit(Item::Source(s.connection.clone()), Fields::new([s.connection.as_str()], [], [s.description.as_str()]));
     }
-    let Some(best) = hits.values().copied().max() else { return Vec::new() };
+    let unnamed: Vec<String> = words.iter().zip(&named_words).filter(|(_, n)| !**n).map(|(w, _)| w.clone()).collect();
+    let best = hits.values().copied().max().unwrap_or(0);
+    if named.is_empty() {
+        return Ranked { cands: Vec::new(), best, unnamed, any: best > 0, named: false };
+    }
 
+    // what the floor never drops
+    let mut exempt: HashSet<Item> = named.iter().filter(|i| matches!(i, Item::Action(_))).cloned().collect();
+    exempt.extend(by_name.iter().filter(|i| matches!(i, Item::Metric(_))).cloned());
     // one hop from each hit, at half its score, inside the scope only
     let mut hops: HashMap<Item, u32> = HashMap::new();
     let mut hop = |item: Item, s: u32| {
@@ -722,12 +867,12 @@ fn rank(sc: &Scope, words: &[String]) -> Vec<Cand> {
                         hop(Item::Function(step.function), s);
                     }
                 }
-                // its blocking rules are part of its item; the others are hops
-                sc.memo.rules(n).iter().filter(|c| c.severity != Severity::Block).for_each(|c| hop(Item::Guard(c.id.clone()), s));
             }
             Item::Entity(n) => {
-                sc.memo.actions_taking(n).into_iter().for_each(|a| hop(Item::Action(a.to_string()), s));
-                sc.memo.rules(n).iter().filter(|c| c.severity != Severity::Block).for_each(|c| hop(Item::Guard(c.id.clone()), s));
+                for a in sc.memo.actions_taking(n) {
+                    exempt.insert(Item::Action(a.to_string()));
+                    hop(Item::Action(a.to_string()), s);
+                }
                 if let Some(b) = ont.types.get(n).and_then(|t| t.source.as_ref()) {
                     hop(Item::Source(b.connection.clone()), s);
                 }
@@ -748,69 +893,87 @@ fn rank(sc: &Scope, words: &[String]) -> Vec<Cand> {
                     hop(Item::Entity(t.name.clone()), s);
                 } else if let Some(a) = ont.action(&g.means) {
                     hop(Item::Action(a.name.clone()), s);
+                } else if let Some(m) = ont.metrics.get(&g.means) {
+                    hop(Item::Metric(m.name.clone()), s);
                 }
             }
             _ => {}
         }
     }
 
-    let mut out: Vec<Cand> = Vec::new();
+    let mut cands: Vec<Cand> = Vec::new();
     let all: HashSet<&Item> = hits.keys().chain(hops.keys()).collect();
     for item in all {
         let h = hits.get(item).copied().unwrap_or(0);
         let p = hops.get(item).copied().unwrap_or(0);
         let score = h.max(p);
-        if score * 4 < best {
+        if score * 4 < best && !exempt.contains(item) {
             continue;
         }
-        let is_hit = h >= p;
+        let is_hit = h > 0 && h >= p;
         let tier = match item {
             Item::Action(_) if is_hit => 1,
             Item::Entity(_) if is_hit => 2,
+            // a metric the task names is what it asks for ("what is our MRR")
+            Item::Metric(_) if by_name.contains(item) => 2,
             Item::Word(_) => 3,
             Item::Action(_) | Item::Entity(_) | Item::Guard(_) => 4,
             _ => 5,
         };
-        out.push(Cand { item: item.clone(), tier, score, order: order.get(item).copied().unwrap_or(usize::MAX) });
+        cands.push(Cand { item: item.clone(), tier, score, hit: h, order: order.get(item).copied().unwrap_or(usize::MAX) });
     }
-    out.sort_by_key(|c| (c.tier, Reverse(c.score), c.item.rank(), c.order));
-    out
+    sort_cands(&mut cands);
+    Ranked { cands, best, unnamed, any: true, named: true }
+}
+
+/// Tier first, then the best score, then the kind, then the files' order.
+fn sort_cands(cands: &mut [Cand]) {
+    cands.sort_by_key(|c| (c.tier, Reverse(c.score), c.item.rank(), c.order));
 }
 
 /// The parts of a task's answer, in the order they are written.
 const ACT: usize = 0;
 const ENT: usize = 1;
-const RULES: usize = 2;
-const WORDS: usize = 3;
-const METRICS: usize = 4;
+const METRICS: usize = 2;
+const RULES: usize = 3;
+const WORDS: usize = 4;
 const FUNCTIONS: usize = 5;
 const SOURCES: usize = 6;
 
-/// A task with hits: what bears on it, tier by tier, best score first, whole items only.
+/// A task with hits: what bears on it, tier by tier, best score first, whole items only. A task
+/// that matches nothing, or only in descriptions, gets the short summary with a line saying so.
 fn task_summary(sc: &Scope, task: &str, max: usize, ceiling: usize) -> String {
     let ont = sc.ont;
-    let cands = rank(sc, &task_words(task));
-    if cands.is_empty() {
-        return short_summary(sc, Some(task), max, ceiling);
+    let ranked = rank(sc, &task_words(task));
+    if !ranked.any {
+        return short_summary(sc, Some((task, "matches")), max, ceiling);
     }
+    if !ranked.named {
+        return short_summary(sc, Some((task, "is named for")), max, ceiling);
+    }
+    let cands = ranked.cands;
     // the calls for more, chosen from what the task reaches before anything is filled
     let mut more: Vec<String> = Vec::new();
-    if let Some(a) = cands.iter().find_map(|c| match &c.item {
-        Item::Action(n) if !sc.memo.rules(n).is_empty() => Some(n),
+    let top_action = cands.iter().find_map(|c| match &c.item {
+        Item::Action(n) => Some(n),
         _ => None,
-    }) {
+    });
+    if let Some(a) = top_action.filter(|a| !sc.memo.rules(a).is_empty()) {
         more.push(format!("constraints_for({})", json!(a)));
     }
     let top_entity = cands.iter().find_map(|c| match &c.item {
         Item::Entity(n) => Some(n.as_str()),
         _ => None,
     });
-    let top = top_entity.map(|s| s.to_string()).or_else(|| {
-        cands.first().map(|c| match &c.item {
+    let top = cands
+        .iter()
+        .find(|c| c.tier <= 2 && matches!(c.item, Item::Entity(_) | Item::Metric(_)))
+        .or_else(|| cands.iter().find(|c| matches!(c.item, Item::Entity(_))))
+        .or(cands.first())
+        .map(|c| match &c.item {
             Item::Word(i) => ont.glossary[*i].means.clone(),
             Item::Action(n) | Item::Entity(n) | Item::Guard(n) | Item::Metric(n) | Item::Function(n) | Item::Source(n) | Item::Area(n) => n.clone(),
-        })
-    });
+        });
     if let Some(t) = &top {
         more.push(format!("describe({})", json!(t)));
     }
@@ -818,101 +981,156 @@ fn task_summary(sc: &Scope, task: &str, max: usize, ceiling: usize) -> String {
 
     let shown_task = cap(task, TASK_SHOWN, 120);
     let pre = format!("{} · for: \"{}\"   (", title(sc), shown_task);
-    let post = format!(" of {} words)\n\n", max);
+    // a task word nothing is named for is said, so a confident list doesn't hide it
+    let unnamed = if ranked.unnamed.is_empty() { String::new() } else { format!("Nothing here is named for: {}\n", cap(&ranked.unnamed.join(", "), TASK_SHOWN, 120)) };
+    let post = format!(" of {} words)\n{}\n", max, unnamed);
     let frame = fit_frame(Frame::new(sc, pre, post, max, more), max);
     let secs = vec![
         Sec::new("Actions", false),
         Sec::new("Entities", false),
+        Sec::new("Metrics", false),
         Sec::new("Rules", false),
         Sec::new("Words", true),
-        Sec::new("Metrics", false),
         Sec::new("Functions", false),
         Sec::new("Sources", false),
     ];
     let mut d = Draft::new(sc, frame, secs, max, ceiling);
-    // a rule that an action or entity still to come would write waits for it, so it is written
-    // under it in full rather than on a line of its own with only its id under the action
-    let mut waiting: Vec<(Item, &Item)> = Vec::new();
-    for (k, c) in cands.iter().enumerate() {
-        if d.shown.contains(&c.item) {
-            continue;
+    let (early, mut late): (Vec<Cand>, Vec<Cand>) = cands.into_iter().partition(|c| c.tier <= 3);
+    d.fill(&early);
+
+    // the warnings a shown hit runs, one hop from it at half its score: looked up now, for what
+    // is shown, rather than for every hit
+    let hit_score: HashMap<&Item, u32> = early.iter().filter(|c| c.hit > 0).map(|c| (&c.item, c.hit)).collect();
+    let mut extra: HashMap<Item, u32> = HashMap::new();
+    for e in d.secs[ACT].entries.iter().chain(&d.secs[ENT].entries) {
+        let (Some(&s), Item::Action(n) | Item::Entity(n)) = (hit_score.get(&e.item), &e.item) else { continue };
+        for c in sc.memo.rules(n).iter().filter(|c| c.severity != Severity::Block) {
+            let g = Item::Guard(c.id.clone());
+            if sc.has.contains(&g) && (s / 2) * 4 >= ranked.best {
+                let x = extra.entry(g).or_insert(0);
+                *x = (*x).max(s / 2);
+            }
         }
-        let item = c.item.clone();
-        match &c.item {
-            Item::Action(n) | Item::Entity(n) => {
-                if matches!(c.item, Item::Action(_)) {
-                    d.add_action(n);
-                } else {
-                    d.add_entity(n);
-                }
-                let mine: Vec<&Item> = waiting.iter().filter(|(w, _)| *w == c.item).map(|(_, g)| *g).collect();
-                waiting.retain(|(w, _)| *w != c.item);
-                for g in mine {
-                    d.place_guard(g);
-                }
+    }
+    for c in late.iter_mut() {
+        if let Some(s) = extra.remove(&c.item) {
+            c.score = c.score.max(s);
+        }
+    }
+    late.extend(extra.into_iter().map(|(item, score)| {
+        let order = match &item {
+            Item::Guard(id) => ont.constraints.get_index_of(id).unwrap_or(usize::MAX),
+            _ => usize::MAX,
+        };
+        Cand { item, tier: 4, score, hit: 0, order }
+    }));
+    sort_cands(&mut late);
+    // a rule that goes on a line of its own and whose action or entity comes later moves up under
+    // it then (`add_action`, `add_entity`), written in full there
+    d.fill(&late);
+    d.render()
+}
+
+/// After this many items of one tier in a row that don't fit, the rest of the tier is passed
+/// over: they are much the same size, and walking thousands of them is what made a large space
+/// slow. A later tier's smaller items still get their turn.
+const MISSES: usize = 50;
+
+impl Draft<'_, '_> {
+    /// Each candidate in turn, until nothing more fits.
+    fn fill(&mut self, cands: &[Cand]) {
+        let (mut tier, mut misses) = (0, 0);
+        for c in cands {
+            if c.tier != tier {
+                (tier, misses) = (c.tier, 0);
             }
-            Item::Guard(id) => {
-                let block = ont.constraint(id).is_some_and(|g| g.severity == Severity::Block);
-                let writer = cands[k + 1..].iter().map(|c2| &c2.item).find(|it| {
-                    !d.shown.contains(*it)
-                        && match it {
-                            Item::Action(a) => sc.memo.rules(a).iter().any(|x| x.id == *id),
-                            Item::Entity(e) => block && sc.memo.rules(e).iter().any(|x| x.id == *id),
-                            _ => false,
-                        }
-                });
-                match writer {
-                    Some(w) => waiting.push((w.clone(), &c.item)),
-                    None => d.place_guard(&c.item),
-                }
+            if misses >= MISSES || self.shown.contains(&c.item) {
+                continue;
             }
+            if self.full() {
+                break;
+            }
+            self.add_item(&c.item);
+            misses = if self.shown.contains(&c.item) { 0 } else { misses + 1 };
+        }
+    }
+}
+
+impl Draft<'_, '_> {
+    fn add_item(&mut self, item: &Item) {
+        let ont = self.sc.ont;
+        match item {
+            Item::Action(n) => self.add_action(n),
+            Item::Entity(n) => self.add_entity(n),
+            Item::Guard(_) => self.place_guard(item),
             Item::Word(i) => {
-                d.try_add(WORDS, item, vec![word_entry(ont, *i)], Vec::new());
+                self.try_add(WORDS, item.clone(), vec![word_entry(ont, *i)], Vec::new(), Vec::new());
             }
             Item::Metric(n) => {
                 if let Some(m) = ont.metrics.get(n) {
-                    d.try_add(METRICS, item, vec![metric_entry(ont, m)], Vec::new());
+                    self.try_add(METRICS, item.clone(), vec![metric_entry(ont, m)], Vec::new(), Vec::new());
                 }
             }
             Item::Function(n) => {
                 if let Some(f) = ont.functions.get(n) {
-                    d.try_add(FUNCTIONS, item, vec![function_entry(f)], Vec::new());
+                    self.try_add(FUNCTIONS, item.clone(), vec![function_entry(f)], Vec::new(), Vec::new());
                 }
             }
             Item::Source(n) => {
                 if let Some(s) = ont.sources.get(n) {
-                    d.try_add(SOURCES, item, vec![source_entry(sc, s)], Vec::new());
+                    self.try_add(SOURCES, item.clone(), vec![source_entry(self.sc, s)], Vec::new(), Vec::new());
                 }
             }
             Item::Area(_) => {}
         }
     }
-    // each action and entity is shown only by its own turn, so nothing should still wait; if
-    // anything does, it gets its line now rather than being lost
-    for (_, g) in waiting {
-        d.place_guard(g);
-    }
-    d.render()
-}
 
-impl Draft<'_, '_> {
     /// An action never goes in alone: in full with its blocking rules, or with their count and the
-    /// call that lists them, or not at all.
+    /// call that lists them, or not at all; and the warnings it runs that aren't shown are counted
+    /// on its last line.
     fn add_action(&mut self, name: &str) {
         let (ont, sc) = (self.sc.ont, self.sc);
         let Some(a) = ont.action(name) else { return };
         let item = Item::Action(a.name.clone());
-        let rules = sc.memo.blocking(name);
-        let ids: Vec<Item> = rules.iter().map(|r| Item::Guard(r.id.clone())).collect();
-        let mut lines = action_head(a);
-        lines.extend(rule_lines(ont, &rules, &self.shown, "checks", CHECKS_CONT));
-        if rules.is_empty() {
+        let head = action_head(a);
+        // the least it can be, its head and `checks: 0 blocking`, before its check is planned
+        let (hw, hb) = self.secs[ACT].entry_size(&head);
+        if !self.could_fit(ACT, hw + 3, hb + 23, &item) {
+            return;
+        }
+        let all = sc.memo.rules(&a.name);
+        let blocking: Vec<&Constraint> = all.iter().copied().filter(|c| c.severity == Severity::Block).collect();
+        // rules of its already on lines of their own move up under it, written in full there
+        let in_rules = self.in_rules();
+        let (moved_warnings, warnings): (Vec<&Constraint>, Vec<&Constraint>) = all.iter().copied().filter(|c| c.severity != Severity::Block).partition(|c| in_rules.contains_key(&c.id));
+        let warn_lines: Vec<String> = moved_warnings.iter().map(|c| format!("{}{}", CHECKS_CONT, rule_text(ont, c, true))).collect();
+        let warn_moving: Vec<usize> = moved_warnings.iter().map(|c| in_rules[&c.id]).collect();
+        let rest: Vec<String> = warnings.iter().map(|c| c.id.clone()).collect();
+        let tail = rest_line(ont, &a.name, &warnings);
+        let ids: Vec<Item> = blocking.iter().map(|r| Item::Guard(r.id.clone())).collect();
+        let mut lines = head.clone();
+        lines.extend(rule_lines(ont, &blocking, &|id| self.shown.contains(&Item::Guard(id.to_string())) && !in_rules.contains_key(id), "checks", CHECKS_CONT));
+        if blocking.is_empty() {
             lines.push("  checks: 0 blocking".to_string());
         }
-        if !self.try_add(ACT, item.clone(), lines, ids) && !rules.is_empty() {
-            let mut lines = action_head(a);
-            lines.push(format!("  checks: {} blocking, not shown: constraints_for({})", rules.len(), json!(a.name)));
-            self.try_add(ACT, item, lines, Vec::new());
+        lines.extend(warn_lines.iter().cloned());
+        lines.extend(tail.clone());
+        let mut moving = warn_moving.clone();
+        moving.extend(blocking.iter().filter_map(|c| in_rules.get(&c.id).copied()));
+        let mut added = self.try_add_moving(ACT, item.clone(), lines, ids, rest.clone(), &moving);
+        if !added && !blocking.is_empty() {
+            // counted, its blocking rules stay where they are: only its warnings move up
+            let mut lines = head;
+            lines.push(counted(ont, "checks", &blocking, &a.name));
+            lines.extend(warn_lines);
+            lines.extend(tail);
+            added = self.try_add_moving(ACT, item, lines, Vec::new(), rest, &warn_moving);
+        }
+        if added {
+            let idx = self.secs[ACT].entries.len() - 1;
+            for c in all.iter() {
+                self.runs.entry(c.id.clone()).or_insert(idx);
+            }
         }
     }
 
@@ -921,42 +1139,65 @@ impl Draft<'_, '_> {
         let (ont, sc) = (self.sc.ont, self.sc);
         let Some(t) = ont.types.get(name) else { return };
         let item = Item::Entity(t.name.clone());
-        let rules = sc.memo.blocking(name);
+        let line = entity_line(ont, t);
+        let (lw, lb) = self.secs[ENT].entry_size(std::slice::from_ref(&line));
+        if !self.could_fit(ENT, lw, lb, &item) {
+            return;
+        }
+        let rules = sc.memo.blocking(&t.name);
         let ids: Vec<Item> = rules.iter().map(|r| Item::Guard(r.id.clone())).collect();
-        let mut lines = vec![entity_line(ont, t)];
-        lines.extend(rule_lines(ont, &rules, &self.shown, "rules", RULES_CONT));
-        if !self.try_add(ENT, item.clone(), lines, ids) && !rules.is_empty() {
-            let lines = vec![entity_line(ont, t), format!("  rules: {} blocking, not shown: constraints_for({})", rules.len(), json!(t.name))];
-            self.try_add(ENT, item, lines, Vec::new());
+        // its blocking rules already on lines of their own move up under it
+        let in_rules = self.in_rules();
+        let moving: Vec<usize> = rules.iter().filter_map(|c| in_rules.get(&c.id).copied()).collect();
+        let mut lines = vec![line.clone()];
+        lines.extend(rule_lines(ont, &rules, &|id| self.shown.contains(&Item::Guard(id.to_string())) && !in_rules.contains_key(id), "rules", RULES_CONT));
+        if !self.try_add_moving(ENT, item.clone(), lines, ids, Vec::new(), &moving) && !rules.is_empty() {
+            self.try_add(ENT, item, vec![line, counted(ont, "rules", &rules, &t.name)], Vec::new(), Vec::new());
         }
     }
 
-    /// A guardrail on its own: a warning under the shown action that runs it, a blocking rule a
+    /// A guardrail on its own: a warning under the shown action that runs it; a blocking rule a
     /// shown action runs nowhere else (it is there already, or counted with the call that lists
-    /// it, and a line of its own would contradict "not shown"), anything else under Rules.
+    /// it, and a line of its own would contradict "not shown"); anything else under Rules.
     fn place_guard(&mut self, item: &Item) {
-        let (ont, sc) = (self.sc.ont, self.sc);
+        let ont = self.sc.ont;
         let Item::Guard(id) = item else { return };
         let Some(g) = ont.constraint(id) else { return };
         if self.shown.contains(item) {
             return;
         }
-        let under = self.secs[ACT].entries.iter().position(|e| matches!(&e.item, Item::Action(a) if sc.memo.rules(a).iter().any(|x| x.id == *id)));
-        match (under, g.severity) {
+        match (self.runs.get(id).copied(), g.severity) {
             (Some(_), Severity::Block) => {}
-            (Some(i), _) => {
-                self.try_attach(ACT, i, format!("{}{}", CHECKS_CONT, rule_text(ont, g, true)), item.clone());
-            }
+            (Some(i), _) => self.attach_warning(i, g),
             (None, _) => {
-                self.try_add(RULES, item.clone(), vec![rule_alone(ont, g)], Vec::new());
+                self.try_add(RULES, item.clone(), vec![rule_alone(ont, g)], Vec::new(), Vec::new());
             }
+        }
+    }
+
+    /// A warning under action entry `i`, before the line that counts the ones still unshown.
+    fn attach_warning(&mut self, i: usize, g: &Constraint) {
+        let ont = self.sc.ont;
+        let e = &self.secs[ACT].entries[i];
+        let Item::Action(name) = &e.item else { return };
+        let mut lines = e.lines.clone();
+        if !e.rest.is_empty() {
+            lines.pop();
+        }
+        lines.push(format!("{}{}", CHECKS_CONT, rule_text(ont, g, true)));
+        let rest: Vec<String> = e.rest.iter().filter(|id| **id != g.id).cloned().collect();
+        let left: Vec<&Constraint> = rest.iter().filter_map(|id| ont.constraint(id)).collect();
+        lines.extend(rest_line(ont, name, &left));
+        if self.try_set_lines(ACT, i, lines, Item::Guard(g.id.clone())) {
+            self.secs[ACT].entries[i].rest = rest;
         }
     }
 }
 
-/// No task, or a task that matches nothing: the whole space (or area) cut to the budget by
-/// importance. Actions with who approves them, then the blocking rules, then the areas.
-fn short_summary(sc: &Scope, task: Option<&str>, max: usize, ceiling: usize) -> String {
+/// No task, or a task that matches nothing (or only in descriptions): the whole space (or area)
+/// cut to the budget by importance. Actions with who approves them, then the blocking rules, then
+/// the areas. `lead` is the task and how it failed ("matches", "is named for").
+fn short_summary(sc: &Scope, lead: Option<(&str, &str)>, max: usize, ceiling: usize) -> String {
     let ont = sc.ont;
     let mut more = vec![format!("summary(task={})", json!("…"))];
     match &sc.area {
@@ -979,9 +1220,9 @@ fn short_summary(sc: &Scope, task: Option<&str>, max: usize, ceiling: usize) -> 
         more.push(format!("describe({})", json!(t.name)));
     }
 
-    let (pre, post) = match task {
+    let (pre, post) = match lead {
         None => (format!("{} · short summary   (", title(sc)), format!(" of {} words)\n{}\n\n", max, sc.counts_line())),
-        Some(t) => {
+        Some((t, how)) => {
             let shown_task = cap(t, TASK_SHOWN, 120);
             let whole = match &sc.area {
                 Some(a) => format!("the whole of {}", a),
@@ -989,36 +1230,56 @@ fn short_summary(sc: &Scope, task: Option<&str>, max: usize, ceiling: usize) -> 
             };
             (
                 format!("{} · for: \"{}\"   (", title(sc), shown_task),
-                format!(" of {} words)\nNothing here matches \"{}\". This is {}, cut to {} words.\n\n{}\n\n", max, shown_task, whole, max, sc.counts_line()),
+                format!(" of {} words)\nNothing here {} \"{}\". This is {}, cut to {} words.\n\n{}\n\n", max, how, shown_task, whole, max, sc.counts_line()),
             )
         }
     };
     let frame = fit_frame(Frame::new(sc, pre, post, max, more), max);
     let secs = vec![Sec::new("Actions (approval)", false), Sec::new("Blocking rules", true), Sec::new("Areas", false)];
     let mut d = Draft::new(sc, frame, secs, max, ceiling);
+    // each part in turn until nothing more fits, passing over the rest of a part after MISSES
+    // items in a row that don't
+    let mut misses = 0;
     for a in &sc.actions {
+        if misses >= MISSES || d.full() {
+            break;
+        }
+        let item = Item::Action(a.name.clone());
+        let base = format!("{} ({})", a.name, approval(a));
+        // counting its rules plans its whole check: only for an action that could still fit
+        if !d.could_fit(0, word_count(&base), base.len() + 3, &item) {
+            misses += 1;
+            continue;
+        }
         // an action is never shown freer than it is: its line counts its blocking rules
-        let n = sc.memo.blocking(&a.name).len();
-        let count = match n {
+        let count = match sc.memo.blocking(&a.name).len() {
             0 => String::new(),
             1 => ", 1 blocking rule".to_string(),
-            _ => format!(", {} blocking rules", n),
+            n => format!(", {} blocking rules", n),
         };
-        d.try_add(0, Item::Action(a.name.clone()), vec![format!("{} ({}){}", a.name, approval(a), count)], Vec::new());
+        misses = if d.try_add(0, item, vec![format!("{}{}", base, count)], Vec::new(), Vec::new()) { 0 } else { misses + 1 };
     }
     let mut blocks: Vec<&Constraint> = sc.guards.iter().copied().filter(|c| c.severity == Severity::Block).collect();
     blocks.sort_by(|a, b| a.id.cmp(&b.id));
+    misses = 0;
     for c in blocks {
-        d.try_add(1, Item::Guard(c.id.clone()), vec![format!("{}{} {}", c.id, unverified(ont, TKind::Guardrail, &c.id), one_line(&c.name))], Vec::new());
+        if misses >= MISSES || d.full() {
+            break;
+        }
+        let added = d.try_add(1, Item::Guard(c.id.clone()), vec![format!("{}{} {}", c.id, unverified(ont, TKind::Guardrail, &c.id), one_line(&c.name))], Vec::new(), Vec::new());
+        misses = if added { 0 } else { misses + 1 };
     }
+    misses = 0;
     for (area, list) in &sc.areas {
+        if misses >= MISSES || d.full() {
+            break;
+        }
         let best = sc.most_linked(list, AREA_NAMES);
         let names: Vec<&str> = best.iter().map(|t| t.name.as_str()).collect();
         let also: Vec<Item> = best.iter().map(|t| Item::Entity(t.name.clone())).collect();
         let item = Item::Area(area.clone());
-        if !d.try_add(2, item.clone(), vec![format!("{} ({}): {}", area, list.len(), names.join(", "))], also) {
-            d.try_add(2, item, vec![format!("{} ({})", area, list.len())], Vec::new());
-        }
+        let added = d.try_add(2, item.clone(), vec![format!("{} ({}): {}", area, list.len(), names.join(", "))], also, Vec::new()) || d.try_add(2, item, vec![format!("{} ({})", area, list.len())], Vec::new(), Vec::new());
+        misses = if added { 0 } else { misses + 1 };
     }
     d.render()
 }
@@ -1078,13 +1339,14 @@ fn rule_alone(ont: &Ontology, c: &Constraint) -> String {
     format!("{} ({}, {}){} {}", c.id, c.severity, c.applies_to, unverified(ont, TKind::Guardrail, &c.id), one_line(&c.name))
 }
 
-/// The rules under an action (`checks:`) or an entity (`rules:`), one a line, the ids lined up.
-fn rule_lines(ont: &Ontology, rules: &[&Constraint], shown: &HashSet<Item>, label: &str, cont: &str) -> Vec<String> {
+/// The rules under an action (`checks:`) or an entity (`rules:`), one a line, the ids lined up;
+/// a rule `written` elsewhere in the answer by its id alone.
+fn rule_lines(ont: &Ontology, rules: &[&Constraint], written: &dyn Fn(&str) -> bool, label: &str, cont: &str) -> Vec<String> {
     rules
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let text = rule_text(ont, c, !shown.contains(&Item::Guard(c.id.clone())));
+            let text = rule_text(ont, c, !written(&c.id));
             if i == 0 {
                 format!("  {}: {}", label, text)
             } else {
@@ -1092,6 +1354,29 @@ fn rule_lines(ont: &Ontology, rules: &[&Constraint], shown: &HashSet<Item>, labe
             }
         })
         .collect()
+}
+
+/// `  checks: 7 blocking, 1 unverified, not shown: constraints_for("ship_parcel")`: rules counted
+/// and not shown keep their mark, as a count.
+fn counted(ont: &Ontology, label: &str, rules: &[&Constraint], name: &str) -> String {
+    format!("  {}: {} blocking{}, not shown: constraints_for({})", label, rules.len(), unverified_count(ont, rules), json!(name))
+}
+
+/// `  +2 warnings: constraints_for("refund_order")`: the warnings an action runs that its lines
+/// don't show, so its `checks:` never reads as complete when it isn't. None when all are shown.
+fn rest_line(ont: &Ontology, name: &str, rest: &[&Constraint]) -> Option<String> {
+    match rest.len() {
+        0 => None,
+        n => Some(format!("  +{} warning{}{}: constraints_for({})", n, if n == 1 { "" } else { "s" }, unverified_count(ont, rest), json!(name))),
+    }
+}
+
+/// ", 1 unverified" for the rules among these graded proposed, or nothing.
+fn unverified_count(ont: &Ontology, rules: &[&Constraint]) -> String {
+    match rules.iter().filter(|c| is_proposed(ont, TKind::Guardrail, &c.id)).count() {
+        0 => String::new(),
+        n => format!(", {} unverified", n),
+    }
 }
 
 /// `Order: One checkout. key order_id. links: Customer, PaymentMethod · binding unverified`.
@@ -1122,6 +1407,10 @@ fn entity_line(ont: &Ontology, t: &TypeDef) -> String {
     let mut line = if parts.is_empty() { name } else { format!("{}: {}", name, sentences(&parts)) };
     if is_proposed(ont, TKind::Binding, &t.name) {
         line.push_str(" · binding unverified");
+    }
+    // the description that would have said so is cut to its first sentence
+    if !t.masked_fields().is_empty() {
+        line.push_str(" · personal fields");
     }
     if t.source.as_ref().and_then(|b| ont.sources.get(&b.connection)).is_some_and(|s| crate::learn::is_from_user(&s.kind)) {
         line.push_str(" · [file from the user]");
@@ -1165,6 +1454,8 @@ fn source_entry(sc: &Scope, s: &SourceDef) -> String {
         format!("{}{}", fed[..fed.len().min(LINKS_SHOWN)].join(", "), more)
     };
     let mut line = if what.is_empty() { format!("{} ({})", s.connection, s.kind) } else { format!("{} ({}): {}", s.connection, s.kind, what) };
+    // a website: the account it is signed in as and how many pages, as the full summary says
+    line.push_str(&crate::site::read(s).map(|x| crate::site::summary_tail(&x)).unwrap_or_default());
     // a system that isn't there yet says so, as every binding on it does
     if let Some(st) = s.status.as_deref().map(str::trim).filter(|st| !st.is_empty() && !st.eq_ignore_ascii_case("live")) {
         line.push_str(&format!(" · {}", st));
@@ -1303,17 +1594,31 @@ mod tests {
                 section = l;
                 continue;
             }
+            // a rule on a line of its own: no shown action runs it, unless it is blocking and the
+            // action counts its blocking rules without showing them
             if let Some(id) = l.split_whitespace().next().filter(|_| section == "Rules") {
-                assert!(!shown.iter().any(|a| ont.constraints_for(a).iter().any(|c| c.id == id)), "{} is on its own line, but a shown action runs it:\n{}", id, text);
+                let block = ont.constraint(id).is_some_and(|c| c.severity == Severity::Block);
+                for a in shown.iter().filter(|a| ont.constraints_for(a).iter().any(|c| c.id == id)) {
+                    let counted = text.contains(&format!(", not shown: constraints_for({})", json!(a)));
+                    assert!(block && counted, "{} is on its own line, but {} runs it:\n{}", id, a, text);
+                }
             }
             for a in ont.actions.values() {
                 let blocking = blocking_of(ont, &a.name);
                 if section == "Actions" && l.starts_with(&format!("  {}(", a.name)) {
                     let block: Vec<&str> = lines[i + 1..].iter().take_while(|x| x.starts_with("    ")).copied().collect();
-                    let compact = format!("checks: {} blocking, not shown: constraints_for({})", blocking.len(), json!(a.name));
+                    // `checks: 8 blocking[, 1 unverified], not shown: constraints_for("…")`
+                    let (head, tail) = (format!("checks: {} blocking,", blocking.len()), format!(", not shown: constraints_for({})", json!(a.name)));
+                    let unverified = blocking.iter().filter(|c| is_proposed(ont, TKind::Guardrail, &c.id)).count();
+                    let compact = |x: &str| x.starts_with(&head) && x.ends_with(&tail) && (unverified > 0) == x.contains(" unverified,");
+                    // every warning it runs is listed under it or counted on its last line
+                    let warnings = ont.constraints_for(&a.name).iter().filter(|c| c.severity != Severity::Block).count();
+                    let listed = block.iter().filter(|x| x.contains(" (warn)") || x.contains(" (info)")).count();
+                    let counted: usize = block.iter().find_map(|x| x.trim().strip_prefix('+').and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok())).unwrap_or(0);
+                    assert_eq!(listed + counted, warnings, "{}'s warnings:\n{}", a.name, text);
                     if blocking.is_empty() {
                         assert!(block.iter().any(|x| x.trim() == "checks: 0 blocking"), "{} says it has no blocking rule:\n{}", a.name, text);
-                    } else if !block.iter().any(|x| x.trim() == compact) {
+                    } else if !block.iter().any(|x| compact(x.trim())) {
                         for c in &blocking {
                             let at = format!("{} (block)", c.id);
                             assert!(block.iter().any(|x| x.trim().trim_start_matches("checks: ").starts_with(&at)), "{} is shown without {}:\n{}", a.name, c.id, text);
@@ -1480,13 +1785,22 @@ mod tests {
 
     #[test]
     fn a_budget_too_small_for_an_actions_rules_gives_their_count_and_the_call() {
-        let (d, ont) = depot();
+        let (d, mut ont) = depot();
         let text = answer(&ont, None, Some("ship a parcel"), Some(100));
         assert_fits(&text, 100, CEIL, "depot at 100");
         assert!(text.contains("\n  ship_parcel(parcel: Parcel)\n    approval: Depot lead\n    checks: 8 blocking, not shown: constraints_for(\"ship_parcel\")\n"), "{}", text);
         // no rule of it on a line of its own either, which would read as "these are all"
         assert!(!text.contains("S-1"), "{}", text);
         assert_protected(&ont, &text);
+        // a rule nobody has reviewed keeps its mark in the count
+        let of = crate::trust::fingerprint(&crate::trust::things(&ont, TKind::Guardrail)["S-3"]);
+        let mut book = TrustBook::default();
+        book.guardrails.insert("S-3".into(), TrustRecord { grade: Grade::Proposed, by: "agent via MCP".into(), at: "2026-12-01".into(), of, against: None, note: None });
+        ont.set_trust(Some(book));
+        let text = answer(&ont, None, Some("ship a parcel"), Some(100));
+        assert!(text.contains("\n    checks: 8 blocking, 1 unverified, not shown: constraints_for(\"ship_parcel\")\n"), "{}", text);
+        assert_protected(&ont, &text);
+        ont.set_trust(None);
         // with room, every rule is there in full
         let text = answer(&ont, None, Some("ship a parcel"), Some(2000));
         assert!(!text.contains("not shown"), "{}", text);
@@ -1523,17 +1837,24 @@ mod tests {
     #[test]
     fn area_and_task_look_only_inside_the_area() {
         let ont = folder("examples/ecommerce");
-        let text = answer(&ont, Some("fulfilment"), Some("refund an order"), Some(300));
+        // "ship" names Shipment, in the area; "order" names Order, which is not
+        let text = answer(&ont, Some("fulfilment"), Some("ship an order"), Some(300));
         assert_fits(&text, 300, CEIL, "fulfilment");
-        assert!(text.starts_with("# lumen-ecommerce · Fulfilment · for: \"refund an order\""), "{}", text);
+        let mut lines = text.lines();
+        assert!(lines.next().unwrap().starts_with("# lumen-ecommerce · Fulfilment · for: \"ship an order\""), "{}", text);
+        assert_eq!(lines.next().unwrap(), "Nothing here is named for: order", "{}", text);
         assert!(text.contains("\n  Shipment: One parcel for one order."), "{}", text);
-        assert!(!text.contains("refund_order"), "{}", text);
+        assert!(!text.contains("refund_order") && !text.contains("cancel_order"), "{}", text);
         assert!(!text.lines().any(|l| l.starts_with("  Order:") || l.starts_with("  Return:")), "{}", text);
         assert!(text.contains("More: constraints_for(\"reroute_shipment\"), describe(\"Shipment\"), summary(area=\"Fulfilment\")"), "{}", text);
         // the source names only what it feeds in the area
         assert!(text.contains("  shop_files (csv): Shipment\n"), "{}", text);
-        // Left out counts the area's things only
-        assert!(text.contains("Left out: 1 entity, every field."), "{}", text);
+        // Left out counts the area's things only: its two entities, one action and six rules
+        assert!(text.contains("\n  Carrier: ") && text.contains("Left out: every field."), "{}", text);
+        // in Fulfilment "refund an order" is only in a description ("one parcel for one order"):
+        // no answer about the task, and the area cut to the budget
+        let text = answer(&ont, Some("fulfilment"), Some("refund an order"), Some(300));
+        assert_eq!(text.lines().nth(1).unwrap(), "Nothing here is named for \"refund an order\". This is the whole of Fulfilment, cut to 300 words.", "{}", text);
         // rerouting a parcel matches in Fulfilment, and nothing in Marketing: no match there, and
         // the area cut to the budget
         assert!(answer(&ont, None, Some("reroute a parcel"), Some(200)).contains("  reroute_shipment("));
@@ -1611,13 +1932,106 @@ mod tests {
     #[test]
     fn a_rule_goes_under_the_shown_action_that_runs_it_even_when_it_outscores_the_action() {
         // CT-003 and CT-005 match "supplier" by name; approve_contract, which runs them, is only a
-        // hop from Supplier, so it comes later
+        // hop from Supplier, so it comes later: they go on lines of their own, then move up
         let ont = folder("examples/supply-chain");
-        let text = answer(&ont, None, Some("reorder stock from a supplier"), Some(250));
-        assert_fits(&text, 250, CEIL, "supply chain");
+        let text = answer(&ont, None, Some("reorder stock from a supplier"), Some(600));
+        assert_fits(&text, 600, CEIL, "supply chain");
+        assert!(text.contains("\n  approve_contract("), "{}", text);
         assert!(text.contains("            CT-003 (block) Contract must belong to the named supplier\n"), "{}", text);
-        assert!(!text.contains("\nRules\n"), "{}", text);
+        assert!(text.contains("            CT-004 (warn) Large contracts need a tier-1 supplier\n"), "{}", text);
+        assert!(!text.contains("CT-003 (block, "), "{}", text);
         assert_protected(&ont, &text);
+        // with less room the action is left out, and its rules keep their own lines
+        let text = answer(&ont, None, Some("reorder stock from a supplier"), Some(250));
+        assert!(!text.contains("\n  approve_contract(") && text.contains("  CT-003 (block, approve_contract) "), "{}", text);
+        assert_protected(&ont, &text);
+    }
+
+    #[test]
+    fn a_task_word_nothing_is_named_for_is_said_and_a_description_alone_is_no_answer() {
+        // decision D2: send_message takes Project, which "client" matches; the floor keeps it
+        let ont = folder("packs/personal");
+        let text = answer(&ont, None, Some("email a client"), Some(150));
+        assert_fits(&text, 150, CEIL, "email a client");
+        assert_eq!(text.lines().nth(1).unwrap(), "Nothing here is named for: email", "{}", text);
+        assert!(text.contains("\n  send_message(account: Account, project: Project?)\n    approval: "), "{}", text);
+        assert_protected(&ont, &text);
+        // "send" is only in descriptions ("sending goods back"), "newsletter" nowhere: no answer
+        // about the task, and the short summary
+        let eco = folder("examples/ecommerce");
+        let text = answer(&eco, None, Some("send a newsletter"), Some(300));
+        assert_fits(&text, 300, CEIL, "newsletter");
+        assert_eq!(text.lines().nth(1).unwrap(), "Nothing here is named for \"send a newsletter\". This is the whole space, cut to 300 words.", "{}", text);
+        assert!(!text.contains("  refund_order(") && text.contains("\nActions (approval)\n"), "{}", text);
+        // decision D3: three letters count in names, also-called words and tags only
+        let text = answer(&eco, None, Some("add a new one"), Some(200));
+        assert!(text.lines().nth(1).unwrap().starts_with("Nothing here "), "{}", text);
+        let text = answer(&eco, None, Some("check the SKU"), Some(150));
+        assert!(text.contains("\n  Variant: ") && text.contains("\"SKU\" -> Variant"), "{}", text);
+        assert!(text.contains("describe(\"Variant\")"), "{}", text);
+        let text = answer(&eco, None, Some("process an RMA"), Some(150));
+        assert!(text.contains("\n  Return: ") && text.contains("\"RMA\" -> Return"), "{}", text);
+        // a metric named by an also-called word is what the task asks for (tier 2)
+        let st = folder("packs/stripe");
+        let text = answer(&st, None, Some("what is our MRR"), Some(150));
+        assert_fits(&text, 150, CEIL, "MRR");
+        assert!(text.contains("\nMetrics\n  stripe_mrr "), "{}", text);
+        assert!(text.contains("describe(\"stripe_mrr\")"), "{}", text);
+        // and in a space of one's own: a three-letter word in a description is no match
+        let (d, ont) = space(
+            "new",
+            &[
+                ("ontology.yaml", "name: t\n"),
+                ("types/thing.yaml", "type: Thing\ndescription: A new one we add.\nproperties: { thing_id: { type: string, key: true, description: id } }\n"),
+            ],
+        );
+        let text = answer(&ont, None, Some("add new"), Some(150));
+        assert!(text.lines().nth(1).unwrap().starts_with("Nothing here matches \"add new\""), "{}", text);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_task_answer_says_what_it_leaves_out_of_each_line() {
+        // warnings an action runs that aren't shown are counted with the call
+        let eco = folder("examples/ecommerce");
+        let text = answer(&eco, None, Some("refund an order"), Some(200));
+        assert_fits(&text, 200, CEIL, "refund at 200");
+        assert!(text.contains("\n    +2 warnings: constraints_for(\"refund_order\")\n"), "{}", text);
+        let text = answer(&eco, None, Some("refund an order"), Some(2000));
+        assert!(text.contains("            RT-003 (warn) ") && !text.contains("warnings: constraints_for(\"refund_order\")"), "with room, every warning is shown:\n{}", text);
+        // personal and restricted fields are marked on the entity's line
+        let crm = folder("packs/crm");
+        let text = answer(&crm, None, Some("email a contact"), Some(250));
+        let line = text.lines().find(|l| l.starts_with("  CrmContact: ")).unwrap_or_default();
+        assert!(line.ends_with(" · personal fields"), "{}", text);
+        // a website source says who it is signed in as and how many pages it maps
+        let (d, ont) = space(
+            "site",
+            &[
+                ("ontology.yaml", "name: t\n"),
+                ("sources/social.yaml", "connection: social\nkind: website\ndescription: Our social account.\nurl: https://social.example\naccount: Acme Shop\npages:\n  post: /posts/*\n  reply: /posts/*/replies/*\n"),
+                ("types/post.yaml", "type: Post\ndescription: One post.\nproperties: { post_id: { type: string, key: true, description: id } }\nsource: { connection: social, table: post, key: post_id }\n"),
+            ],
+        );
+        let text = answer(&ont, None, Some("a post"), Some(200));
+        assert!(text.contains("\n  social (website): Post · signed in as Acme Shop · 2 pages\n"), "{}", text);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_echoed_task_has_no_control_or_direction_characters() {
+        let ont = folder("examples/ecommerce");
+        let text = answer(&ont, None, Some("refund\u{202E} an\u{0} order\u{2066}\nnow"), Some(200));
+        let first = text.lines().next().unwrap();
+        assert!(first.contains("for: \"refund an order now\""), "{}", first);
+        assert!(!text.chars().any(|c| (c.is_control() && c != '\n') || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')), "{:?}", text);
+        // a task of nothing but such characters is empty, and refused in words
+        for task in ["", "   ", "\u{202E}\u{200F}", "\u{0}\t"] {
+            match summary(&ont, &Ask { task: Some(task), ..Default::default() }, CEIL) {
+                Some(Err(e)) => assert!(e.starts_with("task is empty"), "{}", e),
+                other => panic!("{:?} was not refused: {:?}", task, other),
+            }
+        }
     }
 
     #[test]
@@ -1655,5 +2069,74 @@ mod tests {
         let text = answer(&ont, None, Some("thing"), Some(100_000));
         assert!(text.len() > CEIL - 2000, "{}", text.len());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The engineer review's worst case (`gen_big.py`): `n` entities in areas of 40, every name
+    /// and description holding "order" and "refund", an action per entity taking three entities,
+    /// three blocking rules per action and one per entity, a glossary word per entity.
+    fn gen_big(tag: &str, n: usize) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lorefile-task-scale-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for sub in ["types", "actions", "constraints", "relationships"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        let words = ["order", "refund", "customer", "payment", "shipment", "invoice", "ticket", "account", "booking", "flight"];
+        let cap = |w: &str| format!("{}{}", w[..1].to_uppercase(), &w[1..]);
+        let nm = |k: usize| format!("{}{}", cap(words[k % 10]), k);
+        std::fs::write(d.join("ontology.yaml"), "name: big\nversion: 0.1.0\nformat: 4\ndescription: A big space for timing.\n").unwrap();
+        let mut terms = String::from("terms:\n");
+        for i in 0..n {
+            let w = words[i % 10];
+            std::fs::write(d.join(format!("types/e{}.yaml", i)), format!("type: {}\ndomain: Area {}\ndescription: The {} number {}, with a refund and an order in its words.\ntags: [{}, order]\nproperties:\n  id: {{ type: string, key: true }}\n  status: string\n  amount: number\n", nm(i), i / 40, w, i, w)).unwrap();
+            if i > 0 {
+                std::fs::write(d.join(format!("relationships/r{}.yaml", i)), format!("relationship: rel_{}\nfrom: {}\nto: {}{}\ncardinality: many-to-one\n", i, nm(i), cap(words[(i / 2) % 10]), i / 2)).unwrap();
+            }
+            std::fs::write(d.join(format!("actions/a{}.yaml", i)), format!("action: refund_{}_{}\ndescription: Refund the {} of an order, number {}.\ninputs:\n  x: {}\n  y: {}\n  z: {}\nrequires_approval_from: Lead {}\ntags: [refund]\n", w, i, w, i, nm(i), nm((i * 7 + 1) % n), nm(0), i)).unwrap();
+            let mut cs = String::from("constraints:\n");
+            for k in 0..3 {
+                cs.push_str(&format!("  - id: R{}-{}\n    name: Refund order rule {} of {}\n    applies_to: refund_{}_{}\n    rule: x.amount >= {}.0\n    severity: block\n    rationale: Refund an order only when it holds.\n", i, k, k, i, w, i, k));
+            }
+            cs.push_str(&format!("  - id: E{}\n    name: Order entity rule {}\n    applies_to: {}\n    rule: amount >= 0.0\n    severity: block\n    rationale: An order amount.\n", i, i, nm(i)));
+            std::fs::write(d.join(format!("constraints/c{}.yaml", i)), cs).unwrap();
+            terms.push_str(&format!("  - term: refund word {}\n    means: {}\n    description: An order refund word.\n", i, nm(i)));
+        }
+        std::fs::write(d.join("glossary.yaml"), terms).unwrap();
+        d
+    }
+
+    /// Run alone, in release: `cargo test --release --no-default-features --bin lorefile
+    /// task::tests::a_task_on_a_large_space -- --ignored --nocapture`. Every call within a second
+    /// (`LOREFILE_BUDGET_FACTOR` scales it, as in tests/scale.rs; a debug build gets 15 times).
+    #[test]
+    #[ignore]
+    fn a_task_on_a_large_space_where_every_name_matches_takes_well_under_a_second() {
+        let n: usize = std::env::var("LOREFILE_TASK_SCALE_N").ok().and_then(|v| v.parse().ok()).unwrap_or(2000);
+        let factor: f64 = std::env::var("LOREFILE_BUDGET_FACTOR").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        let limit = factor * if cfg!(debug_assertions) { 15.0 } else { 1.0 };
+        let d = gen_big("big", n);
+        let ont = Ontology::from_raw(crate::loader::load(&d).unwrap());
+        assert_eq!(ont.types.len(), n);
+        let mut worst = 0.0f64;
+        for (area, task, max) in [
+            (None, None, Some(100)),
+            (None, Some("zzzzqq"), None),
+            (None, Some("refund an order"), Some(100)),
+            (None, Some("refund an order"), None),
+            (None, Some("handle a booking"), Some(300)),
+            (None, Some("Order0"), Some(300)),
+            (None, Some("Ticket46"), Some(300)),
+            (None, Some("amount rule"), Some(300)),
+            (Some("Area 3"), Some("refund"), Some(300)),
+            (None, Some("refund an order"), Some(2000)),
+        ] {
+            let t = std::time::Instant::now();
+            let text = answer(&ont, area, task, max);
+            let secs = t.elapsed().as_secs_f64();
+            println!("{:>7.3}s  {:>5} words  area {:?} task {:?} max {:?}", secs, word_count(&text), area, task, max);
+            assert_fits(&text, max.unwrap_or(DEFAULT_WORDS), CEIL, &format!("{:?} {:?}", task, max));
+            worst = worst.max(secs);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(worst < limit, "the slowest call took {:.2}s, over {:.2}s", worst, limit);
     }
 }
