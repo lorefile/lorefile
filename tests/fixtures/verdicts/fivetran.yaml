@@ -1,0 +1,33 @@
+# Pinned verdicts for packs/fivetran (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: packs/fivetran
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: fivetran/fivetran_check_freshness/pass
+    action: fivetran_check_freshness
+    inputs:
+      - 'connection={"connection_id":"f1","paused":false,"setup_state":"connected","succeeded_at":"2026-12-02T11:00:00Z","sync_frequency":360}'
+    verdict: pass
+    ran: [FT-030, FT-031, FT-032]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: fivetran/fivetran_check_freshness/fail
+    action: fivetran_check_freshness
+    inputs:
+      - 'connection={"connection_id":"f1","paused":true,"setup_state":"connected","succeeded_at":"2026-12-02T11:00:00Z","sync_frequency":360}'
+    verdict: warn
+    ran: [FT-030, FT-031, FT-032]
+    failed: [FT-030]
+    unknown: []
+    skipped: []
+  - pin: fivetran/fivetran_check_freshness/unknown
+    action: fivetran_check_freshness
+    inputs:
+      - 'connection={"connection_id":"f1","paused":false,"setup_state":"connected","succeeded_at":"2026-12-02T11:00:00Z","sync_frequency":"hourly"}'
+    verdict: unknown
+    ran: [FT-030, FT-031, FT-032]
+    failed: []
+    unknown: [FT-032]
+    skipped: []

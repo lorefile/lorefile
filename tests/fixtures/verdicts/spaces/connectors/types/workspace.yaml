@@ -1,0 +1,5 @@
+type: Workspace
+description: A customer's workspace.
+properties:
+  id: { type: string, key: true, description: The id. }
+  locked: { type: boolean, description: Locked by support. }

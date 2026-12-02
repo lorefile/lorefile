@@ -1,0 +1,33 @@
+# Pinned verdicts for examples/ecommerce (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: examples/ecommerce
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: ecommerce/cancel_order/pass
+    action: cancel_order
+    inputs:
+      - 'order={"order_id":"O-9","status":"placed","total_usd":50.0,"is_first_order":true}'
+    verdict: pass
+    ran: [EC-001, EC-003]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: ecommerce/cancel_order/fail
+    action: cancel_order
+    inputs:
+      - 'order={"order_id":"O-9","status":"delivered","total_usd":50.0,"is_first_order":true}'
+    verdict: fail
+    ran: [EC-001, EC-003]
+    failed: [EC-001]
+    unknown: []
+    skipped: []
+  - pin: ecommerce/cancel_order/unknown
+    action: cancel_order
+    inputs:
+      - 'order={"order_id":"O-9","status":"placed","is_first_order":true}'
+    verdict: unknown
+    ran: [EC-001, EC-003]
+    failed: []
+    unknown: [EC-003]
+    skipped: []

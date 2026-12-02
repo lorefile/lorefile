@@ -1,0 +1,23 @@
+# Every announced change to what a check answers (specs/2026-12-02-format-freeze.md, steps 2a and 4e).
+# Lines are only added. A pin in tests/fixtures/verdicts/ whose answer differs from the last release's
+# needs a line here naming it, and each line's sentence must be in the CHANGELOG under its version
+# (from 0.3.5 on, under "### Checks whose answer changes"). `tests/format_guard.rs` checks both.
+#
+# direction: stricter (a pass may become a fail or unknown) or looser (a fail or unknown may become a
+# pass; it needs the owner's yes in the release review). warning: what tells a space it is affected.
+
+[[change]]
+id        = "0.3.4-links"
+since     = "0.3.4"
+direction = "stricter"
+warning   = "W135"
+changelog = "A row's own key is never read as its link."
+pins      = ["connectors/pause_connector/fail"]
+
+[[change]]
+id        = "0.3.4-null-fields"
+since     = "0.3.4"
+direction = "looser"
+warning   = "a note on the check's answer (found at check time only)"
+changelog = "A field a row leaves out now reads as null, in every row."
+pins      = ["orders/refund_order/pass"]

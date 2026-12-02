@@ -537,3 +537,295 @@ fn n6_the_answer_fields_equal_the_checked_in_list() {
     same_as_checked_in("answers.txt", &file, "An MCP answer changed shape. That is allowed before 1.0; regenerate the list so the change shows in review, and say it in the CHANGELOG.");
     let _ = fs::remove_dir_all(&s);
 }
+
+// ---------------- N7: pinned verdicts ----------------
+
+#[derive(serde::Deserialize, Clone)]
+struct PinFile {
+    space: String,
+    now: String,
+    checks: Vec<Pin>,
+}
+
+#[derive(serde::Deserialize, Clone)]
+struct Pin {
+    pin: String,
+    action: String,
+    inputs: Vec<String>,
+    #[serde(flatten)]
+    outcome: Outcome,
+}
+
+/// What a check answered: the verdict and the rules it ran, failed, could not evaluate and skipped.
+#[derive(serde::Deserialize, Clone, PartialEq, Debug, Default)]
+struct Outcome {
+    verdict: String,
+    #[serde(default)]
+    ran: Vec<String>,
+    #[serde(default)]
+    failed: Vec<String>,
+    #[serde(default)]
+    unknown: Vec<String>,
+    #[serde(default)]
+    skipped: Vec<String>,
+}
+
+fn pin_files() -> Vec<(PathBuf, PinFile)> {
+    let dir = root().join("tests/fixtures/verdicts");
+    let mut out: Vec<(PathBuf, PinFile)> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("yaml"))
+        .map(|p| {
+            let f: PinFile = serde_yaml::from_str(&fs::read_to_string(&p).unwrap()).unwrap_or_else(|e| panic!("{}: {}", p.display(), e));
+            (p, f)
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn run_pin(f: &PinFile, p: &Pin) -> Outcome {
+    let out = bin().env("LOREFILE_NOW", &f.now).args(["--json", "check", &p.action]).args(&p.inputs).args(["--no-examples", "--dir"]).arg(root().join(&f.space)).output().unwrap();
+    let j: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}: {}{}", p.pin, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+    let ids = |keep: &dyn Fn(&Json) -> bool| -> Vec<String> {
+        let mut v: Vec<String> = j["results"].as_array().into_iter().flatten().filter(|r| keep(r)).filter_map(|r| r["id"].as_str().map(String::from)).collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    let mut skipped: Vec<String> = j["skipped"].as_array().into_iter().flatten().filter_map(|s| s["id"].as_str().map(String::from)).collect();
+    skipped.sort();
+    Outcome {
+        verdict: j["verdict"].as_str().unwrap_or("?").to_string(),
+        ran: ids(&|_| true),
+        failed: ids(&|r| r["passed"] == false && r["error"].is_null()),
+        unknown: ids(&|r| !r["error"].is_null()),
+        skipped,
+    }
+}
+
+/// A pin file written back with these outcomes (`LOREFILE_BLESS=1`), its header kept.
+fn render_pins(path: &Path, f: &PinFile, outcomes: &[Outcome]) -> String {
+    let text = fs::read_to_string(path).unwrap();
+    let header: String = text.lines().take_while(|l| l.starts_with('#')).map(|l| format!("{}\n", l)).collect();
+    let list = |v: &[String]| format!("[{}]", v.join(", "));
+    let mut out = format!("{}space: {}\nnow: \"{}\"\nchecks:\n", header, f.space, f.now);
+    for (p, o) in f.checks.iter().zip(outcomes) {
+        out.push_str(&format!("  - pin: {}\n    action: {}\n    inputs:\n", p.pin, p.action));
+        for i in &p.inputs {
+            out.push_str(&format!("      - '{}'\n", i.replace('\'', "''")));
+        }
+        out.push_str(&format!("    verdict: {}\n    ran: {}\n    failed: {}\n    unknown: {}\n    skipped: {}\n", o.verdict, list(&o.ran), list(&o.failed), list(&o.unknown), list(&o.skipped)));
+    }
+    out
+}
+
+#[test]
+fn n7_every_pinned_verdict_holds() {
+    let bless = std::env::var("LOREFILE_BLESS").map(|v| v == "1").unwrap_or(false);
+    let mut changed: Vec<String> = Vec::new();
+    for (path, f) in pin_files() {
+        let outcomes: Vec<Outcome> = f.checks.iter().map(|p| run_pin(&f, p)).collect();
+        for (p, o) in f.checks.iter().zip(&outcomes) {
+            if &p.outcome != o {
+                changed.push(format!("  {}: pinned {:?}\n  {}  answers {:?}", p.pin, p.outcome, " ".repeat(p.pin.len()), o));
+            }
+        }
+        if bless {
+            fs::write(&path, render_pins(&path, &f, &outcomes)).unwrap();
+        }
+    }
+    assert!(
+        bless || changed.is_empty(),
+        "\n\nA check answers differently from its pin:\n\n{}\n\nA fix that changes a verdict ships with its five things (specs/2026-12-02-format-freeze.md, step 2a):\nwrite the new answer into the pin (LOREFILE_BLESS=1), and add a [[change]] naming the pin to stability/verdict-changes.toml.\n",
+        changed.join("\n")
+    );
+}
+
+#[test]
+fn n7_every_example_and_pack_has_a_pass_a_fail_and_an_unknown_pinned() {
+    let files = pin_files();
+    let verdicts = |space: &str| -> std::collections::BTreeSet<String> {
+        files.iter().filter(|(_, f)| f.space == space).flat_map(|(_, f)| f.checks.iter().map(|p| if p.outcome.verdict == "warn" { "fail".to_string() } else { p.outcome.verdict.clone() })).collect()
+    };
+    for top in ["examples", "packs"] {
+        for e in fs::read_dir(root().join(top)).unwrap() {
+            let p = e.unwrap().path();
+            if !p.join("ontology.yaml").is_file() {
+                continue;
+            }
+            let space = format!("{}/{}", top, p.file_name().unwrap().to_string_lossy());
+            if space == "packs/personal" {
+                continue;
+            }
+            let mut have = verdicts(&space);
+            // the agency starter's settings rules need a client's params: its pass and unknown run on a client space made from it
+            if space == "packs/agency-client-starter" {
+                have.extend(verdicts("tests/fixtures/verdicts/spaces/agency-client"));
+            }
+            for want in ["pass", "fail", "unknown"] {
+                assert!(have.contains(want), "{} has no pinned check that answers {} (tests/fixtures/verdicts/)", space, want);
+            }
+        }
+    }
+}
+
+/// One `[[change]]` of stability/verdict-changes.toml.
+#[derive(Debug, Default, Clone)]
+struct Change {
+    id: String,
+    since: String,
+    direction: String,
+    changelog: String,
+    pins: Vec<String>,
+}
+
+/// The `[[change]]` tables of the file: `key = "text"` and `key = ["a", "b"]`, nothing else.
+fn changes(text: &str) -> Vec<Change> {
+    let mut out: Vec<Change> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if line == "[[change]]" {
+            out.push(Change::default());
+            continue;
+        }
+        let (k, v) = line.split_once('=').unwrap_or_else(|| panic!("not `key = value`: {}", line));
+        let v = v.trim();
+        let text = || v.trim_matches('"').to_string();
+        let c = out.last_mut().unwrap_or_else(|| panic!("a key before any [[change]]: {}", line));
+        match k.trim() {
+            "id" => c.id = text(),
+            "since" => c.since = text(),
+            "direction" => c.direction = text(),
+            "changelog" => c.changelog = text(),
+            "pins" => c.pins = v.trim_matches(|x| x == '[' || x == ']').split(',').map(|p| p.trim().trim_matches('"').to_string()).filter(|p| !p.is_empty()).collect(),
+            "warning" => {}
+            other => panic!("verdict-changes.toml: unknown key `{}`", other),
+        }
+    }
+    out
+}
+
+fn version_key(v: &str) -> Vec<u64> {
+    v.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.parse().unwrap()).collect()
+}
+
+/// What is wrong between the pins at the last release (`old`, with its version), the pins now, the
+/// announced changes and the CHANGELOG: a pin that moved with no line naming it, a line naming no
+/// pin, and a line whose sentence the CHANGELOG doesn't carry under its version.
+fn problems(old: &std::collections::BTreeMap<String, Outcome>, released: &str, now: &std::collections::BTreeMap<String, Outcome>, changes: &[Change], changelog: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (pin, was) in old {
+        let Some(is) = now.get(pin) else { continue };
+        if was != is && !changes.iter().any(|c| c.pins.contains(pin) && version_key(&c.since) > version_key(released)) {
+            out.push(format!("{} answers {:?} where {} answered {:?}, and no [[change]] since {} names it", pin, is.verdict, released, was.verdict, released));
+        }
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for c in changes {
+        if !ids.insert(c.id.clone()) {
+            out.push(format!("two changes are called {}", c.id));
+        }
+        if c.direction != "stricter" && c.direction != "looser" {
+            out.push(format!("{}: direction is stricter or looser, not `{}`", c.id, c.direction));
+        }
+        for p in &c.pins {
+            if !now.contains_key(p) {
+                out.push(format!("{} names pin {}, which no file in tests/fixtures/verdicts/ has", c.id, p));
+            }
+        }
+        if c.pins.is_empty() {
+            out.push(format!("{} names no pin", c.id));
+        }
+        // the version's own section of the CHANGELOG
+        let head = format!("\n## {} ", c.since);
+        let Some(at) = changelog.find(&head).or_else(|| changelog.find(&format!("\n## {}\n", c.since))) else {
+            out.push(format!("{}: the CHANGELOG has no section for {}", c.id, c.since));
+            continue;
+        };
+        let rest = &changelog[at + 1..];
+        let section = &rest[..rest[3..].find("\n## ").map(|i| i + 3).unwrap_or(rest.len())];
+        // from 0.3.5 on, under the fixed heading
+        let place = if version_key(&c.since) > version_key("0.3.4") {
+            match section.find("### Checks whose answer changes") {
+                Some(i) => {
+                    let s = &section[i + 4..];
+                    &s[..s.find("\n### ").unwrap_or(s.len())]
+                }
+                None => {
+                    out.push(format!("{}: the CHANGELOG's {} section has no \"### Checks whose answer changes\"", c.id, c.since));
+                    continue;
+                }
+            }
+        } else {
+            section
+        };
+        if !place.contains(&c.changelog) {
+            out.push(format!("{}: the CHANGELOG's {} section does not say \"{}\"", c.id, c.since, c.changelog));
+        }
+    }
+    out
+}
+
+fn pinned_now() -> std::collections::BTreeMap<String, Outcome> {
+    pin_files().into_iter().flat_map(|(_, f)| f.checks.into_iter().map(|p| (p.pin, p.outcome))).collect()
+}
+
+/// The pins as the newest release tag has them, when git and the tags are here.
+fn pinned_at_release() -> (String, std::collections::BTreeMap<String, Outcome>) {
+    let tags = Command::new("git").arg("-C").arg(root()).args(["tag", "--list", "v*", "--sort=-v:refname"]).output();
+    let Some(tag) = tags.ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).and_then(|t| t.lines().find(|l| l[1..].split('.').count() == 3 && l[1..].chars().all(|c| c.is_ascii_digit() || c == '.')).map(String::from)) else {
+        return ("0.0.0".into(), Default::default());
+    };
+    let mut old = std::collections::BTreeMap::new();
+    let listed = Command::new("git").arg("-C").arg(root()).args(["ls-tree", "--name-only", &tag, "tests/fixtures/verdicts/"]).output().unwrap();
+    for file in String::from_utf8_lossy(&listed.stdout).lines().filter(|f| f.ends_with(".yaml")) {
+        let shown = Command::new("git").arg("-C").arg(root()).args(["show", &format!("{}:{}", tag, file)]).output().unwrap();
+        if let Ok(f) = serde_yaml::from_slice::<PinFile>(&shown.stdout) {
+            old.extend(f.checks.into_iter().map(|p| (p.pin, p.outcome)));
+        }
+    }
+    (tag[1..].to_string(), old)
+}
+
+#[test]
+fn n7_a_pin_that_moved_since_the_release_has_its_line_and_its_changelog_sentence() {
+    let (released, old) = pinned_at_release();
+    let lines = changes(&fs::read_to_string(root().join("stability/verdict-changes.toml")).unwrap());
+    assert!(lines.iter().any(|c| c.id == "0.3.4-links") && lines.iter().any(|c| c.id == "0.3.4-null-fields"), "{:?}", lines);
+    let found = problems(&old, &released, &pinned_now(), &lines, &fs::read_to_string(root().join("CHANGELOG.md")).unwrap());
+    assert!(found.is_empty(), "\n{}\n", found.join("\n"));
+}
+
+#[test]
+fn n7_a_changed_pin_without_its_line_or_its_sentence_fails() {
+    // on copies of the three files in a temp folder
+    let s = scratch("n7-copies");
+    fs::copy(root().join("stability/verdict-changes.toml"), s.join("verdict-changes.toml")).unwrap();
+    fs::copy(root().join("CHANGELOG.md"), s.join("CHANGELOG.md")).unwrap();
+    let old = pinned_now();
+    let mut now = old.clone();
+    now.get_mut("ecommerce/cancel_order/pass").unwrap().verdict = "fail".into();
+    let read = |f: &str| fs::read_to_string(s.join(f)).unwrap();
+
+    let found = problems(&old, "0.3.5", &now, &changes(&read("verdict-changes.toml")), &read("CHANGELOG.md"));
+    assert!(found.iter().any(|p| p.contains("ecommerce/cancel_order/pass") && p.contains("no [[change]]")), "{:?}", found);
+
+    let mut toml = read("verdict-changes.toml");
+    toml.push_str("\n[[change]]\nid        = \"9.9.9-cancel\"\nsince     = \"9.9.9\"\ndirection = \"stricter\"\nwarning   = \"W156\"\nchangelog = \"A delivered order no longer cancels.\"\npins      = [\"ecommerce/cancel_order/pass\"]\n");
+    fs::write(s.join("verdict-changes.toml"), &toml).unwrap();
+    let found = problems(&old, "0.3.5", &now, &changes(&read("verdict-changes.toml")), &read("CHANGELOG.md"));
+    assert_eq!(found.len(), 1, "{:?}", found);
+    assert!(found[0].contains("9.9.9-cancel") && found[0].contains("no section"), "{:?}", found);
+
+    let log = read("CHANGELOG.md").replacen("# Changelog\n", "# Changelog\n\n## 9.9.9 (unreleased)\n\n### Upgrading\n\n- Something.\n", 1);
+    fs::write(s.join("CHANGELOG.md"), &log).unwrap();
+    let found = problems(&old, "0.3.5", &now, &changes(&read("verdict-changes.toml")), &read("CHANGELOG.md"));
+    assert!(found.len() == 1 && found[0].contains("Checks whose answer changes"), "{:?}", found);
+
+    let log = read("CHANGELOG.md").replacen("- Something.\n", "- Something.\n\n### Checks whose answer changes\n\n- **A delivered order no longer cancels.** Stricter.\n", 1);
+    fs::write(s.join("CHANGELOG.md"), &log).unwrap();
+    let found = problems(&old, "0.3.5", &now, &changes(&read("verdict-changes.toml")), &read("CHANGELOG.md"));
+    assert!(found.is_empty(), "{:?}", found);
+    let _ = fs::remove_dir_all(&s);
+}

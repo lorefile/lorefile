@@ -1,0 +1,36 @@
+# Pinned verdicts for packs/google-sheets (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: packs/google-sheets
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: google-sheets/sheets_read_tab/pass
+    action: sheets_read_tab
+    inputs:
+      - 'spreadsheet={"spreadsheet_id":"sh1","locale":"en_US"}'
+      - 'tab={"tab_id":"t1","spreadsheet_id":"sh1","title":"Leads","header_row":1,"key_column":"A","has_merged_cells":false}'
+    verdict: pass
+    ran: [GS-001, GS-002, GS-003, GS-004, GS-010]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: google-sheets/sheets_read_tab/fail
+    action: sheets_read_tab
+    inputs:
+      - 'spreadsheet={"spreadsheet_id":"sh1","locale":"en_US"}'
+      - 'tab={"tab_id":"t1","spreadsheet_id":"other","title":"Leads","header_row":1,"key_column":"A","has_merged_cells":false}'
+    verdict: fail
+    ran: [GS-001, GS-002, GS-003, GS-004, GS-010]
+    failed: [GS-010]
+    unknown: []
+    skipped: []
+  - pin: google-sheets/sheets_read_tab/unknown
+    action: sheets_read_tab
+    inputs:
+      - 'spreadsheet={"spreadsheet_id":"sh1","locale":"en_US"}'
+      - 'tab={"tab_id":"t1","spreadsheet_id":"sh1","title":"Leads","header_row":"first","key_column":"A","has_merged_cells":false}'
+    verdict: unknown
+    ran: [GS-001, GS-002, GS-003, GS-004, GS-010]
+    failed: []
+    unknown: [GS-001]
+    skipped: []

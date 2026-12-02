@@ -1,0 +1,36 @@
+# Pinned verdicts for tests/fixtures/verdicts/spaces/agency-client (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: tests/fixtures/verdicts/spaces/agency-client
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: agency-client/client_prepare_model_input/pass
+    action: client_prepare_model_input
+    inputs:
+      - 'settings={"settings_id":"client","promo_calendar_received_on":"2026-11-01","excluded_tags_decided_by":"Client CFO"}'
+      - 'channel={"channel_id":"paid_social","decided_by":"Client CMO","decided_in":"kickoff","in_model":true}'
+    verdict: pass
+    ran: [ACS-001, ACS-002, ACS-003, ACS-020, ACS-021, ACS-022]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: agency-client/client_prepare_model_input/fail
+    action: client_prepare_model_input
+    inputs:
+      - 'settings={"settings_id":"client","promo_calendar_received_on":"2026-11-01","excluded_tags_decided_by":"Client CFO"}'
+      - 'channel={"channel_id":"paid_social","decided_by":"","decided_in":"kickoff","in_model":true}'
+    verdict: fail
+    ran: [ACS-001, ACS-002, ACS-003, ACS-020, ACS-021, ACS-022]
+    failed: [ACS-020]
+    unknown: []
+    skipped: []
+  - pin: agency-client/client_report_incremental_profit/unknown
+    action: client_report_incremental_profit
+    inputs:
+      - 'settings={"settings_id":"client","promo_calendar_received_on":"2026-11-01","excluded_tags_decided_by":"Client CFO","margin_signed_off_by":"Client CFO"}'
+      - 'read={"read_id":"r1","source_kind":"forward_tested_model","basis":"modelled","forward_test_weeks":"six","margin_used":null}'
+    verdict: unknown
+    ran: [ACS-001, ACS-002, ACS-003, ACS-010, ACS-011, ACS-012, ACS-013, ACS-014, ACS-015]
+    failed: []
+    unknown: [ACS-013]
+    skipped: []

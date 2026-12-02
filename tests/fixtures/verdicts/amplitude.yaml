@@ -1,0 +1,33 @@
+# Pinned verdicts for packs/amplitude (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: packs/amplitude
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: amplitude/amplitude_quote_count/pass
+    action: amplitude_quote_count
+    inputs:
+      - 'query={"query_id":"q1","unit_kind":"user","excludes_internal":true,"timestamp_used":"event_time","events_included":["purchase"],"day_zone":"UTC","project_time_zone":"UTC"}'
+    verdict: pass
+    ran: [AMP-010, AMP-011, AMP-012, AMP-013, AMP-014]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: amplitude/amplitude_quote_count/fail
+    action: amplitude_quote_count
+    inputs:
+      - 'query={"query_id":"q1","unit_kind":"user","excludes_internal":false,"timestamp_used":"event_time","events_included":["purchase"],"day_zone":"UTC","project_time_zone":"UTC"}'
+    verdict: warn
+    ran: [AMP-010, AMP-011, AMP-012, AMP-013, AMP-014]
+    failed: [AMP-011]
+    unknown: []
+    skipped: []
+  - pin: amplitude/amplitude_quote_count/unknown
+    action: amplitude_quote_count
+    inputs:
+      - 'query={"query_id":"q1","unit_kind":"user","excludes_internal":true,"timestamp_used":"event_time","events_included":5,"day_zone":"UTC","project_time_zone":"UTC"}'
+    verdict: unknown
+    ran: [AMP-010, AMP-011, AMP-012, AMP-013, AMP-014]
+    failed: []
+    unknown: [AMP-014]
+    skipped: []

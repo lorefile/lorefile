@@ -1,0 +1,33 @@
+# Pinned verdicts for packs/gcp-billing-export (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: packs/gcp-billing-export
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: gcp-billing-export/gcp_quote_cost_share/pass
+    action: gcp_quote_cost_share
+    inputs:
+      - 'share={"share_id":"s1","rule_agreed_by":"Finance","driver_month":"202611","invoice_month":"202611","driver":"vcpu_hours","pricing_model":"on_demand","driver_total":10.0,"share_pct":0.5,"excludes_script_parents":true}'
+    verdict: pass
+    ran: [GCP-020, GCP-021, GCP-022, GCP-023, GCP-024, GCP-025, GCP-026]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: gcp-billing-export/gcp_quote_cost_share/fail
+    action: gcp_quote_cost_share
+    inputs:
+      - 'share={"share_id":"s1","rule_agreed_by":"","driver_month":"202611","invoice_month":"202611","driver":"vcpu_hours","pricing_model":"on_demand","driver_total":10.0,"share_pct":0.5,"excludes_script_parents":true}'
+    verdict: fail
+    ran: [GCP-020, GCP-021, GCP-022, GCP-023, GCP-024, GCP-025, GCP-026]
+    failed: [GCP-020]
+    unknown: []
+    skipped: []
+  - pin: gcp-billing-export/gcp_quote_cost_share/unknown
+    action: gcp_quote_cost_share
+    inputs:
+      - 'share={"share_id":"s1","rule_agreed_by":"Finance","driver_month":"202611","invoice_month":"202611","driver":"vcpu_hours","pricing_model":"on_demand","share_pct":0.5,"excludes_script_parents":true}'
+    verdict: unknown
+    ran: [GCP-020, GCP-021, GCP-022, GCP-023, GCP-024, GCP-025, GCP-026]
+    failed: []
+    unknown: [GCP-023]
+    skipped: []

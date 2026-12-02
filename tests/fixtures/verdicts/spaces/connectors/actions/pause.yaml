@@ -1,0 +1,3 @@
+action: pause_connector
+description: Pause a connector.
+inputs: { workspace: Workspace, connector: Connector }

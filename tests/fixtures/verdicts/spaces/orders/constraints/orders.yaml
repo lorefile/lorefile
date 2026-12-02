@@ -1,0 +1,3 @@
+constraints:
+  - { id: OR-001, name: No refund on hold, applies_to: Order, rule: manual_hold != true, severity: block, rationale: Fraud review first. }
+  - { id: OR-002, name: Paid, applies_to: Order, rule: status == "paid", severity: block, rationale: Nothing to refund. }

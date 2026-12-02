@@ -1,0 +1,33 @@
+# Pinned verdicts for examples/supply-chain (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: examples/supply-chain
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: supply-chain/qualify_supplier/pass
+    action: qualify_supplier
+    inputs:
+      - 'supplier={"supplier_id":"S-9","name":"Acme Parts","status":"active","tier":2,"on_time_rate":0.95,"lead_time_days":12,"annual_spend_usd":1000.0}'
+    verdict: pass
+    ran: [QS-001, QS-002, SC-042, SC-044, SC-051, SC-061]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: supply-chain/qualify_supplier/fail
+    action: qualify_supplier
+    inputs:
+      - 'supplier={"supplier_id":"S-9","name":"Acme Parts","status":"suspended","tier":2,"on_time_rate":0.95,"lead_time_days":12,"annual_spend_usd":1000.0}'
+    verdict: fail
+    ran: [QS-001, QS-002, SC-042, SC-044, SC-051, SC-061]
+    failed: [QS-002]
+    unknown: []
+    skipped: []
+  - pin: supply-chain/qualify_supplier/unknown
+    action: qualify_supplier
+    inputs:
+      - 'supplier={"supplier_id":"S-9","name":"Acme Parts","status":"active","tier":2,"lead_time_days":12,"annual_spend_usd":1000.0}'
+    verdict: unknown
+    ran: [QS-001, QS-002, SC-042, SC-044, SC-051, SC-061]
+    failed: []
+    unknown: [QS-001]
+    skipped: []

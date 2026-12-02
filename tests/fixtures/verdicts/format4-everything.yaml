@@ -1,0 +1,36 @@
+# Pinned verdicts for tests/fixtures/format4-everything (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: tests/fixtures/format4-everything
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: format4-everything/start_project/pass
+    action: start_project
+    inputs:
+      - 'project={"project_id":"P-9","client_id":"C-1","kind":"fixed","name":"Poster","budget":1000.0,"hours":4,"starts_on":"2026-11-01","ends_on":"2026-11-20"}'
+      - 'person={"person_id":"PE-9","name":"Grace"}'
+    verdict: pass
+    ran: [PR-001, PR-002]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: format4-everything/start_project/fail
+    action: start_project
+    inputs:
+      - 'project={"project_id":"P-9","client_id":"C-1","kind":"fixed","name":"Poster","budget":1000.0,"hours":4,"starts_on":"2026-11-01","ends_on":"2026-10-01"}'
+      - 'person={"person_id":"PE-9","name":"Grace"}'
+    verdict: fail
+    ran: [PR-001, PR-002]
+    failed: [PR-001]
+    unknown: []
+    skipped: []
+  - pin: format4-everything/start_project/unknown
+    action: start_project
+    inputs:
+      - 'project={"project_id":"P-9","client_id":"C-1","kind":"fixed","name":"Poster","budget":1000.0,"hours":"four","starts_on":"2026-11-01","ends_on":"2026-11-20"}'
+      - 'person={"person_id":"PE-9","name":"Grace"}'
+    verdict: unknown
+    ran: [PR-001, PR-002]
+    failed: []
+    unknown: [PR-002]
+    skipped: []

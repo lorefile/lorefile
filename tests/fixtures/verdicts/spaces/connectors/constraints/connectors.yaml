@@ -1,0 +1,2 @@
+constraints:
+  - { id: CN-001, name: No pausing in a locked workspace, applies_to: Connector.for_workspace, rule: workspace.locked != true, severity: block, rationale: Support has the workspace. }

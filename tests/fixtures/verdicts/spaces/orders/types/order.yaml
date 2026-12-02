@@ -1,0 +1,9 @@
+type: Order
+description: An order.
+properties:
+  order_id: { type: string, key: true, description: The id. }
+  status: { type: string, description: Paid or not. }
+  manual_hold: { type: boolean, description: Added later by the fraud team. }
+instances:
+  - { order_id: O-1, status: paid }
+  - { order_id: O-2, status: paid, manual_hold: true }
