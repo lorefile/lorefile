@@ -1,0 +1,16 @@
+function: archive_project
+description: Archive a project's files in the tracker.
+inputs: { project: string }
+runs:
+  kind: mcp
+  server: studio-tracker
+  tool: archive
+  args: { id: "{{project}}" }
+  steps:
+    - { tool: archive, server: studio-tracker, args: { id: "{{project}}" }, description: Archive the files. }
+    - { tool: close, description: Close it. }
+writes_back:
+  - { entity: Project }
+  - { entity: Person }
+auth: session_only
+owner: Operations

@@ -1,0 +1,11 @@
+actions:
+  - action: start_project
+    description: Open a project for a client.
+    inputs: { project: Project, person: Person }
+    effects:
+      - create: { relationship: staffs, from: person, to: project }
+    does: archive_project
+  - action: log_hours
+    description: Record a day's hours.
+    inputs: { hours: DailyHours }
+    does: { function: record_hours, with: { day: "{{hours.day}}" } }

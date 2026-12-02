@@ -1,0 +1,3 @@
+project_id,client_id,kind,name,notes_text,budget,starts_on,ends_on,delivery_scheduled_at,delivery_actual_at,hours
+P-1,C-1,retainer,Brand refresh,,12000,2026-10-01,2026-12-20,2026-12-15T10:00:00Z,,40
+P-2,C-2,fixed,Website,,30000,2026-11-01,,2026-12-01T10:00:00Z,,10
