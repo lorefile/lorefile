@@ -27,5 +27,5 @@ id        = "0.3.5-divisor"
 since     = "0.3.5"
 direction = "stricter"
 warning   = "E035"
-changelog = "A conversion that divides by a number that is no finite number above 0 reads the field as null."
-pins      = ["divisor/refund_payment/unknown"]
+changelog = "A rule that names a field whose conversion divides by a number that is no finite number above 0 answers unknown."
+pins      = ["divisor/refund_payment/unknown", "divisor/charge_fee/unknown"]
