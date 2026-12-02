@@ -361,7 +361,40 @@ fn set_approval_changes_only_the_approval_line_and_keeps_the_comments() {
     // one action of two in a file: the other action's lines and comments stay
     let (before, after) = planned(&mut a, "archive_draft", "Owner", "actions/multi.yaml");
     assert_eq!(changed_lines(&before, &after), (vec!["    requires_approval_from: Editor   # one".to_string()], vec!["    requires_approval_from: Owner   # one".to_string()]), "{}", after);
+    // a folded approver (`>` over two lines) becomes one line, and nothing else moves (re-check P2)
+    let (before, after) = planned(&mut a, "delete_draft", "Store manager", "actions/multi.yaml");
+    assert_eq!(changed_lines(&before, &after), (vec!["    requires_approval_from: >".to_string(), "      Editor,".to_string(), "      then Owner".to_string()], vec!["    requires_approval_from: Store manager".to_string()]), "{}", after);
     // a value that isn't words is refused, never read as nobody
     let (text, error) = a.call("propose_patch", json!({ "op": "set_approval", "action": "send_newsletter", "requires_approval_from": ["a", "b"] }));
     assert!(error && text.contains("written as words"), "{}", text);
+}
+
+#[test]
+fn a_learned_set_approval_accepted_on_the_page_changes_one_line_and_adds_its_decision() {
+    // re-check P2: the run's claim carries a decision, and recording it must not rewrite the action
+    let d = layout("learned-approval");
+    let before = fs::read_to_string(d.join("actions/send_newsletter.yaml")).unwrap();
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let call = json!({
+        "run_name": "approval run", "run_at": "2026-11-28",
+        "steps": [{ "n": 3, "action": "send_newsletter", "result": "Refused: the store manager approves sends now" }],
+        "claims": [{ "op": "set_approval", "action": "send_newsletter", "requires_approval_from": "Store manager", "evidence_step": 3 }],
+        "answers": { "by": "Sam", "confirmed": [1] }
+    });
+    let j = json_of(&a.tool("learn_run", call));
+    let id = j["queued"].as_str().unwrap_or_else(|| panic!("{}", j)).to_string();
+    drop(a);
+    let _srv = serve(&d, 7669);
+    let (status, rv) = http(7669, "GET", &format!("/api/proposals/{}/review", id), "");
+    assert_eq!(status, 200, "{}", rv);
+    let (status, ok) = http(7669, "POST", "/api/proposals/accept", &json!({ "id": id, "by": "Priya", "seen": rv["fingerprint"] }).to_string());
+    assert_eq!(status, 200, "{}", ok);
+    let after = fs::read_to_string(d.join("actions/send_newsletter.yaml")).unwrap();
+    let (removed, added) = changed_lines(&before, &after);
+    assert_eq!(removed, vec![r#"requires_approval_from:   "Editor"   # was: Owner"#.to_string()], "{}", after);
+    assert_eq!(added.first().map(|s| s.as_str()), Some("requires_approval_from: Store manager   # was: Owner"), "{}", after);
+    assert!(added[1..].iter().all(|l| l.starts_with("decided:") || l.starts_with("- ") || l.starts_with("  ")), "only the decision is added: {:?}", added);
+    for kept in ["# who may send, and when", "# the approver changed in March", "draft:   Draft     # the one being sent", "side_effects: Mail goes out.   # cannot be undone", "tags: [ mail,   weekly ]", "description: >"] {
+        assert!(after.contains(kept), "{} was lost:\n{}", kept, after);
+    }
 }

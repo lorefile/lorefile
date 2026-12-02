@@ -756,6 +756,44 @@ fn item_block(text: &str, list: &str, id_key: &str, id: &str) -> Option<(usize, 
     None
 }
 
+/// The item's text with the lines that continue its `field:` value (a block scalar's, or a plain
+/// value written over several lines) taken out, so `set_line` can write it as one line. Unchanged
+/// when the field is on one line or can't be found as text.
+fn without_continuation(text: &str, list: &str, id_key: &str, id: &str, fld: &str) -> String {
+    let Some((first, end, key)) = item_block(text, list, id_key, id) else { return text.to_string() };
+    let lines: Vec<&str> = text.lines().collect();
+    let head = format!("{}:", fld);
+    let Some(at) = (first..end).find(|i| {
+        let t = lines[*i].trim_start();
+        (lines[*i].len() - t.len() == key && t.starts_with(&head)) || (*i == first && key >= 2 && t.strip_prefix("- ").is_some_and(|r| r.starts_with(&head)))
+    }) else {
+        return text.to_string();
+    };
+    // the value's own lines: more indented than the key, up to the next line of content that isn't
+    let mut stop = at + 1;
+    while stop < end {
+        let l = lines[stop];
+        if !l.trim().is_empty() && l.len() - l.trim_start().len() <= key {
+            break;
+        }
+        stop += 1;
+    }
+    // trailing blank lines belong to what follows
+    while stop > at + 1 && lines[stop - 1].trim().is_empty() {
+        stop -= 1;
+    }
+    if stop == at + 1 {
+        return text.to_string();
+    }
+    let mut out: Vec<&str> = lines[..at + 1].to_vec();
+    out.extend_from_slice(&lines[stop..]);
+    let mut t = out.join("\n");
+    if text.ends_with('\n') {
+        t.push('\n');
+    }
+    t
+}
+
 /// The item's text with its `field:` line set to `value` (or removed when empty), keeping every
 /// other line and comment. A new line goes after the item's id line when `after_id`, else after
 /// its last line of content. `None` when the item can't be found as block text.
@@ -1533,6 +1571,48 @@ fn push_decisions(m: &mut Mapping, ds: &[Decision]) -> Result<(), String> {
     Ok(())
 }
 
+/// Decisions recorded on one item by adding lines, never by writing the item again: a `decided:`
+/// block after the item's last line, every other line and comment kept (0.3.6 re-check, P2: a run's
+/// `set_approval` claim kept its one-line edit, then lost the file's layout to its decision). The
+/// result must read back exactly as writing the item again would; otherwise that is used.
+fn record_lines(text: &str, file: &str, list: &str, id_key: &str, id: &str, ds: &[Decision]) -> Result<String, String> {
+    let whole = edit_item(text, file, list, id_key, id, |m| push_decisions(m, ds))?;
+    let appended = (|| -> Option<String> {
+        let (first, end, key) = item_block(text, list, id_key, id)?;
+        let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+        // an item that already has a `decided:` list is left to the mapping
+        let has = lines[first..end].iter().enumerate().any(|(i, l)| {
+            let t = l.trim_start();
+            (l.len() - t.len() == key && t.starts_with("decided:")) || (i == 0 && t.strip_prefix("- ").is_some_and(|r| r.starts_with("decided:")))
+        });
+        if has {
+            return None;
+        }
+        let list_yaml: Vec<Yaml> = ds.iter().map(|d| serde_yaml::to_value(d).ok()).collect::<Option<Vec<_>>>()?;
+        let mut m = Mapping::new();
+        m.insert(key_of("decided"), Yaml::Sequence(list_yaml));
+        let block = serde_yaml::to_string(&Yaml::Mapping(m)).ok()?;
+        let last = (first..end).rev().find(|i| !lines[*i].trim().is_empty() && !lines[*i].trim_start().starts_with('#')).unwrap_or(first);
+        for (n, l) in block.lines().enumerate() {
+            lines.insert(last + 1 + n, format!("{}{}", " ".repeat(key), l));
+        }
+        let mut out = lines.join("\n");
+        if text.ends_with('\n') || !out.ends_with('\n') {
+            out.push('\n');
+        }
+        Some(out)
+    })();
+    let same = |a: &str, b: &str| serde_yaml::from_str::<Yaml>(a).ok().is_some_and(|x| serde_yaml::from_str::<Yaml>(b).ok() == Some(x));
+    Ok(match appended {
+        Some(t) if same(&t, &whole) => t,
+        _ => whole,
+    })
+}
+
+fn key_of(s: &str) -> Yaml {
+    key(s)
+}
+
 /// A file's text with decisions recorded on one target in it; only that item's lines are
 /// written again.
 fn record_in_text(text: &str, file: &str, target: &Target, ds: &[Decision]) -> Result<String, String> {
@@ -1546,12 +1626,12 @@ fn record_in_text(text: &str, file: &str, target: &Target, ds: &[Decision]) -> R
                 push_decisions(v, ds)
             }
         }),
-        Target::Guardrail(id) => edit_item(text, file, "constraints", "id", id, |m| push_decisions(m, ds)),
-        Target::Word(term) => edit_item(text, file, "terms", "term", term, |m| push_decisions(m, ds)),
-        Target::Action(name) => edit_item(text, file, "actions", "action", name, |m| push_decisions(m, ds)),
-        Target::Function(name) => edit_item(text, file, "functions", "function", name, |m| push_decisions(m, ds)),
-        Target::Source(conn) => edit_item(text, file, "sources", "connection", conn, |m| push_decisions(m, ds)),
-        Target::Entity(name) => entity_item(name, &mut |m| push_decisions(m, ds)),
+        Target::Guardrail(id) => record_lines(text, file, "constraints", "id", id, ds),
+        Target::Word(term) => record_lines(text, file, "terms", "term", term, ds),
+        Target::Action(name) => record_lines(text, file, "actions", "action", name, ds),
+        Target::Function(name) => record_lines(text, file, "functions", "function", name, ds),
+        Target::Source(conn) => record_lines(text, file, "sources", "connection", conn, ds),
+        Target::Entity(name) => record_lines(text, file, "types", "type", name, ds),
         Target::Field(name, fld) => entity_item(name, &mut |m| {
             let props = m.get_mut(key("properties")).and_then(|p| p.as_mapping_mut()).ok_or_else(|| format!("{} has no fields of its own", name))?;
             let entry = props.get_mut(key(fld)).ok_or_else(|| format!("{} has no field `{}` of its own", name, fld))?;
@@ -2938,7 +3018,9 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             // the one line, as set_owner writes an owner: every other line and comment of the file stays
             // as written (0.3.6 review, M4); the whole item is written again only when the line can't be
             // placed as text, or the edited text would not read back as the change
-            let text = ws.read(&a.file)?;
+            // a folded or literal approver (`>` / `|`, or a plain value over several lines) is one line after
+            // the edit: its continuation lines go first (0.3.6 re-check, P2)
+            let text = without_continuation(&ws.read(&a.file)?, "actions", "action", &a.name, "requires_approval_from");
             let one_line = set_line(&text, "actions", "action", &a.name, "requires_approval_from", &given, false).filter(|t| {
                 let mut doc: Yaml = match serde_yaml::from_str(t) { Ok(d) => d, Err(_) => return false };
                 find_item(&mut doc, "actions", "action", &a.name).map(|m| m.get(key("requires_approval_from")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string()) == Some(given.clone())
