@@ -2,16 +2,18 @@ types:
   - type: Person
     description: >
       You and the people you work with. Names and roles only: contact details
-      stay in your address book, which a source can point at. You are the row
+      stay in your address book, which a source can point at. Name and working
+      hours are internal, not personal, so the agents that work for you can
+      read them; they are still in your files and their history. You are the row
       `me`; clients and collaborators are rows too, so a project can say whose
       it is.
     domain: Me
     properties:
       person_id:     { type: string, key: true, description: "Short and lower case: me, jo-acme" }
-      name:          { type: string, description: "As agents should say it" }
+      name:          { type: string, sensitivity: internal, description: "As agents should say it" }
       role:          { type: enum, values: [me, client, collaborator, other] }
       time_zone:     { type: string, description: "An IANA zone, like Europe/London" }
-      working_hours: { type: string, description: "In words: weekdays 9 to 5, no calls on Fridays" }
+      working_hours: { type: string, sensitivity: internal, description: "In words: weekdays 9 to 5, no calls on Fridays. Never health or private details" }
     # The one row that ships. Add the people you work with beside it.
     instances:
       - person_id: me

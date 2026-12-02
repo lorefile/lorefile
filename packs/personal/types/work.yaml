@@ -28,7 +28,7 @@ types:
       account_id: { type: string, key: true, description: "Short and lower case: work-mail, personal-mail" }
       name:       { type: string, description: "What you call it" }
       service:    { type: string, description: "The service: a mail provider, an invoicing tool, a social site" }
-      shown_as:   { type: string, description: "The name the service shows when you are signed in" }
+      shown_as:   { type: string, sensitivity: internal, description: "The name the service shows when you are signed in" }
       used_for:   { type: string, description: "In words: client mail, invoices, the newsletter" }
       project_id: { type: string, description: "The Project it is for; empty when you use it for everything" }
     relationships:

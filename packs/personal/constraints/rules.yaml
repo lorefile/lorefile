@@ -58,3 +58,15 @@ constraints:
       thank-you, an old question); say so to the person before it goes out.
     owner: "{{owner}}"
     tags: [messages, projects]
+
+  - id: PER-006
+    name: An invoice goes out from the project's own account
+    applies_to: send_invoice
+    rule: account.project_id == null || account.project_id == "" || account.project_id == project.project_id
+    severity: block
+    rationale: >
+      An account kept for one project invoices for that project only, so an
+      invoice never goes out under another project's name. An account with no
+      project is for everything.
+    owner: "{{owner}}"
+    tags: [accounts, money]
