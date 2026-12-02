@@ -4,7 +4,6 @@
 //! This module reads them into a site, matches an address against the pages' patterns (`*` is one
 //! path segment, `**` any number), drops an address's query before anything else, and says what
 //! is not shaped right (W158). Lorefile never opens, reads or signs in to a site.
-#![allow(dead_code)]
 
 use crate::ontology::Ontology;
 use crate::schema::SourceDef;
@@ -252,7 +251,8 @@ fn segs_match(pat: &[String], addr: &[String]) -> bool {
 
 /// Whether `pattern` (as written in `pages:`) covers `address` on `site`. The host is compared
 /// without case, the path with it; the scheme, the query, the fragment and a trailing `/` are
-/// ignored.
+/// ignored. (`url_answer` ranks every page at once; the tests read the glob rules through this.)
+#[cfg(test)]
 pub fn covers(site: &Site, pattern: &str, address: &str) -> bool {
     let a = parts(&clean_address(address));
     pattern_parts(site, pattern).is_some_and(|p| p.host == a.host && segs_match(&p.segs, &a.segs))
@@ -283,7 +283,9 @@ fn ranked<'a>(sites: &'a [Site], address: &str) -> Vec<((usize, bool), &'a Site,
 }
 
 /// Every (site, page) covering the address, best first: the longer fixed start wins, a tie goes
-/// to the one written first (and, across sources, the source written first).
+/// to the one written first (and, across sources, the source written first). The tests' view of
+/// `ranked`, which `url_answer` uses.
+#[cfg(test)]
 pub fn lookup<'a>(sites: &'a [Site], address: &str) -> Vec<(&'a Site, &'a Page)> {
     ranked(sites, address).into_iter().map(|(_, s, p)| (s, p)).collect()
 }
@@ -778,11 +780,6 @@ pub fn notes_refusal(notes: &Json) -> Option<String> {
     }
 }
 
-/// A setting a website source is never given: one named like a session.
-pub fn setting_refusal(key: &str) -> Option<String> {
-    is_session_setting(key).then(|| format!("`{}` is named like a session (a cookie, a session or a one-time code); Lorefile never holds a login: leave it out, and let the person sign in with their own browser", key.trim()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1082,10 +1079,10 @@ source: { connection: social, table: posts, key: post_id }
         assert!(pages_refusal(&json!(["/acme/posts/*"])).unwrap().starts_with("`pages` is a map"));
         assert!(pages_refusal(&json!({ "posts": "/acme/posts/*", "inbox": "inbox" })).unwrap().starts_with("page `inbox`: the pattern is neither"));
         for k in ["cookie", "Cookies", "session_id", "OTP", "totp", "recovery_code", "pin", "auth-cookie", "login_session"] {
-            assert!(setting_refusal(k).is_some(), "{}", k);
+            assert!(is_session_setting(k), "{}", k);
         }
         for k in ["url", "account", "session_timeout", "pinned", "shipping"] {
-            assert_eq!(setting_refusal(k), None, "{}", k);
+            assert!(!is_session_setting(k), "{}", k);
         }
     }
 

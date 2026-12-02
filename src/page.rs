@@ -543,6 +543,10 @@ fn source_extra(ont: &Ontology, data: &crate::data::DataLayer, s: &crate::schema
     if let Some(rc) = crate::sources::first_recipe(ont, s) {
         r["recipe"] = rc;
     }
+    // a website (0.3.6, #10): the Site block above "What it holds"
+    if let Some(site) = crate::site::read(s) {
+        r["site"] = crate::site::describe_block(ont, &site);
+    }
     // the rows a person can look at: the source's own when it is read here, else a sample's
     let readable = crate::sources::readable_kind(&s.kind);
     let pick = holds.iter().filter(|h| h["entity"].is_string()).find(|h| {

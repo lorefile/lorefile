@@ -4226,7 +4226,7 @@ function holdsLine(h, conn){
 // what a source holds, how much of it a person reviewed, how an agent reads it, and the rows to look at
 function srcDetail(s){
   const c = s.connection, k = skey(c), n = s.holds_count || 0, hs = s.holds || [], rv = s.reviewed || {};
-  let h = '';
+  let h = s.site ? siteBlock(s.site) : '';
   if (n) {
     const tools = hs.length && hs.every(x => x.tool && !x.table);
     h += `<div class="src-holds"><div class="small"><b>Holds ${grouped(n)}</b>${s.holds_words ? ': ' + esc(s.holds_words) : ''} <span class="hint">· ${tools ? 'tool → entity · key · grade' : 'table → entity · key · grade'}</span></div><div id="srch-${k}">${hs.map(x => holdsLine(x, c)).join('')}</div>${n > hs.length ? `<div class="row"><button class="small" onclick="srcHolds(${jq(c)},'all')">Show all ${grouped(n)}</button></div>` : ''}</div>`;
@@ -4242,6 +4242,18 @@ function srcDetail(s){
     h += `<div class="row small"><span>${what}</span><button class="small" onclick="srcLook(${jq(c)},${jq(p.entity)})">Preview</button>${p.sql ? `<button class="small" onclick="openSql(${jq(p.sql)})">Open in Data &amp; SQL</button>` : ''}</div>`;
   }
   return h + `<div class="src-pv" id="srcpv-${k}"></div>`;
+}
+// a website source (0.3.6): its address, the account agents check before acting, each page with what is
+// bound to it, and its notes. Lorefile never opens the site and holds no login for it.
+function siteBlock(st){
+  const ent = (n) => n.startsWith('metric ') ? `<button type="button" class="lnk" onclick="openHit('metric',${jq(n.slice(7))})">${esc(n)}</button>` : `<button type="button" class="lnk" onclick="go('entities',${jq(n)})">${esc(n)}</button>`;
+  const row = (label, body) => `<div class="src-h"><span class="hint">${esc(label)}</span><span>${body}</span></div>`;
+  let h = row('Site', `<span class="mono">${esc(st.url || 'no address yet')}</span>`);
+  h += row('Signed in', st.signed_in_as ? `${esc(st.signed_in_as)} <span class="hint">agents check this name before acting</span>` : '<span class="hint">no account named: agents ask which one to use</span>');
+  h += (st.pages || []).map((p, i) => row(i ? '' : 'Pages', `<span class="mono">${esc(p.name)}</span> <span class="mono hint">${esc(p.pattern)}</span> ${(p.holds || []).length ? p.holds.map(ent).join(', ') : '<span class="hint">(no entity)</span>'}`)).join('');
+  if (st.notes_hidden) h += row('Notes', '<span class="hint">Not shown: one looks like it holds a secret. Take it out of the file.</span>');
+  else h += (st.notes || []).map((t, i) => row(i ? '' : 'Notes', `– ${esc(t)}`)).join('');
+  return `<div class="src-holds">${h}<div class="hint">${esc(st.words || 'Lorefile never opens this site and holds no login for it.')}</div></div>`;
 }
 // "Show all" or "Show the unreviewed": every line of what it holds, from describe (the same as MCP's)
 async function srcHolds(conn, which){

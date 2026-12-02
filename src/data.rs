@@ -423,6 +423,12 @@ fn agent_recipe_plain(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
     if crate::learn::is_from_user(&kind) {
         return json!({ "how": "file", "connection": b.connection, "table": b.table, "key": key, "words": crate::learn::hint(&t.name, &b.table) });
     }
+    // a website (0.3.6, #10): open the page with the agent's own browser tool, signed in as the account
+    if let Some(site) = src.and_then(crate::site::read) {
+        let mut rc = crate::site::where_is_fields(&site, &b.table, None)["recipe"].clone();
+        rc["key"] = json!(key);
+        return rc;
+    }
     let at = format!("{}.{}", b.connection, b.table);
     let keyed = if key.is_empty() { String::new() } else { format!(" (key {})", key) };
     if SQL_KINDS.contains(&kind.as_str()) {
@@ -1109,6 +1115,15 @@ impl<'a> DataLayer<'a> {
 
     /// For an entity whose rows come from a person's file (`kind: from_user`), the sentence that
     /// says so; `None` for anything else.
+    /// Where a type's rows are when they are on a website (0.3.6, #10): `instances` says so
+    /// instead of "0 rows".
+    pub fn website_hint(&self, type_name: &str) -> Option<String> {
+        let t = self.ont.type_(type_name)?;
+        let b = t.source.as_ref()?;
+        let site = self.ont.sources.get(&b.connection).and_then(crate::site::read)?;
+        Some(crate::site::instances_hint(&t.name, &site, b.table.trim()))
+    }
+
     pub fn user_file_hint(&self, type_name: &str) -> Option<String> {
         let t = self.ont.type_(type_name)?;
         let (src, b) = self.binding_of(t)?;
@@ -1343,6 +1358,16 @@ impl<'a> DataLayer<'a> {
                         let params = serde_json::to_string(&b.params).unwrap_or_else(|_| "{}".into());
                         j["hint"] = json!(format!("Call tool `{}` on the `{}` MCP server with params {}; that server returns the rows, this ontology says what they mean.", b.tool, server, params));
                         j["recipe"] = agent_recipe(self.ont, t, b);
+                    } else if let Some(site) = crate::site::read(s) {
+                        // a website (0.3.6, #10): which page to open, signed in as whom, and its notes;
+                        // no settings block: the answer says all an agent needs, and Lorefile never opens it
+                        let filter = (!b.filter.is_empty()).then(|| filter_words(&b.filter));
+                        if let Some(o) = crate::site::where_is_fields(&site, &b.table, filter.as_deref()).as_object() {
+                            for (k, v) in o {
+                                j[k.as_str()] = v.clone();
+                            }
+                        }
+                        j["hint"] = j["recipe"]["words"].clone();
                     } else {
                         // the same words the page's "How an agent reads this" shows
                         let recipe = agent_recipe(self.ont, t, b);
