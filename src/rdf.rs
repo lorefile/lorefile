@@ -2997,8 +2997,8 @@ pub fn import_into(file: &Path, into: &Path, opts: &ImportOptions) -> Result<Wri
         Ok((ont, rep))
     };
     let before: HashSet<(String, String)> = if exists { compile(&Overrides::new())?.1.errors().iter().map(|d| (d.code.to_string(), d.message.clone())).collect() } else { HashSet::new() };
-    let ov: Overrides = files.iter().map(|(p, t)| (p.clone(), Some(t.clone()))).collect();
-    let result = compile(&ov);
+    // compiled, and `ontology.yaml` given the format the space needs (the one helper every save uses)
+    let result = crate::edit::compile_import(&root, &mut files);
     if !exists {
         let _ = std::fs::remove_dir_all(&scratch);
     }

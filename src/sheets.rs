@@ -18,7 +18,6 @@
 //! never connects to the database.
 
 use crate::edit;
-use crate::loader::Overrides;
 use crate::ontology::{snake, Ontology};
 use crate::schema::AREA_SEP;
 use crate::validate;
@@ -2193,24 +2192,8 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
             if !domains.is_empty() {
                 m.insert("domains".into(), Json::Array(domains.iter().map(|(t, d)| domain_json(t, d)).collect()));
             }
-            // the format the files need, so an older Lorefile refuses the space in words
-            let mut need = cx.files.iter().map(|(f, t)| edit::format_needed(f, t)).max().unwrap_or(1);
-            if people_text.is_some() {
-                need = need.max(2);
-            }
-            let probe = to_yaml(&Json::Object(m.clone()), "")?;
-            need = need.max(edit::format_needed("ontology.yaml", &probe));
-            if need >= 2 {
-                let mut with = Map::new();
-                for (k, v) in m {
-                    let after_version = k == "version";
-                    with.insert(k, v);
-                    if after_version {
-                        with.insert("format".into(), json!(need));
-                    }
-                }
-                m = with;
-            }
+            // no `format:` yet: the import compiles the space and writes the number it needs
+            // (`edit::compile_save`), so an older Lorefile refuses the space in words
             Some(to_yaml(&Json::Object(m), "")?)
         }
         Some(o) => {
@@ -2425,13 +2408,8 @@ fn write_new(book: &Book, into: &Path, opts: &Options, space_name: &str) -> Resu
         std::fs::create_dir_all(&scratch)?;
         scratch.clone()
     };
-    let compile = |files: &[(String, String)]| -> Result<(Ontology, validate::Report)> {
-        let ov: Overrides = files.iter().map(|(p, t)| (p.clone(), Some(t.clone()))).collect();
-        let ont = Ontology::from_raw(crate::loader::load_with(&root, &ov)?);
-        let rep = validate::validate(&ont);
-        Ok((ont, rep))
-    };
-    let first = compile(&plan.files);
+    // compiled, and `ontology.yaml` given the format the space needs (the one helper every save uses)
+    let first = crate::edit::compile_import(&root, &mut plan.files);
     let (ont, rep) = match first {
         Ok(x) => x,
         Err(e) => {
