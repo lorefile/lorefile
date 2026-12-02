@@ -3,3 +3,19 @@ constraints:
   - { id: PA-002, name: No negative amounts, applies_to: Payment, rule: payment.amount == null || payment.amount >= 0.0, severity: block, rationale: A negative payment is a mistake upstream. }
   - { id: PA-003, name: A payment has an id, applies_to: Payment, rule: payment.payment_id != "", severity: block, rationale: The provider always sends one. }
   - { id: FE-001, name: Small fees only, applies_to: Fee, rule: fee.amount < 1000.0, severity: block, rationale: A large fee needs finance. }
+  # a `sql:` that reads another entity's view: in 0.3.4 both failed on these rows (the fee read
+  # unconverted as 500000, the payment as -500000); since 0.3.5 both answer unknown
+  - id: RF-001
+    name: No refund against a large fee
+    applies_to: Refund
+    rule: 'true'
+    sql: "select f.fee_id from Fee f where f.fee_id = {{refund.fee_id}} and f.amount > 1000"
+    severity: block
+    rationale: Finance looks at those.
+  - id: RF-002
+    name: No refund of a negative payment
+    applies_to: Refund
+    rule: 'true'
+    sql: "select p.payment_id from Payment p where p.payment_id = {{refund.payment_id}} and p.amount < 0"
+    severity: block
+    rationale: Something upstream is wrong.

@@ -1128,7 +1128,7 @@ fn binding_checks(ont: &Ontology, r: &mut Report) {
                 }
                 match c {
                     Convert::Word(w) if !CONVERT_WORDS.contains(&w.as_str()) => r.err_on("E035", &t.file, ("entity", &t.name), format!("{}: {} converts `{}` by `{}`; Lorefile knows {} and `{{ divide_by: n }}`", t.name, which, f, w, CONVERT_WORDS.join(", "))),
-                    Convert::Divide { divide_by } if !Convert::divisor_ok(*divide_by) => r.err_on("E035", &t.file, ("entity", &t.name), format!("{}: {} divides `{}` by {}; a divisor is a finite number above 0, and until it is, `{}` reads as null and every rule that names it answers unknown", t.name, which, f, divide_by, f)),
+                    Convert::Divide { divide_by } if !Convert::divisor_ok(*divide_by) => r.err_on("E035", &t.file, ("entity", &t.name), format!("{}: {} divides `{}` by {}; a divisor is a finite number above 0, and until it is, `{}` reads as null, and every rule that names it, and every `sql:` that reads it or {}'s rows, answers unknown", t.name, which, f, divide_by, f, t.name)),
                     _ => {}
                 }
             }

@@ -427,7 +427,7 @@ fn n1_a_rule_that_names_a_field_whose_conversion_is_refused_answers_unknown_what
     for by in ["-1", "0", ".inf", ".nan"] {
         let dir = scratch("n1");
         refused(&dir, by);
-        assert!(coded(&dir, "E035").iter().any(|m| m.contains("every rule that names it answers unknown")), "{}: {:?}", by, diags(&dir));
+        assert!(coded(&dir, "E035").iter().any(|m| m.contains("every rule that names it, and every `sql:` that reads it")), "{}: {:?}", by, diags(&dir));
         let o = run(&dir, &["--json", "check", "refund_payment", "payment=P1"]);
         let j: Json = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", said(&o)));
         assert_eq!(j["verdict"], "unknown", "divide_by {}: {}", by, j);
@@ -575,5 +575,52 @@ fn a_bundle_that_raises_the_format_says_so_and_an_empty_manifest_is_left_alone()
     assert!(!r[0].1 && r[0].0.contains("\"written\": true"), "{:?}", r);
     assert_eq!(fs::read_to_string(dir.join("ontology.yaml")).unwrap(), "");
     assert!(!coded(&dir, "W118").is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A space where a check binds only a Payment, and a guardrail's `sql:` reads the Fee view, whose
+/// `cost` converts by dividing by `by` (the re-check's R1), or reads the Payment's own `amount`
+/// without spelling it (`columns('am.*')`).
+fn cross_view(dir: &Path, by: &str, payment_by: &str, sql: &str) {
+    write(
+        dir,
+        &[
+            ("ontology.yaml", "name: cross\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/pay.yaml", "connection: pay\nkind: csv\npath: data\ndescription: Export.\n"),
+            ("data/fees.csv", "fee_id,cost,payment_id\nF1,500000,P1\n"),
+            ("data/payments.csv", "payment_id,amount\nP1,500000\n"),
+            ("actions/a.yaml", "action: refund\ndescription: Refund.\ninputs: { payment: Payment }\n"),
+        ],
+    );
+    write(dir, &[("types/fee.yaml", &format!("type: Fee\ndescription: A fee.\nsource: {{ connection: pay, table: fees, key: fee_id, convert: {{ cost: {{ divide_by: {} }} }} }}\nproperties:\n  fee_id: {{ type: string, key: true, description: Id. }}\n  cost: {{ type: number, description: Pounds. }}\n  payment_id: {{ type: string, description: Its payment. }}\n", by))]);
+    write(dir, &[("types/payment.yaml", &format!("type: Payment\ndescription: Money.\nsource: {{ connection: pay, table: payments, key: payment_id, convert: {{ amount: {{ divide_by: {} }} }} }}\nproperties:\n  payment_id: {{ type: string, key: true, description: Id. }}\n  amount: {{ type: number, description: Pounds. }}\n", payment_by))]);
+    write(dir, &[("constraints/p.yaml", &format!("constraints:\n  - id: PA-010\n    name: Checked in SQL\n    applies_to: Payment\n    rule: 'true'\n    severity: block\n    rationale: Finance.\n    sql: \"{}\"\n", sql))]);
+}
+
+#[test]
+fn n1_a_sql_that_reads_another_entitys_refused_field_answers_unknown_too() {
+    for (by, payment_by, sql, said) in [
+        // 0.3.4: the fee read -500000, so the query found it and the check was blocked
+        ("-1", "100", "select f.fee_id from Fee f where f.payment_id = {{payment.payment_id}} and f.cost < 0", "Fee's binding divides it by -1"),
+        // 0.3.4: the fee read unconverted, 500000, so `cost > 1000` found it
+        ("0", "100", "select f.fee_id from Fee f where f.payment_id = {{payment.payment_id}} and f.cost > 1000", "Fee's binding divides it by 0"),
+        // the payment's own amount, reached without its name: the view is enough
+        ("100", "0", "select x.payment_id from (select payment_id, columns('am.*') as v from Payment) x where x.payment_id = {{payment.payment_id}} and x.v > 1000", "Payment's binding divides it by 0"),
+    ] {
+        let dir = scratch("n1-sql");
+        cross_view(&dir, by, payment_by, sql);
+        let o = run(&dir, &["--json", "check", "refund", "payment=P1"]);
+        let j: Json = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", said_of(&o)));
+        assert_eq!(j["verdict"], "unknown", "{}: {}", sql, j);
+        let err = j["results"][0]["error"].as_str().unwrap_or("");
+        assert!(err.contains("can't be read") && err.contains(said), "{}: {}", sql, j);
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // the same query over a fee whose divisor Lorefile reads answers as before
+    let dir = scratch("n1-sql-ok");
+    cross_view(&dir, "100", "100", "select f.fee_id from Fee f where f.payment_id = {{payment.payment_id}} and f.cost > 1000");
+    let o = run(&dir, &["--json", "check", "refund", "payment=P1"]);
+    let j: Json = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(j["verdict"], "fail", "5000 is over 1000: {}", j);
     let _ = fs::remove_dir_all(&dir);
 }

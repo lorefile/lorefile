@@ -1793,34 +1793,47 @@ fn with_rows(ont: &Ontology, data: &DataLayer, e: &cel::IdedExpr, vars: &mut Ind
     }
 }
 
-/// A field this evaluation's rows can't be read for: a binding (of an entity the rule binds, or one
-/// it inherits from) converts it by dividing by a number that is no finite number above 0, which
-/// `validate` refuses (E035) and the rows read as null. When the rule or its `sql:` names the field,
-/// why it can't be evaluated; it answers unknown whatever it says, since a null could let it pass
-/// (0.3.5). Named means the field's name as a word anywhere in the text: a name another entity also
-/// has is enough, which errs towards unknown.
+/// A field this evaluation can't read: a binding converts it by dividing by a number that is no
+/// finite number above 0, which `validate` refuses (E035) and the rows read as null. Why the rule
+/// can't be evaluated, when it reads one: it answers unknown whatever it says, since a null could
+/// let it pass (0.3.5).
+///
+/// The rule reads one when its text names the field (as a word) on an entity the evaluation binds
+/// or one that entity inherits from. Its `sql:` reads one when the query names any entity's
+/// refused field, or the view of any entity that has one: SQL can read every entity's rows, and a
+/// query can reach a column without spelling it (`columns('am.*')`). Both err towards unknown.
 fn refused_read(ont: &Ontology, rule: &str, sql: Option<&str>, types: &HashMap<String, String>) -> Option<String> {
-    let names = |text: &str, field: &str| -> bool {
-        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        let (low, f) = (text.to_ascii_lowercase(), field.to_ascii_lowercase());
-        low.match_indices(&f).any(|(i, _)| !low[..i].chars().next_back().map(word).unwrap_or(false) && !low[i + f.len()..].chars().next().map(word).unwrap_or(false))
+    let names = |text: &str, word: &str| -> bool {
+        let w = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let (low, f) = (text.to_ascii_lowercase(), word.to_ascii_lowercase());
+        low.match_indices(&f).any(|(i, _)| !low[..i].chars().next_back().map(w).unwrap_or(false) && !low[i + f.len()..].chars().next().map(w).unwrap_or(false))
     };
-    let mut entities: Vec<String> = types.values().flat_map(|t| ont.self_and_ancestors(t)).collect();
-    entities.sort();
-    entities.dedup();
-    for name in entities {
-        let Some(t) = ont.type_(&name) else { continue };
-        for b in [t.source.as_ref(), t.sample.as_ref()].into_iter().flatten() {
-            for (field, conv) in &b.convert {
-                let Convert::Divide { divide_by } = conv else { continue };
-                if Convert::divisor_ok(*divide_by) || !(names(rule, field) || sql.map(|q| names(q, field)).unwrap_or(false)) {
-                    continue;
-                }
-                return Some(format!("`{}` can't be read: {}'s binding divides it by {}, which Lorefile refuses (E035; a divisor is a finite number above 0), so this rule can't say whether it holds", field, t.name, divide_by));
-            }
-        }
+    // every entity's refused conversions: (entity, field, divisor)
+    let refused: Vec<(&TypeDef, &String, f64)> = ont
+        .types
+        .values()
+        .flat_map(|t| [t.source.as_ref(), t.sample.as_ref()].into_iter().flatten().flat_map(move |b| b.convert.iter().map(move |(f, c)| (t, f, c))))
+        .filter_map(|(t, f, c)| match c {
+            Convert::Divide { divide_by } if !Convert::divisor_ok(*divide_by) => Some((t, f, *divide_by)),
+            _ => None,
+        })
+        .collect();
+    if refused.is_empty() {
+        return None;
     }
-    None
+    let why = |t: &TypeDef, f: &str, by: f64| format!("`{}` can't be read: {}'s binding divides it by {}, which Lorefile refuses (E035; a divisor is a finite number above 0), so this rule can't say whether it holds", f, t.name, by);
+    let bound: Vec<String> = types.values().flat_map(|t| ont.self_and_ancestors(t)).collect();
+    if let Some((t, f, by)) = refused.iter().find(|(t, f, _)| bound.iter().any(|b| b == &t.name) && names(rule, f)) {
+        return Some(why(t, f, *by));
+    }
+    let q = sql?;
+    // the view the query reads first (its field named, then not), then a field named on its own
+    let hit = refused
+        .iter()
+        .find(|(t, f, _)| names(q, &t.name) && names(q, f))
+        .or_else(|| refused.iter().find(|(t, _, _)| names(q, &t.name)))
+        .or_else(|| refused.iter().find(|(_, f, _)| names(q, f)));
+    hit.map(|(t, f, by)| why(t, f, *by))
 }
 
 /// The values of masked fields (personal, restricted; format 4) in the rows an evaluation binds,

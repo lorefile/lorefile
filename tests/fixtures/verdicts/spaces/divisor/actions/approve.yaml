@@ -1,0 +1,3 @@
+action: approve_refund
+description: Approve a refund a customer asked for.
+inputs: { refund: Refund }

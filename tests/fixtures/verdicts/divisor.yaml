@@ -24,3 +24,13 @@ checks:
     unknown: [FE-001]
     skipped: []
     waived: []
+  - pin: divisor/approve_refund/unknown
+    action: approve_refund
+    inputs:
+      - 'refund=R-1'
+    verdict: unknown
+    ran: [RF-001, RF-002]
+    failed: []
+    unknown: [RF-001, RF-002]
+    skipped: []
+    waived: []
