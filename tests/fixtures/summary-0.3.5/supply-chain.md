@@ -67,7 +67,3 @@ Owners: Quality team (6 guardrails, 1 entity), Planning team (3 guardrails), Leg
 - "BOM" means **Assembly**
 - "PO" means **PurchaseOrder**
 - "resourcing" means **switch_supplier**
-
-
-
-History: kept by the repository at /Users/vinaykarode/Documents/code/stella-ontology/.claude/worktrees/0-3-6-agent-features-67f736, outside the ontology; accepted changes stay uncommitted unless the server runs with --commit-edits.

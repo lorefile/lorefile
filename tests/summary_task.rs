@@ -40,6 +40,37 @@ fn folders() -> Vec<PathBuf> {
     out
 }
 
+/// A summary without its "History: kept by the repository at <folder>" line, and without trailing space.
+fn without_history(text: &str) -> String {
+    text.lines().filter(|l| !l.starts_with("History: ")).collect::<Vec<_>>().join("\n").trim_end().to_string()
+}
+
+#[test]
+fn no_fixture_or_doc_holds_a_machine_path() {
+    // a test fixture or a doc that names a folder on one machine fails everywhere else (0.3.6 re-check, C1)
+    let mut found = Vec::new();
+    let mut todo = vec![root().join("tests/fixtures"), root().join("docs")];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if let Ok(t) = std::fs::read_to_string(&p) {
+                if ["/Users/", "/private/tmp", "/var/folders/", "/home/runner"].iter().any(|m| t.contains(m)) {
+                    found.push(p.display().to_string());
+                }
+            }
+        }
+    }
+    for f in ["README.md", "CHANGELOG.md", "STABILITY.md"] {
+        let t = std::fs::read_to_string(root().join(f)).unwrap();
+        if ["/Users/", "/private/tmp", "/var/folders/"].iter().any(|m| t.contains(m)) {
+            found.push(f.to_string());
+        }
+    }
+    assert!(found.is_empty(), "a machine's path in: {:?}", found);
+}
+
 #[test]
 fn with_no_new_argument_the_summary_is_what_it_was() {
     // the same text as Lorefile 0.3.5 gave (saved from its binary in tests/fixtures/summary-0.3.5),
@@ -48,8 +79,9 @@ fn with_no_new_argument_the_summary_is_what_it_was() {
         let dir = root().join("examples").join(name);
         let mut a = Agent::start(&dir);
         let plain = a.summary(json!({}));
+        // the History line names this checkout's folder, which differs on every machine: compared without it
         let was = std::fs::read_to_string(root().join("tests/fixtures/summary-0.3.5").join(format!("{}.md", name))).unwrap();
-        assert_eq!(plain, was, "{}: the plain summary is not 0.3.5's", name);
+        assert_eq!(without_history(&plain), without_history(&was), "{}: the plain summary is not 0.3.5's", name);
         assert_eq!(plain, a.summary(json!({ "task": null, "max_words": null })), "{}", name);
         let r = a.rpc("resources/read", json!({ "uri": "ontology://summary" }));
         let res = r["result"]["contents"][0]["text"].as_str().unwrap_or("").to_string();
