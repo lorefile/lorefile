@@ -8,6 +8,7 @@ use serde_yaml::Value as Yaml;
 
 /// `ontology.yaml` — the manifest at the root of the folder.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub name: String,
@@ -44,6 +45,7 @@ pub struct Manifest {
     /// Values `{{name}}` takes in this space's files and in the ones it uses (format 4). A base
     /// declares one as `{ description, values, default }`; a space using it fills it with a value.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Param>"))]
     pub params: IndexMap<String, Yaml>,
     /// The used definitions this space overrides on purpose, each with the fingerprint of the
     /// base's version it was written against (format 4): `validate` says when the base changes
@@ -55,6 +57,7 @@ pub struct Manifest {
 /// One override a space records: what it overrides and the base version it read (`base:`, the
 /// fingerprint `validate` gives).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OverrideNote {
     pub kind: String,
@@ -64,6 +67,7 @@ pub struct OverrideNote {
 
 /// One base a space uses: a shipped `pack:` or a `space:` beside it, and a prefix for its names.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct UseSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,12 +83,20 @@ pub struct UseSpec {
 /// The newest file format this binary reads.
 pub const FORMAT: u32 = 4;
 
+/// The file format each major version reads and writes (format freeze spec, step 2): 0.x, from
+/// 0.3.4 on, is format 4; 1.x is format 5. `FORMAT` is this table's entry for the major version in
+/// Cargo.toml (a test says so), so the format can only move with the major.
+#[cfg_attr(not(test), allow(dead_code))] // read by the format guard (`surface::format_follows_the_major`)
+pub const FORMAT_OF_MAJOR: [(u64, u32); 2] = [(0, 4), (1, 5)];
+
 /// What separates an area from its sub-area in a path: `Airside / Stands`.
 pub const AREA_SEP: &str = " / ";
 
 /// One name or several: `extends: Sale`, or the mistake `extends: [A, B]`, which the
 /// compiler refuses in words instead of a parse error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(inline))]
 #[serde(untagged)]
 pub enum OneOrMany<T> {
     // a list first: tried the other way round, a YAML value would swallow the whole list as "one"
@@ -102,6 +114,7 @@ impl<T: Clone> OneOrMany<T> {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Domain {
     pub name: String,
@@ -129,6 +142,7 @@ pub struct Domain {
 /// An area inside an area. It has a name and words; its colour is its area's, and its entities
 /// say where they are in their own `domain:` (readiness spec, decisions 6 and 9).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SubArea {
     pub name: String,
@@ -188,6 +202,8 @@ pub struct Person {
 /// A property can be written long-form (`{type: string, key: true}`) or as a
 /// bare type name shorthand (`name: string`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(inline))]
 #[serde(untagged)]
 pub enum PropertySpec {
     Short(String),
@@ -207,6 +223,7 @@ impl PropertySpec {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Property {
     /// string | integer | number | boolean | date | datetime | enum | json
@@ -220,6 +237,7 @@ pub struct Property {
     pub description: String,
     /// Allowed values when `type: enum`.
     #[serde(default)]
+    #[cfg_attr(test, schemars(with = "Vec<crate::surface::shape::Plain>"))]
     pub values: Vec<Yaml>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
@@ -241,6 +259,7 @@ fn default_string() -> String {
 
 /// A relationship declared inline inside a type: `supplies: {to: Part, …}`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RelationshipInline {
     pub to: String,
@@ -270,6 +289,7 @@ pub struct RelationshipInline {
 
 /// A relationship declared in its own file under `relationships/`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RelationshipStandalone {
     #[serde(rename = "relationship")]
@@ -303,6 +323,7 @@ pub struct RelationshipStandalone {
 /// Where the rows for a type live. Phase 1 reads `csv` connections; every
 /// other kind is declared so agents can find the data with their own tools.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TypeSource {
     pub connection: String,
@@ -312,6 +333,7 @@ pub struct TypeSource {
     /// The key column, or several for a composite key (format 4): `key: [date, location]`,
     /// kept as `date, location`.
     #[serde(default, deserialize_with = "key_columns")]
+    #[cfg_attr(test, schemars(with = "OneOrMany<String>"))]
     pub key: String,
     /// property name → column name. Missing entries default to the same name.
     #[serde(default)]
@@ -320,6 +342,7 @@ pub struct TypeSource {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tool: String,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Any>"))]
     pub params: IndexMap<String, Yaml>,
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -327,6 +350,7 @@ pub struct TypeSource {
     /// Only the rows that match (format 4): a column, or a path inside a JSON column
     /// (`metadata.type`), → one value or a list, all to match. The table holds other rows too.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, OneOrMany<crate::surface::shape::Plain>>"))]
     pub filter: IndexMap<String, OneOrMany<Yaml>>,
     /// How a column's value becomes the field's (format 4): `cents` (divided by 100),
     /// `unix_seconds` or `unix_millis` (a time), or `{ divide_by: 1000 }`. Field → conversion.
@@ -339,6 +363,8 @@ pub const CONVERT_WORDS: [&str; 3] = ["cents", "unix_seconds", "unix_millis"];
 
 /// One field's conversion (format 4): a word (`cents`, `unix_seconds`, `unix_millis`) or a divisor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(inline))]
 #[serde(untagged)]
 pub enum Convert {
     Word(String),
@@ -389,6 +415,7 @@ impl TypeSource {
 /// Another binding of an entity's rows (format 4): a copy elsewhere (`authority: copy`, how far
 /// behind it is) that analysts read, while `source:` stays the record and wins when they disagree.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CopyBinding {
     pub connection: String,
@@ -401,13 +428,16 @@ pub struct CopyBinding {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tool: String,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Any>"))]
     pub params: IndexMap<String, Yaml>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, OneOrMany<crate::surface::shape::Plain>>"))]
     pub filter: IndexMap<String, OneOrMany<Yaml>>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub convert: IndexMap<String, Convert>,
     /// How far behind the record it can be: `1h`, `1d`.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
     pub lag: Option<String>,
     /// `copy`, said or not: a copy never outranks the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -425,6 +455,7 @@ impl CopyBinding {
 
 /// Where the rows for a relationship (an edge table) live.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct EdgeSource {
     pub connection: String,
@@ -437,6 +468,7 @@ pub struct EdgeSource {
 
 /// `types/*.yaml`
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TypeDef {
     #[serde(rename = "type")]
@@ -457,6 +489,7 @@ pub struct TypeDef {
     pub tags: Vec<String>,
     /// Small inline reference data (regions, tiers, a handful of named things).
     #[serde(default)]
+    #[cfg_attr(test, schemars(with = "Vec<indexmap::IndexMap<String, crate::surface::shape::Any>>"))]
     pub instances: Vec<IndexMap<String, Yaml>>,
     /// A standard identity (`schema:Order`, `https://…`); derived from the
     /// namespace and the name when absent.
@@ -468,6 +501,7 @@ pub struct TypeDef {
     /// Which of the parent's rows are this kind's: a parent field → one value or a list of
     /// values, all to match. Only with `extends`, never with an own `source`.
     #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "Option<indexmap::IndexMap<String, OneOrMany<crate::surface::shape::Plain>>>"))]
     pub where_: Option<IndexMap<String, OneOrMany<Yaml>>>,
     /// Field sets this entity includes (format 3): their fields are copied in, each marked with
     /// the set it came from. `[validity, { set: planned_actual, prefix: off_block }]`.
@@ -585,6 +619,8 @@ impl TypeDef {
 /// One field set an entity includes: by name, or with a prefix for its fields
 /// (`{ set: planned_actual, prefix: off_block }` gives `off_block_scheduled_at`, …).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(inline))]
 #[serde(untagged)]
 pub enum Include {
     Set(String),
@@ -592,6 +628,7 @@ pub enum Include {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PrefixedInclude {
     pub set: String,
@@ -624,6 +661,7 @@ impl Include {
 /// only: no rows, no links, which is what keeps it from being a second kind of parent. A guardrail
 /// may apply to it (format 4): it then runs on every entity that includes it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FieldSet {
     #[serde(rename = "field_set")]
@@ -637,6 +675,8 @@ pub struct FieldSet {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(inline))]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Info,
@@ -657,6 +697,7 @@ impl std::fmt::Display for Severity {
 
 /// `constraints/**/*.yaml` — each file holds a `constraints:` list.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Constraint {
     pub id: String,
@@ -689,6 +730,7 @@ pub struct Constraint {
 
 /// Which edge an action creates or removes, in terms of its inputs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct EdgeRef {
     pub relationship: String,
@@ -699,6 +741,7 @@ pub struct EdgeRef {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Effect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -709,6 +752,7 @@ pub struct Effect {
 
 /// A rule an action's check leaves out, and why. A skip with no reason is an error (E028).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Skip {
     /// The guardrail's id.
@@ -719,6 +763,7 @@ pub struct Skip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
     pub at: Option<String>,
     /// Where it was decided: one source, as a decision's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -727,6 +772,7 @@ pub struct Skip {
 
 /// `actions/*.yaml` — the things an agent is allowed to do.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ActionDef {
     #[serde(rename = "action")]
@@ -738,6 +784,7 @@ pub struct ActionDef {
     /// `number`, `boolean`, `date`, `datetime`, `enum[open, won]`). Format 4 also takes
     /// `{ type, optional, values }` and keeps it in that short form. `ActionDef::input` reads it.
     #[serde(default, deserialize_with = "action_inputs")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Input>"))]
     pub inputs: IndexMap<String, String>,
     #[serde(default)]
     pub effects: Vec<Effect>,
@@ -769,6 +816,7 @@ pub struct ActionDef {
     /// list of `{ when: 'run.kind == "train"', function: train_model }`. Lorefile never calls it.
     /// Kept as written and read by `does_steps`, so a mistake is said in words (E031).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Does>"))]
     pub does: Option<Yaml>,
     #[serde(skip_deserializing)]
     pub file: String,
@@ -989,6 +1037,7 @@ impl ActionDef {
 
 /// `sources/*.yaml`
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SourceDef {
     pub connection: String,
     /// csv | parquet | postgres | mysql | snowflake | bigquery | duckdb | s3 | mcp | …
@@ -1025,6 +1074,7 @@ pub struct SourceDef {
     pub decided: Vec<Decision>,
     /// Everything else (account, database, host…). Secrets stay in env vars.
     #[serde(flatten)]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Any>"))]
     pub config: IndexMap<String, Yaml>,
     #[serde(skip_deserializing)]
     pub file: String,
@@ -1044,6 +1094,7 @@ pub const SOURCE_SENSITIVITY: [(&str, &str); 4] = [("public", "Public"), ("inter
 
 /// `glossary.yaml`
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Glossary {
     #[serde(default)]
@@ -1051,6 +1102,7 @@ pub struct Glossary {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GlossaryTerm {
     pub term: String,
@@ -1086,6 +1138,7 @@ impl GlossaryTerm {
 /// `logic/*.yaml` under `metrics:`. `success` is the conventional name for the
 /// one number a business is run on, so packs and prompts can ask for it anywhere.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetricDef {
     #[serde(rename = "metric")]
@@ -1155,6 +1208,8 @@ pub struct MetricDef {
 /// What kind of number a metric is. The grade in `trust.yaml` says who stands
 /// behind the definition; `basis` says what the number is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(inline))]
 #[serde(rename_all = "snake_case")]
 pub enum Basis {
     /// Counted from the business's own records: what happened.
@@ -1214,6 +1269,8 @@ impl Basis {
 /// A metric's grain: the old words (`day`, `campaign`), or as structure (format 4): what one
 /// number is per, and what one row of its table is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(inline))]
 #[serde(untagged)]
 pub enum Grain {
     Words(String),
@@ -1240,6 +1297,7 @@ impl Grain {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GrainSpec {
     /// What one number is per: `[attribution_date, channel]`.
@@ -1252,6 +1310,7 @@ pub struct GrainSpec {
 
 /// Which timestamp a number is booked on, of which entity, in which zone (format 4).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TimeSpec {
     pub field: String,
@@ -1265,12 +1324,15 @@ pub struct TimeSpec {
 /// A lookback or attribution window a number depends on (format 4): which parameter picks it,
 /// the values it may take, the default, what it counts from and which way.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WindowSpec {
     pub param: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(with = "Vec<crate::surface::shape::Plain>"))]
     pub values: Vec<Yaml>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
     pub default: Option<Yaml>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<String>,
@@ -1282,6 +1344,8 @@ pub struct WindowSpec {
 /// What a number is counted in (format 4): a word (`USD`, `MAR`, `credits`, `orders`), or the
 /// field each row's currency is in (`{currency_from: currency}`, never converted).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(inline))]
 #[serde(untagged)]
 pub enum UnitSpec {
     Word(String),
@@ -1289,6 +1353,7 @@ pub enum UnitSpec {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct UnitFrom {
     pub currency_from: String,
@@ -1306,6 +1371,7 @@ impl UnitSpec {
 
 /// Which events count (format 4): names or patterns ending in `*`, and the ones left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct EventsSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1316,6 +1382,7 @@ pub struct EventsSpec {
 
 /// A cohort number (format 4): rows grouped by one date, the outcome counted within a window.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CohortSpec {
     pub field: String,
@@ -1329,6 +1396,7 @@ pub struct CohortSpec {
 /// `name:`. The basis rule applies to the inputs: never add numbers of different basis, unless the
 /// metric says `combines:` those bases with the decision behind it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DerivedSpec {
     pub from: Vec<String>,
@@ -1339,6 +1407,7 @@ pub struct DerivedSpec {
 /// A recipe for fetching a metric: a connection plus a table or an MCP tool,
 /// an optional filter, and what to measure in the rows that come back.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetricSource {
     pub connection: String,
@@ -1347,6 +1416,7 @@ pub struct MetricSource {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tool: String,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Any>"))]
     pub params: IndexMap<String, Yaml>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub filter: String,
@@ -1363,6 +1433,7 @@ impl MetricSource {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetricVariant {
     /// A condition in plain words or CEL: `product_line == "saas"`.
@@ -1398,6 +1469,7 @@ pub struct MetricVariant {
 /// contract, gathers the inputs, and calls the tool or endpoint named here,
 /// which authenticates the call itself.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FunctionDef {
     #[serde(rename = "function")]
@@ -1439,6 +1511,7 @@ pub struct FunctionDef {
 /// sources/ with `kind: mcp`. `http`: an endpoint your engineers own.
 /// `manual`: a person does it; the ontology just records the contract.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Runs {
     pub kind: String,
@@ -1448,6 +1521,7 @@ pub struct Runs {
     pub tool: String,
     /// Arguments to pass; `{{input}}` takes the value of that input.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Any>"))]
     pub args: IndexMap<String, Yaml>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub url: String,
@@ -1461,6 +1535,7 @@ pub struct Runs {
 
 /// One call of a function that is several (format 4).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RunStep {
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1468,6 +1543,7 @@ pub struct RunStep {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub server: String,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Any>"))]
     pub args: IndexMap<String, Yaml>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub url: String,
@@ -1488,6 +1564,7 @@ impl FunctionDef {
 pub const FUNCTION_AUTH: [&str; 4] = ["session_only", "api_key", "oauth", "none"];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WritesBack {
     pub entity: String,
@@ -1588,12 +1665,14 @@ pub struct TrustFile {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FunctionsFile {
     pub functions: Vec<FunctionDef>,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetricsFile {
     pub metrics: Vec<MetricDef>,
@@ -1601,6 +1680,7 @@ pub struct MetricsFile {
 
 /// One file with both `metrics:` and `functions:` (format 3): `logic/<area>.yaml`.
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LogicFile {
     #[serde(default)]
@@ -1610,32 +1690,38 @@ pub struct LogicFile {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FieldSetsFile {
     pub field_sets: Vec<FieldSet>,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TypesFile {
     pub types: Vec<TypeDef>,
 }
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RelationshipsFile {
     pub relationships: Vec<RelationshipStandalone>,
 }
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ConstraintsFile {
     pub constraints: Vec<Constraint>,
 }
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ActionsFile {
     pub actions: Vec<ActionDef>,
 }
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SourcesFile {
     pub sources: Vec<SourceDef>,
@@ -1647,6 +1733,7 @@ pub struct SourcesFile {
 /// it was decided (not the date a person accepted it), where (a pointer, never the thread's text),
 /// and the decision in our own words. Kept on every rewrite, shown with its link, never fetched.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Decision {
     /// A short id another decision can name in `supersedes` (`D-3`); optional.
@@ -1656,6 +1743,7 @@ pub struct Decision {
     pub by: String,
     /// The decision's date, `2026-11-20`.
     #[serde(default, deserialize_with = "scalar")]
+    #[cfg_attr(test, schemars(with = "crate::surface::shape::Plain"))]
     pub at: String,
     /// Where it was decided: one source, or two or more (a conflict names each side).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1668,6 +1756,7 @@ pub struct Decision {
     pub status: Option<String>,
     /// The id of the earlier decision on the same definition this one replaces.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
     pub supersedes: Option<String>,
 }
 
@@ -1684,11 +1773,13 @@ impl Decision {
 /// Where a decision was made: the kind of place (`gmail`, `slack`, `call`, `document`, `contract`,
 /// `meeting`, `url`), the place's own id for it, and a link a person can open.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DecisionSource {
     #[serde(default)]
     pub kind: String,
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
     pub reference: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
@@ -1700,12 +1791,14 @@ pub const DECISION_SOURCES: [&str; 7] = ["gmail", "slack", "call", "document", "
 /// An approved exception to one rule, for one row (format 4): on an entity, for that row in every
 /// action; on an action, for that row in this action only (`input` names which input's row).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Waiver {
     /// The guardrail's id.
     pub rule: String,
     /// The row's key.
     #[serde(deserialize_with = "scalar")]
+    #[cfg_attr(test, schemars(with = "crate::surface::shape::Plain"))]
     pub row: String,
     /// On an action: the input whose row it is; absent, any input's row with that key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1713,6 +1806,7 @@ pub struct Waiver {
     #[serde(default)]
     pub by: String,
     #[serde(default, deserialize_with = "scalar")]
+    #[cfg_attr(test, schemars(with = "crate::surface::shape::Plain"))]
     pub at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<DecisionSource>,

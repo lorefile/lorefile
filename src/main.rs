@@ -34,6 +34,8 @@ mod serve;
 mod sheets;
 mod sources;
 mod spaces;
+#[cfg(test)]
+mod surface;
 mod trust;
 mod validate;
 
