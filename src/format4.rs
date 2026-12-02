@@ -16,9 +16,16 @@ fn has(m: &Yaml, key: &str) -> bool {
     m.get(key).map(|x| !x.is_null()).unwrap_or(false)
 }
 
-/// Does this mapping's `links` (an inline type's `relationships:`) say something format 4 added?
+/// Does this link (inline in a type, or in its own file) say something format 4 added: `via`,
+/// `decided`, `resolved`, or a field of its own with `sensitivity` or `decided`?
 fn link_needs_4(r: &Yaml) -> bool {
-    has(r, "via") || has(r, "decided") || has(r, "resolved")
+    has(r, "via") || decided(r) || has(r, "resolved") || fields_need_4(r)
+}
+
+/// A `properties:` map (an entity's, a field set's or a link's) with a field that says
+/// `sensitivity` or `decided` (format 4).
+fn fields_need_4(m: &Yaml) -> bool {
+    m.get("properties").and_then(|p| p.as_mapping()).map(|p| p.values().any(|f| has(f, "sensitivity") || decided(f))).unwrap_or(false)
 }
 
 /// A binding that keeps only some rows or converts a column (format 4).
@@ -47,8 +54,7 @@ fn type_needs_4(t: &Yaml) -> bool {
     decided(t)
         || has(t, "waivers")
         || has(t, "forbidden")
-        || props.map(|p| p.values().any(|f| has(f, "sensitivity"))).unwrap_or(false)
-        || props.map(|p| p.values().any(decided)).unwrap_or(false)
+        || fields_need_4(t)
         || t.get("relationships").and_then(|r| r.as_mapping()).map(|r| r.values().any(link_needs_4)).unwrap_or(false)
         || t.get("source").map(binding_needs_4).unwrap_or(false)
         || t.get("sample").map(binding_needs_4).unwrap_or(false)
@@ -78,6 +84,14 @@ fn input_needs_4(v: &Yaml) -> bool {
 /// or `runs.steps`.
 fn function_needs_4(f: &Yaml) -> bool {
     decided(f) || has(f, "auth") || f.get("writes_back").map(|w| w.is_sequence()).unwrap_or(false) || f.get("runs").map(|r| has(r, "steps")).unwrap_or(false)
+}
+
+/// A guardrail whose rule calls one of Lorefile's own functions or uses a shorthand, or whose
+/// `sql:` holds a `{{…}}` template: the same helper the compiled space asks (`rules::rule_format_4`).
+fn rule_needs_4(c: &Yaml) -> bool {
+    let rule = c.get("rule").and_then(|r| r.as_str()).unwrap_or("");
+    let sql = c.get("sql").and_then(|s| s.as_str());
+    !crate::rules::rule_format_4(rule, sql).is_empty()
 }
 
 /// A basis word format 4 added.
@@ -147,8 +161,11 @@ pub fn needs_4(file: &str, v: &Yaml) -> bool {
     if items(v, "action", "actions").into_iter().any(action_needs_4) {
         return true;
     }
+    if items(v, "field_set", "field_sets").into_iter().any(fields_need_4) {
+        return true;
+    }
     for c in items(v, "id", "constraints") {
-        if decided(c) {
+        if decided(c) || rule_needs_4(c) {
             return true;
         }
     }

@@ -182,19 +182,106 @@ pub fn sugar(text: &str) -> String {
     // innermost first: a shorthand inside another is written out on the next pass
     for _ in 0..16 {
         match sugar_once(&out) {
-            Some(next) => out = next,
+            Some((next, _)) => out = next,
             None => break,
         }
     }
     days_to_hours(&out)
 }
 
-/// One `count(`, `exists(` or `all(` with three arguments, written out; `None` when there is none.
-fn sugar_once(s: &str) -> Option<String> {
+/// The shorthands a rule is written with (format 4), found by the same code that writes them out:
+/// `count(xs, x, P)`, a free `exists(xs, x, P)` or `all(xs, x, P)` (CEL's own `xs.exists(x, P)` is
+/// not one), and `duration("7d")` (a duration in days; `duration("168h")` is CEL's own).
+pub fn shorthands(rule: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let mut s = desugar(rule);
+    for _ in 0..16 {
+        match sugar_once(&s) {
+            Some((next, name)) => {
+                let w = match name {
+                    "count" => "`count(xs, x, P)`",
+                    "exists" => "`exists(xs, x, P)`",
+                    _ => "`all(xs, x, P)`",
+                };
+                if !out.contains(&w) {
+                    out.push(w);
+                }
+                s = next;
+            }
+            None => break,
+        }
+    }
+    if days_to_hours(&s) != s {
+        out.push("`duration(\"7d\")`");
+    }
+    out
+}
+
+/// What a guardrail's rule and its `sql:` say that format 4 (Lorefile 0.3.4) brought to the rule
+/// language: Lorefile's own functions it calls, the shorthands it is written with, and a `{{…}}`
+/// template in its `sql:`, which 0.3.4 fills in and runs inside a check (0.3.3 never ran `sql:`).
+/// A `sql:` with no `{{` does not count: no version runs it in a check. The one helper the compiled
+/// space (`Ontology::format_needed`) and an import's files (`format4::needs_4`) both ask.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RuleFormat4 {
+    /// Lorefile's own functions the rule calls, in `OWN_FUNCTIONS` order.
+    pub functions: Vec<&'static str>,
+    /// The shorthands, as `shorthands` names them.
+    pub shorthands: Vec<&'static str>,
+    /// The `sql:` holds a `{{…}}` template.
+    pub template: bool,
+}
+
+impl RuleFormat4 {
+    pub fn is_empty(&self) -> bool {
+        self.functions.is_empty() && self.shorthands.is_empty() && !self.template
+    }
+}
+
+pub fn rule_format_4(rule: &str, sql: Option<&str>) -> RuleFormat4 {
+    let called: Vec<String> = match compile(rule) {
+        Ok(p) => p.references().functions().into_iter().map(|f| f.to_string()).collect(),
+        // a rule that doesn't parse (E009) is read as text: each `name(` outside quotes and not after a `.`
+        Err(_) => calls_in_text(rule),
+    };
+    RuleFormat4 {
+        functions: OWN_FUNCTIONS.iter().copied().filter(|f| called.iter().any(|c| c == f)).collect(),
+        shorthands: shorthands(rule),
+        template: sql.map(|s| s.contains("{{")).unwrap_or(false),
+    }
+}
+
+/// Each `name(` in a rule's text, outside quotes, not a method (`xs.all(`): what a rule that does
+/// not parse seems to call.
+fn calls_in_text(rule: &str) -> Vec<String> {
+    let bytes = rule.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    scan(rule, |i, _| {
+        if bytes[i] == b'(' {
+            let mut j = i;
+            while j > 0 && (bytes[j - 1].is_ascii_alphanumeric() || bytes[j - 1] == b'_') {
+                j -= 1;
+            }
+            if j < i && (j == 0 || bytes[j - 1] != b'.') {
+                out.push(rule[j..i].to_string());
+            }
+        }
+        false
+    });
+    out
+}
+
+/// The functions a rule may call with three arguments as a shorthand (format 4): `count(xs, x, P)`,
+/// `exists(xs, x, P)` and `all(xs, x, P)`, each written out as CEL before it runs.
+pub const SHORTHANDS: [&str; 3] = ["count", "exists", "all"];
+
+/// One `count(`, `exists(` or `all(` with three arguments, written out, and which it was; `None`
+/// when there is none.
+fn sugar_once(s: &str) -> Option<(String, &'static str)> {
     let bytes = s.as_bytes();
-    let mut hit: Option<(usize, usize, &str)> = None;
+    let mut hit: Option<(usize, usize, &'static str)> = None;
     scan(s, |i, _| {
-        for name in ["count", "exists", "all"] {
+        for name in SHORTHANDS {
             let n = name.len();
             if bytes[i..].starts_with(name.as_bytes()) && bytes.get(i + n) == Some(&b'(') {
                 let before = if i == 0 { b' ' } else { bytes[i - 1] };
@@ -240,7 +327,7 @@ fn sugar_once(s: &str) -> Option<String> {
         "exists" => format!("({}).exists({}, {})", a, x, p),
         _ => format!("({}).all({}, {})", a, x, p),
     };
-    Some(format!("{}{}{}", &s[..start], body, &s[close + 1..]))
+    Some((format!("{}{}{}", &s[..start], body, &s[close + 1..]), name))
 }
 
 /// `duration("7d")` → `duration("168h")`, `duration("1.5d")` → `duration("36h")`.
@@ -281,8 +368,9 @@ pub const KNOWN_FUNCTIONS: [&str; 41] = [
 
 /// Lorefile's own functions (the last of `KNOWN_FUNCTIONS`): their errors are written in words that
 /// name the function themselves, so a check's answer shows them without CEL's "Error executing
-/// function 'metric':" in front.
-const OWN_FUNCTIONS: [&str; 8] = ["today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted"];
+/// function 'metric':" in front. Each came with format 4, and a rule that calls one marks its space
+/// format 4 (`rule_format_4`).
+pub const OWN_FUNCTIONS: [&str; 8] =["today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted"];
 
 /// The functions a compiled rule calls that the rule language doesn't have (`now`, before 0.3.4
 /// gave it one): `check` would answer "could not evaluate", so `validate` says it first (W104).
