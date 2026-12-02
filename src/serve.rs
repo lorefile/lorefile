@@ -2183,6 +2183,20 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         (space_id, space, r.root.clone(), slot)
     };
     let touched = || lock(reg).touched(&space_id);
+    // a space (or a base it uses) in a newer format: every read and write answers with E019's one
+    // sentence, never with what this Lorefile reads of it (the page shows it as the space's banner)
+    // (`/api/reload` is the page's `validate`: it answers with the report, which says E019)
+    if path.starts_with("/api/") && path != "/api/reload" {
+        if let Ok((l, reread)) = slot.read() {
+            if reread {
+                touched();
+            }
+            if let Some(sentence) = l.ont.newer_refusal() {
+                let _ = req.respond(json_response(409, &json!({ "error": sentence, "code": "E019", "space": space_id })));
+                return;
+            }
+        }
+    }
     // the space as its files are now, to read; `touched` when it was read again
     let read = |slot: &Slot| {
         let r = slot.read();

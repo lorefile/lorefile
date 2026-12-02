@@ -656,6 +656,13 @@ fn main() -> Result<()> {
     }
 
     let space_id = reg.resolve(cli.space.as_deref()).map_err(|e| anyhow::anyhow!("{}. Pass --space <id>.", e))?;
+    // a space (or a base it uses) in a newer format: `validate` says E019; every other command
+    // answers with that one sentence instead of reading on
+    if !matches!(cli.cmd, Cmd::Validate { .. }) {
+        if let Some(sentence) = reg.get(&space_id)?.ont.newer_refusal() {
+            bail!("{}", sentence);
+        }
+    }
     if let Cmd::Trust { op } = &cli.cmd {
         let builtin = reg.info(&space_id).map(|s| s.builtin).unwrap_or(false);
         let root = reg.root.clone();

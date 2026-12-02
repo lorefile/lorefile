@@ -40,6 +40,17 @@ pub struct Raw {
     /// The space needs a newer Lorefile: its format is above `schema::FORMAT`. The
     /// unknown-field problems such a space gives are folded into this one sentence.
     pub newer_format: Option<u32>,
+    /// The bases (`uses:`) whose own format is newer than this binary reads: label and format.
+    /// They are not loaded, and the space is refused in E019's sentence naming the first.
+    pub newer_bases: Vec<(String, u32)>,
+    /// What the space's own files write that format 4 added, read from their text
+    /// (`format4::uses_4`): the spellings a compiled space no longer shows (a key list of one, an
+    /// input's long form, a format-4 key written empty) count as much as the rest.
+    pub spelled_4: Vec<&'static str>,
+    /// Keys in a conversion's `{ divide_by: n }` that Lorefile doesn't read (W165): (file, entity,
+    /// words). Serde can't refuse them there (the conversion is a word or that mapping), and
+    /// refusing them would refuse a space 0.3.4 reads; format 5 does.
+    pub unread: Vec<(String, String, String)>,
     /// What `uses:` loaded (format 4): "pack shopify", "space client-base".
     pub used: Vec<String>,
     /// The used definitions this space writes again, and so overrides (W147).
@@ -68,10 +79,11 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     };
     let mut seen: HashSet<String> = HashSet::new();
     // `params:` in ontology.yaml (format 4) fill `{{name}}` in every file as it is read
-    let manifest_text = match overrides.get("ontology.yaml") {
+    let manifest_rel = manifest_rel(&root, overrides);
+    let manifest_text = match overrides.get(manifest_rel) {
         Some(Some(t)) => Some(t.clone()),
         Some(None) => None,
-        None => std::fs::read_to_string(root.join("ontology.yaml")).ok(),
+        None => std::fs::read_to_string(root.join(manifest_rel)).ok(),
     };
     let manifest: Option<Manifest> = manifest_text.and_then(|t| serde_yaml::from_str(&t).ok());
     // a value that could change what the files define, not just a value in them, fills nothing
@@ -107,7 +119,7 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
             Some(Some(text)) => text.clone(),
             None => std::fs::read_to_string(path).with_context(|| format!("reading {}", rel))?,
         };
-        let text = if rel == "ontology.yaml" { text } else { crate::compose::fill(&text, &params) };
+        let text = if rel == manifest_rel { text } else { crate::compose::fill(&text, &params) };
         ingest(&mut raw, &rel, &text);
     }
 
@@ -119,18 +131,35 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
         .collect();
     added.sort();
     for (rel, text) in added {
-        let text = if rel == "ontology.yaml" { text.clone() } else { crate::compose::fill(text, &params) };
+        let text = if rel == manifest_rel { text.clone() } else { crate::compose::fill(text, &params) };
         ingest(&mut raw, rel, &text);
     }
     // the packs and spaces this one is built on (format 4), and the variants its params rule out
     crate::compose::apply(&mut raw, &root);
     crate::compose::drop_variants(&mut raw);
+    raw.spelled_4.sort();
+    raw.spelled_4.dedup();
     if let Some(f) = raw.format.filter(|f| *f > FORMAT) {
         raw.newer_format = Some(f);
         // what a newer format adds (new keys, new kinds of file) is folded into E019's one sentence
         raw.problems.retain(|p| !p.contains("unknown field") && !p.contains("unknown variant") && !p.contains("unrecognised file"));
     }
     Ok(raw)
+}
+
+/// The manifest's file at the root of a space: `ontology.yaml`, or `ontology.yml` when only that
+/// one is there (with `overrides` laid over the folder). Its `params:` fill the other files, and
+/// a save that raises the format writes this file.
+pub fn manifest_rel(root: &Path, overrides: &Overrides) -> &'static str {
+    let there = |n: &str| match overrides.get(n) {
+        Some(t) => t.is_some(),
+        None => root.join(n).is_file(),
+    };
+    if !there("ontology.yaml") && there("ontology.yml") {
+        "ontology.yml"
+    } else {
+        "ontology.yaml"
+    }
 }
 
 /// Parse one file's text and file it under the right list.
@@ -147,14 +176,51 @@ fn ingest(raw: &mut Raw, rel: &str, text: &str) {
             return;
         }
     };
-    if rel == "ontology.yaml" {
-        raw.format = value.get("format").and_then(|f| f.as_u64()).map(|f| f as u32);
+    // the manifest's number, read before anything is parsed strictly (and again where `classify`
+    // finds a manifest under another path): a newer format's keys fold into E019's one sentence
+    if rel == "ontology.yaml" || rel == "ontology.yml" {
+        if let Some(f) = value.get("format").and_then(|f| f.as_u64()) {
+            let f = u32::try_from(f).unwrap_or(u32::MAX);
+            raw.format = Some(raw.format.map_or(f, |g| g.max(f)));
+        }
     }
+    // what format 4 added, as the file spells it: a compiled space has lost some spellings
+    raw.spelled_4.extend(crate::format4::uses_4(rel, &value));
+    raw.unread.extend(unread_keys(&value).into_iter().map(|(entity, words)| (rel.to_string(), entity, words)));
     if let Err(e) = classify(raw, rel, value) {
         // keep the cause: "parsing constraints: unknown field `severty`, expected one of …"
         raw.problems.push(format!("{}: {:#}", rel, e));
         raw.failed.push((rel.to_string(), names_in(text)));
     }
+}
+
+/// The keys a file's conversions write beside `divide_by`, which Lorefile doesn't read (W165):
+/// (entity, words). `{ divide_by: 100, roundd: 2 }` loads, and `roundd` does nothing.
+fn unread_keys(v: &Yaml) -> Vec<(String, String)> {
+    let types: Vec<&Yaml> = if v.get("type").is_some() { vec![v] } else { v.get("types").and_then(|l| l.as_sequence()).map(|l| l.iter().collect()).unwrap_or_default() };
+    let mut out = Vec::new();
+    for t in types {
+        let name = t.get("type").and_then(|n| n.as_str()).unwrap_or("").to_string();
+        let mut bindings: Vec<(String, &Yaml)> = Vec::new();
+        for (which, key) in [("binding", "source"), ("sample", "sample")] {
+            if let Some(b) = t.get(key) {
+                bindings.push((which.to_string(), b));
+            }
+        }
+        for (i, c) in t.get("copies").and_then(|l| l.as_sequence()).into_iter().flatten().enumerate() {
+            bindings.push((format!("copy {}", i + 1), c));
+        }
+        for (which, b) in bindings {
+            for (field, c) in b.get("convert").and_then(|c| c.as_mapping()).into_iter().flatten() {
+                let Some(m) = c.as_mapping().filter(|m| m.contains_key("divide_by")) else { continue };
+                let field = field.as_str().unwrap_or("");
+                for k in m.keys().filter_map(|k| k.as_str()).filter(|k| *k != "divide_by") {
+                    out.push((name.clone(), format!("{}: its {}'s conversion of `{}` says `{}:`, which Lorefile doesn't read: a conversion is a word ({}) or `{{ divide_by: n }}`, and this key does nothing", name, which, field, k, CONVERT_WORDS.join(", "))));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A used base's file, already parsed (and renamed under its prefix), filed as `classify` files
@@ -310,6 +376,11 @@ fn classify(raw: &mut Raw, rel: &str, value: Yaml) -> Result<()> {
             t
         }));
     } else if file_name == "ontology.yaml" || file_name == "ontology.yml" || has(&value, "domains") {
+        // read before the strict parse: a newer format's keys are refused in E019's one sentence
+        if let Some(f) = value.get("format").and_then(|f| f.as_u64()) {
+            let f = u32::try_from(f).unwrap_or(u32::MAX);
+            raw.format = Some(raw.format.map_or(f, |g| g.max(f)));
+        }
         let m: Manifest = serde_yaml::from_value(value).context("parsing manifest")?;
         if raw.manifest.is_some() {
             anyhow::bail!("second manifest found; only one ontology.yaml is allowed");

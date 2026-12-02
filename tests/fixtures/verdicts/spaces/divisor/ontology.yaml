@@ -1,0 +1,7 @@
+# The 0.3.5 divisor fix (security review S5): a conversion that divides by a number that is no
+# finite number above 0. Until 0.3.5, `divide_by: -1` read 500000 as -500000, so a block on
+# `amount < 1000` passed; since 0.3.5 the field reads as null (the rule answers unknown), and
+# `validate` refuses the divisor (E035).
+name: divisor
+version: 0.1.0
+format: 4

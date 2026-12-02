@@ -208,8 +208,8 @@ fn json_path(text: &str, path: &str) -> Option<Json> {
 }
 
 /// A field's value converted as its binding says (format 4): cents divided by 100, Unix seconds
-/// or milliseconds to a time (a date for a `date` field), or divided by a number. Null and text
-/// that is no number stay as they are.
+/// or milliseconds to a time (a date for a `date` field), or divided by a number (a finite one
+/// above 0: any other reads as null). Null and text that is no number stay as they are.
 pub fn convert_value(v: Json, c: &Convert, prop: &Property) -> Json {
     let n = match &v {
         Json::Number(n) => n.as_f64(),
@@ -228,7 +228,9 @@ pub fn convert_value(v: Json, c: &Convert, prop: &Property) -> Json {
         Convert::Word(w) if w == "cents" => json!(n / 100.0),
         Convert::Word(w) if w == "unix_seconds" => time(n),
         Convert::Word(w) if w == "unix_millis" => time(n / 1000.0),
-        Convert::Divide { divide_by } if *divide_by != 0.0 => json!(n / divide_by),
+        Convert::Divide { divide_by } if Convert::divisor_ok(*divide_by) => json!(n / divide_by),
+        // a divisor that is no finite number above 0 (E035): the field can't be read, so null
+        Convert::Divide { .. } => Json::Null,
         _ => v,
     }
 }

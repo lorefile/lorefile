@@ -166,8 +166,8 @@ impl FieldsOf {
 pub fn validate(ont: &Ontology) -> Report {
     let mut r = Report::default();
 
-    if let Some(f) = ont.newer_format {
-        r.err("E019", "ontology.yaml", format!("This space needs a newer Lorefile (format {}); this is Lorefile {}, which reads format {}. Upgrade with `npx lorefile@latest` or `cargo install lorefile`.", f, env!("CARGO_PKG_VERSION"), crate::schema::FORMAT));
+    if let Some(sentence) = ont.newer_refusal() {
+        r.err("E019", "ontology.yaml", sentence);
     }
     for p in &ont.load_problems {
         r.err("E001", "", p.clone());
@@ -191,6 +191,10 @@ pub fn validate(ont: &Ontology) -> Report {
             r.warn_on("W151", "ontology.yaml", ("entity", &n.name), format!("ontology.yaml records an override of {} {}, which this space no longer overrides: remove the record", n.kind, n.name));
         }
     }
+    // W165: a key Lorefile doesn't read where it can't refuse one (a conversion's `divide_by`)
+    for (file, entity, words) in &ont.unread {
+        r.warn_on("W165", file, ("entity", entity), words.clone());
+    }
     // W150: a reference to another space's definition in a rule that names no space or no
     // definition on this server (format 4)
     ref_checks(ont, &mut r);
@@ -204,14 +208,17 @@ pub fn validate(ont: &Ontology) -> Report {
     }
     // W118: the space uses what a newer format brought and says an older one (one answer: `format_needed`)
     let (need, why) = ont.format_needed();
-    if need > ont.format && ont.newer_format.is_none() {
+    if need > ont.format && ont.newer_refusal().is_none() {
         let older = match need {
             4 => "Lorefile 0.3.3 and earlier",
             3 => "Lorefile 0.2.0",
             _ => "Lorefile 0.1.0",
         };
+        // a key an older copy doesn't know stops it loading the file; a rule function, a shorthand
+        // or a template it doesn't know leaves the space loading and that rule answering `unknown`
+        let does = if why.iter().all(|w| crate::ontology::is_rule_language(w)) { "loads it but answers `unknown` for those rules" } else { "will not load it" };
         let why: Vec<&str> = why.iter().map(|w| w.as_str()).collect();
-        r.warn("W118", "ontology.yaml", format!("this space uses {}; add `format: {}` to ontology.yaml so older Lorefile says to upgrade ({} will not load it, and the next save through Lorefile writes it)", and_words(&why), need, older));
+        r.warn("W118", "ontology.yaml", format!("this space uses {}; add `format: {}` to ontology.yaml so older Lorefile says to upgrade ({} {}, and the next save through Lorefile writes it)", and_words(&why), need, older, does));
     }
     for k in &ont.set_problems {
         if k.entity.is_empty() {
@@ -846,6 +853,8 @@ pub fn validate(ont: &Ontology) -> Report {
         }
         match &f.runs {
             None => r.warn_on("W111", &f.file, ("function", &f.name), format!("function `{}` does not say where it runs (`runs: {{kind: mcp|http|manual}}`)", f.name)),
+            // the words are a list the format guard prints (`schema::RUNS_KINDS`)
+            Some(x) if !crate::schema::RUNS_KINDS.contains(&x.kind.as_str()) => r.err_on("E014", &f.file, ("function", &f.name), format!("function `{}`: runs.kind `{}` is not {}", f.name, x.kind, crate::schema::RUNS_KINDS.join(", "))),
             Some(x) => match x.kind.as_str() {
                 // several calls (format 4): each a tool on the runs' server or its own
                 "mcp" if !x.steps.is_empty() => {
@@ -870,8 +879,7 @@ pub fn validate(ont: &Ontology) -> Report {
                         r.err_on("E014", &f.file, ("function", &f.name), format!("function `{}` runs over http but has no `url`", f.name));
                     }
                 }
-                "manual" => {}
-                other => r.err_on("E014", &f.file, ("function", &f.name), format!("function `{}`: runs.kind `{}` is not mcp, http or manual", f.name, other)),
+                _ => {}
             },
         }
         // W141: an argument's `{{…}}` names an input it has (and a field that input's entity has);
@@ -1123,7 +1131,7 @@ fn binding_checks(ont: &Ontology, r: &mut Report) {
                 }
                 match c {
                     Convert::Word(w) if !CONVERT_WORDS.contains(&w.as_str()) => r.err_on("E035", &t.file, ("entity", &t.name), format!("{}: {} converts `{}` by `{}`; Lorefile knows {} and `{{ divide_by: n }}`", t.name, which, f, w, CONVERT_WORDS.join(", "))),
-                    Convert::Divide { divide_by } if *divide_by == 0.0 => r.err_on("E035", &t.file, ("entity", &t.name), format!("{}: {} divides `{}` by 0", t.name, which, f)),
+                    Convert::Divide { divide_by } if !Convert::divisor_ok(*divide_by) => r.err_on("E035", &t.file, ("entity", &t.name), format!("{}: {} divides `{}` by {}; a divisor is a finite number above 0, and until it is, `{}` reads as null (a rule on it answers unknown)", t.name, which, f, divide_by, f)),
                     _ => {}
                 }
             }
@@ -1156,7 +1164,7 @@ fn binding_checks(ont: &Ontology, r: &mut Report) {
     }
     for rel in &ont.relationships {
         let Some(res) = rel.resolved.as_deref() else { continue };
-        if !res.trim().eq_ignore_ascii_case("elsewhere") {
+        if !crate::schema::RESOLVED_WORDS.iter().any(|w| res.trim().eq_ignore_ascii_case(w)) {
             r.warn_on("W149", &rel.file, ("entity", &rel.from), format!("link `{}` says `resolved: {}`; the word is `elsewhere`", rel.qualified(), res));
         } else if rel.via.is_some() || rel.source.is_some() {
             r.warn_on("W149", &rel.file, ("entity", &rel.from), format!("link `{}` is resolved elsewhere and also says how it is resolved here (`via:` or a table of its own); keep one", rel.qualified()));
@@ -1366,8 +1374,8 @@ fn metric_shape_checks(ont: &Ontology, r: &mut Report) {
         let deriveds = m.derived.iter().map(|d| (m.name.clone(), d, m.basis, m.unit.as_ref())).chain(m.variants.iter().filter_map(|v| v.derived.as_ref().map(|d| (format!("{} [{}]", m.name, v.name.clone().unwrap_or_else(|| v.when.clone())), d, v.basis.or(m.basis), v.unit.as_ref().or(m.unit.as_ref())))));
         for (what, d, _own_basis, _own_unit) in deriveds {
             let op = d.op.trim().to_ascii_lowercase();
-            if !matches!(op.as_str(), "add" | "subtract" | "multiply" | "divide" | "ratio") {
-                r.err_on("E033", &m.file, ("metric", &m.name), format!("metric {}: `derived.op: {}` is not add, subtract, multiply, divide or ratio", what, d.op));
+            if !crate::schema::DERIVED_OPS.contains(&op.as_str()) {
+                r.err_on("E033", &m.file, ("metric", &m.name), format!("metric {}: `derived.op: {}` is not {}", what, d.op, crate::schema::DERIVED_OPS.join(", ")));
             }
             if d.from.len() < 2 {
                 r.err_on("E033", &m.file, ("metric", &m.name), format!("metric {}: a derived metric is made from two or more metrics (`from:`)", what));
@@ -1524,10 +1532,26 @@ fn param_checks(ont: &Ontology, r: &mut Report) {
             say(r, &m.file, ("metric", &m.name), format!("metric {}", what), names);
         }
     }
-    // a value a declared param doesn't allow
+    // W165: a key a param declaration (or a filled `{ value: … }`) holds that Lorefile doesn't read:
+    // `vlaues:` would leave the param with no allowed list, and nothing said (format 5 refuses it)
+    let read = crate::compose::PARAM_KEYS;
+    for (whose, list) in [("this space's", &ont.manifest.params), ("a base's", &ont.declared_params)] {
+        for (k, decl) in list {
+            let Some(m) = decl.as_mapping() else { continue };
+            let mut extra: Vec<&str> = m.keys().filter_map(|x| x.as_str()).filter(|x| !read.contains(x)).collect();
+            extra.sort();
+            for x in extra {
+                let near = crate::ontology::nearest(x, read, 1);
+                let hint = near.first().map(|n| format!(" (did you mean `{}`?)", n)).unwrap_or_default();
+                r.warn("W165", "ontology.yaml", format!("{} param `{}` says `{}:`, which Lorefile doesn't read{}: a param takes `description`, `values`, `default` or `value`, and this key does nothing", whose, k, x, hint));
+            }
+        }
+    }
+    // a value a declared param doesn't allow, filled as a value or as `{ value: … }`
     for (k, decl) in &ont.declared_params {
         let Some(values) = decl.get("values").and_then(|v| v.as_sequence()) else { continue };
-        if let Some(v) = ont.manifest.params.get(k).filter(|v| !v.is_mapping()) {
+        let filled = ont.manifest.params.get(k).and_then(|v| if v.is_mapping() { v.get("value") } else { Some(v) });
+        if let Some(v) = filled {
             if !values.contains(v) {
                 r.warn("W148", "ontology.yaml", format!("`params: {{{}: {}}}` is not one of the values the base allows ({})", k, crate::ontology::yaml_words(v), values.iter().map(crate::ontology::yaml_words).collect::<Vec<_>>().join(", ")));
             }
@@ -1973,7 +1997,7 @@ fn near_twins(ont: &Ontology, r: &mut Report) {
 }
 
 /// "a, b and c".
-fn and_words(xs: &[&str]) -> String {
+pub(crate) fn and_words(xs: &[&str]) -> String {
     match xs.len() {
         0 => String::new(),
         1 => xs[0].to_string(),

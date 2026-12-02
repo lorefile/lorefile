@@ -380,6 +380,17 @@ pub fn format_lines() -> Vec<String> {
         ("word source.authority", words_of(&firsts(&crate::schema::SOURCE_AUTHORITY))),
         ("word source.sensitivity", words_of(&firsts(&crate::schema::SOURCE_SENSITIVITY))),
         ("word type_source.convert.*", words_of(&crate::schema::CONVERT_WORDS)),
+        ("word type.rows", words_of(&crate::schema::ROWS_WORDS)),
+        ("word relationship_inline.resolved", words_of(&crate::schema::RESOLVED_WORDS)),
+        ("word relationship_standalone.resolved", words_of(&crate::schema::RESOLVED_WORDS)),
+        ("word derived_spec.op", words_of(&crate::schema::DERIVED_OPS)),
+        ("word runs.kind", words_of(&crate::schema::RUNS_KINDS)),
+        ("word decision.status", words_of(&crate::schema::DECISION_STATUS)),
+        ("word source.status", words_of(&crate::sources::SOURCE_STATUS)),
+        // read as written, with no closed list (STABILITY.md): no 0.x release changes how either is read
+        ("word property.type", "read as written: integer (int), number (float, decimal), boolean (bool), date, datetime, json, enum; any other word, string included, reads as text".to_string()),
+        ("word relationship_inline.cardinality", "read as written (one-to-one, one-to-many, many-to-one, many-to-many)".to_string()),
+        ("word relationship_standalone.cardinality", "read as written (one-to-one, one-to-many, many-to-one, many-to-many)".to_string()),
     ] {
         kv.push((path.to_string(), w));
     }
@@ -401,8 +412,9 @@ pub fn format_lines() -> Vec<String> {
 /// The checked-in list for `format`, as the code makes it.
 pub fn format_file(format: u32) -> String {
     let mut out = format!(
-        "# Lorefile file format {}: every key, value word, kind of file and rule function a space may use.\n\
+        "# Lorefile file format {}: every key, closed set of value words, kind of file and rule function a space may use.\n\
          # Generated from the code by `LOREFILE_BLESS=1 cargo test surface`. Don't edit it by hand.\n\
+         # A `word` line is a set of words the code checks a value against; `read as written` says a value has none.\n\
          # Frozen from Lorefile 0.3.5 until 1.0 (STABILITY.md): CI compares it with the last release's.\n\
          # trust.yaml and people.yaml are left out: Lorefile writes them itself, and their layout may change.\n\
          # The spellings inside a value (`Client?`, `A | B`, `enum[a, b]`, `{{{{param}}}}`, `Top / Sub`) are\n\
@@ -824,14 +836,98 @@ mod tests {
             assert!(input(ok).is_ok(), "{} is refused", ok);
         }
         assert!(input("{ nope: 1 }").is_err());
-        let mut keys: Vec<String> = defs["action_input"]["properties"].as_object().unwrap().keys().cloned().collect();
-        keys.sort();
-        assert_eq!(keys, ["one_of", "optional", "type", "values"]);
+        // each shape lists exactly the keys its hand parser checks against (the parser refuses any
+        // key not in its list before it reads one, so a key added to it lands in the list, and here)
+        let keys_of = |def: &str| -> Vec<String> {
+            let mut k: Vec<String> = defs[def]["properties"].as_object().unwrap().keys().cloned().collect();
+            k.sort();
+            k
+        };
+        let sorted = |xs: &[&str]| -> Vec<String> {
+            let mut v: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(keys_of("action_input"), sorted(&crate::schema::INPUT_KEYS));
+        assert_eq!(keys_of("does_step"), sorted(&crate::schema::DOES_KEYS));
+        assert_eq!(keys_of("param_declaration"), sorted(&crate::compose::PARAM_KEYS));
+        // and the real parsers take each listed key and refuse another
+        let values = |k: &str| match k {
+            "type" => "Client",
+            "one_of" => "[A, B]",
+            "values" => "[a, b]",
+            _ => "true",
+        };
+        for k in crate::schema::INPUT_KEYS {
+            let y = if k == "values" { "{ type: enum, values: [a, b] }".to_string() } else if k == "type" || k == "one_of" { format!("{{ {}: {} }}", k, values(k)) } else { format!("{{ type: Client, {}: {} }}", k, values(k)) };
+            assert!(input(&y).is_ok(), "{} is refused", y);
+        }
         let does = |y: &str| ActionDef { does: Some(serde_yaml::from_str(y).unwrap()), ..Default::default() }.does_steps();
         assert!(does("{ function: f, when: 'x == 1', with: { a: '{{b}}' } }").is_ok() && does("{ function: f, nope: 1 }").is_err());
-        let mut keys: Vec<String> = defs["does_step"]["properties"].as_object().unwrap().keys().cloned().collect();
-        keys.sort();
-        assert_eq!(keys, ["function", "when", "with"]);
+        for k in crate::schema::DOES_KEYS.iter().filter(|k| **k != "function") {
+            let v = if *k == "with" { "{ a: b }" } else { "'x == 1'" };
+            assert!(does(&format!("{{ function: f, {}: {} }}", k, v)).is_ok(), "does: {} is refused", k);
+        }
+    }
+
+    /// Every rule function the evaluator registers is in the list (`KNOWN_FUNCTIONS`, and Lorefile's
+    /// own in `OWN_FUNCTIONS`), and every one of Lorefile's own is registered (`rows`, which a
+    /// check rewrites before it runs, is the one that needs no registration).
+    #[test]
+    fn every_registered_rule_function_is_listed() {
+        let src = include_str!("rules.rs");
+        let re = regex::Regex::new(r#"add_function\("(\w+)""#).unwrap();
+        let registered: BTreeSet<String> = re.captures_iter(src).map(|c| c[1].to_string()).collect();
+        for f in &registered {
+            assert!(crate::rules::KNOWN_FUNCTIONS.contains(&f.as_str()) && crate::rules::OWN_FUNCTIONS.contains(&f.as_str()), "the evaluator registers `{}()`, which KNOWN_FUNCTIONS and OWN_FUNCTIONS don't list", f);
+        }
+        let mut own: BTreeSet<String> = crate::rules::OWN_FUNCTIONS.iter().map(|f| f.to_string()).collect();
+        own.remove("rows");
+        assert_eq!(own, registered, "OWN_FUNCTIONS and the functions the evaluator registers differ");
+        for f in crate::rules::OWN_FUNCTIONS {
+            assert!(crate::rules::KNOWN_FUNCTIONS.contains(&f), "{} is Lorefile's own and not a known function", f);
+        }
+    }
+
+    /// The closed word sets the list prints are the ones the code checks: each word is taken, and
+    /// a word not in the set is refused or warned about.
+    #[test]
+    fn the_listed_words_are_the_ones_the_code_checks() {
+        use crate::schema::*;
+        let base = "name: w\nversion: 0.1.0\nformat: 4\n";
+        let check = |files: &[(&str, String)]| -> Vec<String> {
+            let dir = std::env::temp_dir().join(format!("lorefile-words-{}-{}", std::process::id(), files.len() + files.iter().map(|f| f.1.len()).sum::<usize>()));
+            let _ = std::fs::remove_dir_all(&dir);
+            for (rel, text) in files {
+                let p = dir.join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            }
+            let (_, report) = crate::load_ontology(&dir).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            report.diags.iter().map(|d| format!("{} {}", d.code, d.message)).collect()
+        };
+        let function = |kind: &str| check(&[("ontology.yaml", base.into()), ("functions.yaml", format!("function: f\ndescription: F.\nruns: {{ kind: {}, url: https://example.test, server: s, tool: t }}\n", kind))]);
+        for w in RUNS_KINDS {
+            assert!(!function(w).iter().any(|d| d.contains("runs.kind")), "{}: {:?}", w, function(w));
+        }
+        assert!(function("grpc").iter().any(|d| d.starts_with("E014") && d.contains("runs.kind")));
+        let op = |w: &str| check(&[("ontology.yaml", base.into()), ("metrics.yaml", format!("metrics:\n  - {{ metric: a, description: A. }}\n  - {{ metric: b, description: B. }}\n  - {{ metric: c, description: C., derived: {{ op: {}, from: [a, b] }} }}\n", w))]);
+        for w in DERIVED_OPS {
+            assert!(!op(w).iter().any(|d| d.contains("derived.op")), "{}: {:?}", w, op(w));
+        }
+        assert!(op("average").iter().any(|d| d.starts_with("E033") && d.contains("derived.op")));
+        let link = |w: &str| check(&[("ontology.yaml", base.into()), ("types.yaml", format!("types:\n  - {{ type: A, description: A., properties: {{ id: {{ type: string, key: true, description: I. }} }}, relationships: {{ to_b: {{ to: B, cardinality: many-to-one, description: L., resolved: {} }} }} }}\n  - {{ type: B, description: B., properties: {{ id: {{ type: string, key: true, description: I. }} }} }}\n", w))]);
+        for w in RESOLVED_WORDS {
+            assert!(!link(w).iter().any(|d| d.contains("resolved:")), "{}: {:?}", w, link(w));
+        }
+        assert!(link("there").iter().any(|d| d.starts_with("W149") && d.contains("resolved: there")));
+        let status = |w: &str| crate::decisions::problems(&serde_yaml::from_str::<Decision>(&format!("{{ by: Ops lead, at: 2026-11-01, statement: Agreed., status: {} }}", w)).unwrap());
+        for w in DECISION_STATUS {
+            assert!(!status(w).iter().any(|p| p.contains("status:")), "{}: {:?}", w, status(w));
+        }
+        assert!(status("maybe").iter().any(|p| p.contains("status: maybe")));
+        assert!(ROWS_WORDS.iter().all(|w| TypeDef { rows: Some(w.to_string()), ..Default::default() }.rows_are_kinds()));
     }
 
     #[test]

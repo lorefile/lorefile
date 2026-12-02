@@ -375,7 +375,7 @@ pub const KNOWN_FUNCTIONS: [&str; 41] = [
 /// name the function themselves, so a check's answer shows them without CEL's "Error executing
 /// function 'metric':" in front. Each came with format 4, and a rule that calls one marks its space
 /// format 4 (`rule_format_4`).
-pub const OWN_FUNCTIONS: [&str; 8] =["today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted"];
+pub const OWN_FUNCTIONS: [&str; 8] = ["today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted"];
 
 /// The functions a compiled rule calls that the rule language doesn't have (`now`, before 0.3.4
 /// gave it one): `check` would answer "could not evaluate", so `validate` says it first (W104).

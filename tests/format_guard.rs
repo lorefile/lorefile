@@ -362,7 +362,7 @@ fn n3_a_page_save_to_a_draft_branch_writes_the_number_on_the_draft() {
     for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-qm", "start"]] {
         git(&dir, args);
     }
-    let port = 7873;
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
     let mut child = bin().args(["serve", "--dir"]).arg(s.join("spaces")).args(["--host", "127.0.0.1", "--port", &port.to_string(), "--no-examples", "--allow-edit", "--no-auth"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline && std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
@@ -403,7 +403,12 @@ fn definitions(space: &Path) -> Vec<String> {
 #[test]
 fn n5_the_everything_fixture_validates_with_no_errors_and_no_warnings() {
     // W151 would only say the google-sheets pack's GS-001 changed since the fixture recorded its override
-    let ds: Vec<Json> = diags(&everything()).into_iter().filter(|d| d["code"] != "W151").collect();
+    let all = diags(&everything());
+    // the one key the fixture writes on purpose where format 4 keeps any key (`param_declaration.*`):
+    // W165 says it does nothing, exactly once
+    let w165: Vec<&Json> = all.iter().filter(|d| d["code"] == "W165").collect();
+    assert!(w165.len() == 1 && w165[0]["message"].as_str().unwrap_or("").contains("param `region` says `unit:`"), "{:#?}", w165);
+    let ds: Vec<&Json> = all.iter().filter(|d| d["code"] != "W151" && d["code"] != "W165").collect();
     assert!(ds.is_empty(), "{:#?}", ds);
     let base = diags(&root().join("tests/fixtures/format4-base"));
     assert!(base.is_empty(), "{:#?}", base);
@@ -557,7 +562,8 @@ struct Pin {
     outcome: Outcome,
 }
 
-/// What a check answered: the verdict and the rules it ran, failed, could not evaluate and skipped.
+/// What a check answered: the verdict and the rules it ran, failed, could not evaluate, skipped
+/// and found waived for the row.
 #[derive(serde::Deserialize, Clone, PartialEq, Debug, Default)]
 struct Outcome {
     verdict: String,
@@ -569,6 +575,8 @@ struct Outcome {
     unknown: Vec<String>,
     #[serde(default)]
     skipped: Vec<String>,
+    #[serde(default)]
+    waived: Vec<String>,
 }
 
 fn pin_files() -> Vec<(PathBuf, PinFile)> {
@@ -603,6 +611,7 @@ fn run_pin(f: &PinFile, p: &Pin) -> Outcome {
         failed: ids(&|r| r["passed"] == false && r["error"].is_null()),
         unknown: ids(&|r| !r["error"].is_null()),
         skipped,
+        waived: ids(&|r| !r["waived"].is_null()),
     }
 }
 
@@ -617,7 +626,7 @@ fn render_pins(path: &Path, f: &PinFile, outcomes: &[Outcome]) -> String {
         for i in &p.inputs {
             out.push_str(&format!("      - '{}'\n", i.replace('\'', "''")));
         }
-        out.push_str(&format!("    verdict: {}\n    ran: {}\n    failed: {}\n    unknown: {}\n    skipped: {}\n", o.verdict, list(&o.ran), list(&o.failed), list(&o.unknown), list(&o.skipped)));
+        out.push_str(&format!("    verdict: {}\n    ran: {}\n    failed: {}\n    unknown: {}\n    skipped: {}\n    waived: {}\n", o.verdict, list(&o.ran), list(&o.failed), list(&o.unknown), list(&o.skipped), list(&o.waived)));
     }
     out
 }
@@ -672,6 +681,18 @@ fn n7_every_example_and_pack_has_a_pass_a_fail_and_an_unknown_pinned() {
     }
 }
 
+/// A pin as a release has it, or as it is now: the check it runs (space, clock, action and inputs,
+/// in one line) and what it answers. A pin is the same pin only while its check is the same.
+#[derive(Clone, PartialEq, Debug, Default)]
+struct Pinned {
+    check: String,
+    outcome: Outcome,
+}
+
+fn pinned(f: &PinFile) -> Vec<(String, Pinned)> {
+    f.checks.iter().map(|p| (p.pin.clone(), Pinned { check: format!("{} at {}: check {} {}", f.space, f.now, p.action, p.inputs.join(" ")), outcome: p.outcome.clone() })).collect()
+}
+
 /// One `[[change]]` of stability/verdict-changes.toml.
 #[derive(Debug, Default, Clone)]
 struct Change {
@@ -712,14 +733,21 @@ fn version_key(v: &str) -> Vec<u64> {
 }
 
 /// What is wrong between the pins at the last release (`old`, with its version), the pins now, the
-/// announced changes and the CHANGELOG: a pin that moved with no line naming it, a line naming no
-/// pin, and a line whose sentence the CHANGELOG doesn't carry under its version.
-fn problems(old: &std::collections::BTreeMap<String, Outcome>, released: &str, now: &std::collections::BTreeMap<String, Outcome>, changes: &[Change], changelog: &str) -> Vec<String> {
+/// announced changes and the CHANGELOG: a pin that moved, was re-aimed (its space, clock, action or
+/// inputs changed) or was dropped with no line naming it, a line naming no pin, and a line whose
+/// sentence the CHANGELOG doesn't carry under its version.
+fn problems(old: &std::collections::BTreeMap<String, Pinned>, released: &str, now: &std::collections::BTreeMap<String, Pinned>, changes: &[Change], changelog: &str) -> Vec<String> {
     let mut out = Vec::new();
+    let named = |pin: &str| changes.iter().any(|c| c.pins.iter().any(|p| p == pin) && version_key(&c.since) > version_key(released));
     for (pin, was) in old {
-        let Some(is) = now.get(pin) else { continue };
-        if was != is && !changes.iter().any(|c| c.pins.contains(pin) && version_key(&c.since) > version_key(released)) {
-            out.push(format!("{} answers {:?} where {} answered {:?}, and no [[change]] since {} names it", pin, is.verdict, released, was.verdict, released));
+        if named(pin) {
+            continue;
+        }
+        match now.get(pin) {
+            None => out.push(format!("{} was pinned in {} and is gone, and no [[change]] since {} names it: a released pin stays", pin, released, released)),
+            Some(is) if is.check != was.check => out.push(format!("{} runs another check than in {} (now `{}`, then `{}`), and no [[change]] since {} names it: a released pin keeps its check", pin, released, is.check, was.check, released)),
+            Some(is) if is.outcome != was.outcome => out.push(format!("{} answers {:?} where {} answered {:?}, and no [[change]] since {} names it", pin, is.outcome.verdict, released, was.outcome.verdict, released)),
+            Some(_) => {}
         }
     }
     let mut ids = std::collections::BTreeSet::new();
@@ -731,8 +759,8 @@ fn problems(old: &std::collections::BTreeMap<String, Outcome>, released: &str, n
             out.push(format!("{}: direction is stricter or looser, not `{}`", c.id, c.direction));
         }
         for p in &c.pins {
-            if !now.contains_key(p) {
-                out.push(format!("{} names pin {}, which no file in tests/fixtures/verdicts/ has", c.id, p));
+            if !now.contains_key(p) && !old.contains_key(p) {
+                out.push(format!("{} names pin {}, which no file in tests/fixtures/verdicts/ has (nor had at {})", c.id, p, released));
             }
         }
         if c.pins.is_empty() {
@@ -768,14 +796,27 @@ fn problems(old: &std::collections::BTreeMap<String, Outcome>, released: &str, n
     out
 }
 
-fn pinned_now() -> std::collections::BTreeMap<String, Outcome> {
-    pin_files().into_iter().flat_map(|(_, f)| f.checks.into_iter().map(|p| (p.pin, p.outcome))).collect()
+fn pinned_now() -> std::collections::BTreeMap<String, Pinned> {
+    pin_files().into_iter().flat_map(|(_, f)| pinned(&f)).collect()
 }
 
-/// The pins as the newest release tag has them, when git and the tags are here.
-fn pinned_at_release() -> (String, std::collections::BTreeMap<String, Outcome>) {
-    let tags = Command::new("git").arg("-C").arg(root()).args(["tag", "--list", "v*", "--sort=-v:refname"]).output();
-    let Some(tag) = tags.ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).and_then(|t| t.lines().find(|l| l[1..].split('.').count() == 3 && l[1..].chars().all(|c| c.is_ascii_digit() || c == '.')).map(String::from)) else {
+/// Is this tag a release (`vX.Y.Z`, no pre-release suffix)?
+fn is_release(tag: &str) -> bool {
+    tag.strip_prefix('v').map(|v| v.split('.').count() == 3 && v.split('.').all(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit()))).unwrap_or(false)
+}
+
+/// The last release before this commit: the newest release tag not on HEAD, so the run on a
+/// release's own tag compares it with the release before it (as scripts/format-guard.sh does).
+fn last_release() -> Option<String> {
+    let git = |args: &[&str]| Command::new("git").arg("-C").arg(root()).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let here = git(&["tag", "--points-at", "HEAD"]);
+    let here: Vec<&str> = here.lines().collect();
+    git(&["tag", "--list", "v*", "--sort=-v:refname"]).lines().find(|l| is_release(l) && !here.contains(l)).map(String::from)
+}
+
+/// The pins as the last release has them, when git and the tags are here.
+fn pinned_at_release() -> (String, std::collections::BTreeMap<String, Pinned>) {
+    let Some(tag) = last_release() else {
         return ("0.0.0".into(), Default::default());
     };
     let mut old = std::collections::BTreeMap::new();
@@ -783,7 +824,7 @@ fn pinned_at_release() -> (String, std::collections::BTreeMap<String, Outcome>) 
     for file in String::from_utf8_lossy(&listed.stdout).lines().filter(|f| f.ends_with(".yaml")) {
         let shown = Command::new("git").arg("-C").arg(root()).args(["show", &format!("{}:{}", tag, file)]).output().unwrap();
         if let Ok(f) = serde_yaml::from_slice::<PinFile>(&shown.stdout) {
-            old.extend(f.checks.into_iter().map(|p| (p.pin, p.outcome)));
+            old.extend(pinned(&f));
         }
     }
     (tag[1..].to_string(), old)
@@ -806,7 +847,7 @@ fn n7_a_changed_pin_without_its_line_or_its_sentence_fails() {
     fs::copy(root().join("CHANGELOG.md"), s.join("CHANGELOG.md")).unwrap();
     let old = pinned_now();
     let mut now = old.clone();
-    now.get_mut("ecommerce/cancel_order/pass").unwrap().verdict = "fail".into();
+    now.get_mut("ecommerce/cancel_order/pass").unwrap().outcome.verdict = "fail".into();
     let read = |f: &str| fs::read_to_string(s.join(f)).unwrap();
 
     let found = problems(&old, "0.3.5", &now, &changes(&read("verdict-changes.toml")), &read("CHANGELOG.md"));
@@ -829,6 +870,98 @@ fn n7_a_changed_pin_without_its_line_or_its_sentence_fails() {
     let found = problems(&old, "0.3.5", &now, &changes(&read("verdict-changes.toml")), &read("CHANGELOG.md"));
     assert!(found.is_empty(), "{:?}", found);
     let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
+fn n7_a_released_pin_cannot_be_dropped_or_re_aimed_unseen() {
+    let old = pinned_now();
+    let lines = changes(&fs::read_to_string(root().join("stability/verdict-changes.toml")).unwrap());
+    let log = fs::read_to_string(root().join("CHANGELOG.md")).unwrap();
+
+    // dropped: the pin is gone
+    let mut now = old.clone();
+    now.remove("ecommerce/cancel_order/pass");
+    let found = problems(&old, "0.3.5", &now, &lines, &log);
+    assert!(found.len() == 1 && found[0].contains("ecommerce/cancel_order/pass") && found[0].contains("is gone"), "{:?}", found);
+
+    // re-aimed: same name and answer, other inputs (or clock, or action)
+    let mut now = old.clone();
+    now.get_mut("ecommerce/cancel_order/pass").unwrap().check.push_str(" --kind x=Other");
+    let found = problems(&old, "0.3.5", &now, &lines, &log);
+    assert!(found.len() == 1 && found[0].contains("ecommerce/cancel_order/pass") && found[0].contains("another check"), "{:?}", found);
+
+    // a line since the release naming it lets either through (its sentence is checked as for any line)
+    let mut with = lines.clone();
+    with.push(Change { id: "9.9.9-cancel".into(), since: "9.9.9".into(), direction: "stricter".into(), changelog: "x".into(), pins: vec!["ecommerce/cancel_order/pass".into()] });
+    let mut dropped = old.clone();
+    dropped.remove("ecommerce/cancel_order/pass");
+    let found = problems(&old, "0.3.5", &dropped, &with, &log);
+    assert!(found.iter().all(|p| p.contains("9.9.9-cancel") && p.contains("no section")), "{:?}", found);
+}
+
+#[test]
+fn n7_the_release_compared_with_is_never_this_commits_own_tag() {
+    // the run on a release's tag compares it with the release before it
+    if let Some(tag) = last_release() {
+        let here = Command::new("git").arg("-C").arg(root()).args(["tag", "--points-at", "HEAD"]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&here.stdout).lines().any(|l| l == tag), "{} is on HEAD", tag);
+    }
+    assert!(is_release("v0.3.5") && !is_release("v0.3.5-rc.1") && !is_release("v1.0") && !is_release("vx.y.z"));
+}
+
+#[test]
+fn n4_the_ci_format_guard_compares_with_the_last_release_and_fails_on_an_edit_or_a_removal() {
+    // scripts/format-guard.sh, the step ci.yml and release.yml run, in a scratch repository
+    if !has_git() {
+        return;
+    }
+    let dir = scratch("n4-guard");
+    let g = |args: &[&str]| {
+        let o = Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "tag.gpgSign=false", "-c", "commit.gpgSign=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&o.stderr));
+    };
+    let run = || {
+        let o = Command::new("sh").arg(root().join("scripts/format-guard.sh")).current_dir(&dir).env("FORMAT_GUARD_NO_FETCH", "1").output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let list = dir.join("stability/format-4.txt");
+    g(&["init", "-q"]);
+    fs::create_dir_all(list.parent().unwrap()).unwrap();
+    fs::write(&list, "action.name  text\n").unwrap();
+    g(&["add", "-A"]);
+    g(&["commit", "-qm", "one"]);
+    assert!(run().0, "no release yet: {}", run().1);
+    g(&["tag", "-a", "v0.3.5", "-m", "0.3.5"]);
+    let (passed, said) = run();
+    assert!(passed && said.contains("the last release before it: none"), "on the first release's own tag: {}", said);
+
+    fs::write(&list, "action.name  text\naction.approvals  list of text\n").unwrap();
+    g(&["commit", "-qam", "an edit"]);
+    let (passed, said) = run();
+    assert!(!passed && said.contains("differs from the one released in v0.3.5"), "an edit after the release: {}", said);
+    // the same edit carrying the next release's tag is still compared with v0.3.5
+    g(&["tag", "-a", "v0.3.6", "-m", "0.3.6"]);
+    let (passed, said) = run();
+    assert!(!passed && said.contains("the last release before it: v0.3.5"), "an edit on its own tag: {}", said);
+
+    // put back, then removed
+    fs::write(&list, "action.name  text\n").unwrap();
+    g(&["commit", "-qam", "put back"]);
+    g(&["tag", "-d", "v0.3.6"]);
+    assert!(run().0, "the list as released: {}", run().1);
+    g(&["rm", "-q", "stability/format-4.txt"]);
+    g(&["commit", "-qm", "removed"]);
+    let (passed, said) = run();
+    assert!(!passed && said.contains("is gone"), "a removed list: {}", said);
+    // a list no release has yet may change (git took the empty folder away with the file)
+    fs::create_dir_all(list.parent().unwrap()).unwrap();
+    fs::write(&list, "action.name  text\n").unwrap();
+    fs::write(dir.join("stability/format-5.txt"), "entity.name  text\n").unwrap();
+    g(&["add", "-A"]);
+    g(&["commit", "-qm", "five"]);
+    let (passed, said) = run();
+    assert!(passed && said.contains("format-5.txt is not in v0.3.5 yet"), "an unreleased list: {}", said);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------- N8: the promise in writing ----------------

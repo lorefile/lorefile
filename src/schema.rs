@@ -83,6 +83,19 @@ pub struct UseSpec {
 /// The newest file format this binary reads.
 pub const FORMAT: u32 = 4;
 
+/// E019's one sentence: `what` ("This space", "This graph", "The space `base` this one uses")
+/// says format `format`, newer than this binary reads. Every read, check, save and import answers
+/// with it instead of reading on (STABILITY.md: an older copy never misreads a newer space).
+pub fn newer_sentence(what: &str, format: u32) -> String {
+    format!(
+        "{} needs a newer Lorefile (format {}); this is Lorefile {}, which reads format {}. Upgrade with `npx lorefile@latest` or `cargo install lorefile`.",
+        what,
+        format,
+        env!("CARGO_PKG_VERSION"),
+        FORMAT
+    )
+}
+
 /// The file format each major version reads and writes (format freeze spec, step 2): 0.x, from
 /// 0.3.4 on, is format 4; 1.x is format 5. `FORMAT` is this table's entry for the major version in
 /// Cargo.toml (a test says so), so the format can only move with the major.
@@ -372,6 +385,13 @@ pub enum Convert {
 }
 
 impl Convert {
+    /// A divisor a conversion can use: a finite number above 0. Any other (0, below 0, `.inf`,
+    /// `.nan`) is refused (E035), and the field reads as null until it is right, never as a value
+    /// divided by it (0.3.5: `divide_by: -1` turned a block on `amount < 1000` into a pass).
+    pub fn divisor_ok(d: f64) -> bool {
+        d.is_finite() && d > 0.0
+    }
+
     /// "divided by 100", "Unix seconds to a time".
     pub fn words(&self) -> String {
         match self {
@@ -593,7 +613,7 @@ impl TypeDef {
     }
     /// `rows: kinds`: its rows are its kinds'.
     pub fn rows_are_kinds(&self) -> bool {
-        self.rows.as_deref().map(|r| r.trim().eq_ignore_ascii_case("kinds")).unwrap_or(false)
+        self.rows.as_deref().map(|r| r.trim().eq_ignore_ascii_case(ROWS_WORDS[0])).unwrap_or(false)
     }
     /// A `where` kind: its rows are its parent's that match.
     pub fn is_where_kind(&self) -> bool {
@@ -935,6 +955,27 @@ fn action_inputs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IndexMap<Stri
     Ok(out)
 }
 
+/// The word `rows:` takes on a parent (format 4): its rows are its kinds'.
+pub const ROWS_WORDS: [&str; 1] = ["kinds"];
+
+/// The word a link's `resolved:` takes (format 4): no field here names the other end.
+pub const RESOLVED_WORDS: [&str; 1] = ["elsewhere"];
+
+/// What a derived metric's `op:` does (format 4); another word is refused (E033).
+pub const DERIVED_OPS: [&str; 5] = ["add", "subtract", "multiply", "divide", "ratio"];
+
+/// How a function runs (`runs.kind`); another word is refused (E014).
+pub const RUNS_KINDS: [&str; 3] = ["mcp", "http", "manual"];
+
+/// A decision's `status:` (format 4); another word is refused.
+pub const DECISION_STATUS: [&str; 3] = ["decided", "open", "conflict"];
+
+/// The keys an action input's long form takes (`input_text`): every other is refused.
+pub const INPUT_KEYS: [&str; 4] = ["type", "one_of", "values", "optional"];
+
+/// The keys a step of an action's `does:` takes (`ActionDef::does_steps`): every other is refused.
+pub const DOES_KEYS: [&str; 3] = ["function", "when", "with"];
+
 fn input_text(v: &Yaml) -> Result<String, String> {
     let list = |x: &Yaml| -> Result<Vec<String>, String> {
         match x {
@@ -953,11 +994,15 @@ fn input_text(v: &Yaml) -> Result<String, String> {
         Yaml::Mapping(m) => {
             let (mut types, mut values, mut optional) = (Vec::new(), Vec::new(), false);
             for (k, x) in m {
-                match k.as_str().unwrap_or("") {
+                let k = k.as_str().unwrap_or("");
+                // the keys it reads are a list the format guard compares with its own (`surface`)
+                if !INPUT_KEYS.contains(&k) {
+                    return Err(format!("an input takes type (an entity, several, or a value), one_of, values (for an enum) and optional, not `{}`", k));
+                }
+                match k {
                     "type" | "one_of" => types = list(x)?,
                     "values" => values = list(x)?,
-                    "optional" => optional = x.as_bool().ok_or("`optional` is true or false")?,
-                    other => return Err(format!("an input takes type (an entity, several, or a value), values (for an enum) and optional, not `{}`", other)),
+                    _ => optional = x.as_bool().ok_or("`optional` is true or false")?,
                 }
             }
             let mut text = if !values.is_empty() {
@@ -1012,11 +1057,14 @@ impl ActionDef {
                 Yaml::Mapping(m) => {
                     let mut step = DoesStep::default();
                     for (k, x) in m {
-                        match k.as_str().unwrap_or("") {
+                        let k = k.as_str().unwrap_or("");
+                        if !DOES_KEYS.contains(&k) {
+                            return Err(format!("a `does:` entry takes function, when and with, not `{}`", k));
+                        }
+                        match k {
                             "function" => step.function = x.as_str().map(|s| s.trim().to_string()).ok_or("`function` is the function's name")?,
                             "when" => step.when = x.as_str().map(|s| s.trim().to_string()).ok_or("`when` is a rule over the action's inputs, in quotes")?,
-                            "with" => step.with = serde_yaml::from_value(x.clone()).map_err(|_| "`with` maps each of the function's inputs to a value, `{{input}}` or `{{input.field}}`".to_string())?,
-                            other => return Err(format!("a `does:` entry takes function, when and with, not `{}`", other)),
+                            _ => step.with = serde_yaml::from_value(x.clone()).map_err(|_| "`with` maps each of the function's inputs to a value, `{{input}}` or `{{input.field}}`".to_string())?,
                         }
                     }
                     if step.function.is_empty() {

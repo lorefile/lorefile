@@ -1,0 +1,6 @@
+type: Payment
+description: Money a customer paid.
+source: { connection: payments, table: payments, key: payment_id, convert: { amount: { divide_by: -1 } } }
+properties:
+  payment_id: { type: string, key: true, description: The provider's id. }
+  amount: { type: number, description: What was paid in pounds. }

@@ -603,7 +603,9 @@ impl<'c> Builder<'c> {
                     e = format!("CAST(timezone('UTC', {}) AS DATE)", e);
                 }
                 e = match c {
-                    Convert::Divide { divide_by } if *divide_by != 0.0 => format!("(TRY_CAST({} AS DOUBLE) / {})", e, divide_by),
+                    Convert::Divide { divide_by } if Convert::divisor_ok(*divide_by) => format!("(TRY_CAST({} AS DOUBLE) / {})", e, divide_by),
+                    // a divisor that is no finite number above 0 (E035): null, as `check` reads it
+                    Convert::Divide { .. } => "CAST(NULL AS DOUBLE)".to_string(),
                     _ => e,
                 };
             }

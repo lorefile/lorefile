@@ -1,0 +1,16 @@
+# Pinned verdicts for tests/fixtures/verdicts/spaces/divisor (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: tests/fixtures/verdicts/spaces/divisor
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: divisor/refund_payment/unknown
+    action: refund_payment
+    inputs:
+      - 'payment=PAY-1'
+    verdict: unknown
+    ran: [PA-001]
+    failed: []
+    unknown: [PA-001]
+    skipped: []
+    waived: []

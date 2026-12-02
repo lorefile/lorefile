@@ -21,3 +21,11 @@ direction = "looser"
 warning   = "a note on the check's answer (found at check time only)"
 changelog = "A field a row leaves out now reads as null, in every row."
 pins      = ["orders/refund_order/pass"]
+
+[[change]]
+id        = "0.3.5-divisor"
+since     = "0.3.5"
+direction = "stricter"
+warning   = "E035"
+changelog = "A conversion that divides by a number that is no finite number above 0 reads the field as null."
+pins      = ["divisor/refund_payment/unknown"]
