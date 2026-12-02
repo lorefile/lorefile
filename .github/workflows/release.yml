@@ -89,6 +89,11 @@ jobs:
             echo "::warning title=LOREFILE_REPO is another repository::This run is in $GITHUB_REPOSITORY but LOREFILE_REPO is $LOREFILE_REPO, so the npm launcher and install script would download from $LOREFILE_REPO. Fine for a dry run; change LOREFILE_REPO here, in npm/ and in scripts/install.sh before releasing."
           fi
 
+      # the format guard (scripts/format-guard.sh): a tag whose released format list was edited
+      # or removed publishes nothing, since every job below needs this one
+      - name: a released format's list is never edited or removed
+        run: sh scripts/format-guard.sh
+
       - name: decide whether npm and crates.io publish
         id: publish
         shell: bash
