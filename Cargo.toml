@@ -73,6 +73,11 @@ oxjsonld = { version = "0.2", optional = true }
 calamine = { version = "0.35", optional = true, default-features = false }
 zip = { version = "7", optional = true, default-features = false, features = ["deflate"] }
 
+[dev-dependencies]
+# The file format's key list (`stability/format-4.txt`), generated from the same structs and serde
+# attributes the loader parses with, in test builds only: the shipped program does not link it.
+schemars = { version = "1.2", features = ["indexmap2"] }
+
 [features]
 default = ["duckdb", "rdf", "xlsx"]
 # Turn off with `cargo build --no-default-features` for a small CSV-only binary.

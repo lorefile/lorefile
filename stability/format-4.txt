@@ -1,0 +1,401 @@
+# Lorefile file format 4: every key, value word, kind of file and rule function a space may use.
+# Generated from the code by `LOREFILE_BLESS=1 cargo test surface`. Don't edit it by hand.
+# Frozen from Lorefile 0.3.5 until 1.0 (STABILITY.md): CI compares it with the last release's.
+# trust.yaml and people.yaml are left out: Lorefile writes them itself, and their layout may change.
+# The spellings inside a value (`Client?`, `A | B`, `enum[a, b]`, `{{param}}`, `Top / Sub`) are
+# shown by tests/fixtures/format4-everything/, which uses every line below.
+action                                       strict
+action.action                                text, required
+action.checks                                list of text
+action.decided                               list of decision
+action.description                           text
+action.does                                  text | does_step | list of (text | does_step)
+action.effects                               list of effect
+action.inputs                                map of (text | action_input)
+action.iri                                   text
+action.requires_approval_from                text
+action.side_effects                          text
+action.skips                                 list of skip
+action.tags                                  list of text
+action.waivers                               list of waiver
+action_input                                 strict
+action_input.one_of                          list of text | text
+action_input.optional                        true or false
+action_input.type                            list of text | text
+action_input.values                          list of a plain value
+actions_file                                 strict
+actions_file.actions                         list of action, required
+cohort_spec                                  strict
+cohort_spec.field                            text, required
+cohort_spec.outcome_field                    text
+cohort_spec.outcome_within                   text
+constraint                                   strict
+constraint.applies_to                        text, required
+constraint.decided                           list of decision
+constraint.description                       text
+constraint.id                                text, required
+constraint.iri                               text
+constraint.name                              text, required
+constraint.owner                             text
+constraint.rationale                         text
+constraint.rule                              text, required
+constraint.severity                          one of: info, warn, block
+constraint.sql                               text
+constraint.tags                              list of text
+constraints_file                             strict
+constraints_file.constraints                 list of constraint, required
+copy_binding                                 strict
+copy_binding.authority                       text
+copy_binding.columns                         map of text
+copy_binding.connection                      text, required
+copy_binding.convert                         map of (text | {divide_by, any other key})
+copy_binding.convert.*                       text | {divide_by, any other key}
+copy_binding.convert.*.divide_by             number, required
+copy_binding.description                     text
+copy_binding.filter                          map of (list of a plain value | a plain value)
+copy_binding.key                             text
+copy_binding.lag                             a plain value
+copy_binding.params                          map of any value
+copy_binding.table                           text
+copy_binding.tool                            text
+decision                                     strict
+decision.at                                  a plain value
+decision.by                                  text
+decision.id                                  text
+decision.source                              list of decision_source | decision_source
+decision.statement                           text
+decision.status                              text
+decision.supersedes                          a plain value
+decision_source                              strict
+decision_source.kind                         text
+decision_source.link                         text
+decision_source.ref                          a plain value
+derived_spec                                 strict
+derived_spec.from                            list of text, required
+derived_spec.op                              text, required
+does_step                                    strict
+does_step.function                           text, required
+does_step.when                               text
+does_step.with                               map of any value
+domain                                       strict
+domain.areas                                 list of sub_area
+domain.color                                 text
+domain.description                           text
+domain.name                                  text, required
+domain.owner                                 text
+domain.reviewer                              text
+domain.types                                 list of text
+edge_ref                                     strict
+edge_ref.from                                text, required
+edge_ref.relationship                        text, required
+edge_ref.to                                  text, required
+edge_source                                  strict
+edge_source.columns                          map of text
+edge_source.connection                       text, required
+edge_source.from_key                         text, required
+edge_source.table                            text, required
+edge_source.to_key                           text, required
+effect                                       strict
+effect.create                                edge_ref
+effect.remove                                edge_ref
+events_spec                                  strict
+events_spec.exclude                          list of text
+events_spec.include                          list of text
+field_set                                    strict
+field_set.description                        text
+field_set.field_set                          text, required
+field_set.properties                         map of (text | property)
+field_sets_file                              strict
+field_sets_file.field_sets                   list of field_set, required
+file                                         action | actions | connection | constraints | domains | field_set | field_sets | function | functions | metric | metrics | ontology.yaml | relationship | relationships | sources | terms | type | types
+function                                     strict
+function.auth                                text
+function.caveats                             text
+function.decided                             list of decision
+function.description                         text
+function.function                            text, required
+function.inputs                              map of text
+function.may_be_called_by                    list of text
+function.outputs                             map of text
+function.owner                               text
+function.runs                                runs
+function.tags                                list of text
+function.writes_back                         list of writes_back | writes_back
+functions_file                               strict
+functions_file.functions                     list of function, required
+glossary                                     strict
+glossary.terms                               list of glossary_term
+glossary_term                                strict
+glossary_term.decided                        list of decision
+glossary_term.description                    text
+glossary_term.in                             text
+glossary_term.iri                            text
+glossary_term.means                          text, required
+glossary_term.term                           text, required
+grain_spec                                   strict
+grain_spec.per                               list of text
+grain_spec.table                             list of text
+logic_file                                   strict
+logic_file.functions                         list of function
+logic_file.metrics                           list of metric
+metric                                       strict
+metric.as_of                                 text
+metric.basis                                 one of: transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted
+metric.caveats                               text
+metric.cohort                                cohort_spec
+metric.combines                              list of one of: transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted
+metric.decided                               list of decision
+metric.derived                               derived_spec
+metric.description                           text
+metric.events                                events_spec
+metric.grain                                 text | grain_spec
+metric.metric                                text, required
+metric.must_fix                              list of text
+metric.owner                                 text
+metric.refreshed                             text
+metric.settles_after                         text
+metric.source                                metric_source
+metric.sql                                   text
+metric.tags                                  list of text
+metric.time                                  time_spec
+metric.unit                                  text | unit_from
+metric.variants                              list of metric_variant
+metric.window                                window_spec
+metric_source                                strict
+metric_source.connection                     text, required
+metric_source.filter                         text
+metric_source.measure                        text
+metric_source.params                         map of any value
+metric_source.table                          text
+metric_source.tool                           text
+metric_variant                               strict
+metric_variant.basis                         one of: transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted
+metric_variant.decided                       list of decision
+metric_variant.derived                       derived_spec
+metric_variant.description                   text
+metric_variant.must_fix                      list of text
+metric_variant.name                          text
+metric_variant.source                        metric_source
+metric_variant.time                          time_spec
+metric_variant.unit                          text | unit_from
+metric_variant.when                          text, required
+metric_variant.window                        window_spec
+metrics_file                                 strict
+metrics_file.metrics                         list of metric, required
+ontology                                     strict
+ontology.description                         text
+ontology.domains                             list of domain
+ontology.format                              whole number
+ontology.name                                text, required
+ontology.namespace                           text
+ontology.overrides                           list of override_note
+ontology.params                              map of (a plain value | param_declaration)
+ontology.prefixes                            map of text
+ontology.time_zone                           text
+ontology.uses                                list of use_spec
+ontology.version                             text
+override_note                                strict
+override_note.base                           text, required
+override_note.kind                           text, required
+override_note.name                           text, required
+param_declaration                            open: keeps any other key
+param_declaration.*                          any value
+param_declaration.default                    a plain value
+param_declaration.description                text
+param_declaration.value                      a plain value
+param_declaration.values                     list of a plain value
+prefixed_include                             strict
+prefixed_include.prefix                      text, required
+prefixed_include.set                         text, required
+property                                     strict
+property.decided                             list of decision
+property.description                         text
+property.iri                                 text
+property.key                                 true or false
+property.required                            true or false
+property.sensitivity                         text
+property.type                                text
+property.unit                                text
+property.values                              list of a plain value
+relationship_inline                          strict
+relationship_inline.cardinality              text
+relationship_inline.decided                  list of decision
+relationship_inline.description              text
+relationship_inline.iri                      text
+relationship_inline.properties               map of (text | property)
+relationship_inline.resolved                 text
+relationship_inline.source                   edge_source
+relationship_inline.to                       text, required
+relationship_inline.via                      text
+relationship_standalone                      strict
+relationship_standalone.cardinality          text
+relationship_standalone.decided              list of decision
+relationship_standalone.description          text
+relationship_standalone.from                 text, required
+relationship_standalone.iri                  text
+relationship_standalone.properties           map of (text | property)
+relationship_standalone.relationship         text, required
+relationship_standalone.resolved             text
+relationship_standalone.source               edge_source
+relationship_standalone.to                   text, required
+relationship_standalone.via                  text
+relationships_file                           strict
+relationships_file.relationships             list of relationship_standalone, required
+rule arithmetic + - * /                      on numbers, dates and durations written as text (Lorefile's own)
+rule fn accepted                             Lorefile's own (format 4)
+rule fn all                                  the rule language's (CEL)
+rule fn bool                                 the rule language's (CEL)
+rule fn bytes                                the rule language's (CEL)
+rule fn contains                             the rule language's (CEL)
+rule fn days                                 Lorefile's own (format 4)
+rule fn defined                              Lorefile's own (format 4)
+rule fn double                               the rule language's (CEL)
+rule fn duration                             the rule language's (CEL)
+rule fn dyn                                  the rule language's (CEL)
+rule fn endsWith                             the rule language's (CEL)
+rule fn exists                               the rule language's (CEL)
+rule fn exists_one                           the rule language's (CEL)
+rule fn filter                               the rule language's (CEL)
+rule fn getDate                              the rule language's (CEL)
+rule fn getDayOfMonth                        the rule language's (CEL)
+rule fn getDayOfWeek                         the rule language's (CEL)
+rule fn getDayOfYear                         the rule language's (CEL)
+rule fn getFullYear                          the rule language's (CEL)
+rule fn getHours                             the rule language's (CEL)
+rule fn getMilliseconds                      the rule language's (CEL)
+rule fn getMinutes                           the rule language's (CEL)
+rule fn getMonth                             the rule language's (CEL)
+rule fn getSeconds                           the rule language's (CEL)
+rule fn has                                  the rule language's (CEL)
+rule fn int                                  the rule language's (CEL)
+rule fn map                                  the rule language's (CEL)
+rule fn matches                              the rule language's (CEL)
+rule fn max                                  the rule language's (CEL)
+rule fn metric                               Lorefile's own (format 4)
+rule fn min                                  the rule language's (CEL)
+rule fn now                                  Lorefile's own (format 4)
+rule fn overlaps                             Lorefile's own (format 4)
+rule fn rows                                 Lorefile's own (format 4)
+rule fn size                                 the rule language's (CEL)
+rule fn startsWith                           the rule language's (CEL)
+rule fn string                               the rule language's (CEL)
+rule fn timestamp                            the rule language's (CEL)
+rule fn today                                Lorefile's own (format 4)
+rule fn type                                 the rule language's (CEL)
+rule fn uint                                 the rule language's (CEL)
+rule shorthand A implies B                   written out as !(A) || (B)
+rule shorthand all(xs, x, P)                 written out as CEL (format 4)
+rule shorthand count(xs, x, P)               written out as CEL (format 4)
+rule shorthand duration("<n>d")              a duration in days, written out in hours (format 4)
+rule shorthand exists(xs, x, P)              written out as CEL (format 4)
+run_step                                     strict
+run_step.args                                map of any value
+run_step.description                         text
+run_step.method                              text
+run_step.server                              text
+run_step.tool                                text
+run_step.url                                 text
+runs                                         strict
+runs.args                                    map of any value
+runs.kind                                    text, required
+runs.method                                  text
+runs.server                                  text
+runs.steps                                   list of run_step
+runs.tool                                    text
+runs.url                                     text
+skip                                         strict
+skip.at                                      a plain value
+skip.by                                      text
+skip.id                                      text, required
+skip.reason                                  text
+skip.source                                  decision_source
+source                                       open: keeps any other key
+source.*                                     any value
+source.authority                             text
+source.connection                            text, required
+source.decided                               list of decision
+source.description                           text
+source.kind                                  text, required
+source.owner                                 text
+source.path                                  text
+source.retention                             text
+source.sensitivity                           text
+source.server                                text
+source.status                                text
+sources_file                                 strict
+sources_file.sources                         list of source, required
+sub_area                                     strict
+sub_area.description                         text
+sub_area.name                                text, required
+sub_area.owner                               text
+sub_area.reviewer                            text
+time_spec                                    strict
+time_spec.field                              text, required
+time_spec.of                                 text
+time_spec.zone                               text
+type                                         strict
+type.copies                                  list of copy_binding
+type.decided                                 list of decision
+type.description                             text
+type.domain                                  text
+type.extends                                 list of text | text
+type.forbidden                               list of text
+type.includes                                list of (text | prefixed_include)
+type.instances                               list of map of any value
+type.iri                                     text
+type.owner                                   text
+type.properties                              map of (text | property)
+type.relationships                           map of relationship_inline
+type.rows                                    text
+type.sample                                  type_source
+type.source                                  type_source
+type.tags                                    list of text
+type.type                                    text, required
+type.waivers                                 list of waiver
+type.where                                   map of (list of a plain value | a plain value)
+type_source                                  strict
+type_source.columns                          map of text
+type_source.connection                       text, required
+type_source.convert                          map of (text | {divide_by, any other key})
+type_source.convert.*                        text | {divide_by, any other key}
+type_source.convert.*.divide_by              number, required
+type_source.decided                          list of decision
+type_source.filter                           map of (list of a plain value | a plain value)
+type_source.key                              list of text | text
+type_source.params                           map of any value
+type_source.table                            text
+type_source.tool                             text
+types_file                                   strict
+types_file.types                             list of type, required
+unit_from                                    strict
+unit_from.currency_from                      text, required
+use_spec                                     strict
+use_spec.pack                                text
+use_spec.prefix                              text
+use_spec.space                               text
+waiver                                       strict
+waiver.at                                    a plain value
+waiver.by                                    text
+waiver.input                                 text
+waiver.reason                                text
+waiver.row                                   a plain value, required
+waiver.rule                                  text, required
+waiver.source                                decision_source
+window_spec                                  strict
+window_spec.anchor                           text
+window_spec.default                          a plain value
+window_spec.direction                        text
+window_spec.param                            text, required
+window_spec.values                           list of a plain value
+word action.inputs (a value)                 one of: string, integer, number, boolean, date, datetime, enum[a, b]
+word decision_source.kind                    one of: gmail, slack, call, document, contract, meeting, url
+word domain.color                            one of: blue, teal, violet, pink, slate, sky, green, rose, rust, pine, grape, cyan, wine, ochre
+word function.auth                           one of: session_only, api_key, oauth, none
+word property.sensitivity                    one of: public, internal, restricted, personal
+word source.authority                        one of: system_of_record, copy, feed, model_output
+word source.sensitivity                      one of: public, internal, restricted, personal
+word type_source.convert.*                   one of: cents, unix_seconds, unix_millis
+writes_back                                  strict
+writes_back.connection                       text
+writes_back.entity                           text, required
+writes_back.table                            text
