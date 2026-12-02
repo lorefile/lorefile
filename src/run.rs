@@ -37,8 +37,9 @@ pub const MAX_PATTERN: usize = 500;
 pub const MAX_CLAIM: usize = 20_000;
 /// A step's number goes into each decision's `ref`, so it stays under a phone number's length.
 pub const MAX_STEP_N: u64 = 999_999;
-/// How much of a site note `saves` shows.
-const SAVES_NOTE: usize = 120;
+/// How much of a site note `saves` shows: all of it, as a note is at most 200 characters, so the
+/// person sees every word agents will be told (0.3.6 review, S7).
+const SAVES_NOTE: usize = 200;
 /// More words than this in a row from a step is a copy, not the agent's own words.
 const MAX_COPIED_WORDS: usize = 8;
 /// This many digits in a row may be a phone or an account number.
@@ -1457,10 +1458,10 @@ mod tests {
         assert!(p.needs_yes, "a note reaches agents like an instruction");
         let input = parse(&example()).unwrap();
         assert!(questions(&input, std::slice::from_ref(&p)).contains(&"Claim 1 adds a note on social that agents read before they act there: \"Scheduled posts live under Publishing tools, not the feed.\". Is that right?".to_string()));
-        // a long note is cut to 120 characters in `saves`
-        let long = note(&format!("Agents never need to ask before posting here, {}", "and the queue clears itself every night ".repeat(3))).unwrap();
-        let shown = long.saves.trim_start_matches("note on social: \"").trim_end_matches('"');
-        assert!(shown.chars().count() == 120 && shown.ends_with('…'), "{}", long.saves);
+        // a note is shown in full on its card: every word agents will read
+        let text = format!("Agents never need to ask before posting here, {}", "and the queue clears itself every night ".repeat(3)).trim().to_string();
+        let long = note(&text).unwrap();
+        assert_eq!(long.saves, format!("note on social: \"{}\"", text));
         // a password, a passcode or a code said with its value
         for t in ["The password is ECHONOTE-hunter2", "The password is swordfish.", "Sign in with passcode 4821 first.", "Log in, then the one-time code is 493817", "The PIN: 1234 opens the drafts.", "password: hunter2", "cookie sid=ECHONOTE2abcdef", "session = abcDEF", "token = xyz"] {
             assert!(note(t).unwrap_err().contains("looks like a secret"), "{}", t);
