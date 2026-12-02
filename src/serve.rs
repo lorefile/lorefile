@@ -1255,9 +1255,24 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
         }
         Some(other) => return json_response_private(400, &json!({ "error": format!("leave_out is a list of this proposal's claim numbers, like [2], not {}; nothing was written", other) })),
     };
-    // a run's claims are always planned again, signed by the person who accepts them (review, S5)
+    // a run's claims are always planned again, signed by the person who accepts them (review, S5). A
+    // run needs that person's name: never the name the agent gave (re-check, R4)
     let replanned = p.run.is_some();
     let signer = Some(name).filter(|n| !n.trim().is_empty() && crate::trust::who_said(by) != "a person");
+    if replanned && signer.is_none() {
+        return json_response_private(400, &json!({ "error": "Type your name first: each thing a run teaches is recorded with the name of the person who accepts it." }));
+    }
+    // a run's screen showed today's files: if one the run touches changed since, review it again, with
+    // or without Leave out (re-check, R3)
+    if replanned {
+        let seen = str_field(body, "seen");
+        match review::prepare(&st.ont, p) {
+            review::Prepared::Fresh { files, .. } if !seen.is_empty() && seen != review::run_fingerprint(&st.dir, &files) => return json_response_private(409, &json!({ "error": "The space changed while you were looking. Review it again.", "stale": true })),
+            review::Prepared::Replayed { files, .. } if seen != review::run_fingerprint(&st.dir, &files) => return json_response_private(409, &json!({ "error": "The space changed since this was proposed, and the screen you accepted from is older than that. Review it again.", "stale": true })),
+            review::Prepared::Stale { why, .. } => return json_response_private(409, &json!({ "error": why, "stale": true })),
+            _ => {}
+        }
+    }
     // 3. fresh, or changed since: replayed on today's files, or refused in words
     let files = if replanned {
         match review::kept_files(&st.ont, p, &left_out, signer) {
@@ -1348,6 +1363,8 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
     let owners_as_teams = p.kind == crate::bundle::IMPORT;
     let note = match (&branch_tip, &p.branch) {
         (Some(tip), Some(b)) => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), merge: Some((b.as_str(), tip.as_str())), people: owners_as_teams, ..Default::default() },
+        // a run's claims, planned again and signed by the person: their own "Accept", as a merge reads (re-check, R1)
+        _ if replanned => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), people: owners_as_teams, ..Default::default() },
         _ => Note { via, summary: &headline, reason: &message_body, accepted_by: Some(by), people: owners_as_teams, ..Default::default() },
     };
     let label = if files.len() == 1 && !p.kind.is_empty() && p.kind != "batch" { Some((p.kind.as_str(), p.name.as_str())) } else { None };

@@ -1193,16 +1193,27 @@ pub fn replay(ont: &Ontology, r: &Replay) -> Result<patch::BatchPlan, String> {
     }
 }
 
-/// An op whose `decided` (one decision or a list) names `by`: the person who accepts a run's claim.
-fn by_person(op: &Json, by: &str) -> Json {
+/// An op whose `decided` (one decision or a list) names `by`, the person who accepts a run's claim,
+/// on `at`, the day they accept it. The run's day goes into the statement when it isn't there and
+/// fits (a statement is one line of at most 280 characters).
+fn by_person(op: &Json, by: &str, at: &str, run_day: &str) -> Json {
     let mut op = op.clone();
-    match op.get_mut("decided") {
-        Some(Json::Object(d)) => {
-            d.insert("by".into(), json!(by));
+    let sign = |d: &mut serde_json::Map<String, Json>| {
+        d.insert("by".into(), json!(by));
+        d.insert("at".into(), json!(at));
+        let said = d.get("statement").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if !run_day.trim().is_empty() && !said.contains(run_day.trim()) {
+            let with = format!("{} The run was on {}.", said, run_day.trim());
+            if crate::decisions::statement_ok(&with).is_ok() {
+                d.insert("statement".into(), json!(with.trim()));
+            }
         }
+    };
+    match op.get_mut("decided") {
+        Some(Json::Object(d)) => sign(d),
         Some(Json::Array(ds)) => {
             for d in ds.iter_mut().filter_map(|d| d.as_object_mut()) {
-                d.insert("by".into(), json!(by));
+                sign(d);
             }
         }
         _ => {}
@@ -1258,7 +1269,10 @@ pub fn kept_files(ont: &Ontology, p: &Proposal, left_out: &[usize], accepted_by:
     }
     // the decision names the person who accepts it; what the agent reported stays in its statement
     // (0.3.6 review, S5): the run was for someone, by the agent's word, and a person here decided
-    let signed = |op: &Json| -> Json { accepted_by.map(|by| by_person(op, by)).unwrap_or_else(|| op.clone()) };
+    // `at` is the day of Accept, the day the person decided; the run's own day stays in the statement
+    // (0.3.6 re-check, R2)
+    let today = crate::rules::clock_now().with_timezone(&chrono::Local).date_naive().to_string();
+    let signed = |op: &Json| -> Json { accepted_by.map(|by| by_person(op, by, &today, &run.at)).unwrap_or_else(|| op.clone()) };
     let ops: Vec<Json> = kept.iter().map(|c| signed(&c.op)).collect();
     match patch::plan_many(ont, &ops) {
         Ok(plan) => Ok(plan.files),
@@ -1285,6 +1299,14 @@ fn only_format(before: &str, after: &str) -> Option<u32> {
     b.remove(&key);
     a.remove(&key);
     (a == b).then_some(n)
+}
+
+/// What a person saw of a run's proposal: the files Accept would write and today's text of each
+/// (0.3.6 re-check, R3). A run's claims are planned again at Accept and may give the same files after
+/// a hand edit (a description written over again), so the files as they stand count too.
+pub fn run_fingerprint(root: &std::path::Path, files: &[(String, String)]) -> String {
+    let with_today: Vec<(String, String)> = files.iter().flat_map(|(f, t)| [(format!("{}\u{0}after", f), t.clone()), (format!("{}\u{0}today", f), std::fs::read_to_string(root.join(f)).unwrap_or_default())]).collect();
+    fingerprint(&with_today)
 }
 
 /// What a person saw, as a short hash of the files Accept would write.
@@ -1609,7 +1631,7 @@ pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json 
     }
     j["files"] = json!(files_out);
     if p.status == "pending" && !after_files.is_empty() {
-        j["fingerprint"] = json!(fingerprint(&after_files));
+        j["fingerprint"] = json!(if p.run.is_some() { run_fingerprint(&ont.root, &after_files) } else { fingerprint(&after_files) });
     }
     // replaced: what this one does differently from the version it replaced (while it waits: after, today's files say it)
     if let Some(old) = ctx.all.iter().find(|o| o.replaced_by.as_deref() == Some(p.id.as_str())).filter(|_| p.status == "pending") {
