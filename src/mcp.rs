@@ -1839,6 +1839,31 @@ impl<'a> Server<'a> {
     /// A claim that is already true of the space: its op, with no decision, leaves its file as it
     /// is, or is refused because exactly what it would write is there already.
     fn already_known(&self, op: &Json) -> bool {
+        // by meaning first (0.3.6 review, S9): the same guardrail, binding or word, whatever id or
+        // decision the new one would carry
+        let f = |k: &str| op.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let ont = self.ont;
+        match op["op"].as_str() {
+            Some("add_constraint") => {
+                let severity = if f("severity").is_empty() { "warn".to_string() } else { f("severity").to_ascii_lowercase() };
+                if ont.constraints.values().any(|c| c.applies_to.eq_ignore_ascii_case(&f("applies_to")) && words(&c.rule) == words(&f("rule")) && c.severity.to_string() == severity) {
+                    return true;
+                }
+            }
+            Some("set_source") => {
+                let same = ont.type_(&f("type")).and_then(|t| t.source.as_ref()).is_some_and(|b| b.connection == f("connection") && b.table.trim() == f("table") && b.tool.trim() == f("tool") && (f("key").is_empty() || b.key.trim() == f("key")));
+                if same {
+                    return true;
+                }
+            }
+            Some("add_term") => {
+                if ont.glossary.iter().any(|g| g.term.trim().eq_ignore_ascii_case(&f("term")) && g.means.trim().eq_ignore_ascii_case(&f("means"))) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
         let mut bare = op.clone();
         if let Some(o) = bare.as_object_mut() {
             o.remove("decided");

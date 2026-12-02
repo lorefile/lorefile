@@ -641,8 +641,15 @@ fn next_rule_id(ont: &Ontology, applies_to: &str) -> String {
     if prefix.len() < 2 {
         prefix = applies_to.chars().filter(|c| c.is_ascii_alphabetic()).take(2).collect::<String>().to_uppercase();
     }
-    let n = ont.constraints.keys().filter(|k| k.starts_with(&format!("{}-", prefix))).count() + 1;
-    format!("{}-{:03}", prefix, n)
+    // the next number after the highest taken, never a count: ids need not run without gaps, and a
+    // third rule in one call must not land on the second's (0.3.6 review, S9)
+    let head = format!("{}-", prefix);
+    let top = ont.constraints.keys().filter_map(|k| k.strip_prefix(&head).and_then(|n| n.parse::<usize>().ok())).max().unwrap_or(0);
+    let mut n = top + 1;
+    while ont.constraint(&format!("{}{:03}", head, n)).is_some() {
+        n += 1;
+    }
+    format!("{}{:03}", head, n)
 }
 
 /// A field name goes into YAML keys, SQL and the page: letters, digits and `_`, starting with a letter.

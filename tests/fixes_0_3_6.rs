@@ -289,6 +289,44 @@ fn s8_a_left_out_claim_never_reaches_mains_history_and_the_decision_names_who_ac
     assert!(!draft.contains("by: Sam"), "{}", draft);
 }
 
+// ---------------- S9: already_known by meaning, and ids inside one call ----------------
+
+#[test]
+fn s9_the_same_guardrail_binding_or_word_is_already_known_and_three_rules_get_three_ids() {
+    let d = scratch("s9");
+    write_files(&d, &[
+        ("ontology.yaml", "name: newsletter\nversion: 0.1.0\nformat: 4\ndescription: A weekly newsletter.\n"),
+        ("sources/mailer.yaml", "connection: mailer\nkind: website\ndescription: The mailer.\nurl: https://mailer.example\naccount: Acme\npages:\n  drafts: /drafts/*\n"),
+        ("types/draft.yaml", "type: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\nsource: { connection: mailer, table: drafts, key: draft_id }\n"),
+        ("actions/send.yaml", "action: send_newsletter\ndescription: Send it.\ninputs:\n  draft: Draft\nrequires_approval_from: Editor\n"),
+        ("constraints/send.yaml", "constraints:\n  - id: SN-001\n    name: Large lists need approval\n    applies_to: send_newsletter\n    rule: draft.list_size <= 500\n    severity: block\n    rationale: Big sends go to the manager.\n"),
+        ("glossary.yaml", "terms:\n  - term: issue\n    means: Draft\n"),
+    ]);
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let steps = json!([{ "n": 1, "action": "observe", "result": "Seen in the run" }]);
+    let known = json!({
+        "run_name": "weekly", "run_at": "2026-12-01", "steps": steps,
+        "claims": [
+            { "op": "add_constraint", "applies_to": "send_newsletter", "name": "Big lists need a yes", "rule": "draft.list_size  <=  500", "severity": "block", "rationale": "Same rule.", "evidence_step": 1 },
+            { "op": "set_source", "type": "Draft", "connection": "mailer", "table": "drafts", "key": "draft_id", "evidence_step": 1 },
+            { "op": "add_term", "term": "Issue", "means": "Draft", "evidence_step": 1 }
+        ],
+        "answers": { "by": "Sam", "confirmed": [1] }
+    });
+    let j = json_of(&a.tool("learn_run", known));
+    assert_eq!(j["already_known"].as_array().map(|k| k.len()), Some(3), "{}", j);
+    assert_eq!(j["saved"], false, "{}", j);
+    // three new rules on one action in one call: three ids, none refused
+    let three = json!({
+        "run_name": "limits", "run_at": "2026-12-01", "steps": steps,
+        "claims": (1..=3).map(|i| json!({ "op": "add_constraint", "applies_to": "send_newsletter", "name": format!("Limit {}", i), "rule": format!("draft.list_size > {}", i), "severity": "warn", "evidence_step": 1 })).collect::<Vec<_>>(),
+        "answers": { "by": "Sam", "confirmed": [] }
+    });
+    let j = json_of(&a.tool("learn_run", three));
+    assert_eq!(j["claims"].as_array().map(|c| c.len()), Some(3), "{}", j);
+    assert_eq!(j["refused"].as_array().map(|r| r.len()), Some(0), "{}", j);
+}
+
 #[allow(dead_code)]
 fn unused(_: &Path) {
     let _ = fixture;
