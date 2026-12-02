@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.3.6 (unreleased)
+
+The file format is still 4: nothing here adds a key, a value word, a kind of file or a rule function, and `stability/format-4.txt` is unchanged. Four things for agents, each experimental until the stability promise lists it (every new MCP tool, argument and op starts its description with "[experimental]"): `summary` within a word budget and scoped to a task (#12), websites as a source kind (#10), `learn_run` to save what an agent learned in a run of its own (#11), and a personal pack (#9). The plan and its reasons are in `specs/2026-12-02-format-4-agent-features.md`.
+
+Experimental in this release: `summary`'s `task` and `max_words`; `lorefile summary --task` and `--max-words`; `where_is`'s `url`; the `propose_patch` ops `add_site_page`, `add_site_note` and `set_approval`, and `pages` and `notes` on `add_source`; the `learn_run` tool.
+
+### Upgrading from 0.3.5
+
+- **A `kind: website` source no longer gets W138**: Lorefile knows the kind. Its `url`, `account`, `pages` and `notes` are its own settings, as before, so a 0.3.5 copy still loads the space and says W138 once. A website source that is not shaped right now gets W158 (below); one with a setting named like a session (`cookie`, `session_id`, `otp` …), or a note that looks like a secret, gets W130, and that value is never shown, not even in the SQL `sources` table.
+- **`where_is` takes `type` or `url`**: `type` is no longer marked required in its input schema.
+- **A decision that points at a run says `source: { kind: run, ref: "<run>#<step>" }`.** `run` is not in format 4's closed list of decision source kinds (`stability/format-4.txt`), so Lorefile keeps it as written and says W139, as 0.3.4 and 0.3.5 do, until format 5 adds it. Nothing is refused.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds. The personal pack adds eight pins (a pass, a fail and an unknown among them) in `tests/fixtures/verdicts/personal.yaml`.
+
+### A summary that fits a budget and a task (#12)
+
+- `summary(task="refund an order", max_words=500)` answers what bears on the task in at most 500 words: the actions it matches with their approver and their blocking guardrails, the entities, words, functions and sources one hop out, then `Left out:` (what the space has and the answer didn't show) and at most three exact calls for more. The header says the count: `(412 of 500 words)`, the whole answer counted, split at spaces.
+- A task is matched word by word, with a stop list, against names, also-called words, tags and descriptions; `an` no longer matches `plan`, and `refunds` matches `refund_order`. A task alone gets 600 words; `max_words` alone cuts the whole space by importance; a task that matches nothing says so and gives that short summary. Under 100 words is refused in words.
+- An action is never shown without its blocking guardrails: when they don't fit, its line counts them and names `constraints_for`. A proposed definition keeps its unverified mark under every budget.
+- With neither argument `summary` answers exactly as before, and `ontology://summary` is unchanged. `lorefile summary --task "…" --max-words N` prints the same text as the tool.
+- One call beyond the spec: a match scoring under a quarter of the best one is left out, so a metric whose description mentions orders doesn't crowd "refund an order".
+
+### Websites as a source (#10)
+
+- A source with `kind: website`, `url`, `account` (the name the site shows when signed in, never a login), `pages` (name → pattern; `*` is one path segment, `**` any number) and `notes` (one-line texts). An entity names its page with its binding's `table:`. Two accounts on one site are two sources.
+- `where_is("Post")` gives `open` (the page's address), `signed_in_as`, the notes, `readable_here: false` and a `browse` recipe: open it with your own browser tool, signed in as that account, and check the name first. No settings block.
+- `where_is(url="…")` says which page of which website source an address is, what it holds and who to be signed in as. Everything after `?` or `#` is dropped before anything else: never matched, echoed or kept. An address nothing covers lists the sites known.
+- `instances` says the rows are on a website instead of "0 rows"; `describe` of the source has a `site` block; the summary's source line adds the account and how many pages; the source's page has a Site block above what it holds.
+- **W158**: a website source that is not shaped right: no `url` or not an http(s) address, `pages` that is not a map of name to pattern or a pattern with regex characters, a binding whose `table:` names no page (naming the pages it has), `notes` that is not a list of one-line texts, an `account` with an `@`.
+- `add_source` takes `pages` and `notes`; `add_site_page {connection, page, pattern}` and `add_site_note {connection, note}` save one page or one note, and always wait for a person, even when the server allows edits. `set_source` on a website names one of its pages. Each refuses an address in a note, a secret, a regex pattern or an unknown page before anything is queued, without repeating the value.
+
+### `learn_run`: what a run taught (#11)
+
+- One call with the run's name and day, its steps (`{n, action, result}`, at most 200) and the agent's claims (at most 20), each one `propose_patch` op from a fixed list (descriptions, words, guardrails, `set_approval`, a site's pages and notes, sources and bindings, new entities, fields, links and actions) and the step that showed it (`evidence_step`, up to three). A recipe, owner or area change is refused, naming `propose_patch`.
+- Without `answers` nothing is saved: the answer lists what would be and the questions to ask. Whose run it was is always asked (a decision's `by` is never an agent), and a claim that changes what agents may do (a blocking guardrail, a change of approval) needs the user's yes in the chat (`answers.confirmed`).
+- Each claim is checked: its step exists; its op plans cleanly on today's files after the claims before it; its text holds no address, no run of seven or more digits, nothing that looks like a secret and no passage of more than eight words copied from a step. A step with an address or a secret refuses the call. A claim that changes nothing is `already_known`. A failed claim is refused on its own; the others save.
+- What a run teaches is always queued, never written straight away. Each saved definition gets a decision pointing at `<run>#<step>`. Only the cited steps are kept, 300 characters each, beside the proposal under `.lorefile/` (never in a YAML file, an export or a push). The same run sent again is queued once; a changed one replaces the waiting one.
+- The review screen puts each claim beside its step, with the user's yes where they gave one, and **Leave out** takes a claim out before Accept ("Accept 1 of 2"); the kept claims are planned again on today's files, and a kept claim that needs a left-out one is refused, naming both.
+- `set_approval {action, requires_approval_from}`: who approves an existing action, its one line changed and the file's comments kept.
+- Agents are told to offer `learn_run` after a run of their own.
+
+### A personal pack (#9)
+
+- `packs/personal`: one person's work, for the agents that help with it. Person, Preference, Project, Account, Folder, Routine and Site; `send_message`, `send_invoice`, `publish_post` and `run_routine`, each needing `{{owner}}`'s yes; five guardrails, each on its action (PER-001 to PER-005: invoices go to active projects, a project's account is used for that project, a post goes out from the site's own account, a routine that needs review is reviewed first, and a warning for a message about a closed project). `Account` forbids password, token and similar fields. Only the row `me` ships.
+- Copy it (New space, from `@personal`) so agents can add your rows, or build on it with `lorefile new me --from pack:personal --param owner=Sam`.
+
+### Parked for format 5
+
+Each of these needs a new key or value word, so none is built: a `page:` key on a binding (`table:` names the page), an account as a checked link to an `Account`, trust grades for a site's notes, the quoted step inside `decided:`, a note kind of its own, a higher grade for a claim several runs support, preferences hidden from everyone but their owner, and `run` in the list of decision source kinds.
+
+### Known issues
+
+- A decision pointing at a run gets W139 (`run` is not one of the kinds format 4 lists): see Upgrading.
+- On the review screen, Leave out changes the claims and the Accept button; the list of changes below them still shows the whole proposal until it is accepted.
+- A definition's page shows a run's decision as any other, with no link back to the step yet.
+- 0.3.5's known issues stand.
+
 ## 0.3.5 (unreleased)
 
 The file format is frozen at format 4 until 1.0, and now exactly defined: [STABILITY.md](STABILITY.md) says what is promised before 1.0 and what may still change. Every 0.3.x and 0.4.x release reads and writes format 4 and adds no key, no value word, no kind of file and no rule function; format 5 comes once, with 1.0. This release fixes the places format 4 wasn't marked (0.3.4's two format known issues), refuses a space in a newer format everywhere instead of reading what it can of it, and adds the tests and lists that keep the format from moving. No key is added. One check answers differently: a rule that reads a field whose conversion divides by 0, a number below 0 or no number at all (below). The plan and its reasons are in `specs/2026-12-02-format-freeze.md`.
