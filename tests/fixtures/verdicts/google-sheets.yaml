@@ -14,6 +14,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: google-sheets/sheets_read_tab/fail
     action: sheets_read_tab
     inputs:
@@ -24,6 +25,7 @@ checks:
     failed: [GS-010]
     unknown: []
     skipped: []
+    waived: []
   - pin: google-sheets/sheets_read_tab/unknown
     action: sheets_read_tab
     inputs:
@@ -34,3 +36,4 @@ checks:
     failed: []
     unknown: [GS-001]
     skipped: []
+    waived: []

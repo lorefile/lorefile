@@ -14,3 +14,4 @@ checks:
     failed: [ACS-001, ACS-002]
     unknown: []
     skipped: []
+    waived: []

@@ -1,6 +1,10 @@
 # Pinned verdicts for tests/fixtures/format4-everything (format freeze spec, step 4e): each check, its answer and the
 # rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+# close_project carries format 4's rule language, so its pins do too: rows() with count, exists and all
+# (rows read here, and rows passed in under the link's name), days() and duration("7d"), overlaps() with
+# an open end, now(), metric(), defined() and accepted(), a sql: template, a skip, a waiver and both sides
+# of an either-or input; log_hours runs a rule `checks:` names.
 space: tests/fixtures/format4-everything
 now: "2026-12-02T12:00:00Z"
 checks:
@@ -14,6 +18,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: format4-everything/start_project/fail
     action: start_project
     inputs:
@@ -24,6 +29,7 @@ checks:
     failed: [PR-001]
     unknown: []
     skipped: []
+    waived: []
   - pin: format4-everything/start_project/unknown
     action: start_project
     inputs:
@@ -34,3 +40,200 @@ checks:
     failed: []
     unknown: [PR-002]
     skipped: []
+    waived: []
+  - pin: format4-everything/close_project/pass
+    action: close_project
+    inputs:
+      - 'project=P-1'
+      - 'closed_by={"person_id":"PE-1","name":"Ada"}'
+      - 'outcome=done'
+      - 'closed_on=2026-12-01'
+      - 'lead=PE-1'
+      - 'reviewer={"person_id":"PE-1","name":"Ada"}'
+      - 'rating=good'
+      - '--kind'
+      - 'closed_by=Person'
+      - '--kind'
+      - 'reviewer=Person'
+      - '--metric'
+      - 'utilisation=0.7'
+    verdict: pass
+    ran: [PR-001, PR-003, PR-004, PR-005, PR-006, PR-007]
+    failed: []
+    unknown: []
+    skipped: [PR-002]
+    waived: []
+  - pin: format4-everything/close_project/fail
+    action: close_project
+    inputs:
+      - 'project={"project_id":"P-9","client_id":"C-1","kind":"fixed","name":"Poster","budget":1000.0,"hours":4,"starts_on":"2026-11-01","ends_on":"2026-10-01","Invoice.pays_for":[{"invoice_id":"I-1","amount":100.0,"status":"paid"}]}'
+      - 'closed_by={"person_id":"PE-1","name":"Ada"}'
+      - 'outcome=done'
+      - 'closed_on=2026-12-01'
+      - 'lead=PE-1'
+      - 'reviewer={"person_id":"PE-1","name":"Ada"}'
+      - 'rating=good'
+      - '--kind'
+      - 'closed_by=Person'
+      - '--kind'
+      - 'reviewer=Person'
+      - '--metric'
+      - 'utilisation=0.7'
+    verdict: fail
+    ran: [PR-001, PR-003, PR-004, PR-005, PR-006, PR-007]
+    failed: [PR-001, PR-004]
+    unknown: []
+    skipped: [PR-002]
+    waived: []
+  - pin: format4-everything/close_project/unknown
+    action: close_project
+    inputs:
+      - 'project={"project_id":"P-9","client_id":"C-1","kind":"fixed","name":"Poster","budget":1000.0,"hours":4,"starts_on":"2026-11-01","ends_on":"2026-11-30","Invoice.pays_for":[{"invoice_id":"I-1","amount":"x","status":"open"}]}'
+      - 'closed_by={"person_id":"PE-1","name":"Ada"}'
+      - 'outcome=done'
+      - 'closed_on=2026-12-01'
+      - 'lead=PE-1'
+      - 'reviewer={"person_id":"PE-1","name":"Ada"}'
+      - 'rating=good'
+      - '--kind'
+      - 'closed_by=Person'
+      - '--kind'
+      - 'reviewer=Person'
+      - '--metric'
+      - 'utilisation=0.7'
+    verdict: unknown
+    ran: [PR-001, PR-003, PR-004, PR-005, PR-006, PR-007]
+    failed: []
+    unknown: [PR-003]
+    skipped: [PR-002]
+    waived: []
+  - pin: format4-everything/close_project/rows-passed-inline
+    action: close_project
+    inputs:
+      - 'project={"project_id":"P-9","client_id":"C-1","kind":"fixed","name":"Poster","budget":1000.0,"hours":4,"starts_on":"2026-11-01","ends_on":"2026-11-30","Invoice.pays_for":[{"invoice_id":"I-1","amount":1.0,"status":"open"},{"invoice_id":"I-2","amount":1.0,"status":"open"},{"invoice_id":"I-3","amount":1.0,"status":"open"},{"invoice_id":"I-4","amount":1.0,"status":"open"}]}'
+      - 'closed_by={"person_id":"PE-1","name":"Ada"}'
+      - 'outcome=done'
+      - 'closed_on=2026-12-01'
+      - 'lead=PE-1'
+      - 'reviewer={"person_id":"PE-1","name":"Ada"}'
+      - 'rating=good'
+      - '--kind'
+      - 'closed_by=Person'
+      - '--kind'
+      - 'reviewer=Person'
+      - '--metric'
+      - 'utilisation=0.7'
+    verdict: warn
+    ran: [PR-001, PR-003, PR-004, PR-005, PR-006, PR-007]
+    failed: [PR-003]
+    unknown: []
+    skipped: [PR-002]
+    waived: []
+  - pin: format4-everything/close_project/sql-template-and-open-span
+    action: close_project
+    inputs:
+      - 'project=P-2'
+      - 'closed_by={"person_id":"PE-1","name":"Ada"}'
+      - 'outcome=done'
+      - 'closed_on=2026-12-01'
+      - 'lead=PE-1'
+      - 'reviewer={"person_id":"PE-1","name":"Ada"}'
+      - 'rating=good'
+      - '--kind'
+      - 'closed_by=Person'
+      - '--kind'
+      - 'reviewer=Person'
+      - '--metric'
+      - 'utilisation=0.7'
+    verdict: pass
+    ran: [PR-001, PR-003, PR-004, PR-005, PR-006, PR-007]
+    failed: [PR-005, PR-007]
+    unknown: []
+    skipped: [PR-002]
+    waived: []
+  - pin: format4-everything/close_project/waived
+    action: close_project
+    inputs:
+      - 'project={"project_id":"P-1","client_id":"C-1","kind":"fixed","name":"Poster","budget":1000.0,"hours":4,"starts_on":"2026-11-01","ends_on":"2026-10-01","Invoice.pays_for":[{"invoice_id":"I-1","amount":100.0,"status":"paid"}]}'
+      - 'closed_by={"person_id":"PE-1","name":"Ada"}'
+      - 'outcome=done'
+      - 'closed_on=2026-12-01'
+      - 'lead=PE-1'
+      - 'reviewer={"person_id":"PE-1","name":"Ada"}'
+      - 'rating=good'
+      - '--kind'
+      - 'closed_by=Person'
+      - '--kind'
+      - 'reviewer=Person'
+      - '--metric'
+      - 'utilisation=0.7'
+    verdict: pass
+    ran: [PR-001, PR-003, PR-004, PR-005, PR-006, PR-007]
+    failed: [PR-004]
+    unknown: []
+    skipped: [PR-002]
+    waived: [PR-001]
+  - pin: format4-everything/close_project/closed-late
+    action: close_project
+    inputs:
+      - 'project={"project_id":"P-9","client_id":"C-1","kind":"fixed","name":"Poster","budget":1000.0,"hours":4,"starts_on":"2026-09-01","ends_on":"2026-10-01","Invoice.pays_for":[{"invoice_id":"I-1","amount":100.0,"status":"paid"}]}'
+      - 'closed_by={"person_id":"PE-1","name":"Ada"}'
+      - 'outcome=done'
+      - 'closed_on=2026-12-01'
+      - 'lead=PE-1'
+      - 'reviewer={"person_id":"PE-1","name":"Ada"}'
+      - 'rating=good'
+      - '--kind'
+      - 'closed_by=Person'
+      - '--kind'
+      - 'reviewer=Person'
+      - '--metric'
+      - 'utilisation=0.7'
+    verdict: pass
+    ran: [PR-001, PR-003, PR-004, PR-005, PR-006, PR-007]
+    failed: [PR-004]
+    unknown: []
+    skipped: [PR-002]
+    waived: []
+  - pin: format4-everything/close_project/either-or-other-branch
+    action: close_project
+    inputs:
+      - 'project={"project_id":"P-9","client_id":"C-1","kind":"fixed","name":"Poster","budget":1000.0,"hours":4,"starts_on":"2026-11-01","ends_on":"2026-11-30","Invoice.pays_for":[{"invoice_id":"I-1","amount":100.0,"status":"paid"}]}'
+      - 'closed_by={"contractor_id":"CT-1","name":"Bo"}'
+      - 'outcome=dropped'
+      - 'closed_on=2026-12-01'
+      - 'lead=PE-1'
+      - 'reviewer={"person_id":"PE-1","name":"Ada"}'
+      - 'rating=fine'
+      - '--kind'
+      - 'closed_by=Contractor'
+      - '--kind'
+      - 'reviewer=Person'
+      - '--metric'
+      - 'utilisation=0.7'
+    verdict: pass
+    ran: [PR-001, PR-003, PR-004, PR-005, PR-006, PR-007]
+    failed: []
+    unknown: []
+    skipped: [PR-002]
+    waived: []
+  - pin: format4-everything/log_hours/fail
+    action: log_hours
+    inputs:
+      - 'hours={"day":"2026-11-02","location":"LDN","hours":13}'
+    verdict: warn
+    ran: [DH-001]
+    failed: [DH-001]
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: format4-everything/log_hours/waived-composite-key
+    action: log_hours
+    inputs:
+      - 'hours={"day":"2026-11-01","location":"NYC","hours":13}'
+    verdict: pass
+    ran: [DH-001]
+    failed: []
+    unknown: []
+    skipped: []
+    waived: [DH-001]

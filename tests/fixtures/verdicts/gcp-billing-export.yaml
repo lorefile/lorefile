@@ -13,6 +13,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: gcp-billing-export/gcp_quote_cost_share/fail
     action: gcp_quote_cost_share
     inputs:
@@ -22,6 +23,7 @@ checks:
     failed: [GCP-020]
     unknown: []
     skipped: []
+    waived: []
   - pin: gcp-billing-export/gcp_quote_cost_share/unknown
     action: gcp_quote_cost_share
     inputs:
@@ -31,3 +33,4 @@ checks:
     failed: []
     unknown: [GCP-023]
     skipped: []
+    waived: []

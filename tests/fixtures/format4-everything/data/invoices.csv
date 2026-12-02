@@ -1,2 +1,4 @@
 invoice_id,project_id,amount,fee,issued_at,status
 I-1,P-1,1200000,250000,1764547200,paid
+I-2,P-2,500000,0,1764633600,open
+I-3,P-2,500000,0,1764633600,open

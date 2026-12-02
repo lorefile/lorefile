@@ -14,6 +14,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: b2b-sales/close_won/fail
     action: close_won
     inputs:
@@ -24,6 +25,7 @@ checks:
     failed: [CW-002]
     unknown: []
     skipped: []
+    waived: []
   - pin: b2b-sales/close_won/unknown
     action: close_won
     inputs:
@@ -34,3 +36,4 @@ checks:
     failed: []
     unknown: [CW-003]
     skipped: []
+    waived: []

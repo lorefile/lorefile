@@ -14,6 +14,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: shopify/refund_order/fail
     action: refund_order
     inputs:
@@ -24,6 +25,7 @@ checks:
     failed: [SH-010]
     unknown: []
     skipped: []
+    waived: []
   - pin: shopify/refund_order/unknown
     action: refund_order
     inputs:
@@ -34,3 +36,4 @@ checks:
     failed: []
     unknown: [SH-010]
     skipped: []
+    waived: []

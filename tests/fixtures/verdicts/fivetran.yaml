@@ -13,6 +13,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: fivetran/fivetran_check_freshness/fail
     action: fivetran_check_freshness
     inputs:
@@ -22,6 +23,7 @@ checks:
     failed: [FT-030]
     unknown: []
     skipped: []
+    waived: []
   - pin: fivetran/fivetran_check_freshness/unknown
     action: fivetran_check_freshness
     inputs:
@@ -31,3 +33,4 @@ checks:
     failed: []
     unknown: [FT-032]
     skipped: []
+    waived: []
