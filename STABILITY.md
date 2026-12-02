@@ -7,22 +7,44 @@ and what will be promised from 1.0.
 
 - **The file format stays at format 4.** Lorefile 0.3.4 and every later 0.x
   release read and write format 4. No 0.x release adds a key, a value a key
-  may take, a kind of file, or a function to the rule language. The full
-  list is in `stability/format-4.txt`, generated from the code; a test fails
-  if the code and the list differ, and CI fails if a released list is edited.
+  may take, a kind of file, or a function to the rule language. The list is
+  in `stability/format-4.txt`, generated from the code: every key, every
+  closed set of words the code checks a value against, every kind of file,
+  and the rule functions and shorthands. A test fails if the code and the
+  list differ, and CI fails if a released list is edited or removed. Two
+  values are read as written rather than against a list, and no 0.x release
+  changes how either is read: a field's `type` (with aliases such as `int`)
+  and a link's `cardinality`. A source's own settings are open by design, and
+  two places keep a key Lorefile doesn't read with a warning (W165) instead
+  of refusing it: beside `divide_by` in a conversion, and in a param.
+  Format 5 refuses those keys.
 - **An older copy never misreads a newer space.** A copy that can't read a
-  space's format refuses it in one sentence (E019). A space says the format
-  it needs, and every save through Lorefile writes the number the space
-  needs (W118 asks for it after a hand edit).
+  space's format refuses it in one sentence (E019) on every path: `validate`
+  says it, and every other command, every MCP tool, the web page, every save
+  and every import into the space answer with that sentence instead of an
+  answer. So does a space whose base (`uses: [{ space: … }]`) says a newer
+  format, and a Turtle graph that says a newer `lorefile:formatVersion`. A
+  space says the format it needs, and every save through Lorefile writes the
+  number the space needs, saying so in its answer (W118 asks for it after a
+  hand edit).
 - **A fix that changes what a check answers is announced.** It is in the
   CHANGELOG under "Checks whose answer changes", with its direction (stricter
   or looser), and `lorefile validate` names each check it changes in your
   space; where no such search is possible, the check's own answer says so
   each time it runs. Every announced change is listed in
   `stability/verdict-changes.toml`, and the checks pinned in
-  `tests/fixtures/verdicts/` must give the same answers in every release
-  unless a change there names them.
+  `tests/fixtures/verdicts/` keep their checks and give the same answers in
+  every release unless a change there names them.
 - **Guardrail ids never change.** Names can.
+- **A pack is part of the release that ships it.** A space that says
+  `uses: [{ pack: stripe }]` reads the pack inside whichever Lorefile opens
+  it, so two copies of different 0.x versions can read different rules from
+  the same files, and an upgrade can change a space's rules with no file
+  changing. A pack's definitions may change in a 0.x release; each change is
+  in the CHANGELOG, and every shipped pack has a pass, a fail and an unknown
+  pinned, so a change to what one of its checks answers is announced like any
+  other. A space that must read exactly the same rules pins its Lorefile
+  version, or copies the pack into its own files.
 
 ## May still change before 1.0
 
@@ -32,7 +54,9 @@ and what will be promised from 1.0.
 - CLI commands and flags (`stability/cli.txt`).
 - The meaning of an E or W code. New codes are added often
   (`stability/codes.txt`); a code is never removed or used for something
-  else, and E036 to E038 and W153 to W157 are kept for format 5.
+  else, and E036 to E038 and W153 to W157 are kept for format 5. "Meaning"
+  is what a code says and when: it may say more, or less often, never
+  something else.
 - The wording of every message and tool description.
 - The web page, its `/api/*`, everything under `.lorefile/`, and the layout
   of `trust.yaml` and `people.yaml` (Lorefile writes those two itself).
