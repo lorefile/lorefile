@@ -9,8 +9,18 @@ checks:
     inputs:
       - 'payment=PAY-1'
     verdict: unknown
-    ran: [PA-001]
+    ran: [PA-001, PA-002, PA-003]
     failed: []
-    unknown: [PA-001]
+    unknown: [PA-001, PA-002]
+    skipped: []
+    waived: []
+  - pin: divisor/charge_fee/unknown
+    action: charge_fee
+    inputs:
+      - 'fee=FEE-1'
+    verdict: unknown
+    ran: [FE-001]
+    failed: []
+    unknown: [FE-001]
     skipped: []
     waived: []

@@ -1793,6 +1793,36 @@ fn with_rows(ont: &Ontology, data: &DataLayer, e: &cel::IdedExpr, vars: &mut Ind
     }
 }
 
+/// A field this evaluation's rows can't be read for: a binding (of an entity the rule binds, or one
+/// it inherits from) converts it by dividing by a number that is no finite number above 0, which
+/// `validate` refuses (E035) and the rows read as null. When the rule or its `sql:` names the field,
+/// why it can't be evaluated; it answers unknown whatever it says, since a null could let it pass
+/// (0.3.5). Named means the field's name as a word anywhere in the text: a name another entity also
+/// has is enough, which errs towards unknown.
+fn refused_read(ont: &Ontology, rule: &str, sql: Option<&str>, types: &HashMap<String, String>) -> Option<String> {
+    let names = |text: &str, field: &str| -> bool {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let (low, f) = (text.to_ascii_lowercase(), field.to_ascii_lowercase());
+        low.match_indices(&f).any(|(i, _)| !low[..i].chars().next_back().map(word).unwrap_or(false) && !low[i + f.len()..].chars().next().map(word).unwrap_or(false))
+    };
+    let mut entities: Vec<String> = types.values().flat_map(|t| ont.self_and_ancestors(t)).collect();
+    entities.sort();
+    entities.dedup();
+    for name in entities {
+        let Some(t) = ont.type_(&name) else { continue };
+        for b in [t.source.as_ref(), t.sample.as_ref()].into_iter().flatten() {
+            for (field, conv) in &b.convert {
+                let Convert::Divide { divide_by } = conv else { continue };
+                if Convert::divisor_ok(*divide_by) || !(names(rule, field) || sql.map(|q| names(q, field)).unwrap_or(false)) {
+                    continue;
+                }
+                return Some(format!("`{}` can't be read: {}'s binding divides it by {}, which Lorefile refuses (E035; a divisor is a finite number above 0), so this rule can't say whether it holds", field, t.name, divide_by));
+            }
+        }
+    }
+    None
+}
+
 /// The values of masked fields (personal, restricted; format 4) in the rows an evaluation binds,
 /// as text, longest first: what an error's words may not repeat. Each name's entity is in `types`
 /// (a `rows()` list's is the link's other end).
@@ -2102,6 +2132,12 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
                     continue;
                 }
             };
+            // a field whose conversion Lorefile refuses (E035) reads as null, and a null can let a
+            // rule through (`amount == null || amount >= 0`): a rule that names one answers unknown
+            if let Some(why) = refused_read(ont, &c.rule, c.sql.as_deref(), &types) {
+                results.push(RuleResult { id: c.id.clone(), name: c.name.clone(), severity: c.severity, passed: false, applies_to: c.applies_to.clone(), bound_to, rule: c.rule.clone(), message: format!("could not evaluate for {}", labels.join(", ")), rationale: c.rationale.clone(), error: Some(why), grade: None, because: String::new(), upgrade: None, note: link_note.clone(), waived: None });
+                continue;
+            }
             // a guardrail's `sql:` about this check's rows (it names `{{input.field}}`): a query over the
             // rows read here that returns the rows that break it; it holds when none come back, after
             // the rule itself holds. A whole-table query is `validate --rows`'s, never every action's.

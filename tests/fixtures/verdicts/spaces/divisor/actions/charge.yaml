@@ -1,0 +1,3 @@
+action: charge_fee
+description: Pass the provider's fee on to the customer.
+inputs: { fee: Fee }
