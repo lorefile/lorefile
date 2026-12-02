@@ -2,6 +2,9 @@ name: ci
 on:
   push:
   pull_request:
+# the jobs only read the repository: build, test, compare
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -18,9 +21,10 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
       - uses: actions/checkout@v4
-      # the pinned-verdict test compares tests/fixtures/verdicts/ with the newest release's
+      # the pinned-verdict test compares tests/fixtures/verdicts/ with the last release's. --force:
+      # on a tag's run checkout leaves the pushed tag as a plain tag, which a fetch won't replace
       - name: fetch the release tags
-        run: git fetch --quiet --depth=1 origin 'refs/tags/v*:refs/tags/v*'
+        run: git fetch --quiet --force --depth=1 origin 'refs/tags/v*:refs/tags/v*'
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.toolchain }}
@@ -52,33 +56,16 @@ jobs:
 
   # The format guard's second part (specs/2026-12-02-format-freeze.md, step 4b): `cargo test`
   # checks that stability/format-N.txt equals what the code generates, which regenerating the file
-  # would beat. So a released format's list is compared with the newest release tag's (no
-  # pre-release suffix): if the tag has the file and it differs, the job fails. A list for a format
-  # that hasn't shipped yet (format-5.txt while 1.0 is built) may change freely.
+  # would beat. So each released format's list is compared with the last release's copy (the
+  # newest vX.Y.Z tag not on this commit): gone or different, the job fails. A list for a format
+  # that hasn't shipped yet (format-5.txt while 1.0 is built) may change freely. release.yml's plan
+  # job runs the same script before anything publishes.
   format-guard:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: a released format's list is never edited
-        run: |
-          git fetch --quiet --depth=1 origin 'refs/tags/v*:refs/tags/v*'
-          tag=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
-          echo "newest release: ${tag:-none}"
-          if [ -z "$tag" ]; then exit 0; fi
-          failed=0
-          for f in stability/format-*.txt; do
-            [ -e "$f" ] || continue
-            if git cat-file -e "$tag:$f" 2>/dev/null; then
-              if ! git diff --quiet "$tag" -- "$f"; then
-                echo "::error file=$f::$f differs from the one released in $tag. A released format's list is never edited."
-                git diff "$tag" -- "$f"
-                failed=1
-              fi
-            else
-              echo "$f is not in $tag yet: it may change until it ships"
-            fi
-          done
-          exit $failed
+      - name: a released format's list is never edited or removed
+        run: sh scripts/format-guard.sh
 
   # The npm launcher (npm/bin/lorefile.js) and scripts/install.sh, run against a
   # binary built here, so both are tested without a release.

@@ -40,8 +40,8 @@ CHANGELOG section.
      change (a fail or unknown may become a pass), the owner's yes. See
      `specs/2026-12-02-format-freeze.md`, step 2a.
    - Does `stability/format-4.txt` change? Before 1.0 it may not (STABILITY.md).
-4. **The owner's yes**, then a rebase merge into `main`: no merge commits.
-5. **A dry run** of `release.yml` (Actions › release › Run workflow) on the branch.
+4. **A dry run** of `release.yml` (Actions › release › Run workflow) on the branch.
+5. **The owner's yes**, then a rebase merge into `main`: no merge commits.
 
 ## The tag
 
@@ -51,3 +51,12 @@ drops lines that start with `#`):
 ```bash
 git tag -a vX.Y.Z -F notes.md --cleanup=verbatim
 ```
+
+then push it, which starts `release.yml`:
+
+```bash
+git push origin vX.Y.Z
+```
+
+Its first job runs `scripts/format-guard.sh`: a released `stability/format-N.txt` that was edited
+or removed since the last release stops the release before anything publishes.
