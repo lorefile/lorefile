@@ -10,7 +10,7 @@ checks:
       - 'project={"project_id":"acme","status":"active"}'
       - 'account={"account_id":"work-mail"}'
     verdict: pass
-    ran: [PER-001]
+    ran: [PER-001, PER-006]
     failed: []
     unknown: []
     skipped: []
@@ -21,7 +21,7 @@ checks:
       - 'project={"project_id":"acme","status":"closed"}'
       - 'account={"account_id":"work-mail"}'
     verdict: fail
-    ran: [PER-001]
+    ran: [PER-001, PER-006]
     failed: [PER-001]
     unknown: []
     skipped: []
@@ -32,7 +32,7 @@ checks:
       - 'project=acme'
       - 'account={"account_id":"work-mail"}'
     verdict: unknown
-    ran: [PER-001]
+    ran: [PER-001, PER-006]
     failed: []
     unknown: [PER-001]
     skipped: []
@@ -89,6 +89,38 @@ checks:
     verdict: pass
     ran: [PER-004]
     failed: []
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: personal/send_message/pass-no-project
+    action: send_message
+    inputs:
+      - 'account={"account_id":"work-mail","project_id":"acme"}'
+    verdict: pass
+    ran: [PER-002, PER-005]
+    failed: []
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: personal/publish_post/unknown
+    action: publish_post
+    inputs:
+      - 'site=blog'
+      - 'account={"account_id":"work-mail"}'
+    verdict: unknown
+    ran: [PER-003]
+    failed: []
+    unknown: [PER-003]
+    skipped: []
+    waived: []
+  - pin: personal/send_invoice/fail-other-project
+    action: send_invoice
+    inputs:
+      - 'project={"project_id":"acme","status":"active"}'
+      - 'account={"account_id":"home-mail","project_id":"home"}'
+    verdict: fail
+    ran: [PER-001, PER-006]
+    failed: [PER-006]
     unknown: []
     skipped: []
     waived: []

@@ -327,6 +327,26 @@ fn s9_the_same_guardrail_binding_or_word_is_already_known_and_three_rules_get_th
     assert_eq!(j["refused"].as_array().map(|r| r.len()), Some(0), "{}", j);
 }
 
+// ---------------- S11: the personal pack ----------------
+
+#[test]
+fn s11_an_invoice_from_another_projects_account_is_blocked_and_person_fields_are_marked() {
+    let pack = root().join("packs/personal");
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["--json", "check", "send_invoice", r#"project={"project_id":"acme","status":"active"}"#, r#"account={"account_id":"home-mail","project_id":"home"}"#, "--no-examples", "--dir"]).arg(&pack).output().unwrap();
+    let j: Json = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(j["verdict"], "fail", "{}", j);
+    assert!(j["results"].as_array().unwrap().iter().any(|r| r["id"] == "PER-006" && r["passed"] == false), "{}", j);
+    let mut a = Agent::start(&pack);
+    let person = json_of(&a.tool("describe", json!({ "name": "Person" })));
+    let field = |n: &str| person["properties"].as_array().and_then(|ps| ps.iter().find(|p| p["name"] == n).cloned()).or_else(|| person["properties"].get(n).cloned()).unwrap_or(Json::Null);
+    for f in ["name", "working_hours"] {
+        assert_eq!(field(f)["sensitivity"], "internal", "{}: {}", f, person);
+    }
+    let readme = fs::read_to_string(pack.join("README.md")).unwrap();
+    assert!(readme.contains("not a place for private details") && readme.contains("health details") && readme.contains("Share pushes them"), "the README says what a row is for");
+    assert!(readme.contains("Keep the two saying the same thing"), "the README says the Site row's account matches the source's");
+}
+
 #[allow(dead_code)]
 fn unused(_: &Path) {
     let _ = fixture;
