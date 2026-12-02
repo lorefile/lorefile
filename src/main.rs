@@ -40,7 +40,7 @@ mod trust;
 mod validate;
 
 use anyhow::{bail, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use data::DataLayer;
 use edit::EditConfig;
 use indexmap::IndexMap;
@@ -530,13 +530,20 @@ fn parse_inputs(pairs: &[String]) -> Result<IndexMap<String, Json>> {
     Ok(out)
 }
 
+/// What `lorefile --version` prints after the program's name: the release and the file format it
+/// reads and writes (STABILITY.md).
+fn version_line() -> &'static str {
+    Box::leak(format!("{} (file format {})", env!("CARGO_PKG_VERSION"), schema::FORMAT).into_boxed_str())
+}
+
 fn main() -> Result<()> {
     // `lorefile` with nothing after it: on a terminal, in a folder with no space, one question and
     // then the page. Anywhere else (an agent, a script, a pipe) clap prints today's help.
     if std::env::args_os().len() == 1 && interactive() && !space_here() {
         return first_run();
     }
-    let cli = Cli::parse();
+    // `lorefile --version` says the file format it reads and writes: "lorefile 0.3.5 (file format 4)"
+    let cli = Cli::from_arg_matches(&Cli::command().version(version_line()).get_matches()).unwrap_or_else(|e| e.exit());
     // the folders outside a space that its file sources may read: the person who runs Lorefile
     // says so here, never a file in the space (which an agent could propose)
     sources::set_data_dirs(&cli.data_dir).map_err(|e| anyhow::anyhow!(e))?;

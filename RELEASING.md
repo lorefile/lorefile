@@ -1,0 +1,53 @@
+# Releasing Lorefile
+
+A release is an annotated tag on `main`; `.github/workflows/release.yml` builds and publishes it,
+and its header says how. The GitHub release notes are the tag's message, which is the release's
+CHANGELOG section.
+
+## Before the tag
+
+1. **The version** in `Cargo.toml`, `Cargo.lock` and `npm/package.json`.
+2. **The CHANGELOG section**, dated, in this shape:
+
+   ```markdown
+   ## X.Y.Z (YYYY-MM-DD)
+
+   One paragraph: what a person using Lorefile notices.
+
+   ### Upgrading from <the last release>
+
+   - What to do, and what behaves differently.
+
+   ### Checks whose answer changes
+
+   - **The sentence its line in stability/verdict-changes.toml carries.** What was read before,
+     what is read now, stricter or looser, and how to find the checks it changes in a space: the
+     warning `validate` gives, or "found at check time only" when the check's answer says so.
+
+   (Or: none. Every pinned verdict holds.)
+
+   ### Known issues
+   ```
+
+   A section keeps the heading "Checks whose answer changes" even when the answer is none:
+   `tests/format_guard.rs` looks for each announced change's sentence under it.
+3. **Three independent reviews** of the release branch: engineering, security and ontology. Each
+   answers its own questions and these two:
+   - **Does any pinned verdict change, and does it have its five things?** A CHANGELOG entry under
+     "Checks whose answer changes"; a warning from `validate` that names each check it changes in a
+     space (or a note on the check's answer where no search is possible); a pinned check in
+     `tests/fixtures/verdicts/` with its line in `stability/verdict-changes.toml`; and, for a looser
+     change (a fail or unknown may become a pass), the owner's yes. See
+     `specs/2026-12-02-format-freeze.md`, step 2a.
+   - Does `stability/format-4.txt` change? Before 1.0 it may not (STABILITY.md).
+4. **The owner's yes**, then a rebase merge into `main`: no merge commits.
+5. **A dry run** of `release.yml` (Actions › release › Run workflow) on the branch.
+
+## The tag
+
+Tag with the CHANGELOG section as the message, keeping its `###` headings (git's default cleanup
+drops lines that start with `#`):
+
+```bash
+git tag -a vX.Y.Z -F notes.md --cleanup=verbatim
+```

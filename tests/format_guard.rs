@@ -829,3 +829,26 @@ fn n7_a_changed_pin_without_its_line_or_its_sentence_fails() {
     assert!(found.is_empty(), "{:?}", found);
     let _ = fs::remove_dir_all(&s);
 }
+
+// ---------------- N8: the promise in writing ----------------
+
+#[test]
+fn n8_version_says_the_file_format() {
+    let out = ok(bin().arg("--version").output().unwrap(), "--version");
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let re = regex::Regex::new(r"^lorefile \d+\.\d+\.\d+ \(file format 4\)$").unwrap();
+    assert!(re.is_match(&line), "{}", line);
+}
+
+#[test]
+fn n8_every_file_stability_md_names_exists() {
+    let text = fs::read_to_string(root().join("STABILITY.md")).unwrap();
+    let re = regex::Regex::new(r"`((?:stability|tests/fixtures|specs)/[A-Za-z0-9._/\-]+)`").unwrap();
+    let named: Vec<String> = re.captures_iter(&text).map(|c| c[1].to_string()).collect();
+    assert!(named.iter().any(|n| n == "stability/format-4.txt") && named.iter().any(|n| n == "stability/mcp.txt"), "{:?}", named);
+    for n in &named {
+        assert!(root().join(n).exists(), "STABILITY.md names {}, which is not in the repository", n);
+    }
+    // and the README's format section points at it
+    assert!(fs::read_to_string(root().join("README.md")).unwrap().contains("[STABILITY.md](STABILITY.md)"));
+}
