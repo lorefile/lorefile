@@ -558,6 +558,9 @@ pub fn compile_save_raised(root: &Path, base: &Overrides, files: &mut Vec<(Strin
             None => std::fs::read_to_string(root.join(name)).ok(),
         },
     };
+    // an empty manifest (or one of comments only) is read as none: there is no manifest to raise,
+    // as for a space without one, and the save goes on (W118 still asks)
+    let manifest = manifest.filter(|t| !matches!(serde_yaml::from_str::<Yaml>(t), Ok(Yaml::Null)));
     let Some(text) = raised_manifest(&ont, manifest.as_deref()) else { return Ok((ont, report)) };
     let (need, why) = ont.format_needed();
     let older = match need {
@@ -581,8 +584,13 @@ pub fn compile_save_raised(root: &Path, base: &Overrides, files: &mut Vec<(Strin
 
 /// `compile_save` for an import's files, which are all written (none deleted).
 pub fn compile_import(root: &Path, files: &mut Vec<(String, String)>) -> anyhow::Result<(Ontology, Report)> {
+    compile_import_raised(root, files, &mut None)
+}
+
+/// `compile_import`, saying in `raised` when it gave the manifest a higher `format:`.
+pub fn compile_import_raised(root: &Path, files: &mut Vec<(String, String)>, raised: &mut Option<Raised>) -> anyhow::Result<(Ontology, Report)> {
     let mut set: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
-    let out = compile_save(root, &Overrides::new(), &mut set)?;
+    let out = compile_save_raised(root, &Overrides::new(), &mut set, raised)?;
     *files = set.into_iter().filter_map(|(f, t)| t.map(|t| (f, t))).collect();
     Ok(out)
 }

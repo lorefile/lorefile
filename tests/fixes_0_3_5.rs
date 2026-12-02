@@ -322,6 +322,11 @@ fn b2_each_format_4_spelling_asks_for_the_number_and_the_next_save_writes_it() {
         ("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 3\nuses: []\n".into(), "`uses:`"),
         ("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 3\nparams: {}\n".into(), "`params:`"),
         ("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 3\noverrides: []\n".into(), "`overrides:`"),
+        // round 2 (N3): an empty list of decisions, and a format 4 key with nothing after it
+        ("types/order.yaml", order_with("decided: []\n"), "`decided:`"),
+        ("actions/refund.yaml", "action: refund_order\ndescription: Refund an order.\ninputs: { order: Order }\ndecided: []\n".into(), "`decided:`"),
+        ("types/order.yaml", "type: Order\ndescription: An order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  status: { type: string, description: Where it is., sensitivity: ~ }\n".into(), "`forbidden:` or a field's `sensitivity`"),
+        ("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 3\ntime_zone:\n".into(), "`time_zone:`"),
     ];
     for (rel, text, words) in &cases {
         let dir = scratch("b2");
@@ -394,4 +399,181 @@ fn s7_the_format_raise_never_writes_into_a_line_that_only_looks_like_the_key() {
         assert_eq!(v["format"].as_u64(), Some(4), "{}\n{:?}", text, r);
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+// ---------------- round 2: the re-check's findings ----------------
+
+/// A space whose payments read through a conversion that divides by `by`, with rules that name the
+/// field, one that lets null through, a `sql:` template that reads it, and one that doesn't name it.
+fn refused(dir: &Path, by: &str) {
+    write(
+        dir,
+        &[
+            ("ontology.yaml", "name: pay\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/payments.yaml", "connection: payments\nkind: csv\npath: data\ndescription: The export.\n"),
+            ("data/payments.csv", "payment_id,amount\nP1,500000\n"),
+            ("actions/refund.yaml", "action: refund_payment\ndescription: Refund.\ninputs: { payment: Payment }\n"),
+            (
+                "constraints/pay.yaml",
+                "constraints:\n  - { id: PA-001, name: Small, applies_to: Payment, rule: payment.amount < 1000.0, severity: block, rationale: R. }\n  - { id: PA-002, name: Not negative, applies_to: Payment, rule: payment.amount == null || payment.amount >= 0.0, severity: block, rationale: R. }\n  - id: PA-003\n    name: No twin\n    applies_to: Payment\n    rule: 'true'\n    sql: \"select payment_id from Payment where payment_id = {{payment.payment_id}} and amount < 0\"\n    severity: block\n    rationale: R.\n  - { id: PA-004, name: Has an id, applies_to: Payment, rule: payment.payment_id != \"\", severity: block, rationale: R. }\n",
+            ),
+        ],
+    );
+    write(dir, &[("types/payment.yaml", &format!("type: Payment\ndescription: A payment.\nsource: {{ connection: payments, table: payments, key: payment_id, convert: {{ amount: {{ divide_by: {} }} }} }}\nproperties:\n  payment_id: {{ type: string, key: true, description: Id. }}\n  amount: {{ type: number, description: Pounds. }}\n", by))]);
+}
+
+#[test]
+fn n1_a_rule_that_names_a_field_whose_conversion_is_refused_answers_unknown_whatever_it_says() {
+    for by in ["-1", "0", ".inf", ".nan"] {
+        let dir = scratch("n1");
+        refused(&dir, by);
+        assert!(coded(&dir, "E035").iter().any(|m| m.contains("every rule that names it answers unknown")), "{}: {:?}", by, diags(&dir));
+        let o = run(&dir, &["--json", "check", "refund_payment", "payment=P1"]);
+        let j: Json = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", said(&o)));
+        assert_eq!(j["verdict"], "unknown", "divide_by {}: {}", by, j);
+        let result = |id: &str| j["results"].as_array().unwrap().iter().find(|r| r["id"] == id).cloned().unwrap_or_else(|| panic!("{} in {}", id, j));
+        // the null guard, the comparison and the `sql:` that read the field: unknown, never pass or fail
+        for id in ["PA-001", "PA-002", "PA-003"] {
+            let r = result(id);
+            assert!(r["error"].as_str().unwrap_or("").contains("`amount` can't be read"), "divide_by {}, {}: {}", by, id, r);
+        }
+        // a rule that doesn't name it holds as before
+        assert_eq!(result("PA-004")["passed"], true, "{}", j);
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // a divisor Lorefile reads is read as before
+    let dir = scratch("n1-ok");
+    refused(&dir, "100");
+    let o = run(&dir, &["--json", "check", "refund_payment", "payment=P1"]);
+    let j: Json = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(j["verdict"], "fail", "5000 is not under 1000: {}", j);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Accept one waiting proposal through the page: (status, body).
+fn accept(port: u16, id: &str) -> (u16, Json) {
+    page(port, "POST", "/api/proposals/accept?space=shop", &json!({ "id": id }))
+}
+
+fn serve(spaces: &Path) -> (std::process::Child, u16) {
+    let port = free_port();
+    let child = bin().args(["serve", "--dir"]).arg(spaces).args(["--host", "127.0.0.1", "--port", &port.to_string(), "--no-examples", "--allow-edit", "--no-auth", "--no-history"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline && std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    (child, port)
+}
+
+fn queue_change(dir: &Path, file: &str, content: &str) -> String {
+    let r = mcp(dir, false, &[("propose_change", json!({ "file": file, "content": content, "reason": "r" }))]);
+    let j: Json = serde_json::from_str(&r[0].0).unwrap_or_else(|_| panic!("{:?}", r));
+    j["queued"].as_str().unwrap_or_else(|| panic!("{}", j)).to_string()
+}
+
+const TODAY_RULE: &str = "constraints:\n  - { id: OR-020, name: By today, applies_to: Order, rule: 'today() != \"\"', severity: warn, rationale: R. }\n";
+const DUE_RULE: &str = "constraints:\n  - { id: OR-021, name: Due, applies_to: Order, rule: 'now() != \"\"', severity: warn, rationale: R. }\n";
+
+#[test]
+fn n2_two_waiting_changes_that_each_raise_the_format_are_both_accepted() {
+    let s = scratch("n2");
+    let dir = s.join("shop");
+    three(&dir, "constraints/none.yaml", "constraints: []\n");
+    let first = queue_change(&dir, "constraints/today.yaml", TODAY_RULE);
+    let second = queue_change(&dir, "constraints/due.yaml", DUE_RULE);
+    let (mut child, port) = serve(&s);
+    let one = accept(port, &first);
+    let two = accept(port, &second);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(one.0 == 200 && one.1["written"] == true, "{:?}", one);
+    assert!(two.0 == 200 && two.1["written"] == true, "the second waits on nothing but the format the first raised: {:?}", two);
+    assert!(fs::read_to_string(dir.join("ontology.yaml")).unwrap().contains("format: 4"));
+    assert!(dir.join("constraints/today.yaml").exists() && dir.join("constraints/due.yaml").exists());
+    let _ = fs::remove_dir_all(&s);
+
+    // a person's own edit to ontology.yaml in between still stops a whole-file proposal: it is kept
+    let s = scratch("n2-stale");
+    let dir = s.join("shop");
+    three(&dir, "constraints/none.yaml", "constraints: []\n");
+    let id = queue_change(&dir, "constraints/today.yaml", TODAY_RULE);
+    let m = dir.join("ontology.yaml");
+    fs::write(&m, format!("{}description: Described by a person after the proposal.\n", fs::read_to_string(&m).unwrap())).unwrap();
+    let (mut child, port) = serve(&s);
+    let r = accept(port, &id);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(r.0, 409, "{:?}", r);
+    assert!(fs::read_to_string(&m).unwrap().contains("Described by a person"), "the person's edit is kept");
+    let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
+fn n4_a_format_that_is_no_whole_number_is_refused_everywhere() {
+    for said in ["5.0", "4.0", "'5'", "\"4\"", "99999999999999999999999", "-1", "[5]", "{ major: 5 }"] {
+        let dir = scratch("n4");
+        format_5(&dir);
+        fs::write(dir.join("ontology.yaml"), format!("name: shop\nversion: 0.1.0\nformat: {}\n", said)).unwrap();
+        let before = files_of(&dir);
+        assert!(coded(&dir, "E019").iter().any(|m| m.contains("is not a format this Lorefile can read")), "{}: {:?}", said, diags(&dir));
+        let o = run(&dir, &["check", "refund_order", r#"order={"order_id":"O1","status":"paid"}"#]);
+        assert!(!o.status.success() && said_of(&o).contains("is not a format this Lorefile can read"), "{}: {}", said, said_of(&o));
+        let r = mcp(&dir, true, &[("summary", json!({})), ("validate", json!({ "action": "refund_order", "inputs": { "order": { "order_id": "O1", "status": "paid" } } })), ("propose_change", json!({ "file": "types/extra.yaml", "content": "type: Extra\ndescription: More.\nproperties:\n  id: { type: string, key: true, description: Id. }\n", "reason": "r" }))]);
+        assert!(r.iter().all(|(t, e)| *e && t.contains("is not a format this Lorefile can read")), "{}: {:?}", said, r);
+        assert_eq!(files_of(&dir), before, "{}: nothing written", said);
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // a base that says one, named
+    let s = scratch("n4-base");
+    format_5(&s.join("odd"));
+    fs::write(s.join("odd/ontology.yaml"), "name: odd\nversion: 0.1.0\nformat: \"5\"\n").unwrap();
+    let client = s.join("client");
+    write(&client, &[("ontology.yaml", "name: client\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: odd }\n")]);
+    assert!(coded(&client, "E019").iter().any(|m| m.contains("space odd") && m.contains("is not a format")), "{:?}", diags(&client));
+    // and `lorefile new` makes no space on a base it can't read
+    let o = bin().args(["new", "acme", "--from", "odd", "--dir"]).arg(&s).output().unwrap();
+    assert!(!o.status.success() && said_of(&o).contains("Nothing was made"), "{}", said_of(&o));
+    assert!(!s.join("acme").exists());
+    format_5(&s.join("five"));
+    let o = bin().args(["new", "acme", "--from", "five", "--dir"]).arg(&s).output().unwrap();
+    assert!(!o.status.success() && said_of(&o).contains("needs a newer Lorefile (format 5)"), "{}", said_of(&o));
+    let _ = fs::remove_dir_all(&s);
+}
+
+fn said_of(o: &Output) -> String {
+    said(o)
+}
+
+#[test]
+fn n5_a_param_filled_as_default_is_held_to_the_bases_values() {
+    let s = scratch("n5");
+    write(&s.join("base"), &[("ontology.yaml", "name: base\nversion: 0.1.0\nformat: 4\nparams:\n  tier: { description: The tier., values: [gold, silver], default: gold }\n"), ("types/desk.yaml", "type: Desk\ndescription: A desk in {{tier}}.\nproperties:\n  id: { type: string, key: true, description: Id. }\n")]);
+    for (filled, warned) in [("{ default: zzz }", true), ("{ value: zzz }", true), ("zzz", true), ("{ default: silver }", false), ("silver", false)] {
+        let client = s.join("client");
+        let _ = fs::remove_dir_all(&client);
+        write(&client, &[("ontology.yaml", &format!("name: client\nversion: 0.1.0\nformat: 4\nuses:\n  - {{ space: base }}\nparams:\n  tier: {}\n", filled))]);
+        let w = coded(&client, "W148");
+        assert_eq!(w.iter().any(|m| m.contains("not one of the values the base allows")), warned, "{}: {:?}", filled, w);
+    }
+    let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
+fn a_bundle_that_raises_the_format_says_so_and_an_empty_manifest_is_left_alone() {
+    let dir = scratch("bundle-says");
+    three(&dir, "constraints/none.yaml", "constraints: []\n");
+    let r = mcp(&dir, false, &[("propose_bundle", json!({ "files": [{ "path": "constraints/today.yaml", "content": TODAY_RULE }], "reason": "r" }))]);
+    assert!(r[0].0.contains("says `format: 4` with this change"), "{:?}", r);
+    let _ = fs::remove_dir_all(&dir);
+
+    // an empty ontology.yaml is read as none, as before: the save goes through, nothing is raised
+    // into it (a manifest of `format: 4` alone has no `name:`), and W118 still asks
+    let dir = scratch("empty-manifest");
+    three(&dir, "constraints/none.yaml", "constraints: []\n");
+    fs::write(dir.join("ontology.yaml"), "").unwrap();
+    let r = mcp(&dir, true, &[("propose_change", json!({ "file": "constraints/today.yaml", "content": TODAY_RULE, "reason": "r" }))]);
+    assert!(!r[0].1 && r[0].0.contains("\"written\": true"), "{:?}", r);
+    assert_eq!(fs::read_to_string(dir.join("ontology.yaml")).unwrap(), "");
+    assert!(!coded(&dir, "W118").is_empty());
+    let _ = fs::remove_dir_all(&dir);
 }

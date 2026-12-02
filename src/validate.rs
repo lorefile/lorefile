@@ -1544,10 +1544,11 @@ fn param_checks(ont: &Ontology, r: &mut Report) {
             }
         }
     }
-    // a value a declared param doesn't allow, filled as a value or as `{ value: … }`
+    // a value a declared param doesn't allow, filled as a value, `{ value: … }` or `{ default: … }`:
+    // whatever `compose::param_value` fills the files with
     for (k, decl) in &ont.declared_params {
         let Some(values) = decl.get("values").and_then(|v| v.as_sequence()) else { continue };
-        let filled = ont.manifest.params.get(k).and_then(|v| if v.is_mapping() { v.get("value") } else { Some(v) });
+        let filled = ont.manifest.params.get(k).and_then(|v| if v.is_mapping() { v.get("value").or_else(|| v.get("default")) } else { Some(v) });
         if let Some(v) = filled {
             if !values.contains(v) {
                 r.warn("W148", "ontology.yaml", format!("`params: {{{}: {}}}` is not one of the values the base allows ({})", k, crate::ontology::yaml_words(v), values.iter().map(crate::ontology::yaml_words).collect::<Vec<_>>().join(", ")));
