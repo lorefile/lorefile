@@ -1,0 +1,5 @@
+type: PurchaseOrder
+description: One order to a supplier.
+properties:
+  po_id: { type: string, key: true }
+source: { connection: portal, table: /orders/export, key: po_id }

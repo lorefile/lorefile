@@ -168,7 +168,7 @@ fn with_answers_one_proposal_waits_with_each_claim_pointing_at_its_step() {
     let run = &rv["run"];
     assert_eq!(run["by"], "Sam", "{}", rv);
     assert_eq!(run["claims"][0]["steps"][0]["result"], "Refused: lists over 500 need approval", "{}", rv);
-    assert_eq!(run["claims"][0]["yes"], "Sam said yes to this in the chat.", "{}", rv);
+    assert_eq!(run["claims"][0]["yes"], "The agent says Sam said yes to this in the chat.", "{}", rv);
     let (status, ok) = http(7661, "POST", "/api/proposals/accept", &json!({ "id": id, "by": "Sam", "seen": rv["fingerprint"] }).to_string());
     assert_eq!(status, 200, "{}", ok);
     let all = yaml_text(&d);

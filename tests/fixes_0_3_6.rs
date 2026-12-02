@@ -225,6 +225,70 @@ fn m5_an_agent_with_the_token_cannot_accept_its_own_proposal() {
     assert_eq!(status, 200);
 }
 
+// ---------------- S8: Leave out ----------------
+
+/// A newsletter space, its history on, served without a login, with a two-claim run waiting.
+fn newsletter_run(tag: &str, port: u16) -> (PathBuf, Server, String) {
+    let d = scratch(tag);
+    write_files(&d, &[
+        ("ontology.yaml", "name: newsletter\nversion: 0.1.0\nformat: 4\ndescription: A weekly newsletter.\n"),
+        ("types/draft.yaml", "type: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\n"),
+        ("actions/send.yaml", "action: send_newsletter\ndescription: Send it.\ninputs:\n  draft: Draft\nrequires_approval_from: Editor\n"),
+    ]);
+    let srv = serve(&d, port, &["--no-auth", "--allow-edit"]);
+    let call = json!({
+        "run_name": "privacy run", "run_at": "2026-12-01",
+        "steps": [{ "n": 1, "action": "observe", "result": "Drafts autosave" }, { "n": 2, "action": "observe", "result": "Sizes show on the list page" }],
+        "claims": [
+            { "op": "set_type_description", "type": "Draft", "text": "A newsletter being written; it autosaves.", "evidence_step": 1 },
+            { "op": "set_property_description", "type": "Draft", "property": "list_size", "text": "LEFTOUTMARK how many get it.", "evidence_step": 2 }
+        ],
+        "answers": { "by": "Sam", "confirmed": [] }
+    });
+    let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "learn_run", "arguments": call } });
+    let (status, r) = http(port, "POST", "/mcp", &[("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+    assert_eq!(status, 200, "{}", r);
+    let text = r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
+    let id = json_of(&text)["queued"].as_str().unwrap_or_else(|| panic!("{}", text)).to_string();
+    (d, srv, id)
+}
+
+fn accept(port: u16, body: Json) -> (u16, Json) {
+    http(port, "POST", "/api/proposals/accept", &[("Content-Type", "application/json"), ("X-Lorefile", "write"), ("X-Lorefile-Me", "Priya")], &body.to_string())
+}
+
+#[test]
+fn s8_a_malformed_leave_out_is_refused_and_writes_nothing() {
+    let (d, _srv, id) = newsletter_run("s8-bad", 7666);
+    for bad in [json!(["2"]), json!([2.0]), json!([-1]), json!("2"), json!([9])] {
+        let (status, r) = accept(7666, json!({ "id": id, "by": "Priya", "leave_out": bad }));
+        assert_eq!(status, 400, "{}: {}", bad, r);
+        assert!(r["error"].as_str().unwrap_or("").contains("nothing was written"), "{}", r);
+    }
+    assert!(!fs::read_to_string(d.join("types/draft.yaml")).unwrap().contains("autosaves"));
+    // a repeat is read once
+    let (status, r) = accept(7666, json!({ "id": id, "by": "Priya", "leave_out": [2, 2] }));
+    assert_eq!(status, 200, "{}", r);
+    assert_eq!(r["left_out"], json!([2]), "{}", r);
+}
+
+#[test]
+fn s8_a_left_out_claim_never_reaches_mains_history_and_the_decision_names_who_accepted() {
+    let (d, _srv, id) = newsletter_run("s8-history", 7667);
+    let (status, r) = accept(7667, json!({ "id": id, "by": "Priya", "leave_out": [2] }));
+    assert_eq!(status, 200, "{}", r);
+    let draft = fs::read_to_string(d.join("types/draft.yaml")).unwrap();
+    assert!(draft.contains("it autosaves") && !draft.contains("LEFTOUTMARK"), "{}", draft);
+    let git = |args: &[&str]| String::from_utf8_lossy(&Command::new("git").arg("-C").arg(&d).args(args).output().unwrap().stdout).to_string();
+    let history = git(&["log", "-p", "main"]);
+    assert!(!history.is_empty(), "the space keeps its history");
+    assert!(!history.contains("LEFTOUTMARK"), "a left-out claim is in main's history:\n{}", history);
+    assert!(git(&["branch", "--list", "proposals/*"]).trim().is_empty(), "the proposal's branch is gone");
+    // the decision names the person who accepted it; who the run was for stays the agent's word
+    assert!(draft.contains("by: Priya"), "{}", draft);
+    assert!(!draft.contains("by: Sam"), "{}", draft);
+}
+
 #[allow(dead_code)]
 fn unused(_: &Path) {
     let _ = fixture;
