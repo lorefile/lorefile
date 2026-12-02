@@ -1,0 +1,7 @@
+type: Refund
+description: Money going back to a customer, against a payment and its fee.
+source: { connection: payments, table: refunds, key: refund_id }
+properties:
+  refund_id: { type: string, key: true, description: Our id. }
+  payment_id: { type: string, description: The payment it returns. }
+  fee_id: { type: string, description: The fee it passes back. }
