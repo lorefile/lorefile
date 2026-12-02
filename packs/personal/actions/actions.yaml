@@ -1,0 +1,51 @@
+actions:
+  - action: send_message
+    description: >
+      Send a message (a mail, a chat, a direct message) from one of your
+      accounts, about one of your projects or none. Call the check first:
+      pass the account and, when the message is about a project, the
+      project. Your own tool sends it once {{owner}} says yes; Lorefile never
+      sends anything.
+    inputs:
+      account: Account
+      project: Project?
+    requires_approval_from: "{{owner}}"
+    side_effects: A message leaves your account and cannot be taken back.
+    tags: [write, messages]
+
+  - action: send_invoice
+    description: >
+      Send an invoice for a project from the account you invoice with. Call
+      the check first: it blocks a project that is not active. Your own
+      invoicing tool sends it once {{owner}} says yes.
+    inputs:
+      project: Project
+      account: Account
+    requires_approval_from: "{{owner}}"
+    side_effects: The client receives an invoice, and the invoicing tool records it as owed.
+    tags: [write, money]
+
+  - action: publish_post
+    description: >
+      Publish a post on one of your sites. Call the check first: pass the
+      site and the account you would post from; it blocks an account the
+      site does not sign in with. Your own tool posts it once {{owner}} says
+      yes.
+    inputs:
+      site: Site
+      account: Account
+    requires_approval_from: "{{owner}}"
+    side_effects: The post is public under your name as soon as it goes out.
+    tags: [write, sites]
+
+  - action: run_routine
+    description: >
+      Run one of your routines now. Call the check first: pass the routine
+      and whether {{owner}} has looked over what it will do; it blocks a
+      routine that needs review and has not had one.
+    inputs:
+      routine: Routine
+      reviewed: boolean
+    requires_approval_from: "{{owner}}"
+    side_effects: Whatever the routine does (a report sent, files moved, invoices drafted) happens now.
+    tags: [write, routines]

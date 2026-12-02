@@ -1,0 +1,84 @@
+types:
+  - type: Project
+    description: >
+      A piece of work with a start and an end: a client engagement, a side
+      project, the house move. Its status says whether invoices may go out
+      for it (PER-001).
+    domain: Work
+    properties:
+      project_id: { type: string, key: true, description: "Short and lower case: acme-site, home" }
+      name:       string
+      status:     { type: enum, values: [active, paused, closed] }
+      client_id:  { type: string, description: "The Person it is for; empty for your own projects" }
+      started_on: date
+    relationships:
+      for_client: { to: Person, cardinality: many-to-one, via: client_id }
+    owner: "{{owner}}"
+    tags: [work, projects]
+
+  - type: Account
+    description: >
+      A login by name only. Never a password. Which service, the name it
+      shows when you are signed in, and what you use it for, so an agent picks
+      the right one; when it belongs to one project, that project
+      (PER-002). Passwords, tokens and codes stay in your password manager.
+    domain: Work
+    forbidden: [password, passcode, token, secret, cookie, api_key, recovery_code, otp]
+    properties:
+      account_id: { type: string, key: true, description: "Short and lower case: work-mail, personal-mail" }
+      name:       { type: string, description: "What you call it" }
+      service:    { type: string, description: "The service: a mail provider, an invoicing tool, a social site" }
+      shown_as:   { type: string, description: "The name the service shows when you are signed in" }
+      used_for:   { type: string, description: "In words: client mail, invoices, the newsletter" }
+      project_id: { type: string, description: "The Project it is for; empty when you use it for everything" }
+    relationships:
+      for_project: { to: Project, cardinality: many-to-one, via: project_id }
+    owner: "{{owner}}"
+    tags: [work, accounts]
+
+  - type: Folder
+    description: >
+      Where a project's files live, in words, so an agent looks in the right
+      place. Lorefile never opens it.
+    domain: Work
+    properties:
+      folder_id:  { type: string, key: true, description: "Short and lower case: acme-drive" }
+      name:       string
+      place:      { type: string, description: "In words: Drive › Clients › Acme" }
+      project_id: { type: string, description: "The Project whose files these are" }
+    relationships:
+      in_project: { to: Project, cardinality: many-to-one, via: project_id }
+    owner: "{{owner}}"
+    tags: [work, files]
+
+  - type: Routine
+    description: >
+      Something that happens on a schedule: the Friday report, the monthly
+      invoices. One that needs review is looked at before it runs (PER-004).
+    domain: Work
+    properties:
+      routine_id:   { type: string, key: true, description: "Short and lower case: friday-report" }
+      name:         string
+      schedule:     { type: string, description: "In words: every Friday 9am" }
+      needs_review: { type: boolean, description: "True when you look over what it will do before it runs" }
+      project_id:   { type: string, description: "The Project it is for; empty when it is for everything" }
+    relationships:
+      for_project: { to: Project, cardinality: many-to-one, via: project_id }
+    owner: "{{owner}}"
+    tags: [work, routines]
+
+  - type: Site
+    description: >
+      A website you use or post to: its name, its address, and the account
+      that signs in to it (PER-003). Lorefile never opens it.
+    domain: Work
+    properties:
+      site_id:    { type: string, key: true, description: "Short and lower case: blog, portfolio" }
+      name:       string
+      url:        { type: string, description: "The site's address" }
+      used_for:   { type: string, description: "In words: the blog, client invoices" }
+      account_id: { type: string, description: "The Account that signs in to it" }
+    relationships:
+      signs_in_with: { to: Account, cardinality: many-to-one, via: account_id }
+    owner: "{{owner}}"
+    tags: [work, sites]

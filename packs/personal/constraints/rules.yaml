@@ -1,0 +1,60 @@
+constraints:
+  # Each rule is a condition for one step, so each sits on its action: a rule
+  # on Project would also run when a message mentions the project.
+  - id: PER-001
+    name: Invoices go to active projects only
+    applies_to: send_invoice
+    rule: project.status == "active"
+    severity: block
+    rationale: >
+      A paused or closed project gets no new invoice without a word from you
+      first. Reopen the project, or send this one yourself.
+    owner: "{{owner}}"
+    tags: [money, projects]
+
+  - id: PER-002
+    name: A project's account is used for that project
+    applies_to: send_message
+    rule: project == null || account.project_id == null || account.project_id == "" || account.project_id == project.project_id
+    severity: block
+    rationale: >
+      An account kept for one project writes about that project only, so a
+      message about another project never goes out under the wrong name. An
+      account with no project is for everything; a message about no project
+      is not checked.
+    owner: "{{owner}}"
+    tags: [accounts, messages]
+
+  - id: PER-003
+    name: A post goes out from the site's own account
+    applies_to: publish_post
+    rule: site.account_id == account.account_id
+    severity: block
+    rationale: >
+      A site is posted to from the account that signs in to it, never from
+      another one you happen to hold. A site that names no account yet is
+      refused until you say which one it is.
+    owner: "{{owner}}"
+    tags: [accounts, sites]
+
+  - id: PER-004
+    name: A routine that needs review is reviewed first
+    applies_to: run_routine
+    rule: routine.needs_review != true || reviewed == true
+    severity: block
+    rationale: >
+      You asked to look over what this routine does before it runs. Show it
+      to you first, then run it with reviewed set to true.
+    owner: "{{owner}}"
+    tags: [routines]
+
+  - id: PER-005
+    name: The project is not closed
+    applies_to: send_message
+    rule: project == null || project.status != "closed"
+    severity: warn
+    rationale: >
+      This message is about a closed project. That can be right (a last
+      thank-you, an old question); say so to the person before it goes out.
+    owner: "{{owner}}"
+    tags: [messages, projects]

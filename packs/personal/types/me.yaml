@@ -1,0 +1,37 @@
+types:
+  - type: Person
+    description: >
+      You and the people you work with. Names and roles only: contact details
+      stay in your address book, which a source can point at. You are the row
+      `me`; clients and collaborators are rows too, so a project can say whose
+      it is.
+    domain: Me
+    properties:
+      person_id:     { type: string, key: true, description: "Short and lower case: me, jo-acme" }
+      name:          { type: string, description: "As agents should say it" }
+      role:          { type: enum, values: [me, client, collaborator, other] }
+      time_zone:     { type: string, description: "An IANA zone, like Europe/London" }
+      working_hours: { type: string, description: "In words: weekdays 9 to 5, no calls on Fridays" }
+    # The one row that ships. Add the people you work with beside it.
+    instances:
+      - person_id: me
+        name: "{{owner}}"
+        role: me
+        time_zone: null
+        working_hours: null
+    owner: "{{owner}}"
+    tags: [me, people]
+
+  - type: Preference
+    description: >
+      How you like things done: one rule of thumb per row, for agents to
+      follow. The text is internal, not personal, so the agent that should
+      follow it can read it.
+    domain: Me
+    properties:
+      preference_id: { type: string, key: true, description: "Short and lower case: no-calls-friday" }
+      topic:         { type: enum, values: [writing, meetings, money, tools, other] }
+      text:          { type: string, sensitivity: internal, description: "The preference in your words: invoices go out on the 1st" }
+      strength:      { type: enum, values: [always, usually], description: "always: never break it; usually: ask before you do" }
+    owner: "{{owner}}"
+    tags: [me, preferences]
