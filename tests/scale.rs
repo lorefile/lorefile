@@ -239,8 +239,11 @@ fn measure(size: Size) -> Measured {
             Some(mut mcp) => {
                 m.mcp_first = mcp.tool("search", json!({ "query": "gate" }), lim).0;
                 if m.mcp_first.secs.is_some() {
-                    let calls: [(&'static str, &str, Json); 7] = [
+                    let calls: [(&'static str, &str, Json); 9] = [
                         ("summary", "summary", json!({})),
+                        // 0.3.6: a word budget and a task; the review measured these growing with the square of the space
+                        ("summary_task", "summary", json!({ "task": format!("change {} and every rule on it", made.hub), "max_words": 300 })),
+                        ("summary_short", "summary", json!({ "max_words": 300 })),
                         ("search", "search", json!({ "query": "baggage transfer" })),
                         ("describe_hub", "describe", json!({ "name": made.hub })),
                         ("describe_typical", "describe", json!({ "name": made.typical })),
@@ -546,6 +549,16 @@ fn check_mcp_summary(size: Size) {
     fits("MCP summary", m.mcp.get("summary").unwrap_or(&Took::stopped("not run")), MCP_CEILING);
 }
 
+/// `summary` with a task and a word budget (0.3.6) answers within the overview's budget, under the ceiling.
+fn check_mcp_summary_task(size: Size) {
+    let m = measured(size);
+    for key in ["summary_task", "summary_short"] {
+        let t = m.mcp.get(key).cloned().unwrap_or_else(|| Took::stopped("not run"));
+        within(&format!("MCP {}", key), &t, budget(size).overview);
+        fits(&format!("MCP {}", key), &t, MCP_CEILING);
+    }
+}
+
 /// Every other answer Part 1 measured stays under the ceiling too.
 fn check_mcp_answers(size: Size) {
     let m = measured(size);
@@ -579,6 +592,7 @@ macro_rules! budgets {
             #[test] #[ignore] fn request_does_not_wait() { check_not_waiting(Size::$size) }
             #[test] #[ignore] fn mcp_first_call() { check_mcp_first(Size::$size) }
             #[test] #[ignore] fn mcp_summary_fits() { check_mcp_summary(Size::$size) }
+            #[test] #[ignore] fn mcp_summary_task_in_time() { check_mcp_summary_task(Size::$size) }
             #[test] #[ignore] fn mcp_answers_fit() { check_mcp_answers(Size::$size) }
             #[test] #[ignore] fn one_small_save() { check_save(Size::$size) }
         }
