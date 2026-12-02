@@ -127,6 +127,8 @@ search severity                              one of: block, warn, info
 spaces                                       reads only
 summary                                      reads only
 summary area                                 text
+summary max_words                            whole number
+summary task                                 text
 tables                                       reads only
 validate                                     reads only
 validate action                              text, required
