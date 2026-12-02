@@ -607,7 +607,6 @@ fn read_setting(s: &SourceDef, key: &str) -> bool {
 /// A website source's settings other than the four `read` uses, for `where_is`'s `config` block:
 /// a space written before 0.3.6 (`base_url`, `region`, `notes` as one text) keeps them. Each
 /// value goes through `sources::safe_config`, and one `hidden_setting` flags is `HIDDEN`.
-#[allow(dead_code)] // wave 3 puts it in where_is as `config`; remove this then
 pub fn other_settings(s: &SourceDef) -> Map<String, Json> {
     let mut m = crate::sources::safe_config(s);
     m.retain(|k, _| !read_setting(s, k));
@@ -962,7 +961,6 @@ fn host_problem(site_host: &str, pattern: &str) -> Option<String> {
 
 /// `add_site_page` and `add_source`'s `pages`: a full-address pattern must be on the site's own
 /// host or a sub-domain of it. `url` is the site's address (the source's, or the op's).
-#[allow(dead_code)] // wave 3 calls it beside page_refusal and pages_refusal; remove this then
 pub fn host_refusal(url: &str, name: &str, pattern: &str) -> Option<String> {
     if !is_full(pattern.trim()) {
         return None;

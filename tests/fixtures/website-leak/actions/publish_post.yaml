@@ -1,0 +1,4 @@
+action: publish_post
+description: Publish a post.
+inputs:
+  draft: Post

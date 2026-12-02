@@ -98,13 +98,9 @@ pub const HIDDEN: &str = "(not shown: it could be a secret; name an environment 
 /// The settings with every value that could be a secret replaced by `HIDDEN`: what `where_is` and
 /// the SQL `sources` table give an agent, so it can write its query (`database`, `schema`).
 pub fn safe_config(s: &SourceDef) -> Map<String, Json> {
-    s.config.iter().map(|(k, v)| (k.clone(), if could_be_secret(k, v).is_some() || website_secret(s, k) { json!(HIDDEN) } else { serde_json::to_value(v).unwrap_or(Json::Null) })).collect()
-}
-
-/// A website source's setting named like a session (`cookie`, `session_id`, `otp` …), or its notes
-/// when one looks like it holds a secret (0.3.6, #10): never shown, and said by `site::secret_problems`.
-fn website_secret(s: &SourceDef, k: &str) -> bool {
-    crate::site::is_website(s) && (crate::site::is_session_setting(k) || (k == "notes" && crate::site::read(s).is_some_and(|site| site.notes_hidden)))
+    // a website source's settings named like a session, at any depth, and a note, an account or a page
+    // that holds a secret, are hidden too (0.3.6 review, M1 and S7): `site::secret_problems` says so (W130)
+    s.config.iter().map(|(k, v)| (k.clone(), if could_be_secret(k, v).is_some() || crate::site::hidden_setting(s, k) { json!(HIDDEN) } else { serde_json::to_value(v).unwrap_or(Json::Null) })).collect()
 }
 
 /// A `server` or `path` as Lorefile shows it: a password in it (`postgres://app:s3cret@db/prod`,

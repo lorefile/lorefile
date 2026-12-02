@@ -86,13 +86,15 @@ fn where_is_says_which_page_to_open_signed_in_as_whom() {
     let j = json_of(&a.tool("where_is", json!({ "type": "Post" })));
     assert_eq!(j["kind"], "website");
     assert_eq!(j["page"], "posts");
-    assert_eq!(j["open"], "https://social.example/acme/posts/*");
+    // `open` is the pattern's fixed start; `matches` the pattern, which the sentence names (0.3.6 review, S6)
+    assert_eq!(j["open"], "https://social.example/acme/posts/");
+    assert_eq!(j["matches"], "https://social.example/acme/posts/*");
     assert_eq!(j["signed_in_as"], "Acme Shop");
     assert_eq!(j["readable_here"], false);
     assert_eq!(j["notes"].as_array().map(|n| n.len()), Some(2), "{}", j);
     assert_eq!(j["recipe"]["how"], "browse");
     let words = j["recipe"]["words"].as_str().unwrap();
-    assert!(words.contains("signed in as Acme Shop") && words.contains("Lorefile never opens a site"), "{}", words);
+    assert!(words.contains("Open a page that matches https://social.example/acme/posts/*") && words.contains("signed in as Acme Shop") && words.contains("Lorefile never opens a site"), "{}", words);
     assert!(words.contains("Keep only the rows where author is Acme Shop"), "{}", words);
     assert!(j.get("config").is_none(), "no settings block for a website: {}", j);
 }
@@ -112,7 +114,8 @@ fn where_is_by_address_finds_the_page_and_never_repeats_the_query() {
     // one segment only: an edit page is not a post
     let (text, error) = a.call("where_is", json!({ "url": "https://other.example/x?session=abc123" }));
     assert!(error, "{}", text);
-    assert!(text.contains("No website source here covers https://other.example/x") && text.contains("social (https://social.example)"), "{}", text);
+    // the refusal never repeats the address (0.3.6 review, S7): it lists the sites known
+    assert!(text.contains("No website source here covers that address") && text.contains("social (https://social.example)") && !text.contains("other.example"), "{}", text);
     assert!(!text.contains("abc123"), "{}", text);
     // the activity log never has the address's query
     let log = fs::read_to_string(d.join(".lorefile/activity.jsonl")).unwrap_or_default();
@@ -201,6 +204,6 @@ fn an_export_and_import_keeps_the_four_settings() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let mut a = Agent::start(&imp);
     let j = json_of(&a.tool("where_is", json!({ "type": "Post" })));
-    assert_eq!((j["open"].as_str(), j["signed_in_as"].as_str()), (Some("https://social.example/acme/posts/*"), Some("Acme Shop")), "{}", j);
+    assert_eq!((j["matches"].as_str(), j["signed_in_as"].as_str()), (Some("https://social.example/acme/posts/*"), Some("Acme Shop")), "{}", j);
     assert_eq!(j["notes"].as_array().map(|n| n.len()), Some(2), "{}", j);
 }

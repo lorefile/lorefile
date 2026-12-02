@@ -1294,10 +1294,12 @@ impl<'a> Server<'a> {
                 }
             }
             // an address an agent is on (0.3.6, #10): which page of which website it is; the query is dropped first
-            "where_is" if Self::arg_str(args, &["url"]).is_some_and(|u| !u.trim().is_empty()) => match crate::site::url_answer(ont, &Self::arg_str(args, &["url"]).unwrap_or_default()) {
+            // an empty `url` says what's wrong, never falls through to an empty type (0.3.6 review, S6)
+            "where_is" if args.get("url").is_some_and(|u| !u.is_null()) => match crate::site::url_answer(ont, &Self::arg_str(args, &["url"]).unwrap_or_default()) {
                 Ok(j) => Self::text(Self::pretty(&j), false),
                 Err(e) => Self::text(e, true),
             },
+            "where_is" if Self::arg_str(args, &["type", "name"]).is_none_or(|n| n.trim().is_empty()) => Self::text("where_is needs `type` (an entity's name, like \"Order\") or `url` (the address of a page you are on)", true),
             "where_is" => {
                 let n = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
                 match self.data.where_is(&n) {

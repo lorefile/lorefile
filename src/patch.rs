@@ -1994,6 +1994,10 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             if let Some(why) = body.get("pages").filter(|v| !v.is_null()).and_then(crate::site::pages_refusal) {
                 return Err(why);
             }
+            // each page on the site's own address: never a look-alike host (0.3.6 review, S6)
+            if let Some(why) = body.get("pages").and_then(|v| v.as_object()).and_then(|ps| ps.iter().find_map(|(name, pat)| crate::site::host_refusal(field(body, "url"), name, pat.as_str().unwrap_or("")))) {
+                return Err(why);
+            }
             if let Some(why) = body.get("notes").filter(|v| !v.is_null()).and_then(crate::site::notes_refusal) {
                 return Err(why);
             }
@@ -2874,7 +2878,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             if op == "add_site_page" {
                 let page = field(body, "page").to_string();
                 let pattern = field(body, "pattern").to_string();
-                if let Some(why) = crate::site::page_refusal(&page, &pattern) {
+                if let Some(why) = crate::site::page_refusal(&page, &pattern).or_else(|| crate::site::host_refusal(&site.url, &page, &pattern)) {
                     return Err(why);
                 }
                 let was = site.page(&page).map(|p| p.pattern.clone());

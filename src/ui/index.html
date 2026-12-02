@@ -4249,8 +4249,10 @@ function siteBlock(st){
   const ent = (n) => n.startsWith('metric ') ? `<button type="button" class="lnk" onclick="openHit('metric',${jq(n.slice(7))})">${esc(n)}</button>` : `<button type="button" class="lnk" onclick="go('entities',${jq(n)})">${esc(n)}</button>`;
   const row = (label, body) => `<div class="src-h"><span class="hint">${esc(label)}</span><span>${body}</span></div>`;
   let h = row('Site', `<span class="mono">${esc(st.url || 'no address yet')}</span>`);
-  h += row('Signed in', st.signed_in_as ? `${esc(st.signed_in_as)} <span class="hint">agents check this name before acting</span>` : '<span class="hint">no account named: agents ask which one to use</span>');
-  h += (st.pages || []).map((p, i) => row(i ? '' : 'Pages', `<span class="mono">${esc(p.name)}</span> <span class="mono hint">${esc(p.pattern)}</span> ${(p.holds || []).length ? p.holds.map(ent).join(', ') : '<span class="hint">(no entity)</span>'}`)).join('');
+  h += row('Signed in', st.signed_in_as ? `${esc(st.signed_in_as)} <span class="hint">agents check this name before acting</span>` : st.account_hidden ? '<span class="hint">not shown: it looks like a login or a secret, not the name the site shows. Fix it in the file.</span>' : '<span class="hint">no account named: agents ask which one to use</span>');
+  const holdsOf = (p) => (p.holds || []).map(x => typeof x === 'string' ? x : (x && x.name) || '').filter(Boolean);
+  h += (st.pages || []).map((p, i) => row(i ? '' : 'Pages', `<span class="mono">${esc(p.name)}</span> <span class="mono hint">${esc(p.pattern)}</span> ${holdsOf(p).length ? holdsOf(p).map(ent).join(', ') : '<span class="hint">(no entity)</span>'}`)).join('');
+  if ((st.pages_hidden || []).length) h += row((st.pages || []).length ? '' : 'Pages', `<span class="hint">not shown, as they look like they hold a login or a secret: ${esc(st.pages_hidden.join(', '))}</span>`);
   if (st.notes_hidden) h += row('Notes', '<span class="hint">Not shown: one looks like it holds a secret. Take it out of the file.</span>');
   else h += (st.notes || []).map((t, i) => row(i ? '' : 'Notes', `– ${esc(t)}`)).join('');
   return `<div class="src-holds">${h}<div class="hint">${esc(st.words || 'Lorefile never opens this site and holds no login for it.')}</div></div>`;
