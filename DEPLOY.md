@@ -40,7 +40,7 @@ lorefile serve --dir ./spaces --allow-edit   # a folder of spaces: one per brand
 lorefile mcp --dir ./spaces                  # agents pass space: "brand-two" in each tool call
 ```
 
-The first `serve` makes a login token, saves it to `<dir>/.lorefile/auth.toml` and prints a link that signs the page in (`http://127.0.0.1:7070/?token=…`), plus the command that connects Claude Code over HTTP. Open the link once and the page remembers it. `--no-auth` turns the login off on a laptop. Details in [PRODUCTION.md](PRODUCTION.md#signing-in-and-mcp-over-http).
+The first `serve` makes two tokens, saves them to `<dir>/.lorefile/auth.toml` and prints a link that signs the page in with the login token (`http://127.0.0.1:7070/?token=…`), then, separately, the command that connects Claude Code over HTTP with the agent token (since 0.3.6 an agent never gets the login token, so it can propose but never accept). Open the link once and the page remembers it. `--no-auth` turns the login off on a laptop. Details in [PRODUCTION.md](PRODUCTION.md#signing-in-and-mcp-over-http).
 
 **A laptop behind a tunnel.** Any HTTPS tunnel in front of `lorefile serve` (ngrok, Cloudflare Tunnel, Tailscale Funnel, localtunnel, …) gives ChatGPT and Claude an address to reach, and Lorefile works the address out from each request, so nothing needs configuring. Keep the default `--host 127.0.0.1`: the tunnel connects locally. Give ChatGPT or Claude the address the tunnel printed, with `/mcp` on the end. Lorefile prints an address read from requests only after a connection was approved on it, since anyone can send a made-up name. A tunnel that changes its address on every start means adding the connector again; a fixed name (ngrok gives free accounts one, Cloudflare named tunnels have one) saves that. TCP-only forwarders give no HTTPS, so they work for Claude Code with the header but not for ChatGPT or Claude. Details in [PRODUCTION.md](PRODUCTION.md#connectors-with-oauth).
 
@@ -52,18 +52,19 @@ The [Dockerfile](Dockerfile) builds a small image: one binary, running as a non-
 
 ```bash
 docker build -t lorefile .
-export LOREFILE_TOKEN=$(openssl rand -hex 32)      # or take it from your secret manager
-docker run -d -p 7070:7070 -v lorefile-spaces:/spaces -e LOREFILE_TOKEN="$LOREFILE_TOKEN" lorefile        # read-only page, API and MCP
-docker run -d -p 7070:7070 -v lorefile-spaces:/spaces -e LOREFILE_TOKEN="$LOREFILE_TOKEN" lorefile serve --dir /spaces --host 0.0.0.0 --allow-edit
+export LOREFILE_TOKEN=$(openssl rand -hex 32)        # the login token, for people: or take it from your secret manager
+export LOREFILE_AGENT_TOKEN=$(openssl rand -hex 32)  # the agent token, for agents
+docker run -d -p 7070:7070 -v lorefile-spaces:/spaces -e LOREFILE_TOKEN="$LOREFILE_TOKEN" -e LOREFILE_AGENT_TOKEN="$LOREFILE_AGENT_TOKEN" lorefile        # read-only page, API and MCP
+docker run -d -p 7070:7070 -v lorefile-spaces:/spaces -e LOREFILE_TOKEN="$LOREFILE_TOKEN" -e LOREFILE_AGENT_TOKEN="$LOREFILE_AGENT_TOKEN" lorefile serve --dir /spaces --host 0.0.0.0 --allow-edit
 ```
 
-Open `http://127.0.0.1:7070` and paste the token into the login screen, or connect Claude Code to the container:
+Open `http://127.0.0.1:7070` and paste the login token into the login screen, and connect Claude Code to the container with the agent token:
 
 ```bash
-claude mcp add --transport http lorefile http://127.0.0.1:7070/mcp --header "Authorization: Bearer $LOREFILE_TOKEN"
+claude mcp add --transport http lorefile http://127.0.0.1:7070/mcp --header "Authorization: Bearer $LOREFILE_AGENT_TOKEN"
 ```
 
-Without `LOREFILE_TOKEN` the container makes a token on its first start, saves it in the volume (`/spaces/.lorefile/auth.toml`) and prints it in `docker logs`. `--no-auth` is refused on `--host 0.0.0.0` unless `--i-know` is added, for the case where a proxy in front already signs people in. With no login the server answers only to `localhost`, `127.0.0.1` and `[::1]` as the `Host` (so a web page elsewhere cannot reach it by DNS rebinding): add `--allow-host <name>` for each name the proxy sends, e.g. `--no-auth --i-know --allow-host lorefile.internal.example`. `docker run -p 7070:7070` opened at `http://127.0.0.1:7070` needs no flag.
+Without `LOREFILE_TOKEN` or `LOREFILE_AGENT_TOKEN` the container makes the missing one on its first start, saves it in the volume (`/spaces/.lorefile/auth.toml`) and prints it in `docker logs`. `--no-auth` is refused on `--host 0.0.0.0` unless `--i-know` is added, for the case where a proxy in front already signs people in. With no login the server answers only to `localhost`, `127.0.0.1` and `[::1]` as the `Host` (so a web page elsewhere cannot reach it by DNS rebinding): add `--allow-host <name>` for each name the proxy sends, e.g. `--no-auth --i-know --allow-host lorefile.internal.example`. `docker run -p 7070:7070` opened at `http://127.0.0.1:7070` needs no flag.
 
 Data files a source reads (csv, parquet, duckdb) must be inside the space's folder; a `path` outside it, or a link out of it, is not read. If the container keeps them elsewhere, mount that folder and name it: `--data-dir /data` (repeatable).
 
@@ -71,10 +72,10 @@ Runs anywhere a container runs: Cloud Run, Fly.io, ECS, Kubernetes, a $5 VPS (Fl
 
 For a real cloud deployment:
 
-- **HTTPS in front.** The token travels in a header or a cookie, so anything past `127.0.0.1` goes over HTTPS: Caddy, or the platform's own proxy (Fly, Cloud Run and Render give you one).
-- **MCP over HTTP.** Built: `POST /mcp` speaks MCP's Streamable HTTP transport behind the same token, so Claude Code, and any agent that can send a header, reaches the container.
+- **HTTPS in front.** The tokens travel in a header, and the page's sign-in in a cookie, so anything past `127.0.0.1` goes over HTTPS: Caddy, or the platform's own proxy (Fly, Cloud Run and Render give you one).
+- **MCP over HTTP.** Built: `POST /mcp` speaks MCP's Streamable HTTP transport behind the agent token, so Claude Code, and any agent that can send a header, reaches the container. It refuses the login token, which is for people on the page.
 - **ChatGPT and Claude connectors.** They connect from their vendor's cloud and sign in with OAuth, which Lorefile now runs itself. Behind the platform's HTTPS it is on with no flag: give them `https://<your address>/mcp` and choose OAuth. Add `--public-url https://<your address>` to answer sign-ins on that one name only. Behind your own nginx, pass the name and HTTPS (`proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto $scheme;`) or use `--public-url`. The login token must be 32 characters or more (`openssl rand -hex 32` makes 64), or OAuth stays off. Details in [PRODUCTION.md](PRODUCTION.md#connectors-with-oauth). ChatGPT plain chats add a server on the web (chatgpt.com/plugins › + › *Add custom MCP server*); as of November 2026 the desktop app's MCP settings are for Codex only. Checks with Claude's connector are still to do (§8).
-- **One login for everyone.** The token is shared. For a login per person, put an SSO proxy in front (Cloudflare Access, IAP, Tailscale); accounts and SSO in Lorefile itself are backlog.
+- **One login for everyone.** The login token is shared (and the agent token beside it). For a login per person, put an SSO proxy in front (Cloudflare Access, IAP, Tailscale); accounts and SSO in Lorefile itself are backlog.
 
 ### C. Hosted, later
 
@@ -118,10 +119,10 @@ fly ssh console -C "ls -ld /spaces"               # the volume should belong to 
 
 Before pointing anyone at it:
 
-- **It is public; the token is the lock.** `https://<app>.fly.dev` is on the internet as soon as it deploys. Set the token before the first deploy with `fly secrets set LOREFILE_TOKEN=$(openssl rand -hex 32)` (Fly passes secrets in as environment variables); without it the server makes one and prints it in `fly logs`. Anyone with the token can read, and write when `--allow-edit` is on. For a login per person, an SSO proxy (Cloudflare Access) in front, and note that the `fly.dev` address goes around a proxy set up on your own domain.
+- **It is public; the tokens are the lock.** `https://<app>.fly.dev` is on the internet as soon as it deploys. Set both before the first deploy with `fly secrets set LOREFILE_TOKEN=$(openssl rand -hex 32) LOREFILE_AGENT_TOKEN=$(openssl rand -hex 32)` (Fly passes secrets in as environment variables); without them the server makes them and prints them in `fly logs`. Anyone with the login token can read, and write when `--allow-edit` is on; anyone with the agent token can read and propose. For a login per person, an SSO proxy (Cloudflare Access) in front, and note that the `fly.dev` address goes around a proxy set up on your own domain.
 - **The health check.** Every route but `/healthz` now needs the token, so fly.toml's check must ask `/healthz`; it still asks `/api/spaces`, which answers 401 (see the status table).
-- **MCP over HTTP.** Fly terminates HTTPS, so Claude Code connects with `claude mcp add --transport http lorefile https://<app>.fly.dev/mcp --header "Authorization: Bearer <token>"`.
-- **ChatGPT and Claude.** Fly's proxy marks requests as HTTPS and passes the name, so OAuth works as fly.toml stands: give them `https://<app>.fly.dev/mcp` and choose OAuth. To answer sign-ins on one name only, add `--public-url https://<app>.fly.dev` to the command in fly.toml. The token from `openssl rand -hex 32` is long enough (OAuth needs 32 characters or more). Not yet tried on Fly.
+- **MCP over HTTP.** Fly terminates HTTPS, so Claude Code connects with `claude mcp add --transport http lorefile https://<app>.fly.dev/mcp --header "Authorization: Bearer <agent token>"`.
+- **ChatGPT and Claude.** Fly's proxy marks requests as HTTPS and passes the name, so OAuth works as fly.toml stands: give them `https://<app>.fly.dev/mcp` and choose OAuth. To answer sign-ins on one name only, add `--public-url https://<app>.fly.dev` to the command in fly.toml. The login token from `openssl rand -hex 32` is long enough (OAuth needs 32 characters or more). Not yet tried on Fly.
 - **One machine per volume.** Two servers must never share a spaces folder; `--ha=false` stops Fly starting a spare. Fly warns that a single volume has no standby; that is the trade-off for now, and git as the home ([PRODUCTION.md §2](PRODUCTION.md#2-where-the-files-live-disk-git-or-a-bucket), answer B) makes the disk disposable.
 
 **Railway, Render, a VM.** The same image runs anywhere that gives a container a persistent disk: mount it at `/spaces`, expose port 7070, keep the command above. Cloud Run is the same image but stateless; its bucket mount is the FUSE case in [PRODUCTION.md §2](PRODUCTION.md#2-where-the-files-live-disk-git-or-a-bucket).
@@ -185,7 +186,7 @@ Meta Ads, Google Ads, Shopify, Stripe, HubSpot and similar MCP servers return da
 | App on Vercel | Binned (§3): no disk that survives, no long-running process |
 | `propose_change` through MCP, with a review inbox | Built, verified |
 | Clone-at-boot and push to a git remote | Not built; an entrypoint loop does it (PRODUCTION.md) |
-| MCP over HTTP (`POST /mcp`, Streamable HTTP, bearer token) | Built, tested end to end with a scripted client |
+| MCP over HTTP (`POST /mcp`, Streamable HTTP, the agent token as bearer) | Built, tested end to end with a scripted client |
 | OAuth for ChatGPT's and Claude's connectors (address from each request, DCR, approval page, tokens, Settings › Connections) | Built, tested end to end with a scripted client and tunnel-style headers, no network; the approval page and Settings › Connections checked by hand in a browser on `127.0.0.1` |
 | OAuth with a real ChatGPT account | Tried live on 27 Nov 2026 through ngrok. ChatGPT on the web (chatgpt.com/plugins › + › *Add custom MCP server*, URL and OAuth) registered as "ChatGPT" with auth `none` on the stable return address `https://chatgpt.com/connector_platform_oauth_redirect`, and called `summary` in a plain chat. Codex desktop connected too. As of November 2026 the desktop app's Settings › Plugins › MCPs are Codex only: plain chats need the server added on the web. Fixed after that test: `/.well-known/openid-configuration` (asked three times) now gets 404, not 401; read tools carry `readOnlyHint` (whether ChatGPT then stops asking to confirm each read is not yet checked live); `offline_access` is listed |
 | `match_file` and `learn_file` (a file the user gives the agent) | Built, tested end to end over stdio and over HTTP with an OAuth connection, no network. Tried live in ChatGPT on the web on 27 Nov 2026 up to the proposal; Accept and next month's file not yet |
@@ -195,7 +196,7 @@ Meta Ads, Google Ads, Shopify, Stripe, HubSpot and similar MCP servers return da
 | OAuth through ngrok, Cloudflare Tunnel (quick and named), Tailscale Funnel, localtunnel | Untested: which header each passes the name and HTTPS in is still to record |
 | OAuth behind Caddy, and behind nginx with the two `proxy_set_header` lines | Untested |
 | OAuth on Fly.io (`https://<app>.fly.dev/mcp`) | Untested |
-| Login: one token for the page, the API and MCP (`LOREFILE_TOKEN`, or made on the first run) | Built, tested; accounts and SSO are backlog |
+| Login: a login token for the page and the API (`LOREFILE_TOKEN`), an agent token for MCP (`LOREFILE_AGENT_TOKEN`), each made on the first run when not set | Built, tested; accounts and SSO are backlog |
 | `GET /healthz` for load balancers, no token needed | Built |
 | `init --from <database>` | Not built (Phase 3) |
 
