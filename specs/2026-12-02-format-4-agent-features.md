@@ -31,7 +31,7 @@ Where an issue asked for something that needs a new key, this spec says so and p
 
 ### Everything new in the MCP surface is experimental
 
-New tools, arguments and ops are allowed, because they are not file keys. Each one is experimental until the stability promise (#17) lists it. Until #17 settles how a tool says its level, each new tool or argument ends its description with one sentence: "Experimental: may change before 1.0."
+New tools, arguments and ops are allowed, because they are not file keys. Each one is experimental until the stability promise (#17) lists it. Each new tool or argument starts its description with "[experimental]", the marker the format-freeze spec (decision 17) picks for 1.0, so nothing is reworded later.
 
 | New | Where | Issue |
 |---|---|---|
@@ -43,7 +43,7 @@ New tools, arguments and ops are allowed, because they are not file keys. Each o
 | `learn_run` | a tool | #11 |
 | `set_approval` | a `propose_patch` op | #11 |
 
-One new warning code: **W153** (a website source that is not shaped right). No new error codes.
+One new warning code: **W158** (a website source that is not shaped right; W153 to W157 are reserved by the format-freeze spec). No new error codes.
 
 ---
 
@@ -314,12 +314,12 @@ Lorefile never opens this site and holds no login for it.
 Everything W130 does today carries over unchanged: a password inside an address is shown as `user:***@host` and warned about; a setting that looks like a token is hidden from `where_is` and warned about. For a website source the new Lorefile adds three checks:
 
 - A setting named like a session (`cookie`, `cookies`, `session`, `session_id`, `otp`, `totp`, `recovery_code`, `pin`) is W130, by its name alone.
-- `account` holding an `@` is W153: "an account is the name the site shows, not a login or an address".
+- `account` holding an `@` is W158: "an account is the name the site shows, not a login or an address".
 - A note that looks like it holds a secret hides the notes from `where_is` and gets W130, as any setting does.
 
 The ops refuse all three outright, before anything is queued.
 
-### W153: a website source that is not shaped right
+### W158: a website source that is not shaped right
 
 One warning, said once per problem:
 
@@ -359,8 +359,8 @@ A page or a note an agent adds **always waits for a person**, even on a server t
 - `where_is("Post")` gives `open`, `signed_in_as`, the notes and `readable_here: false`, and no `config` block.
 - Globs: `*` is one segment, `**` is many, the query and fragment are ignored, the longer fixed start wins.
 - `where_is(url=…)` finds the page; an address with `?token=…` never appears in the answer or the log; an unknown address lists the known sites.
-- A binding whose `table:` names no page is W153 and the op refuses it, naming the pages.
-- `account: sam@social.example` is W153. A `cookie:` setting is W130 and is never shown.
+- A binding whose `table:` names no page is W158 and the op refuses it, naming the pages.
+- `account: sam@social.example` is W158. A `cookie:` setting is W130 and is never shown.
 - `add_site_note` and `add_site_page` are queued even with edits allowed; a note with an address is refused.
 - Two sources on one `url` with different accounts: each entity's answer names its own account.
 - `describe("social")` has the `site` block; `summary` has the one line; `instances("Post")` gives the hint.
@@ -752,7 +752,7 @@ Each step edits only the files named. If a step needs a helper that is private i
 | Step | Owns | Does |
 |---|---|---|
 | 2a (#12) | `src/task.rs` | Task words, matching, scoring, the hop, the tiers, the word count, the three renderings (task, short, no match). Unit tests for each rule in "Tests" that needs no MCP call. |
-| 2b (#10) | `src/site.rs` | Read a source's four settings into a site; globs and the address lookup; dropping the query; the W153 problems as a list of sentences; the rules for a note's and a page's text. Unit tests. |
+| 2b (#10) | `src/site.rs` | Read a source's four settings into a site; globs and the address lookup; dropping the query; the W158 problems as a list of sentences; the rules for a note's and a page's text. Unit tests. |
 | 2c (#11) | `src/run.rs` | Parse steps and claims; the per-step and per-claim checks; the allowed ops; build each op with its `decided:`; the questions and the dry-run answer. It plans nothing against files yet. Unit tests. |
 | 2d (#9) | `packs/personal/**`, `tests/personal_pack.rs` | The whole pack and its README, modelled on `packs/agency-client-starter`. This step is complete on its own and may also run alongside any wave 3 step. |
 
@@ -761,14 +761,14 @@ Each step edits only the files named. If a step needs a helper that is private i
 | Step | Edits | Does |
 |---|---|---|
 | 3a (#12) | `src/ontology.rs` (only to make helpers visible), `src/mcp.rs`, `src/main.rs`, `tests/summary_task.rs` | The `task` and `max_words` arguments on `summary`, each marked experimental; the handler; `--task` and `--max-words` on the CLI. `ontology://summary` untouched. |
-| 3b (#10) | `src/sources.rs`, `src/data.rs`, `src/validate.rs`, `src/patch.rs`, `src/ontology.rs`, `src/review.rs` (the list of codes), `src/mcp.rs`, `src/ui/index.html`, `tests/website_source.rs` | `where_is` for a website binding and for `url`; the `browse` recipe; the `instances` hint; `describe`'s `site` block and the summary line; W153 and the three secret checks; `pages` and `notes` on `add_source`; `add_site_page` and `add_site_note`, always queued; the Site block on the source's page. |
+| 3b (#10) | `src/sources.rs`, `src/data.rs`, `src/validate.rs`, `src/patch.rs`, `src/ontology.rs`, `src/review.rs` (the list of codes), `src/mcp.rs`, `src/ui/index.html`, `tests/website_source.rs` | `where_is` for a website binding and for `url`; the `browse` recipe; the `instances` hint; `describe`'s `site` block and the summary line; W158 and the three secret checks; `pages` and `notes` on `add_source`; `add_site_page` and `add_site_note`, always queued; the Site block on the source's page. |
 | 3c (#11) | `src/patch.rs`, `src/proposals.rs`, `src/mcp.rs`, `src/serve.rs`, `src/review.rs`, `src/ui/index.html`, `tests/learn_run.rs` | `set_approval`; the `learn_run` tool, in the propose tools, always queued; the run's record on the proposal (run name, date, who for, each claim with its cited steps); the review answer and screen; "Leave out" with a replay of the kept ops; one sentence in the agent instructions offering `learn_run` after a run. |
 
 3c comes after 3b because a claim may use `add_site_page` and `add_site_note`.
 
 ### Step 4: the words (alone, last)
 
-- `README.md`: `summary`'s new arguments under "What an agent can ask"; a website source under "A source"; `kind: run` under "Decisions"; `learn_run` beside `learn_file` in the end-to-end steps; the personal pack in the Packs table and under `lorefile new`; W153 under "Validation codes".
+- `README.md`: `summary`'s new arguments under "What an agent can ask"; a website source under "A source"; `kind: run` under "Decisions"; `learn_run` beside `learn_file` in the end-to-end steps; the personal pack in the Packs table and under `lorefile new`; W158 under "Validation codes".
 - `CHANGELOG.md`: one entry, saying in its first lines that the file format is still 4 and listing what is experimental.
 - Rebuild `docs/tutorial.html` with `scripts/build-tutorial.py`, as after any README change.
 - Do not write `STABILITY.md`; that belongs to #17. Hand its spec the table of experimental items at the top of this one.
@@ -829,5 +829,5 @@ Each is the choice this spec recommends, with the alternative.
 
 **All four**
 
-33. **Each new tool, argument and op ends its description with "Experimental: may change before 1.0."** until #17 decides how levels are shown. Alternative: wait for #17 and mark nothing, which leaves agents with no warning in between.
+33. **Each new tool, argument and op starts its description with "[experimental]"**, as the format-freeze spec (decision 17) shows levels in 1.0. Alternative: wait for 1.0 and mark nothing, which leaves agents with no warning in between.
 34. **These ship in the next 0.3.x release**, since 0.4.0 is kept for hosted and none of them needs it. Alternative: hold them for 0.4.0.
