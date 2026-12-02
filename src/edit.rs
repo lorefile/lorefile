@@ -448,44 +448,6 @@ pub fn compile_many(root: &Path, ov: &Overrides) -> anyhow::Result<Ontology> {
     Ok(Ontology::from_raw(loader::load_with(root, ov)?))
 }
 
-/// Several files as one change: compiled together, judged by the diagnostics
-/// that are new or about one of these files, written together, committed as
-/// one commit. The way a batch of `propose_patch` ops lands.
-/// Does this YAML text say `extends` or `where` on a type (or on any type of a `types:` list)?
-fn uses_kinds(text: &str) -> bool {
-    let Ok(v) = serde_yaml::from_str::<Yaml>(text) else { return false };
-    let on = |m: &Yaml| m.get("type").is_some() && (m.get("extends").is_some() || m.get("where").is_some());
-    on(&v) || v.get("types").and_then(|t| t.as_sequence()).map(|l| l.iter().any(on)).unwrap_or(false)
-}
-
-/// The file format a file's text needs on its own (readiness spec, Part 6): 3 for a field set, a
-/// type that says `includes:` or `sample:`, sub-areas in `ontology.yaml`, a file of both
-/// metrics and functions, or an action that `skips:` a rule; 2 for kinds, `people.yaml` or an area colour; else 1.
-pub fn format_needed(file: &str, text: &str) -> u32 {
-    let Ok(v) = serde_yaml::from_str::<Yaml>(text) else { return 1 };
-    if crate::format4::needs_4(file, &v) {
-        return 4;
-    }
-    let on_type = |m: &Yaml| m.get("type").is_some() && (m.get("includes").is_some() || m.get("sample").is_some());
-    let types3 = on_type(&v) || v.get("types").and_then(|t| t.as_sequence()).map(|l| l.iter().any(on_type)).unwrap_or(false);
-    let domains = v.get("domains").and_then(|d| d.as_sequence());
-    let subs = domains.map(|ds| ds.iter().any(|d| d.get("areas").and_then(|a| a.as_sequence()).map(|a| !a.is_empty()).unwrap_or(false))).unwrap_or(false);
-    // an area's owner or reviewer (screen-gaps batch 4): 0.2.0 refuses an unknown key on an area
-    let named = |m: &Yaml| ["owner", "reviewer"].iter().any(|k| m.get(*k).map(|v| !v.is_null()).unwrap_or(false));
-    let stewards = file == "ontology.yaml" && domains.map(|ds| ds.iter().any(|d| named(d) || d.get("areas").and_then(|a| a.as_sequence()).map(|a| a.iter().any(named)).unwrap_or(false))).unwrap_or(false);
-    let logic = v.get("metrics").is_some() && v.get("functions").is_some();
-    let skips_on = |m: &Yaml| m.get("action").is_some() && m.get("skips").and_then(|s| s.as_sequence()).map(|s| !s.is_empty()).unwrap_or(false);
-    let skips = skips_on(&v) || v.get("actions").and_then(|t| t.as_sequence()).map(|l| l.iter().any(skips_on)).unwrap_or(false);
-    if types3 || subs || stewards || logic || skips || v.get("field_set").is_some() || v.get("field_sets").is_some() {
-        return 3;
-    }
-    let colours = file == "ontology.yaml" && domains.map(|ds| ds.iter().any(|d| d.get("color").is_some())).unwrap_or(false);
-    if uses_kinds(text) || is_people_file(file) || colours {
-        return 2;
-    }
-    1
-}
-
 /// `ontology.yaml`'s text with `format: <n>` set: after `version:` (or `name:`), keeping every comment.
 pub fn format_text(text: &str, n: u32) -> String {
     let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
@@ -500,39 +462,63 @@ pub fn format_text(text: &str, n: u32) -> String {
     out
 }
 
-/// `ontology.yaml`'s text with `format: 2` set.
-pub fn format_2_text(text: &str) -> String {
-    format_text(text, 2)
+/// `ontology.yaml`'s text with `format:` set to what the space needs, when it says less (format
+/// freeze spec, step 5c). `ont` is the space compiled with a save's files laid over it, and
+/// `manifest` the text of the `ontology.yaml` that compile read. `None` when the space says enough,
+/// says a format newer than this build, or has no `ontology.yaml`. Asked after the compile, so a
+/// need only the whole space can see is written in the same save: whether `applies_to: validity`
+/// names a field set or an entity, the guardrail's own file can't tell.
+pub fn raised_manifest(ont: &Ontology, manifest: Option<&str>) -> Option<String> {
+    if ont.newer_format.is_some() {
+        return None;
+    }
+    let need = ont.format_needed().0;
+    if need < 2 || need <= ont.format {
+        return None;
+    }
+    manifest.map(|t| format_text(t, need))
 }
 
-/// The files of a save, plus `ontology.yaml` with `format: 2` (or 3) when the save brings in what
-/// that format added and the space says an older one: an older Lorefile then refuses the space
-/// plainly instead of misreading it.
-pub fn with_format_2(root: &Path, files: &[(String, Option<String>)]) -> Vec<(String, Option<String>)> {
-    with_format_2_over(files, || std::fs::read_to_string(root.join("ontology.yaml")).ok())
+/// A save's files compiled over the space (with `base`, a draft's files, laid under them), and
+/// `ontology.yaml` added to them, or changed, to say the format the space then needs when it says
+/// less; compiled once more with it. The one place a save works out the format number: every save
+/// (`apply_files`, `apply`, `apply_draft`, `bundle::queue`, the sheets, Ossie and RDF imports) comes
+/// through here, so an older Lorefile refuses the space in words instead of misreading it.
+pub fn compile_save(root: &Path, base: &Overrides, files: &mut Vec<(String, Option<String>)>) -> anyhow::Result<(Ontology, Report)> {
+    let overlay = |files: &[(String, Option<String>)]| -> Overrides {
+        let mut ov = base.clone();
+        for (f, t) in files {
+            ov.insert(f.clone(), t.clone());
+        }
+        ov
+    };
+    let (ont, report) = check_many(root, &overlay(files))?;
+    let manifest = match files.iter().find(|(f, _)| f == "ontology.yaml") {
+        Some((_, t)) => t.clone(),
+        None => match base.get("ontology.yaml") {
+            Some(t) => t.clone(),
+            None => std::fs::read_to_string(root.join("ontology.yaml")).ok(),
+        },
+    };
+    let Some(text) = raised_manifest(&ont, manifest.as_deref()) else { return Ok((ont, report)) };
+    match files.iter_mut().find(|(f, _)| f == "ontology.yaml") {
+        Some(e) => e.1 = Some(text),
+        None => files.push(("ontology.yaml".into(), Some(text))),
+    }
+    check_many(root, &overlay(files))
 }
 
-/// `with_format_2` with `ontology.yaml` as `manifest` reads it: the folder's, or a draft's.
-fn with_format_2_over(files: &[(String, Option<String>)], manifest: impl FnOnce() -> Option<String>) -> Vec<(String, Option<String>)> {
-    let mut out = files.to_vec();
-    let needs = files.iter().filter_map(|(f, t)| t.as_deref().map(|t| format_needed(f, t))).max().unwrap_or(1);
-    if needs < 2 {
-        return out;
-    }
-    let current = files.iter().find(|(f, _)| f == "ontology.yaml").and_then(|(_, t)| t.clone()).or_else(manifest);
-    let Some(text) = current else { return out };
-    let format = serde_yaml::from_str::<Yaml>(&text).ok().and_then(|v| v.get("format").and_then(|f| f.as_u64())).unwrap_or(1) as u32;
-    if format >= needs {
-        return out;
-    }
-    let new = format_text(&text, needs);
-    match out.iter_mut().find(|(f, _)| f == "ontology.yaml") {
-        Some(e) => e.1 = Some(new),
-        None => out.push(("ontology.yaml".into(), Some(new))),
-    }
-    out
+/// `compile_save` for an import's files, which are all written (none deleted).
+pub fn compile_import(root: &Path, files: &mut Vec<(String, String)>) -> anyhow::Result<(Ontology, Report)> {
+    let mut set: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+    let out = compile_save(root, &Overrides::new(), &mut set)?;
+    *files = set.into_iter().filter_map(|(f, t)| t.map(|t| (f, t))).collect();
+    Ok(out)
 }
 
+/// Several files as one change: compiled together, judged by the diagnostics
+/// that are new or about one of these files, written together, committed as
+/// one commit. The way a batch of `propose_patch` ops lands.
 pub fn apply_many(root: &Path, cfg: EditConfig, before: &Report, files: &[(String, String)], note: &Note, label: Option<(&str, &str)>) -> Outcome {
     let set: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
     apply_files(root, cfg, before, &set, note, label)
@@ -547,8 +533,6 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     if cfg.allow && cfg.git_silent {
         return Outcome::refuse(&files[0].0, git_silent_save());
     }
-    let with_format = with_format_2(root, files);
-    let files: &[(String, Option<String>)] = &with_format;
     let mut rels: Vec<String> = Vec::new();
     let mut fulls: Vec<PathBuf> = Vec::new();
     for (file, text) in files {
@@ -588,14 +572,27 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     } else {
         None
     };
-    let ov: Overrides = rels.iter().zip(files.iter()).map(|(rel, (_, text))| (rel.clone(), text.clone())).collect();
-    let (mut after_ont, after) = match check_many(root, &ov) {
+    let mut set: Vec<(String, Option<String>)> = rels.iter().zip(files.iter()).map(|(rel, (_, text))| (rel.clone(), text.clone())).collect();
+    let (mut after_ont, after) = match compile_save(root, &Overrides::new(), &mut set) {
         Ok(x) => x,
         Err(e) => {
             out.refused = Some(format!("{:#}", e));
             return out;
         }
     };
+    // the space needs a newer format than it says: ontology.yaml is written with the number, in this save
+    if set.len() > rels.len() {
+        match resolve_in_root(root, "ontology.yaml") {
+            Ok(p) => fulls.push(p),
+            Err(e) => return Outcome::refuse("ontology.yaml", e),
+        }
+        rels.push("ontology.yaml".into());
+        out.files = rels.clone();
+        if out.kind == "batch" {
+            out.name = format!("{} files", rels.len());
+        }
+    }
+    let files: &[(String, Option<String>)] = &set;
     let stamp = match stamp_for(root, note, &after_ont) {
         Ok(s) => s,
         Err(e) => return Outcome::refuse(trust::FILE, e),
@@ -680,8 +677,6 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
             None => std::fs::read_to_string(root.join(rel)).ok(),
         }
     };
-    let with_format = with_format_2_over(files, || view("ontology.yaml"));
-    let files: &[(String, Option<String>)] = &with_format;
     let mut rels: Vec<String> = Vec::new();
     let mut existed = true;
     for (file, text) in files {
@@ -713,17 +708,21 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
         _ => ("batch".to_string(), format!("{} files", rels.len())),
     };
     let mut out = Outcome { file: rels[0].clone(), files: if rels.len() > 1 { rels.clone() } else { vec![] }, kind, name, ..Default::default() };
-    let mut ov = base.clone();
-    for (rel, (_, text)) in rels.iter().zip(files.iter()) {
-        ov.insert(rel.clone(), text.clone());
-    }
-    let (mut after_ont, after) = match check_many(root, &ov) {
+    let mut set: Vec<(String, Option<String>)> = rels.iter().zip(files.iter()).map(|(rel, (_, text))| (rel.clone(), text.clone())).collect();
+    let (mut after_ont, after) = match compile_save(root, &base, &mut set) {
         Ok(x) => x,
         Err(e) => {
             out.refused = Some(format!("{:#}", e));
             return out;
         }
     };
+    // the space needs a newer format than it says: the draft's ontology.yaml gets the number, in this save
+    if set.len() > rels.len() {
+        existed &= view("ontology.yaml").is_some();
+        rels.push("ontology.yaml".into());
+        out.files = rels.clone();
+    }
+    let files: &[(String, Option<String>)] = &set;
     let stamp = match stamp_over(root, note, &after_ont, || view(trust::FILE).unwrap_or_default()) {
         Ok(s) => s,
         Err(e) => return Outcome::refuse(trust::FILE, e),
@@ -867,17 +866,9 @@ fn write_atomic(full: &Path, text: &str) -> Result<(), String> {
 /// says who asked and what the change is, for the commit; `label` overrides
 /// the kind/name derived from the content.
 pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: Change, note: &Note, label: Option<(&str, &str)>) -> Outcome {
-    // a save that brings in `extends` or `where` writes `format: 2` into ontology.yaml with it
     // git did not answer, so whether this save would be committed is unknown: nothing is written
     if cfg.allow && cfg.git_silent {
         return Outcome::refuse(file, git_silent_save());
-    }
-    if let Change::Write(text) = &change {
-        let both = with_format_2(root, &[(file.to_string(), Some(text.clone()))]);
-        // another file to write too, or this one (ontology.yaml itself) with its format raised
-        if both.len() > 1 || both[0].1.as_deref() != Some(text.as_str()) {
-            return apply_files(root, cfg, before, &both, note, label);
-        }
     }
     let rel = match safe_rel_path(file) {
         Ok(r) => r,
@@ -930,6 +921,22 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
             return out;
         }
     };
+    // the space then needs a newer format than it says (format freeze spec, step 5c): this file and
+    // ontology.yaml with the number go together, through the gate a save of several files passes
+    let manifest = match &change {
+        Change::Write(text) if rel == "ontology.yaml" => Some(text.clone()),
+        Change::Delete if rel == "ontology.yaml" => None,
+        _ => std::fs::read_to_string(root.join("ontology.yaml")).ok(),
+    };
+    if let Some(m) = raised_manifest(&after_ont, manifest.as_deref()) {
+        drop(_lock);
+        let mut both: Vec<(String, Option<String>)> = Vec::new();
+        if rel != "ontology.yaml" {
+            both.push((rel.clone(), match &change { Change::Write(t) => Some(t.clone()), Change::Delete => None }));
+        }
+        both.push(("ontology.yaml".into(), Some(m)));
+        return apply_files(root, cfg, before, &both, note, label);
+    }
     let stamp = match stamp_for(root, note, &after_ont) {
         Ok(s) => s,
         Err(e) => return Outcome::refuse(trust::FILE, e),
@@ -1476,17 +1483,13 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
     };
     trust::prune_distinct(&mut book, &ont);
     let new_text = trust::render(&book);
-    let mut ov = Overrides::new();
-    ov.insert(trust::FILE.to_string(), Some(new_text.clone()));
-    // `distinct:` is format 2: ontology.yaml says so in the same save
-    let manifest_text = if !book.distinct.is_empty() && ont.format < 2 { std::fs::read_to_string(root.join("ontology.yaml")).ok().map(|t| format_2_text(&t)) } else { None };
-    if let Some(m) = &manifest_text {
-        ov.insert("ontology.yaml".to_string(), Some(m.clone()));
-    }
-    let (_, after) = match check_many(root, &ov) {
+    // `distinct:` is format 2: ontology.yaml says what the space needs in the same save
+    let mut set: Vec<(String, Option<String>)> = vec![(trust::FILE.to_string(), Some(new_text.clone()))];
+    let (_, after) = match compile_save(root, &Overrides::new(), &mut set) {
         Ok(x) => x,
         Err(e) => return Outcome::refuse(trust::FILE, format!("{:#}", e)),
     };
+    let manifest_text = set.iter().find(|(f, _)| f == "ontology.yaml").and_then(|(_, t)| t.clone());
     out.diagnostics = relevant(before, &after, "");
     out.ok = !out.diagnostics.iter().any(|d| d.level == Level::Error);
     if !out.ok {

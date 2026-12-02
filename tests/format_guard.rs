@@ -63,6 +63,15 @@ fn ossie_round_trip(space: &Path, work: &Path) -> PathBuf {
     imp
 }
 
+/// Exports `space` to Turtle in `work` and imports it back into `work/imp-ttl`.
+fn turtle_round_trip(space: &Path, work: &Path) -> PathBuf {
+    let ttl = work.join("space.ttl");
+    ok(bin().args(["export", "--rdf", "--no-examples", "--dir"]).arg(space).arg("--out").arg(&ttl).output().unwrap(), "export --rdf");
+    let imp = work.join("imp-ttl");
+    ok(bin().arg("import").arg("--from-rdf").arg(&ttl).arg("--into").arg(&imp).output().unwrap(), "import --from-rdf");
+    imp
+}
+
 // ---------------- N1: one function decides the format ----------------
 
 /// The number each shipped space and format fixture needs, as Lorefile 0.3.4's Turtle export said
@@ -144,8 +153,11 @@ fn n1_an_ossie_round_trip_keeps_the_number_a_single_file_cannot_show() {
     assert!(manifest.contains("format: 4"), "{}", manifest);
     let w118: Vec<Json> = diags(&imp).into_iter().filter(|d| d["code"] == "W118").collect();
     assert!(w118.is_empty(), "{:?}", w118);
-    // Turtle says the number too
+    // Turtle says the number (`formatVersion 4`), and its import, which compiles, writes it
     assert_eq!(turtle_format(&space, &work), 4);
+    let imp = turtle_round_trip(&space, &work);
+    let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
+    assert!(manifest.contains("format: 4"), "{}", manifest);
     let _ = fs::remove_dir_all(&space);
     let _ = fs::remove_dir_all(&work);
 }
@@ -161,4 +173,208 @@ fn n2_every_pack_says_at_least_the_format_it_needs() {
         assert!(said >= need, "{} says format {} and needs {}", p.display(), said, need);
         let _ = fs::remove_dir_all(&work);
     }
+}
+
+// ---------------- N3: every save asks the compiled space ----------------
+
+/// One MCP session over stdio (`--allow-edit` when asked): one reply text per request, in order.
+fn mcp(dir: &Path, edit: bool, calls: &[(&str, Json)]) -> Vec<String> {
+    use std::io::Write;
+    let mut args = vec!["mcp", "--dir", dir.to_str().unwrap(), "--no-examples"];
+    if edit {
+        args.extend(["--allow-edit", "--no-history"]);
+    }
+    let mut child = bin().args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for (i, (tool, a)) in calls.iter().enumerate() {
+            writeln!(stdin, "{}", serde_json::json!({"jsonrpc":"2.0","id":i + 1,"method":"tools/call","params":{"name":tool,"arguments":a}})).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str::<Json>(l).unwrap()["result"]["content"][0]["text"].as_str().unwrap_or("").to_string()).collect()
+}
+
+/// A format 3 space with a field set that a shift includes, and no rule on it yet.
+fn rota(dir: &Path) {
+    for (rel, text) in [
+        ("ontology.yaml", "name: rota\nversion: 0.1.0\nformat: 3\n"),
+        ("fields/validity.yaml", "field_set: validity\ndescription: When a thing holds.\nproperties:\n  valid_from: { type: date, description: From. }\n  valid_to: { type: date, description: To. }\n"),
+        ("types/shift.yaml", "type: Shift\ndescription: One shift.\nincludes: [validity]\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
+        ("actions/plan.yaml", "action: plan_shift\ndescription: Plan a shift.\ninputs: { shift: Shift }\n"),
+    ] {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+}
+
+const ON_THE_SET: &str = "constraints:\n  - { id: VA-001, name: Ends after it starts, applies_to: validity, rule: valid_to == null || valid_from <= valid_to, severity: block, rationale: A span runs forward. }\n";
+
+fn w118(dir: &Path) -> Vec<String> {
+    diags(dir).into_iter().filter(|d| d["code"] == "W118").map(|d| d["message"].as_str().unwrap_or("").to_string()).collect()
+}
+
+#[test]
+fn n3_a_rule_on_a_field_set_saved_through_add_constraint_writes_format_4_in_the_same_save() {
+    let dir = scratch("n3-patch");
+    rota(&dir);
+    let r = mcp(&dir, true, &[("propose_patch", serde_json::json!({ "op": "add_constraint", "applies_to": "validity", "name": "Ends after it starts", "rule": "valid_to == null || valid_from <= valid_to", "severity": "block", "rationale": "A span runs forward.", "reason": "r" }))]);
+    let manifest = fs::read_to_string(dir.join("ontology.yaml")).unwrap();
+    assert!(manifest.contains("format: 4"), "{}\n{:?}", manifest, r);
+    assert!(w118(&dir).is_empty(), "{:?}", w118(&dir));
+    let _ = fs::remove_dir_all(&dir);
+
+    // by hand: W118 names it, and the next save of anything writes the number
+    let dir = scratch("n3-hand");
+    rota(&dir);
+    fs::write(dir.join("constraints.yaml"), ON_THE_SET).unwrap();
+    assert!(w118(&dir).iter().any(|m| m.contains("a rule on a field set") && m.contains("add `format: 4`")), "{:?}", w118(&dir));
+    let r = mcp(&dir, true, &[("propose_patch", serde_json::json!({ "op": "set_type_description", "type": "Shift", "text": "One shift on the rota.", "reason": "r" }))]);
+    assert!(fs::read_to_string(dir.join("ontology.yaml")).unwrap().contains("format: 4"), "{:?}", r);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn n3_propose_bundle_queues_ontology_yaml_with_the_number() {
+    let dir = scratch("n3-bundle");
+    rota(&dir);
+    let r = mcp(&dir, false, &[("propose_bundle", serde_json::json!({ "files": [{ "path": "constraints/validity.yaml", "content": ON_THE_SET }], "reason": "the span rule" }))]);
+    let j: Json = serde_json::from_str(&r[0]).unwrap_or_else(|_| panic!("{:?}", r));
+    let id = j["queued"].as_str().unwrap_or_else(|| panic!("{}", j));
+    let p: Json = serde_json::from_str(&fs::read_to_string(dir.join(format!(".lorefile/proposals/{}.json", id))).unwrap()).unwrap();
+    let manifest = p["files"].as_array().unwrap().iter().find(|f| f["file"] == "ontology.yaml").unwrap_or_else(|| panic!("no ontology.yaml in {}", p["files"]));
+    assert!(manifest["content"].as_str().unwrap().contains("format: 4"), "{}", manifest);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn write_csvs(dir: &Path, files: &[(&str, &str)]) {
+    fs::create_dir_all(dir).unwrap();
+    for (name, text) in files {
+        fs::write(dir.join(name), text).unwrap();
+    }
+}
+
+#[test]
+fn n3_a_sheets_import_writes_the_number_the_compiled_space_needs() {
+    // into a space: one proposal, whose ontology.yaml says format 4
+    let s = scratch("n3-sheets");
+    let dir = s.join("rota");
+    rota(&dir);
+    let book = s.join("book");
+    write_csvs(&book, &[("guardrails.csv", "id,applies_to,name,rule,severity,rationale\nVA-001,validity,Ends after it starts,valid_to == null || valid_from <= valid_to,block,A span runs forward.\n")]);
+    ok(bin().args(["import", "--from-sheets"]).arg(&book).arg("--into").arg(&dir).args(["--by", "Priya"]).output().unwrap(), "import --from-sheets into a space");
+    let queued: Vec<Json> = fs::read_dir(dir.join(".lorefile/proposals")).unwrap().filter_map(|e| serde_json::from_str(&fs::read_to_string(e.unwrap().path()).ok()?).ok()).collect();
+    assert_eq!(queued.len(), 1, "{:?}", queued);
+    let manifest = queued[0]["files"].as_array().unwrap().iter().find(|f| f["file"] == "ontology.yaml").unwrap_or_else(|| panic!("no ontology.yaml in {}", queued[0]["files"]));
+    assert!(manifest["content"].as_str().unwrap().contains("format: 4"), "{}", manifest);
+
+    // into a new folder: written, saying format 4
+    let book = s.join("book2");
+    write_csvs(
+        &book,
+        &[
+            ("field_sets.csv", "set,field,type,description\nvalidity,valid_from,date,From.\nvalidity,valid_to,date,To.\n"),
+            ("entities.csv", "name,description,key,includes\nShift,One shift.,id,validity\n"),
+            ("fields.csv", "entity,field,type,description,key\nShift,id,string,The id.,true\n"),
+            ("guardrails.csv", "id,applies_to,name,rule,severity,rationale\nVA-001,validity,Ends after it starts,valid_to == null || valid_from <= valid_to,block,A span runs forward.\n"),
+        ],
+    );
+    let new = s.join("fresh");
+    ok(bin().args(["import", "--from-sheets"]).arg(&book).arg("--into").arg(&new).args(["--by", "Priya"]).output().unwrap(), "import --from-sheets into a new folder");
+    assert!(fs::read_to_string(new.join("ontology.yaml")).unwrap().contains("format: 4"), "{}", fs::read_to_string(new.join("ontology.yaml")).unwrap());
+    assert!(w118(&new).is_empty(), "{:?}", w118(&new));
+    let _ = fs::remove_dir_all(&s);
+}
+
+#[test]
+fn n3_a_field_sets_or_a_links_format_4_field_keys_mark_the_space() {
+    // a field's `sensitivity` or `decided` in a field set or on a link, and `overrides:`, are format 4
+    // keys a format 3 Lorefile refuses: each marks the space, by hand and in a save
+    let cases: [(&str, &str, &str); 3] = [
+        ("fields/contact.yaml", "field_set: contact\ndescription: How to reach someone.\nproperties:\n  email: { type: string, description: Their address., sensitivity: personal }\n", "a field's `sensitivity`"),
+        ("types/team.yaml", "type: Team\ndescription: A team.\nproperties:\n  id: { type: string, key: true, description: The id. }\nrelationships:\n  staffs:\n    to: Shift\n    cardinality: one-to-many\n    description: The shifts it staffs.\n    properties:\n      since: { type: date, description: Since when., decided: [{ by: Ops lead, at: 2026-11-20, statement: Teams own their shifts. }] }\n", "`decided:`"),
+        ("ontology.yaml", "name: rota\nversion: 0.1.0\nformat: 3\noverrides: [{ kind: entity, name: Shift, base: abc }]\n", "`overrides:`"),
+    ];
+    for (rel, text, words) in cases {
+        let dir = scratch("n3-leaks");
+        rota(&dir);
+        fs::write(dir.join(rel), text).unwrap();
+        assert!(w118(&dir).iter().any(|m| m.contains(words) && m.contains("add `format: 4`")), "{}: {:?}", rel, w118(&dir));
+        let _ = fs::remove_dir_all(&dir);
+        if rel == "ontology.yaml" {
+            continue;
+        }
+        let dir = scratch("n3-leaks-save");
+        rota(&dir);
+        let r = mcp(&dir, true, &[("propose_change", serde_json::json!({ "file": rel, "content": text, "reason": "r" }))]);
+        assert!(fs::read_to_string(dir.join("ontology.yaml")).unwrap().contains("format: 4"), "{}: {:?}", rel, r);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+fn has_git() -> bool {
+    Command::new("git").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// One page request (`X-Lorefile: page`, the person's name): (status, body).
+fn page(port: u16, path: &str, who: &str, body: &Json) -> (u16, Json) {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
+    let text = body.to_string();
+    let req = format!("POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: application/json\r\nX-Lorefile: page\r\nX-Lorefile-Me: {}\r\n\r\n{}", path, port, text.len(), who, text);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut raw = String::new();
+    let _ = s.read_to_string(&mut raw);
+    let (head, rest) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let rest = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        let (mut out, mut r) = (String::new(), rest);
+        while let Some((size, after)) = r.split_once("\r\n") {
+            let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+            if n == 0 || after.len() < n {
+                break;
+            }
+            out.push_str(&after[..n]);
+            r = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
+        }
+        out
+    } else {
+        rest.to_string()
+    };
+    (status, serde_json::from_str(&rest).unwrap_or(Json::String(rest)))
+}
+
+#[test]
+fn n3_a_page_save_to_a_draft_branch_writes_the_number_on_the_draft() {
+    if !has_git() {
+        return;
+    }
+    let s = scratch("n3-draft");
+    let dir = s.join("spaces").join("rota");
+    rota(&dir);
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-qm", "start"]] {
+        git(&dir, args);
+    }
+    let port = 7873;
+    let mut child = bin().args(["serve", "--dir"]).arg(s.join("spaces")).args(["--host", "127.0.0.1", "--port", &port.to_string(), "--no-examples", "--allow-edit", "--no-auth"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline && std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let body = serde_json::json!({ "op": "add_constraint", "applies_to": "validity", "name": "Ends after it starts", "rule": "valid_to == null || valid_from <= valid_to", "severity": "block", "rationale": "A span runs forward." });
+    let (status, r) = page(port, "/api/patch?space=rota", "Vinay", &body);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(status, 200, "{}", r);
+    assert_eq!(r["draft"]["branch"], "drafts/vinay", "{}", r);
+    assert!(git(&dir, &["show", "drafts/vinay:ontology.yaml"]).contains("format: 4"), "the draft's ontology.yaml: {}", git(&dir, &["show", "drafts/vinay:ontology.yaml"]));
+    assert!(fs::read_to_string(dir.join("ontology.yaml")).unwrap().contains("format: 3"), "main is untouched until Publish");
+    let _ = fs::remove_dir_all(&s);
 }

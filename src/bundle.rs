@@ -9,7 +9,6 @@
 //! page; Accept merges the branch, as it does a proposal's.
 
 use crate::edit::{self, Outcome};
-use crate::loader::Overrides;
 use crate::ontology::{grouped, Ontology};
 use crate::proposals::{self, Proposal, ProposedFile};
 use crate::validate::{self, Level, Report};
@@ -126,11 +125,9 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
     let root = ont.root.as_path();
     check_size(files)?;
     let files = check_paths(root, files, kind == IMPORT)?;
-    // ontology.yaml with the format these files need, so the branch holds exactly what Accept writes
-    let set: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
-    let files: Vec<(String, String)> = edit::with_format_2(root, &set).into_iter().filter_map(|(f, t)| t.map(|t| (f, t))).collect();
-    let ov: Overrides = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
-    let (after_ont, after) = edit::check_many(root, &ov).map_err(|e| format!("{:#}", e))?;
+    // ontology.yaml with the format the space then needs, so the branch holds exactly what Accept writes
+    let mut files = files;
+    let (after_ont, after) = edit::compile_import(root, &mut files).map_err(|e| format!("{:#}", e))?;
     let had = |d: &validate::Diag| before.diags.iter().any(|b| b.level == Level::Error && b.code == d.code && b.message == d.message);
     let new_errors: Vec<&validate::Diag> = after.errors().into_iter().filter(|d| !had(d)).collect();
     if !new_errors.is_empty() {
