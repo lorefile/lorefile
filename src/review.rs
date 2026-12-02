@@ -1193,6 +1193,67 @@ pub fn replay(ont: &Ontology, r: &Replay) -> Result<patch::BatchPlan, String> {
     }
 }
 
+/// The review screen's run block: the run, who it was for, and each claim with its cited steps
+/// (the step text lives only in the proposal's record), whether the user said yes in the chat, and
+/// the reviewer's note; `leave_out` when claims can still be left out before Accept.
+pub fn run_json(run: &crate::proposals::RunRecord, open: bool) -> Json {
+    let claims: Vec<Json> = run
+        .claims
+        .iter()
+        .map(|c| {
+            let mut cj = json!({
+                "n": c.n, "saves": c.saves, "op": c.op["op"], "confirmed": c.confirmed,
+                "steps": c.steps.iter().map(|s| json!({ "n": s.n, "action": s.action, "result": s.result })).collect::<Vec<_>>(),
+                "left_out": run.left_out.contains(&c.n),
+            });
+            if let Some(n) = &c.note {
+                cj["note"] = json!(n);
+            }
+            if c.confirmed {
+                cj["yes"] = json!(format!("{} said yes to this in the chat.", run.by));
+            }
+            cj
+        })
+        .collect();
+    let n = run.claims.len();
+    json!({
+        "name": run.name, "at": run.at, "by": run.by, "claims": claims, "left_out": run.left_out,
+        "headline": format!("An agent learned {} thing{} · run: {} · for {}", n, if n == 1 { "" } else { "s" }, run.name, run.by),
+        "leave_out": open && n > 1,
+    })
+}
+
+/// A run's proposal with some claims left out (0.3.6, #11, "Leave out"): the kept claims' ops planned
+/// again on today's files, in their order. A kept claim that needs a left-out one (a guardrail on an
+/// action the left-out claim adds) is refused in words, naming both, and nothing is written.
+pub fn kept_files(ont: &Ontology, p: &Proposal, left_out: &[usize]) -> Result<Vec<(String, String)>, String> {
+    let Some(run) = &p.run else {
+        return Err(format!("{} is not a run's proposal, so no claim can be left out of it: accept it or set it aside", p.id));
+    };
+    if let Some(n) = left_out.iter().find(|n| !run.claims.iter().any(|c| c.n == **n)) {
+        return Err(format!("{} has no claim {}", p.id, n));
+    }
+    let kept: Vec<&crate::proposals::RunClaim> = run.claims.iter().filter(|c| !left_out.contains(&c.n)).collect();
+    if kept.is_empty() {
+        return Err("Every claim is left out, so nothing would be saved: set the proposal aside instead".into());
+    }
+    let ops: Vec<Json> = kept.iter().map(|c| c.op.clone()).collect();
+    match patch::plan_many(ont, &ops) {
+        Ok(plan) => Ok(plan.files),
+        Err(e) => {
+            // which left-out claim would make it plan again: that is the one a kept claim needs
+            for out in run.claims.iter().filter(|c| left_out.contains(&c.n)) {
+                let with: Vec<Json> = run.claims.iter().filter(|c| !left_out.contains(&c.n) || c.n == out.n).map(|c| c.op.clone()).collect();
+                if patch::plan_many(ont, &with).is_ok() {
+                    let needs = kept.iter().map(|c| c.n.to_string()).collect::<Vec<_>>().join(", ");
+                    return Err(format!("A kept claim ({}) needs claim {} ({}), which is left out. Keep claim {} too, or leave out what needs it.", needs, out.n, out.saves, out.n));
+                }
+            }
+            Err(format!("The kept claims no longer apply to today's files: {}", e))
+        }
+    }
+}
+
 /// `after`'s `format:` when it is `before` with nothing but its `format:` changed, read as YAML
 /// (comments and layout aside); `None` when anything else differs or either doesn't parse.
 fn only_format(before: &str, after: &str) -> Option<u32> {
@@ -1331,6 +1392,10 @@ pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json 
         j["check"] = json!(c);
         j["can"] = json!({ "accept": ctx.editable && p.status == "pending", "dismiss": ctx.editable && p.status == "pending", "why_not": if ctx.editable { Json::Null } else { json!(READ_ONLY) } });
         return j;
+    }
+    // a run's proposal (0.3.6, #11): each claim beside the step that showed it; "Leave out" takes one out
+    if let Some(run) = &p.run {
+        j["run"] = run_json(run, p.status == "pending" && ctx.editable);
     }
     let mut notes: Vec<Json> = Vec::new();
     let mut can_accept = ctx.editable && p.status == "pending" && p.ok;

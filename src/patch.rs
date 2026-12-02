@@ -332,6 +332,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "record_check" => (&["name", "against", "note"], &["kind"]),
         "add_skip" => (&["action", "id", "reason"], &[]),
         "remove_skip" => (&["action", "id"], &[]),
+        // 0.3.6: who approves an existing action, one claim a run may teach (#11)
+        "set_approval" => (&["action", "?requires_approval_from"], &[]),
         // 0.3.6: a website source's page map and notes (#10); they always wait for a person
         "add_site_page" => (&["connection", "page", "pattern"], &[]),
         "add_site_note" => (&["connection", "note"], &[]),
@@ -351,6 +353,7 @@ fn op_aliases(op: &str) -> &'static [(&'static str, &'static str)] {
         "describe_area" => &[("description", "text")],
         "record_check" => &[("metric", "name")],
         "add_skip" | "remove_skip" => &[("guardrail", "id")],
+        "set_approval" => &[("approval", "requires_approval_from")],
         _ => &[],
     }
 }
@@ -847,6 +850,27 @@ fn set_source_line(text: &str, connection: &str, fld: &str, value: &str) -> Resu
         insert_after(m, "description", fld, Yaml::String(value.to_string()));
     }
     serde_yaml::to_string(&doc).map_err(|e| e.to_string())
+}
+
+/// Who approves an action, as `set_approval` writes it: one line of words, at most 200 characters,
+/// with no address and nothing that looks like a secret ("Support Lead above $500" is fine).
+fn approval_ok(v: &str) -> Result<(), String> {
+    if v.contains('\n') || v.contains('\r') {
+        return Err("who approves is one line of words".into());
+    }
+    if v.chars().count() > 200 {
+        return Err(format!("who approves is at most 200 characters; this is {}", v.chars().count()));
+    }
+    if v.contains('<') || v.contains('>') || v.contains('`') {
+        return Err("who approves is words, without `<`, `>` or a backtick".into());
+    }
+    if v.contains("://") || v.split_whitespace().any(|w| w.contains('@') && w.contains('.')) {
+        return Err("who approves names a person, a role or a team, never an address".into());
+    }
+    if crate::sheets::secret_value(v).is_some() {
+        return Err("who approves names a person, a role or a team; this looks like a secret".into());
+    }
+    Ok(())
 }
 
 /// `set_line` for `owner:`, a new line at the item's end.
@@ -2887,6 +2911,29 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 Ok(Patch { file: src.file.clone(), text: out, kind: "source".into(), name: connection.clone(), summary: format!("added a note to {}", connection) })
             }
         }
+        "set_approval" => {
+            // who approves an existing action (0.3.6, #11): its one line, the file's comments kept
+            let name = field(body, "action").to_string();
+            let a = ont.action(&name).ok_or_else(|| {
+                let near = crate::ontology::nearest(&name, ont.actions.keys().map(|k| k.as_str()), 5);
+                format!("no action named `{}`{}", name, if near.is_empty() { String::new() } else { format!("; nearest: {}", near.join(", ")) })
+            })?;
+            let given = body.get("requires_approval_from").or_else(|| body.get("approval")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            approval_ok(&given)?;
+            if a.requires_approval_from.trim() == given {
+                return Err(format!("{} already {}", a.name, if given.is_empty() { "needs nobody's approval".to_string() } else { format!("needs approval from {}", given) }));
+            }
+            let (file, out) = edit_action_file(ws, &a.name, |m| {
+                if given.is_empty() {
+                    m.remove(key("requires_approval_from"));
+                } else {
+                    insert_after(m, "checks", "requires_approval_from", Yaml::String(given.clone()));
+                }
+                Ok(())
+            })?;
+            let summary = if given.is_empty() { format!("{} needs nobody's approval", a.name) } else { format!("{} needs approval from {}", a.name, given) };
+            Ok(Patch { file, text: out, kind: "action".into(), name: a.name.clone(), summary })
+        }
         "remove_skip" => {
             // the action's check runs the rule again
             let name = field(body, "action").to_string();
@@ -2916,7 +2963,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             Ok(ps.remove(0))
         }
         "record_check" => Err("record_check reports a check, it changes no file; send it on its own, not in `ops`".into()),
-        other => Err(format!("unknown op `{}`; one of add_type, add_property, set_type_description, set_metric, set_owner, set_source_info, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, set_property_description, add_relationship, set_relationship_description, add_constraint, set_source, add_source, add_term, add_metric, add_function, add_skip, remove_skip, record_check", other)),
+        other => Err(format!("unknown op `{}`; one of add_type, add_property, set_type_description, set_metric, set_owner, set_source_info, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, set_property_description, add_relationship, set_relationship_description, add_constraint, set_source, add_source, add_term, add_metric, add_function, add_skip, remove_skip, record_check, set_approval, add_site_page, add_site_note", other)),
     }
 }
 

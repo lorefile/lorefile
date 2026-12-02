@@ -46,6 +46,19 @@ learn_file key                               text
 learn_file reason                            text
 learn_file row_count                         whole number
 learn_file skip_because                      text
+learn_run                                    may change the space (a person accepts)
+learn_run answers                            {by, confirmed}
+learn_run answers.by                         text
+learn_run answers.confirmed                  list of whole number
+learn_run claims                             list of map of any value, required
+learn_run reason                             text
+learn_run run_at                             text, required
+learn_run run_name                           text, required
+learn_run steps                              list of {n, action, result}, required
+learn_run steps[]                            {n, action, result}
+learn_run steps[].action                     text, required
+learn_run steps[].n                          whole number, required
+learn_run steps[].result                     text
 list                                         reads only
 list about                                   text
 list approver                                text
@@ -95,7 +108,7 @@ propose_change file                          text, required
 propose_change reason                        text
 propose_patch                                may change the space (a person accepts)
 propose_patch decided                        map | list of map
-propose_patch op                             one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_type_description, set_property_description, add_relationship, set_relationship_description, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note
+propose_patch op                             one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_type_description, set_property_description, add_relationship, set_relationship_description, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval
 propose_patch ops                            list of map of any value
 propose_patch reason                         text
 query                                        reads only

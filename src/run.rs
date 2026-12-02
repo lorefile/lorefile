@@ -2,7 +2,6 @@
 //! log and its claims in, a list of `propose_patch` ops (each with its `decided:` pointing at the
 //! step that showed it) and a list of refusals out. It checks the steps and claims and writes
 //! nothing; the MCP tool queues the ops as one proposal a person accepts.
-#![allow(dead_code)]
 
 use crate::ontology::Ontology;
 use regex::Regex;

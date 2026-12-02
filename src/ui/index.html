@@ -5717,14 +5717,29 @@ function reviewHtml(r){
   if (r.status === 'pending') {
     const whyBox = ui.rv.why !== null ? `<div class="rv-q"><label for="rv-why"><b>Why?</b> <span class="hint">(optional; the agent sees this)</span></label><textarea id="rv-why" class="autogrow w-mid" rows="2" oninput="ui.rv.why=this.value">${esc(ui.rv.why || '')}</textarea><div class="row">${nameBtn('Set aside', 'Type your name to set aside', `dismissP(${jq(r.id)})`)}<button class="small" onclick="ui.rv.why=null;renderReviewAgain()">Cancel</button></div></div>` : '';
     const confirmRm = removes.length && ui.rv.confirmRemove ? `<div class="rv-note bad"><span aria-hidden="true">−</span> <span>Accepting removes ${removes.map(x => esc(x.label)).join(', ')}. Press again to confirm.</span></div>` : '';
-    actions = `${whyBox}${confirmRm}<div class="rv-actions">${nameBtn(removes.length && ui.rv.confirmRemove ? 'Yes, remove ' + removes.map(x => x.label).join(', ') : 'Accept as {n}', 'Type your name to accept', `acceptP(${jq(r.id)})`, 'primary', !can.accept)}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/graph')})">Show on the graph</button>` : ''}</div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${r.branch && r.status === 'pending' ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept merges it into main, which agents read; Not now leaves the branch set aside.</div>` : ''}`;
+    actions = `${whyBox}${confirmRm}<div class="rv-actions">${nameBtn(removes.length && ui.rv.confirmRemove ? 'Yes, remove ' + removes.map(x => x.label).join(', ') : runLeft(r).length ? `Accept ${r.run.claims.length - runLeft(r).length} of ${r.run.claims.length} as {n}` : 'Accept as {n}', 'Type your name to accept', `acceptP(${jq(r.id)})`, 'primary', !can.accept)}<button ${can.dismiss && ui.rv.why === null ? '' : 'disabled'} onclick="ui.rv.why='';renderReviewAgain()">Not now</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/graph')})">Show on the graph</button>` : ''}</div>${can.why_not ? `<div class="hint">${esc(can.why_not)}</div>` : ''}${r.branch && r.status === 'pending' ? `<div class="hint">It waits on its own branch, <span class="mono">${esc(r.branch)}</span>. Accept merges it into main, which agents read; Not now leaves the branch set aside.</div>` : ''}`;
   } else {
     actions = `<div class="rv-actions"><button type="button" class="lnk" onclick="go('agents')">Back to Agents</button><span class="grow"></span><button type="button" class="lnk" onclick="ui.rv.files=!ui.rv.files;renderReviewAgain()">${ui.rv.files ? 'Hide' : 'Show'} the files</button>${r.map ? `<button type="button" class="lnk" onclick="go('review',${jq(r.id + '/map')})">Show on the map</button>` : ''}</div>`;
   }
   const files = ui.rv.files ? (r.files || []).map(f => `<div class="small mt-1"><b class="mono">${esc(f.file)}</b> <span class="hint">${esc((f.summaries || []).join('; '))}${f.comments_lost ? ` · loses ${plural(f.comments_lost, 'comment')}` : ''}</span></div><div class="diff">${diffHtml(f.before, f.after)}</div>`).join('') : '';
-  return `<div class="rv"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.headline)}</h1><div class="hint">${meta}</div>${quote}${state}${r.status !== 'pending' ? nameBox : ''}${notes}<div class="rv-counts">${countRow('Adds', counts.adds)}${countRow('Changes', counts.changes)}${countRow('Removes', counts.removes)}${kindsHint}</div><div class="rv-changes">${changes}</div>${errors}${questions}${asks.length ? '' : ''}${others}${advice}${undo && r.status === 'pending' ? `<div class="hint">${esc(undo.text)}</div>` : ''}${r.status === 'pending' ? nameBox : ''}${files}${actions}</div>`;
+  return `<div class="rv"><div class="hint"><button type="button" class="lnk" onclick="go('agents')">Agents</button> › Review</div><h1 class="rv-title">${esc(r.run ? r.run.headline : r.headline)}</h1><div class="hint">${meta}</div>${quote}${state}${r.status !== 'pending' ? nameBox : ''}${notes}${r.run ? runHtml(r) : ''}<div class="rv-counts">${countRow('Adds', counts.adds)}${countRow('Changes', counts.changes)}${countRow('Removes', counts.removes)}${kindsHint}</div><div class="rv-changes">${changes}</div>${errors}${questions}${asks.length ? '' : ''}${others}${advice}${undo && r.status === 'pending' ? `<div class="hint">${esc(undo.text)}</div>` : ''}${r.status === 'pending' ? nameBox : ''}${files}${actions}</div>`;
 }
 function copyText(t){ try { navigator.clipboard.writeText(t); note('Copied'); } catch (e) { note('Copy did not work here; select the text instead', true); } }
+// a run's proposal (learn_run): each claim beside the step that showed it, with Keep / Leave out before Accept.
+// The step text comes from the proposal's record on this computer; the YAML only says which run and step.
+const runLeft = (r) => (r && r.run && ui.rv && ui.rv.leave) ? ui.rv.leave.filter(n => r.run.claims.some(c => c.n === n)) : [];
+function runHtml(r){
+  const run = r.run || {}, open = !!run.leave_out && r.status === 'pending', left = runLeft(r);
+  const claims = (run.claims || []).map(c => {
+    const out = open ? left.includes(c.n) : !!c.left_out;
+    const steps = (c.steps || []).map(st => `<div class="small"><span class="hint">shown by</span> step ${esc(String(st.n))} · <span class="mono">${esc(st.action)}</span><div class="hint">“${esc(st.result)}”</div></div>`).join('');
+    const toggle = open ? `<div class="row">${out ? `<button class="small" onclick="runKeep(${jq(c.n)})">Keep</button><span class="hint">Left out: Accept saves the other claims only.</span>` : `<button class="small" onclick="runLeave(${jq(c.n)})">Leave out</button>`}</div>` : (out ? '<div class="hint">Left out when it was accepted.</div>' : '');
+    return `<div class="rv-change ${out ? '' : 'rv-op-add'}"><div class="rv-head"><b>${esc(String(c.n))}.</b><span>${esc(c.saves)}</span></div>${steps}${c.yes ? `<div class="small">${esc(c.yes)}</div>` : ''}${c.note ? `<div class="hint">${esc(c.note)}</div>` : ''}${toggle}</div>`;
+  }).join('');
+  return `<div class="rv-changes">${claims}</div>`;
+}
+function runLeave(n){ n = Number(n); ui.rv.leave = (ui.rv.leave || []).concat([n]); renderReviewAgain(); }
+function runKeep(n){ n = Number(n); ui.rv.leave = (ui.rv.leave || []).filter(x => x !== n); renderReviewAgain(); }
 async function acceptP(id){
   const r = RV; if (!r || r.id !== id) return;
   const removes = (r.changes || []).filter(x => x.op === 'remove');
@@ -5739,7 +5754,8 @@ async function acceptP(id){
     if (f.op === 'set_metric') fixes.push({ op: 'set_metric', metric: f.metric, [f.field]: t });
     else if (f.op === 'set_type_description') fixes.push({ op: 'set_type_description', type: f.type, description: t });
   });
-  const res = await post(B + '/api/proposals/accept', { id, seen: r.fingerprint || '', fixes });
+  const left = runLeft(r);
+  const res = await post(B + '/api/proposals/accept', left.length ? { id, seen: r.fingerprint || '', fixes, leave_out: left } : { id, seen: r.fingerprint || '', fixes });
   if (res.written) { toast(res); ui.rv = null; await loadSummary(); renderReview($('view')); return; }
   toast(res.error ? res : { ...res, error: res.error || 'Not accepted' });
   renderReview($('view'));

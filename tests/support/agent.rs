@@ -29,11 +29,18 @@ impl Agent {
 
     /// `extra` before `--dir`: `--allow-edit`, say.
     pub fn start_with(dir: &Path, extra: &[&str]) -> Agent {
+        let mut args: Vec<String> = vec!["--no-examples".into()];
+        args.extend(extra.iter().map(|a| a.to_string()));
+        args.push("--dir".into());
+        args.push(dir.display().to_string());
+        Agent::start_args(&args)
+    }
+
+    /// `lorefile mcp` with exactly these arguments (the shipped examples included unless they say otherwise).
+    pub fn start_args(args: &[String]) -> Agent {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
-            .args(["mcp", "--no-examples"])
-            .args(extra)
-            .arg("--dir")
-            .arg(dir)
+            .arg("mcp")
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

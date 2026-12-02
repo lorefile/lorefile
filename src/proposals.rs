@@ -96,6 +96,48 @@ pub struct Proposal {
     /// merge into `main`; the files that are left wait on, rebased onto the new `main`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepted_groups: Vec<GroupAccepted>,
+    /// Made by `learn_run` (0.3.6, #11): the run, who it was for, and each claim with the steps
+    /// that showed it, so the review screen puts each step beside its claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunRecord>,
+}
+
+/// What a run taught, as its proposal keeps it. Only the steps a claim cites, each at most 300
+/// characters: the rest are dropped before anything is written. This folder is not part of the
+/// file format and is never committed, exported or pushed, and no step text goes into a YAML file:
+/// the files carry only the pointer (`decided.source: { kind: run, ref: "<run>#<step>" }`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct RunRecord {
+    pub name: String,
+    pub at: String,
+    /// The person the run was for: each decision's `by`.
+    pub by: String,
+    pub claims: Vec<RunClaim>,
+    /// The claims the person left out when they accepted it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<usize>,
+}
+
+/// One claim of a run: what it saves, its op (with its `decided`, never the step text), the steps
+/// it cites, whether the user said yes in the chat, and a note for the reviewer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct RunClaim {
+    pub n: usize,
+    pub saves: String,
+    pub op: Json,
+    pub steps: Vec<RunStep>,
+    #[serde(default)]
+    pub confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// One cited step: its number, what the agent did, and what happened, in one line each.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct RunStep {
+    pub n: u64,
+    pub action: String,
+    pub result: String,
 }
 
 /// One group accepted out of a large proposal (readiness spec, Part 7 "Accept by group").
@@ -386,6 +428,14 @@ pub fn get(root: &Path, id: &str) -> Option<Proposal> {
 pub fn set_learned(root: &Path, id: &str, learned: &Learned) -> Result<Proposal, String> {
     let mut p = get(root, id).ok_or_else(|| format!("no proposal {}", id))?;
     p.learned = Some(learned.clone());
+    write(root, &p)?;
+    Ok(p)
+}
+
+/// Record the run a `learn_run` proposal came from, with the cited steps only.
+pub fn set_run(root: &Path, id: &str, run: &RunRecord) -> Result<Proposal, String> {
+    let mut p = get(root, id).ok_or_else(|| format!("no proposal {}", id))?;
+    p.run = Some(run.clone());
     write(root, &p)?;
     Ok(p)
 }
