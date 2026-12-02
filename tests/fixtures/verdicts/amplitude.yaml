@@ -13,6 +13,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: amplitude/amplitude_quote_count/fail
     action: amplitude_quote_count
     inputs:
@@ -22,6 +23,7 @@ checks:
     failed: [AMP-011]
     unknown: []
     skipped: []
+    waived: []
   - pin: amplitude/amplitude_quote_count/unknown
     action: amplitude_quote_count
     inputs:
@@ -31,3 +33,4 @@ checks:
     failed: []
     unknown: [AMP-014]
     skipped: []
+    waived: []

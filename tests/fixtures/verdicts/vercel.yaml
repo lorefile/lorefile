@@ -13,6 +13,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: vercel/vercel_quote_tenant_share/fail
     action: vercel_quote_tenant_share
     inputs:
@@ -22,6 +23,7 @@ checks:
     failed: [VC-023]
     unknown: []
     skipped: []
+    waived: []
   - pin: vercel/vercel_quote_tenant_share/unknown
     action: vercel_quote_tenant_share
     inputs:
@@ -31,3 +33,4 @@ checks:
     failed: []
     unknown: [VC-023]
     skipped: []
+    waived: []

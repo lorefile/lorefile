@@ -8,4 +8,5 @@ actions:
   - action: log_hours
     description: Record a day's hours.
     inputs: { hours: DailyHours }
+    checks: [DH-001]
     does: { function: record_hours, with: { day: "{{hours.day}}" } }

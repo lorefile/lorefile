@@ -31,7 +31,7 @@ constraints:
   - id: PR-005
     name: No close during the holiday shutdown
     applies_to: close_project
-    rule: '!overlaps(project.starts_on, project.ends_on, "2026-12-24", "2026-12-26") && now() > timestamp("2026-01-01T00:00:00Z")'
+    rule: '!overlaps(project.starts_on, project.ends_on, "2026-12-24", "2026-12-26") && now() > "2026-01-01T00:00:00Z"'
     severity: info
     rationale: Nobody is in to sign off.
   - id: PR-006
@@ -44,7 +44,7 @@ constraints:
     name: No second invoice for the same project in one day
     applies_to: close_project
     rule: 'true'
-    sql: "select count(*) <= 1 from invoices where project_id = '{{project.project_id}}'"
+    sql: "select project_id, issued_at from Invoice where project_id = {{project.project_id}} group by project_id, issued_at having count(*) > 1"
     severity: info
     rationale: A double bill angers a client.
   - id: DH-001

@@ -13,6 +13,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: ecommerce/cancel_order/fail
     action: cancel_order
     inputs:
@@ -22,6 +23,7 @@ checks:
     failed: [EC-001]
     unknown: []
     skipped: []
+    waived: []
   - pin: ecommerce/cancel_order/unknown
     action: cancel_order
     inputs:
@@ -31,3 +33,4 @@ checks:
     failed: []
     unknown: [EC-003]
     skipped: []
+    waived: []

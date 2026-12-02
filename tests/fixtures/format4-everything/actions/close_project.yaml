@@ -12,7 +12,6 @@ inputs:
   approver: { type: Person, optional: true }
   reviewer: { one_of: [Person, Contractor] }
   rating: { type: enum, values: [good, fine, poor] }
-checks: [DH-001]
 requires_approval_from: Studio lead
 side_effects: Sends the client the last invoice.
 skips:

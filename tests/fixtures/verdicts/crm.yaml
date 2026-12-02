@@ -15,6 +15,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: crm/crm_move_deal_stage/fail
     action: crm_move_deal_stage
     inputs:
@@ -26,6 +27,7 @@ checks:
     failed: [CRM-013]
     unknown: []
     skipped: []
+    waived: []
   - pin: crm/crm_move_deal_stage/unknown
     action: crm_move_deal_stage
     inputs:
@@ -37,3 +39,4 @@ checks:
     failed: []
     unknown: [CRM-013]
     skipped: []
+    waived: []

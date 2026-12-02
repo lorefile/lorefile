@@ -14,6 +14,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: google-ads/change_budget/fail
     action: change_budget
     inputs:
@@ -24,6 +25,7 @@ checks:
     failed: [GA-012]
     unknown: []
     skipped: []
+    waived: []
   - pin: google-ads/change_budget/unknown
     action: change_budget
     inputs:
@@ -34,3 +36,4 @@ checks:
     failed: []
     unknown: [GA-015]
     skipped: []
+    waived: []

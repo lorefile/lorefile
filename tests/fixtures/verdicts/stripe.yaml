@@ -14,6 +14,7 @@ checks:
     failed: []
     unknown: []
     skipped: []
+    waived: []
   - pin: stripe/stripe_refund_charge/fail
     action: stripe_refund_charge
     inputs:
@@ -24,6 +25,7 @@ checks:
     failed: [ST-061]
     unknown: []
     skipped: []
+    waived: []
   - pin: stripe/stripe_refund_charge/unknown
     action: stripe_refund_charge
     inputs:
@@ -34,3 +36,4 @@ checks:
     failed: []
     unknown: [ST-061]
     skipped: []
+    waived: []
