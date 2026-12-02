@@ -42,16 +42,34 @@ fn folders() -> Vec<PathBuf> {
 
 #[test]
 fn with_no_new_argument_the_summary_is_what_it_was() {
-    // the same text with the arguments absent or null, small space and large; ontology://summary unchanged
-    for dir in [root().join("examples/ecommerce"), root().join("examples/supply-chain")] {
+    // the same text as Lorefile 0.3.5 gave (saved from its binary in tests/fixtures/summary-0.3.5),
+    // with the arguments absent or null; ontology://summary unchanged
+    for name in ["ecommerce", "supply-chain"] {
+        let dir = root().join("examples").join(name);
         let mut a = Agent::start(&dir);
         let plain = a.summary(json!({}));
-        assert_eq!(plain, a.summary(json!({ "task": null, "max_words": null })), "{}", dir.display());
-        assert!(!plain.lines().next().unwrap_or("").contains(" words)"), "{}", plain);
+        let was = std::fs::read_to_string(root().join("tests/fixtures/summary-0.3.5").join(format!("{}.md", name))).unwrap();
+        assert_eq!(plain, was, "{}: the plain summary is not 0.3.5's", name);
+        assert_eq!(plain, a.summary(json!({ "task": null, "max_words": null })), "{}", name);
         let r = a.rpc("resources/read", json!({ "uri": "ontology://summary" }));
         let res = r["result"]["contents"][0]["text"].as_str().unwrap_or("").to_string();
         assert!(!res.contains("short summary") && !res.contains(" · for: "), "{}", res);
     }
+}
+
+#[test]
+fn a_blank_task_or_one_that_isnt_words_is_refused_not_ignored() {
+    let dir = root().join("examples/ecommerce");
+    let mut a = Agent::start(&dir);
+    for task in [json!(""), json!("   "), json!(123), json!(["refund"])] {
+        let (text, error) = a.call("summary", json!({ "task": task }));
+        assert!(error, "{}: {}", task, text);
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["summary", "--task", "", "--no-examples", "--dir"]).arg(&dir).output().unwrap();
+    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    // a control or text-direction character in the task is never echoed back
+    let text = a.summary(json!({ "task": "refund\u{202E}\u{0} an order", "max_words": 200 }));
+    assert!(!text.contains('\u{202E}') && !text.contains('\u{0}'), "{:?}", text.lines().next());
 }
 
 #[test]
