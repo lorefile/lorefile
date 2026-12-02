@@ -1193,6 +1193,23 @@ pub fn replay(ont: &Ontology, r: &Replay) -> Result<patch::BatchPlan, String> {
     }
 }
 
+/// An op whose `decided` (one decision or a list) names `by`: the person who accepts a run's claim.
+fn by_person(op: &Json, by: &str) -> Json {
+    let mut op = op.clone();
+    match op.get_mut("decided") {
+        Some(Json::Object(d)) => {
+            d.insert("by".into(), json!(by));
+        }
+        Some(Json::Array(ds)) => {
+            for d in ds.iter_mut().filter_map(|d| d.as_object_mut()) {
+                d.insert("by".into(), json!(by));
+            }
+        }
+        _ => {}
+    }
+    op
+}
+
 /// The review screen's run block: the run, who it was for, and each claim with its cited steps
 /// (the step text lives only in the proposal's record), whether the user said yes in the chat, and
 /// the reviewer's note; `leave_out` when claims can still be left out before Accept.
@@ -1209,8 +1226,9 @@ pub fn run_json(run: &crate::proposals::RunRecord, open: bool) -> Json {
             if let Some(n) = &c.note {
                 cj["note"] = json!(n);
             }
+            // the agent's word, said as the agent's (0.3.6 review, S5): Lorefile can't know what was said in a chat
             if c.confirmed {
-                cj["yes"] = json!(format!("{} said yes to this in the chat.", run.by));
+                cj["yes"] = json!(format!("The agent says {} said yes to this in the chat.", run.by));
             }
             cj
         })
@@ -1218,7 +1236,8 @@ pub fn run_json(run: &crate::proposals::RunRecord, open: bool) -> Json {
     let n = run.claims.len();
     json!({
         "name": run.name, "at": run.at, "by": run.by, "claims": claims, "left_out": run.left_out,
-        "headline": format!("An agent learned {} thing{} · run: {} · for {}", n, if n == 1 { "" } else { "s" }, run.name, run.by),
+        "headline": format!("An agent learned {} thing{} · run: {} · for {}, the agent says", n, if n == 1 { "" } else { "s" }, run.name, run.by),
+        "decided_by": "Each decision names the person who accepts it; who the run was for stays in its statement, as the agent said it.",
         "leave_out": open && n > 1,
     })
 }
@@ -1226,7 +1245,7 @@ pub fn run_json(run: &crate::proposals::RunRecord, open: bool) -> Json {
 /// A run's proposal with some claims left out (0.3.6, #11, "Leave out"): the kept claims' ops planned
 /// again on today's files, in their order. A kept claim that needs a left-out one (a guardrail on an
 /// action the left-out claim adds) is refused in words, naming both, and nothing is written.
-pub fn kept_files(ont: &Ontology, p: &Proposal, left_out: &[usize]) -> Result<Vec<(String, String)>, String> {
+pub fn kept_files(ont: &Ontology, p: &Proposal, left_out: &[usize], accepted_by: Option<&str>) -> Result<Vec<(String, String)>, String> {
     let Some(run) = &p.run else {
         return Err(format!("{} is not a run's proposal, so no claim can be left out of it: accept it or set it aside", p.id));
     };
@@ -1237,13 +1256,16 @@ pub fn kept_files(ont: &Ontology, p: &Proposal, left_out: &[usize]) -> Result<Ve
     if kept.is_empty() {
         return Err("Every claim is left out, so nothing would be saved: set the proposal aside instead".into());
     }
-    let ops: Vec<Json> = kept.iter().map(|c| c.op.clone()).collect();
+    // the decision names the person who accepts it; what the agent reported stays in its statement
+    // (0.3.6 review, S5): the run was for someone, by the agent's word, and a person here decided
+    let signed = |op: &Json| -> Json { accepted_by.map(|by| by_person(op, by)).unwrap_or_else(|| op.clone()) };
+    let ops: Vec<Json> = kept.iter().map(|c| signed(&c.op)).collect();
     match patch::plan_many(ont, &ops) {
         Ok(plan) => Ok(plan.files),
         Err(e) => {
             // which left-out claim would make it plan again: that is the one a kept claim needs
             for out in run.claims.iter().filter(|c| left_out.contains(&c.n)) {
-                let with: Vec<Json> = run.claims.iter().filter(|c| !left_out.contains(&c.n) || c.n == out.n).map(|c| c.op.clone()).collect();
+                let with: Vec<Json> = run.claims.iter().filter(|c| !left_out.contains(&c.n) || c.n == out.n).map(|c| signed(&c.op)).collect();
                 if patch::plan_many(ont, &with).is_ok() {
                     let needs = kept.iter().map(|c| c.n.to_string()).collect::<Vec<_>>().join(", ");
                     return Err(format!("A kept claim ({}) needs claim {} ({}), which is left out. Keep claim {} too, or leave out what needs it.", needs, out.n, out.saves, out.n));

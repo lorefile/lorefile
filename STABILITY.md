@@ -11,10 +11,15 @@ and what will be promised from 1.0.
   in `stability/format-4.txt`, generated from the code: every key, every
   closed set of words the code checks a value against, every kind of file,
   and the rule functions and shorthands. A test fails if the code and the
-  list differ, and CI fails if a released list is edited or removed. Two
+  list differ, and CI fails if a released list is edited or removed. Three
   values are read as written rather than against a list, and no 0.x release
-  changes how either is read: a field's `type` (with aliases such as `int`)
-  and a link's `cardinality`. A source's own settings are open by design, and
+  changes how any of them is read: a field's `type` (with aliases such as
+  `int`), a link's `cardinality`, and a source's `kind`. The kinds of source
+  Lorefile knows by name (`stability/source-kinds.txt`) are not part of the
+  format and may grow, as `website` did in 0.3.6: a source's kind says where
+  its rows live, and any MCP server or system can be one. A copy that doesn't
+  know a kind keeps the source with W138 ("declared only") and never refuses
+  it. A source's own settings are open by design, and
   two places keep a key Lorefile doesn't read with a warning (W165) instead
   of refusing it: beside `divide_by` in a conversion, and in a param.
   Format 5 refuses those keys.

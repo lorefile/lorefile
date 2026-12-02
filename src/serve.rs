@@ -1238,11 +1238,29 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
         }
         return json_response_private(out.status(), &j);
     }
-    // a run's claims the person left out (0.3.6, #11): the kept claims planned again on today's files
-    let left_out: Vec<usize> = body.get("leave_out").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|n| n.as_u64().map(|n| n as usize)).collect()).unwrap_or_default();
+    // a run's claims the person left out (0.3.6, #11): the kept claims planned again on today's files.
+    // Anything but a list of the claims' numbers is refused, never read as "leave nothing out" (review, S8)
+    let left_out: Vec<usize> = match body.get("leave_out") {
+        None | Some(Json::Null) => vec![],
+        Some(Json::Array(a)) => {
+            let mut ns: Vec<usize> = Vec::new();
+            for v in a {
+                match v.as_u64().filter(|_| v.is_u64()).map(|n| n as usize).filter(|n| p.run.as_ref().is_some_and(|r| r.claims.iter().any(|c| c.n == *n))) {
+                    Some(n) if !ns.contains(&n) => ns.push(n),
+                    Some(_) => {}
+                    None => return json_response_private(400, &json!({ "error": format!("leave_out is a list of this proposal's claim numbers, like [2]; {} is not one of them, so nothing was written", v) })),
+                }
+            }
+            ns
+        }
+        Some(other) => return json_response_private(400, &json!({ "error": format!("leave_out is a list of this proposal's claim numbers, like [2], not {}; nothing was written", other) })),
+    };
+    // a run's claims are always planned again, signed by the person who accepts them (review, S5)
+    let replanned = p.run.is_some();
+    let signer = Some(name).filter(|n| !n.trim().is_empty() && crate::trust::who_said(by) != "a person");
     // 3. fresh, or changed since: replayed on today's files, or refused in words
-    let files = if !left_out.is_empty() {
-        match review::kept_files(&st.ont, p, &left_out) {
+    let files = if replanned {
+        match review::kept_files(&st.ont, p, &left_out, signer) {
             Ok(files) => files,
             Err(e) => return json_response_private(409, &json!({ "error": e })),
         }
@@ -1258,8 +1276,8 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
         review::Prepared::Stale { why, .. } => return json_response_private(409, &json!({ "error": why, "stale": true })),
     } };
     let seen = str_field(body, "seen");
-    // with claims left out the screen showed the claims, not these files: the seen check is the claims'
-    if left_out.is_empty() && !seen.is_empty() && seen != review::fingerprint(&files) {
+    // a run's screen shows its claims, not these files (they now carry who accepts): the seen check is the claims'
+    if !replanned && !seen.is_empty() && seen != review::fingerprint(&files) {
         return json_response_private(409, &json!({ "error": "The space changed while you were looking. Review it again.", "stale": true }));
     }
     // 4. the fixes the screen offered, planned on top
@@ -1315,8 +1333,10 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
     let trust_before = std::fs::read_to_string(st.dir.join(crate::trust::FILE)).ok();
     let errors_before: Vec<proposals::KnownError> = st.report.diags.iter().filter(|d| d.level == crate::validate::Level::Error).map(|d| proposals::KnownError { code: d.code.to_string(), file: d.file.clone(), message: d.message.clone() }).collect();
     let befores: Vec<Option<String>> = files.iter().map(|(f, _)| std::fs::read_to_string(st.dir.join(f)).ok()).collect();
-    // a proposal on its own branch: Accept merges it into main, as a merge commit by the person
-    let branch_tip = match (&p.branch, edit.commit && edit.own) {
+    // a proposal on its own branch: Accept merges it into main, as a merge commit by the person. A run's
+    // claims are planned again (and may be left out), so they are committed on main and the branch goes:
+    // a left-out claim never reaches main's history (0.3.6 review, S8)
+    let branch_tip = match (&p.branch, edit.commit && edit.own && !replanned) {
         (Some(b), true) => crate::branch::Repo::of(&st.dir, spaces_root).ok().flatten().and_then(|r| {
             let kind = if b.starts_with("imports/") { crate::branch::Kind::Import } else { crate::branch::Kind::Proposal };
             r.refname(kind, &p.id).ok().and_then(|rf| r.tip(&rf).ok().flatten())
@@ -1332,7 +1352,7 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
     };
     let label = if files.len() == 1 && !p.kind.is_empty() && p.kind != "batch" { Some((p.kind.as_str(), p.name.as_str())) } else { None };
     let out = edit::apply_many(&st.dir, edit, &st.report, &files, &note, label);
-    if out.written && branch_tip.is_some() {
+    if out.written && (branch_tip.is_some() || (replanned && p.branch.is_some())) {
         if let Err(e) = proposals::close_branch(&st.dir, spaces_root, p) {
             eprintln!("warn  {} was merged, but its branch stays: {}", p.id, e);
         }

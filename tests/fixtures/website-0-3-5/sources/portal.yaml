@@ -1,0 +1,9 @@
+connection: portal
+kind: website
+description: The supplier portal, read by a browser agent.
+base_url: https://portal.example
+login_page: /signin
+account: buyer@acme.example
+region: eu
+notes: Export lives under Reports. Use the EU tenant.
+pages: [orders, invoices]
