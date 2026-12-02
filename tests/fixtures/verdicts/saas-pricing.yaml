@@ -1,0 +1,36 @@
+# Pinned verdicts for examples/saas-pricing (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: examples/saas-pricing
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: saas-pricing/issue_credit/pass
+    action: issue_credit
+    inputs:
+      - 'invoice={"invoice_id":"IV-9","status":"open","credit_usd":10.0,"amount_usd":100.0,"account_id":"AC-9"}'
+      - 'account={"account_id":"AC-9","status":"active"}'
+    verdict: pass
+    ran: [IN-002, IN-003, IN-004, IN-005]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: saas-pricing/issue_credit/fail
+    action: issue_credit
+    inputs:
+      - 'invoice={"invoice_id":"IV-9","status":"open","credit_usd":200.0,"amount_usd":100.0,"account_id":"AC-9"}'
+      - 'account={"account_id":"AC-9","status":"active"}'
+    verdict: fail
+    ran: [IN-002, IN-003, IN-004, IN-005]
+    failed: [IN-003]
+    unknown: []
+    skipped: []
+  - pin: saas-pricing/issue_credit/unknown
+    action: issue_credit
+    inputs:
+      - 'invoice={"invoice_id":"IV-9","status":"open","amount_usd":100.0,"account_id":"AC-9"}'
+      - 'account={"account_id":"AC-9","status":"active"}'
+    verdict: unknown
+    ran: [IN-002, IN-003, IN-004, IN-005]
+    failed: []
+    unknown: [IN-003, IN-005]
+    skipped: []

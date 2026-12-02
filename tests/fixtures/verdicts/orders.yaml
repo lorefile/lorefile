@@ -1,0 +1,24 @@
+# Pinned verdicts for tests/fixtures/verdicts/spaces/orders (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: tests/fixtures/verdicts/spaces/orders
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: orders/refund_order/pass
+    action: refund_order
+    inputs:
+      - 'order={"order_id":"O-9","status":"paid"}'
+    verdict: pass
+    ran: [OR-001, OR-002]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: orders/refund_order/fail
+    action: refund_order
+    inputs:
+      - 'order=O-2'
+    verdict: fail
+    ran: [OR-001, OR-002]
+    failed: [OR-001]
+    unknown: []
+    skipped: []

@@ -1,0 +1,36 @@
+# Pinned verdicts for packs/meta-ads (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: packs/meta-ads
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: meta-ads/compare_conversions/pass
+    action: compare_conversions
+    inputs:
+      - 'a={"conversion_id":"c1","attribution_window":"1d_click","action_type":"purchase","hours_since_date_stop":200,"breakdown":"age"}'
+      - 'b={"conversion_id":"c2","attribution_window":"1d_click","action_type":"purchase","hours_since_date_stop":200,"breakdown":"age"}'
+    verdict: pass
+    ran: [MA-001, MA-002, MA-003, MA-004, MA-005]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: meta-ads/compare_conversions/fail
+    action: compare_conversions
+    inputs:
+      - 'a={"conversion_id":"c1","attribution_window":"1d_click","action_type":"purchase","hours_since_date_stop":200,"breakdown":"age"}'
+      - 'b={"conversion_id":"c2","attribution_window":"1d_click","action_type":"lead","hours_since_date_stop":200,"breakdown":"age"}'
+    verdict: fail
+    ran: [MA-001, MA-002, MA-003, MA-004, MA-005]
+    failed: [MA-001]
+    unknown: []
+    skipped: []
+  - pin: meta-ads/compare_conversions/unknown
+    action: compare_conversions
+    inputs:
+      - 'a={"conversion_id":"c1","attribution_window":"1d_click","action_type":"purchase","hours_since_date_stop":"soon","breakdown":"age"}'
+      - 'b={"conversion_id":"c2","attribution_window":"1d_click","action_type":"purchase","hours_since_date_stop":200,"breakdown":"age"}'
+    verdict: unknown
+    ran: [MA-001, MA-002, MA-003, MA-004, MA-005]
+    failed: []
+    unknown: [MA-002]
+    skipped: []

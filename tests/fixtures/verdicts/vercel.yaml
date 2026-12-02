@@ -1,0 +1,33 @@
+# Pinned verdicts for packs/vercel (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: packs/vercel
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: vercel/vercel_quote_tenant_share/pass
+    action: vercel_quote_tenant_share
+    inputs:
+      - 'share={"share_id":"s1","driver":"requests","driver_total":100.0,"share_pct":0.25,"rule_agreed_by":"Finance","tenant_id":"t1","month":"2026-11","driver_month":"2026-11","driver_source":"edge_requests"}'
+    verdict: pass
+    ran: [VC-020, VC-021, VC-022, VC-023, VC-024, VC-025]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: vercel/vercel_quote_tenant_share/fail
+    action: vercel_quote_tenant_share
+    inputs:
+      - 'share={"share_id":"s1","driver":"requests","driver_total":100.0,"share_pct":2.0,"rule_agreed_by":"Finance","tenant_id":"t1","month":"2026-11","driver_month":"2026-11","driver_source":"edge_requests"}'
+    verdict: fail
+    ran: [VC-020, VC-021, VC-022, VC-023, VC-024, VC-025]
+    failed: [VC-023]
+    unknown: []
+    skipped: []
+  - pin: vercel/vercel_quote_tenant_share/unknown
+    action: vercel_quote_tenant_share
+    inputs:
+      - 'share={"share_id":"s1","driver":"requests","share_pct":0.25,"rule_agreed_by":"Finance","tenant_id":"t1","month":"2026-11","driver_month":"2026-11","driver_source":"edge_requests"}'
+    verdict: unknown
+    ran: [VC-020, VC-021, VC-022, VC-023, VC-024, VC-025]
+    failed: []
+    unknown: [VC-023]
+    skipped: []

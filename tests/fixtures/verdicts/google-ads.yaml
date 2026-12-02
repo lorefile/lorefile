@@ -1,0 +1,36 @@
+# Pinned verdicts for packs/google-ads (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: packs/google-ads
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: google-ads/change_budget/pass
+    action: change_budget
+    inputs:
+      - 'campaign={"campaign_id":"1","status":"ENABLED","in_active_experiment":false,"experiment_type":"BASE","bidding_strategy_system_status":"ENABLED","serving_status":"SERVING","positive_geo_target_type":"PRESENCE"}'
+      - 'change={"change_id":"b1","campaign_id":"1","current_amount_micros":100000000,"new_amount_micros":110000000,"changed_by":"Analyst","reason":"Steady growth."}'
+    verdict: pass
+    ran: [GA-005, GA-006, GA-007, GA-012, GA-014, GA-015]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: google-ads/change_budget/fail
+    action: change_budget
+    inputs:
+      - 'campaign={"campaign_id":"1","status":"ENABLED","in_active_experiment":true,"experiment_type":"BASE","bidding_strategy_system_status":"ENABLED","serving_status":"SERVING","positive_geo_target_type":"PRESENCE"}'
+      - 'change={"change_id":"b1","campaign_id":"1","current_amount_micros":100000000,"new_amount_micros":110000000,"changed_by":"Analyst","reason":"Steady growth."}'
+    verdict: fail
+    ran: [GA-005, GA-006, GA-007, GA-012, GA-014, GA-015]
+    failed: [GA-012]
+    unknown: []
+    skipped: []
+  - pin: google-ads/change_budget/unknown
+    action: change_budget
+    inputs:
+      - 'campaign={"campaign_id":"1","status":"ENABLED","in_active_experiment":false,"experiment_type":"BASE","bidding_strategy_system_status":"ENABLED","serving_status":"SERVING","positive_geo_target_type":"PRESENCE"}'
+      - 'change={"change_id":"b1","campaign_id":"1","current_amount_micros":100000000,"new_amount_micros":"lots","changed_by":"Analyst","reason":"Steady growth."}'
+    verdict: unknown
+    ran: [GA-005, GA-006, GA-007, GA-012, GA-014, GA-015]
+    failed: []
+    unknown: [GA-015]
+    skipped: []

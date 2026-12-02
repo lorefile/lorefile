@@ -1,0 +1,36 @@
+# Pinned verdicts for packs/shopify (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: packs/shopify
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: shopify/refund_order/pass
+    action: refund_order
+    inputs:
+      - 'order={"order_id":"1","test":false,"cancelled_at":null,"financial_status":"paid","presentment_currency":"USD","currency":"USD","processed_at":"2026-11-01T10:00:00Z","created_at":"2026-11-01T10:00:00Z","current_total_price":"100.00"}'
+      - 'refund={"refund_id":"r1","order_id":"1","amount":"20.00"}'
+    verdict: pass
+    ran: [SH-001, SH-002, SH-003, SH-004, SH-005, SH-006, SH-009, SH-010]
+    failed: []
+    unknown: []
+    skipped: []
+  - pin: shopify/refund_order/fail
+    action: refund_order
+    inputs:
+      - 'order={"order_id":"1","test":false,"cancelled_at":null,"financial_status":"paid","presentment_currency":"USD","currency":"USD","processed_at":"2026-11-01T10:00:00Z","created_at":"2026-11-01T10:00:00Z","current_total_price":"100.00"}'
+      - 'refund={"refund_id":"r1","order_id":"1","amount":"500.00"}'
+    verdict: fail
+    ran: [SH-001, SH-002, SH-003, SH-004, SH-005, SH-006, SH-009, SH-010]
+    failed: [SH-010]
+    unknown: []
+    skipped: []
+  - pin: shopify/refund_order/unknown
+    action: refund_order
+    inputs:
+      - 'order={"order_id":"1","test":false,"cancelled_at":null,"financial_status":"paid","presentment_currency":"USD","currency":"USD","processed_at":"2026-11-01T10:00:00Z","created_at":"2026-11-01T10:00:00Z","current_total_price":"100.00"}'
+      - 'refund={"refund_id":"r1","order_id":"1","amount":"all of it"}'
+    verdict: unknown
+    ran: [SH-001, SH-002, SH-003, SH-004, SH-005, SH-006, SH-009, SH-010]
+    failed: []
+    unknown: [SH-010]
+    skipped: []

@@ -1,0 +1,7 @@
+type: Connector
+description: A data connector.
+properties:
+  id: { type: string, key: true, description: The id. }
+  workspace_id: { type: string, description: The workspace's id. }
+relationships:
+  for_workspace: { to: Workspace, cardinality: many-to-one, description: The workspace it belongs to. }

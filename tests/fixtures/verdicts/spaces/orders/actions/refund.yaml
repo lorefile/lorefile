@@ -1,0 +1,3 @@
+action: refund_order
+description: Refund an order.
+inputs: { order: Order }
