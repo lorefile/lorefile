@@ -101,7 +101,14 @@ enum Cmd {
         path: Option<String>,
     },
     /// Print the compact Markdown summary agents load into their context.
-    Summary,
+    Summary {
+        /// [experimental] What bears on this task only, in at most 600 words unless --max-words says: `--task "refund an order"`.
+        #[arg(long)]
+        task: Option<String>,
+        /// [experimental] At most this many words (100 or more), cut by importance; the answer's header says how many it used.
+        #[arg(long = "max-words")]
+        max_words: Option<usize>,
+    },
     /// Describe a type, relationship, action, rule, or source.
     Describe { name: String },
     /// Search names, descriptions, rules, and glossary.
@@ -696,7 +703,12 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
-        Cmd::Summary => print!("{}", ont.summary_markdown()),
+        // with neither flag, exactly as before; with one, the words MCP `summary` answers (0.3.6, #12)
+        Cmd::Summary { task, max_words } => match crate::task::summary(&ont, &crate::task::Ask { area: None, task: task.as_deref().filter(|t| !t.trim().is_empty()), max_words }, crate::mcp::CEILING) {
+            None => print!("{}", ont.summary_markdown()),
+            Some(Ok(text)) => print!("{}", text),
+            Some(Err(why)) => bail!(why),
+        },
         Cmd::Describe { name } => match (ont.describe(&name), ont.describe_markdown(&name)) {
             (Some(mut j), Some(mut md)) => {
                 // a source's recipe and an entity's waiting proposals, as MCP `describe` adds them; whether a

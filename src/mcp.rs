@@ -272,9 +272,11 @@ fn tool_list() -> Json {
         },
         {
             "name": "summary",
-            "description": "Compact Markdown overview of the whole ontology: entities by domain, blocking rules, actions, metrics (what counts and where it comes from), functions (what can be run and where), data sources, glossary. Under ~4k tokens. Load this first. In a large space (over 150 entities) it is a map of the areas with the calls that go deeper; `area` gives one area in full.",
+            "description": "Compact Markdown overview of the whole ontology: entities by domain, blocking rules, actions, metrics (what counts and where it comes from), functions (what can be run and where), data sources, glossary. Under ~4k tokens. Load this first. In a large space (over 150 entities) it is a map of the areas with the calls that go deeper; `area` gives one area in full. With little room, or before one task, pass `max_words` and `task` for what bears on it in that many words.",
             "inputSchema": { "type": "object", "properties": {
-                "area": { "type": "string", "description": "One area (or a top area and its sub-areas) in full, instead of the whole space" }
+                "area": { "type": "string", "description": "One area (or a top area and its sub-areas) in full, instead of the whole space" },
+                "task": { "type": "string", "description": "[experimental] What you are about to do, in a few words ('refund an order'): only what bears on it, matched word by word against names, also-called words, tags and descriptions, one hop out (an action's checks and approver, an entity's actions and rules), in at most 600 words unless `max_words` says. An action is never shown without its blocking guardrails, or their count and the call that lists them. A task that matches nothing says so and gives the short summary" },
+                "max_words": { "type": "integer", "minimum": 100, "description": "[experimental] At most this many words (100 or more), header and footer included; what does not fit is counted under `Left out:` with the calls for more. Alone, the whole space cut by importance" }
             } }
         },
         {
@@ -1349,6 +1351,22 @@ impl<'a> Server<'a> {
                 }
             }
             "summary" => {
+                // a word budget or a task (0.3.6, #12): its own answer, with no History line; with neither, as before
+                let area = Self::arg_str(args, &["area"]).filter(|a| !a.trim().is_empty());
+                let task = Self::arg_str(args, &["task"]).filter(|t| !t.trim().is_empty());
+                let max_words = match args.get("max_words").filter(|v| !v.is_null()) {
+                    None => None,
+                    Some(_) => match Self::arg_usize(args, "max_words") {
+                        Some(n) => Some(n),
+                        None => return Self::text("max_words is a whole number of words, 100 or more", true),
+                    },
+                };
+                if let Some(answer) = crate::task::summary(ont, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words }, CEILING) {
+                    return match answer {
+                        Ok(text) => Self::text(text, false),
+                        Err(why) => Self::text(why, true),
+                    };
+                }
                 let history = match &self.history_root {
                     Some(sr) => {
                         let mut line = edit::history_line(&ont.root, sr);

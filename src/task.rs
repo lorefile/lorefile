@@ -4,7 +4,6 @@
 //! one hop out from each hit, then filled tier by tier until the budget is spent. Nothing here
 //! reads or writes a file, and no option adds file content: it is format 4 throughout.
 
-#![allow(dead_code)]
 
 use crate::ontology::{grouped, in_area, snake, Ontology};
 use crate::schema::{ActionDef, Constraint, FunctionDef, Grade, MetricDef, Severity, SourceDef, TypeDef};
@@ -96,7 +95,9 @@ pub fn task_words(task: &str) -> Vec<String> {
 /// Whether a task word matches a text (a name, an also-called word, a tag or a description): one
 /// of the text's words starts with the task word or the other way round, and the shorter has at
 /// least 4 letters (or they are the same word). `refund_order` splits into `refund` and `order`;
-/// camelCase names split too, so `OrderLine` holds `order` and `line`.
+/// camelCase names split too, so `OrderLine` holds `order` and `line`. (The scoring walks the words
+/// once per text; the tests read the rule through this.)
+#[cfg(test)]
 pub fn matches(task_word: &str, text: &str) -> bool {
     let w = task_word.trim().to_lowercase();
     text_words(text).iter().any(|t| word_match(&w, t))

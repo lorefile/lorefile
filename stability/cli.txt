@@ -87,6 +87,8 @@ lorefile serve --port                        a value
 lorefile serve --public-url                  a value
 lorefile serve --token                       a value
 lorefile summary                             command
+lorefile summary --max-words                 a value
+lorefile summary --task                      a value
 lorefile tables                              command
 lorefile trust                               command
 lorefile trust accept                        command
