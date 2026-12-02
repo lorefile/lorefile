@@ -23,7 +23,9 @@ and what will be promised from 1.0.
   says it, and every other command, every MCP tool, the web page, every save
   and every import into the space answer with that sentence instead of an
   answer. So does a space whose base (`uses: [{ space: … }]`) says a newer
-  format, and a Turtle graph that says a newer `lorefile:formatVersion`. A
+  format, a `format:` that is no whole number (`5.0`, `"5"`; this copy can't
+  tell which format that is), and a Turtle graph that says a newer
+  `lorefile:formatVersion`. A
   space says the format it needs, and every save through Lorefile writes the
   number the space needs, saying so in its answer (W118 asks for it after a
   hand edit).
