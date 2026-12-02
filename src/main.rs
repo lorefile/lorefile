@@ -704,7 +704,7 @@ fn main() -> Result<()> {
             }
         }
         // with neither flag, exactly as before; with one, the words MCP `summary` answers (0.3.6, #12)
-        Cmd::Summary { task, max_words } => match crate::task::summary(&ont, &crate::task::Ask { area: None, task: task.as_deref().filter(|t| !t.trim().is_empty()), max_words }, crate::mcp::CEILING) {
+        Cmd::Summary { task, max_words } => match crate::task::summary(ont, &crate::task::Ask { area: None, task: task.as_deref().filter(|t| !t.trim().is_empty()), max_words }, crate::mcp::CEILING) {
             None => print!("{}", ont.summary_markdown()),
             Some(Ok(text)) => print!("{}", text),
             Some(Err(why)) => bail!(why),
