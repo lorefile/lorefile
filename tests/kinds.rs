@@ -231,10 +231,13 @@ fn seven_levels_is_too_deep_and_the_format_is_said() {
     assert!(has(&ds, "W118", "add `format: 2`"), "extends without format 2: {:?}", ds);
     // a format newer than this binary: one sentence, and no unknown-field noise
     sp.write("ontology.yaml", "name: deep\nversion: 0.1.0\nformat: 5\nicons: true\n");
-    post(port, "/api/reload", json!({}));
-    let ds = diags(port);
-    assert!(has(&ds, "E019", "This space needs a newer Lorefile (format 5)"), "{:?}", ds);
+    let r = post(port, "/api/reload", json!({}));
+    let ds = r["diagnostics"].as_array().cloned().unwrap_or_default();
+    assert!(has(&ds, "E019", "This space needs a newer Lorefile (format 5)"), "{:?}", r);
     assert!(!ds.iter().any(|d| d["message"].as_str().unwrap_or("").contains("unknown field")), "{:?}", ds);
+    // every read of it is that one sentence too (0.3.5), never an answer read from it
+    let s = get(port, "/api/summary");
+    assert!(s["code"] == "E019" && s["error"].as_str().unwrap_or("").contains("This space needs a newer Lorefile (format 5)"), "{}", s);
 }
 
 #[test]

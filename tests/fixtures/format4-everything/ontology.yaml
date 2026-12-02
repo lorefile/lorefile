@@ -16,7 +16,8 @@ params:
     description: Which region's tables this space reads.
     values: [eu, us]
     default: eu
-    # compose keeps a key it doesn't read, so the list says a declaration is open
+    # compose keeps a key it doesn't read, so the list says a declaration is open; W165 says this one
+    # does nothing (the fixture's one warning, on purpose: format 5 refuses it)
     unit: a region code
   horizon_days: { value: 30 }
   currency: GBP

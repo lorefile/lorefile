@@ -201,8 +201,8 @@ pub fn problems(d: &Decision) -> Vec<String> {
         out.push(format!("`by: {}`: {}", d.by.trim(), why));
     }
     let status = d.status_word();
-    if !matches!(status.as_str(), "decided" | "open" | "conflict") {
-        out.push(format!("`status: {}` is not one of decided, open, conflict", status));
+    if !crate::schema::DECISION_STATUS.contains(&status.as_str()) {
+        out.push(format!("`status: {}` is not one of {}", status, crate::schema::DECISION_STATUS.join(", ")));
     }
     let at = d.at.trim();
     if at.is_empty() {

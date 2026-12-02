@@ -1,0 +1,2 @@
+constraints:
+  - { id: PA-001, name: Small refunds only, applies_to: Payment, rule: payment.amount < 1000.0, severity: block, rationale: A large refund needs finance. }

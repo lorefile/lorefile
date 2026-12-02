@@ -54,6 +54,11 @@ pub fn param_problem(name: &str, v: &str) -> Option<String> {
     Some(format!("param `{}` holds `{}`: {}", name, shown, why))
 }
 
+/// The keys a `params:` entry written as a mapping is read by: a base's declaration
+/// (`description`, `values`, `default`) or a filled `{ value: … }`. Another key is kept and does
+/// nothing (W165); format 5 refuses it.
+pub const PARAM_KEYS: [&str; 4] = ["description", "values", "default", "value"];
+
 /// The value one `params:` entry gives: a scalar is a value; a mapping declares the param
 /// (`description`, `values`, `default`), and its `default` is the value until a space using it
 /// fills one.
@@ -127,7 +132,7 @@ fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>
             if s.contains("..") || Path::new(s).is_absolute() {
                 return Err(format!("`uses: {{space: {}}}` names a space beside this one by its folder name", s));
             }
-            let dir = root.parent().map(|p| p.join(s)).filter(|d| d.join("ontology.yaml").exists()).ok_or_else(|| format!("`uses: {{space: {}}}`: there is no space `{}` beside this one", s, s))?;
+            let dir = root.parent().map(|p| p.join(s)).filter(|d| d.join("ontology.yaml").exists() || d.join("ontology.yml").exists()).ok_or_else(|| format!("`uses: {{space: {}}}`: there is no space `{}` beside this one", s, s))?;
             let mut files = Vec::new();
             for e in walkdir::WalkDir::new(&dir).sort_by_file_name().into_iter().filter_entry(|e| {
                 let n = e.file_name().to_string_lossy();
@@ -563,8 +568,15 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
             raw.problems.push(format!("ontology.yaml: `uses:` goes round in a circle through {}", label));
             continue;
         }
+        let manifest_text = files.iter().find(|(r, _)| r == "ontology.yaml").or_else(|| files.iter().find(|(r, _)| r == "ontology.yml")).map(|(_, t)| t.as_str());
+        // a base in a newer format is never read as this one: the space is refused naming it (E019)
+        let said = manifest_text.and_then(|t| serde_yaml::from_str::<Yaml>(t).ok()).and_then(|v| v.get("format").and_then(|f| f.as_u64()));
+        if let Some(f) = said.map(|f| u32::try_from(f).unwrap_or(u32::MAX)).filter(|f| *f > crate::schema::FORMAT) {
+            raw.newer_bases.push((label.clone(), f));
+            continue;
+        }
         // the base's own params are its defaults; this space's values win
-        let base_manifest: Option<Manifest> = files.iter().find(|(r, _)| r == "ontology.yaml").and_then(|(_, t)| serde_yaml::from_str(t).ok());
+        let base_manifest: Option<Manifest> = manifest_text.and_then(|t| serde_yaml::from_str(t).ok());
         // a default the base writes is written into its files too, so it is held to the same check
         for p in base_manifest.as_ref().map(param_problems).unwrap_or_default() {
             raw.problems.push(format!("{} › ontology.yaml: {}", label, p));
@@ -604,7 +616,7 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
         let mut used_manifest: Option<Manifest> = None;
         for (rel, v) in parsed {
             let shown = format!("uses/{}/{}", label.replace(' ', "-"), rel);
-            if rel == "ontology.yaml" {
+            if rel == "ontology.yaml" || rel == "ontology.yml" {
                 used_manifest = serde_yaml::from_value(v).ok();
                 continue;
             }
@@ -619,6 +631,7 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
             chain.pop();
         }
         raw.problems.append(&mut used.problems);
+        raw.newer_bases.append(&mut used.newer_bases);
         let used_manifest = used.manifest.take();
         merge(raw, used, used_manifest, &label);
     }

@@ -219,6 +219,15 @@ pub struct Ontology {
     pub set_problems: Vec<KindProblem>,
     /// The space's file format is newer than this binary reads (E019).
     pub newer_format: Option<u32>,
+    /// The bases it uses whose own format is newer than this binary reads (E019, naming the base).
+    pub newer_bases: Vec<(String, u32)>,
+    /// What format 4 added, as the space's own files spell it (`format4::uses_4`): asked beside
+    /// the compiled space, which has lost some spellings (a key list of one, an input's long form,
+    /// a format-4 key written empty).
+    pub spelled_4: Vec<&'static str>,
+    /// Keys a conversion writes beside `divide_by` that Lorefile doesn't read (W165): (file,
+    /// entity, words).
+    pub unread: Vec<(String, String, String)>,
     /// `format:` as ontology.yaml says (absent is 1).
     pub format: u32,
     /// Files that did not load, each with the names it looks like it defines (read from its
@@ -276,6 +285,13 @@ pub struct KindProblem {
 pub const MAX_KIND_DEPTH: usize = 6;
 
 /// "a Bag", "an Order": the article an entity's name takes, by its first letter.
+/// Is this one of `format_4_uses`'s words for the rule language (a rule function, a shorthand, a
+/// `sql:` template)? An older copy loads a space whose only format-4 words are these, and answers
+/// `unknown` for those rules, where an unknown key stops it loading the file (W118 says which).
+pub fn is_rule_language(word: &str) -> bool {
+    word.starts_with("the rule function") || word.starts_with("the shorthand") || word.starts_with("a `{{…}}` template")
+}
+
 pub fn a_an(name: &str) -> String {
     let vowel = name.chars().next().map(|c| "AEIOUaeiou".contains(c)).unwrap_or(false);
     format!("{} {}", if vowel { "an" } else { "a" }, name)
@@ -483,6 +499,9 @@ impl Ontology {
             trust: raw.trust,
             people: raw.people,
             newer_format: raw.newer_format,
+            newer_bases: raw.newer_bases,
+            spelled_4: raw.spelled_4,
+            unread: raw.unread,
             format: raw.format.unwrap_or(1),
             failed_files: raw.failed,
             logic_files: raw.logic_files,
@@ -1103,67 +1122,85 @@ impl Ontology {
     /// Lorefile 0.3.3 and earlier refuse each as an unknown key, so the space says `format: 4` and an older
     /// binary asks to be upgraded instead.
     pub fn format_4_uses(&self) -> Vec<String> {
+        let mut out = self.compiled_4_uses();
+        // and what the files spell that a compiled space no longer shows (`format4::uses_4`)
+        for w in &self.spelled_4 {
+            if !out.iter().any(|o| o == w) {
+                out.push(w.to_string());
+            }
+        }
+        out
+    }
+
+    /// `format_4_uses` as the compiled space alone sees it, in the words `format4` shares with the
+    /// text check, then the rule language.
+    pub fn compiled_4_uses(&self) -> Vec<String> {
+        use crate::format4 as f4;
         let mut out: Vec<&'static str> = Vec::new();
         if self.relationships.iter().any(|r| r.via.is_some()) {
-            out.push("a link's `via:`");
+            out.push(f4::VIA);
         }
         if self.manifest.time_zone.is_some() {
-            out.push("`time_zone:`");
+            out.push(f4::TIME_ZONE);
         }
         if !self.manifest.uses.is_empty() || !self.manifest.params.is_empty() || !self.manifest.overrides.is_empty() {
-            out.push("`uses:`, `params:` or `overrides:`");
+            out.push(f4::USES);
         }
-        // every field a file writes: an entity's own, a field set's, a link's
         // any field a file writes in its long form: an entity's own, a field set's, a link's
         let any_field = |f: &dyn Fn(&crate::schema::Property) -> bool| -> bool {
             let long = |p: &PropertySpec| matches!(p, PropertySpec::Full(x) if f(x));
             self.types.values().any(|t| t.own_properties().any(|(_, p)| long(p))) || self.field_sets.values().any(|s| s.properties.values().any(long)) || self.relationships.iter().any(|r| r.properties.values().any(f))
         };
         if self.types.values().any(|t| !t.forbidden.is_empty()) || any_field(&|x| x.sensitivity.is_some()) {
-            out.push("`forbidden:` or a field's `sensitivity`");
+            out.push(f4::FORBIDDEN);
         }
         if self.glossary.iter().any(|g| g.scope.is_some()) {
-            out.push("a word's `in:`");
+            out.push(f4::WORD_IN);
         }
         if !crate::decisions::all(self).iter().all(|r| r.on == "skip" || r.on == "waiver") || any_field(&|x| !x.decided.is_empty()) {
-            out.push("`decided:`");
+            out.push(f4::DECIDED);
         }
         if self.types.values().any(|t| !t.waivers.is_empty()) || self.actions.values().any(|a| !a.waivers.is_empty()) {
-            out.push("`waivers:`");
+            out.push(f4::WAIVERS);
         }
         if self.actions.values().any(|a| a.skips.iter().any(|k| k.by.is_some() || k.at.is_some() || k.source.is_some())) {
-            out.push("a skip's `by`, `at` or `source`");
+            out.push(f4::SKIP_WHO);
         }
         if self.actions.values().any(|a| a.does.is_some()) {
-            out.push("an action's `does:`");
+            out.push(f4::DOES);
         }
         if self.actions.values().any(|a| a.inputs.values().any(|s| crate::schema::InputSpec::parse(s).is_format_4())) {
-            out.push("an optional, either-or or value input");
+            out.push(f4::INPUT);
         }
         let said = |b: &Option<crate::schema::TypeSource>| b.as_ref().map(|b| !b.filter.is_empty() || !b.convert.is_empty()).unwrap_or(false);
         if self.types.values().any(|t| said(&t.source) || said(&t.sample) || !t.copies.is_empty() || t.rows.is_some()) || self.relationships.iter().any(|r| r.resolved.is_some()) {
-            out.push("a binding's `filter:` or `convert:`, `copies:`, `rows: kinds` or a link's `resolved:`");
+            out.push(f4::BINDING);
         }
         if self.types.values().any(|t| t.composite_key() || t.source.as_ref().map(|b| b.key.contains(',')).unwrap_or(false)) {
-            out.push("a composite key");
+            out.push(f4::COMPOSITE);
+        }
+        // a column written `metadata.status`: 0.3.3 reads a column of that name, so null
+        let path = |b: &Option<crate::schema::TypeSource>| b.as_ref().map(|b| b.columns.values().any(|c| crate::schema::TypeSource::path_of(c).is_some())).unwrap_or(false);
+        if self.types.values().any(|t| path(&t.source) || path(&t.sample)) {
+            out.push(f4::JSON_PATH);
         }
         if self.constraints.values().any(|c| self.kind_of(&c.applies_to) == Some(Kind::FieldSet)) {
-            out.push("a rule on a field set");
+            out.push(f4::FIELD_SET_RULE);
         }
         let shaped = |m: &MetricDef| {
             m.time.is_some() || !m.must_fix.is_empty() || m.window.is_some() || m.unit.is_some() || m.events.is_some() || m.cohort.is_some() || m.as_of.is_some() || m.settles_after.is_some() || m.refreshed.is_some() || matches!(m.grain, Grain::Spec(_))
         };
         if self.metrics.values().any(|m| shaped(m) || m.variants.iter().any(|v| v.time.is_some() || !v.must_fix.is_empty() || v.window.is_some() || v.unit.is_some())) {
-            out.push("a metric's `time`, `grain`, `must_fix`, `window`, `unit`, `events`, `cohort`, `as_of` or settling");
+            out.push(f4::METRIC);
         }
         if self.metrics.values().any(|m| m.derived.is_some() || !m.combines.is_empty() || m.variants.iter().any(|v| v.derived.is_some() || v.name.is_some())) {
-            out.push("a derived metric (`derived:`, `combines:`, a variant's `name`)");
+            out.push(f4::DERIVED);
         }
         if self.metrics.values().any(|m| m.basis.map(|b| b.is_format_4()).unwrap_or(false) || m.variants.iter().any(|v| v.basis.map(|b| b.is_format_4()).unwrap_or(false))) {
-            out.push("a basis format 4 added (self_reported, contracted, scheduled, allocated, quoted)");
+            out.push(f4::BASIS);
         }
         if self.functions.values().any(|f| f.auth.is_some() || matches!(f.writes_back, Some(crate::schema::OneOrMany::Many(_))) || f.runs.as_ref().map(|r| !r.steps.is_empty()).unwrap_or(false)) {
-            out.push("a function's `auth:`, `steps:` or several `writes_back`");
+            out.push(f4::FUNCTION);
         }
         let mut out: Vec<String> = out.into_iter().map(String::from).collect();
         // the rule language (format freeze spec, step 5a): Lorefile's own functions, the shorthands,
@@ -1218,6 +1255,16 @@ impl Ontology {
     /// The file format this space needs, and in words what needs it: 4, 3 or 2 with what that
     /// format brought, or 1 and nothing. The one answer for a compiled space (format freeze spec,
     /// step 5b): W118, every save, the exports and the tests ask it, so they can't drift apart.
+    /// E019's one sentence when this space, or a base it uses, says a format newer than this
+    /// Lorefile reads; `None` when it can be read. Every read tool, `check`, every save and every
+    /// import into the space answers with it instead of an answer (STABILITY.md).
+    pub fn newer_refusal(&self) -> Option<String> {
+        if let Some(f) = self.newer_format {
+            return Some(crate::schema::newer_sentence("This space", f));
+        }
+        self.newer_bases.first().map(|(label, f)| crate::schema::newer_sentence(&format!("The {} this space uses", label), *f))
+    }
+
     pub fn format_needed(&self) -> (u32, Vec<String>) {
         let four = self.format_4_uses();
         if !four.is_empty() {

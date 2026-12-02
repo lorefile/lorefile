@@ -1845,9 +1845,10 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
     // ---- the space: name, namespace, prefixes
     let onto = g.of_type(&v(OWL, "Ontology")).into_iter().next();
     let ours_graph = onto.as_ref().map(|o| g.int(o, &v(LF, "formatVersion")).is_some()).unwrap_or(false);
+    // a graph a newer Lorefile wrote is never read as this format: refused, as the Ossie import is
     if let Some(fv) = onto.as_ref().and_then(|o| g.int(o, &v(LF, "formatVersion"))) {
         if fv > FORMAT_VERSION {
-            notes.guessed.push(format!("the graph says lorefile:formatVersion {}; this build reads {}", fv, FORMAT_VERSION));
+            bail!("{} Nothing was imported.", crate::schema::newer_sentence(&format!("This graph (lorefile:formatVersion {})", fv), u32::try_from(fv).unwrap_or(u32::MAX)));
         }
     }
     let src_name = onto.as_ref().and_then(|o| g.text(o, &rdfs_label).or_else(|| g.text(o, &v(DCTERMS, "title"))));

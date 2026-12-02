@@ -519,8 +519,20 @@ impl<'a> Server<'a> {
         }
         match proposals::store(root, file, content, reason, via, &out, summary) {
             Ok(mut p) => {
+                // the manifest the save raised goes with it: Accept writes exactly what was checked
+                let changed = out.raised.is_some() || replay.is_some();
+                if let Some(r) = out.raised.as_ref().filter(|r| r.file != file) {
+                    p.files = vec![
+                        ProposedFile { file: file.to_string(), content: content.to_string(), before: p.before.clone(), summary: summary.to_string() },
+                        ProposedFile { file: r.file.clone(), content: r.text.clone(), before: std::fs::read_to_string(root.join(&r.file)).unwrap_or_default(), summary: r.words.clone() },
+                    ];
+                } else if let Some(r) = out.raised.as_ref() {
+                    p.content = r.text.clone();
+                }
                 if replay.is_some() {
                     p.replay = replay;
+                }
+                if changed {
                     let _ = proposals::save(root, &p);
                 }
                 proposals::log(root, via, &format!("proposed {} (waiting for review){}", if summary.is_empty() { format!("a change to {}", file) } else { summary.to_string() }, why), file);
@@ -562,15 +574,30 @@ impl<'a> Server<'a> {
             return (out, None);
         }
         // each file is headed by the sentences of the ops that wrote it, not by position
-        let files: Vec<ProposedFile> = plan
+        let mut files: Vec<ProposedFile> = plan
             .files
             .iter()
             .map(|(f, t)| ProposedFile { file: f.clone(), content: t.clone(), before: std::fs::read_to_string(root.join(f)).unwrap_or_default(), summary: plan.summary_for(f) })
             .collect();
+        // the manifest the save raised goes with it: Accept writes exactly what was checked
+        if let Some(r) = &out.raised {
+            match files.iter_mut().find(|f| f.file == r.file) {
+                Some(f) => f.content = r.text.clone(),
+                None => files.push(ProposedFile { file: r.file.clone(), content: r.text.clone(), before: std::fs::read_to_string(root.join(&r.file)).unwrap_or_default(), summary: r.words.clone() }),
+            }
+        }
         match proposals::store_many(root, &files, reason, via, &out, &summary) {
             Ok(mut p) => {
+                // one change with its manifest riding along is still that change, not a batch
+                let changed = out.raised.is_some() || replay.is_some();
+                if out.raised.is_some() && plan.files.len() == 1 {
+                    p.kind = out.kind.clone();
+                    p.name = out.name.clone();
+                }
                 if replay.is_some() {
                     p.replay = replay;
+                }
+                if changed {
                     let _ = proposals::save(root, &p);
                 }
                 proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &out.file);
@@ -1069,6 +1096,10 @@ impl<'a> Server<'a> {
     /// machine: a path under the space comes back relative to it, one under the home folder as
     /// `~/…`, and `query` refuses DuckDB's settings and catalogue functions, which would list them.
     pub fn call_tool(&self, name: &str, args: &Json) -> Json {
+        // a space (or a base it uses) in a newer format: one sentence, never an answer read from it
+        if let Some(sentence) = self.ont.newer_refusal() {
+            return Self::text(sentence, true);
+        }
         if self.guest && matches!(name, "query" | "sql") {
             let sql = Self::arg_str(args, &["sql", "query"]).unwrap_or_default();
             if let Some(what) = guest_blocked_sql(&sql) {
@@ -1837,6 +1868,10 @@ impl Hub<'_> {
         }
         if write {
             let mut w = slot.write().map_err(|e| format!("{:#}", e))?;
+            // a space in a newer format is neither read nor written by this one (E019)
+            if let Some(sentence) = w.ont.newer_refusal() {
+                return Err(sentence);
+            }
             let (out, reload, saved) = {
                 let srv = build(&w, edit, history, &self.via, self.guest, link, asked);
                 let out = f(&srv);
@@ -1852,6 +1887,9 @@ impl Hub<'_> {
         let (l, reread) = slot.read().map_err(|e| format!("{:#}", e))?;
         if reread {
             self.reg().touched(id);
+        }
+        if let Some(sentence) = l.ont.newer_refusal() {
+            return Err(sentence);
         }
         let srv = build(&l, edit, history, &self.via, self.guest, link, asked);
         Ok(f(&srv))

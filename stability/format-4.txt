@@ -1,5 +1,6 @@
-# Lorefile file format 4: every key, value word, kind of file and rule function a space may use.
+# Lorefile file format 4: every key, closed set of value words, kind of file and rule function a space may use.
 # Generated from the code by `LOREFILE_BLESS=1 cargo test surface`. Don't edit it by hand.
+# A `word` line is a set of words the code checks a value against; `read as written` says a value has none.
 # Frozen from Lorefile 0.3.5 until 1.0 (STABILITY.md): CI compares it with the last release's.
 # trust.yaml and people.yaml are left out: Lorefile writes them itself, and their layout may change.
 # The spellings inside a value (`Client?`, `A | B`, `enum[a, b]`, `{{param}}`, `Top / Sub`) are
@@ -388,12 +389,22 @@ window_spec.direction                        text
 window_spec.param                            text, required
 window_spec.values                           list of a plain value
 word action.inputs (a value)                 one of: string, integer, number, boolean, date, datetime, enum[a, b]
+word decision.status                         one of: decided, open, conflict
 word decision_source.kind                    one of: gmail, slack, call, document, contract, meeting, url
+word derived_spec.op                         one of: add, subtract, multiply, divide, ratio
 word domain.color                            one of: blue, teal, violet, pink, slate, sky, green, rose, rust, pine, grape, cyan, wine, ochre
 word function.auth                           one of: session_only, api_key, oauth, none
 word property.sensitivity                    one of: public, internal, restricted, personal
+word property.type                           read as written: integer (int), number (float, decimal), boolean (bool), date, datetime, json, enum; any other word, string included, reads as text
+word relationship_inline.cardinality         read as written (one-to-one, one-to-many, many-to-one, many-to-many)
+word relationship_inline.resolved            one of: elsewhere
+word relationship_standalone.cardinality     read as written (one-to-one, one-to-many, many-to-one, many-to-many)
+word relationship_standalone.resolved        one of: elsewhere
+word runs.kind                               one of: mcp, http, manual
 word source.authority                        one of: system_of_record, copy, feed, model_output
 word source.sensitivity                      one of: public, internal, restricted, personal
+word source.status                           one of: live, planned, proposed
+word type.rows                               one of: kinds
 word type_source.convert.*                   one of: cents, unix_seconds, unix_millis
 writes_back                                  strict
 writes_back.connection                       text

@@ -1,0 +1,4 @@
+connection: payments
+kind: csv
+path: data
+description: The payment provider's export.

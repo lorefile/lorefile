@@ -1,0 +1,3 @@
+action: refund_payment
+description: Give a customer their money back.
+inputs: { payment: Payment }
