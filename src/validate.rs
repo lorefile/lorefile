@@ -874,11 +874,8 @@ pub fn validate(ont: &Ontology) -> Report {
                         r.err_on("E014", &f.file, ("function", &f.name), format!("function `{}` runs on MCP server `{}`, which no `kind: mcp` source under sources/ declares", f.name, x.server));
                     }
                 }
-                "http" => {
-                    if x.url.is_empty() {
-                        r.err_on("E014", &f.file, ("function", &f.name), format!("function `{}` runs over http but has no `url`", f.name));
-                    }
-                }
+                "http" if x.url.is_empty() => r.err_on("E014", &f.file, ("function", &f.name), format!("function `{}` runs over http but has no `url`", f.name)),
+                // http with its url, and manual: nothing more to say
                 _ => {}
             },
         }
