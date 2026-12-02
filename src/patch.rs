@@ -286,6 +286,14 @@ fn field<'a>(body: &'a Json, k: &str) -> &'a str {
     body.get(k).and_then(|v| v.as_str()).unwrap_or("").trim()
 }
 
+/// The ops whose change always waits for a person, whatever the server's edit mode: what an agent
+/// learned about a website (0.3.6, #10, decision 12). True when the call, or any op in its `ops`, is one.
+pub fn always_waits(args: &Json) -> bool {
+    const WAITS: [&str; 2] = ["add_site_page", "add_site_note"];
+    let one = |o: &Json| WAITS.contains(&field(o, "op"));
+    one(args) || args.get("ops").and_then(|o| o.as_array()).is_some_and(|ops| ops.iter().any(one))
+}
+
 /// Fields any op may carry: who sent it, why, and which space (an MCP call's own arguments).
 const ANY_OP: [&str; 5] = ["op", "reason", "space", "by", "decided"];
 
@@ -300,7 +308,7 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_constraint" => (&["applies_to", "name", "rule"], &["id", "severity", "rationale", "owner", "file"]),
         "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "side_effects", "tags", "file", "does"]),
         "set_source" => (&["type", "connection"], &["table", "tool", "params", "key", "columns"]),
-        "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url", "owner", "authority", "sensitivity", "retention"]),
+        "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url", "owner", "authority", "sensitivity", "retention", "pages", "notes"]),
         "set_source_info" => (&["connection"], &["owner", "authority", "sensitivity", "retention"]),
         "add_term" => (&["term", "means"], &["description", "file"]),
         "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "sql", "owner", "caveats", "basis", "variants", "file"]),
@@ -324,6 +332,9 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "record_check" => (&["name", "against", "note"], &["kind"]),
         "add_skip" => (&["action", "id", "reason"], &[]),
         "remove_skip" => (&["action", "id"], &[]),
+        // 0.3.6: a website source's page map and notes (#10); they always wait for a person
+        "add_site_page" => (&["connection", "page", "pattern"], &[]),
+        "add_site_note" => (&["connection", "note"], &[]),
         // format 4: decisions, and the ops a decision needs (0.3.4 item 1)
         "add_decision" => (&["kind", "name", "decided"], &["when", "field", "link", "row", "binding"]),
         "add_variant" => (&["metric", "when"], &["description", "connection", "table", "tool", "params", "filter", "measure", "basis"]),
@@ -1868,6 +1879,10 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             if !is_mcp && table.is_empty() {
                 return Err("a binding needs a connection and a table".into());
             }
+            // a website binding's `table:` names one of the site's pages (0.3.6, #10)
+            if let Some(why) = crate::site::read(src_def).and_then(|site| crate::site::table_refusal(&site, &table)) {
+                return Err(why);
+            }
             let params = body.get("params").filter(|p| p.as_object().map(|o| !o.is_empty()).unwrap_or(false)).cloned();
             // field → the file's column, when they differ
             let mut columns = Mapping::new();
@@ -1929,6 +1944,32 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 m.insert(key("server"), Yaml::String(server.to_string()));
             }
             m.insert(key("description"), Yaml::String(field(body, "description").to_string()));
+            // a website (0.3.6, #10): its address, the account it is signed in as, its pages and notes,
+            // each checked before anything is queued; none of them is ever echoed back
+            let website = kind == "website";
+            if website {
+                let url = field(body, "url");
+                if url.is_empty() {
+                    return Err("a `kind: website` source needs `url`: the site's address, like https://social.example".into());
+                }
+                if let Some(why) = crate::site::url_refusal(url) {
+                    return Err(why);
+                }
+                if let Some(why) = Some(field(body, "account")).filter(|a| !a.is_empty()).and_then(crate::site::account_refusal) {
+                    return Err(why);
+                }
+            }
+            for k in ["pages", "notes"] {
+                if body.get(k).is_some_and(|v| !v.is_null()) && !website {
+                    return Err(format!("`{}` is for a `kind: website` source: its page map and its notes", k));
+                }
+            }
+            if let Some(why) = body.get("pages").filter(|v| !v.is_null()).and_then(crate::site::pages_refusal) {
+                return Err(why);
+            }
+            if let Some(why) = body.get("notes").filter(|v| !v.is_null()).and_then(crate::site::notes_refusal) {
+                return Err(why);
+            }
             // who owns it, how far its rows are the truth, who may see them, how long they are kept
             for (k, v) in source_info(body)? {
                 if !v.is_empty() {
@@ -1942,6 +1983,11 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                         return Err(format!("`{}` looks like a credential; sources name an environment variable instead, never the value", k));
                     }
                     m.insert(key(k), Yaml::String(v.to_string()));
+                }
+            }
+            for k in ["pages", "notes"] {
+                if let Some(v) = body.get(k).filter(|v| !v.is_null()) {
+                    m.insert(key(k), serde_yaml::to_value(v).map_err(|e| e.to_string())?);
                 }
             }
             let content = serde_yaml::to_string(&Yaml::Mapping(m)).map_err(|e| e.to_string())?;
@@ -2788,6 +2834,58 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 None => format!("{} skips {}: {}", a.name, id, reason),
             };
             Ok(Patch { file, text: out, kind: "action".into(), name: a.name.clone(), summary })
+        }
+        "add_site_page" | "add_site_note" => {
+            // what an agent learned about a website (0.3.6, #10): one page or one note, always waiting for a person
+            let connection = field(body, "connection").to_string();
+            let src = ont.sources.get(&connection).ok_or_else(|| {
+                let near = crate::ontology::nearest(&connection, ont.sources.keys().map(|k| k.as_str()), 5);
+                format!("no source named `{}`{}", connection, if near.is_empty() { String::new() } else { format!("; nearest: {}", near.join(", ")) })
+            })?;
+            let site = crate::site::read(src).ok_or_else(|| format!("`{}` is a `{}` source, not a website: pages and notes are for `kind: website`", connection, src.kind))?;
+            let text = ws.read(&src.file)?;
+            if op == "add_site_page" {
+                let page = field(body, "page").to_string();
+                let pattern = field(body, "pattern").to_string();
+                if let Some(why) = crate::site::page_refusal(&page, &pattern) {
+                    return Err(why);
+                }
+                let was = site.page(&page).map(|p| p.pattern.clone());
+                if was.as_deref() == Some(pattern.as_str()) {
+                    return Err(format!("`{}` already has the page `{}` with that pattern", connection, page));
+                }
+                let out = edit_item(&text, &src.file, "sources", "connection", &connection, |m| {
+                    let mut pages = match m.get(key("pages")) {
+                        Some(Yaml::Mapping(p)) => p.clone(),
+                        None | Some(Yaml::Null) => Mapping::new(),
+                        Some(_) => return Err(format!("`{}`'s `pages` is not a map of page name to pattern; fix it in the file first", connection)),
+                    };
+                    pages.insert(key(&page), Yaml::String(pattern.clone()));
+                    insert_after(m, "account", "pages", Yaml::Mapping(pages));
+                    Ok(())
+                })?;
+                let summary = if was.is_some() { format!("changed the page {} of {}", page, connection) } else { format!("added the page {} to {}", page, connection) };
+                Ok(Patch { file: src.file.clone(), text: out, kind: "source".into(), name: connection.clone(), summary })
+            } else {
+                let note = field(body, "note").to_string();
+                if let Some(why) = crate::site::note_refusal(&note) {
+                    return Err(why);
+                }
+                if site.notes.iter().any(|n| n.eq_ignore_ascii_case(&note)) {
+                    return Err(format!("`{}` already has that note", connection));
+                }
+                let out = edit_item(&text, &src.file, "sources", "connection", &connection, |m| {
+                    let mut notes = match m.get(key("notes")) {
+                        Some(Yaml::Sequence(n)) => n.clone(),
+                        None | Some(Yaml::Null) => Vec::new(),
+                        Some(_) => return Err(format!("`{}`'s `notes` is not a list; fix it in the file first", connection)),
+                    };
+                    notes.push(Yaml::String(note.clone()));
+                    insert_after(m, "pages", "notes", Yaml::Sequence(notes));
+                    Ok(())
+                })?;
+                Ok(Patch { file: src.file.clone(), text: out, kind: "source".into(), name: connection.clone(), summary: format!("added a note to {}", connection) })
+            }
         }
         "remove_skip" => {
             // the action's check runs the rule again

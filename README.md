@@ -1680,6 +1680,7 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 | W141 | A function's argument names a `{{placeholder}}` that is not one of its inputs (or a field that input's entity has), or its `auth:` is not session_only, api_key, oauth or none |
 | E036–E038 | Kept for format 5 (Lorefile 1.0): a preview this copy doesn't have, a preview's key while the preview is off, `extra:` holding what it can't. No 0.x release gives them |
 | W153–W157 | Kept for format 5 (Lorefile 1.0): a preview is on, a preview is on and unused, an `extra:` key spelled like a real one, a check answers differently since a version, an older format read and not saved. No 0.x release gives them |
+| W158 | A website source (`kind: website`) that is not shaped right: no `url` or one that is not an http(s) address, `pages` that is not a map of name to pattern or a pattern with regex characters, a binding whose `table:` names no page, `notes` that is not a list of one-line texts, or an `account` with an `@` in it (an account is the name the site shows, not a login) |
 | W165 | A key Lorefile doesn't read where format 4 keeps it instead of refusing it: beside `divide_by` in a conversion (`{ divide_by: 100, roundd: 2 }`), or in a param (`vlaues:`, which leaves the param with no allowed list). The key does nothing; format 5 refuses it |
 | W138 | Declared only: a source of a kind Lorefile doesn't know, or a placeholder (`TODO`, `TBD`, `FIXME`, `XXX`, `placeholder`) in a source's kind, a binding's table or tool, or a function's tool, server or url |
 

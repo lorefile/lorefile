@@ -2812,7 +2812,9 @@ impl Ontology {
                     used.truncate(12);
                     used.push(format!("and {} more", more));
                 }
-                md.push_str(&format!("- **{}** ({}): {}\n", s.connection, s.kind, if used.is_empty() { truncate(&s.description, 100) } else { used.join(", ") }));
+                // a website says which account and how many pages (0.3.6, #10); every other source as it was
+                let site = crate::site::read(s).map(|site| crate::site::summary_tail(&site)).unwrap_or_default();
+                md.push_str(&format!("- **{}** ({}): {}{}\n", s.connection, s.kind, if used.is_empty() { truncate(&s.description, 100) } else { used.join(", ") }, site));
             }
             parts[SOURCES] = (md.len() - start, sources.len().min(caps[SOURCES]));
             if sources.len() > caps[SOURCES] {

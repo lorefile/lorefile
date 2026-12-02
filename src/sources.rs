@@ -98,7 +98,13 @@ pub const HIDDEN: &str = "(not shown: it could be a secret; name an environment 
 /// The settings with every value that could be a secret replaced by `HIDDEN`: what `where_is` and
 /// the SQL `sources` table give an agent, so it can write its query (`database`, `schema`).
 pub fn safe_config(s: &SourceDef) -> Map<String, Json> {
-    s.config.iter().map(|(k, v)| (k.clone(), if could_be_secret(k, v).is_some() { json!(HIDDEN) } else { serde_json::to_value(v).unwrap_or(Json::Null) })).collect()
+    s.config.iter().map(|(k, v)| (k.clone(), if could_be_secret(k, v).is_some() || website_secret(s, k) { json!(HIDDEN) } else { serde_json::to_value(v).unwrap_or(Json::Null) })).collect()
+}
+
+/// A website source's setting named like a session (`cookie`, `session_id`, `otp` …), or its notes
+/// when one looks like it holds a secret (0.3.6, #10): never shown, and said by `site::secret_problems`.
+fn website_secret(s: &SourceDef, k: &str) -> bool {
+    crate::site::is_website(s) && (crate::site::is_session_setting(k) || (k == "notes" && crate::site::read(s).is_some_and(|site| site.notes_hidden)))
 }
 
 /// A `server` or `path` as Lorefile shows it: a password in it (`postgres://app:s3cret@db/prod`,
@@ -481,6 +487,10 @@ pub fn describe(ont: &Ontology, s: &SourceDef) -> Json {
     j["reviewed"] = reviewed(ont, &h);
     j["holds_words"] = json!(holds_words(&h));
     j["holds"] = json!(h);
+    // a website (0.3.6, #10): its address, the account, each page and what is bound to it, the notes
+    if let Some(site) = crate::site::read(s) {
+        j["site"] = crate::site::describe_block(ont, &site);
+    }
     j
 }
 
@@ -629,6 +639,10 @@ pub fn warnings(ont: &Ontology) -> Vec<(&'static str, String, String, String)> {
             }
         }
         for (k, v) in &s.config {
+            // a website source's session-named settings and notes are said once, by `site::secret_problems`
+            if crate::site::is_website(s) && (k == "notes" || crate::site::is_session_setting(k)) {
+                continue;
+            }
             if let Some(why) = could_be_secret(k, v) {
                 w("W130", format!("source `{}`: the setting `{}` {}. Lorefile never shows it; name an environment variable (`${{{}}}`) and keep the secret with your agents' own tools", s.connection, k, why, format!("{}_{}", s.connection, k).to_ascii_uppercase()));
             }

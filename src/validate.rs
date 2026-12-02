@@ -428,6 +428,13 @@ pub fn validate(ont: &Ontology) -> Report {
     for (code, file, conn, msg) in crate::sources::warnings(ont) {
         r.warn_on(code, &file, ("source", &conn), msg);
     }
+    // a website source (0.3.6, #10): not shaped right (W158), or a setting or note that could hold a session (W130)
+    for (file, conn, msg) in crate::site::problems(ont) {
+        r.warn_on("W158", &file, ("source", &conn), msg);
+    }
+    for (file, conn, msg) in crate::site::secret_problems(ont) {
+        r.warn_on("W130", &file, ("source", &conn), msg);
+    }
     // W138: unknown source kinds and placeholder names: declared only (B3f, item 12)
     for (file, (kind, name), msg) in crate::sources::placeholders(ont) {
         r.warn_on("W138", &file, (kind, &name), msg);
