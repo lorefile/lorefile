@@ -374,9 +374,19 @@ fn a_space_inside_another_repository_is_left_uncommitted_as_before() {
 // Login: one token, kept as a cookie by the page, sent as a bearer header by clients
 // ---------------------------------------------------------------------------
 
+/// The agent token the tests give with --agent-token (0.3.6).
+const AGENT: &str = "test-agent-token-0123456789abcdefghZ";
 const TOKEN: &str = "test-token-0123456789abcdef";
 
 /// `Set-Cookie: lorefile-<port>=<value>; …` → `lorefile-<port>=<value>`, ready to send back.
+/// A person signing in on the page with the login token: the cookie the server sets (0.3.6: a value
+/// derived from the token, never the token itself).
+fn page_cookie(port: u16) -> String {
+    let (status, head, body) = http_raw(port, "POST", "/api/login", &[JSON], &serde_json::json!({ "token": TOKEN }).to_string());
+    assert_eq!(status, 200, "{}", body);
+    cookie_from(&head)
+}
+
 fn cookie_from(head: &str) -> String {
     let line = head.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).unwrap_or_else(|| panic!("no Set-Cookie in:\n{}", head));
     line.split_once(':').unwrap().1.trim().split(';').next().unwrap().trim().to_string()
@@ -394,7 +404,7 @@ fn without_the_token_the_api_says_401_and_the_page_asks_for_it() {
     let (status, head, body) = http(srv.port, "GET", "/", &[], "");
     assert_eq!(status, 401);
     assert!(head.contains("text/html"), "{}", head);
-    assert!(body.contains("Paste the token printed in the terminal") && body.contains("LOREFILE_TOKEN"), "the login screen: {}", body);
+    assert!(body.contains("Paste the login token printed in the terminal") && body.contains("LOREFILE_TOKEN"), "the login screen: {}", body);
     assert!(!body.contains("renderSettings"), "the app itself waits until the token is given");
     // a wrong token is the same as none
     let (status, _, _) = http(srv.port, "GET", "/api/summary", &[("Authorization", "Bearer test-token-0123456789abcdeX")], "");
@@ -426,7 +436,13 @@ fn the_bearer_header_and_the_login_cookie_both_open_it() {
     let set = head.to_lowercase();
     assert!(set.contains("httponly") && set.contains("samesite=strict") && set.contains("path=/"), "{}", head);
     let cookie = cookie_from(&head);
-    assert_eq!(cookie, format!("lorefile-{}={}", srv.port, TOKEN), "one cookie name per port");
+    // one cookie name per port, and its value is derived from the token, never the token (0.3.6)
+    assert!(cookie.starts_with(&format!("lorefile-{}=", srv.port)) && !cookie.contains(TOKEN), "{}", cookie);
+    let value = cookie.split_once('=').unwrap().1.to_string();
+    let (status, _, _) = http(srv.port, "GET", "/api/summary", &[("Authorization", &format!("Bearer {}", value))], "");
+    assert_eq!(status, 401, "the cookie's value works as no bearer");
+    let (status, _, _) = http(srv.port, "GET", "/api/summary", &[("Cookie", &format!("lorefile-{}={}", srv.port, TOKEN))], "");
+    assert_eq!(status, 401, "the token itself is not the cookie");
     let (status, _, body) = http(srv.port, "GET", "/api/summary", &[("Cookie", &cookie)], "");
     assert_eq!(status, 200, "{}", body);
     let (status, _, body) = http(srv.port, "GET", "/", &[("Cookie", &format!("other=1; {}", cookie))], "");
@@ -456,8 +472,8 @@ fn the_bearer_header_and_the_login_cookie_both_open_it() {
 
 #[test]
 fn the_token_comes_only_from_an_explicit_reveal_with_the_page_header() {
-    let srv = start_with(7401, &["--no-examples", "--token", TOKEN]);
-    let cookie = format!("lorefile-{}={}", srv.port, TOKEN);
+    let srv = start_with(7401, &["--no-examples", "--token", TOKEN, "--agent-token", AGENT]);
+    let cookie = page_cookie(srv.port);
     let origin = format!("http://127.0.0.1:{}", srv.port);
     // GET /api/auth says whether this browser is signed in, never the token
     let (_, _, body) = http(srv.port, "GET", "/api/auth", &[("Cookie", &cookie)], "");
@@ -473,9 +489,11 @@ fn the_token_comes_only_from_an_explicit_reveal_with_the_page_header() {
     assert!(status == 403 && !body.contains(TOKEN), "another site: {} {}", status, body);
     let (status, head, body) = http(srv.port, "POST", "/api/auth/reveal", &[JSON, ("X-Lorefile", "page"), ("Cookie", &cookie), ("Origin", &origin)], "{}");
     assert_eq!(status, 200, "{}", body);
-    assert_eq!(j(&body)["token"], TOKEN, "the person pressed Show the token: {}", body);
+    // the agent token (0.3.6): what a person gives an agent; the login token is never handed out
+    assert_eq!(j(&body)["token"], AGENT, "the person pressed Show the agent token: {}", body);
+    assert!(!body.contains(TOKEN), "{}", body);
     assert!(head.contains("cache-control: no-store"), "{}", head);
-    // the page asks for it only from the Show the token button
+    // the page asks for it only from the Show the agent token button
     let page = include_str!("../src/ui/index.html");
     assert!(!page.contains("AUTH.token") && page.matches("/api/auth/reveal").count() == 1, "one caller: showToken()");
     // with --no-auth there is no token to give
@@ -490,7 +508,7 @@ fn the_token_comes_only_from_an_explicit_reveal_with_the_page_header() {
 fn signed_in_writes_still_need_the_page_header_and_a_matching_origin() {
     let srv = start_with(7105, &["--no-examples", "--token", TOKEN]);
     let bearer = format!("Bearer {}", TOKEN);
-    let cookie = format!("lorefile-{}={}", srv.port, TOKEN);
+    let cookie = page_cookie(srv.port);
     let origin = format!("http://127.0.0.1:{}", srv.port);
     let edit = r#"{"op":"set_type_description","type":"Supplier","text":"A company we buy from."}"#;
     let (status, _, _) = http(srv.port, "POST", "/api/patch", &[JSON, PAGE, ("Origin", &origin)], edit);
@@ -575,7 +593,7 @@ fn with_no_login_only_this_machines_names_and_allowed_hosts_reach_it() {
 fn start_printing(port: u16, dir: &Path, env: &[(&str, &str)]) -> (Child, Vec<String>) {
     use std::io::BufRead;
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_lorefile"));
-    cmd.args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--no-examples"]).env_remove("LOREFILE_TOKEN");
+    cmd.args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--no-examples"]).env_remove("LOREFILE_TOKEN").env_remove("LOREFILE_AGENT_TOKEN");
     for (k, v) in env { cmd.env(k, v); }
     let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let err = child.stderr.take().unwrap();
@@ -609,8 +627,12 @@ fn the_first_run_makes_a_token_saves_it_and_prints_the_link_and_the_mcp_command(
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(dir.join(".lorefile/auth.toml")).unwrap().permissions().mode() & 0o777, 0o600, "only this user can read it");
     }
-    assert!(text.contains(&format!("http://127.0.0.1:{}/?token={}", port, token)) && text.contains("first run: token saved to"), "{}", text);
-    assert!(text.contains(&format!("claude mcp add --transport http lorefile http://127.0.0.1:{}/mcp --header \"Authorization: Bearer {}\"", port, token)), "{}", text);
+    assert!(text.contains(&format!("http://127.0.0.1:{}/?token={}", port, token)) && text.contains("first run: login token saved to"), "{}", text);
+    // 0.3.6: agents connect with their own token, saved beside the login token; the two differ
+    let agent = saved.lines().find(|l| l.starts_with("agent_token")).unwrap().split('"').nth(1).unwrap().to_string();
+    assert!(agent.len() == 43 && agent != token, "{}", saved);
+    assert!(text.contains(&format!("claude mcp add --transport http lorefile http://127.0.0.1:{}/mcp --header \"Authorization: Bearer {}\"", port, agent)), "{}", text);
+    assert!(!text.contains(&format!("Bearer {}", token)), "the login token is never offered to agents: {}", text);
     let (status, _, _) = http(port, "GET", "/api/summary", &[("Authorization", &format!("Bearer {}", token))], "");
     assert_eq!(status, 200);
     drop(srv); // removes the folder: copy it again and keep the token file this time
@@ -630,7 +652,7 @@ fn the_first_run_makes_a_token_saves_it_and_prints_the_link_and_the_mcp_command(
     let (child, lines) = start_printing(port, &dir, &[("LOREFILE_TOKEN", "from-the-environment-0123")]);
     let srv = Server { child, port, dir };
     let text = lines.join("\n");
-    assert!(text.contains("sign in with the token in LOREFILE_TOKEN") && !text.contains("from-the-environment"), "the operator's token is not echoed: {}", text);
+    assert!(text.contains("sign in with the login token in LOREFILE_TOKEN") && !text.contains("from-the-environment"), "the operator's token is not echoed: {}", text);
     assert_eq!(http(port, "GET", "/api/summary", &[("Authorization", "Bearer from-the-environment-0123")], "").0, 200);
     assert_eq!(http(port, "GET", "/api/summary", &[("Authorization", &format!("Bearer {}", token))], "").0, 401, "the file's token is not used then");
     drop(srv);

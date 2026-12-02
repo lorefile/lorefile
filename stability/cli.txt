@@ -73,6 +73,7 @@ lorefile search                              command
 lorefile search --limit                      a value
 lorefile search <query>                      a value, repeatable
 lorefile serve                               command
+lorefile serve --agent-token                 a value
 lorefile serve --allow-edit                  flag
 lorefile serve --allow-host                  a value, repeatable
 lorefile serve --commit-edits                flag

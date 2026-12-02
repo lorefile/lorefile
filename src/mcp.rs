@@ -1959,7 +1959,7 @@ pub struct Hub<'r> {
     /// The address the page answers on (HTTP only), for links to a space's Agents screen.
     pub link_base: Option<String>,
     /// The name the agent gave when it connected (`initialize`'s `clientInfo.name`): "Claude Code".
-    /// A caller on the login token is then `agent via MCP (Claude Code)` in proposals and history.
+    /// A caller on the agent token is then `agent via MCP (Claude Code)` in proposals and history.
     pub client: Option<String>,
 }
 
@@ -1971,7 +1971,7 @@ pub fn client_name(params: &Json) -> Option<String> {
     ok.then(|| n.to_string())
 }
 
-/// `agent via MCP (Claude Code)`: the login token's agent, named by what it said it is.
+/// `agent via MCP (Claude Code)`: the agent token's agent, named by what it said it is.
 pub fn named_via(client: &str) -> String {
     format!("{} ({})", VIA, client)
 }
@@ -2149,7 +2149,7 @@ impl Hub<'_> {
 
         match method {
             "initialize" => {
-                // an agent on the login token is named by what it says it is; a connection keeps its name
+                // an agent on the agent token is named by what it says it is; a connection keeps its name
                 if let Some(c) = client_name(&params) {
                     if self.via == VIA {
                         self.via = named_via(&c);

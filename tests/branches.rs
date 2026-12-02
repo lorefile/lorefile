@@ -434,15 +434,17 @@ fn a_page_write_with_no_name_is_refused_and_a_script_write_still_works() {
 }
 
 #[test]
-fn agents_on_the_login_token_are_named_by_the_name_they_give_when_they_connect() {
+fn agents_on_the_agent_token_are_named_by_the_name_they_give_when_they_connect() {
     let s = scratch("client");
     let root = s.join("spaces");
     let dir = root.join("branda");
     starter(&dir);
     let token = "branches-test-token-0123456789-abcdefghij";
-    let srv = serve(&root, 7856, &["--token", token], &[]);
+    // agents connect with their own token since 0.3.6; the login token is the page's
+    let agent = "branches-test-agent-0123456789-abcdefghij";
+    let srv = serve(&root, 7856, &["--token", token, "--agent-token", agent], &[]);
     let port = srv.port;
-    let bearer = format!("Bearer {}", token);
+    let bearer = format!("Bearer {}", agent);
     let (status, r, head) = http(port, "POST", "/mcp", &[("Authorization", &bearer)], Some(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "Claude Code", "version": "2" } } })));
     assert_eq!(status, 200, "{}", r);
     assert!(r["result"]["instructions"].as_str().unwrap().contains("You always read `main`"), "the server instructions say agents read main");

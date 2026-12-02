@@ -1,6 +1,7 @@
 //! The 0.3.6 release review's fixes (PR lorefile/lorefile#21, the three reviews of 4c8c014), end to
-//! end: what only a person may change waits for a person on every route (M2), a page write never
-//! takes the agents' bearer token (M5), and the rest of the list, each with the reviewers' case.
+//! end: what only a person may change waits for a person on every route (M2), an agent can propose
+//! but never accept (M5: two tokens, and a page cookie no agent holds), and the rest of the list,
+//! each with the reviewers' case.
 
 #[path = "support/agent.rs"]
 mod agent;
@@ -15,6 +16,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const TOKEN: &str = "fixes-036-token-0123456789-abcdefghijklmnop";
+/// The agent token (M5): what agents send to `/mcp`. It never signs in to the page.
+const AGENT: &str = "fixes-036-agent-0123456789-abcdefghijklmnop";
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -81,11 +84,15 @@ impl Drop for Server {
     }
 }
 
+/// `serve`; with `--token`, agents get their own token too (`--agent-token AGENT`).
 fn serve(dir: &Path, port: u16, extra: &[&str]) -> Server {
+    let agent: &[&str] = if extra.contains(&"--token") { &["--agent-token", AGENT] } else { &[] };
     let child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
         .args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--no-examples"])
         .args(extra)
+        .args(agent)
         .env_remove("LOREFILE_TOKEN")
+        .env_remove("LOREFILE_AGENT_TOKEN")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -134,9 +141,45 @@ fn dechunk(body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A tool call over HTTP `/mcp` with the login token: the tool's answer text, and whether it was an error.
+/// One raw request, for the tests that need the reply's headers: (status, head, body).
+fn raw(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String, String) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let mut req = format!("{} {} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n", method, path, body.len());
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("Host")) {
+        req.push_str(&format!("Host: 127.0.0.1:{}\r\n", port));
+    }
+    for (k, v) in headers {
+        req.push_str(&format!("{}: {}\r\n", k, v));
+    }
+    req.push_str("\r\n");
+    req.push_str(body);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut bytes = Vec::new();
+    let _ = s.read_to_end(&mut bytes);
+    let at = bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4).unwrap_or(bytes.len());
+    let head = String::from_utf8_lossy(&bytes[..at]).to_string();
+    let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    (status, head.clone(), String::from_utf8_lossy(&bytes[at..]).into_owned())
+}
+
+/// A header of a raw reply, the name matched without case.
+fn header_of(head: &str, name: &str) -> Option<String> {
+    head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+    })
+}
+
+/// The page's sign-in with `token`: its status and the cookie it sets (`name=value`), if any.
+fn sign_in(port: u16, token: &str) -> (u16, Option<String>) {
+    let (status, head, _) = raw(port, "POST", "/api/login", &[("Content-Type", "application/json")], &json!({ "token": token }).to_string());
+    (status, header_of(&head, "Set-Cookie").map(|c| c.split(';').next().unwrap().trim().to_string()))
+}
+
+/// A tool call over HTTP `/mcp` with the agent token: the tool's answer text, and whether it was an error.
 fn mcp_tool(port: u16, name: &str, args: Json) -> (String, bool) {
-    let bearer = format!("Bearer {}", TOKEN);
+    let bearer = format!("Bearer {}", AGENT);
     let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
     let (status, r) = http(port, "POST", "/mcp", &[("Authorization", &bearer), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
     assert_eq!(status, 200, "{}", r);
@@ -198,35 +241,110 @@ fn m2_and_over_http_mcp() {
     assert_eq!(json_of(&text)["written"], true, "{}", text);
 }
 
-// ---------------- M5: a page write never takes the agents' bearer token ----------------
+// ---------------- M5: an agent can propose, never accept (two tokens, 0.3.6) ----------------
 
 #[test]
-fn m5_an_agent_with_the_token_cannot_accept_its_own_proposal() {
+fn m5_an_agent_with_its_token_proposes_and_cannot_accept_in_any_way() {
     let d = shop("m5");
-    let _srv = serve(&d, 7665, &["--token", TOKEN, "--allow-edit", "--no-commit-edits"]);
-    // the agent proposes over /mcp; it waits for a person
-    let (text, _) = mcp_tool(7665, "propose_patch", json!({ "op": "set_approval", "action": "publish_post", "requires_approval_from": "Nobody in particular", "reason": "r" }));
+    let port = 7665;
+    let srv = serve(&d, port, &["--token", TOKEN, "--allow-edit", "--no-commit-edits"]);
+    // the agent token proposes over /mcp; this change waits for a person
+    let (text, _) = mcp_tool(port, "propose_patch", json!({ "op": "set_approval", "action": "publish_post", "requires_approval_from": "Nobody in particular", "reason": "r" }));
     let id = json_of(&text)["queued"].as_str().unwrap_or_else(|| panic!("{}", text)).to_string();
-    // and then tries the page's Accept with the same token: refused, nothing written
-    let bearer = format!("Bearer {}", TOKEN);
     let body = json!({ "id": id, "by": "Sam" }).to_string();
-    let (status, r) = http(7665, "POST", "/api/proposals/accept", &[("Authorization", &bearer), ("Content-Type", "application/json"), ("X-Lorefile", "write"), ("X-Lorefile-Me", "Sam")], &body);
-    assert_eq!(status, 403, "{}", r);
-    assert!(r["error"].as_str().unwrap_or("").contains("never a bearer token"), "{}", r);
-    assert!(fs::read_to_string(d.join("actions/publish.yaml")).unwrap().contains("requires_approval_from: Editor"));
-    // every other page write too
-    for (path, b) in [("/api/patch", json!({ "op": "set_type_description", "type": "Post", "text": "x" })), ("/api/trust", json!({ "kind": "binding", "name": "Post", "action": "accept" })), ("/api/proposals/dismiss", json!({ "id": id }))] {
-        let (status, r) = http(7665, "POST", path, &[("Authorization", &bearer), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &b.to_string());
-        assert_eq!(status, 403, "{}: {}", path, r);
+    let unchanged = || assert!(fs::read_to_string(d.join("actions/publish.yaml")).unwrap().contains("requires_approval_from: Editor"), "nothing was accepted");
+
+    // the agent token can't accept as a bearer (nor can the login token sent that way)
+    for token in [AGENT, TOKEN] {
+        let bearer = format!("Bearer {}", token);
+        let (status, r) = http(port, "POST", "/api/proposals/accept", &[("Authorization", &bearer), ("Content-Type", "application/json"), ("X-Lorefile", "write"), ("X-Lorefile-Me", "Sam")], &body);
+        assert_eq!(status, 403, "{}", r);
+        assert!(r["error"].as_str().unwrap_or("").contains("never a bearer token"), "{}", r);
+        // nor any other page write
+        for (path, b) in [("/api/patch", json!({ "op": "set_type_description", "type": "Post", "text": "x" })), ("/api/trust", json!({ "kind": "binding", "name": "Post", "action": "accept" })), ("/api/proposals/dismiss", json!({ "id": id }))] {
+            let (status, r) = http(port, "POST", path, &[("Authorization", &bearer), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &b.to_string());
+            assert_eq!(status, 403, "{}: {}", path, r);
+        }
     }
-    // a person signed in on the page accepts it
-    let cookie = format!("lorefile-7665={}", TOKEN);
-    let (status, r) = http(7665, "POST", "/api/proposals/accept", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &body);
+    unchanged();
+    // not as the cookie: neither token is the cookie (the agent token's, nor the login token's, the old
+    // case at this test's line 219, which a person could accept with until 0.3.6)
+    for token in [AGENT, TOKEN] {
+        let cookie = format!("lorefile-{}={}", port, token);
+        let (status, r) = http(port, "POST", "/api/proposals/accept", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &body);
+        assert_eq!(status, 401, "{} as the cookie: {}", if token == AGENT { "the agent token" } else { "the login token" }, r);
+    }
+    unchanged();
+    // not through the sign-in: the box and the ?token= link refuse the agent token, and set no cookie
+    let (status, cookie) = sign_in(port, AGENT);
+    assert_eq!((status, cookie), (401, None));
+    let (status, head, page) = raw(port, "GET", &format!("/?token={}", AGENT), &[], "");
+    assert_eq!(status, 401, "{}", head);
+    assert!(header_of(&head, "Set-Cookie").is_none() && page.contains("That is the agent token") && !page.contains(AGENT), "{}", head);
+    let (status, head, page) = raw(port, "POST", "/api/login", &[("Content-Type", "application/x-www-form-urlencoded")], &format!("token={}&next=%2F", AGENT));
+    assert_eq!(status, 401, "{}", head);
+    assert!(header_of(&head, "Set-Cookie").is_none() && page.contains("That is the agent token"), "{}", page);
+
+    // the login token is refused on /mcp, with what to do, echoing neither token
+    let login = format!("Bearer {}", TOKEN);
+    let (status, _, r) = raw(port, "POST", "/mcp", &[("Authorization", &login), ("Content-Type", "application/json")], &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string());
+    assert_eq!(status, 401, "{}", r);
+    assert!(r.contains("agent token") && r.contains("auth.toml") && r.contains("LOREFILE_AGENT_TOKEN") && !r.contains(TOKEN) && !r.contains(AGENT), "{}", r);
+
+    // a person who signs in with the login token gets a cookie: made from the token, never either
+    // token, never a bearer, and never a way into /mcp
+    let (status, cookie) = sign_in(port, TOKEN);
+    let cookie = cookie.unwrap_or_else(|| panic!("no cookie ({})", status));
+    let value = cookie.split_once('=').unwrap().1.to_string();
+    assert!(value != TOKEN && value != AGENT && !value.contains(TOKEN) && !value.contains(AGENT), "{}", cookie);
+    let as_bearer = format!("Bearer {}", value);
+    assert_eq!(http(port, "GET", "/api/summary", &[("Authorization", &as_bearer)], "").0, 401, "the cookie's value is no bearer");
+    assert_eq!(raw(port, "POST", "/mcp", &[("Authorization", &as_bearer), ("Content-Type", "application/json")], "{}").0, 401);
+    assert_eq!(raw(port, "POST", "/mcp", &[("Cookie", &cookie), ("Content-Type", "application/json")], "{}").0, 401);
+    // and that cookie accepts
+    let (status, r) = http(port, "POST", "/api/proposals/accept", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &body);
     assert_eq!(status, 200, "{}", r);
     assert!(fs::read_to_string(d.join("actions/publish.yaml")).unwrap().contains("requires_approval_from: Nobody in particular"));
-    // and reads with the token still work
-    let (status, _) = http(7665, "GET", "/api/summary", &[("Authorization", &bearer)], "");
-    assert_eq!(status, 200);
+    // reads with the agent token still work
+    let agent = format!("Bearer {}", AGENT);
+    assert_eq!(http(port, "GET", "/api/summary", &[("Authorization", &agent)], "").0, 200);
+
+    // /oauth/authorize: only a person signed in on the page approves. Not with no sign-in, not the
+    // agent token as a bearer, not the login token typed into the form; the signed-in browser does.
+    let tunnel = [("Host", "m5.example"), ("X-Forwarded-Proto", "https")];
+    let with = |more: &[(&'static str, &str)]| -> Vec<(&'static str, String)> { tunnel.iter().chain(more.iter()).map(|(k, v)| (*k, v.to_string())).collect() };
+    let send = |method: &str, path: &str, h: Vec<(&'static str, String)>, body: &str| {
+        let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        raw(port, method, path, &h, body)
+    };
+    let loopback = "http://127.0.0.1:33418/callback";
+    let (status, _, reg) = send("POST", "/oauth/register", with(&[("Content-Type", "application/json")]), &json!({ "client_name": "Agent", "redirect_uris": [loopback], "token_endpoint_auth_method": "none" }).to_string());
+    assert_eq!(status, 201, "{}", reg);
+    let client = serde_json::from_str::<Json>(&reg).unwrap()["client_id"].as_str().unwrap().to_string();
+    let q = format!("/oauth/authorize?response_type=code&client_id={}&redirect_uri=http%3A%2F%2F127.0.0.1%3A33418%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=s&scope=lorefile%3Aread&resource=https%3A%2F%2Fm5.example%2Fmcp", client);
+    let (status, _, page) = send("GET", &q, with(&[]), "");
+    assert_eq!(status, 200, "{}", page);
+    let request = page.split("name=\"request\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let form = |extra: &str| format!("request={}&decision=allow{}", request, extra);
+    let typed = format!("&token={}", TOKEN);
+    let agent_cookie = format!("lorefile-{}={}", port, AGENT);
+    let o = "https://m5.example";
+    for (what, h, extra) in [
+        ("no sign-in", vec![("Origin", o)], ""),
+        ("the agent token as a bearer", vec![("Origin", o), ("Authorization", agent.as_str())], ""),
+        ("the login token typed into the form", vec![("Origin", o)], typed.as_str()),
+        ("the agent token as the cookie", vec![("Origin", o), ("Cookie", agent_cookie.as_str())], ""),
+    ] {
+        let mut h = h;
+        h.push(("Content-Type", "application/x-www-form-urlencoded"));
+        let (status, head, page) = send("POST", "/oauth/authorize", with(&h), &form(extra));
+        assert_eq!(status, 401, "{}: {}", what, page);
+        assert!(header_of(&head, "Location").is_none() && page.contains("Only a person signed in to Lorefile in this browser"), "{}: {}", what, page);
+    }
+    let (status, head, page) = send("POST", "/oauth/authorize", with(&[("Origin", o), ("Cookie", cookie.as_str()), ("Content-Type", "application/x-www-form-urlencoded")]), &form(""));
+    assert_eq!(status, 302, "the signed-in browser approves: {}", page);
+    assert!(header_of(&head, "Location").unwrap().starts_with(loopback));
+    drop(srv);
 }
 
 // ---------------- M1: a website source's secrets are never shown ----------------
