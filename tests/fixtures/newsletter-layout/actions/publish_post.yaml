@@ -1,0 +1,6 @@
+action: publish_post
+description: Publish a post.
+inputs:
+  draft: Draft
+# no approver yet
+tags: [web]

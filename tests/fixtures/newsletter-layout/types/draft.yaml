@@ -1,0 +1,6 @@
+# the draft
+type: Draft
+description: A newsletter being written.   # short on purpose
+properties:
+  draft_id:  { type: string, key: true }   # key
+  list_size: integer

@@ -502,8 +502,10 @@ fn signed_in_writes_still_need_the_page_header_and_a_matching_origin() {
     let (status, _, body) = http(srv.port, "POST", "/api/patch", &[JSON, PAGE, ("Cookie", &cookie), ("Origin", &origin)], edit);
     assert_eq!(status, 200, "the page, signed in: {}", body);
     assert_eq!(j(&body)["written"], true, "{}", body);
+    // the token is the agents' (MCP): a page write with it is refused, so an agent can't accept its own proposal (0.3.6)
     let (status, _, body) = http(srv.port, "POST", "/api/patch", &[JSON, PAGE, ("Authorization", &bearer)], r#"{"op":"set_type_description","type":"Part","text":"Something we buy."}"#);
-    assert_eq!(status, 200, "a script with the token and the header: {}", body);
+    assert_eq!(status, 403, "a script with the token and the header: {}", body);
+    assert!(body.contains("never a bearer token"), "{}", body);
 }
 
 #[test]

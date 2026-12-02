@@ -1,0 +1,12 @@
+# two actions in one file
+actions:
+  - action: archive_draft
+    description: Archive it.
+    inputs: { draft: Draft }
+    requires_approval_from: Editor   # one
+  - action: delete_draft
+    description: Delete it.
+    inputs: { draft: Draft }
+    requires_approval_from: >
+      Editor,
+      then Owner

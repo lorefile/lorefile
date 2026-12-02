@@ -1,0 +1,14 @@
+# who may send, and when
+action: send_newsletter
+
+description: >
+  Send the week's newsletter.
+  Twice a week at most.      
+
+inputs:
+  draft:   Draft     # the one being sent
+
+# the approver changed in March
+requires_approval_from:   "Editor"   # was: Owner
+side_effects: Mail goes out.   # cannot be undone
+tags: [ mail,   weekly ]
