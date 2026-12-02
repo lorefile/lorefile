@@ -1852,21 +1852,34 @@ impl<'a> Server<'a> {
         let f = |k: &str| op.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
         let ont = self.ont;
+        // every field the claim sets must say what the space already says (0.3.6 re-check, R5): a binding
+        // with a new column map, or a rule with a rationale the space's lacks, is a change, not known
+        let given = |k: &str| op.get(k).is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+        let same_text = |k: &str, have: &str| !given(k) || words(&f(k)) == words(have);
         match op["op"].as_str() {
             Some("add_constraint") => {
                 let severity = if f("severity").is_empty() { "warn".to_string() } else { f("severity").to_ascii_lowercase() };
-                if ont.constraints.values().any(|c| c.applies_to.eq_ignore_ascii_case(&f("applies_to")) && words(&c.rule) == words(&f("rule")) && c.severity.to_string() == severity) {
+                let known = ont.constraints.values().any(|c| {
+                    c.applies_to.eq_ignore_ascii_case(&f("applies_to")) && words(&c.rule) == words(&f("rule")) && c.severity.to_string() == severity
+                        && same_text("name", &c.name) && same_text("rationale", &c.rationale) && same_text("owner", &c.owner) && same_text("description", &c.description) && same_text("id", &c.id)
+                });
+                if known {
                     return true;
                 }
             }
             Some("set_source") => {
-                let same = ont.type_(&f("type")).and_then(|t| t.source.as_ref()).is_some_and(|b| b.connection == f("connection") && b.table.trim() == f("table") && b.tool.trim() == f("tool") && (f("key").is_empty() || b.key.trim() == f("key")));
+                let map_of = |k: &str| -> Json { op.get(k).filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({})) };
+                let same = ont.type_(&f("type")).and_then(|t| t.source.as_ref()).is_some_and(|b| {
+                    b.connection == f("connection") && b.table.trim() == f("table") && b.tool.trim() == f("tool") && (f("key").is_empty() || b.key.trim() == f("key"))
+                        && (!given("columns") || serde_json::to_value(&b.columns).ok() == Some(map_of("columns")))
+                        && (!given("params") || serde_json::to_value(&b.params).ok() == Some(map_of("params")))
+                });
                 if same {
                     return true;
                 }
             }
             Some("add_term") => {
-                if ont.glossary.iter().any(|g| g.term.trim().eq_ignore_ascii_case(&f("term")) && g.means.trim().eq_ignore_ascii_case(&f("means"))) {
+                if ont.glossary.iter().any(|g| g.term.trim().eq_ignore_ascii_case(&f("term")) && g.means.trim().eq_ignore_ascii_case(&f("means")) && same_text("description", &g.description)) {
                     return true;
                 }
             }

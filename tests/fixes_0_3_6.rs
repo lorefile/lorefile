@@ -420,6 +420,34 @@ fn s8_a_left_out_claim_never_reaches_mains_history_and_the_decision_names_who_ac
     // the decision names the person who accepted it; who the run was for stays the agent's word
     assert!(draft.contains("by: Priya"), "{}", draft);
     assert!(!draft.contains("by: Sam"), "{}", draft);
+    // re-check R2: `at` is the day of Accept; the run's own day is in the statement
+    assert!(!draft.contains("at: 2026-12-01") && !draft.contains("at: '2026-12-01'"), "{}", draft);
+    assert!(draft.contains("The run was on 2026-12-01."), "{}", draft);
+    // re-check R1: main's history has the person's own Accept, as any accepted proposal
+    let last = git(&["log", "-1", "--format=%an|%s", "main"]);
+    assert!(last.starts_with("Priya") && last.contains("|Accept: "), "{}", last);
+}
+
+#[test]
+fn r3_r4_a_run_accept_needs_a_name_and_notices_a_space_changed_since_the_screen() {
+    let (d, _srv, id) = newsletter_run("r3", 7670);
+    let (status, rv) = http(7670, "GET", &format!("/api/proposals/{}/review", id), &[], "");
+    assert_eq!(status, 200, "{}", rv);
+    let seen = rv["fingerprint"].as_str().unwrap_or("").to_string();
+    // R4: no name, no Accept; never the name the agent gave
+    let (status, r) = http(7670, "POST", "/api/proposals/accept", &[("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": id, "seen": seen }).to_string());
+    assert_eq!(status, 400, "{}", r);
+    assert!(r["error"].as_str().unwrap_or("").contains("Type your name"), "{}", r);
+    // R3: a hand edit after the screen was shown: review it again, with or without Leave out
+    let file = d.join("types/draft.yaml");
+    let edited = fs::read_to_string(&file).unwrap().replace("A newsletter being written.", "Written by hand after the review.");
+    fs::write(&file, &edited).unwrap();
+    let _ = http(7670, "POST", "/api/reload", &[("X-Lorefile", "write"), ("Content-Type", "application/json")], "{}");
+    for body in [json!({ "id": id, "by": "Priya", "seen": seen }), json!({ "id": id, "by": "Priya", "seen": seen, "leave_out": [2] })] {
+        let (status, r) = accept(7670, body.clone());
+        assert_eq!(status, 409, "{}: {}", body, r);
+    }
+    assert!(fs::read_to_string(&file).unwrap().contains("Written by hand after the review."), "the hand edit stays");
 }
 
 // ---------------- S9: already_known by meaning, and ids inside one call ----------------
@@ -440,7 +468,7 @@ fn s9_the_same_guardrail_binding_or_word_is_already_known_and_three_rules_get_th
     let known = json!({
         "run_name": "weekly", "run_at": "2026-12-01", "steps": steps,
         "claims": [
-            { "op": "add_constraint", "applies_to": "send_newsletter", "name": "Big lists need a yes", "rule": "draft.list_size  <=  500", "severity": "block", "rationale": "Same rule.", "evidence_step": 1 },
+            { "op": "add_constraint", "applies_to": "send_newsletter", "name": "Large lists need approval", "rule": "draft.list_size  <=  500", "severity": "block", "rationale": "Big sends go to the manager.", "evidence_step": 1 },
             { "op": "set_source", "type": "Draft", "connection": "mailer", "table": "drafts", "key": "draft_id", "evidence_step": 1 },
             { "op": "add_term", "term": "Issue", "means": "Draft", "evidence_step": 1 }
         ],
@@ -449,6 +477,15 @@ fn s9_the_same_guardrail_binding_or_word_is_already_known_and_three_rules_get_th
     let j = json_of(&a.tool("learn_run", known));
     assert_eq!(j["already_known"].as_array().map(|k| k.len()), Some(3), "{}", j);
     assert_eq!(j["saved"], false, "{}", j);
+    // every field the claim sets counts (re-check R5): a new column map on the same binding is a change
+    let columns = json!({
+        "run_name": "columns", "run_at": "2026-12-01", "steps": steps,
+        "claims": [{ "op": "set_source", "type": "Draft", "connection": "mailer", "table": "drafts", "key": "draft_id", "columns": { "list_size": "recipients" }, "evidence_step": 1 }],
+        "answers": { "by": "Sam", "confirmed": [] }
+    });
+    let j = json_of(&a.tool("learn_run", columns));
+    assert_eq!(j["already_known"].as_array().map(|k| k.len()), Some(0), "{}", j);
+    assert_eq!(j["claims"].as_array().map(|c| c.len()), Some(1), "{}", j);
     // three new rules on one action in one call: three ids, none refused
     let three = json!({
         "run_name": "limits", "run_at": "2026-12-01", "steps": steps,
