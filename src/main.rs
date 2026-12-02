@@ -704,7 +704,7 @@ fn main() -> Result<()> {
             }
         }
         // with neither flag, exactly as before; with one, the words MCP `summary` answers (0.3.6, #12)
-        Cmd::Summary { task, max_words } => match crate::task::summary(ont, &crate::task::Ask { area: None, task: task.as_deref().filter(|t| !t.trim().is_empty()), max_words }, crate::mcp::CEILING) {
+        Cmd::Summary { task, max_words } => match crate::task::summary(ont, &crate::task::Ask { area: None, task: task.as_deref(), max_words }, crate::mcp::CEILING) {
             None => print!("{}", ont.summary_markdown()),
             Some(Ok(text)) => print!("{}", text),
             Some(Err(why)) => bail!(why),
@@ -784,6 +784,15 @@ fn main() -> Result<()> {
         }
         Cmd::Instances { name, limit } => {
             let data = DataLayer::new(ont);
+            // rows that are never here (a person's file, a website) say where they are, as MCP `instances` does
+            if let Some(h) = data.user_file_hint(&name).or_else(|| data.website_hint(&name)) {
+                if cli.json {
+                    print_json(&json!({ "name": name, "readable_here": false, "hint": h }));
+                } else {
+                    println!("{}", h);
+                }
+                return Ok(());
+            }
             let rows = if ont.type_(&name).is_none() && !ont.relationship(&name).is_empty() { data.edges(&name)? } else { data.instances(&name)? };
             let total = rows.len();
             let mut shown: Vec<_> = rows.into_iter().take(limit).collect();

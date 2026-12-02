@@ -225,6 +225,31 @@ fn m5_an_agent_with_the_token_cannot_accept_its_own_proposal() {
     assert_eq!(status, 200);
 }
 
+// ---------------- M3: a space that said `kind: website` before 0.3.6 keeps its settings ----------------
+
+#[test]
+fn m3_a_space_written_for_0_3_5_keeps_every_setting_and_never_says_open_with_no_address() {
+    let d = fixture("website-0-3-5", "m3");
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["--json", "where", "PurchaseOrder", "--no-examples", "--dir"]).arg(&d).output().unwrap();
+    let j: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    let config = &j["config"];
+    assert_eq!(config["base_url"], "https://portal.example", "{}", j);
+    assert_eq!(config["region"], "eu", "{}", j);
+    assert_eq!(config["notes"], "Export lives under Reports. Use the EU tenant.", "{}", j);
+    // no address: no `open`, and never "Open  with"
+    assert!(j.get("open").is_none_or(|o| o.as_str().is_some_and(|s| !s.is_empty())), "{}", j);
+    let mut a = Agent::start(&d);
+    for (tool, args) in [("where_is", json!({ "type": "PurchaseOrder" })), ("describe", json!({ "name": "portal" })), ("summary", json!({})), ("instances", json!({ "type": "PurchaseOrder" }))] {
+        let (text, _) = a.call(tool, args);
+        assert!(!text.contains("Open  with") && !text.contains("Open with your"), "{}: {}", tool, text);
+    }
+    // where its settings don't fit the shape 0.3.6 reads, validate says so (W158), and nothing is refused
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["--json", "validate", "--no-examples", "--dir"]).arg(&d).output().unwrap();
+    let v: Json = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert!(v["diagnostics"].as_array().unwrap().iter().any(|x| x["code"] == "W158"), "{}", v);
+}
+
 // ---------------- S8: Leave out ----------------
 
 /// A newsletter space, its history on, served without a login, with a two-claim run waiting.

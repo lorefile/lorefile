@@ -140,24 +140,26 @@ fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &st
     // bytes first: a chunk boundary can split a UTF-8 character, and read_to_string would then drop the whole reply
     let mut bytes = Vec::new();
     let _ = s.read_to_end(&mut bytes);
-    let raw = String::from_utf8_lossy(&bytes).into_owned();
-    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let at = bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4).unwrap_or(bytes.len());
+    let head = String::from_utf8_lossy(&bytes[..at]).trim_end().to_string();
+    // a long answer (the tool list, over 32 KB since 0.3.6) comes chunked, as HTTP/1.1 allows; the
+    // chunks are joined as bytes first, so a chunk ending inside a character never breaks the text
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(&bytes[at..]) } else { bytes[at..].to_vec() };
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-    // a long answer (the tool list, over 32 KB since 0.3.6) comes chunked, as HTTP/1.1 allows
-    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(body) } else { body.to_string() };
-    Resp { status, head: head.to_string(), body }
+    Resp { status, head, body: String::from_utf8_lossy(&body).into_owned() }
 }
 
-/// A chunked body put back together, as tests/mcp_http.rs reads one.
-fn dechunk(body: &str) -> String {
-    let (mut out, mut rest) = (String::new(), body);
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+/// A chunked body put back together, as bytes.
+fn dechunk(body: &[u8]) -> Vec<u8> {
+    let (mut out, mut rest) = (Vec::new(), body);
+    while let Some(i) = rest.windows(2).position(|w| w == b"\r\n") {
+        let n = usize::from_str_radix(String::from_utf8_lossy(&rest[..i]).trim(), 16).unwrap_or(0);
+        let after = &rest[i + 2..];
         if n == 0 || after.len() < n {
             break;
         }
-        out.push_str(&after[..n]);
-        rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
+        out.extend_from_slice(&after[..n]);
+        rest = after[n..].strip_prefix(b"\r\n").unwrap_or(&after[n..]);
     }
     out
 }

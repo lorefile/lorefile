@@ -276,7 +276,7 @@ fn tool_list() -> Json {
             "inputSchema": { "type": "object", "properties": {
                 "area": { "type": "string", "description": "One area (or a top area and its sub-areas) in full, instead of the whole space" },
                 "task": { "type": "string", "description": "[experimental] What you are about to do, in a few words ('refund an order'): only what bears on it, matched word by word against names, also-called words, tags and descriptions, one hop out (an action's checks and approver, an entity's actions and rules), in at most 600 words unless `max_words` says. An action is never shown without its blocking guardrails, or their count and the call that lists them. A task that matches nothing says so and gives the short summary" },
-                "max_words": { "type": "integer", "minimum": 100, "description": "[experimental] At most this many words (100 or more), header and footer included; what does not fit is counted under `Left out:` with the calls for more. Alone, the whole space cut by importance" }
+                "max_words": { "type": "integer", "minimum": 100, "description": "[experimental] At most this many words (100 or more), header and footer included; what does not fit is counted under `Left out:` with the calls for more. Alone, a short summary of the whole space cut by importance: the counts, each action with its approver and how many blocking guardrails it has, the blocking guardrails, and the areas" }
             } }
         },
         {
@@ -1353,7 +1353,13 @@ impl<'a> Server<'a> {
             "summary" => {
                 // a word budget or a task (0.3.6, #12): its own answer, with no History line; with neither, as before
                 let area = Self::arg_str(args, &["area"]).filter(|a| !a.trim().is_empty());
-                let task = Self::arg_str(args, &["task"]).filter(|t| !t.trim().is_empty());
+                // a task that is given is a task: blank or not words is refused in words, never read as
+                // "no task" (0.3.6 review, S4); absent or null is the summary as before
+                let task = match args.get("task") {
+                    None | Some(Json::Null) => None,
+                    Some(Json::String(t)) => Some(t.clone()),
+                    Some(_) => return Self::text("task is a few words saying what you are about to do, such as \"refund an order\"; leave it out for the whole summary", true),
+                };
                 let max_words = match args.get("max_words").filter(|v| !v.is_null()) {
                     None => None,
                     Some(_) => match Self::arg_usize(args, "max_words") {
