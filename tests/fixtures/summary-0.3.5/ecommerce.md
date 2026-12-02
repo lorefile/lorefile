@@ -97,7 +97,3 @@ Owners: Fulfilment team (5 guardrails, 3 entities), Support team (4 guardrails, 
 - "card on file" means **PaymentMethod**
 - "parcel" means **Shipment**
 - "chargeback refund" means **refund_order**
-
-
-
-History: kept by the repository at /Users/vinaykarode/Documents/code/stella-ontology/.claude/worktrees/0-3-6-agent-features-67f736, outside the ontology; accepted changes stay uncommitted unless the server runs with --commit-edits.
