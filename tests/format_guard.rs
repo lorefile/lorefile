@@ -77,7 +77,7 @@ fn turtle_round_trip(space: &Path, work: &Path) -> PathBuf {
 /// The number each shipped space and format fixture needs, as Lorefile 0.3.4's Turtle export said
 /// it (`lorefile:formatVersion`, worked out by the code `Ontology::format_needed` replaced). The
 /// Shopify pack says `format: 3` and needs 1.
-const BEFORE: [(&str, i64); 19] = [
+const BEFORE: [(&str, i64); 20] = [
     ("tests/fixtures/format2", 2),
     ("tests/fixtures/format3", 3),
     ("examples/b2b-sales", 1),
@@ -94,6 +94,7 @@ const BEFORE: [(&str, i64); 19] = [
     ("packs/google-ads", 3),
     ("packs/google-sheets", 4),
     ("packs/meta-ads", 3),
+    ("packs/personal", 4),
     ("packs/shopify", 1),
     ("packs/stripe", 4),
     ("packs/vercel", 4),
@@ -122,10 +123,6 @@ fn n1_every_shipped_example_and_pack_is_in_the_table() {
                 continue;
             }
             let rel = format!("{}/{}", top, p.file_name().unwrap().to_string_lossy());
-            // the personal pack is being built beside this release; it gets its row when it lands
-            if rel == "packs/personal" {
-                continue;
-            }
             assert!(BEFORE.iter().any(|(r, _)| *r == rel), "{} has no row in BEFORE", rel);
         }
     }
@@ -666,9 +663,6 @@ fn n7_every_example_and_pack_has_a_pass_a_fail_and_an_unknown_pinned() {
                 continue;
             }
             let space = format!("{}/{}", top, p.file_name().unwrap().to_string_lossy());
-            if space == "packs/personal" {
-                continue;
-            }
             let mut have = verdicts(&space);
             // the agency starter's settings rules need a client's params: its pass and unknown run on a client space made from it
             if space == "packs/agency-client-starter" {

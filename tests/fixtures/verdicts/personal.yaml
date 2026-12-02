@@ -1,0 +1,94 @@
+# Pinned verdicts for packs/personal (format freeze spec, step 4e): each check, its answer and the
+# rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
+# fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+space: packs/personal
+now: "2026-12-02T12:00:00Z"
+checks:
+  - pin: personal/send_invoice/pass
+    action: send_invoice
+    inputs:
+      - 'project={"project_id":"acme","status":"active"}'
+      - 'account={"account_id":"work-mail"}'
+    verdict: pass
+    ran: [PER-001]
+    failed: []
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: personal/send_invoice/fail
+    action: send_invoice
+    inputs:
+      - 'project={"project_id":"acme","status":"closed"}'
+      - 'account={"account_id":"work-mail"}'
+    verdict: fail
+    ran: [PER-001]
+    failed: [PER-001]
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: personal/send_invoice/unknown
+    action: send_invoice
+    inputs:
+      - 'project=acme'
+      - 'account={"account_id":"work-mail"}'
+    verdict: unknown
+    ran: [PER-001]
+    failed: []
+    unknown: [PER-001]
+    skipped: []
+    waived: []
+  - pin: personal/send_message/warn
+    action: send_message
+    inputs:
+      - 'account={"account_id":"work-mail","project_id":"acme"}'
+      - 'project={"project_id":"acme","status":"closed"}'
+    verdict: warn
+    ran: [PER-002, PER-005]
+    failed: [PER-005]
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: personal/send_message/fail
+    action: send_message
+    inputs:
+      - 'account={"account_id":"personal-mail","project_id":"home"}'
+      - 'project={"project_id":"acme","status":"active"}'
+    verdict: fail
+    ran: [PER-002, PER-005]
+    failed: [PER-002]
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: personal/publish_post/fail
+    action: publish_post
+    inputs:
+      - 'site={"site_id":"blog","account_id":"blog-login"}'
+      - 'account={"account_id":"work-mail"}'
+    verdict: fail
+    ran: [PER-003]
+    failed: [PER-003]
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: personal/run_routine/fail
+    action: run_routine
+    inputs:
+      - 'routine={"routine_id":"weekly","needs_review":true}'
+      - 'reviewed=false'
+    verdict: fail
+    ran: [PER-004]
+    failed: [PER-004]
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: personal/run_routine/pass
+    action: run_routine
+    inputs:
+      - 'routine={"routine_id":"weekly","needs_review":true}'
+      - 'reviewed=true'
+    verdict: pass
+    ran: [PER-004]
+    failed: []
+    unknown: []
+    skipped: []
+    waived: []
