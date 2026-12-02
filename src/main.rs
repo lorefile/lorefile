@@ -29,13 +29,16 @@ mod proposals;
 mod rdf;
 mod reach;
 mod rules;
+mod run;
 mod schema;
 mod serve;
 mod sheets;
+mod site;
 mod sources;
 mod spaces;
 #[cfg(test)]
 mod surface;
+mod task;
 mod trust;
 mod validate;
 
