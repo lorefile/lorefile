@@ -43,6 +43,10 @@ pub struct Raw {
     /// The bases (`uses:`) whose own format is newer than this binary reads: label and format.
     /// They are not loaded, and the space is refused in E019's sentence naming the first.
     pub newer_bases: Vec<(String, u32)>,
+    /// A `format:` that is not a whole number (`5.0`, `"5"`, `-1`, a number too big to read):
+    /// whose (`None` for this space, else the base's label) and what it says. Refused like a newer
+    /// format, since this build can't tell which format the space is in.
+    pub odd_formats: Vec<(Option<String>, String)>,
     /// What the space's own files write that format 4 added, read from their text
     /// (`format4::uses_4`): the spellings a compiled space no longer shows (a key list of one, an
     /// input's long form, a format-4 key written empty) count as much as the rest.
@@ -147,6 +151,32 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     Ok(raw)
 }
 
+/// A manifest's `format:`: `None` when it says none (or nothing after the key), the number when it
+/// is a whole number, and `Err` with what it says otherwise: `5.0`, `"5"`, `-1`, a list, a number
+/// too big to be a format. `4.0` is refused too: a format is
+/// written as a whole number, and a space that isn't can't say which format it is in.
+pub fn format_of(manifest: &Yaml) -> std::result::Result<Option<u32>, String> {
+    match manifest.get("format") {
+        None | Some(Yaml::Null) => Ok(None),
+        Some(Yaml::Number(n)) if n.as_u64().and_then(|f| u32::try_from(f).ok()).is_some() => Ok(n.as_u64().and_then(|f| u32::try_from(f).ok())),
+        Some(other) => Err(serde_yaml::to_string(other).map(|t| t.trim().to_string()).unwrap_or_else(|_| "?".into())),
+    }
+}
+
+/// The space's own `format:` read into `raw`: the larger of what its manifests say, or the words of
+/// one that is no whole number.
+fn read_format(raw: &mut Raw, value: &Yaml) {
+    match format_of(value) {
+        Ok(Some(f)) => raw.format = Some(raw.format.map_or(f, |g| g.max(f))),
+        Ok(None) => {}
+        Err(said) => {
+            if !raw.odd_formats.iter().any(|(w, s)| w.is_none() && *s == said) {
+                raw.odd_formats.push((None, said));
+            }
+        }
+    }
+}
+
 /// The manifest's file at the root of a space: `ontology.yaml`, or `ontology.yml` when only that
 /// one is there (with `overrides` laid over the folder). Its `params:` fill the other files, and
 /// a save that raises the format writes this file.
@@ -173,16 +203,26 @@ fn ingest(raw: &mut Raw, rel: &str, text: &str) {
         Err(e) => {
             raw.problems.push(format!("{}: invalid YAML: {}", rel, e));
             raw.failed.push((rel.to_string(), names_in(text)));
+            // a manifest that doesn't parse still says its format on a line of its own (a number
+            // too big to read is one reason it doesn't): read from the line, as for one that parses
+            if rel == "ontology.yaml" || rel == "ontology.yml" {
+                if let Some(line) = text.lines().find_map(|l| l.strip_prefix("format:")) {
+                    let said = line.split(" #").next().unwrap_or("").trim();
+                    let value = serde_yaml::from_str::<Yaml>(&format!("format: {}", said)).unwrap_or_else(|_| {
+                        let mut m = serde_yaml::Mapping::new();
+                        m.insert(Yaml::String("format".into()), Yaml::String(said.to_string()));
+                        Yaml::Mapping(m)
+                    });
+                    read_format(raw, &value);
+                }
+            }
             return;
         }
     };
     // the manifest's number, read before anything is parsed strictly (and again where `classify`
     // finds a manifest under another path): a newer format's keys fold into E019's one sentence
     if rel == "ontology.yaml" || rel == "ontology.yml" {
-        if let Some(f) = value.get("format").and_then(|f| f.as_u64()) {
-            let f = u32::try_from(f).unwrap_or(u32::MAX);
-            raw.format = Some(raw.format.map_or(f, |g| g.max(f)));
-        }
+        read_format(raw, &value);
     }
     // what format 4 added, as the file spells it: a compiled space has lost some spellings
     raw.spelled_4.extend(crate::format4::uses_4(rel, &value));
@@ -377,10 +417,7 @@ fn classify(raw: &mut Raw, rel: &str, value: Yaml) -> Result<()> {
         }));
     } else if file_name == "ontology.yaml" || file_name == "ontology.yml" || has(&value, "domains") {
         // read before the strict parse: a newer format's keys are refused in E019's one sentence
-        if let Some(f) = value.get("format").and_then(|f| f.as_u64()) {
-            let f = u32::try_from(f).unwrap_or(u32::MAX);
-            raw.format = Some(raw.format.map_or(f, |g| g.max(f)));
-        }
+        read_format(raw, &value);
         let m: Manifest = serde_yaml::from_value(value).context("parsing manifest")?;
         if raw.manifest.is_some() {
             anyhow::bail!("second manifest found; only one ontology.yaml is allowed");

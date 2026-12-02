@@ -570,10 +570,18 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
         }
         let manifest_text = files.iter().find(|(r, _)| r == "ontology.yaml").or_else(|| files.iter().find(|(r, _)| r == "ontology.yml")).map(|(_, t)| t.as_str());
         // a base in a newer format is never read as this one: the space is refused naming it (E019)
-        let said = manifest_text.and_then(|t| serde_yaml::from_str::<Yaml>(t).ok()).and_then(|v| v.get("format").and_then(|f| f.as_u64()));
-        if let Some(f) = said.map(|f| u32::try_from(f).unwrap_or(u32::MAX)).filter(|f| *f > crate::schema::FORMAT) {
-            raw.newer_bases.push((label.clone(), f));
-            continue;
+        let said = manifest_text.and_then(|t| serde_yaml::from_str::<Yaml>(t).ok()).map(|v| crate::loader::format_of(&v)).unwrap_or(Ok(None));
+        match said {
+            Ok(Some(f)) if f > crate::schema::FORMAT => {
+                raw.newer_bases.push((label.clone(), f));
+                continue;
+            }
+            // a `format:` that is no whole number: this build can't tell which format the base is in
+            Err(written) => {
+                raw.odd_formats.push((Some(label.clone()), written));
+                continue;
+            }
+            _ => {}
         }
         // the base's own params are its defaults; this space's values win
         let base_manifest: Option<Manifest> = manifest_text.and_then(|t| serde_yaml::from_str(t).ok());
@@ -632,6 +640,8 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
         }
         raw.problems.append(&mut used.problems);
         raw.newer_bases.append(&mut used.newer_bases);
+        // a base's own bases with a `format:` that is no whole number: still the base's, by label
+        raw.odd_formats.extend(used.odd_formats.drain(..).map(|(w, s)| (w.or_else(|| Some(label.clone())), s)));
         let used_manifest = used.manifest.take();
         merge(raw, used, used_manifest, &label);
     }
@@ -793,6 +803,14 @@ pub fn new_space(folder: &Path, name: &str, from: &str, params: &[String]) -> Re
         None => {
             let base = folder.join(from.trim());
             let text = std::fs::read_to_string(base.join("ontology.yaml")).map_err(|_| format!("there is no space `{}` in {}", from, folder.display()))?;
+            // a base this build can't read makes no space on it (E019's sentence, naming it)
+            let said = serde_yaml::from_str::<Yaml>(&text).ok().map(|v| crate::loader::format_of(&v)).unwrap_or(Ok(None));
+            let whose = format!("The space {}", from.trim());
+            match said {
+                Ok(Some(f)) if f > crate::schema::FORMAT => return Err(format!("{} Nothing was made.", crate::schema::newer_sentence(&whose, f))),
+                Err(written) => return Err(format!("{} Nothing was made.", crate::schema::odd_format_sentence(&whose, &written))),
+                _ => {}
+            }
             (UseSpec { space: Some(from.trim().to_string()), ..Default::default() }, serde_yaml::from_str(&text).ok())
         }
     };

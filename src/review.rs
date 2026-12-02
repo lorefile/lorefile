@@ -1193,6 +1193,17 @@ pub fn replay(ont: &Ontology, r: &Replay) -> Result<patch::BatchPlan, String> {
     }
 }
 
+/// `after`'s `format:` when it is `before` with nothing but its `format:` changed, read as YAML
+/// (comments and layout aside); `None` when anything else differs or either doesn't parse.
+fn only_format(before: &str, after: &str) -> Option<u32> {
+    let key = serde_yaml::Value::String("format".into());
+    let (Ok(serde_yaml::Value::Mapping(mut b)), Ok(serde_yaml::Value::Mapping(mut a))) = (serde_yaml::from_str::<serde_yaml::Value>(before), serde_yaml::from_str::<serde_yaml::Value>(after)) else { return None };
+    let n = a.get(&key).and_then(|v| v.as_u64()).and_then(|n| u32::try_from(n).ok())?;
+    b.remove(&key);
+    a.remove(&key);
+    (a == b).then_some(n)
+}
+
 /// What a person saw, as a short hash of the files Accept would write.
 pub fn fingerprint(files: &[(String, String)]) -> String {
     let mut sorted: Vec<&(String, String)> = files.iter().collect();
@@ -1230,8 +1241,23 @@ pub enum Prepared {
 }
 
 pub fn prepare(ont: &Ontology, p: &Proposal) -> Prepared {
-    let parts = p.parts();
-    let changed: Vec<String> = parts.iter().filter(|(f, _, before)| std::fs::read_to_string(ont.root.join(f)).unwrap_or_default() != *before).map(|(f, _, _)| f.clone()).collect();
+    let mut parts = p.parts();
+    let today = |f: &str| std::fs::read_to_string(ont.root.join(f)).unwrap_or_default();
+    // a manifest the proposal only gave a higher `format:` (the save raised it, 0.3.5), which has
+    // only been given a higher `format:` since (an earlier Accept raised it too): today's text,
+    // with the higher of the two numbers, and not a change to refuse
+    for part in parts.iter_mut() {
+        let (f, text, before) = (&part.0, &part.1, &part.2);
+        let now = today(f);
+        if now == *before || !(f == "ontology.yaml" || f == "ontology.yml") {
+            continue;
+        }
+        if let (Some(mine), Some(theirs)) = (only_format(before, text), only_format(before, &now)) {
+            part.1 = edit::format_text(&now, mine.max(theirs));
+            part.2 = now;
+        }
+    }
+    let changed: Vec<String> = parts.iter().filter(|(f, _, before)| today(f) != *before).map(|(f, _, _)| f.clone()).collect();
     let own: HashMap<String, String> = if p.files.is_empty() { [(p.file.clone(), p.summary.clone())].into_iter().collect() } else { p.files.iter().map(|f| (f.file.clone(), f.summary.clone())).collect() };
     if changed.is_empty() {
         return Prepared::Fresh { files: parts.into_iter().map(|(f, t, _)| (f, t)).collect(), summaries: own };

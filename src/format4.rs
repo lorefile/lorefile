@@ -42,9 +42,10 @@ fn items<'a>(v: &'a Yaml, one: &str, many: &str) -> Vec<&'a Yaml> {
     v.get(many).and_then(|l| l.as_sequence()).map(|l| l.iter().collect()).unwrap_or_default()
 }
 
-/// The key is written, even empty (`waivers: []`): an older copy refuses the key, whatever it holds.
+/// The key is written, even empty (`waivers: []`) or with nothing after it (`time_zone:`): an
+/// older copy refuses the key, whatever it holds.
 fn has(m: &Yaml, key: &str) -> bool {
-    m.get(key).map(|x| !x.is_null()).unwrap_or(false)
+    m.get(key).is_some()
 }
 
 /// What format 4 added that a file says, in W118's words, gathered without repeats.
@@ -58,13 +59,9 @@ impl Found {
     }
 }
 
-/// A list of decisions that says something (`decided: []` doesn't).
+/// `decided:` is written, even empty (`decided: []`): Lorefile 0.3.3 refuses the key.
 fn decided(m: &Yaml) -> bool {
-    match m.get("decided") {
-        Some(Yaml::Sequence(l)) => !l.is_empty(),
-        Some(Yaml::Mapping(_)) => true,
-        _ => false,
-    }
+    has(m, "decided")
 }
 
 fn any_seq(m: &Yaml, key: &str, f: impl Fn(&Yaml) -> bool) -> bool {
@@ -301,8 +298,25 @@ mod tests {
             assert!(uses_4(file, &v).contains(&word), "{}: {:?}", text, uses_4(file, &v));
             assert!(needs_4(file, &v));
         }
+        // written with nothing after it, or as an empty list of decisions: still the key 0.3.3 refuses
+        for (file, text, word) in [
+            ("types/t.yaml", "type: T\ndecided: []\n", DECIDED),
+            ("types/t.yaml", "type: T\nproperties:\n  a: { type: string, decided: [] }\n", DECIDED),
+            ("types/t.yaml", "type: T\nproperties:\n  a: { type: string, sensitivity: ~ }\n", FORBIDDEN),
+            ("types/t.yaml", "type: T\nsource: { key: id, decided: [] }\n", DECIDED),
+            ("types/t.yaml", "type: T\nrows:\n", BINDING),
+            ("actions/a.yaml", "action: a\ndecided: []\n", DECIDED),
+            ("actions/a.yaml", "action: a\ndoes:\n", DOES),
+            ("constraints.yaml", "constraints:\n  - { id: X-1, rule: 'true', decided: [] }\n", DECIDED),
+            ("glossary.yaml", "terms:\n  - { term: t, decided: [], in: ~ }\n", WORD_IN),
+            ("functions.yaml", "function: f\nauth: ~\n", FUNCTION),
+            ("ontology.yaml", "name: s\ntime_zone:\n", TIME_ZONE),
+        ] {
+            let v: Yaml = serde_yaml::from_str(text).unwrap();
+            assert!(uses_4(file, &v).contains(&word), "{}: {:?}", text, uses_4(file, &v));
+        }
         // and what format 4 didn't add stays unmarked
-        for (file, text) in [("types/t.yaml", "type: T\ndecided: []\nsource: { key: id, columns: { a: b } }\n"), ("actions/a.yaml", "action: a\ninputs: { o: T }\n")] {
+        for (file, text) in [("types/t.yaml", "type: T\nsource: { key: id, columns: { a: b } }\n"), ("actions/a.yaml", "action: a\ninputs: { o: T }\n")] {
             let v: Yaml = serde_yaml::from_str(text).unwrap();
             assert!(uses_4(file, &v).is_empty(), "{}: {:?}", text, uses_4(file, &v));
         }

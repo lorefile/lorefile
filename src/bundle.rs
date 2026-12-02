@@ -34,6 +34,8 @@ pub struct Queued {
     pub stats: crate::ontology::Stats,
     /// The one-line summary: what the bundle adds.
     pub summary: String,
+    /// The sentence saying the bundle gives `ontology.yaml` a higher `format:` (0.3.5), when it does.
+    pub format: Option<String>,
 }
 
 /// The size limits, in words, before anything is read further.
@@ -127,7 +129,8 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
     let files = check_paths(root, files, kind == IMPORT)?;
     // ontology.yaml with the format the space then needs, so the branch holds exactly what Accept writes
     let mut files = files;
-    let (after_ont, after) = edit::compile_import(root, &mut files).map_err(|e| format!("{:#}", e))?;
+    let mut raised = None;
+    let (after_ont, after) = edit::compile_import_raised(root, &mut files, &mut raised).map_err(|e| format!("{:#}", e))?;
     let had = |d: &validate::Diag| before.diags.iter().any(|b| b.level == Level::Error && b.code == d.code && b.message == d.message);
     let new_errors: Vec<&validate::Diag> = after.errors().into_iter().filter(|d| !had(d)).collect();
     if !new_errors.is_empty() {
@@ -165,7 +168,7 @@ pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(Stri
     }
     let why = if reason.trim().is_empty() { String::new() } else { format!(": {}", reason.trim()) };
     proposals::log(root, via, &format!("proposed {} (waiting for review){}", summary, why), &rels[0]);
-    Ok(Queued { proposal: p, files: rels.len(), warnings, stats: after_ont.stats(), summary })
+    Ok(Queued { proposal: p, files: rels.len(), warnings, stats: after_ont.stats(), summary, format: raised.map(|r| r.words) })
 }
 
 /// `propose_bundle`'s answer: what was queued, where, and what a person does next.
@@ -187,6 +190,9 @@ pub fn answer(q: &Queued, review: Option<String>) -> Json {
     });
     if let Some(r) = review {
         j["review_at"] = json!(r);
+    }
+    if let Some(f) = &q.format {
+        j["format"] = json!(f);
     }
     j
 }

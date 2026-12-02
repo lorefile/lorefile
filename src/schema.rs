@@ -96,6 +96,19 @@ pub fn newer_sentence(what: &str, format: u32) -> String {
     )
 }
 
+/// E019's sentence for a `format:` that is no whole number (`5.0`, `"5"`, `-1`): this build can't
+/// tell which format the space is in, so it reads nothing of it, as for a newer one.
+pub fn odd_format_sentence(what: &str, said: &str) -> String {
+    format!(
+        "{} says `format: {}`, which is not a format this Lorefile can read: a format is a whole number (this is Lorefile {}, which reads up to format {}). Write it as one, such as `format: {}`; if a newer Lorefile wrote it, upgrade with `npx lorefile@latest` or `cargo install lorefile`.",
+        what,
+        said,
+        env!("CARGO_PKG_VERSION"),
+        FORMAT,
+        FORMAT
+    )
+}
+
 /// The file format each major version reads and writes (format freeze spec, step 2): 0.x, from
 /// 0.3.4 on, is format 4; 1.x is format 5. `FORMAT` is this table's entry for the major version in
 /// Cargo.toml (a test says so), so the format can only move with the major.

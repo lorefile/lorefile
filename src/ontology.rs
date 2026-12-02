@@ -221,6 +221,9 @@ pub struct Ontology {
     pub newer_format: Option<u32>,
     /// The bases it uses whose own format is newer than this binary reads (E019, naming the base).
     pub newer_bases: Vec<(String, u32)>,
+    /// A `format:` that is no whole number, in this space (`None`) or a base it uses (its label):
+    /// refused like a newer format (E019).
+    pub odd_formats: Vec<(Option<String>, String)>,
     /// What format 4 added, as the space's own files spell it (`format4::uses_4`): asked beside
     /// the compiled space, which has lost some spellings (a key list of one, an input's long form,
     /// a format-4 key written empty).
@@ -284,7 +287,6 @@ pub struct KindProblem {
 /// How deep `extends` may go.
 pub const MAX_KIND_DEPTH: usize = 6;
 
-/// "a Bag", "an Order": the article an entity's name takes, by its first letter.
 /// Is this one of `format_4_uses`'s words for the rule language (a rule function, a shorthand, a
 /// `sql:` template)? An older copy loads a space whose only format-4 words are these, and answers
 /// `unknown` for those rules, where an unknown key stops it loading the file (W118 says which).
@@ -292,6 +294,7 @@ pub fn is_rule_language(word: &str) -> bool {
     word.starts_with("the rule function") || word.starts_with("the shorthand") || word.starts_with("a `{{…}}` template")
 }
 
+/// "a Bag", "an Order": the article an entity's name takes, by its first letter.
 pub fn a_an(name: &str) -> String {
     let vowel = name.chars().next().map(|c| "AEIOUaeiou".contains(c)).unwrap_or(false);
     format!("{} {}", if vowel { "an" } else { "a" }, name)
@@ -500,6 +503,7 @@ impl Ontology {
             people: raw.people,
             newer_format: raw.newer_format,
             newer_bases: raw.newer_bases,
+            odd_formats: raw.odd_formats,
             spelled_4: raw.spelled_4,
             unread: raw.unread,
             format: raw.format.unwrap_or(1),
@@ -1252,19 +1256,27 @@ impl Ontology {
         out
     }
 
-    /// The file format this space needs, and in words what needs it: 4, 3 or 2 with what that
-    /// format brought, or 1 and nothing. The one answer for a compiled space (format freeze spec,
-    /// step 5b): W118, every save, the exports and the tests ask it, so they can't drift apart.
     /// E019's one sentence when this space, or a base it uses, says a format newer than this
-    /// Lorefile reads; `None` when it can be read. Every read tool, `check`, every save and every
-    /// import into the space answers with it instead of an answer (STABILITY.md).
+    /// Lorefile reads, or a `format:` that is no whole number; `None` when it can be read. Every
+    /// read tool, `check`, every save and every import into the space answers with it instead of an
+    /// answer (STABILITY.md).
     pub fn newer_refusal(&self) -> Option<String> {
         if let Some(f) = self.newer_format {
             return Some(crate::schema::newer_sentence("This space", f));
         }
-        self.newer_bases.first().map(|(label, f)| crate::schema::newer_sentence(&format!("The {} this space uses", label), *f))
+        let whose = |w: &Option<String>| w.as_ref().map(|l| format!("The {} this space uses", l)).unwrap_or_else(|| "This space".into());
+        if let Some((w, said)) = self.odd_formats.iter().find(|(w, _)| w.is_none()) {
+            return Some(crate::schema::odd_format_sentence(&whose(w), said));
+        }
+        if let Some((label, f)) = self.newer_bases.first() {
+            return Some(crate::schema::newer_sentence(&format!("The {} this space uses", label), *f));
+        }
+        self.odd_formats.first().map(|(w, said)| crate::schema::odd_format_sentence(&whose(w), said))
     }
 
+    /// The file format this space needs, and in words what needs it: 4, 3 or 2 with what that
+    /// format brought, or 1 and nothing. The one answer for a compiled space (format freeze spec,
+    /// step 5b): W118, every save, the exports and the tests ask it, so they can't drift apart.
     pub fn format_needed(&self) -> (u32, Vec<String>) {
         let four = self.format_4_uses();
         if !four.is_empty() {
