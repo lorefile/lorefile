@@ -87,7 +87,7 @@ fn example(answers: Option<Json>) -> Json {
             { "n": 30, "action": "observe", "result": "Nothing cites this step, so it is never kept" }
         ],
         "claims": [
-            { "op": "add_constraint", "applies_to": "send_newsletter", "name": "Large lists need approval", "rule": "draft.list_size <= 500", "severity": "block", "evidence_step": 14 },
+            { "op": "add_constraint", "applies_to": "send_newsletter", "name": "Large lists need approval", "rule": "draft.list_size <= 500", "severity": "block", "rationale": "Big sends go to the manager first.", "evidence_step": 14 },
             { "op": "set_type_description", "type": "Draft", "text": "A newsletter being written. It autosaves every 30 seconds.", "evidence_step": 22 }
         ],
         "reason": "Learned during the weekly newsletter run."
@@ -180,10 +180,13 @@ fn with_answers_one_proposal_waits_with_each_claim_pointing_at_its_step() {
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["--json", "validate", "--no-examples", "--dir"]).arg(&d).output().unwrap();
     let v: Json = serde_json::from_slice(&out.stdout).unwrap();
     let diags = v["diagnostics"].as_array().cloned().unwrap_or_default();
-    assert!(diags.iter().all(|x| x["level"] == "warning"), "{:?}", diags);
-    let w139: Vec<&Json> = diags.iter().filter(|x| x["code"] == "W139").collect();
-    assert_eq!(w139.len(), 2, "{:?}", diags);
-    assert!(w139.iter().all(|x| x["message"].as_str().unwrap_or("").contains("`source.kind: run`")), "{:?}", diags);
+    // the space validates, and its only warnings are that W139, once per decision, saying it is expected
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(diags.len(), 2, "{:?}", diags);
+    for d in &diags {
+        let m = d["message"].as_str().unwrap_or("");
+        assert!(d["code"] == "W139" && m.contains("`source.kind: run`") && m.contains("That is expected") && m.contains("until format 5 adds it"), "{:?}", d);
+    }
 }
 
 #[test]

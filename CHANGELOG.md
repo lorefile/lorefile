@@ -10,7 +10,7 @@ Experimental in this release: `summary`'s `task` and `max_words`; `lorefile summ
 
 - **A `kind: website` source no longer gets W138**: Lorefile knows the kind. Its `url`, `account`, `pages` and `notes` are its own settings, as before, so a 0.3.5 copy still loads the space and says W138 once. A website source that is not shaped right now gets W158 (below); one with a setting named like a session (`cookie`, `session_id`, `otp` …), or a note that looks like a secret, gets W130, and that value is never shown, not even in the SQL `sources` table.
 - **`where_is` takes `type` or `url`**: `type` is no longer marked required in its input schema.
-- **A decision that points at a run says `source: { kind: run, ref: "<run>#<step>" }`.** `run` is not in format 4's closed list of decision source kinds (`stability/format-4.txt`), so Lorefile keeps it as written and says W139, as 0.3.4 and 0.3.5 do, until format 5 adds it. Nothing is refused.
+- **A decision that points at a run says `source: { kind: run, ref: "<run>#<step>" }`.** `run` is not in format 4's closed list of decision source kinds (`stability/format-4.txt`), so Lorefile keeps it as written and says W139, as 0.3.4 and 0.3.5 do, until format 5 adds it. Nothing is refused, and W139 says in so many words that this is expected and needs no fix, so a person who accepts a learned definition isn't told they did something wrong. No shipped example or pack has such a decision, so each still validates with no warning.
 
 ### Checks whose answer changes
 
@@ -54,7 +54,7 @@ Each of these needs a new key or value word, so none is built: a `page:` key on 
 
 ### Known issues
 
-- A decision pointing at a run gets W139 (`run` is not one of the kinds format 4 lists): see Upgrading.
+- A decision pointing at a run gets W139, worded as expected (`run` is not one of the kinds format 4 lists): see Upgrading. Format 5 adds `run` to `decision_source.kind`.
 - On the review screen, Leave out changes the claims and the Accept button; the list of changes below them still shows the whole proposal until it is accepted.
 - A definition's page shows a run's decision as any other, with no link back to the step yet.
 - 0.3.5's known issues stand.
