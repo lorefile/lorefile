@@ -1,0 +1,327 @@
+//! `learn_run` (0.3.6, #11; specs/2026-12-02-format-4-agent-features.md, Step C), end to end: an agent's
+//! step log and claims in, one proposal out that always waits for a person, the step text only in the
+//! proposal's record, and "Leave out" on the review screen.
+
+#[path = "support/agent.rs"]
+mod agent;
+
+use agent::Agent;
+use serde_json::{json, Value as Json};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// `lorefile serve` on a port of this test's own, stopped when dropped.
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn serve(dir: &Path, port: u16) -> Server {
+    let child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
+        .args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--no-auth", "--no-examples", "--allow-edit", "--no-commit-edits"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Server(child)
+}
+
+fn http(port: u16, method: &str, path: &str, body: &str) -> (u16, Json) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let req = format!("{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Type: application/json\r\nX-Lorefile: write\r\nContent-Length: {}\r\n\r\n{}", method, path, port, body.len(), body);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut bytes = Vec::new();
+    let _ = s.read_to_end(&mut bytes);
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    (status, serde_json::from_str(body).unwrap_or(Json::Null))
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("lorefile-run-{}-{}", name, std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A newsletter space: a Draft, a Subscriber list, and the action that sends.
+fn newsletter(name: &str) -> PathBuf {
+    let d = scratch(name);
+    let files = [
+        ("ontology.yaml", "name: newsletter\nversion: 0.1.0\nformat: 4\ndescription: A weekly newsletter.\n"),
+        ("types/draft.yaml", "type: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\n"),
+        // a comment that must survive set_approval
+        ("actions/send_newsletter.yaml", "# who may send, and when\naction: send_newsletter\ndescription: Send the week's newsletter.\ninputs:\n  draft: Draft\nrequires_approval_from: Editor\n"),
+        ("actions/publish_post.yaml", "action: publish_post\ndescription: Publish a post.\ninputs:\n  draft: Draft\n"),
+    ];
+    for (rel, text) in files {
+        let p = d.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    d
+}
+
+/// The spec's example call, with `answers` when given.
+fn example(answers: Option<Json>) -> Json {
+    let mut j = json!({
+        "run_name": "weekly newsletter, 5 Dec",
+        "run_at": "2026-12-05",
+        "steps": [
+            { "n": 14, "action": "send_newsletter", "result": "Refused: lists over 500 need approval" },
+            { "n": 22, "action": "observe", "result": "Draft saved automatically (every 30s)" },
+            { "n": 30, "action": "observe", "result": "Nothing cites this step, so it is never kept" }
+        ],
+        "claims": [
+            { "op": "add_constraint", "applies_to": "send_newsletter", "name": "Large lists need approval", "rule": "draft.list_size <= 500", "severity": "block", "evidence_step": 14 },
+            { "op": "set_type_description", "type": "Draft", "text": "A newsletter being written. It autosaves every 30 seconds.", "evidence_step": 22 }
+        ],
+        "reason": "Learned during the weekly newsletter run."
+    });
+    if let Some(a) = answers {
+        j["answers"] = a;
+    }
+    j
+}
+
+fn json_of(text: &str) -> Json {
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON ({}): {}", e, text))
+}
+
+fn yaml_text(dir: &Path) -> String {
+    let mut out = String::new();
+    for e in walk(dir) {
+        if e.extension().and_then(|x| x.to_str()) == Some("yaml") && !e.to_string_lossy().contains("/.lorefile/") {
+            out.push_str(&fs::read_to_string(&e).unwrap());
+        }
+    }
+    out
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn proposal(dir: &Path, id: &str) -> Json {
+    let p = dir.join(".lorefile/proposals").join(format!("{}.json", id));
+    json_of(&fs::read_to_string(&p).unwrap_or_else(|_| panic!("no {}", p.display())))
+}
+
+#[test]
+fn without_answers_nothing_is_saved_and_the_questions_come_back() {
+    let d = newsletter("dry");
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let j = json_of(&a.tool("learn_run", example(None)));
+    assert_eq!(j["saved"], false, "{}", j);
+    assert_eq!(j["would_save"].as_array().map(|w| w.len()), Some(2), "{}", j);
+    assert_eq!(j["questions"].as_array().map(|q| q.len()), Some(2), "{}", j);
+    assert!(j["next"].as_str().unwrap().starts_with("Nothing was saved"), "{}", j);
+    assert!(!d.join(".lorefile/proposals").exists() || fs::read_dir(d.join(".lorefile/proposals")).unwrap().count() == 0);
+}
+
+#[test]
+fn with_answers_one_proposal_waits_with_each_claim_pointing_at_its_step() {
+    let d = newsletter("saved");
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let j = json_of(&a.tool("learn_run", example(Some(json!({ "by": "Sam", "confirmed": [1] })))));
+    assert_eq!(j["saved"], true, "{}", j);
+    let id = j["queued"].as_str().unwrap_or_else(|| panic!("not queued: {}", j)).to_string();
+    assert_eq!(j["claims"].as_array().map(|c| c.len()), Some(2), "{}", j);
+    // queued, not written, even with edits allowed
+    assert!(!yaml_text(&d).contains("Large lists need approval"));
+    // the record keeps only the cited steps; the proposal's files carry the pointers
+    let p = proposal(&d, &id);
+    let rec = p.to_string();
+    assert!(rec.contains("Refused: lists over 500 need approval"), "{}", rec);
+    assert!(!rec.contains("Nothing cites this step"), "an uncited step was kept: {}", rec);
+    let files = p["files"].to_string() + p["content"].as_str().unwrap_or("");
+    assert!(files.contains("weekly newsletter, 5 Dec#14") && files.contains("weekly newsletter, 5 Dec#22"), "{}", files);
+    assert!(!files.contains("Refused: lists over 500"), "step text in a file: {}", files);
+    // Accept on the page, then no step text in any YAML file, and the decision is there
+    drop(a);
+    let _srv = serve(&d, 7661);
+    let (status, rv) = http(7661, "GET", &format!("/api/proposals/{}/review", id), "");
+    assert_eq!(status, 200, "{}", rv);
+    let run = &rv["run"];
+    assert_eq!(run["by"], "Sam", "{}", rv);
+    assert_eq!(run["claims"][0]["steps"][0]["result"], "Refused: lists over 500 need approval", "{}", rv);
+    assert_eq!(run["claims"][0]["yes"], "Sam said yes to this in the chat.", "{}", rv);
+    let (status, ok) = http(7661, "POST", "/api/proposals/accept", &json!({ "id": id, "by": "Sam", "seen": rv["fingerprint"] }).to_string());
+    assert_eq!(status, 200, "{}", ok);
+    let all = yaml_text(&d);
+    assert!(all.contains("kind: run") && all.contains("weekly newsletter, 5 Dec#14") && all.contains("weekly newsletter, 5 Dec#22"), "{}", all);
+    assert!(all.contains("Large lists need approval") && all.contains("It autosaves every 30 seconds."), "{}", all);
+    assert!(!all.contains("Refused: lists over 500"), "{}", all);
+    // `run` is not in format 4's closed list of decision source kinds (stability/format-4.txt): kept as
+    // written with W139, never an error, as in Lorefile 0.3.4
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["--json", "validate", "--no-examples", "--dir"]).arg(&d).output().unwrap();
+    let v: Json = serde_json::from_slice(&out.stdout).unwrap();
+    let diags = v["diagnostics"].as_array().cloned().unwrap_or_default();
+    assert!(diags.iter().all(|x| x["level"] == "warning"), "{:?}", diags);
+    let w139: Vec<&Json> = diags.iter().filter(|x| x["code"] == "W139").collect();
+    assert_eq!(w139.len(), 2, "{:?}", diags);
+    assert!(w139.iter().all(|x| x["message"].as_str().unwrap_or("").contains("`source.kind: run`")), "{:?}", diags);
+}
+
+#[test]
+fn leave_out_one_claim_and_accept_writes_the_other_and_one_another_needs_is_refused() {
+    let d = newsletter("leave");
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    // claim 1 adds an action, claim 2 a guardrail on it, claim 3 a description
+    let call = json!({
+        "run_name": "launch, 6 Dec", "run_at": "2026-12-06",
+        "steps": [
+            { "n": 3, "action": "observe", "result": "There is a Schedule button beside Send" },
+            { "n": 4, "action": "schedule_newsletter", "result": "Refused: scheduling needs a subject line" },
+            { "n": 5, "action": "observe", "result": "Drafts keep their list size" }
+        ],
+        "claims": [
+            { "op": "add_action", "action": "schedule_newsletter", "description": "Schedule the newsletter for later.", "inputs": { "draft": "Draft" }, "evidence_step": 3 },
+            { "op": "add_constraint", "applies_to": "schedule_newsletter", "name": "Scheduling needs a size", "rule": "draft.list_size > 0", "severity": "warn", "evidence_step": 4 },
+            { "op": "set_property_description", "type": "Draft", "property": "list_size", "text": "How many people the newsletter goes to.", "evidence_step": 5 }
+        ],
+        "answers": { "by": "Sam", "confirmed": [] }
+    });
+    let j = json_of(&a.tool("learn_run", call));
+    let id = j["queued"].as_str().unwrap_or_else(|| panic!("{}", j)).to_string();
+    drop(a);
+    let _srv = serve(&d, 7662);
+    let (status, rv) = http(7662, "GET", &format!("/api/proposals/{}/review", id), "");
+    assert_eq!(status, 200, "{}", rv);
+    assert_eq!(rv["run"]["leave_out"], true, "{}", rv);
+    // leaving out the action its guardrail needs is refused, naming both
+    let (status, no) = http(7662, "POST", "/api/proposals/accept", &json!({ "id": id, "by": "Sam", "leave_out": [1] }).to_string());
+    assert_eq!(status, 409, "{}", no);
+    assert!(no["error"].as_str().unwrap_or("").contains("needs claim 1"), "{}", no);
+    // leaving out the description: the action and its guardrail are written, the description is not
+    let (status, ok) = http(7662, "POST", "/api/proposals/accept", &json!({ "id": id, "by": "Sam", "leave_out": [3] }).to_string());
+    assert_eq!(status, 200, "{}", ok);
+    let all = yaml_text(&d);
+    assert!(all.contains("schedule_newsletter") && all.contains("Scheduling needs a size"), "{}", all);
+    assert!(!all.contains("How many people the newsletter goes to."), "{}", all);
+    let (_, after) = http(7662, "GET", &format!("/api/proposals/{}/review", id), "");
+    assert_eq!(after["run"]["left_out"], json!([3]), "{}", after);
+}
+
+#[test]
+fn a_claim_without_its_step_is_refused_and_the_other_still_saves() {
+    let d = newsletter("refused");
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let mut call = example(Some(json!({ "by": "Sam", "confirmed": [1] })));
+    call["claims"][0]["evidence_step"] = json!(99);
+    let j = json_of(&a.tool("learn_run", call));
+    assert_eq!(j["refused"].as_array().map(|r| r.len()), Some(1), "{}", j);
+    assert_eq!(j["claims"].as_array().map(|c| c.len()), Some(1), "{}", j);
+    assert_eq!(j["saved"], true, "{}", j);
+}
+
+#[test]
+fn a_blocking_guardrail_needs_the_users_yes_and_the_run_needs_a_person() {
+    let d = newsletter("yes");
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    // not confirmed: the guardrail is not saved and the answer says to ask; the description still saves
+    let j = json_of(&a.tool("learn_run", example(Some(json!({ "by": "Sam", "confirmed": [] })))));
+    assert_eq!(j["claims"].as_array().map(|c| c.len()), Some(1), "{}", j);
+    assert!(j.to_string().contains("ask"), "{}", j);
+    // no person, or an agent: nothing saved
+    for answers in [json!({ "confirmed": [1] }), json!({ "by": "Claude", "confirmed": [1] })] {
+        let d = newsletter("who");
+        let mut a = Agent::start_with(&d, &["--allow-edit"]);
+        let j = json_of(&a.tool("learn_run", example(Some(answers.clone()))));
+        assert_eq!(j["saved"], false, "{} {}", answers, j);
+        assert!(j["questions"].to_string().contains("Who was this run for"), "{}", j);
+    }
+}
+
+#[test]
+fn what_a_step_or_a_claim_may_not_hold() {
+    let d = newsletter("texts");
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let mut call = example(Some(json!({ "by": "Sam", "confirmed": [1] })));
+    call["steps"][1]["result"] = json!("Saved, see https://mail.example/drafts/1");
+    let (text, error) = a.call("learn_run", call);
+    assert!(error && !text.contains("mail.example"), "{}", text);
+    // nine words copied from a step, or a phone-length number: that claim is refused
+    let mut call = example(Some(json!({ "by": "Sam", "confirmed": [1] })));
+    call["steps"][1]["result"] = json!("the draft was saved automatically every thirty seconds by the editor");
+    call["claims"][1]["text"] = json!("The draft was saved automatically every thirty seconds by the editor.");
+    let j = json_of(&a.tool("learn_run", call));
+    assert!(j["refused"].to_string().contains("\"n\":2"), "{}", j);
+    let mut call = example(Some(json!({ "by": "Sam", "confirmed": [1] })));
+    call["claims"][1]["text"] = json!("Call 5551234567 to unlock drafts.");
+    let j = json_of(&a.tool("learn_run", call));
+    assert!(j["refused"].to_string().contains("\"n\":2"), "{}", j);
+    // a recipe change is not something a run teaches
+    let mut call = example(Some(json!({ "by": "Sam", "confirmed": [1] })));
+    call["claims"][1] = json!({ "op": "add_metric", "metric": "opens", "evidence_step": 22 });
+    let j = json_of(&a.tool("learn_run", call));
+    assert!(j["refused"].to_string().contains("propose_patch"), "{}", j);
+}
+
+#[test]
+fn the_same_run_twice_is_queued_once_and_a_changed_one_replaces_it() {
+    let d = newsletter("twice");
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let first = json_of(&a.tool("learn_run", example(Some(json!({ "by": "Sam", "confirmed": [1] })))));
+    let again = json_of(&a.tool("learn_run", example(Some(json!({ "by": "Sam", "confirmed": [1] })))));
+    assert_eq!(first["queued"], again["queued"], "{} {}", first, again);
+    let mut changed = example(Some(json!({ "by": "Sam", "confirmed": [1] })));
+    changed["claims"][1]["text"] = json!("A newsletter being written; it autosaves.");
+    let third = json_of(&a.tool("learn_run", changed));
+    assert_ne!(third["queued"], first["queued"], "{}", third);
+    assert_eq!(third["replaced"], first["queued"], "{}", third);
+}
+
+#[test]
+fn a_claim_already_true_is_already_known() {
+    let d = newsletter("known");
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let mut call = example(Some(json!({ "by": "Sam", "confirmed": [1] })));
+    call["claims"][1]["text"] = json!("A newsletter being written.");
+    let j = json_of(&a.tool("learn_run", call));
+    assert_eq!(j["already_known"].as_array().map(|k| k.len()), Some(1), "{}", j);
+}
+
+#[test]
+fn it_is_refused_on_a_shipped_example() {
+    let d = newsletter("shipped");
+    let mut a = Agent::start_args(&["--allow-edit".to_string(), "--dir".to_string(), d.display().to_string()]);
+    let call = json!({ "space": "@ecommerce", "run_name": "r", "run_at": "2026-12-05", "steps": [{ "n": 1, "action": "observe", "result": "Orders list loads." }], "claims": [{ "op": "set_type_description", "type": "Order", "text": "One checkout.", "evidence_step": 1 }], "answers": { "by": "Sam", "confirmed": [] } });
+    let (text, error) = a.call("learn_run", call);
+    assert!(error, "{}", text);
+}
+
+#[test]
+fn set_approval_changes_only_the_approval_line_and_keeps_the_comments() {
+    let d = newsletter("approval");
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let j = json_of(&a.tool("propose_patch", json!({ "op": "set_approval", "action": "send_newsletter", "requires_approval_from": "Store manager", "reason": "The manager approves sends now." })));
+    let text = fs::read_to_string(d.join("actions/send_newsletter.yaml")).unwrap();
+    let planned = if j["written"] == true { text.clone() } else { proposal(&d, j["queued"].as_str().unwrap())["content"].as_str().unwrap_or("").to_string() };
+    assert!(planned.contains("# who may send, and when"), "{}", planned);
+    assert!(planned.contains("requires_approval_from: Store manager"), "{}", planned);
+    assert!(planned.contains("description: Send the week's newsletter."), "{}", planned);
+}

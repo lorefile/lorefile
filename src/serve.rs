@@ -618,7 +618,7 @@ const SAY_WHO: &str = "Say who you are first: type your name, so every change sa
 
 /// Requests that read, sent as POST: they change nothing, so they need no name.
 fn reads_by_post(path: &str, body: &Json) -> bool {
-    matches!(path, "/api/query" | "/api/check" | "/api/reload" | "/api/login" | "/api/logout" | "/api/auth/reveal" | "/mcp") || (path == "/api/tool" && !matches!(str_field(body, "name"), "propose_change" | "propose_patch" | "learn_file" | "propose_bundle"))
+    matches!(path, "/api/query" | "/api/check" | "/api/reload" | "/api/login" | "/api/logout" | "/api/auth/reveal" | "/mcp") || (path == "/api/tool" && !matches!(str_field(body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle"))
 }
 
 /// No `Origin` (a client that is not a browser), or one that names the `Host`.
@@ -1235,8 +1235,15 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
         }
         return json_response_private(out.status(), &j);
     }
+    // a run's claims the person left out (0.3.6, #11): the kept claims planned again on today's files
+    let left_out: Vec<usize> = body.get("leave_out").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|n| n.as_u64().map(|n| n as usize)).collect()).unwrap_or_default();
     // 3. fresh, or changed since: replayed on today's files, or refused in words
-    let files = match review::prepare(&st.ont, p) {
+    let files = if !left_out.is_empty() {
+        match review::kept_files(&st.ont, p, &left_out) {
+            Ok(files) => files,
+            Err(e) => return json_response_private(409, &json!({ "error": e })),
+        }
+    } else { match review::prepare(&st.ont, p) {
         review::Prepared::Fresh { files, .. } => files,
         review::Prepared::Replayed { files, .. } => {
             // the person accepts exactly what the screen showed them
@@ -1246,9 +1253,10 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
             files
         }
         review::Prepared::Stale { why, .. } => return json_response_private(409, &json!({ "error": why, "stale": true })),
-    };
+    } };
     let seen = str_field(body, "seen");
-    if !seen.is_empty() && seen != review::fingerprint(&files) {
+    // with claims left out the screen showed the claims, not these files: the seen check is the claims'
+    if left_out.is_empty() && !seen.is_empty() && seen != review::fingerprint(&files) {
         return json_response_private(409, &json!({ "error": "The space changed while you were looking. Review it again.", "stale": true }));
     }
     // 4. the fixes the screen offered, planned on top
@@ -1347,6 +1355,13 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
             None
         };
         let _ = proposals::mark_accepted(&st.dir, &p.id, by, fix_words.clone(), snapshot, out.commit.clone(), errors_before);
+        // which of a run's claims stayed out, so the record says "1 of 2" after Accept too
+        if let (Some(run), false) = (&p.run, left_out.is_empty()) {
+            let mut run = run.clone();
+            run.left_out = left_out.clone();
+            let _ = proposals::set_run(&st.dir, &p.id, &run);
+            j["left_out"] = json!(left_out);
+        }
         // 7. the log, in words
         let fixes = if fix_words.is_empty() { String::new() } else { format!(" ({})", fix_words.join("; ")) };
         proposals::log(&st.dir, by, &format!("{} accepted {}{}", name, review::object_words(p, &changes), fixes), &out.file);
@@ -2339,7 +2354,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
 
     // writes: edit, create, delete, and propose_change through /api/tool. One writer per space at
     // a time; requests that only read go on with the space as it was until the write lands.
-    let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file" | "propose_bundle");
+    let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle");
     let is_write = as_tool
         || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/accept_group" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people"))
         || (method == Method::Delete && path == "/api/file");

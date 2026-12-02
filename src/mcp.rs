@@ -37,6 +37,9 @@ const LARGE_SPACE: &str = "In a large space `summary` is a map: follow its point
 /// What every agent reads (specs/2026-11-28-history-branches-identity.md, decision 4).
 const READS_MAIN: &str = "You always read `main`, the state people have reviewed: a person's unpublished draft and proposals still waiting (yours too) are not in it until a person publishes or accepts them.";
 const KINDS_RULE: &str = "Entities can be kinds of others (`extends`). Don't create a parent entity until three entities share the same fields; two similar entities are usually one entity, or two that stay separate. Use `extends` when the user asks for it or `match_file` suggests it.";
+/// What agents are told about saving what a run taught (0.3.6, #11).
+const RUN_RECIPE: &str = "After a run of your own (a task you carried out with tools), offer to save what it taught that the ontology lacks, with `learn_run`: each claim beside the step that showed it, queued for a person to accept.";
+
 const FILE_RECIPE: &str = "When the user gives you a file (a CSV, a spreadsheet, an export), call `match_file` with its name, its column names and up to five example values per column: it tells you whether Lorefile already knows this kind of file and how to read it (which number is the result, which rows do not count). If they ask you to save the file, they mean its shape and meaning, not its rows: ask the questions `match_file` returns, then call `learn_file` with the answers. Save a file without saying which number counts only when the user says so, and pass their words as `skip_because`. Lorefile never stores rows or example values. A saved file waits for a person to accept it in Lorefile; give the user the `review_at` link when there is one.";
 const FILE_RECIPE_READ: &str = "When the user gives you a file (a CSV, a spreadsheet, an export), call `match_file` with its name, its column names and up to five example values per column: it tells you whether Lorefile already knows this kind of file and how to read it (which number is the result, which rows do not count). Lorefile never stores rows or example values.";
 
@@ -45,7 +48,7 @@ const FILE_RECIPE_READ: &str = "When the user gives you a file (a CSV, a spreads
 pub const VIA: &str = "agent via MCP";
 
 /// The tools that change an ontology: left out for a connection that may only read, and refused on shipped examples.
-const PROPOSE_TOOLS: [&str; 4] = ["propose_patch", "propose_change", "learn_file", "propose_bundle"];
+const PROPOSE_TOOLS: [&str; 5] = ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle"];
 
 /// The tool list a client sees. With several spaces every tool takes a `space`
 /// argument naming the ontology it is about, and a `spaces` tool lists them.
@@ -142,7 +145,7 @@ fn file_schema(learn: bool) -> Json {
 pub fn annotations_for(name: &str) -> Json {
     match name {
         // propose_bundle never writes: it always waits for a person, who accepts it as one
-        "propose_patch" | "learn_file" | "propose_bundle" => json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }),
+        "propose_patch" | "learn_file" | "learn_run" | "propose_bundle" => json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }),
         n if READ_TOOLS.contains(&n) => json!({ "readOnlyHint": true, "openWorldHint": false }),
         // propose_change, and any tool added later that nobody has marked: not read-only
         _ => json!({ "readOnlyHint": false, "openWorldHint": false }),
@@ -299,10 +302,22 @@ fn tool_list() -> Json {
             "inputSchema": file_schema(true)
         },
         {
-            "name": "propose_patch",
-            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description} · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from, side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental, variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention; for kind website: url, account (the name the site shows when signed in, never a login), and [experimental] pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts)} · [experimental] add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · [experimental] add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\")}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept; an empty one removes it · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. **Every op takes `decided`**: {by (a name or a role, as owners are), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url, ref (that place's id), link}, statement (what was decided, one line in your own words: never a quote from the thread), status decided|open|conflict (a conflict names both sources: `source: [{…}, {…}]`), id, supersedes (an earlier decision's id)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists.",
+            "name": "learn_run",
+            "description": "[experimental] Save what you learned during your own run (a task you carried out with tools), so the next agent knows it: one call with a short step log and your claims, checked and queued as one change a person accepts, each claim beside the step that showed it. A claim is one propose_patch op that describes how things are (set_type_description, set_property_description, set_relationship_description, add_term, add_constraint, set_approval, add_site_page, add_site_note, set_source, add_source, add_type, add_property, add_relationship, add_action) plus `evidence_step` (the step's number, or up to three); never a recipe, owner or area change (send those with propose_patch). Lorefile checks that each cited step exists and puts it in front of a person; it does not judge the claim. Without `answers` nothing is saved and you get the questions to ask the user: whose run it was, and a yes for each claim that changes what agents may do (a blocking guardrail, a change of approval). Steps hold no address and nothing secret; only the cited steps are kept, beside the proposal on this computer, never in a YAML file. It is never written straight away, even when the server allows edits.",
             "inputSchema": { "type": "object", "properties": {
-                "op": { "type": "string", "enum": ["add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note"] },
+                "run_name": { "type": "string", "description": "[experimental] The run's name, one line, at most 80 characters: 'weekly newsletter, 5 Dec'. Each decision points at `<run_name>#<step>`" },
+                "run_at": { "type": "string", "description": "[experimental] The run's day, 2026-12-05" },
+                "steps": { "type": "array", "maxItems": 200, "description": "[experimental] The steps, at most 200: {n, action (at most 80 characters), result (at most 300)}, one line each, with no address and nothing secret. Only the steps a claim cites are kept", "items": { "type": "object", "additionalProperties": false, "properties": { "n": { "type": "integer" }, "action": { "type": "string" }, "result": { "type": "string" } }, "required": ["n", "action"] } },
+                "claims": { "type": "array", "maxItems": 20, "description": "[experimental] At most 20 claims, each a propose_patch op with `evidence_step` (a step number, or a list of up to three) and optionally `statement` (one line in your own words; never copied from a step)", "items": { "type": "object", "additionalProperties": true } },
+                "reason": { "type": "string", "description": "[experimental] One sentence for the person who reviews it" },
+                "answers": { "type": "object", "description": "[experimental] The user's answers, after you asked them: `by` (who the run was for: a name or a role, never an agent) and `confirmed` (the numbers of the claims the user said yes to, for those that change what agents may do)", "additionalProperties": false, "properties": { "by": { "type": "string" }, "confirmed": { "type": "array", "items": { "type": "integer" } } } }
+            }, "required": ["run_name", "run_at", "steps", "claims"] }
+        },
+        {
+            "name": "propose_patch",
+            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description} · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from, side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · [experimental] set_approval {action, requires_approval_from}: who approves an existing action (empty: nobody), its one line changed and the file's comments kept · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental, variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention; for kind website: url, account (the name the site shows when signed in, never a login), and [experimental] pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts)} · [experimental] add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · [experimental] add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\")}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept; an empty one removes it · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. **Every op takes `decided`**: {by (a name or a role, as owners are), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url, ref (that place's id), link}, statement (what was decided, one line in your own words: never a quote from the thread), status decided|open|conflict (a conflict names both sources: `source: [{…}, {…}]`), id, supersedes (an earlier decision's id)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists.",
+            "inputSchema": { "type": "object", "properties": {
+                "op": { "type": "string", "enum": ["add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval"] },
                 "decided": { "description": "Who decided this, when and where: {by, at, source: {kind, ref, link}, statement, status} or a list; goes on what the op makes or changes", "oneOf": [{ "type": "object" }, { "type": "array", "items": { "type": "object" } }] },
                 "ops": { "type": "array", "description": "Several ops as one change, in the order they depend on each other; each item has the same fields as a single call", "items": { "type": "object", "additionalProperties": true } },
                 "reason": { "type": "string", "description": "One sentence on why, for the person who reviews it" }
@@ -1381,6 +1396,7 @@ impl<'a> Server<'a> {
             },
             "match_file" => self.match_file(args),
             "learn_file" => self.learn_file(args),
+            "learn_run" => self.learn_run(args),
             "propose_change" => {
                 let file = Self::arg_str(args, &["file", "path"]).unwrap_or_default();
                 let content = Self::arg_str(args, &["content", "text"]).unwrap_or_default();
@@ -1662,6 +1678,160 @@ impl<'a> Server<'a> {
         Self::text(Self::pretty(&j), false)
     }
 
+    /// The `learn_run` proposals still waiting for a person.
+    fn pending_runs(&self) -> Vec<Proposal> {
+        proposals::list(&self.ont.root).into_iter().filter(|p| p.status == "pending" && p.run.is_some()).collect()
+    }
+
+    /// `learn_run` (0.3.6, #11): what an agent learned from its own run, each claim pointing at the
+    /// step that showed it, checked and queued as one proposal. Without `answers`, or without whose
+    /// run it was, a dry run that saves nothing and gives the questions. Always queued, never written,
+    /// whatever the edit mode; the cited steps are kept in the proposal's record only.
+    fn learn_run(&self, args: &Json) -> Json {
+        let input = match crate::run::parse(args) {
+            Ok(i) => i,
+            Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
+        };
+        let (planned, mut refused) = crate::run::check(self.ont, &input);
+        let asks_who = crate::run::questions(&input, &planned).iter().any(|q| q.starts_with("Who was this run for"));
+        if input.answers.is_none() || asks_who || planned.is_empty() {
+            return Self::text(Self::pretty(&crate::run::dry_run(&input, &planned, &refused)), false);
+        }
+        let by = input.answers.as_ref().map(|a| a.by.trim().to_string()).unwrap_or_default();
+        let (ready, waiting) = crate::run::ready(&input, planned);
+        // check 2: each claim plans cleanly on today's files after the ones before it; one that
+        // changes nothing is already known and saves nothing
+        let mut kept: Vec<crate::run::Planned> = Vec::new();
+        let mut known: Vec<Json> = Vec::new();
+        for p in ready {
+            if self.already_known(&p.op) {
+                known.push(json!({ "n": p.n, "saves": p.saves }));
+                continue;
+            }
+            let mut ops: Vec<Json> = kept.iter().map(|k| k.op.clone()).collect();
+            ops.push(p.op.clone());
+            match patch::plan_many(self.ont, &ops) {
+                Ok(_) => kept.push(p),
+                Err(e) => refused.push(crate::run::Refused { n: p.n, why: e }),
+            }
+        }
+        refused.sort_by_key(|r| r.n);
+        let refused_j: Vec<Json> = refused.iter().chain(waiting.iter()).map(|r| json!({ "n": r.n, "why": r.why })).collect();
+        let claims_j = |ps: &[crate::run::Planned]| -> Vec<Json> { ps.iter().map(|p| json!({ "n": p.n, "saves": p.saves, "step": if p.steps.len() == 1 { json!(p.steps[0]) } else { json!(p.steps) } })).collect() };
+        if kept.is_empty() {
+            return Self::text(Self::pretty(&json!({
+                "saved": false, "run": input.run_name, "claims": [], "refused": refused_j, "already_known": known,
+                "say": if known.is_empty() { "Nothing was saved: no claim could be. Each refusal says why." } else { "Nothing new to save: what the run showed is already in the space." },
+            })), false);
+        }
+        let ops: Vec<Json> = kept.iter().map(|p| p.op.clone()).collect();
+        let plan = match patch::plan_many(self.ont, &ops) {
+            Ok(p) => p,
+            Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
+        };
+        // one decision at a time per space: a person accepting the waiting version, and this replacing it, never interleave
+        let _lock = match edit::SpaceLock::take(&self.ont.root, edit::DECIDE_LOCK) {
+            Ok(l) => l,
+            Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
+        };
+        // the same run still waiting: an identical one is not queued twice; a changed one replaces it
+        let earlier = self.pending_runs().into_iter().find(|p| p.run.as_ref().map(|r| r.name == input.run_name).unwrap_or(false));
+        if let Some(old) = &earlier {
+            let old_files: Vec<(String, String)> = if old.files.is_empty() { vec![(old.file.clone(), old.content.clone())] } else { old.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect() };
+            if old_files == plan.files {
+                return Self::text(Self::pretty(&json!({
+                    "saved": false, "queued": old.id, "run": input.run_name, "claims": claims_j(&kept), "refused": refused_j, "already_known": known,
+                    "review_at": self.review_link(&old.id),
+                    "say": format!("Already waiting as {}, exactly as sent: nothing new to save. A person accepts it in Lorefile (Agents › To review){}.", old.id, self.review_link(&old.id).map(|l| format!(": {}", l)).unwrap_or_default()),
+                })), false);
+            }
+        }
+        let n = kept.len();
+        let title = format!("learned {} thing{} from the run {}", n, if n == 1 { "" } else { "s" }, input.run_name);
+        let reason = input.reason.clone().unwrap_or_else(|| format!("Learned during the run {}.", input.run_name));
+        let before = validate::validate(self.ont);
+        // what a run teaches always waits for a person (decision 19), whatever the edit mode
+        let edit = EditConfig { allow: false, commit: false, ..self.edit };
+        let replay = proposals::Replay::Ops { ops: ops.clone() };
+        let (out, queued) = Self::propose_many_titled(self.ont, edit, &before, &plan, &reason, &self.via, Some(&title), Some(replay));
+        if let Some(why) = &out.refused {
+            return Self::text(format!("{} (nothing was saved)", why), true);
+        }
+        let mut queued = queued;
+        if let Some(p) = &queued {
+            // the run's record: the cited steps of the kept claims only, never in a YAML file
+            let steps = crate::run::cited_steps(&input, &kept);
+            let confirmed = input.answers.as_ref().map(|a| a.confirmed.clone()).unwrap_or_default();
+            let record = proposals::RunRecord {
+                name: input.run_name.clone(),
+                at: input.run_at.clone(),
+                by: by.clone(),
+                claims: kept
+                    .iter()
+                    .map(|k| proposals::RunClaim {
+                        n: k.n,
+                        saves: k.saves.clone(),
+                        op: k.op.clone(),
+                        steps: steps.iter().filter(|s| k.steps.contains(&s.n)).map(|s| proposals::RunStep { n: s.n, action: s.action.clone(), result: s.result.clone() }).collect(),
+                        confirmed: k.needs_yes && confirmed.contains(&k.n),
+                        note: k.note.clone(),
+                    })
+                    .collect(),
+                left_out: vec![],
+            };
+            let _ = proposals::set_run(&self.ont.root, &p.id, &record);
+        }
+        self.branch_for(queued.as_mut());
+        let mut replaced = None;
+        if let (Some(old), Some(p)) = (&earlier, &queued) {
+            if proposals::dismiss_replaced(&self.ont.root, &old.id, &p.id).is_ok() {
+                replaced = Some(old.id.clone());
+                if let Some(root) = &self.history_root {
+                    let _ = proposals::close_branch(&self.ont.root, root, old);
+                }
+            }
+        }
+        let Some(p) = &queued else {
+            let mut j = out.to_json();
+            j["saved"] = json!(false);
+            j["say"] = json!(format!("Not saved: the change has {} error(s); see diagnostics.", out.errors()));
+            return Self::text(Self::pretty(&j), false);
+        };
+        let mut j = json!({
+            "saved": true, "queued": p.id, "run": input.run_name, "claims": claims_j(&kept), "refused": refused_j, "already_known": known,
+            "say": format!("Saved {} thing{} from the run as one change. A person accepts it in Lorefile (Agents › To review){}; until then, say it has not been accepted yet.", n, if n == 1 { "" } else { "s" }, self.review_link(&p.id).map(|l| format!(": {}", l)).unwrap_or_default()),
+        });
+        if let Some(l) = self.review_link(&p.id) {
+            j["review_at"] = json!(l);
+        }
+        if let Some(r) = replaced {
+            j["replaced"] = json!(r);
+        }
+        let notes: Vec<String> = kept.iter().filter_map(|k| k.note.as_ref().map(|n| format!("Claim {}: {}", k.n, n))).collect();
+        if !notes.is_empty() {
+            j["notes"] = json!(notes);
+        }
+        if !waiting.is_empty() {
+            j["ask"] = json!(format!("Not saved until the user says yes: claim{} {}. Ask them, then send the numbers in `answers.confirmed`.", if waiting.len() == 1 { "" } else { "s" }, waiting.iter().map(|w| w.n.to_string()).collect::<Vec<_>>().join(", ")));
+        }
+        Self::text(Self::pretty(&j), false)
+    }
+
+    /// A claim that is already true of the space: its op, with no decision, leaves its file as it
+    /// is, or is refused because exactly what it would write is there already.
+    fn already_known(&self, op: &Json) -> bool {
+        let mut bare = op.clone();
+        if let Some(o) = bare.as_object_mut() {
+            o.remove("decided");
+        }
+        match patch::plan(self.ont, &bare) {
+            // read as YAML: an op may lay the file out again without changing what it says
+            Ok(p) => std::fs::read_to_string(self.ont.root.join(&p.file)).ok().and_then(|now| serde_yaml::from_str::<serde_yaml::Value>(&now).ok()).is_some_and(|now| serde_yaml::from_str::<serde_yaml::Value>(&p.text).is_ok_and(|after| after == now)),
+            // only the ops that refuse writing what is there already; "already exists" is another thing of that name
+            Err(e) => matches!(bare["op"].as_str(), Some("set_approval" | "add_site_page" | "add_site_note")) && e.contains(" already "),
+        }
+    }
+
     /// Every resource of the space: the summary, the glossary, each entity and each action.
     /// `resources/list` pages through them with MCP's `cursor`.
     pub fn resources(&self) -> Json {
@@ -1835,7 +2005,7 @@ impl Hub<'_> {
             LARGE_SPACE,
             READS_MAIN,
             if self.edit.allow { ", then written" } else { ", and queued for a person to accept in the web page" },
-            FILE_RECIPE,
+            format!("{} {}", FILE_RECIPE, RUN_RECIPE),
             if self.edit.allow { ", and a change to something a person accepted or checked is queued for them instead of written" } else { "" },
             KINDS_RULE
         )
