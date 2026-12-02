@@ -584,14 +584,17 @@ fn page_by(body: &Json) -> String {
     crate::trust::by_words(name, "page")
 }
 
-/// Writes must come from our own page or a deliberate client. The page sends
+/// Writes must come from our own page, signed in with its cookie. The page sends
 /// `X-Lorefile: write`: a custom header, so a cross-site browser request needs a
 /// preflight that this server never grants. When the browser also sends
 /// `Origin`, it has to match the `Host` the page was loaded from, whatever
 /// address the server is bound to or proxied behind.
 fn write_allowed(req: &Request) -> bool {
     let marked = header_value(req, "X-Lorefile").map(|v| matches!(v.trim(), "write" | "page")).unwrap_or(false);
-    marked && origin_matches(req)
+    // a write signed in with `Authorization: Bearer` (the MCP login token, or an OAuth connection's) is
+    // refused (0.3.6 review, M5): only the page's own sign-in accepts, edits, grades or changes a
+    // connection, or an agent holding the token could accept its own proposal
+    marked && origin_matches(req) && bearer(req).is_none()
 }
 
 /// The page marks its own writes `X-Lorefile: page` (a script sends `write`): a page write says
@@ -635,7 +638,7 @@ fn origin_matches(req: &Request) -> bool {
 const SHIPPED_READ_ONLY: &str = "this is a shipped example and stays read-only; copy it into a space of your own to change it";
 const SHIPPED_HISTORY: &str = "off (shipped example, read-only)";
 
-const WRITE_REFUSED: &str = "writes need the `X-Lorefile: write` header the page sends, and an Origin that matches the Host; cross-site requests are refused";
+const WRITE_REFUSED: &str = "writes need the `X-Lorefile: write` header the page sends, an Origin that matches the Host, and the page's own sign-in, never a bearer token (an agent proposes with its token over /mcp, and a person accepts on the page); cross-site requests are refused";
 
 /// Bodies larger than this are refused before they are read.
 const MAX_BODY: usize = 4 * 1024 * 1024;

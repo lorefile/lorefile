@@ -1304,6 +1304,49 @@ pub fn skips_changed_from(root: &Path, before: &Ontology, files: &[(String, Stri
     }
 }
 
+/// What in these files only a person may change, whatever the server's edit mode (0.3.6 review, M2):
+/// who approves an existing action, and a website source's address, account, pages or notes (what
+/// agents are told about a site). Decided by what the files change, so `set_approval`, `add_source`,
+/// `propose_change` with the whole file and every other route are held alike. Empty when none.
+pub fn person_only_from(root: &Path, before: &Ontology, files: &[(String, String)]) -> Vec<String> {
+    // only a file that says one of these, or holds an action or website source now, can change them
+    let touches = files.iter().any(|(f, t)| {
+        let rel = safe_rel_path(f).ok();
+        let here = |file: &str| rel.as_deref().map(|r| r == file).unwrap_or(true);
+        t.contains("requires_approval_from") || t.to_ascii_lowercase().contains("website") || before.actions.values().any(|a| here(&a.file)) || before.sources.values().any(|s| crate::site::is_website(s) && here(&s.file))
+    });
+    if !touches {
+        return vec![];
+    }
+    let ov: Overrides = files.iter().filter_map(|(f, t)| safe_rel_path(f).ok().map(|r| (r, Some(t.clone())))).collect();
+    match compile_many(root, &ov) {
+        Ok(after) => person_only(before, &after),
+        // it does not compile, so it is refused anyway; never written as it stands
+        Err(_) => vec!["it may change who approves an action or what a website source says".into()],
+    }
+}
+
+/// `person_only_from` on two compiled spaces.
+pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, was) in &before.actions {
+        let now = after.actions.get(name).map(|a| a.requires_approval_from.trim().to_string());
+        if let Some(now) = now.filter(|n| n != was.requires_approval_from.trim()) {
+            out.push(if now.is_empty() { format!("it removes who approves `{}` (only a person changes an approval)", name) } else { format!("it changes who approves `{}` (only a person changes an approval)", name) });
+        }
+    }
+    let said = |s: &crate::schema::SourceDef| crate::site::read(s).map(|x| (x.url, x.account, x.pages, x.notes, s.config.get("pages").cloned(), s.config.get("notes").cloned()));
+    for (conn, s) in after.sources.iter().filter(|(_, s)| crate::site::is_website(s)) {
+        let was = before.sources.get(conn).filter(|b| crate::site::is_website(b)).and_then(said);
+        if was.is_none() {
+            out.push(format!("it adds the website source `{}` (a person reads what agents are told about a site first)", conn));
+        } else if was != said(s) {
+            out.push(format!("it changes the address, account, pages or notes of the website source `{}` (a person reads what agents are told about a site first)", conn));
+        }
+    }
+    out
+}
+
 /// `skips_changed_from` on two compiled spaces.
 pub fn skips_changed(before: &Ontology, after: &Ontology) -> Vec<String> {
     use std::collections::BTreeSet;

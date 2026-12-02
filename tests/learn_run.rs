@@ -317,14 +317,51 @@ fn it_is_refused_on_a_shipped_example() {
     assert!(error, "{}", text);
 }
 
+/// A copy of tests/fixtures/newsletter-layout (comments, blank lines, a folded description, flow
+/// lists, two actions in one file) in a scratch folder of its own.
+fn layout(name: &str) -> PathBuf {
+    let d = scratch(name);
+    let from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/newsletter-layout");
+    for e in walk(&from) {
+        let to = d.join(e.strip_prefix(&from).unwrap());
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(&e, &to).unwrap();
+    }
+    d
+}
+
+/// The lines of `after` that differ from `before`'s, as (removed, added).
+fn changed_lines(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
+    let b: Vec<&str> = before.lines().collect();
+    let a: Vec<&str> = after.lines().collect();
+    let removed = b.iter().filter(|l| !a.contains(l)).map(|l| l.to_string()).collect();
+    let added = a.iter().filter(|l| !b.contains(l)).map(|l| l.to_string()).collect();
+    (removed, added)
+}
+
 #[test]
 fn set_approval_changes_only_the_approval_line_and_keeps_the_comments() {
-    let d = newsletter("approval");
+    let d = layout("approval");
     let mut a = Agent::start_with(&d, &["--allow-edit"]);
-    let j = json_of(&a.tool("propose_patch", json!({ "op": "set_approval", "action": "send_newsletter", "requires_approval_from": "Store manager", "reason": "The manager approves sends now." })));
-    let text = fs::read_to_string(d.join("actions/send_newsletter.yaml")).unwrap();
-    let planned = if j["written"] == true { text.clone() } else { proposal(&d, j["queued"].as_str().unwrap())["content"].as_str().unwrap_or("").to_string() };
-    assert!(planned.contains("# who may send, and when"), "{}", planned);
-    assert!(planned.contains("requires_approval_from: Store manager"), "{}", planned);
-    assert!(planned.contains("description: Send the week's newsletter."), "{}", planned);
+    let planned = |a: &mut Agent, action: &str, who: &str, file: &str| -> (String, String) {
+        let before = fs::read_to_string(d.join(file)).unwrap();
+        let j = json_of(&a.tool("propose_patch", json!({ "op": "set_approval", "action": action, "requires_approval_from": who, "reason": "The manager approves now." })));
+        // it always waits for a person, even with edits allowed (0.3.6 review, M2)
+        assert_eq!(j["written"], false, "{}", j);
+        let p = proposal(&d, j["queued"].as_str().unwrap_or_else(|| panic!("{}", j)));
+        (before, p["content"].as_str().unwrap_or("").to_string())
+    };
+    // an approver with an inline comment, among comments, blank lines and a folded description
+    let (before, after) = planned(&mut a, "send_newsletter", "Store manager", "actions/send_newsletter.yaml");
+    assert_eq!(changed_lines(&before, &after), (vec![r#"requires_approval_from:   "Editor"   # was: Owner"#.to_string()], vec!["requires_approval_from: Store manager   # was: Owner".to_string()]), "{}", after);
+    // an action with no approver yet: one line added, nothing else
+    let (before, after) = planned(&mut a, "publish_post", "Editor", "actions/publish_post.yaml");
+    let (removed, added) = changed_lines(&before, &after);
+    assert!(removed.is_empty() && added == vec!["requires_approval_from: Editor".to_string()], "{:?} {:?}\n{}", removed, added, after);
+    // one action of two in a file: the other action's lines and comments stay
+    let (before, after) = planned(&mut a, "archive_draft", "Owner", "actions/multi.yaml");
+    assert_eq!(changed_lines(&before, &after), (vec!["    requires_approval_from: Editor   # one".to_string()], vec!["    requires_approval_from: Owner   # one".to_string()]), "{}", after);
+    // a value that isn't words is refused, never read as nobody
+    let (text, error) = a.call("propose_patch", json!({ "op": "set_approval", "action": "send_newsletter", "requires_approval_from": ["a", "b"] }));
+    assert!(error && text.contains("written as words"), "{}", text);
 }

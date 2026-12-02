@@ -989,14 +989,17 @@ fn disconnect_needs_a_real_id() {
     let port = 7162;
     let _srv = start(&folder.0, port, &["--no-examples"], &[]);
     let bearer = format!("Bearer {}", TOKEN);
-    let write = |path: &str| http(port, "POST", path, &[("Authorization", &bearer), ("X-Lorefile", "write"), ("Content-Type", "application/json")], "{}");
+    // Settings › Connections is a page write: the page's cookie, never the bearer token (0.3.6)
+    let cookie = format!("lorefile-{}={}", port, TOKEN);
+    let write = |path: &str| http(port, "POST", path, &[("Cookie", &cookie), ("X-Lorefile", "write"), ("Content-Type", "application/json")], "{}");
     for path in ["/api/oauth/connections/revoke", "/api/oauth/connections//revoke", "/api/oauth/connections/no-such/revoke", "/api/oauth/connections/a/b/revoke"] {
         let r = write(path);
         assert_eq!(r.status, 400, "{}: {}", path, r.body);
     }
     let (_, access, _) = connect(port, OTTER, "https://quiet-otter.example/mcp", true);
     let id = http(port, "GET", "/api/oauth/connections", &[("Authorization", &bearer)], "").json()["connections"][0]["id"].as_str().unwrap().to_string();
-    assert_eq!(http(port, "POST", &format!("/api/oauth/connections/{}/revoke", id), &[("Authorization", &bearer)], "{}").status, 403, "the write header is still needed");
+    assert_eq!(http(port, "POST", &format!("/api/oauth/connections/{}/revoke", id), &[("Cookie", &cookie)], "{}").status, 403, "the write header is still needed");
+    assert_eq!(http(port, "POST", &format!("/api/oauth/connections/{}/revoke", id), &[("Authorization", &bearer), ("X-Lorefile", "write"), ("Content-Type", "application/json")], "{}").status, 403, "the bearer token never disconnects");
     let r = write(&format!("/api/oauth/connections/{}/revoke", id));
     assert_eq!((r.status, r.json()["disconnected"].as_u64()), (200, Some(1)));
     assert_eq!(mcp(port, OTTER, "/mcp", &access, &tools_list()).status, 401);
@@ -1095,8 +1098,9 @@ fn a_file_is_learned_over_a_connector_accepted_on_the_page_and_next_month_is_rea
 
     // the person opens the page on a server that may write, and accepts it (the tokens survive the restart)
     let srv = start(&folder.0, port, &["--no-examples", "--allow-edit"], &[]);
-    let login = format!("Bearer {}", TOKEN);
-    let r = http(port, "POST", "/api/proposals/accept", &[("Authorization", &login), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": id, "by": "Vinay" }).to_string());
+    // the page's own sign-in (its cookie), never the agents' bearer token (0.3.6)
+    let page_cookie = format!("lorefile-{}={}", port, TOKEN);
+    let r = http(port, "POST", "/api/proposals/accept", &[("Cookie", &page_cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": id, "by": "Vinay" }).to_string());
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["written"], true, "{}", r.body);
 
@@ -1134,7 +1138,11 @@ fn a_connection_waits_for_a_person_unless_its_approver_chose_straight_away() {
     assert!(saved["review_at"].as_str().unwrap().ends_with(&format!("?review={}", id)), "{}", saved);
     assert!(!folder.0.join("sources/shop_warehouse.yaml").exists());
     let login = format!("Bearer {}", TOKEN);
-    let page_headers = [("Authorization", login.as_str()), ("Content-Type", "application/json"), ("X-Lorefile", "write")];
+    // a page write takes the page's cookie; the bearer token is refused there (0.3.6)
+    let page_cookie = format!("lorefile-{}={}", port, TOKEN);
+    let page_headers = [("Cookie", page_cookie.as_str()), ("Content-Type", "application/json"), ("X-Lorefile", "write")];
+    let refused = http(port, "POST", "/api/proposals/accept", &[("Authorization", login.as_str()), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": id, "by": "Vinay" }).to_string());
+    assert_eq!(refused.status, 403, "the agents' token never accepts: {}", refused.body);
     let r = http(port, "POST", "/api/proposals/accept", &page_headers, &json!({ "id": id, "by": "Vinay" }).to_string());
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(folder.0.join("sources/shop_warehouse.yaml").exists(), "one server: the agent waited, the page accepted");

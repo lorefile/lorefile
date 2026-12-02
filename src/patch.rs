@@ -286,14 +286,6 @@ fn field<'a>(body: &'a Json, k: &str) -> &'a str {
     body.get(k).and_then(|v| v.as_str()).unwrap_or("").trim()
 }
 
-/// The ops whose change always waits for a person, whatever the server's edit mode: what an agent
-/// learned about a website (0.3.6, #10, decision 12). True when the call, or any op in its `ops`, is one.
-pub fn always_waits(args: &Json) -> bool {
-    const WAITS: [&str; 2] = ["add_site_page", "add_site_note"];
-    let one = |o: &Json| WAITS.contains(&field(o, "op"));
-    one(args) || args.get("ops").and_then(|o| o.as_array()).is_some_and(|ops| ops.iter().any(one))
-}
-
 /// Fields any op may carry: who sent it, why, and which space (an MCP call's own arguments).
 const ANY_OP: [&str; 5] = ["op", "reason", "space", "by", "decided"];
 
@@ -864,10 +856,14 @@ fn approval_ok(v: &str) -> Result<(), String> {
     if v.contains('<') || v.contains('>') || v.contains('`') {
         return Err("who approves is words, without `<`, `>` or a backtick".into());
     }
+    if v.chars().any(|c| c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')) {
+        return Err("who approves is plain words, with no control or text-direction characters".into());
+    }
     if v.contains("://") || v.split_whitespace().any(|w| w.contains('@') && w.contains('.')) {
         return Err("who approves names a person, a role or a team, never an address".into());
     }
-    if crate::sheets::secret_value(v).is_some() {
+    // word by word too: a token inside a sentence is still a token (0.3.6 review, N4)
+    if crate::sheets::secret_value(v).is_some() || v.split_whitespace().any(|w| crate::sheets::secret_value(w).is_some()) {
         return Err("who approves names a person, a role or a team; this looks like a secret".into());
     }
     Ok(())
@@ -2918,19 +2914,35 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 let near = crate::ontology::nearest(&name, ont.actions.keys().map(|k| k.as_str()), 5);
                 format!("no action named `{}`{}", name, if near.is_empty() { String::new() } else { format!("; nearest: {}", near.join(", ")) })
             })?;
-            let given = body.get("requires_approval_from").or_else(|| body.get("approval")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            // text or nothing: a list or a map is refused, never read as "nobody" (0.3.6 review, N4)
+            let given = match body.get("requires_approval_from").or_else(|| body.get("approval")) {
+                None | Some(Json::Null) => String::new(),
+                Some(Json::String(v)) => v.trim().to_string(),
+                Some(_) => return Err("who approves is written as words, like \"Store manager\", or empty for nobody".into()),
+            };
             approval_ok(&given)?;
             if a.requires_approval_from.trim() == given {
                 return Err(format!("{} already {}", a.name, if given.is_empty() { "needs nobody's approval".to_string() } else { format!("needs approval from {}", given) }));
             }
-            let (file, out) = edit_action_file(ws, &a.name, |m| {
-                if given.is_empty() {
-                    m.remove(key("requires_approval_from"));
-                } else {
-                    insert_after(m, "checks", "requires_approval_from", Yaml::String(given.clone()));
-                }
-                Ok(())
-            })?;
+            // the one line, as set_owner writes an owner: every other line and comment of the file stays
+            // as written (0.3.6 review, M4); the whole item is written again only when the line can't be
+            // placed as text, or the edited text would not read back as the change
+            let text = ws.read(&a.file)?;
+            let one_line = set_line(&text, "actions", "action", &a.name, "requires_approval_from", &given, false).filter(|t| {
+                let mut doc: Yaml = match serde_yaml::from_str(t) { Ok(d) => d, Err(_) => return false };
+                find_item(&mut doc, "actions", "action", &a.name).map(|m| m.get(key("requires_approval_from")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string()) == Some(given.clone())
+            });
+            let (file, out) = match one_line {
+                Some(t) => (a.file.clone(), t),
+                None => edit_action_file(ws, &a.name, |m| {
+                    if given.is_empty() {
+                        m.remove(key("requires_approval_from"));
+                    } else {
+                        insert_after(m, "checks", "requires_approval_from", Yaml::String(given.clone()));
+                    }
+                    Ok(())
+                })?,
+            };
             let summary = if given.is_empty() { format!("{} needs nobody's approval", a.name) } else { format!("{} needs approval from {}", a.name, given) };
             Ok(Patch { file, text: out, kind: "action".into(), name: a.name.clone(), summary })
         }

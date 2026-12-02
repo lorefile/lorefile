@@ -520,7 +520,7 @@ impl<'a> Server<'a> {
         // an agent never overwrites what a person accepted or checked, and never switches a guardrail
         // off or on for an action (`skips:`): queued instead, even with edits on
         let files = [(file.to_string(), content.to_string())];
-        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &files).into_iter().chain(edit::skips_changed_from(root, ont, &files)).collect() } else { vec![] };
+        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &files).into_iter().chain(edit::skips_changed_from(root, ont, &files)).chain(edit::person_only_from(root, ont, &files)).collect() } else { vec![] };
         let cfg = if held.is_empty() { edit } else { EditConfig { allow: false, commit: false, ..edit } };
         let mut out = edit::apply(root, cfg, before, file, Change::Write(content.to_string()), &Note { via, summary: &line, reason, loaded: Some(ont), ..Default::default() }, label);
         if !held.is_empty() && out.refused.is_none() {
@@ -577,7 +577,7 @@ impl<'a> Server<'a> {
         };
         let label = if plan.kinds.len() == 1 { Some((plan.kinds[0].0.as_str(), plan.kinds[0].1.as_str())) } else { None };
         let line = edit::agent_line(via, &summary);
-        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &plan.files).into_iter().chain(edit::skips_changed_from(root, ont, &plan.files)).collect() } else { vec![] };
+        let held: Vec<String> = if edit.allow { edit::graded_overwrites_from(root, ont, &plan.files).into_iter().chain(edit::skips_changed_from(root, ont, &plan.files)).chain(edit::person_only_from(root, ont, &plan.files)).collect() } else { vec![] };
         let cfg = if held.is_empty() { edit } else { EditConfig { allow: false, commit: false, ..edit } };
         let mut out = edit::apply_many(root, cfg, before, &plan.files, &Note { via, summary: &line, reason, loaded: Some(ont), ..Default::default() }, label);
         if !held.is_empty() && out.refused.is_none() {
@@ -1442,8 +1442,9 @@ impl<'a> Server<'a> {
             "propose_patch" if Self::arg_str(args, &["op"]).as_deref() == Some("record_check") => Self::record_check(ont, args, &self.via),
             "propose_patch" => {
                 let reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
-                // a website's page or note always waits for a person, even with edits allowed (0.3.6, #10)
-                let edit = if patch::always_waits(args) { EditConfig { allow: false, commit: false, ..self.edit } } else { self.edit };
+                // what only a person may change (an approver, a website's address, account, pages or notes)
+                // waits for a person on every route: `propose` holds it by what the files change (0.3.6 review, M2)
+                let edit = self.edit;
                 // one op that writes several files is a batch of one
                 let one: Vec<Json>;
                 let ops = match args.get("ops").and_then(|o| o.as_array()) {
