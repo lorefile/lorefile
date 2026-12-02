@@ -6,8 +6,10 @@
 //! goes to the default space so single-folder set-ups keep working.
 
 //!
-//! Every route but the login itself needs the server's token: the page keeps it
-//! as a cookie, API and MCP clients send `Authorization: Bearer <token>`.
+//! Every route but the login itself needs a sign-in. Two tokens (0.3.6): the login
+//! token signs a person in to the page, which keeps a cookie made from it (never the
+//! token itself); agents send the agent token to `/mcp` as `Authorization: Bearer`.
+//! Page writes take the cookie only, so an agent can propose and never accept.
 //! `POST /mcp` speaks MCP's Streamable HTTP transport through the same `Hub`
 //! as `lorefile mcp` does over stdio.
 
@@ -36,6 +38,8 @@ type State<'a> = Writer<'a>;
 // ---------------------------------------------------------------------------
 
 pub const TOKEN_ENV: &str = "LOREFILE_TOKEN";
+/// The agent token (0.3.6): what agents connect to `/mcp` with. Never the page's password.
+pub const AGENT_TOKEN_ENV: &str = "LOREFILE_AGENT_TOKEN";
 
 /// Where the server's token came from, for the start-up lines.
 pub enum TokenFrom {
@@ -50,8 +54,13 @@ pub enum TokenFrom {
 
 /// The login the server runs with. `token: None` is `--no-auth`.
 pub struct Login {
+    /// The login token: the person's password for the page (its sign-in and its cookie).
     pub token: Option<String>,
     pub from: Option<TokenFrom>,
+    /// The agent token (0.3.6): what agents send to `/mcp`. It never signs in to the page and never
+    /// works as its cookie, so an agent can propose and never accept. `None` with `--no-auth`.
+    pub agent: Option<String>,
+    pub agent_from: Option<TokenFrom>,
     /// Names a request may give as `Host` with no login, besides this machine's own and the
     /// address the server is bound to (`--allow-host`, for a proxy or Docker).
     pub hosts: Vec<String>,
@@ -74,23 +83,28 @@ fn token_ok(t: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_auth_file(path: &Path) -> Option<String> {
+/// One `key = "value"` of `auth.toml`: `token` (the login token) or `agent_token`.
+fn read_auth_key(path: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     text.lines().find_map(|line| {
-        let rest = line.trim().strip_prefix("token")?.trim_start().strip_prefix('=')?;
+        let rest = line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?;
         let v = rest.trim().trim_matches('"').trim_matches('\'').trim();
         (!v.is_empty()).then(|| v.to_string())
     })
 }
 
-/// Save the token where only this user can read it (mode 0600 on Unix).
-fn write_auth_file(root: &Path, token: &str) -> std::io::Result<PathBuf> {
+/// Save the tokens where only this user can read them (mode 0600 on Unix): the login token when it
+/// is the folder's own (not a flag's or the environment's), and the agent token likewise.
+fn write_auth_file(root: &Path, token: Option<&str>, agent: Option<&str>) -> std::io::Result<PathBuf> {
     use std::io::Write;
     let path = crate::spaces::lorefile_dir(root).join("auth.toml");
-    let body = format!(
-        "# Lorefile's login token for this folder. Anyone who has it can open the page and call\n# the API and MCP (and write, when the server runs with --allow-edit).\n# Delete this file and restart to get a new one; LOREFILE_TOKEN or --token take precedence.\ntoken = \"{}\"\n",
-        token
-    );
+    let mut body = String::from("# Lorefile's tokens for this folder. Delete this file and restart to get new ones.\n");
+    if let Some(t) = token {
+        body.push_str(&format!("# The login token: the person's password for the page, where Accept is. Never give it to an agent.\n# LOREFILE_TOKEN or --token take precedence.\ntoken = \"{}\"\n", t));
+    }
+    if let Some(a) = agent {
+        body.push_str(&format!("# The agent token: what agents send to /mcp (Authorization: Bearer …). It can't sign in to the page.\n# LOREFILE_AGENT_TOKEN or --agent-token take precedence.\nagent_token = \"{}\"\n", a));
+    }
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -128,35 +142,74 @@ pub fn new_token() -> Result<String> {
     Ok(base64url(&b))
 }
 
-/// The token, in this order: `--token`, `LOREFILE_TOKEN`, `<root>/.lorefile/auth.toml`,
-/// else a new one saved there. `--no-auth` turns the login off.
-pub fn resolve_login(root: &Path, flag: Option<String>, no_auth: bool) -> Result<Login> {
-    if no_auth {
-        return Ok(Login { token: None, from: None, hosts: Vec::new() });
-    }
-    let checked = |t: &str, what: &str, from: TokenFrom| -> Result<Login> {
+/// One token, in this order: the flag, the environment variable, `<root>/.lorefile/auth.toml`'s
+/// `key`, else none yet (`Ok(None)`: the caller makes one).
+fn one_token(root: &Path, flag: Option<String>, env: &str, flag_name: &str, key: &str) -> Result<Option<(String, TokenFrom)>> {
+    let checked = |t: &str, what: &str| -> Result<String> {
         token_ok(t).map_err(|e| anyhow::anyhow!("{}: {}", what, e))?;
-        Ok(Login { token: Some(t.to_string()), from: Some(from), hosts: Vec::new() })
+        Ok(t.to_string())
     };
     if let Some(t) = flag {
-        return checked(t.trim(), "--token", TokenFrom::Flag);
+        return Ok(Some((checked(t.trim(), flag_name)?, TokenFrom::Flag)));
     }
-    if let Ok(t) = std::env::var(TOKEN_ENV) {
+    if let Ok(t) = std::env::var(env) {
         if !t.trim().is_empty() {
-            return checked(t.trim(), TOKEN_ENV, TokenFrom::Env);
+            return Ok(Some((checked(t.trim(), env)?, TokenFrom::Env)));
         }
     }
     let path = auth_file(root);
-    if let Some(t) = read_auth_file(&path) {
-        let what = format!("{} (fix it, or delete it to get a new token)", path.display());
-        return checked(&t, &what, TokenFrom::File(path));
+    if let Some(t) = read_auth_key(&path, key) {
+        let what = format!("{} (fix it, or delete it to get new tokens)", path.display());
+        return Ok(Some((checked(&t, &what)?, TokenFrom::File(path))));
     }
-    let t = new_token()?;
-    let from = match write_auth_file(root, &t) {
-        Ok(p) => TokenFrom::New(p),
-        Err(e) => TokenFrom::Unsaved(path, e.to_string()),
+    Ok(None)
+}
+
+/// The two tokens (0.3.6): the login token (`--token`, `LOREFILE_TOKEN`, `auth.toml`'s `token`) and
+/// the agent token (`--agent-token`, `LOREFILE_AGENT_TOKEN`, `auth.toml`'s `agent_token`), each made
+/// and saved there when there is none yet. The two must differ. `--no-auth` turns the login off.
+pub fn resolve_login(root: &Path, flag: Option<String>, agent_flag: Option<String>, no_auth: bool) -> Result<Login> {
+    if no_auth {
+        return Ok(Login { token: None, from: None, agent: None, agent_from: None, hosts: Vec::new() });
+    }
+    let login = one_token(root, flag, TOKEN_ENV, "--token", "token")?;
+    let agent = one_token(root, agent_flag, AGENT_TOKEN_ENV, "--agent-token", "agent_token")?;
+    let path = auth_file(root);
+    let (token, from, made_login) = match login {
+        Some((t, f)) => (t, f, false),
+        None => (new_token()?, TokenFrom::New(path.clone()), true),
     };
-    Ok(Login { token: Some(t), from: Some(from), hosts: Vec::new() })
+    let (agent, agent_from, made_agent) = match agent {
+        Some((t, f)) => (t, f, false),
+        None => (new_token()?, TokenFrom::New(path.clone()), true),
+    };
+    if same_token(&token, &agent) {
+        anyhow::bail!("the agent token must differ from the login token: the login token opens the page, where Accept is, and an agent must never hold it");
+    }
+    // what is the folder's own is kept in the file: a new one, and one already there
+    let mut from = from;
+    let mut agent_from = agent_from;
+    if made_login || made_agent {
+        // a token the file holds stays in it, even while a flag or the environment gives another
+        let keep = |own: bool, t: &str, key: &str| -> Option<String> { if own { Some(t.to_string()) } else { read_auth_key(&path, key) } };
+        let keep_login = keep(matches!(from, TokenFrom::New(_) | TokenFrom::File(_)), &token, "token");
+        let keep_agent = keep(matches!(agent_from, TokenFrom::New(_) | TokenFrom::File(_)), &agent, "agent_token");
+        if let Err(e) = write_auth_file(root, keep_login.as_deref(), keep_agent.as_deref()) {
+            if made_login {
+                from = TokenFrom::Unsaved(path.clone(), e.to_string());
+            }
+            if made_agent {
+                agent_from = TokenFrom::Unsaved(path.clone(), e.to_string());
+            }
+        }
+    }
+    Ok(Login { token: Some(token), from: Some(from), agent: Some(agent), agent_from: Some(agent_from), hosts: Vec::new() })
+}
+
+/// The page's cookie value: a key derived from the login token (HMAC), never the token itself and
+/// never the agent token, so neither works as the cookie and the cookie works as no bearer (0.3.6).
+pub(crate) fn page_cookie(login: &str) -> String {
+    base64url(&crate::oauth::hmac(login.as_bytes(), b"lorefile page sign-in, version 1"))
 }
 
 /// `--allow-host`'s value as a `Host` is compared: the name alone, lower case (`Lore.Example:8080`
@@ -214,13 +267,20 @@ fn cookie_values(req: &Request, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether the request carries the token: a bearer header, or (when `cookie_ok`) the page's cookie.
+/// Whether the request may read: a bearer header with the login token or the agent token (reads
+/// only: a page write takes the cookie alone), or (when `cookie_ok`) the page's cookie.
 fn signed_in(req: &Request, ctx: &Ctx, cookie_ok: bool) -> bool {
     let Some(want) = &ctx.token else { return true };
-    if bearer(req).map(|t| same_token(&t, want)).unwrap_or(false) {
+    if bearer(req).map(|t| same_token(&t, want) || ctx.agent.as_deref().is_some_and(|a| same_token(&t, a))).unwrap_or(false) {
         return true;
     }
-    cookie_ok && cookie_values(req, &ctx.cookie).iter().any(|t| same_token(t, want))
+    cookie_ok && page_signed_in(req, ctx)
+}
+
+/// Whether a browser signed in on the page: its cookie holds the value derived from the login token.
+fn page_signed_in(req: &Request, ctx: &Ctx) -> bool {
+    let Some(want) = &ctx.page_key else { return ctx.token.is_none() };
+    cookie_values(req, &ctx.cookie).iter().any(|t| same_token(t, want))
 }
 
 /// The address a request came from, for the OAuth registration limit. A tunnel agent or
@@ -269,8 +329,12 @@ pub(crate) fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-const SIGN_IN_FIRST: &str = "sign in first: open the link the server printed (it ends in ?token=…), or send Authorization: Bearer <token>";
+const SIGN_IN_FIRST: &str = "sign in first: open the link the server printed (it ends in ?token=…), or send Authorization: Bearer <agent token> to read";
 pub(crate) const WRONG_TOKEN: &str = "That is not this server's token. Check for a missing character, or for a newer token if the server was started again with another one.";
+/// The login token sent to `/mcp` (0.3.6): it is the page's password, and agents have their own.
+const LOGIN_TOKEN_ON_MCP: &str = "That is the login token: the page's password, which agents never use since Lorefile 0.3.6. Agents connect with the agent token: the server prints it when it starts (\"Agents …\"), and saves it as agent_token in .lorefile/auth.toml in the folder it serves (or it is in LOREFILE_AGENT_TOKEN, or given with --agent-token). Send Authorization: Bearer <agent token> instead.";
+/// The agent token typed into the page's sign-in (0.3.6).
+const AGENT_TOKEN_ON_PAGE: &str = "That is the agent token, which agents send to /mcp. The page signs in with the login token: the server prints it when it starts (the link ending in ?token=…), and saves it as token in .lorefile/auth.toml.";
 
 /// The login screen: one card, in the page's design system.
 fn login_page(next: &str, error: Option<&str>) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -294,7 +358,7 @@ const LOGIN_HTML: &str = r##"<!doctype html>
 {{logo}}
 {{error}}
 <form method="post" action="/api/login">
-<label for="token">Paste the token printed in the terminal</label>
+<label for="token">Paste the login token printed in the terminal</label>
 <div class="row"><input id="token" class="secret" name="token" type="password" autocomplete="current-password" spellcheck="false" autofocus required></div>
 <label for="me" class="spaced">Your name</label>
 <p>So every change says who made it. Kept in this browser.</p>
@@ -303,7 +367,7 @@ const LOGIN_HTML: &str = r##"<!doctype html>
 <input type="hidden" name="next" value="{{next}}">
 </form>
 <p>Running in Docker? It is in <code>LOREFILE_TOKEN</code>.</p>
-<p>Started it yourself? It is also saved in <code>.lorefile/auth.toml</code> in the folder the server was started on.</p>
+<p>Started it yourself? It is also saved as <code>token</code> in <code>.lorefile/auth.toml</code> in the folder the server was started on. (The <code>agent_token</code> there is for agents, and can't sign in here.)</p>
 </main>
 <script>
 // The name stays in this browser (the page reads it from the same place) and never goes to the
@@ -591,9 +655,9 @@ fn page_by(body: &Json) -> String {
 /// address the server is bound to or proxied behind.
 fn write_allowed(req: &Request) -> bool {
     let marked = header_value(req, "X-Lorefile").map(|v| matches!(v.trim(), "write" | "page")).unwrap_or(false);
-    // a write signed in with `Authorization: Bearer` (the MCP login token, or an OAuth connection's) is
-    // refused (0.3.6 review, M5): only the page's own sign-in accepts, edits, grades or changes a
-    // connection, or an agent holding the token could accept its own proposal
+    // a write sent with `Authorization: Bearer` (either token, or an OAuth connection's) is refused
+    // (0.3.6 review, M5): only the page's own sign-in, its cookie, accepts, edits, grades or changes a
+    // connection, so an agent holding its token can propose and never accept
     marked && origin_matches(req) && bearer(req).is_none()
 }
 
@@ -1759,16 +1823,26 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
     let mcp_url = format!("{}/mcp", base);
     match (&login.token, &login.from) {
         (Some(t), Some(from)) => {
-            let (open, bearer, note) = match from {
-                TokenFrom::Env => (page.clone(), format!("${}", TOKEN_ENV), format!("sign in with the token in {}", TOKEN_ENV)),
-                TokenFrom::Flag => (page.clone(), "<the token given to --token>".to_string(), "sign in with the token given to --token".to_string()),
-                TokenFrom::File(p) => (format!("{}?token={}", page, url_token(t)), t.clone(), format!("(token from {})", p.display())),
-                TokenFrom::New(p) => (format!("{}?token={}", page, url_token(t)), t.clone(), format!("(first run: token saved to {})", p.display())),
-                TokenFrom::Unsaved(p, e) => (format!("{}?token={}", page, url_token(t)), t.clone(), format!("(could not save the token to {}: {}; it lasts until the server stops)", p.display(), e)),
+            let (open, note) = match from {
+                TokenFrom::Env => (page.clone(), format!("sign in with the login token in {}", TOKEN_ENV)),
+                TokenFrom::Flag => (page.clone(), "sign in with the login token given to --token".to_string()),
+                TokenFrom::File(p) => (format!("{}?token={}", page, url_token(t)), format!("(login token from {})", p.display())),
+                TokenFrom::New(p) => (format!("{}?token={}", page, url_token(t)), format!("(first run: login token saved to {})", p.display())),
+                TokenFrom::Unsaved(p, e) => (format!("{}?token={}", page, url_token(t)), format!("(could not save the login token to {}: {}; it lasts until the server stops)", p.display(), e)),
             };
             eprintln!("Open    {}   {}", open, note);
-            eprintln!("MCP     {}   Authorization: Bearer {}", mcp_url, bearer);
-            eprintln!("        claude mcp add --transport http lorefile {} --header \"Authorization: Bearer {}\"", mcp_url, bearer);
+            eprintln!("        the login token is the page's password, where Accept is: never give it to an agent");
+            // agents connect with their own token (0.3.6), which can't sign in to the page
+            let (agent, agent_note) = match (&login.agent, &login.agent_from) {
+                (Some(_), Some(TokenFrom::Env)) => (format!("${}", AGENT_TOKEN_ENV), format!("(the agent token in {})", AGENT_TOKEN_ENV)),
+                (Some(_), Some(TokenFrom::Flag)) => ("<the token given to --agent-token>".to_string(), "(the agent token given to --agent-token)".to_string()),
+                (Some(a), Some(TokenFrom::File(p))) => (a.clone(), format!("(agent token from {})", p.display())),
+                (Some(a), Some(TokenFrom::New(p))) => (a.clone(), format!("(agent token made and saved to {})", p.display())),
+                (Some(a), Some(TokenFrom::Unsaved(p, e))) => (a.clone(), format!("(could not save the agent token to {}: {}; it lasts until the server stops)", p.display(), e)),
+                _ => ("<agent token>".to_string(), String::new()),
+            };
+            eprintln!("Agents  {}   Authorization: Bearer {}   {}", mcp_url, agent, agent_note);
+            eprintln!("        claude mcp add --transport http lorefile {} --header \"Authorization: Bearer {}\"", mcp_url, agent);
             if matches!(from, TokenFrom::Env | TokenFrom::Flag) && t.len() < 16 {
                 eprintln!("Warning: a token shorter than 16 characters is easy to guess; `openssl rand -base64 32` makes a good one");
             }
@@ -1837,7 +1911,8 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
     if !matches!(host, "0.0.0.0" | "::" | "[::]") {
         hosts.extend(allowed_host(host).ok());
     }
-    let ctx = Arc::new(Ctx { edit, root_s, single, token: login.token, hosts, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
+    let page_key = login.token.as_deref().map(page_cookie);
+    let ctx = Arc::new(Ctx { edit, root_s, single, token: login.token, agent: login.agent, page_key, hosts, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     for req in server.incoming_requests() {
         let (reg, ctx) = (Arc::clone(&reg), Arc::clone(&ctx));
@@ -1854,6 +1929,10 @@ struct Ctx {
     single: bool,
     /// The login token; `None` with `--no-auth`.
     token: Option<String>,
+    /// The agent token (0.3.6): `/mcp` takes it, the page never does.
+    agent: Option<String>,
+    /// The page cookie's value, derived from the login token (`page_cookie`).
+    page_key: Option<String>,
     /// With no login, the `Host` names besides this machine's own that may reach it (`host_allowed`).
     hosts: Vec<String>,
     /// The page's cookie name, `lorefile-<port>`.
@@ -1874,19 +1953,22 @@ struct Ctx {
     planes: Mutex<HashMap<String, (String, Arc<Json>)>>,
 }
 
-/// Who is calling `/mcp`: the owner (the login token, Claude Code's header), or a
+/// Who is calling `/mcp`: the owner (the agent token, Claude Code's header), or a
 /// connection that signed in with OAuth.
 enum Caller {
     Owner,
     Connection(oauth::Grant),
 }
 
-/// Login token first, then an OAuth access token issued for exactly this MCP address
-/// on the public address this request came through.
+/// The agent token first, then an OAuth access token issued for exactly this MCP address on the
+/// public address this request came through. The login token is the page's password and is not
+/// taken here (0.3.6): an agent that holds it could sign in to the page and accept.
 fn caller(req: &Request, ctx: &Ctx, public: Option<&str>, space: Option<&str>) -> Option<Caller> {
-    let Some(want) = &ctx.token else { return Some(Caller::Owner) };
+    if ctx.token.is_none() {
+        return Some(Caller::Owner);
+    }
     let given = bearer(req)?;
-    if same_token(&given, want) {
+    if ctx.agent.as_deref().is_some_and(|a| same_token(&given, a)) {
         return Some(Caller::Owner);
     }
     let (o, origin) = (ctx.oauth.as_ref()?, public?);
@@ -2002,22 +2084,14 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     return;
                 }
             }
-            // how the request already proves the login: the bearer header is the token itself, the cookie a signed-in browser
-            let approver = match &ctx.token {
-                Some(want) if bearer(&req).map(|t| same_token(&t, want)).unwrap_or(false) => Some("login token"),
-                Some(want) if cookie_values(&req, &ctx.cookie).iter().any(|t| same_token(t, want)) => Some("signed-in browser"),
-                _ => None,
-            };
+            // only a person signed in on the page approves (0.3.6): the page's cookie, sent from this
+            // server's own page (an Origin that matches), never a token in a header or typed into the form
+            let from_here = get("Origin").is_some_and(|o| o.trim().eq_ignore_ascii_case(origin));
+            let approver = (ctx.token.is_some() && page_signed_in(&req, ctx) && bearer(&req).is_none() && from_here).then_some("signed-in browser");
             let peer = peer_of(req.remote_addr().map(|a| a.ip()), get("X-Forwarded-For"));
             let r = oauth::Req { method: method.as_str(), path: &full_path, query: &params, header: &get, body: &body, origin, approver, peer: &peer };
             let reply = o.handle(&r);
-            let sign_in = reply.sign_in;
-            let mut resp = reply_response(reply);
-            if sign_in {
-                // a correct token on the approval page also signs this browser in, as the login screen does
-                resp = resp.with_header(cookie_header(&req, ctx, ctx.token.as_deref()));
-            }
-            let _ = req.respond(resp);
+            let _ = req.respond(reply_response(reply));
             return;
         }
     }
@@ -2038,7 +2112,9 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     if is_page && ctx.token.is_some() {
         if let Some(t) = params.get("token") {
             let resp = if ctx.token.as_deref().map(|want| same_token(t.trim(), want)).unwrap_or(false) {
-                redirect(&full_path).with_header(cookie_header(&req, ctx, ctx.token.as_deref()))
+                redirect(&full_path).with_header(cookie_header(&req, ctx, ctx.page_key.as_deref()))
+            } else if ctx.agent.as_deref().is_some_and(|a| same_token(t.trim(), a)) {
+                login_page(&full_path, Some(AGENT_TOKEN_ON_PAGE))
             } else {
                 login_page(&full_path, Some(WRONG_TOKEN))
             };
@@ -2050,15 +2126,20 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     let is_logout = method == Method::Post && path == "/api/logout";
     let mut who = None;
     if path == "/mcp" {
-        // MCP clients send the bearer header (the login token, or an OAuth access token); the page's cookie does not open it
+        // MCP clients send the bearer header (the agent token, or an OAuth access token); the page's cookie does not open it
         who = caller(&req, ctx, public.as_deref(), prefix_space.as_deref());
+        // the page's password sent here: say which token agents use and where it is, never echo either
+        if who.is_none() && ctx.token.as_deref().is_some_and(|want| bearer(&req).is_some_and(|t| same_token(&t, want))) {
+            let _ = req.respond(json_response(401, &json!({ "error": LOGIN_TOKEN_ON_MCP })).with_header(header("WWW-Authenticate", "Bearer")));
+            return;
+        }
         if who.is_none() {
             let resp = match (&ctx.oauth, &public) {
                 // on an OAuth address the 401 says where to sign in (RFC 9728)
-                (Some(o), Some(origin)) => json_response(401, &json!({ "error": "sign in: ChatGPT and Claude connect here with OAuth; Claude Code can also send Authorization: Bearer <token>, the token the server printed when it started" }))
+                (Some(o), Some(origin)) => json_response(401, &json!({ "error": "sign in: ChatGPT and Claude connect here with OAuth; Claude Code can also send Authorization: Bearer <agent token>, the agent token the server printed when it started" }))
                     .with_header(header("WWW-Authenticate", &o.challenge(origin, &full_path, bearer(&req).is_some())))
                     .with_header(header("Vary", "Host, X-Forwarded-Host, X-Forwarded-Proto, Forwarded")),
-                _ => json_response(401, &json!({ "error": "send Authorization: Bearer <token>, the token the server printed when it started" })).with_header(header("WWW-Authenticate", "Bearer")),
+                _ => json_response(401, &json!({ "error": "send Authorization: Bearer <agent token>, the agent token the server printed when it started (saved as agent_token in .lorefile/auth.toml, or in LOREFILE_AGENT_TOKEN)" })).with_header(header("WWW-Authenticate", "Bearer")),
             };
             let _ = req.respond(resp);
             return;
@@ -2118,8 +2199,9 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 None => if form { redirect(&next) } else { json_response_private(200, &json!({ "ok": true, "required": false })) },
                 Some(want) if same_token(given.trim(), want) => {
                     let r = if form { redirect(&next) } else { json_response_private(200, &json!({ "ok": true, "signed_in": true })) };
-                    r.with_header(cookie_header(&req, ctx, Some(want)))
+                    r.with_header(cookie_header(&req, ctx, ctx.page_key.as_deref()))
                 }
+                Some(_) if ctx.agent.as_deref().is_some_and(|a| same_token(given.trim(), a)) => if form { login_page(&next, Some(AGENT_TOKEN_ON_PAGE)) } else { json_response_private(401, &json!({ "error": AGENT_TOKEN_ON_PAGE })) },
                 Some(_) => if form { login_page(&next, Some(WRONG_TOKEN)) } else { json_response_private(401, &json!({ "error": WRONG_TOKEN })) },
             }
         };
@@ -2127,7 +2209,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         return;
     }
 
-    // the login token, when a person presses "Show the token" (Agents › Connect): signed in, with
+    // the agent token, when a person presses "Show the agent token" (Agents › Connect): signed in, with
     // the page's write header and a matching Origin, so no other site and no plain GET gets it
     if path == "/api/auth/reveal" {
         let resp = if method != Method::Post {
@@ -2135,7 +2217,8 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         } else if !write_allowed(&req) {
             json_response_private(403, &json!({ "error": WRITE_REFUSED }))
         } else {
-            json_response_private(200, &json!({ "required": ctx.token.is_some(), "token": ctx.token }))
+            // the agent token (0.3.6): what a person gives an agent; the login token is never handed out
+            json_response_private(200, &json!({ "required": ctx.token.is_some(), "token": ctx.agent, "agent_token": ctx.agent }))
         };
         let _ = req.respond(resp);
         return;
@@ -2905,7 +2988,7 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
             }
         }
     };
-    // an agent on the login token that said its name in `initialize` keeps it for its session
+    // an agent on the agent token that said its name in `initialize` keeps it for its session
     let session = header_value(req, "Mcp-Session-Id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let known = session.as_ref().and_then(|sid| ctx.mcp_clients.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| k == sid).map(|(_, n)| n.clone()));
     let (can_propose, via) = match (who, &known) {

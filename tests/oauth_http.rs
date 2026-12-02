@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TOKEN: &str = "oauth-test-login-token-0123456789abcdefghijk";
+/// The agent token (0.3.6): what agents send to `/mcp`. The page never takes it.
+const AGENT: &str = "oauth-test-agent-token-0123456789abcdefghijk";
 /// RFC 7636, Appendix B.
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
@@ -83,9 +85,13 @@ fn start_with_file_token(dir: &Path, port: u16, extra: &[&str]) -> (Server, Stri
 
 fn spawn(dir: &Path, port: u16, extra: &[&str], env: &[(&str, &str)], flag_token: bool) -> Server {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_lorefile"));
-    cmd.args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string()]).env_remove("LOREFILE_TOKEN").env_remove("LOREFILE_PUBLIC_URL");
+    cmd.args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string()]).env_remove("LOREFILE_TOKEN").env_remove("LOREFILE_PUBLIC_URL").env_remove("LOREFILE_AGENT_TOKEN");
     if flag_token {
         cmd.args(["--token", TOKEN]);
+    }
+    // agents connect with their own token (0.3.6); a test that sets one itself keeps it
+    if !env.iter().any(|(k, _)| *k == "LOREFILE_AGENT_TOKEN") {
+        cmd.env("LOREFILE_AGENT_TOKEN", AGENT);
     }
     for (k, v) in env {
         cmd.env(k, v);
@@ -201,9 +207,28 @@ fn authorize(port: u16, name: &str, client: &str, resource: &str, scope: &str) -
     (r, id)
 }
 
+/// The page's cookie for a person who signs in with `token` (0.3.6: derived from the login token,
+/// never the token itself). `name=value`, ready for a `Cookie` header.
+fn page_cookie(port: u16, token: &str) -> String {
+    let r = http(port, "POST", "/api/login", &[("Content-Type", "application/json")], &json!({ "token": token }).to_string());
+    assert_eq!(r.status, 200, "sign-in: {}", r.body);
+    let c = r.header("Set-Cookie").unwrap_or_else(|| panic!("no cookie: {}", r.head));
+    c.split(';').next().unwrap().trim().to_string()
+}
+
+/// Allow or Deny, from a browser signed in on the page with the login token.
 fn decide(port: u16, name: &str, id: &str, form: &str) -> Resp {
+    decide_with(port, name, id, form, Some(&page_cookie(port, TOKEN)))
+}
+
+/// Allow or Deny with this cookie, or none (a browser that isn't signed in on the page).
+fn decide_with(port: u16, name: &str, id: &str, form: &str, cookie: Option<&str>) -> Resp {
     let origin = format!("https://{}", name);
-    http(port, "POST", "/oauth/authorize", &with(&tunnel(name), &[("Content-Type", "application/x-www-form-urlencoded"), ("Origin", &origin)]), &format!("request={}&{}", id, form))
+    let mut h = vec![("Content-Type", "application/x-www-form-urlencoded"), ("Origin", origin.as_str())];
+    if let Some(c) = cookie {
+        h.push(("Cookie", c));
+    }
+    http(port, "POST", "/oauth/authorize", &with(&tunnel(name), &h), &format!("request={}&{}", id, form))
 }
 
 fn param(location: &str, key: &str) -> Option<String> {
@@ -211,16 +236,17 @@ fn param(location: &str, key: &str) -> Option<String> {
     q.split('&').find_map(|p| p.strip_prefix(&format!("{}=", key)).map(|v| v.to_string()))
 }
 
-/// Register, approve with the token, return (client, code).
+/// Register, approve from a browser signed in with the login token, return (client, code).
 fn approve(port: u16, name: &str, resource: &str, propose: bool) -> (String, String) {
     approve_with(port, name, resource, propose, TOKEN)
 }
 
+/// The same, signed in on the page with `token` (a server's own login token).
 fn approve_with(port: u16, name: &str, resource: &str, propose: bool, token: &str) -> (String, String) {
     let client = register(port, name, "Test client");
     let (page, id) = authorize(port, name, &client, resource, "lorefile:read lorefile:propose");
     assert_eq!(page.status, 200, "{}", page.body);
-    let r = decide(port, name, &id, &format!("decision=allow&token={}{}", enc(token), if propose { "&propose=on" } else { "" }));
+    let r = decide_with(port, name, &id, &format!("decision=allow{}", if propose { "&propose=on" } else { "" }), Some(&page_cookie(port, token)));
     assert_eq!(r.status, 302, "{}", r.body);
     let loc = r.header("Location").unwrap();
     (client, param(&loc, "code").unwrap())
@@ -342,7 +368,7 @@ fn https_marked_requests_get_metadata_for_their_own_address() {
     // an address read from requests is not printed until someone approves a connection on it
     let text = srv.text();
     assert!(!text.contains("Seen"), "{}", text);
-    assert!(!text.contains(TOKEN), "{}", text);
+    assert!(!text.contains(TOKEN) && !text.contains(AGENT), "{}", text);
     // Lorefile is not an identity provider: other discovery addresses are not found, before the
     // login and with no challenge (ChatGPT asks for openid-configuration three times)
     for path in ["/.well-known/openid-configuration", "/.well-known/anything", "/s/brand-two/.well-known/openid-configuration"] {
@@ -361,7 +387,7 @@ fn offline_access_is_listed_and_asking_for_it_changes_nothing() {
     let client = register(port, OTTER, "ChatGPT");
     let (page, id) = authorize(port, OTTER, &client, resource, "lorefile:read lorefile:propose offline_access");
     assert_eq!(page.status, 200, "{}", page.body);
-    let r = decide(port, OTTER, &id, &format!("decision=allow&propose=on&token={}", enc(TOKEN)));
+    let r = decide(port, OTTER, &id, "decision=allow&propose=on");
     assert_eq!(r.status, 302, "{}", r.body);
     let code = param(&r.header("Location").unwrap(), "code").unwrap();
     let t = exchange(port, OTTER, &client, &code, resource);
@@ -451,16 +477,15 @@ fn the_whole_flow_register_approve_token_tools_refresh_revoke() {
     assert!(page.body.contains("suggest changes (they wait for a person to accept)") && page.body.contains("Only allow it if you pressed Connect yourself"));
     assert!(!id.is_empty());
 
-    // Allow with the token: back to the client with code, state and iss, and this browser is signed in
-    let r = decide(port, OTTER, &id, &format!("decision=allow&propose=on&token={}", enc(TOKEN)));
+    // Allow from a browser signed in on the page: back to the client with code, state and iss
+    let r = decide(port, OTTER, &id, "decision=allow&propose=on");
     assert_eq!(r.status, 302, "{}", r.body);
     let loc = r.header("Location").unwrap();
     assert!(loc.starts_with(LOOPBACK), "{}", loc);
     assert_eq!(param(&loc, "state").as_deref(), Some("st-123"));
     assert_eq!(param(&loc, "iss").as_deref(), Some("https%3A%2F%2Fquiet-otter.example"));
     let code = param(&loc, "code").unwrap();
-    let cookie = r.header("Set-Cookie").unwrap();
-    assert!(cookie.starts_with(&format!("lorefile-{}=", port)) && cookie.contains("Secure") && cookie.contains("SameSite=Strict"), "{}", cookie);
+    assert!(r.header("Set-Cookie").is_none(), "the browser was signed in already, so nothing to set: {}", r.head);
 
     // the code for tokens
     let t = exchange(port, OTTER, &client, &code, resource);
@@ -471,14 +496,25 @@ fn the_whole_flow_register_approve_token_tools_refresh_revoke() {
     let (access, rt1) = (j["access_token"].as_str().unwrap().to_string(), j["refresh_token"].as_str().unwrap().to_string());
     assert!(access.starts_with("lfa_") && rt1.starts_with("lfr_"));
 
-    // initialize and tools/list give the same bytes as with the login token
+    // initialize and tools/list give the same bytes as with the agent token
     let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}});
     for msg in [&init, &tools_list()] {
         let with_oauth = mcp(port, OTTER, "/mcp", &access, msg);
-        let with_login = mcp(port, OTTER, "/mcp", TOKEN, msg);
+        let with_agent = mcp(port, OTTER, "/mcp", AGENT, msg);
         assert_eq!(with_oauth.status, 200, "{}", with_oauth.body);
-        assert_eq!(with_oauth.body, with_login.body, "the same answer either way");
+        assert_eq!(with_oauth.body, with_agent.body, "the same answer either way");
     }
+    // the login token is the page's password: /mcp refuses it, and says which token agents use
+    let r = mcp(port, OTTER, "/mcp", TOKEN, &tools_list());
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert!(r.body.contains("agent token") && !r.body.contains(TOKEN) && !r.body.contains(AGENT), "{}", r.body);
+    // an OAuth access token works on /mcp, never on the page: not as a bearer for writes, not as the cookie
+    let as_cookie = format!("lorefile-{}={}", port, access);
+    let r = http(port, "GET", "/api/summary", &[("Cookie", &as_cookie)], "");
+    assert_eq!(r.status, 401, "an access token is not the page's cookie: {}", r.body);
+    let bearer = format!("Bearer {}", access);
+    let r = http(port, "GET", "/api/summary", &[("Authorization", &bearer)], "");
+    assert_eq!(r.status, 401, "an access token does not read the page's API: {}", r.body);
 
     // refresh: a new pair, the old refresh token replaced
     let r = refresh(port, OTTER, &client, &rt1);
@@ -490,7 +526,7 @@ fn the_whole_flow_register_approve_token_tools_refresh_revoke() {
     // oauth.json: mode 0600, hashes only
     let file = folder.0.join(".lorefile/oauth.json");
     let stored = fs::read_to_string(&file).unwrap();
-    for secret in [&access, &access2, &rt1, &rt2, &code, &TOKEN.to_string()] {
+    for secret in [&access, &access2, &rt1, &rt2, &code, &TOKEN.to_string(), &AGENT.to_string()] {
         assert!(!stored.contains(secret.as_str()), "{} must not be in oauth.json", secret);
     }
     #[cfg(unix)]
@@ -509,7 +545,7 @@ fn the_whole_flow_register_approve_token_tools_refresh_revoke() {
     let list = http(port, "GET", "/api/oauth/connections", &[("Authorization", &login)], "").json();
     assert_eq!(list["on"], true);
     let conn = &list["connections"][0];
-    assert_eq!((conn["name"].as_str(), conn["address"].as_str(), conn["approved_with"].as_str()), (Some("Test client"), Some("https://quiet-otter.example"), Some("login token")));
+    assert_eq!((conn["name"].as_str(), conn["address"].as_str(), conn["approved_with"].as_str()), (Some("Test client"), Some("https://quiet-otter.example"), Some("signed-in browser")));
     assert!(conn["last_used"].is_string(), "{}", conn);
     assert_eq!(http(port, "GET", "/api/oauth/connections", &[], "").status, 401, "the list needs the login");
     drop(srv);
@@ -581,10 +617,11 @@ fn refusals() {
     let loc = r.header("Location").unwrap();
     assert_eq!((r.status, param(&loc, "error").as_deref(), param(&loc, "iss").as_deref(), param(&loc, "state").as_deref()), (302, Some("access_denied"), Some("https%3A%2F%2Fquiet-otter.example"), Some("st-123")));
 
-    // Allow with no request ID, or from another site: 403
-    assert_eq!(decide(port, OTTER, "", &format!("decision=allow&token={}", enc(TOKEN))).status, 403);
+    // Allow with no request ID, or from another site (signed in or not): 403
+    assert_eq!(decide(port, OTTER, "", "decision=allow").status, 403);
     let (_, id) = authorize(port, OTTER, &client, resource, "lorefile:read");
-    let foreign = http(port, "POST", "/oauth/authorize", &with(&tunnel(OTTER), &[("Content-Type", "application/x-www-form-urlencoded"), ("Origin", "https://evil.example")]), &format!("request={}&decision=allow&token={}", id, enc(TOKEN)));
+    let signed_in = page_cookie(port, TOKEN);
+    let foreign = http(port, "POST", "/oauth/authorize", &with(&tunnel(OTTER), &[("Content-Type", "application/x-www-form-urlencoded"), ("Origin", "https://evil.example"), ("Cookie", &signed_in)]), &format!("request={}&decision=allow", id));
     assert_eq!(foreign.status, 403);
     assert!(foreign.header("Location").is_none());
 
@@ -595,24 +632,48 @@ fn refusals() {
     let big = http(port, "POST", "/oauth/register", &with(&tunnel(OTTER), &[("Content-Type", "application/json")]), &"x".repeat(17 * 1024));
     assert_eq!(big.status, 413);
 
-    // a wrong token: the page again; ten in ten minutes pause the form for everyone
-    let r = decide(port, OTTER, &id, "decision=allow&token=wrong-token");
-    assert_eq!(r.status, 401);
-    assert!(r.body.contains("That is not this server&#39;s token") && r.body.contains(&id), "the same request, with the error: {}", r.body);
-    for _ in 0..9 {
-        decide(port, OTTER, &id, "decision=allow&token=wrong-token");
-    }
-    let r = decide(port, OTTER, &id, "decision=allow&token=wrong-again");
-    assert_eq!(r.status, 429, "paused for typed tokens: {}", r.body);
-    assert!(r.body.contains("paused"));
-    // a signed-in browser still approves during the pause
-    let cookie = format!("lorefile-{}={}", port, TOKEN);
+    // only a person signed in on the page approves (0.3.6). A token typed into the form, either token
+    // as a bearer or as the cookie, the cookie with a bearer beside it (a script's request), or the
+    // cookie with no Origin: the page again, with why, and the same request still open
     let origin = format!("https://{}", OTTER);
-    let r = http(port, "POST", "/oauth/authorize", &with(&tunnel(OTTER), &[("Content-Type", "application/x-www-form-urlencoded"), ("Origin", &origin), ("Cookie", &cookie)]), &format!("request={}&decision=allow", id));
-    assert_eq!(r.status, 302, "the cookie gets through: {}", r.body);
-    // and so does the login token itself
-    let (_, id) = authorize(port, OTTER, &client, resource, "lorefile:read");
-    assert_eq!(decide(port, OTTER, &id, &format!("decision=allow&token={}", enc(TOKEN))).status, 302);
+    let allow = |form: &str, cookie: Option<&str>, bearer: Option<&str>, from: Option<&str>| {
+        let auth = bearer.map(|b| format!("Bearer {}", b));
+        let mut h = vec![("Content-Type", "application/x-www-form-urlencoded")];
+        if let Some(o) = from {
+            h.push(("Origin", o));
+        }
+        if let Some(c) = cookie {
+            h.push(("Cookie", c));
+        }
+        if let Some(a) = &auth {
+            h.push(("Authorization", a.as_str()));
+        }
+        http(port, "POST", "/oauth/authorize", &with(&tunnel(OTTER), &h), &format!("request={}&{}", id, form))
+    };
+    let (login_cookie, agent_cookie) = (format!("lorefile-{}={}", port, TOKEN), format!("lorefile-{}={}", port, AGENT));
+    let typed = format!("decision=allow&token={}", enc(TOKEN));
+    for (what, form, cookie, bearer, from) in [
+        ("the login token typed into the form", typed.as_str(), None, None, Some(origin.as_str())),
+        ("the login token as a bearer", "decision=allow", None, Some(TOKEN), Some(origin.as_str())),
+        ("the agent token as a bearer", "decision=allow", None, Some(AGENT), Some(origin.as_str())),
+        ("the login token as the cookie", "decision=allow", Some(login_cookie.as_str()), None, Some(origin.as_str())),
+        ("the agent token as the cookie", "decision=allow", Some(agent_cookie.as_str()), None, Some(origin.as_str())),
+        ("the cookie with a bearer beside it", "decision=allow", Some(signed_in.as_str()), Some(AGENT), Some(origin.as_str())),
+        ("the cookie with no Origin", "decision=allow", Some(signed_in.as_str()), None, None),
+    ] {
+        let r = allow(form, cookie, bearer, from);
+        assert_eq!(r.status, 401, "{} must not approve: {}", what, r.body);
+        assert!(r.body.contains("Only a person signed in to Lorefile in this browser can allow this") && r.body.contains(&id), "{}: the same request, with why: {}", what, r.body);
+        assert!(r.header("Location").is_none() && r.header("Set-Cookie").is_none(), "{}: {}", what, r.head);
+    }
+    // the agent token can't get the cookie either: the page's sign-in refuses it
+    let r = http(port, "POST", "/api/login", &[("Content-Type", "application/json")], &json!({ "token": AGENT }).to_string());
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert!(r.header("Set-Cookie").is_none(), "{}", r.head);
+    // a person signed in on the page, from the page's own address: approved, with no pause after all those tries
+    let r = allow("decision=allow", Some(&signed_in), None, Some(&origin));
+    assert_eq!(r.status, 302, "the signed-in browser approves: {}", r.body);
+    assert!(param(&r.header("Location").unwrap(), "code").is_some());
 
     // a replayed code from another client changes nothing (the review's case)
     let (client, code) = approve(port, OTTER, resource, true);
@@ -719,18 +780,19 @@ fn claude_codes_header_still_works_with_oauth_on() {
     let folder = Folder::new(7152);
     let port = 7152;
     let _srv = start(&folder.0, port, &["--no-examples", "--allow-edit"], &[]);
-    // the tests/mcp_http.rs conversation, through HTTPS-marked headers, with the login token
-    let init = mcp(port, OTTER, "/mcp", TOKEN, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}));
+    // the tests/mcp_http.rs conversation, through HTTPS-marked headers, with the agent token
+    let init = mcp(port, OTTER, "/mcp", AGENT, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}));
     assert_eq!(init.status, 200, "{}", init.body);
     assert!(init.json()["result"]["instructions"].as_str().unwrap().contains("offer to save it with `propose_patch`"));
-    assert!(tool_names(&mcp(port, OTTER, "/mcp", TOKEN, &tools_list())).contains(&"propose_patch".to_string()));
-    let saved = mcp(port, OTTER, "/mcp", TOKEN, &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"propose_patch","arguments":{"op":"add_term","term":"seller","means":"Supplier","reason":"Finance says seller."}}})).json();
+    assert!(tool_names(&mcp(port, OTTER, "/mcp", AGENT, &tools_list())).contains(&"propose_patch".to_string()));
+    let saved = mcp(port, OTTER, "/mcp", AGENT, &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"propose_patch","arguments":{"op":"add_term","term":"seller","means":"Supplier","reason":"Finance says seller."}}})).json();
     assert!(saved["result"]["content"][0]["text"].as_str().unwrap().contains("written to glossary.yaml"), "{}", saved);
     assert!(fs::read_to_string(folder.0.join("trust.yaml")).unwrap().contains("by: \"agent via MCP\""), "the owner's header keeps the plain author");
-    // the page's cookie still does not open MCP, even through the tunnel
-    let cookie = format!("lorefile-{}={}", port, TOKEN);
-    let r = http(port, "POST", "/mcp", &with(&tunnel(OTTER), &[("Content-Type", "application/json"), ("Cookie", &cookie)]), "{}");
-    assert_eq!(r.status, 401);
+    // the page's cookie still does not open MCP, even through the tunnel, and nor does either token sent as one
+    for cookie in [page_cookie(port, TOKEN), format!("lorefile-{}={}", port, TOKEN), format!("lorefile-{}={}", port, AGENT)] {
+        let r = http(port, "POST", "/mcp", &with(&tunnel(OTTER), &[("Content-Type", "application/json"), ("Cookie", &cookie)]), "{}");
+        assert_eq!(r.status, 401, "{}", cookie);
+    }
     // and an OAuth token does not open the page's API
     let (_, access, _) = connect(port, OTTER, "https://quiet-otter.example/mcp", true);
     assert_eq!(http(port, "GET", "/api/summary", &with(&tunnel(OTTER), &[("Authorization", &format!("Bearer {}", access))]), "").status, 401);
@@ -815,7 +877,7 @@ fn a_one_space_token_stays_in_its_space_and_is_not_told_where_files_live() {
     assert_eq!(q["result"]["isError"], true, "{}", q);
     assert!(q["result"]["content"][0]["text"].as_str().unwrap().contains("not available to a connection"), "{}", q);
     // the owner's header still gets the real path
-    let w = rpc_result(&mcp(port, OTTER, "/s/%40ecommerce/mcp", TOKEN, &json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"where_is","arguments":{"type":"Order"}}})));
+    let w = rpc_result(&mcp(port, OTTER, "/s/%40ecommerce/mcp", AGENT, &json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"where_is","arguments":{"type":"Order"}}})));
     assert!(machine(w["result"]["content"][0]["text"].as_str().unwrap()), "{}", w);
 
     // an all-spaces connection sees every space, still without folders
@@ -823,7 +885,7 @@ fn a_one_space_token_stays_in_its_space_and_is_not_told_where_files_live() {
     let text = rpc_result(&mcp(port, OTTER, "/mcp", &all, &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"spaces","arguments":{}}})))["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text.contains("@supply-chain") && !text.contains("\"dir\"") && !text.contains("\"root\""), "{}", text);
     // the owner's header still gets the folders
-    let text = rpc_result(&mcp(port, OTTER, "/mcp", TOKEN, &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spaces","arguments":{}}})))["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    let text = rpc_result(&mcp(port, OTTER, "/mcp", AGENT, &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spaces","arguments":{}}})))["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text.contains("\"root\"") && text.contains("\"dir\""), "{}", text);
 
     // a connection to a space that does not exist gets a 404 that names no other space
@@ -831,7 +893,7 @@ fn a_one_space_token_stays_in_its_space_and_is_not_told_where_files_live() {
     let r = mcp(port, OTTER, "/s/nowhere/mcp", &nowhere, &tools_list());
     assert_eq!(r.status, 404);
     assert!(!r.body.contains("@supply-chain") && !r.body.contains("@ecommerce"), "{}", r.body);
-    let r = mcp(port, OTTER, "/s/nowhere/mcp", TOKEN, &tools_list());
+    let r = mcp(port, OTTER, "/s/nowhere/mcp", AGENT, &tools_list());
     assert!(r.body.contains("@supply-chain"), "the owner is still told which spaces there are: {}", r.body);
 }
 
@@ -883,7 +945,7 @@ fn confidential_clients_prove_their_secret() {
     };
     let code_for = |client: &str| {
         let (_, id) = authorize(port, OTTER, client, resource, "lorefile:read");
-        let loc = decide(port, OTTER, &id, &format!("decision=allow&token={}", enc(TOKEN))).header("Location").unwrap();
+        let loc = decide(port, OTTER, &id, "decision=allow").header("Location").unwrap();
         param(&loc, "code").unwrap()
     };
     let exchange_form = |client: &str, code: &str| format!("grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}", code, enc(LOOPBACK), client, VERIFIER);
@@ -933,27 +995,33 @@ fn revoking_an_access_token_keeps_the_connection() {
 }
 
 #[test]
-fn the_approval_post_takes_no_origin_but_refuses_origin_null() {
+fn the_approval_post_needs_the_pages_sign_in_and_its_own_origin() {
     let folder = Folder::new(7160);
     let port = 7160;
     let _srv = start(&folder.0, port, &["--no-examples"], &[]);
     let client = register(port, OTTER, "Test client");
-    let form = |id: &str| format!("request={}&decision=allow&token={}", id, enc(TOKEN));
+    let signed_in = page_cookie(port, TOKEN);
+    let post = |id: &str, h: &[(&str, &str)]| {
+        let mut all = vec![("Content-Type", "application/x-www-form-urlencoded")];
+        all.extend_from_slice(h);
+        http(port, "POST", "/oauth/authorize", &with(&tunnel(OTTER), &all), &format!("request={}&decision=allow", id))
+    };
     let (_, id) = authorize(port, OTTER, &client, "https://quiet-otter.example/mcp", "lorefile:read");
-    let r = http(port, "POST", "/oauth/authorize", &with(&tunnel(OTTER), &[("Content-Type", "application/x-www-form-urlencoded"), ("Origin", "null")]), &form(&id));
-    assert_eq!(r.status, 403, "Origin: null is not this address");
-    let r = http(port, "POST", "/oauth/authorize", &with(&tunnel(OTTER), &[("Content-Type", "application/x-www-form-urlencoded")]), &form(&id));
-    assert_eq!(r.status, 302, "no Origin at all (not a browser, or an old one): the request ID and the token decide: {}", r.body);
-    // an approval sent with the bearer header is recorded as the login token
-    let (_, id) = authorize(port, OTTER, &client, "https://quiet-otter.example/mcp", "lorefile:read");
+    assert_eq!(post(&id, &[("Origin", "null"), ("Cookie", &signed_in)]).status, 403, "Origin: null is not this address");
+    // no Origin at all: a browser sends one with a form, so without it nobody is approving from the page (0.3.6)
+    let r = post(&id, &[("Cookie", &signed_in)]);
+    assert_eq!(r.status, 401, "{}", r.body);
+    // the login token as a bearer header no longer approves (it did before 0.3.6)
     let bearer = format!("Bearer {}", TOKEN);
-    let r = http(port, "POST", "/oauth/authorize", &with(&tunnel(OTTER), &[("Content-Type", "application/x-www-form-urlencoded"), ("Authorization", &bearer)]), &format!("request={}&decision=allow", id));
+    assert_eq!(post(&id, &[("Origin", "https://quiet-otter.example"), ("Authorization", &bearer)]).status, 401);
+    // the page's cookie from the page's own address does, and the connection says how
+    let r = post(&id, &[("Origin", "https://quiet-otter.example"), ("Cookie", &signed_in)]);
     assert_eq!(r.status, 302, "{}", r.body);
     let code = param(&r.header("Location").unwrap(), "code").unwrap();
     assert_eq!(exchange(port, OTTER, &client, &code, "https://quiet-otter.example/mcp").status, 200);
-    let list = http(port, "GET", "/api/oauth/connections", &[("Authorization", &bearer)], "").json();
+    let list = http(port, "GET", "/api/oauth/connections", &[("Cookie", &signed_in)], "").json();
     let ways: Vec<&str> = list["connections"].as_array().unwrap().iter().map(|c| c["approved_with"].as_str().unwrap()).collect();
-    assert_eq!(ways, ["login token"], "{}", list);
+    assert_eq!(ways, ["signed-in browser"], "{}", list);
 }
 
 #[test]
@@ -992,7 +1060,9 @@ fn disconnect_needs_a_real_id() {
     let _srv = start(&folder.0, port, &["--no-examples"], &[]);
     let bearer = format!("Bearer {}", TOKEN);
     // Settings › Connections is a page write: the page's cookie, never the bearer token (0.3.6)
-    let cookie = format!("lorefile-{}={}", port, TOKEN);
+    let cookie = page_cookie(port, TOKEN);
+    let raw = format!("lorefile-{}={}", port, TOKEN);
+    assert_eq!(http(port, "POST", "/api/oauth/connections/all/revoke", &[("Cookie", &raw), ("X-Lorefile", "write"), ("Content-Type", "application/json")], "{}").status, 401, "the login token sent as the cookie is not the cookie");
     let write = |path: &str| http(port, "POST", path, &[("Cookie", &cookie), ("X-Lorefile", "write"), ("Content-Type", "application/json")], "{}");
     for path in ["/api/oauth/connections/revoke", "/api/oauth/connections//revoke", "/api/oauth/connections/no-such/revoke", "/api/oauth/connections/a/b/revoke"] {
         let r = write(path);
@@ -1100,9 +1170,9 @@ fn a_file_is_learned_over_a_connector_accepted_on_the_page_and_next_month_is_rea
 
     // the person opens the page on a server that may write, and accepts it (the tokens survive the restart)
     let srv = start(&folder.0, port, &["--no-examples", "--allow-edit"], &[]);
-    // the page's own sign-in (its cookie), never the agents' bearer token (0.3.6)
-    let page_cookie = format!("lorefile-{}={}", port, TOKEN);
-    let r = http(port, "POST", "/api/proposals/accept", &[("Cookie", &page_cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": id, "by": "Vinay" }).to_string());
+    // the page's own sign-in (its cookie, made from the login token), never the agents' bearer token (0.3.6)
+    let signed_in = page_cookie(port, TOKEN);
+    let r = http(port, "POST", "/api/proposals/accept", &[("Cookie", &signed_in), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": id, "by": "Vinay" }).to_string());
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["written"], true, "{}", r.body);
 
@@ -1141,10 +1211,13 @@ fn a_connection_waits_for_a_person_unless_its_approver_chose_straight_away() {
     assert!(!folder.0.join("sources/shop_warehouse.yaml").exists());
     let login = format!("Bearer {}", TOKEN);
     // a page write takes the page's cookie; the bearer token is refused there (0.3.6)
-    let page_cookie = format!("lorefile-{}={}", port, TOKEN);
-    let page_headers = [("Cookie", page_cookie.as_str()), ("Content-Type", "application/json"), ("X-Lorefile", "write")];
+    let signed_in = page_cookie(port, TOKEN);
+    let page_headers = [("Cookie", signed_in.as_str()), ("Content-Type", "application/json"), ("X-Lorefile", "write")];
     let refused = http(port, "POST", "/api/proposals/accept", &[("Authorization", login.as_str()), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": id, "by": "Vinay" }).to_string());
-    assert_eq!(refused.status, 403, "the agents' token never accepts: {}", refused.body);
+    assert_eq!(refused.status, 403, "a bearer token never accepts: {}", refused.body);
+    let agent_bearer = format!("Bearer {}", AGENT);
+    let refused = http(port, "POST", "/api/proposals/accept", &[("Authorization", agent_bearer.as_str()), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": id, "by": "Vinay" }).to_string());
+    assert_eq!(refused.status, 403, "nor does the agent token: {}", refused.body);
     let r = http(port, "POST", "/api/proposals/accept", &page_headers, &json!({ "id": id, "by": "Vinay" }).to_string());
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(folder.0.join("sources/shop_warehouse.yaml").exists(), "one server: the agent waited, the page accepted");

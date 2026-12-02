@@ -196,10 +196,14 @@ enum Cmd {
         /// at start-up with --allow-edit; the History page keeps its Start history button).
         #[arg(long)]
         no_history: bool,
-        /// The login token. Else LOREFILE_TOKEN, else the one saved in <dir>/.lorefile/auth.toml,
-        /// else a new one is made, saved there and printed.
+        /// The login token: the person's password for the page. Else LOREFILE_TOKEN, else the one
+        /// saved in <dir>/.lorefile/auth.toml, else a new one is made, saved there and printed.
         #[arg(long, conflicts_with = "no_auth")]
         token: Option<String>,
+        /// The agent token: what agents send to /mcp (it can't sign in to the page). Else
+        /// LOREFILE_AGENT_TOKEN, else the one saved in <dir>/.lorefile/auth.toml, else a new one.
+        #[arg(long, conflicts_with = "no_auth")]
+        agent_token: Option<String>,
         /// No login: anyone who can reach the port can read (and with --allow-edit, write).
         /// For a laptop, or behind a proxy that already signs people in.
         #[arg(long)]
@@ -625,14 +629,14 @@ fn main() -> Result<()> {
             start_histories(&reg, edit, no_history);
             return mcp::run_stdio(reg, edit, cli.space);
         }
-        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, .. } => {
+        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, .. } => {
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
                 off: no_oauth,
                 public_url: public_url.as_deref().map(oauth::pin).transpose().map_err(|e| anyhow::anyhow!(e))?,
                 redirects: oauth_redirect.iter().map(|u| oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?,
             };
-            let mut login = serve::resolve_login(&reg.root, token, no_auth)?;
+            let mut login = serve::resolve_login(&reg.root, token, agent_token, no_auth)?;
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
@@ -1444,7 +1448,7 @@ fn first_run() -> Result<()> {
     };
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
-    let login = serve::resolve_login(&reg.root, None, false)?;
+    let login = serve::resolve_login(&reg.root, None, None, false)?;
     serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open))
 }
 

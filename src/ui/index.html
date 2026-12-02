@@ -4819,21 +4819,22 @@ const loginOn = () => !!(AUTH && AUTH.required);
 const stdioCmd = () => `lorefile mcp --dir ${shq(O.root)}${O.editable ? ' --allow-edit' : ''}`;
 const httpCmd = (secret) => `claude mcp add --transport http lorefile ${location.origin}/mcp` + (loginOn() ? ` --header "Authorization: Bearer ${secret}"` : '');
 function cmdRow(text, kind){ return `<div class="cmd"><code class="block">${esc(text)}</code><button class="small" onclick="copyCmd('${kind}')">Copy</button></div>`; }
-// the login token is never in a read the page makes by itself: the server reveals it (a POST with the
-// page's header) when the person presses "Show the token", and it stays in this tab until it is closed
+// the agent token (0.3.6: agents have their own, which can't sign in to this page) is never in a read
+// the page makes by itself: the server reveals it (a POST with the page's header) when the person
+// presses "Show the agent token", and it stays in this tab until it is closed
 let TOKEN_SHOWN = null;
-const httpRow = () => `<div class="cmd"><code class="block" data-http-cmd>${esc(httpCmd(TOKEN_SHOWN || MASK))}</code><button class="small" onclick="copyCmd('http')">Copy</button>${loginOn() && !TOKEN_SHOWN ? `<button class="small" data-show-token onclick="showToken()">Show the token</button>` : ''}</div>`;
+const httpRow = () => `<div class="cmd"><code class="block" data-http-cmd>${esc(httpCmd(TOKEN_SHOWN || MASK))}</code><button class="small" onclick="copyCmd('http')">Copy</button>${loginOn() && !TOKEN_SHOWN ? `<button class="small" data-show-token onclick="showToken()">Show the agent token</button>` : ''}</div>`;
 async function showToken(){
   const r = await post('/api/auth/reveal', {});
   if (!r || r.error || !r.token) { note((r && r.error) || 'The server gave no token: it runs without a login.', true); return; }
   TOKEN_SHOWN = r.token;
   document.querySelectorAll('[data-http-cmd]').forEach(el => { el.textContent = httpCmd(TOKEN_SHOWN); });
   document.querySelectorAll('[data-show-token]').forEach(el => el.remove());
-  note('The token is shown: anyone who sees this screen can use it');
+  note('The agent token is shown: any agent given it can read and propose, never accept');
 }
 async function copyCmd(kind){
   const text = kind === 'connector' ? connectorUrl() : kind === 'connector-space' ? connectorUrl(true) : kind === 'claude-oauth' ? `claude mcp add --transport http lorefile ${connectorUrl()}` : kind === 'http' ? httpCmd(TOKEN_SHOWN || '<token>') : (kind === 'claude' ? `claude mcp add lorefile -- ${stdioCmd()}` : stdioCmd());
-  const what = kind.startsWith('connector') ? 'the connector URL' : kind === 'http' && loginOn() ? (TOKEN_SHOWN ? 'the command, with the token' : 'the command without the token: press Show the token to include it') : 'the command';
+  const what = kind.startsWith('connector') ? 'the connector URL' : kind === 'http' && loginOn() ? (TOKEN_SHOWN ? 'the command, with the agent token' : 'the command without the agent token: press Show the agent token to include it') : 'the command';
   try { await navigator.clipboard.writeText(text); note('Copied ' + what); return; } catch (_) {}
   // plain http on another host has no clipboard API: fall back to a hidden selection
   const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(t); t.select();
@@ -4902,7 +4903,7 @@ function connectorRecipes(){
   return step('ChatGPT', 'Settings › Apps › Developer mode › Create. MCP server URL below, Authentication: OAuth.') + cmdRow(url, 'connector')
     + step('Claude', 'claude.ai, Desktop or mobile: Settings › Connectors › Add custom connector, with the same URL. Leave the OAuth client ID empty. On Team and Enterprise an owner adds it under Organization settings › Connectors.')
     + step('Claude Code, without the token', 'add it, then run /mcp and choose Authenticate: the same approval page opens in your browser.') + cmdRow(`claude mcp add --transport http lorefile ${url}`, 'claude-oauth')
-    + `<div class="hint">A window opens on this server asking to allow it: paste the login token, or press Allow if this browser is signed in. ${O.single ? '' : `For one space only, use <code>${esc(connectorUrl(true))}</code>. `}A tunnel that changes its address on every start means adding the connector again; a fixed name saves that.</div>`;
+    + `<div class="hint">A window opens on this server asking to allow it: press Allow in a browser signed in to Lorefile (sign in on this page first if it isn't). ${O.single ? '' : `For one space only, use <code>${esc(connectorUrl(true))}</code>. `}A tunnel that changes its address on every start means adding the connector again; a fixed name saves that.</div>`;
 }
 
 // --- settings ---

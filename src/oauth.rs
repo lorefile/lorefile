@@ -7,8 +7,9 @@
 //!   address `--public-url` pins. A plain `http://127.0.0.1` request sees no change.
 //! - Clients register themselves (DCR), but only with a return address on a short
 //!   list: ChatGPT's, Claude's, this machine's loopback, and any `--oauth-redirect`.
-//! - A person approves on a page, with the login token or a browser already signed
-//!   in: the token is the approver's key. Approval is never automatic.
+//! - A person approves on a page, from a browser signed in to Lorefile with the login
+//!   token (0.3.6: never a token typed or sent with the request, so no agent token or
+//!   OAuth token can approve one). Approval is never automatic.
 //! - Tokens are random and opaque (`lfa_` access, `lfr_` refresh), kept only as
 //!   SHA-256 hashes in `<dir>/.lorefile/oauth.json`, each tied to the one MCP
 //!   address (resource) and public address (issuer) it was approved on.
@@ -53,9 +54,8 @@ const NEVER_ASKED: i64 = 90;
 const MAX_REDIRECTS: usize = 10;
 const MAX_NAME: usize = 100;
 const MAX_STATE: usize = 1024;
-const TRIES: usize = 10;
-const TRY_WINDOW: i64 = 600;
-const PAUSE: i64 = 600;
+/// The approval form sent by someone not signed in on the page (0.3.6).
+const NOT_SIGNED_IN: &str = "Only a person signed in to Lorefile in this browser can allow this. Open Lorefile in another tab, sign in with the login token, then press Allow here again (or deny it).";
 const MAX_SEEN: usize = 50;
 /// Approval requests waiting at once, and per client: one app's flood cannot push out another's request.
 const MAX_PENDING: usize = 5000;
@@ -157,7 +157,7 @@ fn hash(token: &str) -> String {
 }
 
 /// HMAC-SHA256 (RFC 2104).
-fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut k = [0u8; 64];
     if key.len() > 64 {
         k[..32].copy_from_slice(&Sha256::digest(key));
@@ -707,8 +707,6 @@ struct State {
     pending: HashMap<String, Pending>,
     seq: u64,
     codes: HashMap<String, Code>,
-    tries: Vec<i64>,
-    paused_until: i64,
 }
 
 impl State {
@@ -745,26 +743,25 @@ pub struct Req<'a> {
     pub body: &'a str,
     /// The public address this request came through.
     pub origin: &'a str,
-    /// How the request already proves the login: `Some("login token")` for the bearer header,
-    /// `Some("signed-in browser")` for the page's cookie.
+    /// `Some("signed-in browser")` when a person signed in on the page sent it from this server's
+    /// own page (the page's cookie and a matching Origin); `None` otherwise (0.3.6: never a token).
     pub approver: Option<&'static str>,
     /// Where the request came from, for the registration limit: the address a tunnel or proxy
     /// reports when there is one, else the peer's. Empty when unknown.
     pub peer: &'a str,
 }
 
-/// What `serve` sends back. `sign_in`: also set the page's cookie (a correct token on the approval page).
+/// What `serve` sends back.
 pub struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: String,
-    pub sign_in: bool,
 }
 
 impl Reply {
     fn new(status: u16, mime: &str, body: String) -> Reply {
         let headers = vec![("Content-Type".into(), mime.into()), ("Cache-Control".into(), "no-store".into()), ("Vary".into(), VARY.into())];
-        Reply { status, headers, body, sign_in: false }
+        Reply { status, headers, body }
     }
 
     fn json(status: u16, body: &Json) -> Reply {
@@ -1356,31 +1353,10 @@ impl Server {
             return Reply::redirect(back(&p, &mut vec![("error", "access_denied".into()), ("error_description", "the person denied the request".into())]));
         }
         let client_name = st.pending.get(&id).and_then(|p| st.client(&p.client)).map(|c| c.name).unwrap_or_default();
-        let given = f("token").trim().to_string();
-        let by_token = !given.is_empty() && same_token(&given, &self.cfg.login);
-        // the login token (typed, or in a bearer header) or a signed-in browser always gets through
-        let approved_with = if by_token { Some("login token") } else { r.approver };
-        if approved_with.is_none() && st.paused_until > now {
-            // the failed-try pause: wrong tokens are refused without being counted. The 32-character
-            // minimum is what stops guessing; this only slows the noise down and says so in the log.
-            let mins = (st.paused_until - now + 59) / 60;
-            let msg = format!("Too many wrong tokens: approvals with a typed token are paused for {} more minute{}. A browser already signed in to this server can still approve.", mins, if mins == 1 { "" } else { "s" });
-            return self.approval_page(&st.pending[&id], &id, &client_name, Some(&msg), now).with_status(429);
-        }
-        let Some(approved_with) = approved_with else {
-            let msg = if given.is_empty() {
-                "Paste the login token to allow this (or deny it)."
-            } else {
-                st.tries.retain(|t| now - t < TRY_WINDOW);
-                st.tries.push(now);
-                if st.tries.len() >= TRIES {
-                    st.tries.clear();
-                    st.paused_until = now + PAUSE;
-                    eprintln!("OAuth   {} wrong login tokens on the approval page in 10 minutes: approvals are paused for 10 minutes", TRIES);
-                }
-                crate::serve::WRONG_TOKEN
-            };
-            return self.approval_page(&st.pending[&id], &id, &client_name, Some(msg), now);
+        // only a person signed in on the page approves (0.3.6): `serve` says so from the page's cookie
+        // and an Origin that matches; a token typed into the form or sent in a header never does
+        let Some(approved_with) = r.approver else {
+            return self.approval_page(&st.pending[&id], &id, &client_name, Some(NOT_SIGNED_IN), now);
         };
         let p = st.pending.remove(&id).expect("checked above");
         let mut scopes = vec![READ.to_string()];
@@ -1397,8 +1373,7 @@ impl Server {
             }
         }
         st.codes.insert(hash(&code), Code { client: p.client.clone(), redirect: p.redirect.clone(), redirect_given: p.redirect_given, challenge: p.challenge.clone(), resource: p.resource.clone(), scopes, origin: p.origin.clone(), created: now, approved_with: approved_with.into(), used_by: None, writes: writes.to_string() });
-        let mut reply = Reply::redirect(back(&p, &mut vec![("code", code)]));
-        reply.sign_in = by_token;
+        let reply = Reply::redirect(back(&p, &mut vec![("code", code)]));
         drop(st);
         self.approved_on(r.origin);
         reply
@@ -1591,13 +1566,6 @@ impl Server {
     }
 }
 
-impl Reply {
-    fn with_status(mut self, status: u16) -> Reply {
-        self.status = status;
-        self
-    }
-}
-
 fn error_page(status: u16, message: &str) -> Reply {
     let html = fill(ERROR_HTML, &[("style", crate::serve::PAGE_STYLE), ("logo", LOGO), ("message", &html_escape(message))]);
     Reply::html(status, html)
@@ -1634,10 +1602,8 @@ const APPROVE_HTML: &str = r##"<!doctype html>
 </ul></div>
 <p>After you allow it, you go back to <b>{{host}}</b>.</p>
 <div class="warn"><span id="age" data-age="{{age}}">Asked just now.</span> Only allow it if you pressed Connect yourself just now.</div>
-<div id="tokenbox"><label for="token">Login token</label>
-<div class="row"><input id="token" class="secret" name="token" type="password" autocomplete="current-password" spellcheck="false" autofocus></div>
-<p class="spaced">The token the server printed in the terminal; also in <code>.lorefile/auth.toml</code>, or in <code>LOREFILE_TOKEN</code> on a server. Not needed when this browser is already signed in.</p></div>
-<div id="signedin" class="ok" hidden>This browser is signed in to Lorefile, so no token is needed.</div>
+<div id="signin" class="warn">Only a person signed in to Lorefile in this browser can allow it. <a href="/" target="_blank" rel="noopener">Open Lorefile</a> in another tab and sign in with the login token, then come back here and press Allow.</div>
+<div id="signedin" class="ok" hidden>This browser is signed in to Lorefile.</div>
 <div class="actions"><button type="submit" name="decision" value="allow">Allow</button><button type="submit" name="decision" value="deny" class="ghost">Deny</button></div>
 </form>
 <p>The app's name is its own claim. You can disconnect it at any time in Lorefile's Settings › Connections.</p>
@@ -1651,7 +1617,7 @@ const APPROVE_HTML: &str = r##"<!doctype html>
 // the popup arrives from another site without the SameSite=Strict cookie; ask from this page, where it is sent
 (async function () { try {
   var r = await fetch('/api/auth', { credentials: 'same-origin' }); var j = await r.json();
-  if (j.signed_in) { document.getElementById('tokenbox').hidden = true; document.getElementById('signedin').hidden = false; }
+  if (j.signed_in) { document.getElementById('signin').hidden = true; document.getElementById('signedin').hidden = false; }
 } catch (e) {} })();
 </script>
 </body></html>
@@ -1820,7 +1786,7 @@ mod tests {
             let page = self.run("GET", "/oauth/authorize", &[("response_type", "code"), ("client_id", client), ("redirect_uri", LOOPBACK), ("code_challenge", CHALLENGE), ("code_challenge_method", "S256"), ("state", "xyz"), ("resource", resource)], &[], "", false);
             assert_eq!(page.status, 200, "{}", page.body);
             let id = page.body.split("name=\"request\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
-            let r = self.run("POST", "/oauth/authorize", &[], &[("Origin", ORIGIN)], &format!("request={}&decision=allow&propose=on&token={}", id, LOGIN), false);
+            let r = self.run("POST", "/oauth/authorize", &[], &[("Origin", ORIGIN)], &format!("request={}&decision=allow&propose=on", id), true);
             assert_eq!(r.status, 302, "{}", r.body);
             let loc = r.headers.iter().find(|(k, _)| k == "Location").unwrap().1.clone();
             assert!(loc.contains("state=xyz") && loc.contains("iss=https%3A%2F%2Fquiet-otter.example"), "{}", loc);
@@ -1856,7 +1822,7 @@ mod tests {
         for secret in [&access, &refresh, &code, &LOGIN.to_string()] {
             assert!(!text.contains(secret.as_str()), "{} is in the file", secret);
         }
-        assert!(text.contains(&hash(&access)) && text.contains("\"approved_with\": \"login token\""), "{}", text);
+        assert!(text.contains(&hash(&access)) && text.contains("\"approved_with\": \"signed-in browser\""), "{}", text);
         assert!(!dir.join(".lorefile/oauth.json.tmp").exists(), "the temporary file was renamed into place");
         #[cfg(unix)]
         {
@@ -1980,7 +1946,7 @@ mod tests {
         }
         assert!(!srv.lock().pending.contains_key(&first), "the flooding client's own oldest request went");
         assert_eq!(srv.lock().pending.values().filter(|p| p.client == attacker).count(), MAX_PENDING_PER_CLIENT);
-        let ok = call.run("POST", "/oauth/authorize", &[], &[], &format!("request={}&decision=allow&token={}", waiting, LOGIN), false);
+        let ok = call.run("POST", "/oauth/authorize", &[], &[], &format!("request={}&decision=allow", waiting), true);
         assert_eq!(ok.status, 302, "the other client's request survived the flood: {}", ok.body);
 
         // clients: 200 in ten minutes fill the room, and none of them is pushed out
@@ -1991,7 +1957,7 @@ mod tests {
         }
         let refused = call.run("POST", "/oauth/register", &[], &[("Content-Type", "application/json")], &json!({ "client_name": "x", "redirect_uris": [LOOPBACK] }).to_string(), false);
         assert_eq!(refused.status, 429, "refused at the cap, nobody evicted: {}", refused.body);
-        let ok = call.run("POST", "/oauth/authorize", &[], &[], &format!("request={}&decision=allow&token={}", waiting, LOGIN), false);
+        let ok = call.run("POST", "/oauth/authorize", &[], &[], &format!("request={}&decision=allow", waiting), true);
         assert_eq!(ok.status, 302, "the client signing in was kept");
         // past the 10-minute sign-in window, a registration no sign-in link followed makes room first
         t.fetch_add(REQUEST_LIFE, Ordering::SeqCst);
@@ -2105,39 +2071,27 @@ mod tests {
     }
 
     #[test]
-    fn wrong_tokens_pause_typed_tokens_but_not_the_login_itself() {
-        let dir = scratch("tries");
-        let (clock, t) = Clock::fake(1_800_000_000);
+    fn only_a_person_signed_in_on_the_page_approves_never_a_token() {
+        // 0.3.6: a token typed into the form, or sent in a header, never approves; only `serve`'s
+        // "signed-in browser" (the page's cookie, from this server's own page) does
+        let dir = scratch("approver");
+        let (clock, _t) = Clock::fake(1_800_000_000);
         let srv = server(&dir, LOGIN, clock);
         let call = Call { srv: &srv };
         let client = call.register();
         let page = call.run("GET", "/oauth/authorize", &[("response_type", "code"), ("client_id", &client), ("redirect_uri", LOOPBACK), ("code_challenge", CHALLENGE), ("code_challenge_method", "S256")], &[], "", false);
+        assert!(!page.body.contains("name=\"token\""), "no box for a token on the approval page");
         let id = page.body.split("name=\"request\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
-        for _ in 0..TRIES {
-            let r = call.run("POST", "/oauth/authorize", &[], &[], &format!("request={}&decision=allow&token=wrong", id), false);
-            assert_eq!(r.status, 401);
+        for body in [format!("request={}&decision=allow&token={}", id, LOGIN), format!("request={}&decision=allow", id)] {
+            let r = call.run("POST", "/oauth/authorize", &[], &[], &body, false);
+            assert_eq!(r.status, 401, "{}", r.body);
+            assert!(r.body.contains("signed in to Lorefile in this browser"), "{}", r.body);
         }
-        let r = call.run("POST", "/oauth/authorize", &[], &[], &format!("request={}&decision=allow&token=still-wrong", id), false);
-        assert_eq!(r.status, 429, "paused for wrong tokens: {}", r.body);
-        assert!(r.body.contains("paused") && r.body.contains("signed in to this server can still approve"));
-        assert_eq!(srv.lock().tries.len(), 0, "wrong tokens during the pause are not counted");
-        // a signed-in browser, and the login token itself, still get through
         let r = call.run("POST", "/oauth/authorize", &[], &[], &format!("request={}&decision=allow", id), true);
-        assert_eq!(r.status, 302, "a signed-in browser approves during the pause");
-        let page = call.run("GET", "/oauth/authorize", &[("response_type", "code"), ("client_id", &client), ("redirect_uri", LOOPBACK), ("code_challenge", CHALLENGE), ("code_challenge_method", "S256")], &[], "", false);
-        let id = page.body.split("name=\"request\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
-        let q: HashMap<String, String> = HashMap::new();
-        let get = headers(&[]);
-        let r = srv.handle(&Req { method: "POST", path: "/oauth/authorize", query: &q, header: &get, body: &format!("request={}&decision=allow", id), origin: ORIGIN, approver: Some("login token"), peer: PEER });
-        assert_eq!(r.status, 302, "the bearer header approves during the pause");
+        assert_eq!(r.status, 302, "a person signed in on the page approves");
         let code = r.headers.iter().find(|(k, _)| k == "Location").unwrap().1.split("code=").nth(1).unwrap().split('&').next().unwrap().to_string();
         assert_eq!(call.exchange(&client, &code).status, 200);
-        assert!(srv.lock().store.connections.iter().any(|c| c.approved_with == "login token"), "recorded as the login token, not a browser");
-        t.fetch_add(PAUSE, Ordering::SeqCst);
-        let page = call.run("GET", "/oauth/authorize", &[("response_type", "code"), ("client_id", &client), ("redirect_uri", LOOPBACK), ("code_challenge", CHALLENGE), ("code_challenge_method", "S256")], &[], "", false);
-        let id = page.body.split("name=\"request\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
-        let r = call.run("POST", "/oauth/authorize", &[], &[], &format!("request={}&decision=allow&token={}", id, LOGIN), false);
-        assert_eq!(r.status, 302, "ten minutes later it works again");
+        assert!(srv.lock().store.connections.iter().all(|c| c.approved_with == "signed-in browser"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

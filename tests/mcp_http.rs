@@ -12,6 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const TOKEN: &str = "mcp-test-token-0123456789abcdef";
+/// The agent token (0.3.6): what MCP clients send; the login token is the page's.
+const AGENT: &str = "mcp-test-agent-token-0123456789abcdef";
 
 fn copy_dir(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();
@@ -43,7 +45,7 @@ impl Drop for Server {
 
 fn start(dir: PathBuf, port: u16, extra: &[&str]) -> Server {
     let child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
-        .args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--token", TOKEN])
+        .args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--token", TOKEN, "--agent-token", AGENT])
         .args(extra)
         .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -73,6 +75,19 @@ fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &st
     (status, head.to_lowercase(), body)
 }
 
+/// A person signing in on the page with the login token: the cookie the server sets, as sent (0.3.6:
+/// a value derived from the token, never the token).
+fn page_cookie(port: u16) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let body = serde_json::json!({ "token": TOKEN }).to_string();
+    let req = format!("POST /api/login HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", port, body.len(), body);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut raw = String::new();
+    let _ = s.read_to_string(&mut raw);
+    let line = raw.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).unwrap_or_else(|| panic!("no cookie: {}", raw));
+    line.split_once(':').unwrap().1.trim().split(';').next().unwrap().to_string()
+}
+
 fn dechunk(body: &str) -> String {
     let (mut out, mut rest) = (String::new(), body);
     while let Some((size, after)) = rest.split_once("\r\n") {
@@ -93,7 +108,7 @@ fn client_headers(bearer: &str) -> [(&'static str, String); 3] {
 
 /// POST one JSON-RPC message (or a batch) to `path` with the token; returns (status, reply).
 fn rpc_at(port: u16, path: &str, msg: &serde_json::Value) -> (u16, serde_json::Value) {
-    let h = client_headers(&format!("Bearer {}", TOKEN));
+    let h = client_headers(&format!("Bearer {}", AGENT));
     let hs: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let (status, head, body) = http(port, "POST", path, &hs, &msg.to_string());
     if status == 200 {
@@ -190,8 +205,12 @@ fn without_the_token_there_is_no_mcp_and_the_transport_answers_by_the_rules() {
     assert_eq!(status, 401, "a wrong token is the same as none");
     let (status, _, _) = http(srv.port, "POST", "/mcp", &[("Content-Type", "application/json"), ("Cookie", &format!("lorefile-{}={}", srv.port, TOKEN))], &ping);
     assert_eq!(status, 401, "the page's cookie does not open MCP: clients send the header");
+    // the login token is the page's password: refused here, saying which token agents use (0.3.6)
+    let (status, _, body) = http(srv.port, "POST", "/mcp", &[("Content-Type", "application/json"), ("Authorization", &format!("Bearer {}", TOKEN))], &ping);
+    assert_eq!(status, 401, "{}", body);
+    assert!(body.contains("agent token") && body.contains("auth.toml") && !body.contains(TOKEN) && !body.contains(AGENT), "{}", body);
 
-    let bearer = format!("Bearer {}", TOKEN);
+    let bearer = format!("Bearer {}", AGENT);
     let auth = ("Authorization", bearer.as_str());
     let (status, head, _) = http(srv.port, "GET", "/mcp", &[auth], "");
     assert_eq!(status, 405, "no server-to-client event stream");
@@ -259,7 +278,7 @@ fn server_discover_is_method_not_found_and_every_tool_says_whether_it_only_reads
     assert_eq!(reply["error"]["code"], -32601, "{}", reply);
     assert_eq!(reply["error"]["message"], "method not found: server/discover");
     // as a notification (no id) it is accepted with nothing to say
-    let h = client_headers(&format!("Bearer {}", TOKEN));
+    let h = client_headers(&format!("Bearer {}", AGENT));
     let hs: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let (status, _, body) = http(srv.port, "POST", "/mcp", &hs, &serde_json::json!({"jsonrpc":"2.0","method":"server/discover"}).to_string());
     assert_eq!((status, body.as_str()), (202, ""));
@@ -324,7 +343,7 @@ fn learned_over_stdio_accepted_on_the_page_and_read_over_stdio_next_month() {
     // the page, with edits allowed: Accept
     let srv = start(dir.clone(), 7116, &["--no-examples", "--allow-edit"]);
     // a person accepts on the page, signed in with its cookie: the agents' bearer token never accepts (0.3.6)
-    let cookie = format!("lorefile-{}={}", srv.port, TOKEN);
+    let cookie = page_cookie(srv.port);
     let (status, _, body) = http(srv.port, "POST", "/api/proposals/accept", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &serde_json::json!({ "id": id, "by": "Vinay" }).to_string());
     assert_eq!(status, 200, "{}", body);
     assert!(body.contains("\"written\":true"), "{}", body);
