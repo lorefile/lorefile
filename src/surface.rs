@@ -613,6 +613,151 @@ pub fn used_by(dir: &std::path::Path) -> (BTreeSet<String>, BTreeSet<String>) {
     (w.used, kinds)
 }
 
+// ---- N6: the MCP tools, the CLI and the codes, as they stand (step 4c) ----
+
+/// Every MCP tool, whether it only reads, and each argument with what it takes, from
+/// `mcp::tool_definitions()`. 0.x promises none of it (STABILITY.md), so the list only makes every
+/// change show as a changed line; in 1.0 each tool gets a level and stable lines may not go.
+pub fn mcp_lines() -> Vec<String> {
+    let mut tools: Vec<Json> = crate::mcp::tool_definitions().as_array().cloned().unwrap_or_default();
+    tools.push(crate::mcp::spaces_tool());
+    let mut kv: Vec<(String, String)> = Vec::new();
+    for t in &tools {
+        let name = t["name"].as_str().unwrap_or("?").to_string();
+        let read = t["annotations"]["readOnlyHint"].as_bool() == Some(true);
+        kv.push((name.clone(), if read { "reads only".into() } else { "may change the space (a person accepts)".into() }));
+        let required: Vec<&str> = t["inputSchema"]["required"].as_array().map(|r| r.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+        for (arg, s) in t["inputSchema"]["properties"].as_object().cloned().unwrap_or_default() {
+            line(format!("{} {}", name, arg), &s, required.contains(&arg.as_str()), &mut kv);
+        }
+    }
+    kv.push(("* space".into(), "text: with several spaces, every tool takes it, and `spaces` lists them".into()));
+    kv.sort();
+    kv.into_iter().map(|(k, v)| format!("{:<44} {}", k, v).trim_end().to_string()).collect()
+}
+
+/// Every CLI command and flag, from clap.
+pub fn cli_lines() -> Vec<String> {
+    use clap::CommandFactory;
+    fn walk(cmd: &clap::Command, path: &str, out: &mut Vec<(String, String)>) {
+        out.push((path.to_string(), "command".into()));
+        for a in cmd.get_arguments() {
+            let id = a.get_id().as_str();
+            if id == "help" || id == "version" {
+                continue;
+            }
+            let name = match (a.get_long(), a.get_short()) {
+                (Some(l), _) => format!("--{}", l),
+                (None, Some(c)) => format!("-{}", c),
+                (None, None) => format!("<{}>", id),
+            };
+            let mut w: String = match a.get_action() {
+                clap::ArgAction::SetTrue | clap::ArgAction::SetFalse | clap::ArgAction::Count => "flag".into(),
+                clap::ArgAction::Append => "a value, repeatable".into(),
+                _ => "a value".into(),
+            };
+            let values: Vec<String> = a.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
+            if !values.is_empty() && w != "flag" {
+                w = format!("one of: {}", values.join(", "));
+            }
+            if a.is_required_set() {
+                w.push_str(", required");
+            }
+            if a.is_global_set() {
+                w.push_str(", on every command");
+            }
+            if a.is_hide_set() {
+                w.push_str(", hidden");
+            }
+            out.push((format!("{} {}", path, name), w));
+        }
+        for sub in cmd.get_subcommands() {
+            if sub.get_name() == "help" {
+                continue;
+            }
+            walk(sub, &format!("{} {}", path, sub.get_name()), out);
+        }
+    }
+    let mut kv = Vec::new();
+    walk(&crate::Cli::command(), "lorefile", &mut kv);
+    kv.sort();
+    kv.dedup();
+    kv.into_iter().map(|(k, v)| format!("{:<44} {}", k, v).trim_end().to_string()).collect()
+}
+
+/// Every E and W code the code gives, read from the literals in `src/`.
+pub fn code_lines() -> Vec<String> {
+    let re = regex::Regex::new(r#""([EW][0-9]{3})""#).unwrap();
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut codes: BTreeSet<String> = BTreeSet::new();
+    for e in walkdir::WalkDir::new(&src).into_iter().filter_map(|e| e.ok()) {
+        if e.path().extension().and_then(|x| x.to_str()) != Some("rs") || e.path().ends_with("surface.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+        codes.extend(re.captures_iter(&text).map(|c| c[1].to_string()));
+    }
+    codes.into_iter().collect()
+}
+
+/// What a later list loses against a baseline (format freeze spec, step 4c, "nothing stable is
+/// lost"): a tool or an argument gone, a type changed, a word dropped from a word list, an optional
+/// argument made required, and a required argument new on a tool the baseline has. In 1.0 the
+/// baseline is `stability/mcp-1.0.txt`, narrowed to the tools STABILITY.md calls stable.
+pub fn lost(baseline: &[String], now: &[String]) -> Vec<String> {
+    let parse = |ls: &[String]| -> BTreeMap<String, String> {
+        ls.iter().filter(|l| !l.starts_with('#')).filter_map(|l| {
+            let (k, v) = l.split_at(l.len().min(44));
+            let k = k.trim();
+            (!k.is_empty()).then(|| (k.to_string(), v.trim().to_string()))
+        }).collect()
+    };
+    let (was, is) = (parse(baseline), parse(now));
+    let words_of = |w: &str| -> Option<BTreeSet<String>> { w.split(", required").next().unwrap().strip_prefix("one of: ").map(|x| x.split(", ").map(|s| s.to_string()).collect()) };
+    let mut out = Vec::new();
+    for (k, w) in &was {
+        let Some(n) = is.get(k) else {
+            out.push(format!("{} is gone", k));
+            continue;
+        };
+        match (words_of(w), words_of(n)) {
+            (Some(a), Some(b)) => {
+                let gone: Vec<&String> = a.difference(&b).collect();
+                if !gone.is_empty() {
+                    out.push(format!("{} lost {:?}", k, gone));
+                }
+            }
+            _ if w.split(", required").next() != n.split(", required").next() => out.push(format!("{} changed from `{}` to `{}`", k, w, n)),
+            _ => {}
+        }
+        if !w.ends_with(", required") && n.ends_with(", required") {
+            out.push(format!("{} became required", k));
+        }
+    }
+    for (k, n) in &is {
+        let tool = k.split(' ').next().unwrap_or("");
+        if !was.contains_key(k) && n.ends_with(", required") && was.contains_key(tool) {
+            out.push(format!("{} is a new required argument of {}", k, tool));
+        }
+    }
+    out
+}
+
+/// A generated list as its checked-in file: a header, then the lines.
+pub fn list_file(header: &str, lines: &[String]) -> String {
+    let mut out = String::new();
+    for h in header.lines() {
+        out.push_str("# ");
+        out.push_str(h);
+        out.push('\n');
+    }
+    for l in lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
+}
+
 /// serde's own list of the keys a strict struct takes: the "expected one of" it answers for a key
 /// it doesn't know.
 fn serde_keys<T: serde::de::DeserializeOwned>() -> Vec<String> {
@@ -731,6 +876,61 @@ mod tests {
         // the kinds of file: `domains` is the manifest under another name, and one space has one manifest
         let missing: Vec<String> = file_kinds().into_iter().filter(|k| !kinds.contains(k) && k != "domains").collect();
         assert!(missing.is_empty(), "no file of these kinds in the fixture: {:?}", missing);
+    }
+
+    #[test]
+    fn the_mcp_cli_and_codes_lists_equal_the_code() {
+        same_as_checked_in(
+            "mcp.txt",
+            &list_file("Every MCP tool and its arguments, as they stand. Generated by `LOREFILE_BLESS=1 cargo test surface`.\nBefore 1.0 a tool or an argument may change (STABILITY.md): this list makes every change show in review.", &mcp_lines()),
+            "An MCP tool or argument changed. That is allowed before 1.0; regenerate the list so the change shows in review, and say it in the CHANGELOG.",
+        );
+        same_as_checked_in(
+            "cli.txt",
+            &list_file("Every CLI command and flag, as they stand. Generated by `LOREFILE_BLESS=1 cargo test surface`.\nBefore 1.0 a command or a flag may change (STABILITY.md): this list makes every change show in review.", &cli_lines()),
+            "A CLI command or flag changed. That is allowed before 1.0; regenerate the list so the change shows in review, and say it in the CHANGELOG.",
+        );
+        same_as_checked_in(
+            "codes.txt",
+            &list_file("Every E and W code Lorefile gives. Generated by `LOREFILE_BLESS=1 cargo test surface`.\nA code is never removed or used for something else; E036 to E038 and W153 to W157 are kept for format 5.", &code_lines()),
+            "The codes changed. A code is never removed or reused: a new one needs a row in the README's code table.",
+        );
+    }
+
+    /// Every code the code gives is one `review.rs` turns back into a diagnostic, and one the
+    /// README's table explains (a row may give a range, `E005–E007`).
+    #[test]
+    fn every_code_is_known_to_review_and_the_readme() {
+        let readme = include_str!("../README.md");
+        let table = &readme[readme.find("## Validation codes").expect("the README's code table")..];
+        let mut rows: BTreeSet<String> = BTreeSet::new();
+        let re = regex::Regex::new(r"(?m)^\| ([EW])([0-9]{3})(?:–[EW]?([0-9]{3}))? \|").unwrap();
+        for c in re.captures_iter(table) {
+            let from: u32 = c[2].parse().unwrap();
+            let to: u32 = c.get(3).map(|m| m.as_str().parse().unwrap()).unwrap_or(from);
+            for n in from..=to {
+                rows.insert(format!("{}{:03}", &c[1], n));
+            }
+        }
+        for code in code_lines() {
+            assert!(crate::review::known_code(&code), "{} is not in review.rs's CODES", code);
+            assert!(rows.contains(&code), "{} has no row in the README's code table", code);
+        }
+    }
+
+    /// Written now, switched on in 1.0: with no `stability/mcp-1.0.txt` there is no baseline yet.
+    #[test]
+    fn nothing_stable_is_lost() {
+        let fmt = |l: &str, w: &str| format!("{:<44} {}", l, w);
+        let base = vec![fmt("validate", "reads only"), fmt("validate action", "text, required"), fmt("list kind", "one of: entity, link")];
+        assert!(lost(&base, &base).is_empty());
+        assert_eq!(lost(&base, &[fmt("validate", "reads only"), fmt("list kind", "one of: entity, link")]), ["validate action is gone"]);
+        assert_eq!(lost(&base, &[fmt("validate", "reads only"), fmt("validate action", "text, required"), fmt("list kind", "one of: entity")]), ["list kind lost [\"link\"]"]);
+        assert_eq!(lost(&base, &[fmt("validate", "reads only"), fmt("validate action", "text, required"), fmt("validate space", "text, required"), fmt("list kind", "one of: entity, link")]), ["validate space is a new required argument of validate"]);
+        let Ok(baseline) = std::fs::read_to_string(stability("mcp-1.0.txt")) else { return };
+        let baseline: Vec<String> = baseline.lines().map(String::from).collect();
+        let gone = lost(&baseline, &mcp_lines());
+        assert!(gone.is_empty(), "a stable MCP tool lost something since 1.0:\n{}", gone.join("\n"));
     }
 
     #[test]

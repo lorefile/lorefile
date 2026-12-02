@@ -65,14 +65,19 @@ pub fn tool_definitions_for(reg: &Registry, only: Option<&str>) -> Json {
         for t in arr.iter_mut() {
             t["inputSchema"]["properties"]["space"] = json!({ "type": "string", "description": hint, "enum": ids });
         }
-        arr.insert(0, json!({
-            "name": "spaces",
-            "description": "List the spaces this server holds: one ontology per brand or business unit, plus the shipped examples (ids starting with @). Call it when the user has not said which space they mean.",
-            "inputSchema": { "type": "object", "properties": {} },
-            "annotations": annotations_for("spaces")
-        }));
+        arr.insert(0, spaces_tool());
     }
     tools
+}
+
+/// The `spaces` tool a client sees when the server holds several spaces.
+pub fn spaces_tool() -> Json {
+    json!({
+        "name": "spaces",
+        "description": "List the spaces this server holds: one ontology per brand or business unit, plus the shipped examples (ids starting with @). Call it when the user has not said which space they mean.",
+        "inputSchema": { "type": "object", "properties": {} },
+        "annotations": annotations_for("spaces")
+    })
 }
 
 /// The input of `match_file` (names, examples, counts) and `learn_file` (plus the meaning and the

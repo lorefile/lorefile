@@ -428,3 +428,112 @@ fn n5_the_everything_fixture_survives_ossie_and_turtle_round_trips() {
     assert!(fs::read_to_string(imp.join("ontology.yaml")).unwrap().contains("format: 4"));
     let _ = fs::remove_dir_all(&work);
 }
+
+// ---------------- N6: the fields each tool answers with ----------------
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for e in fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &dst.join(&name));
+        } else {
+            fs::copy(e.path(), dst.join(&name)).unwrap();
+        }
+    }
+}
+
+/// Every field path in an answer: `results[].id`, `summary`. A map keyed by names is listed by
+/// those names, which the fixture fixes.
+fn paths(prefix: &str, v: &Json, out: &mut std::collections::BTreeSet<String>) {
+    match v {
+        Json::Object(m) => {
+            for (k, x) in m {
+                let p = if prefix.is_empty() { k.clone() } else { format!("{}.{}", prefix, k) };
+                out.insert(p.clone());
+                paths(&p, x, out);
+            }
+        }
+        Json::Array(a) => {
+            for x in a {
+                paths(&format!("{}[]", prefix), x, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `generated` equals `stability/<file>`, or the test fails with the lines that differ;
+/// `LOREFILE_BLESS=1` writes it instead.
+fn same_as_checked_in(file: &str, generated: &str, why: &str) {
+    let path = root().join("stability").join(file);
+    if std::env::var("LOREFILE_BLESS").map(|v| v == "1").unwrap_or(false) {
+        fs::write(&path, generated).unwrap();
+        return;
+    }
+    let have = fs::read_to_string(&path).unwrap_or_default();
+    let h: std::collections::BTreeSet<&str> = have.lines().collect();
+    let g: std::collections::BTreeSet<&str> = generated.lines().collect();
+    let mut lines: Vec<String> = g.difference(&h).map(|l| format!("  + {}", l)).collect();
+    lines.extend(h.difference(&g).map(|l| format!("  - {}", l)));
+    assert!(have == generated, "\n\n{}\n\n{}\n\n(stability/{} differs from what the code answers.)\n", why, lines.join("\n"), file);
+}
+
+#[test]
+fn n6_the_answer_fields_equal_the_checked_in_list() {
+    // a copy of the fixture and its base, side by side, so nothing the server keeps lands in the repository
+    let s = scratch("n6-answers");
+    copy_dir(&everything(), &s.join("format4-everything"));
+    copy_dir(&root().join("tests/fixtures/format4-base"), &s.join("format4-base"));
+    let dir = s.join("format4-everything");
+    let calls: Vec<(&str, Json)> = vec![
+        ("summary", serde_json::json!({})),
+        ("search", serde_json::json!({ "query": "project" })),
+        ("list", serde_json::json!({ "kind": "entity" })),
+        ("describe", serde_json::json!({ "name": "Project" })),
+        ("neighbors", serde_json::json!({ "name": "Project" })),
+        ("path", serde_json::json!({ "from": "Invoice", "to": "Client" })),
+        ("constraints_for", serde_json::json!({ "name": "close_project" })),
+        ("validate", serde_json::json!({ "action": "start_project", "inputs": { "project": "P-1", "person": "PE-1" } })),
+        ("where_is", serde_json::json!({ "type": "Project" })),
+        ("instances", serde_json::json!({ "type": "Office" })),
+        ("match_file", serde_json::json!({ "file_name": "projects.csv", "columns": [{ "name": "project_id", "examples": ["P-1"] }, { "name": "budget", "examples": [12000] }] })),
+        ("tables", serde_json::json!({})),
+        ("query", serde_json::json!({ "sql": "select 1 as one" })),
+    ];
+    use std::io::Write;
+    let mut child = bin().args(["mcp", "--no-examples", "--dir"]).arg(&dir).env("LOREFILE_NOW", "2026-12-02T12:00:00Z").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for (i, (tool, a)) in calls.iter().enumerate() {
+            writeln!(stdin, "{}", serde_json::json!({"jsonrpc":"2.0","id":i + 1,"method":"tools/call","params":{"name":tool,"arguments":a}})).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    let replies: Vec<Json> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(replies.len(), calls.len());
+    let mut lines: Vec<String> = Vec::new();
+    for ((tool, _), r) in calls.iter().zip(&replies) {
+        assert!(r["result"]["isError"].as_bool() != Some(true), "{}: {}", tool, r);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or("");
+        match serde_json::from_str::<Json>(text) {
+            Ok(v) => {
+                let mut found = std::collections::BTreeSet::new();
+                paths("", &v, &mut found);
+                lines.extend(found.into_iter().map(|p| format!("{:<16} {}", tool, p).trim_end().to_string()));
+            }
+            Err(_) => lines.push(format!("{:<16} (text)", tool)),
+        }
+    }
+    let mut file = String::from("# The fields each read tool answered with on tests/fixtures/format4-everything. Generated by\n# `LOREFILE_BLESS=1 cargo test --test format_guard n6`. Before 1.0 an answer may change (STABILITY.md).\n");
+    for l in lines {
+        file.push_str(&l);
+        file.push('\n');
+    }
+    same_as_checked_in("answers.txt", &file, "An MCP answer changed shape. That is allowed before 1.0; regenerate the list so the change shows in review, and say it in the CHANGELOG.");
+    let _ = fs::remove_dir_all(&s);
+}
