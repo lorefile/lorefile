@@ -1878,11 +1878,7 @@ impl<'a> Server<'a> {
                     return true;
                 }
             }
-            Some("add_term") => {
-                if ont.glossary.iter().any(|g| g.term.trim().eq_ignore_ascii_case(&f("term")) && g.means.trim().eq_ignore_ascii_case(&f("means")) && same_text("description", &g.description)) {
-                    return true;
-                }
-            }
+            Some("add_term") if ont.glossary.iter().any(|g| g.term.trim().eq_ignore_ascii_case(&f("term")) && g.means.trim().eq_ignore_ascii_case(&f("means")) && same_text("description", &g.description)) => return true,
             _ => {}
         }
         let mut bare = op.clone();
