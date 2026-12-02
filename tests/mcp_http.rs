@@ -323,8 +323,9 @@ fn learned_over_stdio_accepted_on_the_page_and_read_over_stdio_next_month() {
 
     // the page, with edits allowed: Accept
     let srv = start(dir.clone(), 7116, &["--no-examples", "--allow-edit"]);
-    let bearer = format!("Bearer {}", TOKEN);
-    let (status, _, body) = http(srv.port, "POST", "/api/proposals/accept", &[("Authorization", &bearer), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &serde_json::json!({ "id": id, "by": "Vinay" }).to_string());
+    // a person accepts on the page, signed in with its cookie: the agents' bearer token never accepts (0.3.6)
+    let cookie = format!("lorefile-{}={}", srv.port, TOKEN);
+    let (status, _, body) = http(srv.port, "POST", "/api/proposals/accept", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &serde_json::json!({ "id": id, "by": "Vinay" }).to_string());
     assert_eq!(status, 200, "{}", body);
     assert!(body.contains("\"written\":true"), "{}", body);
     // MCP over HTTP from this machine gets a link to the page
