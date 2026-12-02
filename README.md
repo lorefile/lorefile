@@ -1593,6 +1593,7 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 
 | Code | Meaning |
 |---|---|
+| E000 | The space has no entity: no `types/*.yaml` file (or no file with `type:` or `types:`) |
 | E001 | A YAML file did not parse |
 | E002 | Duplicate type, rule id, action, or source |
 | E003 | Relationship points to an unknown type |
