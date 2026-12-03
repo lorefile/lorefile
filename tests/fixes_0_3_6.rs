@@ -815,7 +815,7 @@ fn polish_4_the_page_refuses_an_agents_name_or_a_stand_in_as_who_decides() {
         let (status, r) = http(7701, "POST", "/api/proposals/accept", &[("Content-Type", "application/json"), ("X-Lorefile", "write"), ("X-Lorefile-Me", name)], &json!({ "id": id }).to_string());
         assert_eq!(status, 400, "{}: {}", name, r);
         let e = r["error"].as_str().unwrap_or("");
-        assert!(e.contains("names the person") && e.contains("nothing was decided"), "{}: {}", name, e);
+        assert!(e.contains("names the person") && e.contains("nothing was changed"), "{}: {}", name, e);
         // and as the body's `by`
         let (status, _) = accept(7701, json!({ "id": id, "by": name }));
         assert_eq!(status, 400, "{} as by", name);
@@ -879,6 +879,12 @@ fn polish_6_sign_out_ends_every_copy_of_the_cookie_and_survives_a_restart() {
         let bearer = format!("Bearer {}", TOKEN);
         let _ = http(7703, "POST", "/api/logout", &[("Content-Type", "application/json"), ("Authorization", &bearer)], "{}");
         assert!(signed_in(&c1), "a stranger's sign-out signed the browser out");
+        // a page on another origin (another port on this machine: the same site, so the cookie goes
+        // with it) changes nothing, not even this browser's cookie (review of #23, T5)
+        let (status, r) = http(7703, "POST", "/api/logout", &[("Content-Type", "application/x-www-form-urlencoded"), ("Cookie", &c1), ("Origin", "http://localhost:9999")], "x=1");
+        assert_eq!(status, 403, "{}", r);
+        assert!(signed_in(&c1), "a page on another origin signed every browser out");
+        assert!(!d.join(".lorefile/sign-out").exists(), "a page on another origin changed the cookie's value");
         // the browser signs out; a copy of its cookie made before is refused from now on
         let (status, r) = http(7703, "POST", "/api/logout", &[("Content-Type", "application/json"), ("Cookie", &c1)], "{}");
         assert_eq!(status, 200, "{}", r);
@@ -973,6 +979,18 @@ fn polish_8_the_review_list_leaves_out_what_leave_out_takes_out() {
     assert!(!kept["changes"].to_string().contains("LEFTOUTMARK"), "{}", kept["changes"]);
     assert!(kept["changes"].to_string().contains("autosaves"), "{}", kept["changes"]);
     assert_eq!(kept["fingerprint"], whole["fingerprint"]);
+    // the file view shows the decision Accept writes when the page says who is looking: the person's
+    // name and today, not the agent's `by: Sam` (review of #23, T8), with or without Leave out
+    let file_of = |rv: &Json, f: &str| rv["files"].as_array().and_then(|fs| fs.iter().find(|x| x["file"] == f).map(|x| x["after"].as_str().unwrap_or("").to_string())).unwrap_or_default();
+    assert!(file_of(&kept, "types/draft.yaml").contains("by: Sam"), "without a name the file view shows the agent's decision: {}", file_of(&kept, "types/draft.yaml"));
+    let (status, signed) = http(7705, "GET", &format!("/api/proposals/{}/review?leave_out=2", id), &[("X-Lorefile-Me", "Priya")], "");
+    assert_eq!(status, 200, "{}", signed);
+    let shown = file_of(&signed, "types/draft.yaml");
+    assert!(shown.contains("by: Priya") && !shown.contains("by: Sam"), "{}", shown);
+    assert_eq!(signed["fingerprint"], whole["fingerprint"]);
+    let (_, signed_whole) = http(7705, "GET", &format!("/api/proposals/{}/review", id), &[("X-Lorefile-Me", "Priya")], "");
+    assert!(file_of(&signed_whole, "types/draft.yaml").contains("by: Priya"), "{}", signed_whole["files"]);
+    assert_eq!(signed_whole["fingerprint"], whole["fingerprint"]);
     // a kept claim that can't stand alone, or every claim left out: Accept is off, in words
     let none = review_of(7705, &id, "?leave_out=1,2");
     assert_eq!(none["can"]["accept"], false, "{}", none["can"]);
@@ -980,6 +998,7 @@ fn polish_8_the_review_list_leaves_out_what_leave_out_takes_out() {
     let (status, r) = accept(7705, json!({ "id": id, "by": "Priya", "seen": kept["fingerprint"], "leave_out": [2] }));
     assert_eq!(status, 200, "{}", r);
     assert!(!fs::read_to_string(d.join("types/draft.yaml")).unwrap().contains("LEFTOUTMARK"));
+    assert_eq!(fs::read_to_string(d.join("types/draft.yaml")).unwrap(), shown, "Accept wrote something other than the screen showed");
     // after Accept the list is the proposal as sent, and a note says what wasn't written
     let decided = review_of(7705, &id, "");
     let note = decided["notes"].as_array().and_then(|ns| ns.iter().find(|n| n["kind"] == "left_out").cloned()).unwrap_or(Json::Null);
@@ -987,6 +1006,224 @@ fn polish_8_the_review_list_leaves_out_what_leave_out_takes_out() {
     // the page asks for that list when a claim is left out or kept again
     let page = include_str!("../src/ui/index.html");
     assert!(page.contains("'/review' + runQuery("), "the page doesn't ask for the kept list");
+}
+
+// ---------------- The review of #23 (E1, T1–T8) ----------------
+//
+// Ports 7707–7709 belong to these tests, one each.
+
+/// The guardrail ids in a space's `constraints/` files, in order.
+fn guardrail_ids(d: &Path) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut files: Vec<PathBuf> = fs::read_dir(d.join("constraints")).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    files.sort();
+    for f in files {
+        for line in fs::read_to_string(f).unwrap_or_default().lines() {
+            if let Some(id) = line.trim().strip_prefix("- id: ") {
+                ids.push(id.trim().to_string());
+            }
+        }
+    }
+    ids
+}
+
+/// One `learn_run` over HTTP `/mcp` with no login: the whole answer.
+fn learn_run_http(port: u16, claims: Json, confirmed: Json) -> Json {
+    let call = json!({
+        "run_name": "two rules", "run_at": "2026-12-01",
+        "steps": [{ "n": 1, "action": "observe", "result": "Seen in the run" }],
+        "claims": claims,
+        "answers": { "by": "Sam", "confirmed": confirmed }
+    });
+    let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "learn_run", "arguments": call } });
+    let (status, r) = http(port, "POST", "/mcp", &[("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+    assert_eq!(status, 200, "{}", r);
+    json_of(r["result"]["content"][0]["text"].as_str().unwrap_or(""))
+}
+
+/// One `learn_run` through an agent over stdio: the answer.
+fn learn_run_stdio(a: &mut Agent, run: &str, claims: Json) -> Json {
+    let n = claims.as_array().map(|c| c.len()).unwrap_or(0);
+    json_of(&a.tool("learn_run", json!({
+        "run_name": run, "run_at": "2026-12-01",
+        "steps": [{ "n": 1, "action": "observe", "result": "Seen in the run" }],
+        "claims": claims,
+        "answers": { "by": "Sam", "confirmed": (1..=n).collect::<Vec<_>>() }
+    })))
+}
+
+fn claim_numbers(j: &Json, key: &str) -> Vec<u64> {
+    j[key].as_array().map(|c| c.iter().map(|c| c["n"].as_u64().unwrap_or(0)).collect()).unwrap_or_default()
+}
+
+/// E1: two guardrails in one save are both written. Before, the second op read the constraints
+/// file from disk, not the batch's own text, so only the last one was written while the answer
+/// said both were added (an old bug on `main`; `learn_run` made it the normal case). And one run
+/// that carries the same rule twice saves it once.
+#[test]
+fn review23_e1_two_guardrails_in_one_save_are_both_written() {
+    let never_empty = json!({ "op": "add_constraint", "applies_to": "send_newsletter", "name": "Never an empty list", "rule": "draft.list_size > 0", "severity": "block", "rationale": "An empty send is a mistake.", "evidence_step": 1 });
+    let mut big = big_list_rule("Large lists need approval", "Big sends go to the manager.");
+    big.as_object_mut().unwrap().remove("evidence_step");
+    let mut empty = never_empty.clone();
+    empty.as_object_mut().unwrap().remove("evidence_step");
+    let batch = json!({ "ops": [big, empty], "reason": "the editor said so" });
+    // no constraints file yet
+    let d = newsletter_space("e1-new");
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let r = a.tool("propose_patch", batch.clone());
+    assert!(r.contains("SN-001") && r.contains("SN-002"), "{}", r);
+    assert_eq!(guardrail_ids(&d), vec!["SN-001", "SN-002"], "only the last guardrail was written");
+    // the file is there already
+    let d = newsletter_space("e1-old");
+    write_files(&d, &[("constraints/send.yaml", "constraints:\n  - id: SN-001\n    name: Not on Sundays\n    applies_to: send_newsletter\n    rule: 'true'\n    severity: warn\n")]);
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let r = a.tool("propose_patch", batch);
+    assert!(r.contains("SN-002") && r.contains("SN-003"), "{}", r);
+    assert_eq!(guardrail_ids(&d), vec!["SN-001", "SN-002", "SN-003"], "SN-002 was lost between SN-001 and SN-003");
+    // through `learn_run` and Accept, with the first rule sent twice in other words
+    let d = newsletter_space("e1-run");
+    let _srv = serve(&d, 7707, &["--no-auth", "--allow-edit"]);
+    let j = learn_run_http(7707, json!([big_list_rule("Large lists need approval", "Big sends go to the manager."), never_empty, big_list_rule("Big lists wait for the manager", "The manager signs off.")]), json!([1, 2, 3]));
+    assert_eq!(claim_numbers(&j, "claims"), vec![1, 2], "{}", j);
+    assert_eq!(claim_numbers(&j, "already_known"), vec![3], "{}", j);
+    assert!(j["already_known"][0]["note"].as_str().unwrap_or("").contains("Claim 1 of this run teaches the same guardrail"), "{}", j);
+    let id = j["queued"].as_str().unwrap_or_default().to_string();
+    let rv = review_of(7707, &id, "");
+    let changes = rv["changes"].to_string();
+    assert!(changes.contains("Large lists need approval") && changes.contains("Never an empty list"), "{}", changes);
+    let (status, r) = accept(7707, json!({ "id": id, "by": "Priya", "seen": rv["fingerprint"] }));
+    assert_eq!(status, 200, "{}", r);
+    assert_eq!(guardrail_ids(&d), vec!["SN-001", "SN-002"], "Accept wrote only the last guardrail");
+    assert_eq!(copies_of_the_rule(&d), 1);
+}
+
+/// T1–T3: what "the same guardrail" leaves out. A rule that is just `true` (a reminder, or a
+/// `sql:` guardrail whose query is the check) says nothing of what is checked, so another one is
+/// another guardrail (T1). The entity `Draft` and the action `draft` are two places (T2). A
+/// rationale or owner the space's guardrail lacks is something new, not wording (T3). Before, each
+/// was dropped as already known.
+#[test]
+fn review23_t1_t3_a_true_rule_another_place_or_a_first_rationale_is_not_already_known() {
+    let d = newsletter_space("t1-known");
+    write_files(&d, &[
+        ("actions/draft.yaml", "action: draft\ndescription: Start a draft.\ninputs:\n  draft: Draft\n"),
+        ("constraints/send.yaml", "constraints:\n  - id: SN-001\n    name: Never on a bank holiday\n    applies_to: send_newsletter\n    rule: 'true'\n    severity: warn\n    rationale: Nobody reads it.\n  - id: SN-002\n    name: Not while another draft is out\n    applies_to: send_newsletter\n    rule: 'true'\n    sql: \"select draft_id from Draft where list_size > 100000\"\n    severity: block\n    rationale: One at a time.\n  - id: SN-003\n    name: Large lists need approval\n    applies_to: send_newsletter\n    rule: draft.list_size <= 500\n    severity: block\n  - id: SN-004\n    name: Never an empty list\n    applies_to: send_newsletter\n    rule: draft.list_size > 0\n    severity: block\n    rationale: An empty send is a mistake.\n    owner: Legal\n"),
+        ("constraints/draft.yaml", "constraints:\n  - id: DR-001\n    name: Small drafts\n    applies_to: draft\n    rule: draft.list_size <= 500\n    severity: warn\n    rationale: Only when starting one.\n"),
+    ]);
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let rule = |applies_to: &str, name: &str, rule: &str, severity: &str, extra: Json| -> Json {
+        let mut c = json!({ "op": "add_constraint", "applies_to": applies_to, "name": name, "rule": rule, "severity": severity, "evidence_step": 1 });
+        for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+            c[k] = v;
+        }
+        c
+    };
+    let saved = |j: &Json| j["saved"] == true && claim_numbers(j, "already_known").is_empty();
+    // T1: another reminder, and a `true` rule beside the sql guardrail
+    let j = learn_run_stdio(&mut a, "reminder", json!([rule("send_newsletter", "Cc legal on every send", "true", "warn", json!({ "rationale": "Legal asked in March." }))]));
+    assert!(saved(&j), "another reminder was dropped: {}", j);
+    let j = learn_run_stdio(&mut a, "beside sql", json!([rule("send_newsletter", "Ask the editor first", "true", "block", json!({ "rationale": "The editor wants to see each one." }))]));
+    assert!(saved(&j), "a true rule beside a sql guardrail was dropped: {}", j);
+    // the very same reminder, every field the same, is still known
+    let j = learn_run_stdio(&mut a, "same reminder", json!([rule("send_newsletter", "Never on a bank holiday", "true", "warn", json!({ "rationale": "Nobody reads it." }))]));
+    assert_eq!(claim_numbers(&j, "already_known"), vec![1], "{}", j);
+    // T2: the entity Draft is not the action draft
+    let j = learn_run_stdio(&mut a, "entity", json!([rule("Draft", "Small drafts everywhere", "draft.list_size <= 500", "warn", json!({ "rationale": "Holds for every action on a draft." }))]));
+    assert!(saved(&j), "the entity's rule was dropped because the action has it: {}", j);
+    // T3: a first rationale, and a first owner, go to a person
+    let j = learn_run_stdio(&mut a, "why", json!([rule("send_newsletter", "Large lists need approval", "draft.list_size <= 500", "block", json!({ "rationale": "Over 500 the consent list is checked again." }))]));
+    assert!(saved(&j), "a first rationale was dropped as wording: {}", j);
+    let j = learn_run_stdio(&mut a, "who", json!([rule("send_newsletter", "Large lists need approval", "draft.list_size <= 500", "block", json!({ "owner": "Growth team" }))]));
+    assert!(saved(&j), "a first owner was dropped as wording: {}", j);
+    // other words for what the space has are still known, and another owner says so
+    let j = learn_run_stdio(&mut a, "reworded", json!([rule("send_newsletter", "Big lists wait", "draft.list_size <= 500", "block", json!({}))]));
+    assert_eq!(claim_numbers(&j, "already_known"), vec![1], "{}", j);
+    assert!(j["already_known"][0]["note"].as_str().unwrap_or("").contains("wording differs here (name)"), "{}", j);
+    let j = learn_run_stdio(&mut a, "owner", json!([rule("send_newsletter", "Never an empty list", "draft.list_size > 0", "block", json!({ "rationale": "An empty send is a mistake.", "owner": "Growth team" }))]));
+    assert_eq!(claim_numbers(&j, "already_known"), vec![1], "{}", j);
+    let note = j["already_known"][0]["note"].as_str().unwrap_or("");
+    assert!(note.contains("another owner (the space says Legal)") && note.contains("SN-004"), "{}", note);
+}
+
+/// T4 and T7: every page write that records a name refuses an agent's name, not only a decision on
+/// a proposal: grades, Vouch for all, edits and People. Before, `X-Lorefile-Me: Claude` wrote
+/// `by: "Claude via page"` into `trust.yaml`. The refusal tells a real Claude what to do.
+#[test]
+fn review23_t4_t7_every_page_write_that_records_a_name_refuses_an_agents_name() {
+    let d = newsletter_space("t4-names");
+    write_files(&d, &[("constraints/send.yaml", "constraints:\n  - id: SN-001\n    name: Large lists need approval\n    applies_to: send_newsletter\n    rule: draft.list_size <= 500\n    severity: block\n    rationale: Big sends go to the manager.\n")]);
+    let _srv = serve(&d, 7708, &["--no-auth", "--allow-edit"]);
+    let draft_before = fs::read_to_string(d.join("types/draft.yaml")).unwrap();
+    let writes = [
+        ("/api/trust", json!({ "op": "accept", "kind": "guardrail", "name": "SN-001" })),
+        ("/api/trust", json!({ "op": "vouch_all" })),
+        ("/api/patch", json!({ "op": "set_type_description", "type": "Draft", "text": "Edited by an agent." })),
+        ("/api/edit", json!({ "file": "types/draft.yaml", "content": "type: Draft\ndescription: Edited by an agent.\nproperties:\n  draft_id: { type: string, key: true }\n" })),
+        ("/api/people", json!({ "op": "rename", "from": "Sam", "to": "Samuel" })),
+    ];
+    for (path, body) in &writes {
+        for name in ["Claude", "Claude Code"] {
+            let (status, r) = http(7708, "POST", path, &[("Content-Type", "application/json"), ("X-Lorefile", "page"), ("X-Lorefile-Me", name)], &body.to_string());
+            assert_eq!(status, 400, "{} as {}: {}", path, name, r);
+            let e = r["error"].as_str().unwrap_or("");
+            assert!(e.contains("names the person") && e.contains("add a family name or an initial") && e.contains("nothing was changed"), "{} as {}: {}", path, name, e);
+        }
+        // a script's `by` too
+        let mut b = body.clone();
+        b["by"] = json!("Claude");
+        let (status, _) = http(7708, "POST", path, &[("Content-Type", "application/json"), ("X-Lorefile", "write")], &b.to_string());
+        assert_eq!(status, 400, "{} with by: Claude", path);
+    }
+    assert!(!fs::read_to_string(d.join("trust.yaml")).unwrap_or_default().contains("Claude"), "a grade took an agent's name");
+    assert_eq!(fs::read_to_string(d.join("types/draft.yaml")).unwrap(), draft_before, "an edit took an agent's name");
+    // a person's name, even one that starts like a model's, grades
+    let (status, r) = http(7708, "POST", "/api/trust", &[("Content-Type", "application/json"), ("X-Lorefile", "page"), ("X-Lorefile-Me", "Claude Martin")], &writes[0].1.to_string());
+    assert_eq!(status, 200, "{}", r);
+    assert!(fs::read_to_string(d.join("trust.yaml")).unwrap().contains("Claude Martin via page"));
+}
+
+/// T6: a sign-out file that is there but can't be read, or is damaged, gives a new value and a
+/// warning. Before, it read as "nobody ever signed out": the cookie from before the first Sign
+/// out worked again, the current one stopped, and nothing was said.
+#[test]
+fn review23_t6_a_damaged_sign_out_file_signs_everyone_out_and_says_why() {
+    let d = newsletter_space("t6-damaged");
+    let signed_in = |cookie: &str| http(7709, "GET", "/api/auth", &[("Cookie", cookie)], "").1["signed_in"] == true;
+    let (first, second) = {
+        let _srv = serve(&d, 7709, &["--token", TOKEN]);
+        let (_, c1) = sign_in(7709, TOKEN);
+        let c1 = c1.expect("a cookie");
+        let (status, _) = http(7709, "POST", "/api/logout", &[("Content-Type", "application/json"), ("Cookie", &c1)], "{}");
+        assert_eq!(status, 200);
+        let (_, c2) = sign_in(7709, TOKEN);
+        (c1, c2.expect("a cookie"))
+    };
+    let file = d.join(".lorefile/sign-out");
+    // damaged: a warning, and a new value is saved
+    fs::write(&file, "not a value!\n").unwrap();
+    let (running, _, err) = serve_briefly(&d, 7709, &["--token", TOKEN], &[]);
+    assert!(running, "{}", err);
+    assert!(err.contains("sign-out") && err.contains("holds no value Lorefile wrote") && err.contains("every browser signs in again"), "no warning: {}", err);
+    let fresh = fs::read_to_string(&file).unwrap();
+    assert!(!fresh.contains("not a value!"), "{}", fresh);
+    {
+        let _srv = serve(&d, 7709, &["--token", TOKEN]);
+        assert!(!signed_in(&first), "the cookie from before the first Sign out came back");
+        assert!(!signed_in(&second), "the cookie from before the damage still signs in");
+    }
+    // unreadable: the same, saying why
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_to_string(&file).is_err() {
+            let (running, _, err) = serve_briefly(&d, 7709, &["--token", TOKEN], &[]);
+            assert!(running, "{}", err);
+            assert!(err.contains("can't be read") && err.contains("every browser signs in again"), "no warning: {}", err);
+        }
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
 }
 
 #[allow(dead_code)]
