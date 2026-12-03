@@ -1539,7 +1539,7 @@ approvals:
 $ lorefile check refund_order order=O-2 amount=300 --caller support-agent --dir spaces/shop
 ✓ refund_order may proceed: all 0 rules hold.
 approval: Store manager (entry 2 of 3: amount <= 500)
-caller: support-agent may call this action (as said; no key names this caller)
+caller: support-agent may call this action (as said)
 ```
 
 One entry with no `when` answers its `by` exactly as written, so a moved action answers as it did in format 4, and `by: nobody` alone is no approval at all. A `when` the inputs can't settle (a field the row left out, an input not given) makes the check unknown and names what to fetch; Lorefile never skips to a later entry, which could name a lesser approver. Write `has(order.total) && …` when a row without the field is meant to fall through. Nothing is guessed from words: a `by` that reads as a sentence is warned about (W160), and `validate` says when a list can't work (E040) or doesn't say who approves otherwise (W159). People counts each name in `by` exactly ("approves 14 actions"). `describe` gives each entry with its words ("Store manager when amount <= 500") and what agents may do in three words: run, ask first, or never.

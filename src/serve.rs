@@ -3020,7 +3020,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     "words": crate::migrate::dry_run_words(&plan, all), "all": all,
                     "files": plan.files.len() + usize::from(plan.trust.is_some()),
                     "errors_after": plan.errors_after, "warnings_after": plan.warnings_after, "new_errors": plan.new_errors,
-                    "wants_you": plan.wants_you(), "may_change": plan.may_change, "waiting": plan.waiting.len(),
+                    "wants_you": plan.wants_you(), "may_change": plan.may_change, "waiting": plan.waiting.len(), "drafts": plan.drafts.len(),
                     "regraded": plan.regraded, "unmatched": plan.unmatched, "no_history": plan.no_history,
                     "editable": base_edit.allow && !space.builtin,
                 });

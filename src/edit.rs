@@ -1057,6 +1057,10 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
             if text.trim().is_empty() {
                 return Outcome::refuse(&rel, "content is empty; to remove a file use delete");
             }
+            // nested past the parser's comfort: refused before anything parses it (S7)
+            if let Some(sentence) = crate::plainyaml::too_deep(&rel, text) {
+                return Outcome::refuse(&rel, sentence);
+            }
             describe_content(&rel, text)
         }
         Change::Delete => {
