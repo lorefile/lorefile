@@ -3,6 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: examples/b2b-sales
 now: "2026-12-02T12:00:00Z"
+space_sha256: 1352812a0ae31e5786a6e6ba2d4f48959db756b140b42bece62af4dc20c8bd35
 checks:
   - pin: b2b-sales/close_won/pass
     action: close_won

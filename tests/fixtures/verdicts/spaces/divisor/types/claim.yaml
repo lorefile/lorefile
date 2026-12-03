@@ -1,0 +1,6 @@
+type: Claim
+description: A seller's claim that a payout was wrong.
+source: { connection: payments, table: claims, key: claim_id }
+properties:
+  claim_id: { type: string, key: true, description: Our id. }
+  payout_id: { type: string, description: The payout it is about. }

@@ -57,7 +57,10 @@ jobs:
       image: ${{ steps.version.outputs.image }}
       publish: ${{ steps.publish.outputs.mode }}
     steps:
+      # the whole history, for the format guard below (is each tag's commit on main?)
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
 
       - name: work out the version
@@ -90,7 +93,8 @@ jobs:
           fi
 
       # the format guard (scripts/format-guard.sh): a tag whose released format list was edited
-      # or removed publishes nothing, since every job below needs this one
+      # or removed, or a tag on a commit main doesn't have, publishes nothing, since every job
+      # below needs this one
       - name: a released format's list is never edited or removed
         run: sh scripts/format-guard.sh
 
