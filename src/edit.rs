@@ -1386,16 +1386,27 @@ pub fn skips_changed_from(root: &Path, before: &Ontology, files: &[(String, Stri
     }
 }
 
-/// What in these files only a person may change, whatever the server's edit mode (0.3.6 review, M2):
-/// who approves an existing action, and a website source's address, account, pages or notes (what
-/// agents are told about a site). Decided by what the files change, so `set_approval`, `add_source`,
-/// `propose_change` with the whole file and every other route are held alike. Empty when none.
+/// What in these files only a person may change, whatever the server's edit mode (0.3.6 review, M2;
+/// format 5, amendment M3): who approves an existing action (any change to its `approvals:`), who may
+/// call an action or a function (`may_be_called_by`), the previews a space turns on, the version a
+/// person said they have seen (`checked_with:`), and a website source's address, account, pages or
+/// notes (what agents are told about a site). Decided by what the files change, so `set_approval`,
+/// `set_approvals`, `set_callers`, `add_source`, `propose_change` with the whole file and every other
+/// route are held alike. Empty when none.
 pub fn person_only_from(root: &Path, before: &Ontology, files: &[(String, String)]) -> Vec<String> {
-    // only a file that says one of these, or holds an action or website source now, can change them
+    // only a file that says one of these, or holds an action, a function, the manifest or a website
+    // source now, can change them
+    let manifest = crate::loader::manifest_rel(root, &Default::default());
     let touches = files.iter().any(|(f, t)| {
         let rel = safe_rel_path(f).ok();
         let here = |file: &str| rel.as_deref().map(|r| r == file).unwrap_or(true);
-        t.contains("requires_approval_from") || t.contains("preview") || t.to_ascii_lowercase().contains("website") || before.actions.values().any(|a| here(&a.file)) || before.sources.values().any(|s| crate::site::is_website(s) && here(&s.file)) || t.trim().is_empty()
+        ["requires_approval_from", "approvals", "may_be_called_by", "checked_with", "preview"].iter().any(|k| t.contains(k))
+            || t.to_ascii_lowercase().contains("website")
+            || here(manifest)
+            || before.actions.values().any(|a| here(&a.file))
+            || before.functions.values().any(|f| !f.may_be_called_by.is_empty() && here(&f.file))
+            || before.sources.values().any(|s| crate::site::is_website(s) && here(&s.file))
+            || t.trim().is_empty()
     });
     if !touches {
         return vec![];
@@ -1404,7 +1415,7 @@ pub fn person_only_from(root: &Path, before: &Ontology, files: &[(String, String
     match compile_many(root, &ov) {
         Ok(after) => person_only(before, &after),
         // it does not compile, so it is refused anyway; never written as it stands
-        Err(_) => vec!["it may change who approves an action or what a website source says".into()],
+        Err(_) => vec!["it may change who approves an action, who may call one, or what a website source says".into()],
     }
 }
 
@@ -1415,15 +1426,34 @@ pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     if before.previews_on != after.previews_on {
         out.push("it changes which previews the space turns on (only a person turns one on or off)".into());
     }
+    // `checked_with:` silences W156: an agent must not say a person has seen a change (format 5, M3)
+    if before.manifest.checked_with != after.manifest.checked_with {
+        out.push("it changes `checked_with:` in the manifest (only a person says which announced check changes they have seen)".into());
+    }
     for (name, was) in &before.actions {
         let approver = was.requires_approval_from.trim();
-        match after.actions.get(name).map(|a| a.requires_approval_from.trim().to_string()) {
-            Some(now) if now != approver => out.push(if now.is_empty() { format!("it removes who approves `{}` (only a person changes an approval)", name) } else { format!("it changes who approves `{}` (only a person changes an approval)", name) }),
+        let names_one = was.approvals.iter().any(|e| !e.names().is_empty());
+        match after.actions.get(name) {
+            // any change to the list: an entry added, removed, reordered, or its `when` or `by` changed (format 5, M3)
+            Some(now) if now.approvals != was.approvals => out.push(if now.approvals.iter().all(|e| e.names().is_empty()) && names_one { format!("it removes who approves `{}` (only a person changes an approval)", name) } else { format!("it changes who approves `{}` (only a person changes an approval)", name) }),
             Some(_) => {}
             // an action that needs approval and is gone: a rename, then the old name added back with no
             // approver, would otherwise remove an approval in two saves (0.3.6 re-check, P1)
-            None if !approver.is_empty() => out.push(format!("it removes the action `{}`, which needs approval from {} (only a person removes or renames it)", name, approver)),
+            None if names_one => out.push(format!("it removes the action `{}`, which needs approval from {} (only a person removes or renames it)", name, approver)),
             None => {}
+        }
+        // who may ask for it (format 5, M3): any change, or the action gone with its list
+        match after.actions.get(name) {
+            Some(now) if now.may_be_called_by != was.may_be_called_by => out.push(format!("it changes who may call `{}` (only a person changes `may_be_called_by`)", name)),
+            None if !was.may_be_called_by.is_empty() => out.push(format!("it removes the action `{}`, which limits who may call it (only a person removes or renames it)", name)),
+            _ => {}
+        }
+    }
+    for (name, was) in &before.functions {
+        match after.functions.get(name) {
+            Some(now) if now.may_be_called_by != was.may_be_called_by => out.push(format!("it changes who may call the function `{}` (only a person changes `may_be_called_by`)", name)),
+            None if !was.may_be_called_by.is_empty() => out.push(format!("it removes the function `{}`, which limits who may call it (only a person removes or renames it)", name)),
+            _ => {}
         }
     }
     // everything a website source says reaches agents, its other settings too (`where_is`'s `config`):
@@ -4072,6 +4102,45 @@ mod tests {
             assert!(b.metrics.contains_key(n), "{} landed: {:?}", n, b.metrics.keys());
         }
         assert!(!dir.join(".lorefile/trust.lock").exists(), "the lock is let go");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Format 5, amendment M3: who approves, who may call, and `checked_with:` wait for a person,
+    /// decided by what the files change; a new action's approvals follow the server's mode.
+    #[test]
+    fn approvals_callers_and_checked_with_are_held_by_what_the_files_change() {
+        let dir = scratch("m3");
+        let refund = "action: refund_order\ndescription: Money back.\ninputs: { order: Order, amount: number }\nmay_be_called_by: [support-agent]\napprovals:\n  - when: amount < 50\n    by: nobody\n  - by: Owner\n";
+        for (rel, text) in [
+            ("ontology.yaml", "name: shop\nformat: 5\nchecked_with: 0.4.0\n"),
+            ("types/order.yaml", "entity: Order\ndescription: An order.\nproperties: { order_id: { type: string, key: true, description: id } }\n"),
+            ("actions/refund.yaml", refund),
+            ("functions/till.yaml", "function: issue_refund\ndescription: Refund at the till.\nruns: { kind: manual }\nmay_be_called_by: [billing-agent]\n"),
+        ] {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+        }
+        let ont = load(&dir);
+        let held = |rel: &str, text: String| person_only_from(&dir, &ont, &[(rel.to_string(), text)]);
+        // an entry changed, reordered, or the list gone
+        for text in [refund.replace("amount < 50", "amount < 60"), refund.replace("  - when: amount < 50\n    by: nobody\n  - by: Owner\n", "  - by: Owner\n  - when: amount < 50\n    by: nobody\n")] {
+            assert_eq!(held("actions/refund.yaml", text), vec!["it changes who approves `refund_order` (only a person changes an approval)".to_string()]);
+        }
+        assert_eq!(held("actions/refund.yaml", refund.replace("  - by: Owner\n", "")), vec!["it removes who approves `refund_order` (only a person changes an approval)".to_string()]);
+        // who may call, on an action and on a function
+        assert_eq!(held("actions/refund.yaml", refund.replace("[support-agent]", "[support-agent, sales-agent]")), vec!["it changes who may call `refund_order` (only a person changes `may_be_called_by`)".to_string()]);
+        assert_eq!(held("functions/till.yaml", "function: issue_refund\ndescription: Refund at the till.\nruns: { kind: manual }\n".into()), vec!["it changes who may call the function `issue_refund` (only a person changes `may_be_called_by`)".to_string()]);
+        // renamed away: its approver and its callers are both said
+        let away = held("actions/refund.yaml", refund.replace("action: refund_order", "action: refund_old"));
+        assert!(away.iter().any(|w| w.starts_with("it removes the action `refund_order`, which needs approval")) && away.iter().any(|w| w.contains("which limits who may call it")), "{:?}", away);
+        // checked_with, set or taken out
+        for text in ["name: shop\nformat: 5\nchecked_with: 9.9.9\n", "name: shop\nformat: 5\n"] {
+            assert_eq!(held("ontology.yaml", text.into()), vec!["it changes `checked_with:` in the manifest (only a person says which announced check changes they have seen)".to_string()]);
+        }
+        // a new action with approvals, and a description, follow the server's mode
+        assert!(held("actions/void.yaml", "action: void_order\ndescription: Void.\ninputs: { order: Order }\nmay_be_called_by: [support-agent]\napprovals: [{ by: Owner }]\n".into()).is_empty());
+        assert!(held("actions/refund.yaml", refund.replace("Money back.", "Give money back.")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -7,6 +7,7 @@ lorefile --json                              flag, on every command
 lorefile --no-examples                       flag, on every command
 lorefile --space                             a value, on every command
 lorefile check                               command
+lorefile check --caller                      a value
 lorefile check --kind                        a value, repeatable
 lorefile check --metric                      a value, repeatable
 lorefile check <action>                      a value, required

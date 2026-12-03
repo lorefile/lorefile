@@ -42,7 +42,7 @@ pub const SHEETS: &[(&str, &[&str])] = &[
     ("links", &["from", "name", "to", "cardinality", "description", "source", "table", "from_key", "to_key", "iri"]),
     ("instances", &["entity", "row", "field", "value"]),
     ("guardrails", &["id", "applies_to", "name", "rule", "severity", "rationale", "owner", "tags", "description", "sql", "iri"]),
-    ("actions", &["name", "description", "inputs", "checks", "skips", "approval", "side_effects", "effects", "tags", "iri"]),
+    ("actions", &["name", "description", "inputs", "checks", "skips", "approvals", "side_effects", "effects", "tags", "iri"]),
     ("words", &["term", "means", "description", "iri"]),
     ("metrics", &["name", "when", "description", "connection", "table_or_tool", "filter", "measure", "params", "grain", "basis", "owner", "caveats", "sql", "tags"]),
     ("functions", &["name", "description", "inputs", "outputs", "runs", "args", "writes_back", "owner", "caveats", "may_be_called_by", "tags"]),
@@ -189,7 +189,8 @@ fn column_of(sheet: &str, header: &str) -> String {
         ("guardrails", "cel" | "expression") => "rule",
         ("guardrails", "why") => "rationale",
         ("actions", "action") => "name",
-        ("actions", "requires_approval_from" | "approver") => "approval",
+        // the one-line column of 0.3.x is still read (format 5, spec A8)
+        ("actions", "approval" | "requires_approval_from" | "approver") => "approvals",
         ("words", "word" | "glossary_term") => "term",
         ("words", "entity") => "means",
         ("metrics", "metric") => "name",
@@ -206,6 +207,49 @@ fn column_of(sheet: &str, header: &str) -> String {
         _ => c.as_str(),
     };
     mapped.to_string()
+}
+
+/// The actions sheet's `approvals` cell as `approvals:` (format 5, spec A8): one entry per line,
+/// `when => by`; a line with no `=>` is a `by` alone; a `by` written `[a, b]` is several names.
+/// The rule and the names are read as written; `validate` says what is wrong with them.
+fn approvals_cell(cell: &str) -> Json {
+    let by = |b: &str| -> Json {
+        let b = b.trim();
+        match b.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            Some(inner) => json!(inner.split(',').map(str::trim).filter(|n| !n.is_empty()).collect::<Vec<_>>()),
+            None => json!(b),
+        }
+    };
+    Json::Array(
+        cell.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| match l.split_once("=>") {
+                Some((when, who)) if !when.trim().is_empty() => json!({ "when": when.trim(), "by": by(who) }),
+                Some((_, who)) => json!({ "by": by(who) }),
+                None => json!({ "by": by(l) }),
+            })
+            .collect(),
+    )
+}
+
+/// `approvals:` as the actions sheet's cell: one entry per line, `when => by`, a `by` alone for an
+/// entry with no `when`, several names as `[a, b]` (`approvals_cell` reads it back).
+#[cfg(test)]
+fn approvals_text(list: &[crate::schema::Approval]) -> String {
+    list.iter()
+        .map(|a| {
+            let by = match &a.by {
+                crate::schema::OneOrMany::One(n) => n.clone(),
+                crate::schema::OneOrMany::Many(ns) => format!("[{}]", ns.join(", ")),
+            };
+            match a.when.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+                Some(w) => format!("{} => {}", w, by),
+                None => by,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn columns(sheet: &str) -> &'static [&'static str] {
@@ -1712,9 +1756,10 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         if !skips.is_empty() {
             m.insert("skips".into(), Json::Array(skips));
         }
-        // who approves: one entry from the one-line column (format 5 `approvals:`)
-        if r.has("approval") && !r.get("approval").trim().is_empty() {
-            m.insert("approvals".into(), json!([{ "by": r.get("approval") }]));
+        // who approves (format 5 `approvals:`): one entry per line, `when => by`; a line with no `=>`
+        // is a `by` alone, and `[a, b]` is several names who each approve
+        if r.has("approvals") && !r.get("approvals").trim().is_empty() {
+            m.insert("approvals".into(), approvals_cell(r.get("approvals")));
         }
         if r.has("side_effects") {
             m.insert("side_effects".into(), json!(r.get("side_effects")));
@@ -2780,7 +2825,7 @@ fn example(sheet: &str) -> &'static [(&'static str, &'static str)] {
         "links" => &[("from", "Gate"), ("name", "next_to"), ("to", "Gate"), ("cardinality", "many-to-many"), ("description", "Gates that share a waiting area")],
         "instances" => &[("entity", "Gate"), ("row", "1"), ("field", "gate_code"), ("value", "A12")],
         "guardrails" => &[("id", "OPS-001"), ("applies_to", "Gate"), ("name", "A gate has its code"), ("rule", "filled(gate_code)"), ("severity", "block"), ("rationale", "Boarding passes print the code: without it, nobody finds the gate."), ("owner", "Gate operations lead"), ("tags", "safety")],
-        "actions" => &[("name", "close_gate"), ("description", "Close a gate for boarding."), ("inputs", "gate: Gate"), ("checks", "OPS-001"), ("approval", "Duty manager"), ("side_effects", "Updates the departure screens.")],
+        "actions" => &[("name", "close_gate"), ("description", "Close a gate for boarding."), ("inputs", "gate: Gate"), ("checks", "OPS-001"), ("approvals", "Duty manager"), ("side_effects", "Updates the departure screens.")],
         "words" => &[("term", "door"), ("means", "Gate"), ("description", "What ramp staff call a gate.")],
         "metrics" => &[("name", "gates_open"), ("description", "Gates open for boarding, per day."), ("connection", "ops_db"), ("table_or_tool", "gates"), ("filter", "status = 'open'"), ("measure", "count distinct gate_code"), ("grain", "day"), ("basis", "transactional"), ("owner", "Gate operations lead")],
         "functions" => &[("name", "page_gate_agent"), ("description", "Ask the gate agent to call a passenger."), ("inputs", "gate: Gate, message: string"), ("outputs", "done: boolean"), ("runs", "manual"), ("owner", "Gate operations lead")],
@@ -2944,7 +2989,7 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
     }
     for a in ont.actions.values() {
         let effects: Vec<String> = a.effects.iter().filter_map(|e| match (&e.create, &e.remove) { (Some(c), _) => Some(format!("create {} {} -> {}", c.relationship, c.from, c.to)), (_, Some(r)) => Some(format!("remove {} {} -> {}", r.relationship, r.from, r.to)), _ => None }).collect();
-        put("actions", vec![("name", a.name.clone()), ("description", a.description.clone()), ("inputs", a.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("checks", a.checks.join(", ")), ("skips", a.skips.iter().map(|k| if k.reason.contains(';') { format!("{}: \"{}\"", k.id, k.reason.replace('"', "'")) } else { format!("{}: {}", k.id, k.reason) }).collect::<Vec<_>>().join("; ")), ("approval", a.requires_approval_from.clone()), ("side_effects", a.side_effects.clone()), ("effects", effects.join("; ")), ("tags", a.tags.join(", ")), ("iri", a.iri.clone().unwrap_or_default())], &a.extra);
+        put("actions", vec![("name", a.name.clone()), ("description", a.description.clone()), ("inputs", a.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("checks", a.checks.join(", ")), ("skips", a.skips.iter().map(|k| if k.reason.contains(';') { format!("{}: \"{}\"", k.id, k.reason.replace('"', "'")) } else { format!("{}: {}", k.id, k.reason) }).collect::<Vec<_>>().join("; ")), ("approvals", approvals_text(&a.approvals)), ("side_effects", a.side_effects.clone()), ("effects", effects.join("; ")), ("tags", a.tags.join(", ")), ("iri", a.iri.clone().unwrap_or_default())], &a.extra);
     }
     for g in &ont.glossary {
         put("words", vec![("term", g.term.clone()), ("means", g.means.clone()), ("description", g.description.clone()), ("iri", g.iri.clone().unwrap_or_default())], &g.extra);
@@ -3004,6 +3049,17 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_approvals_cell_is_one_entry_per_line_and_reads_back() {
+        let cell = "amount < 50 => nobody\namount <= 500 => Store manager\n[Owner, Finance]\n";
+        let j = approvals_cell(cell);
+        assert_eq!(j, json!([{ "when": "amount < 50", "by": "nobody" }, { "when": "amount <= 500", "by": "Store manager" }, { "by": ["Owner", "Finance"] }]));
+        let list: Vec<crate::schema::Approval> = serde_json::from_value(j).unwrap();
+        assert_eq!(approvals_text(&list), cell.trim_end());
+        // the one-line cell of 0.3.x is one `by`, kept whole; blank lines are skipped
+        assert_eq!(approvals_cell("Support Lead above $500\n\n"), json!([{ "by": "Support Lead above $500" }]));
+    }
 
     /// One temp folder per test: the process id and a counter, so parallel tests never share one.
     fn scratch(tag: &str) -> PathBuf {

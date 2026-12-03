@@ -159,6 +159,10 @@ enum Cmd {
         /// name=value: a metric's value, read with its recipe, for a rule that says metric("name").
         #[arg(long = "metric")]
         metrics: Vec<String>,
+        /// Who is asking: the agent's name, as an action's `may_be_called_by` lists it. Taken as
+        /// said (format 5).
+        #[arg(long)]
+        caller: Option<String>,
     },
     /// Run one read-only SQL statement (SELECT/WITH) over the ontology tables and data views, via DuckDB.
     Query {
@@ -1072,7 +1076,7 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Check { action, inputs, kinds, metrics } => {
+        Cmd::Check { action, inputs, kinds, metrics, caller } => {
             let data = DataLayer::new(ont);
             let raw = parse_inputs(&inputs)?;
             let mut said: IndexMap<String, String> = IndexMap::new();
@@ -1082,7 +1086,8 @@ fn main() -> Result<()> {
             }
             // `--metric managed_starts=7`: a number when it reads as one
             let metric_values = parse_inputs(&metrics)?;
-            let rep = rules::check_action_full(ont, &data, &action, &raw, &said, &metric_values)?;
+            let who = approvals::Asker { said: caller, connection: None };
+            let rep = rules::check_action_full(ont, &data, &action, &raw, &said, &metric_values, &who)?;
             if cli.json {
                 print_json(&rep);
             } else {
@@ -1111,8 +1116,21 @@ fn main() -> Result<()> {
                         println!("  {} → {}", s.input, s.label);
                     }
                 }
-                if !rep.requires_approval_from.is_empty() {
-                    println!("approval: {}", rep.requires_approval_from);
+                // who approves: the name alone for one entry with no `when`, else with its entry
+                match &rep.approval {
+                    Some(a) if a.of > 1 || a.when.is_some() => {
+                        let who = if rep.requires_approval_from.is_empty() { "nobody".to_string() } else { rep.requires_approval_from.clone() };
+                        let at = match a.entry {
+                            Some(n) => format!("entry {} of {}: {}", n, a.of, a.when.as_deref().unwrap_or("otherwise")),
+                            None => format!("none of {} entries applies", a.of),
+                        };
+                        println!("approval: {} ({})", who, at);
+                    }
+                    _ if !rep.requires_approval_from.is_empty() => println!("approval: {}", rep.requires_approval_from),
+                    _ => {}
+                }
+                if let Some(c) = &rep.caller {
+                    println!("caller: {}", c.words());
                 }
                 for n in &rep.notes {
                     println!("note: {}", n);
