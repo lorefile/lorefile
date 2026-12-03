@@ -243,7 +243,7 @@ fn sign_out_file(root: &Path) -> PathBuf {
 /// The value the last Sign out saved, or empty: its last line that isn't a comment, if it is a
 /// value a token could be.
 fn read_sign_out(root: &Path) -> String {
-    std::fs::read_to_string(sign_out_file(root)).ok().and_then(|t| t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).next_back().map(str::to_string)).filter(|v| token_ok(v).is_ok()).unwrap_or_default()
+    std::fs::read_to_string(sign_out_file(root)).ok().and_then(|t| t.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string)).filter(|v| token_ok(v).is_ok()).unwrap_or_default()
 }
 
 /// Sign out: a new value for the page's cookie, saved for the next start.
