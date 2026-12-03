@@ -485,7 +485,7 @@ It is `Send + Sync + 'static`, so `?` carries it into `anyhow`, `Box<dyn Error>`
 ```rust
 match Space::load("ontology") {
     Err(lorefile::Error::NewerFormat { message }) => eprintln!("{message}"),
-    // "This space needs a newer Lorefile (format 5); this is Lorefile 0.4.0, which reads format 4. Upgrade with ..."
+    // "This space needs a newer Lorefile (format 5); this copy of Lorefile reads format 4. Upgrade with ..."
     other => { /* ... */ }
 }
 ```
@@ -724,6 +724,12 @@ In order; each leaves `cargo test` green.
 
 Steps 1 to 5 are useful without step 6. If step 6 turns out tangled (see "Watch out" 2), it can ship one release later without breaking anyone.
 
+**Meeting PR #24 (format 5).** PR lorefile/lorefile#24, a draft, changes about 380 files, `src/main.rs` among them. Step 1 moves `main.rs` into `src/cli.rs`, so whichever of the two lands second has a large rebase. Ways to keep it small:
+
+- Build step 1 on the branch the library will land on (decision 9): `main` for 0.3.7, or #24's line for 0.4.0.
+- Keep step 1 a pure move (a rename plus the new `lib.rs` and three-line `main.rs`) in a commit of its own. Git follows a rename, and if the other side lands first, the move is cheap to redo on top of it instead of merging through 380 changed files.
+- Keep `api.rs`, the guard and `tests/library.rs` (steps 3 to 5) in new files, which don't conflict with #24 at all. Only steps 2 and 6 touch files #24 also changes (`mcp.rs`, `Cargo.toml`, `ci.yml`).
+
 ## Watch out (for the builder)
 
 1. **"agent" in `via` is what makes a change an agent's.** `trust::Who::of` reads any `via` without the word "agent" as a person. The library must build the `via` itself and never take it from the caller, or a program could queue a proposal that history shows as a person's. `review::agent_label` strips the prefix `mcp::VIA` to show an agent's name; it needs to know the library's prefix too.
@@ -754,7 +760,11 @@ Each is the recommended option, with the alternative.
 6. **Does `check` read real rows?** (Issue question 2.) Chosen: yes, wherever the CLI reads them: inline, csv, and parquet or duckdb files with the `duckdb` feature; never a remote system. `load` resolves `uses:` packs and spaces exactly as the program does. Alternative: inline rows only by default, with a switch. Reason: the same input must give the same verdict as `lorefile check`.
 7. **When does the promise start?** (Issue question 3.) Chosen: a small 0.x promise from the first release with the library (the four nevers, same answers as the program, no breaks in a patch release); the full stable-or-experimental promise at 1.0 with format 5. Alternative: nothing promised until 1.0. Reason: nobody builds on a library that may break on any `cargo update`.
 8. **Follow Cargo's version rule?** Chosen: yes. From the first library release, a change that breaks the Rust API moves the middle number (0.4 → 0.5); everything else may still ship as 0.4.x. Alternative: keep moving only the last number, and tell library users to pin an exact version (`=0.4.0`). Reason: `lorefile = "0.4"` is what people will write, and Cargo upgrades within 0.4.x by itself.
-9. **Which release carries it?** Chosen: 0.4.0, as its own release after 0.3.6 is tagged (the number is free now that hosting is dropped). Alternative: 0.3.7. Reason: `"0.4"` is a clean line to depend on, and the packaging change gets its own dry run.
+9. **Which release carries it?** Open, for Vinay to choose; this spec recommends neither. 0.4.0 is now file format 5 (Vinay, 2026-12-03: "keep it 0.4.0 for format 5"; PR lorefile/lorefile#24, a draft), so the earlier pick of "0.4.0 on its own" no longer fits. The two options:
+   - (a) **0.3.7, on format 4**, after 0.3.6 is tagged. `lorefile::FORMAT` is 4, a library user writes `lorefile = "0.3"`, and 0.4.0 later carries the library to format 5.
+   - (b) **Inside 0.4.0, together with format 5.** `lorefile::FORMAT` is 5, a library user writes `lorefile = "0.4"`, and section 7's "1.0 (format 5)" reads "0.4.0 (format 5)". The packaging change and the format change share one release and one dry run.
+
+   Either way: the version numbers in this spec's examples (`"0.4"`, `0.4.0`) stand for whichever release it is. And decision 8 meets #24's rule that the format changes only when the version's middle number does: a break in the Rust API can ship only at a middle-number release, the same boundary where a format may change (it need not).
 10. **How is a newer format reported?** Chosen: `Space::load` fails with `Error::NewerFormat` carrying E019's sentence; there is no `Space` for such a folder. Alternative: load it and show E019 in `validate()`, as `lorefile validate` does, with every other function refusing. Reason: a space that can't be read can't be asked by mistake.
 11. **The error type.** Chosen: the crate's own `Error` enum with five cases, marked so cases can be added; no `anyhow` in public signatures. Alternative: return `anyhow::Result`. Reason: a caller can match on "newer format" or "nothing queued" instead of reading a sentence.
 12. **Serde on public types.** Chosen: answers are `Serialize` with the CLI's and MCP's field names; nothing is `Deserialize` yet. Alternative: both from the start. Reason: writing JSON is free; reading it back is a second promise that can wait.
