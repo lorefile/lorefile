@@ -979,31 +979,6 @@ fn space_files(root: &std::path::Path) -> Vec<String> {
     out
 }
 
-/// The checks that may answer differently once the space is format 5 on disk (spec E4), in words.
-pub fn may_change(ont: &crate::ontology::Ontology) -> Vec<String> {
-    let mut out = Vec::new();
-    // a function's own `may_be_called_by`, honoured through an action's `does:` (A5)
-    for a in ont.actions.values() {
-        for step in a.does_steps().unwrap_or_default() {
-            if let Some(f) = ont.functions.get(&step.function).filter(|f| !f.may_be_called_by.is_empty()) {
-                out.push(format!("stricter  {} does {}, which is limited to [{}]. Its check will now want `caller`.", a.name, f.name, f.may_be_called_by.join(", ")));
-            }
-        }
-    }
-    // a `\` in a composite key part is an escape (D3)
-    for t in ont.types.values().filter(|t| t.composite_key()) {
-        let mut keys: Vec<String> = t.waivers.iter().map(|w| w.row.clone()).filter(|r| r.contains('\\')).collect();
-        keys.extend(t.instances.iter().filter_map(|row| {
-            let parts: Vec<String> = t.key_properties().iter().map(|k| row.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string()).collect();
-            parts.iter().any(|p| p.contains('\\') || p.contains('|')).then(|| parts.join("|"))
-        }));
-        if !keys.is_empty() {
-            out.push(format!("a key may read differently  {}'s composite key: `\\` and `|` inside a part are written `\\\\` and `\\|` in format 5 ({})", t.name, keys.join(", ")));
-        }
-    }
-    out
-}
-
 /// Work out the move of one space to format 5, writing nothing.
 pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
     let root = root.canonicalize().map_err(|e| format!("{}: {}", root.display(), e))?;
@@ -1041,6 +1016,11 @@ pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
         let text = format!("name: {}\nformat: {}\n", root.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "space".into()), TO);
         ov.insert(manifest.to_string(), Some(text.clone()));
         plan.files.push((manifest.to_string(), String::new(), Moved { text, changes: vec![Change { file: manifest.into(), row: Row::Format, path: vec![], key: "format".into(), at: manifest.into(), from: "none".into(), to: TO.to_string() }], rewritten: false }));
+    }
+    // the person moving the space has read what this version announces (F4): `checked_with:`
+    if let Some((_, _, m)) = plan.files.iter_mut().find(|(rel, _, _)| rel == manifest) {
+        m.text = crate::changes::seen_text(&m.text, env!("CARGO_PKG_VERSION"));
+        ov.insert(manifest.to_string(), Some(m.text.clone()));
     }
     let after = crate::edit::compile_many(&root, &ov).map_err(|e| format!("{:#}", e))?;
     let report_after = crate::validate::validate(&after);
@@ -1080,7 +1060,7 @@ pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
         }
     }
     plan.waiting = crate::proposals::list(&root).into_iter().filter(|p| p.status == "pending").map(|p| p.id).collect();
-    plan.may_change = may_change(&after);
+    plan.may_change = crate::changes::dry_run_lines(&after);
     plan.no_history = !matches!(crate::edit::git_root(&root), Ok(Some(_)));
     Ok(plan)
 }

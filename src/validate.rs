@@ -242,6 +242,11 @@ pub fn validate(ont: &Ontology) -> Report {
     for w in crate::retired::w163(ont) {
         r.warn_on("W163", &w.file, (w.kind, &w.name), w.message);
     }
+    // W156: an announced change to what a check answers, newer than the version a person said
+    // they have seen (`checked_with:`, F4). It never changes a verdict
+    for w in crate::changes::w156(ont, ont.manifest.checked_with.as_deref(), env!("CARGO_PKG_VERSION")) {
+        r.warn_on("W156", &w.file, (w.kind, &w.name), w.message);
+    }
     // W165: a key Lorefile doesn't read where it can't refuse one (a conversion's `divide_by`)
     for (file, entity, words) in &ont.unread {
         r.warn_on("W165", file, ("entity", entity), words.clone());

@@ -3,9 +3,10 @@
 # needs a line here naming it, and each line's sentence must be in the CHANGELOG under its version
 # (from 0.3.5 on, under "### Checks whose answer changes"). `tests/format_guard.rs` checks both.
 #
-# direction: stricter (a pass may become a fail or unknown, and a fail may become unknown) or looser
-# (a fail or unknown may become a pass; it needs the owner's yes in the release review). warning: what
-# tells a space it is affected.
+# direction: stricter (a pass may become a fail or unknown, and a fail may become unknown), looser
+# (a fail or unknown may become a pass; it needs the owner's yes in the release review) or neither (a
+# key reads differently, which may move a verdict either way). warning: what tells a space it is
+# affected.
 
 [[change]]
 id        = "0.3.4-links"

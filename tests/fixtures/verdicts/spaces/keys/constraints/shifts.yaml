@@ -1,0 +1,8 @@
+constraints:
+  - id: SH-001
+    name: A shift has at least two people
+    applies_to: Shift
+    rule: staff >= 2
+    severity: block
+    rationale: Nobody works a shift alone.
+    owner: Operations

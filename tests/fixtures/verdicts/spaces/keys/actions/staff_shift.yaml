@@ -1,0 +1,3 @@
+action: staff_shift
+description: Publish a shift's staffing.
+inputs: { shift: Shift }

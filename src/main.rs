@@ -107,6 +107,10 @@ enum Cmd {
         /// Only what is in files under this path: `--path types/billing`.
         #[arg(long)]
         path: Option<String>,
+        /// Say you have read every announced change to what a check answers, up to this version:
+        /// writes `checked_with:` in ontology.yaml, and W156 then names only later ones (format 5).
+        #[arg(long)]
+        seen: bool,
     },
     /// Print the compact Markdown summary agents load into their context.
     Summary {
@@ -787,7 +791,10 @@ fn main() -> Result<()> {
     }
 
     // `validate` on a folder of spaces checks each of them
-    if let (Cmd::Validate { all, layout, .. }, None, false) = (&cli.cmd, &cli.space, reg.single) {
+    if let (Cmd::Validate { all, layout, seen, .. }, None, false) = (&cli.cmd, &cli.space, reg.single) {
+        if *seen {
+            bail!("--seen says it for one space: pass --space <id>");
+        }
         let (all, layout) = (*all, *layout);
         let ok = if cli.json {
             let ids: Vec<String> = reg.user_spaces().iter().map(|s| s.id.clone()).collect();
@@ -824,11 +831,19 @@ fn main() -> Result<()> {
         let loaded = reg.get(&space_id)?;
         return trust_cmd(&loaded.ont, &loaded.report, &loaded.dir, &root, builtin, op.as_ref().unwrap_or(&TrustCmd::List), cli.json);
     }
+    // `validate --seen`: written first, then the space read again and validated (F4)
+    if let Cmd::Validate { seen: true, .. } = &cli.cmd {
+        let builtin = reg.info(&space_id).map(|s| s.builtin).unwrap_or(false);
+        let root = reg.root.clone();
+        let l = reg.get(&space_id)?;
+        let said = seen_cmd(&l.report, &l.dir, &root, builtin)?;
+        eprintln!("{}", said);
+    }
     let loaded = reg.get(&space_id)?;
     let (ont, report) = (&loaded.ont, &loaded.report);
 
     match cli.cmd {
-        Cmd::Validate { all, layout, rows, area, path } => {
+        Cmd::Validate { all, layout, rows, area, path, .. } => {
             let mut shown = with_layout(ont, report, layout);
             if rows {
                 shown.diags.extend(validate::rows_report(ont, &DataLayer::new(ont)));
@@ -1043,6 +1058,36 @@ fn main() -> Result<()> {
         Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Examples { .. } | Cmd::Migrate { .. } => unreachable!(),
     }
     Ok(())
+}
+
+/// `lorefile validate --seen`: `checked_with:` set to this version in ontology.yaml, through the save
+/// gate like any edit (an older space is refused with W157's words; a shipped example stays
+/// read-only). Answers what it did, in words.
+fn seen_cmd(report: &validate::Report, dir: &std::path::Path, spaces_root: &std::path::Path, builtin: bool) -> Result<String> {
+    if builtin {
+        bail!("this is a shipped example and stays read-only; copy it into a space of your own");
+    }
+    let running = env!("CARGO_PKG_VERSION");
+    let rel = loader::manifest_rel(dir, &Default::default());
+    let text = std::fs::read_to_string(dir.join(rel)).unwrap_or_default();
+    if text.trim().is_empty() {
+        bail!("this space has no {} to write `checked_with:` in", rel);
+    }
+    let new = changes::seen_text(&text, running);
+    if new == text {
+        return Ok(format!("checked_with: {} was already set", running));
+    }
+    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, spaces_root);
+    let summary = format!("Seen every announced check change up to Lorefile {}", running);
+    let out = edit::apply_many(dir, cfg, report, &[(rel.to_string(), new)], &edit::Note { via: "person via CLI", summary: &summary, ..Default::default() }, None);
+    if let Some(r) = &out.refused {
+        bail!("{}", r);
+    }
+    if !out.written {
+        let why: Vec<String> = out.diagnostics.iter().filter(|d| d.level == validate::Level::Error).map(|d| format!("{} {}", d.code, d.message)).collect();
+        bail!("nothing was written: {}", why.join("; "));
+    }
+    Ok(format!("checked_with: {} written to {}; W156 now names only changes after it", running, rel))
 }
 
 /// `lorefile trust`: list the grades, or set one as a person at the command line.
