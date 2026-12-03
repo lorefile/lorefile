@@ -44,15 +44,14 @@ impl Retirable for PropertySpec {
     }
 }
 
-/// A link's own `retired:`. A link written inside its entity keeps it there. The compiled
-/// `Relationship` carries no `retired` yet, so a link in a file of its own under `relationships/`
-/// reads as not retired until build step 10 adds the field.
-pub fn of_link<'a>(ont: &'a Ontology, r: &Relationship) -> Option<&'a Retired> {
-    ont.types.get(&r.from).and_then(|t| t.relationships.get(&r.name)).and_then(|l| l.retired.as_ref())
+/// A link's own `retired:`, inline or in a file of its own.
+pub fn of_link<'a>(ont: &'a Ontology, r: &'a Relationship) -> Option<&'a Retired> {
+    let _ = ont;
+    r.retired.as_ref()
 }
 
 /// What retires a link: its own `retired:`, or its entity's.
-fn link_retired<'a>(ont: &'a Ontology, r: &Relationship) -> Option<&'a Retired> {
+fn link_retired<'a>(ont: &'a Ontology, r: &'a Relationship) -> Option<&'a Retired> {
     of_link(ont, r).or_else(|| ont.types.get(&r.from).and_then(|t| t.retired.as_ref()))
 }
 
