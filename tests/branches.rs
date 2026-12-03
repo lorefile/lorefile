@@ -347,7 +347,9 @@ fn two_people_each_see_their_own_draft_and_agents_see_neither_until_publish() {
     let seen_by_agent = mcp_tool(port, "describe", json!({ "name": "Customer" })) + &mcp_tool(port, "describe", json!({ "name": "Account" }));
     assert!(!seen_by_agent.contains("said Vinay") && !seen_by_agent.contains("said Priya"), "MCP reads main only:\n{}", seen_by_agent);
     let d = page_get(port, "/api/draft", "Vinay");
-    assert_eq!((d["draft"]["changes"].as_u64(), d["draft"]["files"][0]["file"].as_str()), (Some(1), Some("types/customer.yaml")), "{}", d);
+    // the entity's file, and trust.yaml with the edit's grade of it (format 5 grades entities, D5)
+    let files: Vec<&str> = d["draft"]["files"].as_array().unwrap().iter().filter_map(|f| f["file"].as_str()).collect();
+    assert_eq!((d["draft"]["changes"].as_u64(), files), (Some(1), vec!["trust.yaml", "types/customer.yaml"]), "{}", d);
     assert_eq!(page_get(port, "/api/summary", "Vinay")["types"].as_array().map(|t| t.len()), Some(2));
 
     // Vinay publishes: one merge commit on main, by him; agents read it now; his draft is gone
