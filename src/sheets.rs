@@ -52,14 +52,32 @@ pub const SHEETS: &[(&str, &[&str])] = &[
 /// of things, never secrets (the source schema keeps everything else in its free `config`).
 const SOURCE_SETTINGS: [&str; 10] = ["database", "schema", "topic", "project", "dataset", "account", "warehouse", "region", "catalog", "auth"];
 
-/// One top area as the areas sheet gives it: its words, colour, owner and reviewer (names), and
-/// its sub-areas.
+/// The sheets whose rows become a definition with an `extra:` map (format 5): on them a column
+/// named `extra.<key>` reads into it. An instance row is a row of data, not a definition.
+const EXTRA_SHEETS: [&str; 12] = ["space", "areas", "sources", "field_sets", "entities", "fields", "links", "guardrails", "actions", "words", "metrics", "functions"];
+
+/// `extra.icon` → `icon`: the key a column names in its row's `extra:` map (the prefix in any
+/// case, the key as written, spaces at its ends aside). `None` for every other column.
+fn extra_key(header: &str) -> Option<&str> {
+    let h = header.trim_start_matches('\u{feff}').trim();
+    h.get(..6).filter(|p| p.eq_ignore_ascii_case("extra.")).map(|_| h[6..].trim())
+}
+
+/// A key `extra:` holds as written: it starts with a letter or `_`, and YAML reads it as plain
+/// text (`plain_ok`): no `:`, `#`, `,`, quote or bracket, and not a word like `yes` or `null`.
+fn plain_key(key: &str) -> bool {
+    key.starts_with(|c: char| c.is_alphabetic() || c == '_') && plain_ok(key, true)
+}
+
+/// One top area as the areas sheet gives it: its words, colour, owner and reviewer (names), its
+/// `extra:`, and its sub-areas.
 #[derive(Debug, Default, Clone)]
 struct AreaRow {
     description: String,
     color: String,
     owner: String,
     reviewer: String,
+    extra: Map<String, Json>,
     subs: IndexMap<String, SubRow>,
 }
 
@@ -69,6 +87,16 @@ struct SubRow {
     description: String,
     owner: String,
     reviewer: String,
+    extra: Map<String, Json>,
+}
+
+/// One field set as the field_sets sheet gives it: its words and `extra:` (from its row with no
+/// field), and its fields.
+#[derive(Debug, Default, Clone)]
+struct SetRow {
+    description: String,
+    fields: Map<String, Json>,
+    extra: Map<String, Json>,
 }
 
 impl AreaRow {
@@ -87,6 +115,9 @@ impl SubRow {
             if !v.is_empty() {
                 m.insert(k.into(), json!(v));
             }
+        }
+        if !self.extra.is_empty() {
+            m.insert("extra".into(), Json::Object(self.extra.clone()));
         }
         Json::Object(m)
     }
@@ -229,6 +260,8 @@ pub struct Row {
     /// The area sub-folder it was read from (`baggage`), when the sheets come one folder per area.
     pub folder: Option<String>,
     pub cells: HashMap<String, String>,
+    /// Its `extra.<key>` cells as (key, cell), in column order; an empty cell is not here.
+    pub extra: Vec<(String, String)>,
 }
 
 impl Row {
@@ -379,7 +412,14 @@ fn add_grid(sheet: &'static str, grid: Vec<(usize, Vec<String>)>, label: &str, f
     let mut cols: Vec<Option<String>> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for h in &header {
-        let c = column_of(sheet, h);
+        // `extra.icon`: a key of the row's `extra:` map, on a sheet whose rows have one
+        let extra = extra_key(h).filter(|_| EXTRA_SHEETS.contains(&sheet));
+        let c = match extra {
+            Some("") => bail!("{}: the column `{}` names no key; write it as `extra.<key>` (`extra.icon`). Nothing was written", label, h.trim()),
+            Some(key) if !plain_key(key) => bail!("{}: the column `{}` can't name a key of `extra:`, because YAML can't hold `{}` as a plain key: a key starts with a letter or `_`, has no `:`, `#`, `,`, quote or bracket, and is not a word YAML reads as something else (yes, true, null). Rename the column (`extra.erp_table`); nothing was written", label, h.trim(), key),
+            Some(key) => format!("extra.{}", key),
+            None => column_of(sheet, h),
+        };
         if c.is_empty() {
             cols.push(None);
             continue;
@@ -393,7 +433,7 @@ fn add_grid(sheet: &'static str, grid: Vec<(usize, Vec<String>)>, label: &str, f
                 bail!("{}: the column `{}` {}. Sources say where the data is and how it is reached (an environment variable, `auth: env`), never the secret itself; remove the column, nothing was written", label, h.trim(), why);
             }
         }
-        if known.contains(&c.as_str()) {
+        if extra.is_some() || known.contains(&c.as_str()) {
             cols.push(Some(c));
         } else {
             book.notes.dropped.push(format!("{}: the column `{}` is not one the {} sheet reads, so it was left out", label, h.trim(), sheet));
@@ -409,16 +449,20 @@ fn add_grid(sheet: &'static str, grid: Vec<(usize, Vec<String>)>, label: &str, f
         if n > MAX_ROWS {
             bail!("{}: more than {} rows; split the import", label, MAX_ROWS);
         }
-        let mut row = Row { at: format!("{}:{}", label, line), folder: folder.map(|f| f.to_string()), cells: HashMap::new() };
+        let mut row = Row { at: format!("{}:{}", label, line), folder: folder.map(|f| f.to_string()), ..Default::default() };
         for (i, c) in cells.iter().enumerate() {
             match cols.get(i) {
-                Some(Some(name)) => {
-                    let v = c.trim();
-                    if !v.is_empty() {
-                        row.cells.insert(name.clone(), v.to_string());
+                Some(Some(name)) if !c.trim().is_empty() => {
+                    let v = c.trim().to_string();
+                    // a column the sheet reads never has a `.` (`norm`), so the prefix is an `extra.` one's
+                    match name.strip_prefix("extra.") {
+                        Some(key) => row.extra.push((key.to_string(), v)),
+                        None => {
+                            row.cells.insert(name.clone(), v);
+                        }
                     }
                 }
-                Some(None) => {}
+                Some(_) => {}
                 None if !c.trim().is_empty() => book.notes.dropped.push(format!("{}: a cell past the last column header was left out", row.at)),
                 None => {}
             }
@@ -756,6 +800,28 @@ fn typed(cell: &str, text_field: bool) -> Json {
     }
 }
 
+/// An `extra.<key>` cell as its value, the way `typed` reads one: `12` a number, `true` a yes,
+/// `[a, b]` a list, `"010"` (quoted) text, anything else text (`- a` too, which YAML reads as a list).
+fn extra_value(cell: &str) -> Json {
+    match typed(cell, false) {
+        Json::Array(_) if !cell.trim_start().starts_with('[') => Json::String(cell.trim().to_string()),
+        v => v,
+    }
+}
+
+/// A row's `extra.<key>` cells as the `extra:` map of what it defines, in column order.
+fn extra_of(r: &Row) -> Map<String, Json> {
+    r.extra.iter().map(|(k, v)| (k.clone(), extra_value(v))).collect()
+}
+
+/// `extra:` on a definition, when its row has an `extra.<key>` cell.
+fn put_extra(m: &mut Map<String, Json>, r: &Row) {
+    let x = extra_of(r);
+    if !x.is_empty() {
+        m.insert("extra".into(), Json::Object(x));
+    }
+}
+
 /// `name: Type, name: Type` → {name: Type}.
 fn pairs(s: &str, at: &str, what: &str, errors: &mut Vec<String>) -> Map<String, Json> {
     let mut m = Map::new();
@@ -1011,8 +1077,8 @@ fn already<T: serde::Serialize + serde::de::DeserializeOwned>(existing: Option<(
     }
 }
 
-/// A field as a sheet row says it: `{type, key, required, description, values, unit, iri}`, or
-/// just the type when that is all there is.
+/// A field as a sheet row says it: `{type, key, required, description, values, unit, iri, extra}`,
+/// or just the type when that is all there is.
 fn field_spec(r: &Row, key_allowed: bool) -> Map<String, Json> {
     let mut m = Map::new();
     let kind = r.get("type").to_ascii_lowercase();
@@ -1035,6 +1101,7 @@ fn field_spec(r: &Row, key_allowed: bool) -> Map<String, Json> {
     if r.has("iri") {
         m.insert("iri".into(), json!(r.get("iri")));
     }
+    put_extra(&mut m, r);
     m
 }
 
@@ -1093,7 +1160,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         if !safe_name(&conn, "source", &r.at, &mut cx.errors) {
             continue;
         }
-        for (col, v) in &r.cells {
+        for (col, v) in r.cells.iter().map(|(c, v)| (c.clone(), v)).chain(r.extra.iter().map(|(k, v)| (format!("extra.{}", k), v))) {
             if let Some(why) = secret_value(v) {
                 cx.errors.push(format!("{}: the {} cell of the source {} {}. Sources never hold credentials: name an environment variable (`${{SNOWFLAKE_PASSWORD}}`) or say `auth: env`, and keep the secret where your agents' own tools keep it. Nothing was written", r.at, col, conn, why));
             }
@@ -1140,6 +1207,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
                 m.insert(k.to_string(), json!(v));
             }
         }
+        put_extra(&mut m, r);
         if sources.contains_key(&conn) {
             cx.errors.push(format!("{}: the source {} is in the sources sheet twice", r.at, conn));
             continue;
@@ -1160,7 +1228,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
     let mut domains: IndexMap<String, AreaRow> = IndexMap::new();
     for r in book.rows("areas") {
         let Some((top, sub0)) = area_path(r.get("area"), &r.at, &mut cx.errors) else {
-            if r.has("sub_area") || r.has("description") {
+            if r.has("sub_area") || r.has("description") || !r.extra.is_empty() {
                 cx.errors.push(format!("{}: a row of the areas sheet with no area", r.at));
             }
             continue;
@@ -1184,12 +1252,19 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
             }
         };
         let (owner, reviewer) = (steward("owner"), steward("reviewer"));
+        // `extra:` keys: as with the words, the first row to give one says it
+        let add_extra = |into: &mut Map<String, Json>| {
+            for (k, v) in extra_of(r) {
+                into.entry(k).or_insert(v);
+            }
+        };
         match &sub {
             Some(s) => {
                 let e = d.subs.entry(s.clone()).or_default();
                 if e.description.is_empty() {
                     e.description = r.get("description").to_string();
                 }
+                add_extra(&mut e.extra);
                 if !owner.is_empty() {
                     e.owner = owner;
                 }
@@ -1201,6 +1276,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
                 if d.description.is_empty() {
                     d.description = r.get("description").to_string();
                 }
+                add_extra(&mut d.extra);
                 if r.has("color") {
                     d.color = r.get("color").to_ascii_lowercase();
                 }
@@ -1215,22 +1291,23 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
     }
 
     // ---- field sets ----
-    let mut sets: IndexMap<String, (String, Map<String, Json>, String)> = IndexMap::new();
+    let mut sets: IndexMap<String, SetRow> = IndexMap::new();
     for r in book.rows("field_sets") {
         let name = r.get("set").to_string();
         if !safe_name(&name, "field set", &r.at, &mut cx.errors) {
             continue;
         }
-        let e = sets.entry(name.clone()).or_insert_with(|| (String::new(), Map::new(), r.at.clone()));
+        let e = sets.entry(name.clone()).or_default();
         if !r.has("field") {
-            e.0 = r.get("description").to_string();
+            e.description = r.get("description").to_string();
+            e.extra = extra_of(r);
             continue;
         }
         if truthy(r.get("key")) {
             cx.notes.dropped.push(format!("{}: the field set {} marks {} as the key; a set's fields are shared, so the key stays each entity's own", r.at, name, r.get("field")));
         }
         let spec = field_spec(r, false);
-        if e.1.insert(r.get("field").to_string(), spec_json(&spec)).is_some() {
+        if e.fields.insert(r.get("field").to_string(), spec_json(&spec)).is_some() {
             cx.errors.push(format!("{}: the field set {} has {} twice", r.at, name, r.get("field")));
         }
     }
@@ -1346,6 +1423,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         if r.has("iri") {
             m.insert("iri".into(), json!(r.get("iri")));
         }
+        put_extra(&mut m, r);
         if e.links.insert(name.clone(), m).is_some() {
             cx.errors.push(format!("{}: {} has the link {} twice", r.at, from, name));
         }
@@ -1402,8 +1480,8 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
 
     // ---- an entity's key, its source, and its file ----
     let set_fields = |name: &str| -> Option<Vec<(String, Json)>> {
-        if let Some((_, props, _)) = sets.get(name) {
-            return Some(props.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+        if let Some(set) = sets.get(name) {
+            return Some(set.fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         }
         existing.and_then(|o| o.field_sets.get(name)).map(|fs| fs.properties.iter().map(|(k, v)| (k.clone(), serde_json::to_value(v).unwrap_or(Json::Null))).collect())
     };
@@ -1550,6 +1628,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         if r.has("iri") {
             doc.insert("iri".into(), json!(r.get("iri")));
         }
+        put_extra(&mut doc, &r);
         if r.has("owner") {
             add_owner(r.get("owner"), &mut owners);
         }
@@ -1647,6 +1726,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         if r.has("iri") {
             m.insert("iri".into(), json!(r.get("iri")));
         }
+        put_extra(&mut m, r);
         // its area: the first input that is an entity, else the folder it came from
         let top = inputs.values().filter_map(|t| t.as_str()).find_map(|t| area_of(t).map(|(top, _)| top)).or_else(|| r.folder.clone());
         let file = match &top {
@@ -1807,6 +1887,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         if r.has("iri") {
             m.insert("iri".into(), json!(r.get("iri")));
         }
+        put_extra(&mut m, r);
         let doc = Json::Object(m);
         match already(existing.and_then(|o| o.constraints.get(&id)).map(|c| (c, c.file.as_str())), &doc) {
             Already::Same => {
@@ -1845,9 +1926,10 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         if r.has("iri") {
             m.insert("iri".into(), json!(r.get("iri")));
         }
+        put_extra(&mut m, r);
         if let Some(o) = existing {
             if let Some(g) = o.glossary.iter().find(|g| g.term.eq_ignore_ascii_case(&term) && g.means == r.get("means")) {
-                if g.description == r.get("description") {
+                if g.description == r.get("description") && serde_json::to_value(&g.extra).ok() == Some(Json::Object(extra_of(r))) {
                     cx.unchanged += 1;
                 } else {
                     cx.notes.person.push(format!("{}: the word \"{}\" for {} is already in the glossary with other words, so the sheets' version was not imported", r.at, term, r.get("means")));
@@ -1942,6 +2024,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
                 if let Some(b) = basis_of(r, &mut cx.errors) {
                     v.insert("basis".into(), json!(b));
                 }
+                put_extra(&mut v, r);
                 Json::Object(v)
             })
             .collect();
@@ -1965,6 +2048,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
             if let Some(b) = basis_of(r, &mut cx.errors) {
                 m.insert("basis".into(), json!(b));
             }
+            put_extra(&mut m, r);
         }
         let doc = Json::Object(m);
         match already(existing.and_then(|o| o.metrics.get(name)).map(|x| (x, x.file.as_str())), &doc) {
@@ -2084,6 +2168,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         if !tags.is_empty() {
             m.insert("tags".into(), json!(tags));
         }
+        put_extra(&mut m, r);
         let doc = Json::Object(m);
         match already(existing.and_then(|o| o.functions.get(&name)).map(|x| (x, x.file.as_str())), &doc) {
             Already::Same => {
@@ -2112,13 +2197,16 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         let have = existing.and_then(|o| o.sources.get(conn)).map(|s| s.file.clone());
         cx.single("source", conn, have, &format!("sources/{}.yaml", edit::file_slug(conn)), doc)?;
     }
-    for (name, (desc, props, _)) in &sets {
+    for (name, set) in &sets {
         let mut m = Map::new();
         m.insert("field_set".into(), json!(name));
-        if !desc.is_empty() {
-            m.insert("description".into(), json!(desc));
+        if !set.description.is_empty() {
+            m.insert("description".into(), json!(set.description));
         }
-        m.insert("properties".into(), Json::Object(props.clone()));
+        m.insert("properties".into(), Json::Object(set.fields.clone()));
+        if !set.extra.is_empty() {
+            m.insert("extra".into(), Json::Object(set.extra.clone()));
+        }
         let have = existing.and_then(|o| o.field_sets.get(name)).map(|f| f.file.clone());
         cx.single("field set", name, have, &format!("fields/{}.yaml", edit::file_slug(name)), &Json::Object(m))?;
     }
@@ -2174,6 +2262,9 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
                 m.insert(k.into(), json!(v));
             }
         }
+        if !d.extra.is_empty() {
+            m.insert("extra".into(), Json::Object(d.extra.clone()));
+        }
         if !d.subs.is_empty() {
             m.insert("areas".into(), Json::Array(d.subs.iter().map(|(s, sr)| sr.to_json(s)).collect()));
         }
@@ -2194,6 +2285,9 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
             m.insert("format".into(), json!(crate::schema::FORMAT));
             if !domains.is_empty() {
                 m.insert("areas".into(), Json::Array(domains.iter().map(|(t, d)| domain_json(t, d)).collect()));
+            }
+            if let Some(r) = space {
+                put_extra(&mut m, r);
             }
             Some(to_yaml(&Json::Object(m), "")?)
         }
@@ -2226,9 +2320,30 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
                                     m.insert(key, serde_yaml::Value::String(v.to_string()));
                                     true
                                 };
+                                // and its `extra:` keys: the sheet's say, the others kept
+                                let set_extra = |m: &mut serde_yaml::Mapping, extra: &Map<String, Json>| -> bool {
+                                    let ek = serde_yaml::Value::String("extra".into());
+                                    if extra.is_empty() {
+                                        return false;
+                                    }
+                                    if !m.contains_key(&ek) {
+                                        m.insert(ek.clone(), serde_yaml::Value::Mapping(Default::default()));
+                                    }
+                                    let Some(have) = m.get_mut(&ek).and_then(|x| x.as_mapping_mut()) else { return false };
+                                    let mut changed = false;
+                                    for (k, v) in extra {
+                                        let (k, v) = (serde_yaml::Value::String(k.clone()), serde_yaml::to_value(v).unwrap_or_default());
+                                        if have.get(&k) != Some(&v) {
+                                            have.insert(k, v);
+                                            changed = true;
+                                        }
+                                    }
+                                    changed
+                                };
                                 if let Some(im) = item.as_mapping_mut() {
                                     changed |= set(im, "owner", &d.owner);
                                     changed |= set(im, "reviewer", &d.reviewer);
+                                    changed |= set_extra(im, &d.extra);
                                 }
                                 for (s, sr) in &d.subs {
                                     let Some(im) = item.as_mapping_mut() else { continue };
@@ -2244,6 +2359,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
                                     if let Some(sm) = sm {
                                         changed |= set(sm, "owner", &sr.owner);
                                         changed |= set(sm, "reviewer", &sr.reviewer);
+                                        changed |= set_extra(sm, &sr.extra);
                                     }
                                     if !found {
                                         a.push(serde_yaml::to_value(sr.to_json(s)).unwrap_or_default());
@@ -2265,6 +2381,9 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
     if let Some(sp) = book.rows("space").first() {
         if existing.is_some() && (sp.has("name") || sp.has("description")) {
             cx.notes.dropped.push(format!("{}: the space sheet's name and description (the space already has its own)", sp.at));
+        }
+        if existing.is_some() && !sp.extra.is_empty() {
+            cx.notes.dropped.push(format!("{}: the space sheet's `extra.` cells (the space already has its own `extra:`; change it in ontology.yaml)", sp.at));
         }
     }
 
@@ -2585,6 +2704,7 @@ pub fn schema_book(path: &Path, opts: &SchemaOptions) -> Result<Book> {
         at: format!("{}:1", file),
         folder: None,
         cells: [("connection", connection.clone()), ("kind", kind), ("description", format!("The database whose column list was read from {}. Lorefile never connects to it; agents query it with their own access.", file))].into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        ..Default::default()
     });
     let mut names: HashMap<String, String> = HashMap::new();
     for (table, cols) in &tables {
@@ -2616,7 +2736,7 @@ pub fn schema_book(path: &Path, opts: &SchemaOptions) -> Result<Book> {
         if let Some(a) = &opts.area {
             cells.insert("area".into(), a.clone());
         }
-        book.push("entities", Row { at: format!("{}:{}", file, cols[0].line), folder: None, cells });
+        book.push("entities", Row { at: format!("{}:{}", file, cols[0].line), folder: None, cells, ..Default::default() });
         book.notes.person.push(format!("{} says only \"One row of {}.\": describe what one row is", name, table));
         for SchemaColumn { name: column, ty, key: is_key, comment, line } in cols {
             let (t, guess) = sql_type(ty);
@@ -2638,7 +2758,7 @@ pub fn schema_book(path: &Path, opts: &SchemaOptions) -> Result<Book> {
                 cells.insert("column".into(), column.clone());
                 book.notes.guessed.push(format!("{}.{} is the field {}", table, column, field));
             }
-            book.push("fields", Row { at: format!("{}:{}", file, line), folder: None, cells });
+            book.push("fields", Row { at: format!("{}:{}", file, line), folder: None, cells, ..Default::default() });
         }
     }
     Ok(book)
@@ -2731,19 +2851,24 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
     fn kv(m: &IndexMap<String, serde_yaml::Value>, sep: &str) -> String {
         m.iter().map(|(k, v)| format!("{}{}{}", k, sep, cell(&y2j(v)))).collect::<Vec<_>>().join(", ")
     }
-    let mut rows: IndexMap<&str, Vec<HashMap<&str, String>>> = IndexMap::new();
-    let mut put = |sheet: &'static str, cells: Vec<(&'static str, String)>| {
-        rows.entry(sheet).or_default().push(cells.into_iter().filter(|(_, v)| !v.is_empty()).collect());
+    // each sheet's rows: the cells of its columns, and the row's `extra:` as (key, cell)
+    type Cells = (HashMap<&'static str, String>, Vec<(String, String)>);
+    let mut rows: IndexMap<&str, Vec<Cells>> = IndexMap::new();
+    let none: IndexMap<String, serde_yaml::Value> = IndexMap::new();
+    // an `extra:` value with no cell (empty) or a key no column can name is said below, in `lost`
+    let mut put = |sheet: &'static str, cells: Vec<(&'static str, String)>, extra: &IndexMap<String, serde_yaml::Value>| {
+        let x = extra.iter().filter(|(k, _)| plain_key(k)).map(|(k, v)| (k.clone(), cell(&y2j(v)))).filter(|(_, v)| !v.is_empty()).collect();
+        rows.entry(sheet).or_default().push((cells.into_iter().filter(|(_, v)| !v.is_empty()).collect(), x));
     };
     let m = &ont.manifest;
-    put("space", vec![("name", m.name.clone()), ("version", m.version.clone()), ("description", m.description.clone()), ("namespace", m.namespace.clone().unwrap_or_default())]);
+    put("space", vec![("name", m.name.clone()), ("version", m.version.clone()), ("description", m.description.clone()), ("namespace", m.namespace.clone().unwrap_or_default())], &m.extra);
     if !m.prefixes.is_empty() {
         lost.push("prefixes".into());
     }
     for d in &m.domains {
-        put("areas", vec![("area", d.name.clone()), ("description", d.description.clone()), ("owner", d.owner.clone().unwrap_or_default()), ("reviewer", d.reviewer.clone().unwrap_or_default()), ("color", d.color.clone().unwrap_or_default())]);
+        put("areas", vec![("area", d.name.clone()), ("description", d.description.clone()), ("owner", d.owner.clone().unwrap_or_default()), ("reviewer", d.reviewer.clone().unwrap_or_default()), ("color", d.color.clone().unwrap_or_default())], &d.extra);
         for s in &d.areas {
-            put("areas", vec![("area", d.name.clone()), ("sub_area", s.name.clone()), ("description", s.description.clone()), ("owner", s.owner.clone().unwrap_or_default()), ("reviewer", s.reviewer.clone().unwrap_or_default())]);
+            put("areas", vec![("area", d.name.clone()), ("sub_area", s.name.clone()), ("description", s.description.clone()), ("owner", s.owner.clone().unwrap_or_default()), ("reviewer", s.reviewer.clone().unwrap_or_default())], &s.extra);
         }
     }
     for s in ont.sources.values() {
@@ -2763,15 +2888,15 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
                 None => lost.push(format!("source {} setting {}", s.connection, k)),
             }
         }
-        put("sources", c);
+        put("sources", c, &s.extra);
     }
     for fs in ont.field_sets.values() {
-        if !fs.description.is_empty() {
-            put("field_sets", vec![("set", fs.name.clone()), ("description", fs.description.clone())]);
+        if !fs.description.is_empty() || !fs.extra.is_empty() {
+            put("field_sets", vec![("set", fs.name.clone()), ("description", fs.description.clone())], &fs.extra);
         }
         for (f, p) in &fs.properties {
             let p = p.normalize();
-            put("field_sets", vec![("set", fs.name.clone()), ("field", f.clone()), ("type", p.kind.clone()), ("description", p.description.clone()), ("unit", p.unit.clone().unwrap_or_default()), ("values", p.values.iter().map(|v| cell(&y2j(v))).collect::<Vec<_>>().join(", "))]);
+            put("field_sets", vec![("set", fs.name.clone()), ("field", f.clone()), ("type", p.kind.clone()), ("description", p.description.clone()), ("unit", p.unit.clone().unwrap_or_default()), ("values", p.values.iter().map(|v| cell(&y2j(v))).collect::<Vec<_>>().join(", "))], &p.extra);
         }
     }
     for t in ont.types.values() {
@@ -2785,11 +2910,11 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
             ("key", src.map(|s| s.key.clone()).unwrap_or_default()), ("params", src.map(|s| kv(&s.params, "=")).unwrap_or_default()),
             ("sample", t.sample.as_ref().map(|s| s.connection.clone()).unwrap_or_default()), ("sample_table", t.sample.as_ref().map(|s| s.table.clone()).unwrap_or_default()),
             ("includes", includes.join(", ")), ("tags", t.tags.join(", ")), ("iri", t.iri.clone().unwrap_or_default()),
-        ]);
+        ], &t.extra);
         for (f, p) in t.own_properties() {
             let p = p.normalize();
             let column = src.and_then(|s| s.columns.get(f)).cloned().unwrap_or_default();
-            put("fields", vec![("entity", t.name.clone()), ("field", f.clone()), ("type", p.kind.clone()), ("description", p.description.clone()), ("values", p.values.iter().map(|v| cell(&y2j(v))).collect::<Vec<_>>().join(", ")), ("unit", p.unit.clone().unwrap_or_default()), ("key", if p.key { "true".into() } else { String::new() }), ("required", if p.required { "true".into() } else { String::new() }), ("column", column), ("iri", p.iri.clone().unwrap_or_default())]);
+            put("fields", vec![("entity", t.name.clone()), ("field", f.clone()), ("type", p.kind.clone()), ("description", p.description.clone()), ("values", p.values.iter().map(|v| cell(&y2j(v))).collect::<Vec<_>>().join(", ")), ("unit", p.unit.clone().unwrap_or_default()), ("key", if p.key { "true".into() } else { String::new() }), ("required", if p.required { "true".into() } else { String::new() }), ("column", column), ("iri", p.iri.clone().unwrap_or_default())], &p.extra);
         }
         if let Some(s) = src {
             for c in s.columns.keys() {
@@ -2800,7 +2925,7 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
         }
         for (i, inst) in t.instances.iter().enumerate() {
             for (k, v) in inst {
-                put("instances", vec![("entity", t.name.clone()), ("row", (i + 1).to_string()), ("field", k.clone()), ("value", cell(&y2j(v)))]);
+                put("instances", vec![("entity", t.name.clone()), ("row", (i + 1).to_string()), ("field", k.clone()), ("value", cell(&y2j(v)))], &none);
             }
         }
     }
@@ -2809,20 +2934,20 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
         if s.map(|s| !s.columns.is_empty()).unwrap_or(false) {
             lost.push(format!("the columns of the link {}", r.qualified()));
         }
-        put("links", vec![("from", r.from.clone()), ("name", r.name.clone()), ("to", r.to.clone()), ("cardinality", r.cardinality.clone()), ("description", r.description.clone()), ("source", s.map(|s| s.connection.clone()).unwrap_or_default()), ("table", s.map(|s| s.table.clone()).unwrap_or_default()), ("from_key", s.map(|s| s.from_key.clone()).unwrap_or_default()), ("to_key", s.map(|s| s.to_key.clone()).unwrap_or_default()), ("iri", r.iri.clone().unwrap_or_default())]);
+        put("links", vec![("from", r.from.clone()), ("name", r.name.clone()), ("to", r.to.clone()), ("cardinality", r.cardinality.clone()), ("description", r.description.clone()), ("source", s.map(|s| s.connection.clone()).unwrap_or_default()), ("table", s.map(|s| s.table.clone()).unwrap_or_default()), ("from_key", s.map(|s| s.from_key.clone()).unwrap_or_default()), ("to_key", s.map(|s| s.to_key.clone()).unwrap_or_default()), ("iri", r.iri.clone().unwrap_or_default())], &r.extra);
         for (f, p) in &r.properties {
-            put("fields", vec![("entity", r.qualified()), ("field", f.clone()), ("type", p.kind.clone()), ("description", p.description.clone()), ("values", p.values.iter().map(|v| cell(&y2j(v))).collect::<Vec<_>>().join(", ")), ("unit", p.unit.clone().unwrap_or_default()), ("required", if p.required { "true".into() } else { String::new() }), ("iri", p.iri.clone().unwrap_or_default())]);
+            put("fields", vec![("entity", r.qualified()), ("field", f.clone()), ("type", p.kind.clone()), ("description", p.description.clone()), ("values", p.values.iter().map(|v| cell(&y2j(v))).collect::<Vec<_>>().join(", ")), ("unit", p.unit.clone().unwrap_or_default()), ("required", if p.required { "true".into() } else { String::new() }), ("iri", p.iri.clone().unwrap_or_default())], &p.extra);
         }
     }
     for c in ont.constraints.values() {
-        put("guardrails", vec![("id", c.id.clone()), ("applies_to", c.applies_to.clone()), ("name", c.name.clone()), ("rule", c.rule.clone()), ("severity", c.severity.to_string()), ("rationale", c.rationale.clone()), ("owner", c.owner.clone()), ("tags", c.tags.join(", ")), ("description", c.description.clone()), ("sql", c.sql.clone().unwrap_or_default()), ("iri", c.iri.clone().unwrap_or_default())]);
+        put("guardrails", vec![("id", c.id.clone()), ("applies_to", c.applies_to.clone()), ("name", c.name.clone()), ("rule", c.rule.clone()), ("severity", c.severity.to_string()), ("rationale", c.rationale.clone()), ("owner", c.owner.clone()), ("tags", c.tags.join(", ")), ("description", c.description.clone()), ("sql", c.sql.clone().unwrap_or_default()), ("iri", c.iri.clone().unwrap_or_default())], &c.extra);
     }
     for a in ont.actions.values() {
         let effects: Vec<String> = a.effects.iter().filter_map(|e| match (&e.create, &e.remove) { (Some(c), _) => Some(format!("create {} {} -> {}", c.relationship, c.from, c.to)), (_, Some(r)) => Some(format!("remove {} {} -> {}", r.relationship, r.from, r.to)), _ => None }).collect();
-        put("actions", vec![("name", a.name.clone()), ("description", a.description.clone()), ("inputs", a.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("checks", a.checks.join(", ")), ("skips", a.skips.iter().map(|k| if k.reason.contains(';') { format!("{}: \"{}\"", k.id, k.reason.replace('"', "'")) } else { format!("{}: {}", k.id, k.reason) }).collect::<Vec<_>>().join("; ")), ("approval", a.requires_approval_from.clone()), ("side_effects", a.side_effects.clone()), ("effects", effects.join("; ")), ("tags", a.tags.join(", ")), ("iri", a.iri.clone().unwrap_or_default())]);
+        put("actions", vec![("name", a.name.clone()), ("description", a.description.clone()), ("inputs", a.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("checks", a.checks.join(", ")), ("skips", a.skips.iter().map(|k| if k.reason.contains(';') { format!("{}: \"{}\"", k.id, k.reason.replace('"', "'")) } else { format!("{}: {}", k.id, k.reason) }).collect::<Vec<_>>().join("; ")), ("approval", a.requires_approval_from.clone()), ("side_effects", a.side_effects.clone()), ("effects", effects.join("; ")), ("tags", a.tags.join(", ")), ("iri", a.iri.clone().unwrap_or_default())], &a.extra);
     }
     for g in &ont.glossary {
-        put("words", vec![("term", g.term.clone()), ("means", g.means.clone()), ("description", g.description.clone()), ("iri", g.iri.clone().unwrap_or_default())]);
+        put("words", vec![("term", g.term.clone()), ("means", g.means.clone()), ("description", g.description.clone()), ("iri", g.iri.clone().unwrap_or_default())], &g.extra);
     }
     let src_cells = |s: &crate::schema::MetricSource| -> Vec<(&'static str, String)> {
         vec![("connection", s.connection.clone()), ("table_or_tool", if s.tool.is_empty() { s.table.clone() } else { s.tool.clone() }), ("filter", s.filter.clone()), ("measure", s.measure.clone()), ("params", kv(&s.params, "="))]
@@ -2832,25 +2957,44 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
         if let Some(s) = &m.source {
             c.extend(src_cells(s));
         }
-        put("metrics", c);
+        put("metrics", c, &m.extra);
         for v in &m.variants {
             let mut c = vec![("name", m.name.clone()), ("when", v.when.clone()), ("description", v.description.clone()), ("basis", v.basis.map(|b| b.word().to_string()).unwrap_or_default())];
             c.extend(src_cells(&v.source));
-            put("metrics", c);
+            put("metrics", c, &v.extra);
         }
     }
     for f in ont.functions.values() {
         let runs = f.runs.as_ref().map(|r| match r.kind.as_str() { "mcp" => format!("mcp {} {}", r.server, r.tool), "http" => format!("http {}{}", r.url, if r.method.is_empty() { String::new() } else { format!(" {}", r.method) }), other => other.to_string() }).unwrap_or_default();
         let args = f.runs.as_ref().map(|r| kv(&r.args, "=")).unwrap_or_default();
         let wb = f.writes_back_all().iter().map(|w| [w.entity.as_str(), w.connection.as_str(), w.table.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("; ");
-        put("functions", vec![("name", f.name.clone()), ("description", f.description.clone()), ("inputs", f.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("outputs", f.outputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("runs", runs), ("args", args), ("writes_back", wb), ("owner", f.owner.clone()), ("caveats", f.caveats.clone()), ("may_be_called_by", f.may_be_called_by.join(", ")), ("tags", f.tags.join(", "))]);
+        put("functions", vec![("name", f.name.clone()), ("description", f.description.clone()), ("inputs", f.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("outputs", f.outputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")), ("runs", runs), ("args", args), ("writes_back", wb), ("owner", f.owner.clone()), ("caveats", f.caveats.clone()), ("may_be_called_by", f.may_be_called_by.join(", ")), ("tags", f.tags.join(", "))], &f.extra);
+    }
+    // the sheets carry no decisions (nor, then, their `extra:`)
+    for o in crate::extra::every_extra(ont).iter().filter(|o| o.kind != "decision") {
+        for (k, v) in o.extra {
+            if !plain_key(k) {
+                lost.push(format!("{}'s extra.{} (no column can name that key)", o.words(), k));
+            } else if cell(&y2j(v)).is_empty() {
+                lost.push(format!("{}'s extra.{} (an empty value has no cell)", o.words(), k));
+            }
+        }
     }
     let mut out = Vec::new();
     for (sheet, cols) in SHEETS {
+        let list = rows.get(sheet).map(|v| v.as_slice()).unwrap_or(&[]);
+        // one `extra.<key>` column per key in use on the sheet, in the order first met
+        let mut keys: Vec<&str> = Vec::new();
+        for (k, _) in list.iter().flat_map(|(_, x)| x) {
+            if !keys.contains(&k.as_str()) {
+                keys.push(k);
+            }
+        }
         let mut w = csv::WriterBuilder::new().from_writer(Vec::new());
-        let _ = w.write_record(cols.iter());
-        for r in rows.get(sheet).map(|v| v.as_slice()).unwrap_or(&[]) {
-            let _ = w.write_record(cols.iter().map(|c| r.get(c).cloned().unwrap_or_default()));
+        let _ = w.write_record(cols.iter().map(|c| c.to_string()).chain(keys.iter().map(|k| format!("extra.{}", k))));
+        for (r, x) in list {
+            let extra = keys.iter().map(|k| x.iter().find(|(xk, _)| xk == k).map(|(_, v)| v.clone()).unwrap_or_default());
+            let _ = w.write_record(cols.iter().map(|c| r.get(c).cloned().unwrap_or_default()).chain(extra));
         }
         out.push((format!("{}.csv", sheet), String::from_utf8(w.into_inner().unwrap_or_default()).unwrap_or_default()));
     }
@@ -2990,6 +3134,13 @@ mod tests {
         let st = |o: &Option<String>, r: &Option<String>| format!("{:?} {:?}", o, r);
         let areas = |o: &Ontology| -> Areas { o.manifest.domains.iter().map(|d| (d.name.clone(), d.description.clone(), st(&d.owner, &d.reviewer), d.areas.iter().map(|s| (s.name.clone(), s.description.clone(), st(&s.owner, &s.reviewer))).collect())).collect() };
         assert_eq!(areas(a), areas(b), "{}: the areas", label);
+        // every `extra:`, by owner (the space's and the areas' too); the order of its keys aside
+        let extras = |o: &Ontology| -> Vec<(String, Json)> {
+            let mut v: Vec<(String, Json)> = crate::extra::every_extra(o).iter().map(|x| (x.words(), serde_json::to_value(x.extra).unwrap_or(Json::Null))).collect();
+            v.sort_by(|p, q| p.0.cmp(&q.0));
+            v
+        };
+        assert_eq!(extras(a), extras(b), "{}: every extra:", label);
         assert_eq!((a.manifest.name.as_str(), a.manifest.description.trim_end()), (b.manifest.name.as_str(), b.manifest.description.trim_end()), "{}", label);
         assert_eq!(ra.ok(), rb.ok(), "{}", label);
         assert_eq!(problems(ra), problems(rb), "{}: validate's diagnostics", label);
@@ -3401,6 +3552,150 @@ mod tests {
         assert!(areas.contains("Baggage operations manager,Baggage lead") && areas.contains("Transfer desk lead"), "{}", areas);
         let lost = round_trip(&dir, "stewards", true);
         assert!(lost.is_empty(), "{:?}", lost);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_round_trip_keeps_every_extra() {
+        // the format-3 fixture with `extra:` on every kind a sheet has a row for, typed values too
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format3");
+        let dir = scratch("extra-src");
+        copy_tree(&src, &dir);
+        // moved to format 5 first: before it, a source's `extra` is one of its settings
+        fn up(root: &Path, dir: &Path) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    up(root, &p);
+                } else if p.extension().and_then(|x| x.to_str()) == Some("yaml") {
+                    let rel = p.strip_prefix(root).unwrap().to_string_lossy().to_string();
+                    let moved = crate::migrate::text(&rel, &std::fs::read_to_string(&p).unwrap(), rel == "ontology.yaml").unwrap();
+                    std::fs::write(&p, moved.text).unwrap();
+                }
+            }
+        }
+        up(&dir, &dir);
+        let edit = |rel: &str, pairs: &[(&str, &str)]| {
+            let mut t = std::fs::read_to_string(dir.join(rel)).unwrap();
+            for (from, to) in pairs {
+                assert!(t.contains(from), "{}: {}", rel, from);
+                t = t.replacen(from, to, 1);
+            }
+            std::fs::write(dir.join(rel), t).unwrap();
+        };
+        edit("ontology.yaml", &[
+            ("functions in one file.\n", "functions in one file.\nextra: { logo: field.png }\n"),
+            ("    color: teal\n", "    color: teal\n    extra: { icon: plane, width: 3 }\n"),
+            ("        description: Where aircraft park.\n", "        description: Where aircraft park.\n        extra: { icon: stand }\n"),
+        ]);
+        edit("types/baggage/bags/bag.yaml", &[
+            ("owner: Baggage operations manager\n", "owner: Baggage operations manager\nextra: { icon: suitcase, erp_table: VBAK, pinned: true, colours: [red, 2, true, 1.5], code: \"010\", note: \"Bags, all of them\", empty: [] }\n"),
+            ("description: \"Weight at acceptance\" }", "description: \"Weight at acceptance\", extra: { scale: 0.5 } }"),
+            ("description: \"The stand its flight is on\" }", "description: \"The stand its flight is on\", extra: { colour: grey } }"),
+        ]);
+        edit("constraints/baggage/bags.yaml", &[("    owner: Baggage operations manager\n", "    owner: Baggage operations manager\n    extra: { ticket: 4, area_code: BAG }\n")]);
+        edit("logic/baggage.yaml", &[
+            ("    grain: day\n", "    grain: day\n    extra: { chart: line }\n    variants:\n      - { when: transfer bags only, source: { connection: brs, table: ops.bags, filter: \"origin_type = 'transfer'\", measure: count distinct bag_id }, extra: { chart: bar } }\n"),
+            ("    owner: Baggage planning lead\n", "    owner: Baggage planning lead\n    extra: { runbook: forecast-v2 }\n"),
+        ]);
+        edit("sources/systems.yaml", &[("    database: brs\n", "    database: brs\n    extra: { team: baggage }\n")]);
+        edit("fields/audit.yaml", &[
+            ("properties:\n", "extra: { since: 2024 }\nproperties:\n"),
+            ("description: \"When the record was first written\" }", "description: \"When the record was first written\", extra: { precision: second } }"),
+        ]);
+        std::fs::create_dir_all(dir.join("actions")).unwrap();
+        std::fs::write(dir.join("actions/hold_bag.yaml"), "action: hold_bag\ndescription: Hold a bag back from loading.\ninputs: { bag: Bag }\nextra: { button: Hold }\n").unwrap();
+        std::fs::create_dir_all(dir.join("glossary")).unwrap();
+        std::fs::write(dir.join("glossary/glossary.yaml"), "terms:\n  - term: suitcase\n    means: Bag\n    extra: { language: en }\n").unwrap();
+        let (o, rep) = load(&dir);
+        assert!(rep.errors().is_empty(), "{:?}", rep.errors());
+        let owners: Vec<String> = crate::extra::every_extra(&o).iter().map(|x| x.words()).collect();
+        assert_eq!(owners.len(), 15, "every kind a sheet carries has its extra: {:?}", owners);
+
+        // one `extra.<key>` column per key in use on each sheet; none on a sheet with none in use
+        let mut lost = Vec::new();
+        let sheets = export(&o, &mut lost);
+        assert!(lost.is_empty(), "{:?}", lost);
+        let header = |f: &str| sheets.iter().find(|(n, _)| n == f).and_then(|(_, t)| t.lines().next()).unwrap_or("").to_string();
+        assert!(header("entities.csv").ends_with(",iri,extra.icon,extra.erp_table,extra.pinned,extra.colours,extra.code,extra.note,extra.empty"), "{}", header("entities.csv"));
+        assert!(header("guardrails.csv").ends_with(",iri,extra.ticket,extra.area_code"), "{}", header("guardrails.csv"));
+        assert!(header("areas.csv").ends_with(",color,extra.icon,extra.width"), "{}", header("areas.csv"));
+        assert!(header("metrics.csv").ends_with(",tags,extra.chart"), "a metric's and its variant's key is one column: {}", header("metrics.csv"));
+        assert!(header("links.csv").ends_with(",iri,extra.colour"), "{}", header("links.csv"));
+        assert!(!header("instances.csv").contains("extra.") && !header("words.csv").contains("extra.icon"), "{}", header("words.csv"));
+
+        // and importing what the export wrote brings every one back as it was (`assert_same`)
+        let lost = round_trip(&dir, "extra", true);
+        assert!(lost.is_empty(), "{:?}", lost);
+
+        // a value with no cell, or a key no column can name, is said lost
+        let (mut o2, _) = load(&dir);
+        o2.manifest.extra = serde_yaml::from_str("{ nothing: null, \"a: b\": 1 }").unwrap();
+        let mut lost = Vec::new();
+        export(&o2, &mut lost);
+        assert_eq!(lost, vec!["the space's extra.nothing (an empty value has no cell)".to_string(), "the space's extra.a: b (no column can name that key)".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_extra_column_reads_typed_into_its_rows_definition() {
+        let dir = scratch("extra-cells");
+        write_sheets(&dir, &[
+            ("areas.csv", "area,sub_area,description,extra.icon\nSales,,Selling.,tag\nSales,Orders,Orders.,cart\n"),
+            ("entities.csv", "name,area,key,Extra.Icon,extra. erp_table ,Colour of the sky\nOrder,Sales / Orders,order_id,cart,VBAK,blue\nCustomer,Sales,customer_id,,KNA1,\n"),
+            ("fields.csv", "entity,field,type,extra.tabs,extra.width,extra.code\nOrder,order_id,string,\"[summary, lines]\",3,\"\"\"010\"\"\"\nCustomer,customer_id,string,- a,,\nOrder.placed_by,role,string,,1.5,\n"),
+            ("links.csv", "from,name,to,extra.colour\nOrder,placed_by,Customer,grey\n"),
+            ("field_sets.csv", "set,field,type,description,extra.since\naudit,,,Who and when.,2024\naudit,recorded_at,datetime,,\n"),
+            ("guardrails.csv", "id,applies_to,name,rule,extra.pinned,extra.icon\nOR-001,Order,An order has its id,order_id != \"\",true,shield\n"),
+            ("instances.csv", "entity,row,field,value,extra.note\nCustomer,1,customer_id,C1,x\n"),
+        ]);
+        let book = read(&dir).unwrap();
+        let dropped = book.notes.dropped.join("\n");
+        assert!(dropped.contains("Colour of the sky") && dropped.contains("`extra.note` is not one the instances sheet reads"), "{}", dropped);
+        assert!(!dropped.contains("Icon") && !dropped.contains("erp_table") && !dropped.contains("tabs"), "{}", dropped);
+        let into = scratch("extra-cells-space");
+        import(&book, &into, &opts()).unwrap();
+        let (ont, rep) = load(&into);
+        assert!(rep.ok(), "{:?}", rep.errors());
+        let j = |m: &IndexMap<String, serde_yaml::Value>| serde_json::to_value(m).unwrap();
+        // the key as written, the prefix in any case; an empty cell adds nothing
+        assert_eq!(j(&ont.types["Order"].extra), json!({ "Icon": "cart", "erp_table": "VBAK" }));
+        assert_eq!(j(&ont.types["Customer"].extra), json!({ "erp_table": "KNA1" }));
+        let field = |t: &str, f: &str| ont.types[t].properties[f].normalize().extra;
+        // `[a, b]` a list, a number a number, quoted text text; `- a` (YAML's list) stays text
+        assert_eq!(j(&field("Order", "order_id")), json!({ "tabs": ["summary", "lines"], "width": 3, "code": "010" }));
+        assert_eq!(j(&field("Customer", "customer_id")), json!({ "tabs": "- a" }));
+        let link = &ont.types["Order"].relationships["placed_by"];
+        assert_eq!(j(&link.extra), json!({ "colour": "grey" }));
+        let crate::schema::PropertySpec::Full(role) = &link.properties["role"] else { panic!("a long-form field") };
+        assert_eq!(j(&role.extra), json!({ "width": 1.5 }));
+        assert_eq!(j(&ont.constraints["OR-001"].extra), json!({ "pinned": true, "icon": "shield" }));
+        assert_eq!(j(&ont.field_sets["audit"].extra), json!({ "since": 2024 }));
+        let sales = &ont.manifest.domains[0];
+        assert_eq!((j(&sales.extra), j(&sales.areas[0].extra)), (json!({ "icon": "tag" }), json!({ "icon": "cart" })));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&into);
+    }
+
+    #[test]
+    fn an_extra_key_yaml_cant_hold_plainly_is_refused_in_words() {
+        for (header, says) in [
+            ("extra.a: b", "YAML can't hold `a: b` as a plain key"),
+            ("extra.yes", "YAML can't hold `yes` as a plain key"),
+            ("extra.3d", "YAML can't hold `3d` as a plain key"),
+            ("extra.", "names no key"),
+        ] {
+            let dir = scratch("extra-key");
+            write_sheets(&dir, &[("entities.csv", &format!("name,\"{}\"\nOrder,x\n", header))]);
+            let e = read(&dir).err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(e.contains(&format!("entities.csv: the column `{}`", header)) && e.contains(says) && e.to_lowercase().contains("nothing was written"), "{}: {}", header, e);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // a source's `extra.` key is a column name like any other: one that names a secret is refused
+        let dir = scratch("extra-secret");
+        write_sheets(&dir, &[("sources.csv", "connection,kind,extra.api_key\ndb,postgres,abc\n")]);
+        let e = read(&dir).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("the column `extra.api_key` names a key"), "{}", e);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
