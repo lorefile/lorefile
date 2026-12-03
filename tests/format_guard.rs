@@ -855,8 +855,9 @@ fn problems(old: &std::collections::BTreeMap<String, Pinned>, released: &str, no
         if !ids.insert(c.id.clone()) {
             out.push(format!("two changes are called {}", c.id));
         }
-        if c.direction != "stricter" && c.direction != "looser" {
-            out.push(format!("{}: direction is stricter or looser, not `{}`", c.id, c.direction));
+        // `neither`: a key that reads differently, which may move a verdict either way (format 5, E4)
+        if !matches!(c.direction.as_str(), "stricter" | "looser" | "neither") {
+            out.push(format!("{}: direction is stricter, looser or neither, not `{}`", c.id, c.direction));
         }
         for p in &c.pins {
             if !now.contains_key(p) && !old.contains_key(p) {

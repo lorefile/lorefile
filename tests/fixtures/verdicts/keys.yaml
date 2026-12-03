@@ -1,0 +1,26 @@
+# Pinned verdicts for tests/fixtures/verdicts/spaces/keys (format 5 spec, E4 `1.0-key-escape`): a waiver
+# whose row key holds `\|` lets the row through in format 5. `cargo test --test format_guard n7` runs
+# them; a different answer fails unless stability/verdict-changes.toml names the pin.
+space: tests/fixtures/verdicts/spaces/keys
+now: "2026-12-03T12:00:00Z"
+checks:
+  - pin: keys/staff_shift/pass
+    action: staff_shift
+    inputs:
+      - 'shift={"day":"2026-11-01","code":"N|Y","staff":1}'
+    verdict: pass
+    ran: [SH-001]
+    failed: []
+    unknown: []
+    skipped: []
+    waived: [SH-001]
+  - pin: keys/staff_shift/fail
+    action: staff_shift
+    inputs:
+      - 'shift={"day":"2026-11-02","code":"N|Y","staff":1}'
+    verdict: fail
+    ran: [SH-001]
+    failed: [SH-001]
+    unknown: []
+    skipped: []
+    waived: []
