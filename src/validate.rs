@@ -1001,6 +1001,11 @@ pub fn validate(ont: &Ontology) -> Report {
     decision_checks(ont, &mut r);
     // E031, E032, W140: an action's `does:` (format 4)
     does_checks(ont, &mut r);
+    // E040, W159, W160: who approves an action and who may call it (format 5, part A). Not for an
+    // older space read in memory: its one entry is its old text, which `migrate` lists for a person
+    if ont.older_format.is_none() {
+        approval_checks(ont, &mut r);
+    }
     binding_checks(ont, &mut r);
     // E033, W144–W146: metrics as structure, derived metrics and the basis rule (format 4)
     metric_shape_checks(ont, &mut r);
@@ -1261,6 +1266,46 @@ fn binding_checks(ont: &Ontology, r: &mut Report) {
             r.warn_on("W149", &rel.file, ("entity", &rel.from), format!("link `{}` says `resolved: {}`; the word is `elsewhere`", rel.qualified(), res));
         } else if rel.via.is_some() || rel.source.is_some() {
             r.warn_on("W149", &rel.file, ("entity", &rel.from), format!("link `{}` is resolved elsewhere and also says how it is resolved here (`via:` or a table of its own); keep one", rel.qualified()));
+        }
+    }
+}
+
+/// The names a rule reads, as E040 says them: `order.total` where a field is read off a name, the
+/// bare name otherwise; why it doesn't parse when it doesn't.
+pub fn rule_reads(rule: &str) -> Result<Vec<String>, String> {
+    let p = rules::compile(rule)?;
+    let fields = rules::field_reads(&p);
+    Ok(rules::variables_of(&p)
+        .into_iter()
+        .flat_map(|v| {
+            let off: Vec<String> = fields.iter().filter(|(n, _)| *n == v).map(|(n, f)| format!("{}.{}", n, f)).collect();
+            if off.is_empty() { vec![v] } else { off }
+        })
+        .collect())
+}
+
+/// E040, W159, W160 (format 5, part A): an action's `approvals:` (a `when` that doesn't parse or
+/// reads something other than its inputs, an entry with no `by`, `nobody` beside a name, more than
+/// 20 entries; no "otherwise"; a `by` that reads as a sentence, an address or an agent) and its
+/// `may_be_called_by:`, and a function's own `may_be_called_by:`.
+fn approval_checks(ont: &Ontology, r: &mut Report) {
+    for a in ont.actions.values() {
+        let inputs: Vec<String> = a.inputs.keys().cloned().collect();
+        for (code, msg) in crate::approvals::problems(a, &inputs, rule_reads) {
+            if code.starts_with('E') {
+                r.err_on(code, &a.file, ("action", &a.name), msg);
+            } else {
+                r.warn_on(code, &a.file, ("action", &a.name), msg);
+            }
+        }
+    }
+    for f in ont.functions.values() {
+        for (code, msg) in crate::approvals::caller_list_problems(&f.name, &f.may_be_called_by) {
+            if code.starts_with('E') {
+                r.err_on(code, &f.file, ("function", &f.name), msg);
+            } else {
+                r.warn_on(code, &f.file, ("function", &f.name), msg);
+            }
         }
     }
 }

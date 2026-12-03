@@ -298,7 +298,7 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "set_relationship_description" => (&["type", "relationship", "text"], &[]),
         "add_relationship" => (&["type", "name", "to"], &["cardinality", "description"]),
         "add_constraint" => (&["applies_to", "name", "rule"], &["id", "severity", "rationale", "owner", "file"]),
-        "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "side_effects", "tags", "file", "does"]),
+        "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "approvals", "side_effects", "tags", "file", "does"]),
         "set_source" => (&["type", "connection"], &["table", "tool", "params", "key", "columns"]),
         "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url", "owner", "authority", "sensitivity", "retention", "pages", "notes"]),
         "set_source_info" => (&["connection"], &["owner", "authority", "sensitivity", "retention"]),
@@ -326,6 +326,10 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "remove_skip" => (&["action", "id"], &[]),
         // 0.3.6: who approves an existing action, one claim a run may teach (#11)
         "set_approval" => (&["action", "?requires_approval_from"], &[]),
+        // format 5 (#14): who approves an action by its inputs, and who may call it; a change to
+        // either on an existing definition always waits for a person (`edit::person_only_from`)
+        "set_approvals" => (&["action", "approvals"], &[]),
+        "set_callers" => (&["may_be_called_by"], &["action", "function"]),
         // 0.3.6: a website source's page map and notes (#10); they always wait for a person
         "add_site_page" => (&["connection", "page", "pattern"], &[]),
         "add_site_note" => (&["connection", "note"], &[]),
@@ -345,8 +349,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 40] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_retired", "set_preview", "set_extra",
+pub const OPS: [&str; 42] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
@@ -360,7 +364,7 @@ pub const EXPERIMENTAL_OPS: [&str; 0] = [];
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
 fn listed_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
     Some(match op {
-        "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "side_effects", "tags", "does"]),
+        "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "approvals", "side_effects", "tags", "does"]),
         "add_term" => (&["term", "means"], &["description"]),
         "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "owner", "caveats", "basis", "variants", "sql"]),
         "add_source" => (&["connection", "kind"], &["server", "description", "project", "dataset", "path", "owner", "authority", "sensitivity", "retention", "url", "account", "pages", "notes"]),
@@ -1020,6 +1024,65 @@ fn approval_ok(v: &str) -> Result<(), String> {
         return Err("who approves names a person, a role or a team; this looks like a secret".into());
     }
     Ok(())
+}
+
+/// An `approvals` list as an op sends it, checked (format 5, spec A3): each entry `{when, by}`, `when`
+/// a rule (optional: none is "otherwise"), `by` a name, a list of names or `nobody`; at most 20
+/// entries. What the rule reads is checked against the action's inputs by `approvals::e040`.
+fn approvals_of(v: &Json) -> Result<Vec<crate::schema::Approval>, String> {
+    use crate::schema::{Approval, OneOrMany};
+    const SHAPE: &str = "`approvals` is a list of entries, the first whose `when` holds applies: [{\"when\": \"amount < 50\", \"by\": \"nobody\"}, {\"when\": \"amount <= 500\", \"by\": \"Store manager\"}, {\"by\": \"Owner\"}]";
+    let list = v.as_array().ok_or(SHAPE)?;
+    if list.len() > crate::approvals::MAX_ENTRIES {
+        return Err(format!("`approvals` holds {} entries at most; this has {}", crate::approvals::MAX_ENTRIES, list.len()));
+    }
+    let mut out = Vec::new();
+    for (i, e) in list.iter().enumerate() {
+        let n = i + 1;
+        let o = e.as_object().ok_or_else(|| format!("`approvals` entry {} is {{when, by}}. {}", n, SHAPE))?;
+        if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "when" | "by")) {
+            return Err(format!("`approvals` entry {} takes `when` and `by`, not `{}`", n, k));
+        }
+        let when = match o.get("when") {
+            None | Some(Json::Null) => None,
+            Some(Json::String(w)) if w.trim().is_empty() => None,
+            Some(Json::String(w)) => {
+                crate::rules::compile(w.trim()).map_err(|e| format!("`approvals` entry {}: its `when` does not parse: {}", n, e))?;
+                Some(w.trim().to_string())
+            }
+            Some(_) => return Err(format!("`approvals` entry {}: `when` is a rule over the action's inputs, as text (\"amount <= 500\")", n)),
+        };
+        let name = |x: &Json| -> Result<String, String> {
+            let t = x.as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| format!("`approvals` entry {}: each name in `by` is text: a person, a role or a team", n))?;
+            approval_ok(t)?;
+            Ok(t.to_string())
+        };
+        let by = match o.get("by") {
+            Some(Json::Array(a)) if !a.is_empty() => OneOrMany::Many(a.iter().map(name).collect::<Result<_, _>>()?),
+            Some(x @ Json::String(_)) => OneOrMany::One(name(x)?),
+            _ => return Err(format!("`approvals` entry {} needs `by`: who approves, a name, a list of names (each approves) or \"nobody\"", n)),
+        };
+        out.push(Approval { when, by });
+    }
+    Ok(out)
+}
+
+/// A `may_be_called_by` list as `set_callers` sends it (format 5, spec A5): caller names as the
+/// agents say them ("support-agent"), never an address; `[nobody]` alone is no agent; empty lets any.
+fn callers_of(v: &Json) -> Result<Vec<String>, String> {
+    let list = v.as_array().ok_or("`may_be_called_by` is a list of caller names: [\"support-agent\"], or [\"nobody\"] for no agent, or [] for any caller")?;
+    let mut out: Vec<String> = Vec::new();
+    for x in list {
+        let n = x.as_str().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()).ok_or("each caller in `may_be_called_by` is a name, as the agent says it (\"support-agent\")")?;
+        crate::approvals::caller_name_ok(&n)?;
+        if !out.iter().any(|o| crate::approvals::same_name(o, &n)) {
+            out.push(n);
+        }
+    }
+    if crate::approvals::never(&out) && out.len() > 1 {
+        return Err("`nobody` stands alone in `may_be_called_by`: it means no agent at all".into());
+    }
+    Ok(out)
 }
 
 /// `set_line` for `owner:`, a new line at the item's end.
@@ -2330,10 +2393,25 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             if !checks.is_empty() {
                 m.insert(key("checks"), Yaml::Sequence(checks));
             }
-            // who approves: one entry from the one-line field (format 5 `approvals:`), or the list
+            // who approves: one entry from the one-line field (format 5 `approvals:`, M4), or the list
             let approver = { let a = field(body, "requires_approval_from"); if a.is_empty() { field(body, "approval") } else { a } };
+            let listed = match body.get("approvals").filter(|v| !v.is_null()) {
+                Some(v) => approvals_of(v)?,
+                None => Vec::new(),
+            };
+            if !approver.is_empty() && !listed.is_empty() {
+                return Err("add_action takes who approves once: `requires_approval_from` (one name) or `approvals` (the list), not both".into());
+            }
             if !approver.is_empty() {
+                approval_ok(approver)?;
                 m.insert(key("approvals"), approvals_yaml(&[crate::schema::Approval { when: None, by: crate::schema::OneOrMany::One(approver.to_string()) }]));
+            } else if !listed.is_empty() {
+                let input_names: Vec<String> = m.get(key("inputs")).and_then(|v| v.as_mapping()).map(|i| i.keys().filter_map(|k| k.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                let probe = crate::schema::ActionDef { name: name.clone(), approvals: listed.clone(), ..Default::default() };
+                if let Some((_, why)) = crate::approvals::e040(&probe, &input_names, crate::validate::rule_reads).into_iter().next() {
+                    return Err(why);
+                }
+                m.insert(key("approvals"), approvals_yaml(&listed));
             }
             let side = field(body, "side_effects");
             if !side.is_empty() {
@@ -3512,6 +3590,72 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let summary = if given.is_empty() { format!("{} needs nobody's approval", a.name) } else { format!("{} needs approval from {}", a.name, given) };
             Ok(Patch { file, text: out, kind: "action".into(), name: a.name.clone(), summary })
         }
+        "set_approvals" => {
+            // who approves an existing action, by its inputs (format 5, #14): the whole list, the
+            // first entry whose `when` holds applies; an empty list takes `approvals:` out
+            let name = field(body, "action").to_string();
+            let a = ont.action(&name).ok_or_else(|| {
+                let near = crate::ontology::nearest(&name, ont.actions.keys().map(|k| k.as_str()), 5);
+                format!("no action named `{}`{}", name, if near.is_empty() { String::new() } else { format!("; nearest: {}", near.join(", ")) })
+            })?;
+            let want = approvals_of(body.get("approvals").unwrap_or(&Json::Null))?;
+            let mut probe = a.clone();
+            probe.approvals = want.clone();
+            let inputs: Vec<String> = a.inputs.keys().cloned().collect();
+            if let Some((_, why)) = crate::approvals::e040(&probe, &inputs, crate::validate::rule_reads).into_iter().next() {
+                return Err(why);
+            }
+            if a.approvals == want {
+                return Err(format!("{} already has these approvals", a.name));
+            }
+            let (file, out) = set_approvals_text(ws, a, &want)?;
+            let summary = if want.is_empty() { format!("{} needs nobody's approval", a.name) } else { format!("who approves {}: {}", a.name, crate::schema::Approval::words(&want)) };
+            Ok(Patch { file, text: out, kind: "action".into(), name: a.name.clone(), summary })
+        }
+        "set_callers" => {
+            // who may ask for an action, or call a function (format 5, #14): caller names, as the
+            // agents say them; `[nobody]` is no agent; an empty list lets any caller
+            let list = callers_of(body.get("may_be_called_by").unwrap_or(&Json::Null))?;
+            let (an, fname) = (field(body, "action"), field(body, "function"));
+            let (file, list_key, id_key, item, kind, now) = match (an.is_empty(), fname.is_empty()) {
+                (false, true) => {
+                    let a = ont.action(an).ok_or_else(|| format!("no action named `{}`", an))?;
+                    (a.file.clone(), "actions", "action", a.name.clone(), "action", a.may_be_called_by.clone())
+                }
+                (true, false) => {
+                    let f = ont.functions.get(fname).ok_or_else(|| format!("no function named `{}`", fname))?;
+                    (f.file.clone(), "functions", "function", f.name.clone(), "function", f.may_be_called_by.clone())
+                }
+                _ => return Err("set_callers names one `action` or one `function`".into()),
+            };
+            if now == list {
+                return Err(format!("{} {} already {}", kind, item, if list.is_empty() { "lets any caller".to_string() } else { format!("lists [{}]", list.join(", ")) }));
+            }
+            let text = ws.read(&file)?;
+            let reads_back = |t: &String| {
+                let Ok(mut doc) = serde_yaml::from_str::<Yaml>(t) else { return false };
+                let got: Vec<String> = find_item(&mut doc, list_key, id_key, &item).and_then(|m| m.get(key("may_be_called_by")).cloned()).map(|v| serde_yaml::from_value(v).unwrap_or_default()).unwrap_or_default();
+                got == list
+            };
+            let raw = if list.is_empty() { String::new() } else { format!("[{}]", list.iter().map(|n| flow_scalar(n)).collect::<Vec<_>>().join(", ")) };
+            let out = match set_line_raw(&text, list_key, id_key, &item, "may_be_called_by", &raw, false).filter(reads_back) {
+                Some(t) => t,
+                None => edit_item(&text, &file, list_key, id_key, &item, |m| {
+                    if list.is_empty() {
+                        m.remove(key("may_be_called_by"));
+                    } else {
+                        insert_after(m, "inputs", "may_be_called_by", Yaml::Sequence(list.iter().map(|n| Yaml::String(n.clone())).collect()));
+                    }
+                    Ok(())
+                })?,
+            };
+            let summary = match list.as_slice() {
+                [] => format!("any caller may call {} {}", kind, item),
+                [n] if n.eq_ignore_ascii_case(crate::schema::NOBODY) => format!("no agent may call {} {}", kind, item),
+                l => format!("only {} may call {} {}", l.join(", "), kind, item),
+            };
+            Ok(Patch { file, text: out, kind: kind.into(), name: item, summary })
+        }
         "remove_skip" => {
             // the action's check runs the rule again
             let name = field(body, "action").to_string();
@@ -3541,7 +3685,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             Ok(ps.remove(0))
         }
         "record_check" => Err("record_check reports a check, it changes no file; send it on its own, not in `ops`".into()),
-        other => Err(format!("unknown op `{}`; one of add_type, add_property, set_type_description, set_metric, set_owner, set_source_info, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, set_property_description, add_relationship, set_relationship_description, add_constraint, set_source, add_source, add_term, add_metric, add_function, add_skip, remove_skip, record_check, set_approval, add_site_page, add_site_note", other)),
+        other => Err(format!("unknown op `{}`; one of add_type, add_property, set_type_description, set_metric, set_owner, set_source_info, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, set_property_description, add_relationship, set_relationship_description, add_constraint, set_source, add_source, add_term, add_metric, add_function, add_skip, remove_skip, record_check, set_approval, set_approvals, set_callers, add_site_page, add_site_note", other)),
     }
 }
 
@@ -3583,6 +3727,31 @@ mod tests {
         let doc: Yaml = serde_yaml::from_str(&p.text).unwrap();
         assert_eq!(doc["metrics"][1]["owner"], "Growth team");
         assert_eq!(doc["metrics"][0]["source"]["filter"], "channel != 'staff'");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_approvals_and_set_callers_change_one_line_and_keep_the_comments() {
+        let refund = "# who says yes\naction: refund_order\ndescription: Money back.\ninputs:\n  order: Order\n  amount: number\napprovals:\n  - by: Owner   # since March\ntags: [money]\n";
+        let (dir, ont) = scratch("approvals", &[("ontology.yaml", "name: shop\nformat: 5\n"), ("types/order.yaml", "entity: Order\ndescription: An order.\nproperties: { order_id: { type: string, key: true } }\n"), ("actions/refund.yaml", refund), ("logic/fns.yaml", "# the till\nfunctions:\n  - function: issue_refund\n    description: Refund at the till.\n    runs: { kind: manual }\n")]);
+        let p = plan(&ont, &json!({ "op": "set_approvals", "action": "refund_order", "approvals": [{ "when": "amount < 50", "by": "nobody" }, { "by": ["Owner", "Finance"] }] })).unwrap();
+        assert!(p.text.starts_with("# who says yes\n") && p.text.contains("approvals: [{ when: amount < 50, by: nobody }, { by: [Owner, Finance] }]\ntags: [money]\n"), "{}", p.text);
+        assert_eq!(p.summary, "who approves refund_order: nobody when amount < 50; Owner and Finance otherwise");
+        // an empty list takes the key out
+        let p = plan(&ont, &json!({ "op": "set_approvals", "action": "refund_order", "approvals": [] })).unwrap();
+        assert!(!p.text.contains("approvals") && p.text.contains("tags: [money]"), "{}", p.text);
+        // set_callers on a function in a list file, and on the action
+        let p = plan(&ont, &json!({ "op": "set_callers", "function": "issue_refund", "may_be_called_by": ["billing-agent"] })).unwrap();
+        assert!(p.text.starts_with("# the till\n") && p.text.contains("may_be_called_by: [billing-agent]"), "{}", p.text);
+        assert_eq!(p.summary, "only billing-agent may call function issue_refund");
+        let p = plan(&ont, &json!({ "op": "set_callers", "action": "refund_order", "may_be_called_by": ["nobody"] })).unwrap();
+        assert!(p.text.contains("may_be_called_by: [nobody]") && p.text.starts_with("# who says yes\n"), "{}", p.text);
+        // refusals: an entry with no `by`, too many entries, both `action` and `function`, the same list again
+        assert!(plan(&ont, &json!({ "op": "set_approvals", "action": "refund_order", "approvals": [{ "when": "amount > 5" }] })).err().unwrap_or_default().contains("needs `by`"));
+        let many: Vec<Json> = (0..21).map(|i| json!({ "when": format!("amount > {}", i), "by": "Owner" })).collect();
+        assert!(plan(&ont, &json!({ "op": "set_approvals", "action": "refund_order", "approvals": many })).err().unwrap_or_default().contains("20 entries at most"));
+        assert!(plan(&ont, &json!({ "op": "set_callers", "action": "refund_order", "function": "issue_refund", "may_be_called_by": [] })).err().unwrap_or_default().contains("one `action` or one `function`"));
+        assert!(plan(&ont, &json!({ "op": "set_approvals", "action": "refund_order", "approvals": [{ "by": "Owner" }] })).err().unwrap_or_default().contains("already has these approvals"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

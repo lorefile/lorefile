@@ -198,27 +198,33 @@ pub fn approver_names(text: &str) -> Vec<String> {
     out
 }
 
-/// Every action and the names that approve it, in the order of the files: each entry's `by` names
-/// exactly (format 5), and a `by` that still reads as a sentence read the old way (spec A8).
-pub fn approvals(ont: &Ontology) -> Vec<(String, Vec<String>)> {
-    ont.actions
-        .values()
-        .map(|a| {
-            let mut names: Vec<String> = Vec::new();
-            for e in &a.approvals {
-                for n in e.names() {
-                    // a name comes back as itself; a sentence moved from format 4 is read as before
-                    for f in approver_names(&n) {
-                        if !names.iter().any(|x| fold(x) == fold(&f)) {
-                            names.push(f);
-                        }
-                    }
+/// The names that approve one action, once each in the order written: each entry's `by` names
+/// exactly as written (format 5, spec A8), and a `by` that still reads as a sentence read the old way
+/// (`approver_names`). "none", "no one" and the like name nobody, as `nobody` does.
+pub fn action_approvers(a: &crate::schema::ActionDef) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for e in &a.approvals {
+        for n in e.names() {
+            let got = if crate::migrate::reads_as_sentence(&n) {
+                approver_names(&n)
+            } else if ["none", "no one", "n/a", "-"].iter().any(|w| n.trim().eq_ignore_ascii_case(w)) {
+                Vec::new()
+            } else {
+                vec![n.split_whitespace().collect::<Vec<_>>().join(" ")]
+            };
+            for f in got {
+                if !names.iter().any(|x| fold(x) == fold(&f)) {
+                    names.push(f);
                 }
             }
-            (a.name.clone(), names)
-        })
-        .filter(|(_, n)| !n.is_empty())
-        .collect()
+        }
+    }
+    names
+}
+
+/// Every action and the names that approve it, in the order of the files (`action_approvers`).
+pub fn approvals(ont: &Ontology) -> Vec<(String, Vec<String>)> {
+    ont.actions.values().map(|a| (a.name.clone(), action_approvers(a))).filter(|(_, n)| !n.is_empty()).collect()
 }
 
 /// One person (or team) as the page and `describe` show them.
@@ -1058,6 +1064,13 @@ mod tests {
         assert!(p.iter().any(|x| x.contains("Sam is listed as another spelling of Priya")), "{:?}", p);
         assert!(p.iter().any(|x| x.contains("not_same names Vinay twice")), "{:?}", p);
         assert!(serde_yaml::from_str::<PeopleFile>("people:\n  - name: A\n    email: a@b.c\n").is_err(), "no emails");
+    }
+
+    #[test]
+    fn an_actions_approvers_are_its_by_names_exactly_and_a_sentence_the_old_way() {
+        let a: crate::schema::ActionDef = serde_yaml::from_str("action: approve_deal\napprovals:\n  - when: deal.value > 250000\n    by: [Deal Desk, VP Sales for EMEA]\n  - when: deal.value > 1000\n    by: none\n  - by: Sales manager; the VP Sales for strategic accounts\n").unwrap();
+        // "VP Sales for EMEA" is a name as written; "none" names nobody; the sentence is read as before
+        assert_eq!(action_approvers(&a), vec!["Deal Desk", "VP Sales for EMEA", "Sales manager", "VP Sales"]);
     }
 
     #[test]

@@ -1410,7 +1410,17 @@ pub struct CheckReport {
     pub summary: String,
     pub inputs: Vec<ResolvedInput>,
     pub results: Vec<RuleResult>,
+    /// Who approves, for these inputs: the name that applies, names joined with " and ", or nothing
+    /// (format 5). One entry with no `when` is its `by` as written, byte for byte.
     pub requires_approval_from: String,
+    /// The entry of `approvals:` that applies: `{ by[], entry, of, when }` (format 5, spec A4).
+    /// Absent when the action has none, or when it could not be worked out (the verdict says so).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<crate::approvals::ApprovalAnswer>,
+    /// Who is asking and whether they may: `{ name, known_by, allowed }` (format 5, spec A4, M1).
+    /// Absent when nobody said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caller: Option<crate::approvals::CallerAnswer>,
     pub side_effects: String,
     pub suggestions: Vec<Suggestion>,
     pub notes: Vec<String>,
@@ -2671,16 +2681,51 @@ fn verdict_of(results: &[RuleResult]) -> &'static str {
     }
 }
 
-/// Can this action be taken with these inputs? (`check_action_full` with no `kinds` or metrics.)
+/// Can this action be taken with these inputs? (`check_action_full` with no `kinds`, metrics or
+/// caller.)
 #[cfg(test)]
 pub fn check_action(ont: &Ontology, data: &DataLayer, action_name: &str, raw: &IndexMap<String, Json>) -> Result<CheckReport> {
-    check_action_full(ont, data, action_name, raw, &IndexMap::new(), &IndexMap::new())
+    check_action_full(ont, data, action_name, raw, &IndexMap::new(), &IndexMap::new(), &crate::approvals::Asker::default())
+}
+
+/// Works out one `when` of an action's `approvals:` or `does:` against the inputs the check
+/// resolved (format 5, spec A3). A field a row leaves out is not read as null here, as a rule reads
+/// it: that could pick a later entry, and a lesser approver. Each row is read without the fields it
+/// left out, so reading one is an error: `Err` with the fields to fetch (an input not given, a field
+/// left out of an inline row, no such column, no row found), or with nothing when it can't be
+/// evaluated for another reason. A `when` whose answer doesn't need the missing field (`false &&
+/// …`, `has(x.f) && …`) is worked out.
+fn when_holds(inputs: &[ResolvedInput], when: &str) -> Result<bool, Vec<String>> {
+    let p = compile(when).map_err(|_| Vec::new())?;
+    let vars: IndexMap<String, Json> = inputs
+        .iter()
+        .map(|i| {
+            let v = match &i.value {
+                Some(v) => v.clone(),
+                None if !i.resolved => Json::Object(Default::default()),
+                None => Json::Object(i.record.iter().filter(|(k, _)| !i.absent.iter().any(|a| a.eq_ignore_ascii_case(k))).map(|(k, v)| (k.clone(), v.clone())).collect()),
+            };
+            (i.name.clone(), v)
+        })
+        .collect();
+    eval_expr(p.expression(), &vars).map_err(|_| {
+        let mut missing: Vec<String> = variables_of(&p).into_iter().filter(|v| !vars.contains_key(v)).collect();
+        for (n, f) in field_reads(&p) {
+            if let Some(Json::Object(o)) = vars.get(&n) {
+                if !o.contains_key(&f) {
+                    missing.push(format!("{}.{}", n, f));
+                }
+            }
+        }
+        missing
+    })
 }
 
 /// The main entry point: can this action be taken with these inputs? `kinds`: input name → the
 /// kind of entity it is (a kind of the type the action takes, or which of several it takes);
-/// `metrics`: the values of metrics the agent read, what `metric("name")` in a rule reads.
-pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, raw: &IndexMap<String, Json>, kinds: &IndexMap<String, String>, metrics: &IndexMap<String, Json>) -> Result<CheckReport> {
+/// `metrics`: the values of metrics the agent read, what `metric("name")` in a rule reads; `who`:
+/// who is asking (format 5): an action limited by `may_be_called_by` wants it.
+pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, raw: &IndexMap<String, Json>, kinds: &IndexMap<String, String>, metrics: &IndexMap<String, Json>, who: &crate::approvals::Asker) -> Result<CheckReport> {
     let metric_values = metric_values_read(metrics.clone());
     set_metric_values(metric_values.clone());
     set_space(&ont.root);
@@ -2806,6 +2851,19 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     let missing: Vec<&ResolvedInput> = inputs.iter().filter(|i| !i.resolved).collect();
     let unknown = !missing.is_empty() && results.iter().any(|r| r.error.is_some() && r.bound_to.iter().any(|b| missing.iter().any(|m| &m.name == b)));
     let verdict = if unknown { "unknown" } else { verdict_of(&results) };
+    // who approves, and who may ask (format 5, part A): a caller that may not ask stops it as a
+    // blocking rule does; a limited action asked by nobody, or an approver that can't be worked
+    // out, leaves it unknown. A function's own list counts once the space is format 5 on disk
+    let gate = crate::approvals::gate(&ont.functions, action, who, ont.older_format.is_none(), |w| when_holds(&inputs, w));
+    if let Some(n) = &gate.caller.note {
+        notes.push(n.clone());
+    }
+    let rules_verdict = verdict;
+    let verdict = match (rules_verdict, gate.fails(), gate.unknowns(&action.name).is_empty()) {
+        ("fail", _, _) | (_, Some(_), _) => "fail",
+        ("unknown", _, _) | (_, None, false) => "unknown",
+        (v, None, true) => v,
+    };
 
     // suggestions: for inputs involved in blocking failures, try other rows
     let mut suggestions = Vec::new();
@@ -2871,7 +2929,7 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     };
     let (blocks, warns, infos) = (failed_at(Severity::Block), failed_at(Severity::Warn), failed_at(Severity::Info));
     let tail = |label: &str, ids: &Vec<String>| if ids.is_empty() { String::new() } else { format!("; {}: {}", crate::review::plural(ids.len(), label), ids.join(", ")) };
-    let summary = match verdict {
+    let summary = match rules_verdict {
         "unknown" => {
             let mut parts: Vec<String> = missing.iter().map(|m| format!("`{}` = {} was not found in {} data", m.name, m.key, m.type_name)).collect();
             for r in results.iter().filter(|r| !r.passed && r.error.is_some() && r.severity != Severity::Info) {
@@ -2883,6 +2941,16 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
         "pass" => format!("{} may proceed{}.", action.name, tail("note", &infos)),
         "warn" => format!("{} may proceed with warnings: {}{}.", action.name, warns.join(", "), tail("note", &infos)),
         _ => format!("{} is blocked by {}{}{}.", action.name, blocks.join(", "), tail("warning", &warns), tail("note", &infos)),
+    };
+    // the gate's own reasons, after the rules' (or in their place when the rules let it through)
+    let summary = match (rules_verdict, gate.fails()) {
+        ("fail", Some(why)) => format!("{} {}.", summary, why.trim_end_matches('.')),
+        ("unknown", Some(why)) => format!("{} is blocked: {}. {}", action.name, why.trim_end_matches('.'), summary),
+        (_, Some(why)) => format!("{} is blocked: {}{}{}.", action.name, why.trim_end_matches('.'), tail("warning", &warns), tail("note", &infos)),
+        ("fail", None) => summary,
+        ("unknown", None) => [summary].into_iter().chain(gate.unknowns(&action.name)).collect::<Vec<_>>().join(" "),
+        (_, None) if verdict == "unknown" => gate.unknowns(&action.name).join(" "),
+        (_, None) => summary,
     };
     let summary = if unverified.is_empty() { summary } else { format!("{} Not reviewed by a person: {}.", summary, unverified.join("; ")) };
     // rows read from a sample (format 3): said in the answer, so nobody takes a verdict on sample
@@ -2929,7 +2997,9 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
         summary,
         inputs,
         results,
-        requires_approval_from: action.requires_approval_from.clone(),
+        requires_approval_from: gate.pick.requires_approval_from(),
+        approval: gate.pick.answer(),
+        caller: gate.caller.caller.clone(),
         side_effects: action.side_effects.clone(),
         suggestions,
         notes,

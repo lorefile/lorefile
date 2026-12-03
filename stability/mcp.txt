@@ -108,9 +108,10 @@ propose_change file                                              text, required
 propose_change reason                                            text
 propose_patch                                                    stable, may change the space (a person accepts)
 propose_patch decided                                            map | list of map
-propose_patch op                                                 one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_type_description, set_property_description, add_relationship, set_relationship_description, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_retired, set_preview, set_extra
+propose_patch op                                                 one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_type_description, set_property_description, add_relationship, set_relationship_description, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_approvals, set_callers, set_retired, set_preview, set_extra
 propose_patch op add_action                                      an op
 propose_patch op add_action.action                               a value, required
+propose_patch op add_action.approvals                            a value
 propose_patch op add_action.checks                               a value
 propose_patch op add_action.description                          a value
 propose_patch op add_action.does                                 a value
@@ -281,10 +282,17 @@ propose_patch op rename_area.to                                  a value, requir
 propose_patch op set_approval                                    an op
 propose_patch op set_approval.action                             a value, required
 propose_patch op set_approval.requires_approval_from             a value, required
+propose_patch op set_approvals                                   an op
+propose_patch op set_approvals.action                            a value, required
+propose_patch op set_approvals.approvals                         a value, required
 propose_patch op set_area_steward                                an op
 propose_patch op set_area_steward.area                           a value, required
 propose_patch op set_area_steward.owner                          a value
 propose_patch op set_area_steward.reviewer                       a value
+propose_patch op set_callers                                     an op
+propose_patch op set_callers.action                              a value
+propose_patch op set_callers.function                            a value
+propose_patch op set_callers.may_be_called_by                    a value, required
 propose_patch op set_does                                        an op
 propose_patch op set_does.action                                 a value, required
 propose_patch op set_does.does                                   a value, required
@@ -370,6 +378,7 @@ summary task                                                     text
 tables                                                           experimental, reads only
 validate                                                         stable, reads only
 validate action                                                  text, required
+validate caller                                                  text
 validate inputs                                                  map of any value, required
 validate kinds                                                   map of text
 validate metrics                                                 map of any value

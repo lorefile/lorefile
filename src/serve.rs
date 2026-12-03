@@ -3225,7 +3225,12 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         _ => ctx.edit,
     };
     // the hub holds the registry only to find a space, never while a tool runs
-    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base, client: known };
+    // an OAuth connection's approved name is the caller every check names (format 5, M1)
+    let connection = match who {
+        Caller::Connection(g) => Some(g.name.clone()),
+        Caller::Owner => None,
+    };
+    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base, client: known, connection };
     let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
     match hub.handle_body(&msg) {
         // a new session for an agent that said its name: proposals and history carry it

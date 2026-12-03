@@ -8,7 +8,6 @@
 //! own name). `validate` hands in a closure that says which names a rule reads. What comes back is
 //! the answer's fields (`requires_approval_from`, `approval`, `caller`) and the lines of E040, W159
 //! and W160, in words.
-#![allow(dead_code)] // wired by build step 8
 
 use crate::schema::{ActionDef, Approval, FunctionDef, NOBODY};
 use serde::Serialize;
@@ -17,6 +16,7 @@ use serde::Serialize;
 pub const MAX_ENTRIES: usize = 20;
 
 /// The words `caller.known_by` takes in a check's answer. The list is closed for 0.4.x.
+#[cfg_attr(not(test), allow(dead_code))] // the closed list STABILITY.md names; held to the enum by a test
 pub const KNOWN_BY: [&str; 2] = ["said", "connection"];
 
 // ---------------------------------------------------------------------------------------------
@@ -145,6 +145,7 @@ impl Pick {
     /// Where the answer came from, as the check's approver line says it in brackets: "entry 2 of 3:
     /// amount <= 500", "entry 3 of 3: otherwise", "always" (one entry with no `when`), "none of 3
     /// entries applies", "entry 2 of 3 could not be worked out", "no approvals".
+    #[cfg_attr(not(test), allow(dead_code))] // A2's approver line, for a later screen; read by the tests
     pub fn place(&self) -> String {
         match self {
             Pick::NoList => "no approvals".into(),
@@ -159,6 +160,7 @@ impl Pick {
     /// The approver line: "Store manager (entry 2 of 3: amount <= 500)", "nobody (entry 1 of 3:
     /// amount < 50)", "nobody (none of 3 entries applies)", "unknown (entry 2 of 3 could not be
     /// worked out)".
+    #[cfg_attr(not(test), allow(dead_code))] // A2's approver line, for a later screen; read by the tests
     pub fn words(&self) -> String {
         let who = match self {
             Pick::Unknown { .. } => "unknown".to_string(),
@@ -199,6 +201,7 @@ pub enum KnownBy {
 
 impl KnownBy {
     /// Its word in the answer: one of `KNOWN_BY`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn word(self) -> &'static str {
         match self {
             KnownBy::Said => KNOWN_BY[0],
@@ -241,6 +244,7 @@ pub enum Verdict {
 
 impl Verdict {
     /// "pass", "fail" or "unknown", as a check's verdict says it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn word(self) -> &'static str {
         match self {
             Verdict::Pass => "pass",
@@ -271,6 +275,23 @@ pub struct CallerCheck {
 pub fn same_name(a: &str, b: &str) -> bool {
     let key = |s: &str| s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect::<String>();
     key(a) == key(b)
+}
+
+/// A caller's name, as `set_callers` takes it (spec A5: it follows the rule for an owner's name, and
+/// an agent's name is what it is): at most 60 characters of letters, digits, spaces and `. - ' _ &
+/// /`, never an address.
+pub fn caller_name_ok(name: &str) -> Result<(), String> {
+    let n = name.trim();
+    if n.contains('@') {
+        return Err(format!("`{}` is an address. A caller is an agent's name, as the agent says it (\"support-agent\")", n));
+    }
+    if n.chars().count() > 60 {
+        return Err("a caller's name is at most 60 characters".into());
+    }
+    if !n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '\'' | '_' | '&' | '/')) {
+        return Err(format!("`{}`: a caller's name uses letters, digits, spaces and . - ' _ & / only", n));
+    }
+    Ok(())
 }
 
 /// A `may_be_called_by` that says no agent may do it: it holds `nobody`. `[nobody]` beside a name
@@ -346,6 +367,95 @@ pub fn check_caller(action: &ActionDef, functions: &[&FunctionDef], said: Option
 }
 
 // ---------------------------------------------------------------------------------------------
+// What a check adds (build step 8)
+// ---------------------------------------------------------------------------------------------
+
+/// Who is asking, as a check is told (spec A5, A6, amendment M1): the `caller` argument (stdio, the
+/// CLI's `--caller`, the agent token: taken as said), and the connection's own name (an OAuth
+/// connection: the client name a person approved on the sign-in page).
+#[derive(Debug, Clone, Default)]
+pub struct Asker {
+    pub said: Option<String>,
+    pub connection: Option<String>,
+}
+
+/// What a check adds for who approves and who may ask: the entry that applies, and the caller
+/// check against the action's list and, in a space that is format 5 on disk, the list of each
+/// function its `does:` picks.
+#[derive(Debug, Clone)]
+pub struct Gate {
+    pub pick: Pick,
+    pub caller: CallerCheck,
+}
+
+impl Gate {
+    /// Why the gate alone stops the check (a caller that may not ask, or no agent may): `None`
+    /// when it doesn't.
+    pub fn fails(&self) -> Option<&str> {
+        (self.caller.verdict == Verdict::Fail).then_some(self.caller.reason.as_deref().unwrap_or_default())
+    }
+
+    /// Why the gate alone leaves the check unknown, each a sentence: nobody said who is asking on a
+    /// limited action, or the approver's `when` could not be worked out.
+    pub fn unknowns(&self, action: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.caller.verdict == Verdict::Unknown {
+            out.extend(self.caller.reason.clone());
+        }
+        out.extend(self.pick.unknown_reason(action));
+        out
+    }
+}
+
+/// The functions an action's `does:` picks for one set of inputs (spec A5): the first step whose
+/// `when` holds (a step with no `when` always holds). A `when` that can't be worked out takes that
+/// step's function and every later one's, so a caller must be in each list that might apply.
+pub fn picked_functions<'o, F>(functions: &'o indexmap::IndexMap<String, FunctionDef>, action: &ActionDef, mut eval: F) -> Vec<&'o FunctionDef>
+where
+    F: FnMut(&str) -> Result<bool, Vec<String>>,
+{
+    let steps = action.does_steps().unwrap_or_default();
+    let mut names: Vec<&str> = Vec::new();
+    for (i, s) in steps.iter().enumerate() {
+        let when = s.when.trim();
+        match if when.is_empty() { Ok(true) } else { eval(when) } {
+            Ok(true) => {
+                names.push(&s.function);
+                break;
+            }
+            Ok(false) => {}
+            Err(_) => {
+                names.extend(steps[i..].iter().map(|s| s.function.as_str()));
+                break;
+            }
+        }
+    }
+    let mut out: Vec<&FunctionDef> = Vec::new();
+    for n in names {
+        if let Some(f) = functions.get(n) {
+            if !out.iter().any(|o| o.name == f.name) {
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
+/// Who approves and who may ask, for one check. `eval` works out a `when` against the inputs (an
+/// approval's, and a `does:` step's). `honour_functions` is true only for a space that is format 5
+/// on disk: there a function's own `may_be_called_by` limits the caller too (spec A5, E4); a format
+/// 4 space read in memory keeps its old verdict.
+pub fn gate<F>(functions: &indexmap::IndexMap<String, FunctionDef>, action: &ActionDef, who: &Asker, honour_functions: bool, mut eval: F) -> Gate
+where
+    F: FnMut(&str) -> Result<bool, Vec<String>>,
+{
+    let pick = pick(&action.approvals, &mut eval);
+    let picked = if honour_functions { picked_functions(functions, action, &mut eval) } else { Vec::new() };
+    let caller = check_caller(action, &picked, who.said.as_deref(), who.connection.as_deref());
+    Gate { pick, caller }
+}
+
+// ---------------------------------------------------------------------------------------------
 // The words (spec A7, A8)
 // ---------------------------------------------------------------------------------------------
 
@@ -360,9 +470,109 @@ pub fn entry_words(a: &Approval) -> String {
     }
 }
 
+/// The fields an action's `when`s read, once each in the order written: `amount`, `deal.value`.
+fn when_fields(list: &[Approval]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in list.iter().filter_map(when_of) {
+        let Ok(p) = crate::rules::compile(w) else { continue };
+        let fields = crate::rules::field_reads(&p);
+        for v in crate::rules::variables_of(&p) {
+            let off: Vec<String> = fields.iter().filter(|(n, _)| *n == v).map(|(n, f)| format!("{}.{}", n, f)).collect();
+            for f in if off.is_empty() { vec![v] } else { off } {
+                if !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Who approves, as `summary` says it (spec A8, M7): one entry with no `when` is its `by` as
+/// written ("Store manager"), as format 4 said it; a list that picks by its inputs names who may
+/// approve and what decides it, "nobody, Store manager or Owner, by amount" ("refund_order
+/// (approval by amount)"); nothing when nobody ever approves.
+pub fn summary_words(action: &ActionDef) -> String {
+    let list = &action.approvals;
+    if list.iter().all(|a| a.names().is_empty()) {
+        return String::new();
+    }
+    if let [one] = list.as_slice() {
+        if when_of(one).is_none() {
+            return Approval::words(list);
+        }
+    }
+    let mut who: Vec<String> = Vec::new();
+    for a in list {
+        let n = if a.names().is_empty() { NOBODY.to_string() } else { a.names().join(" and ") };
+        if !who.contains(&n) {
+            who.push(n);
+        }
+    }
+    if list.iter().all(|a| when_of(a).is_some()) && !who.iter().any(|w| w == NOBODY) {
+        who.push(NOBODY.to_string());
+    }
+    let who = match who.as_slice() {
+        [rest @ .., last] if !rest.is_empty() => format!("{} or {}", rest.join(", "), last),
+        _ => who.join(""),
+    };
+    match when_fields(list).as_slice() {
+        [] => who,
+        fields => format!("{}, by {}", who, and_list(fields)),
+    }
+}
+
+/// `describe(action)`'s `approvals` (spec A8): each entry as written (`when`, and `by` as a name or
+/// a list), with its words: "Store manager when amount <= 500", "Owner otherwise".
+pub fn describe_entries(list: &[Approval]) -> serde_json::Value {
+    serde_json::Value::Array(
+        list.iter()
+            .map(|a| {
+                let mut j = serde_json::to_value(a).unwrap_or(serde_json::Value::Null);
+                j["words"] = serde_json::Value::String(entry_words(a));
+                j
+            })
+            .collect(),
+    )
+}
+
+/// What agents may do with an action, in the three words they know (spec A7), before any check:
+/// "never: no agent may do it; a person does it by hand", "run: no one approves", "ask first: Store
+/// manager", or by its inputs, "run when amount < 50; ask first: Store manager when amount <= 500;
+/// ask first: Owner otherwise".
+pub fn agents_words(action: &ActionDef) -> String {
+    if never(&action.may_be_called_by) {
+        return "never: no agent may do it (may_be_called_by: [nobody]); a person does it by hand".into();
+    }
+    let list = &action.approvals;
+    let one = |a: &Approval| -> String {
+        let names = a.names();
+        if names.is_empty() { "run".to_string() } else { format!("ask first: {}", names.join(" and ")) }
+    };
+    match list.as_slice() {
+        [] => "run: no one approves".into(),
+        [a] if when_of(a).is_none() && a.names().is_empty() => "run: no one approves".into(),
+        [a] if when_of(a).is_none() => format!("ask first: {}", Approval::words(list)),
+        many => {
+            let mut parts: Vec<String> = many
+                .iter()
+                .map(|a| match when_of(a) {
+                    Some(w) => format!("{} when {}", one(a), w),
+                    None => format!("{} otherwise", one(a)),
+                })
+                .collect();
+            if many.iter().all(|a| when_of(a).is_some()) {
+                parts.push("run otherwise".into());
+            }
+            parts.join("; ")
+        }
+    }
+}
+
 /// The three words agents already know (spec A7). No key holds them: they are read from
 /// `approvals:` and `may_be_called_by: [nobody]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))] // A7's word for one check; describe and the page say it before any check (`agents_words`)
 pub enum Word {
     /// No approver applies.
     Run,
@@ -372,6 +582,7 @@ pub enum Word {
     Never,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl Word {
     /// "run", "ask_first" or "never", as the landscape comparison wrote them.
     pub fn key(&self) -> &'static str {
@@ -395,6 +606,7 @@ impl Word {
 /// The word for one check (spec A7): never when no agent may do it (`CallerCheck::never`, or
 /// `never(&action.may_be_called_by)`), ask first when an approver applies, run when none does.
 /// `None` when who approves can't be worked out. Say "run" only when the check itself passes.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn word(never: bool, pick: &Pick) -> Option<Word> {
     if never {
         return Some(Word::Never);
@@ -1035,5 +1247,71 @@ mod tests {
         // all three codes, in order, from one call
         let a = refund("may_be_called_by: [nobody, bot@shop.example]\napprovals:\n  - when: amount < 50\n    by: refund-bot\n");
         assert_eq!(codes(&problems(&a, &inputs_of(&a), reads)), ["E040", "W159", "W160", "W160"]);
+    }
+
+    // --- what a check adds (build step 8) ---------------------------------------------------
+
+    fn functions(fs: &[FunctionDef]) -> indexmap::IndexMap<String, FunctionDef> {
+        fs.iter().map(|f| (f.name.clone(), f.clone())).collect()
+    }
+
+    #[test]
+    fn the_function_does_picks_for_these_inputs_is_the_one_whose_list_counts() {
+        let fs = functions(&[function("print_report", &[]), function("send_report_email", &["reporting-agent"])]);
+        let a = action("action: send_report\ninputs: { report: Report }\ndoes:\n  - { when: 'report.kind == \"paper\"', function: print_report }\n  - { function: send_report_email }\n");
+        let names = |v: Vec<&FunctionDef>| v.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(picked_functions(&fs, &a, given(json!({"report": {"kind": "paper"}})))), ["print_report"]);
+        assert_eq!(names(picked_functions(&fs, &a, given(json!({"report": {"kind": "mail"}})))), ["send_report_email"]);
+        // a `when` that can't be worked out takes that step and every later one
+        assert_eq!(names(picked_functions(&fs, &a, given(json!({"report": {}})))), ["print_report", "send_report_email"]);
+        // one name, and no `does:`
+        assert_eq!(names(picked_functions(&fs, &action("action: a\ndoes: send_report_email\n"), |_| Ok(true))), ["send_report_email"]);
+        assert!(picked_functions(&fs, &action("action: a\n"), |_| Ok(true)).is_empty());
+    }
+
+    #[test]
+    fn the_gate_honours_a_functions_list_only_when_told_the_space_is_format_5() {
+        let fs = functions(&[function("issue_refund", &["billing-agent"])]);
+        let a = refund("does: issue_refund\napprovals:\n  - when: amount <= 500\n    by: Store manager\n  - by: Owner\n");
+        let who = Asker { said: Some("support-agent".into()), connection: None };
+        let g = gate(&fs, &a, &who, true, given(json!({"amount": 300})));
+        assert_eq!((g.pick.requires_approval_from(), g.caller.verdict), ("Store manager".to_string(), Verdict::Fail));
+        assert!(g.fails().unwrap().contains("support-agent is not in may_be_called_by [billing-agent] on issue_refund"));
+        let g = gate(&fs, &a, &who, false, given(json!({"amount": 300})));
+        assert_eq!((g.caller.verdict, g.fails()), (Verdict::Pass, None), "a format 4 space keeps its verdict");
+        // unknowns: nobody said who asks, and an approver that can't be worked out, each a sentence
+        let g = gate(&fs, &a, &Asker::default(), true, given(json!({})));
+        assert_eq!(g.unknowns("refund_order").len(), 2, "{:?}", g.unknowns("refund_order"));
+        assert!(g.unknowns("refund_order")[0].ends_with("Say who is asking: pass `caller`."));
+    }
+
+    #[test]
+    fn summary_words_name_who_may_approve_and_by_what() {
+        assert_eq!(summary_words(&refund(&format!("approvals:\n{}", "  - when: amount < 50\n    by: nobody\n  - when: amount <= 500\n    by: Store manager\n  - by: Owner\n"))), "nobody, Store manager or Owner, by amount");
+        // one entry with no `when`: as format 4 said it, byte for byte
+        assert_eq!(summary_words(&refund("approvals:\n  - by: Nobody under $50; Owner above\n")), "Nobody under $50; Owner above");
+        // nobody ever approves: nothing; no "otherwise": nobody is named
+        assert_eq!(summary_words(&refund("approvals:\n  - by: nobody\n")), "");
+        assert_eq!(summary_words(&refund("")), "");
+        assert_eq!(summary_words(&refund("approvals:\n  - when: order.total > 500\n    by: [Owner, Finance]\n")), "Owner and Finance or nobody, by order.total");
+    }
+
+    #[test]
+    fn describe_gives_each_entry_as_written_with_its_words_and_agents_the_three_words() {
+        let a = refund("approvals:\n  - when: amount < 50\n    by: nobody\n  - by: [Owner, Finance]\n");
+        assert_eq!(describe_entries(&a.approvals), json!([{ "when": "amount < 50", "by": "nobody", "words": "nobody when amount < 50" }, { "by": ["Owner", "Finance"], "words": "Owner and Finance otherwise" }]));
+        assert_eq!(agents_words(&a), "run when amount < 50; ask first: Owner and Finance otherwise");
+        assert_eq!(agents_words(&refund("approvals:\n  - when: amount > 500\n    by: Owner\n")), "ask first: Owner when amount > 500; run otherwise");
+        assert_eq!(agents_words(&refund("approvals:\n  - by: Store manager\n")), "ask first: Store manager");
+        assert_eq!(agents_words(&refund("")), "run: no one approves");
+        assert!(agents_words(&refund("may_be_called_by: [nobody]\napprovals:\n  - by: Owner\n")).starts_with("never: no agent may do it"));
+    }
+
+    #[test]
+    fn a_callers_name_is_a_name_never_an_address() {
+        assert!(caller_name_ok("support-agent").is_ok() && caller_name_ok("Claude Code").is_ok());
+        assert!(caller_name_ok("ops@shop.example").unwrap_err().contains("is an address"));
+        assert!(caller_name_ok("bad<name>").is_err());
+        assert!(caller_name_ok(&"a".repeat(61)).is_err());
     }
 }

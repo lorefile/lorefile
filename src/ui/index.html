@@ -307,6 +307,7 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .notes-dl{display:grid;grid-template-columns:84px minmax(0,1fr);column-gap:var(--sp-4);row-gap:var(--sp-4);margin:0;padding-top:var(--sp-4);border-top:var(--hair) solid var(--rule);line-height:1.5}
 .notes-dl dt{color:var(--ink-2)}.notes-dl dd{margin:0;min-width:0;max-width:100%;display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-2);overflow-wrap:anywhere}.notes-dl dd > *{max-width:100%}.notes-dl .mono{word-break:break-all}
 .notes-dl .ownerl > .hint:first-child{display:none}
+.appr-rows{display:flex;flex-direction:column;gap:var(--sp-1)}.appr-row{display:flex;gap:var(--sp-2);align-items:baseline;flex-wrap:wrap}
 .nt-term{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap}.nt-term .serif{font-size:var(--fs-read)}
 .iri{font-family:var(--mono);font-size:var(--fs-micro);color:var(--ink-2);overflow-wrap:anywhere}
 .nt-sec{display:flex;flex-direction:column;gap:var(--sp-3);padding-top:var(--sp-4);border-top:var(--hair) solid var(--rule)}
@@ -5273,8 +5274,16 @@ async function renderActions(v){
   const effects = (d.effects||[]).length ? d.effects.map(e => e.create ? `creates ${esc(e.create.relationship)}` : (e.remove ? `removes ${esc(e.remove.relationship)}` : '')).filter(Boolean).join(', ') : '';
   // the function that does it (format 4): Lorefile names it, an agent calls it with its own access
   const doneBy = (d.does || []).map(x => `<div><span class="mono">${esc(x.function)}</span>${x.when ? ` <span class="hint">when <span class="mono">${esc(x.when)}</span></span>` : ''}${x.contract && x.contract.how ? ` <span class="hint">· ${esc(x.contract.how)}</span>` : ''}</div>`).join('');
-  const facts2 = `<dl class="notes-dl rule-dl"><dt>Sign-off</dt><dd>${esc(d.requires_approval_from || 'nobody named')}</dd>${doneBy ? `<dt>Done by</dt><dd>${doneBy}</dd>` : ''}<dt>Then</dt><dd>${esc(d.side_effects || 'nothing written down')}</dd>${effects ? `<dt>Links it changes</dt><dd>${effects}</dd>` : ''}</dl>`;
-  const tryCard = `<div class="card try-card"><b class="title-s">Try it, exactly as an agent would</b><div class="hint">Nothing runs: Lorefile checks the guardrails against the row you pick or type and says what would happen, as validate does for an agent.</div><div class="stack-form wide">${form || '<div class="hint">It takes no inputs.</div>'}<div class="row"><button class="primary" onclick="runTry(${jq(name)})">Run the checks</button></div></div>${result}</div>`;
+  // who may ask and who approves, as written (format 5, spec A8): each entry with its number and its rule
+  const callers = d.may_be_called_by || [];
+  const mayAsk = !callers.length ? 'any agent' : callers.some(c => String(c).trim().toLowerCase() === 'nobody') ? 'no agent: a person does it by hand' : `<span>${callers.map(c => `<span class="mono">${esc(c)}</span>`).join(', ')}</span>`;
+  const ents = d.approvals || [];
+  const byWords = (b) => { const ns = (Array.isArray(b) ? b : [b]).map(n => String(n).trim()).filter(n => n && n.toLowerCase() !== 'nobody'); return ns.length ? ns.join(' and ') : 'nobody'; };
+  const approves = ents.length > 1 || ents.some(e => e.when) ? `<div class="appr-rows">${ents.map((e, i) => `<div class="appr-row"><span class="mono muted">${i + 1}</span> <span>${esc(byWords(e.by))}</span> <span class="hint">${e.when ? `when <span class="mono">${esc(e.when)}</span>` : 'otherwise'}</span></div>`).join('')}</div>` : esc(d.requires_approval_from || 'nobody named');
+  const facts2 = `<dl class="notes-dl rule-dl"><dt>Who may ask</dt><dd>${mayAsk}</dd><dt>Who approves</dt><dd>${approves}</dd>${d.agents ? `<dt>For agents</dt><dd>${esc(d.agents)}</dd>` : ''}${doneBy ? `<dt>Done by</dt><dd>${doneBy}</dd>` : ''}<dt>Then</dt><dd>${esc(d.side_effects || 'nothing written down')}</dd>${effects ? `<dt>Links it changes</dt><dd>${effects}</dd>` : ''}</dl>`;
+  // a limited action wants to know who asks (format 5): the name an agent would pass as `caller`
+  const askAs = callers.length ? `<label class="label" for="try-caller">Who is asking (an agent's name, as it passes caller)</label><input id="try-caller" value="${esc(ui.tryCaller || '')}" placeholder="e.g. ${esc(callers[0])}" oninput="ui.tryCaller=this.value">` : '';
+  const tryCard = `<div class="card try-card"><b class="title-s">Try it, exactly as an agent would</b><div class="hint">Nothing runs: Lorefile checks the guardrails against the row you pick or type and says what would happen, as validate does for an agent.</div><div class="stack-form wide">${form || '<div class="hint">It takes no inputs.</div>'}${askAs}<div class="row"><button class="primary" onclick="runTry(${jq(name)})">Run the checks</button></div></div>${result}</div>`;
   v.innerHTML = listCol(list, '', 'Actions') + main(phoneBack('Actions', "go('actions')") + roBanner() + retiredHtml(d.retired) + head + (d.description ? `<p class="say-ro">${esc(d.description)}</p>` : '') + `<h4 class="lg-h">Checks before it happens</h4>` + (checks || '<div class="hint">None: nothing is on what it takes, and it lists nothing in checks.</div>') + facts2 + extraHtml(d) + tryCard, '', 'reading');
 }
 // every guardrail an action's check runs: from its inputs (their entities, parents and links), when a row is of a
@@ -5368,7 +5377,8 @@ async function runTry(name){
     if (P.rows.length && cur && cur !== '__type') inputs[k] = cur;
     else { const row = typedRow(P, ui.tryTyped[id] || {}); if (Object.keys(row).length) inputs[k] = row; }
   }
-  const r = await post(B + '/api/check', { action: name, inputs, kinds });
+  const caller = (d.may_be_called_by || []).length && (ui.tryCaller || '').trim() ? { caller: ui.tryCaller.trim() } : {};
+  const r = await post(B + '/api/check', { action: name, inputs, kinds, ...caller });
   const text = r.content && r.content[0] ? r.content[0].text : '';
   let rep; try { rep = JSON.parse(text); } catch (e) { rep = { verdict: 'unknown', summary: text, results: [], suggestions: [], notes: [], error: true }; }
   if (r.isError) rep.error = true;
@@ -5389,7 +5399,9 @@ function verdictHtml(R){
   if (notes.length) parts.push(plural(notes.length, 'note'));
   if (errs.length) parts.push(`${plural(errs.length, 'rule')} could not be evaluated`);
   if (!bare && !parts.length) parts.push(rs.length ? `all ${plural(rs.length, 'rule')} pass` : 'no rule applies');
-  if (!bare) parts.push(R.requires_approval_from ? `Sign-off: ${R.requires_approval_from}` : 'nobody is named to sign off');
+  // which entry of approvals: applied, when the list picks by the inputs (format 5)
+  const A = R.approval, at = A && (A.of > 1 || A.when) ? (A.entry ? ` (entry ${A.entry} of ${A.of}: ${A.when || 'otherwise'})` : ` (none of ${A.of} entries applies)`) : '';
+  if (!bare) parts.push(R.requires_approval_from ? `Sign-off: ${R.requires_approval_from}${at}` : `nobody is named to sign off${at}`);
   const mark = (x) => x.error ? `<span class="res-i">${icon('warn', 'sm')}</span>` : x.passed ? `<span class="res-i ok">${icon('ok', 'sm')}</span>` : x.severity === 'block' ? `<span class="res-i bad">${icon('stop', 'sm')}</span>` : `<span class="res-i warn">${icon('warn', 'sm')}</span>`;
   // each rule says why it ran; in a space written before format 3, one 0.2.0 did not run says so
   const row = (x) => `<div class="res">${mark(x)}<span>${tag(sevLabel[x.severity] || x.severity, sevTone(x.severity), 'caps small')} ${esc(x.name)} <span class="mono muted">${esc(x.id)}</span> <span class="muted">${esc(x.message)}${x.error ? ' · ' + esc(x.error) : ''}</span>${x.because ? `<span class="hint res-why">Runs because ${ticks(x.because)}.</span>` : ''}${x.upgrade ? `<span class="hint res-up">${icon('warn', 'sm')} ${ticks(x.upgrade.charAt(0).toUpperCase() + x.upgrade.slice(1))}.</span>` : ''}${x.note ? `<span class="hint res-why">${esc(x.note.charAt(0).toUpperCase() + x.note.slice(1))}.</span>` : ''}</span></div>`;
@@ -5399,6 +5411,8 @@ function verdictHtml(R){
   if (passed.length) h += `<details class="mt-1"><summary class="hint">Passed · ${passed.length}</summary>${passed.map(row).join('')}</details>`;
   h += (R.skipped || []).map(x => `<div class="res"><span class="res-i">${icon('minus', 'sm')}</span><span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">skipped: ${esc(x.reason)}${x.decided ? ' (' + esc(x.decided) + ')' : ''}</span></span></div>`).join('');
   if (R.suggestions && R.suggestions.length) h += `<h4>Would pass instead</h4>` + R.suggestions.map(s => `<div><span class="mono">${esc(s.input)}</span> → ${esc(s.label)}</div>`).join('');
+  // who asked, and how that is known (format 5, M1)
+  if (R.caller) h += `<div class="hint">${esc(R.caller.name)} ${R.caller.allowed ? 'may' : 'may not'} call this action (${R.caller.known_by === 'connection' ? "the connection's own name" : 'as said'})</div>`;
   h += (R.notes || []).map(n => `<div class="hint">${esc(n)}</div>`).join('');
   return h;
 }

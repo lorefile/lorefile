@@ -1069,7 +1069,7 @@ mod tests {
     /// 8 and 9 (callers, approvals by input, private), and the list is empty at the release
     /// candidate (step 15), when `every_key_has_a_reader` is switched on.
     const NOT_READ_YET: &[&str] = &[
-        "action.may_be_called_by", "action.private", "approval.when", "area.private", "constraint.private",
+        "action.private", "area.private", "constraint.private",
         "decision.private", "entity.private", "field_set.private", "function.private",
         "glossary_term.private", "metric.private", "property.private", "relationship_inline.private",
         "relationship_standalone.private", "source.private", "sub_area.private", "use_spec.private",

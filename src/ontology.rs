@@ -2440,6 +2440,14 @@ impl Ontology {
             if !a.checks.is_empty() {
                 j["listed_in_checks"] = json!(a.checks);
             }
+            // who approves, as written and in words, who may ask, and the three words agents know (format 5, A7, A8)
+            if !a.approvals.is_empty() {
+                j["approvals"] = crate::approvals::describe_entries(&a.approvals);
+            }
+            if !a.may_be_called_by.is_empty() {
+                j["may_be_called_by"] = json!(a.may_be_called_by);
+            }
+            j["agents"] = json!(crate::approvals::agents_words(a));
             if plan["skips"].as_array().map(|v| !v.is_empty()).unwrap_or(false) {
                 j["skips"] = plan["skips"].clone();
             }
@@ -2916,7 +2924,7 @@ impl Ontology {
                     a.name,
                     inputs.join(", "),
                     truncate(&a.description, 140),
-                    if a.requires_approval_from.is_empty() { String::new() } else { format!(" Approval: {}.", a.requires_approval_from) }
+                    { let w = crate::approvals::summary_words(a); if w.is_empty() { String::new() } else { format!(" Approval: {}.", w) } }
                 ));
             }
             parts[ACTIONS] = (md.len() - start, actions.len().min(caps[ACTIONS]));
@@ -3668,7 +3676,7 @@ impl Ontology {
             }
         }
         if let Some(o) = &m.approver {
-            let names = self.action(name).filter(|_| kind == Listed::Action).map(|a| crate::people::approver_names(&a.requires_approval_from)).unwrap_or_default();
+            let names = self.action(name).filter(|_| kind == Listed::Action).map(crate::people::action_approvers).unwrap_or_default();
             if !names.iter().any(|n| n.to_lowercase().contains(o.as_str())) {
                 return false;
             }
@@ -3768,7 +3776,7 @@ impl Ontology {
                         a.name,
                         a.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", "),
                         truncate(&a.description, 100),
-                        if a.requires_approval_from.is_empty() { String::new() } else { format!(" Approval: {}.", a.requires_approval_from) }
+                        { let w = crate::approvals::summary_words(a); if w.is_empty() { String::new() } else { format!(" Approval: {}.", w) } }
                     ),
                     None => format!("- {}", n),
                 },
