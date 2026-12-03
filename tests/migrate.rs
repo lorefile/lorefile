@@ -137,8 +137,12 @@ fn every_shipped_space_is_format_5_already() {
 #[test]
 fn every_older_fixture_moves_as_text_and_compiles() {
     for src in older() {
-        let d = Dir::new("shipped");
-        copy_dir(&src, &d.0);
+        let top = Dir::new("shipped");
+        // each fixture beside the base it uses (`uses: [{ space: format4-base }]`)
+        let name = src.file_name().unwrap().to_string_lossy().to_string();
+        copy_dir(&src, &top.0.join(&name));
+        copy_dir(&root().join("tests/fixtures/format4-base"), &top.0.join("format4-base"));
+        let d = Dir(top.0.join(&name));
         let before = validate(&d.0);
         let plan = migrate_json(&d.0, &["--dry-run"]);
         let files = plan["files"].as_array().cloned().unwrap_or_default();
@@ -146,13 +150,8 @@ fn every_older_fixture_moves_as_text_and_compiles() {
         assert!(rewritten.is_empty(), "{}: every line moves as text (the text result, parsed, equals the in-memory one): {:?}", src.display(), rewritten);
         if src.ends_with("format4-everything") {
             // it keeps a key a param doesn't read on purpose (W165 in format 4), which format 5
-            // refuses: the move is refused, naming it, and nothing is written
-            assert!(plan["new_errors"].to_string().contains("unknown field `unit`"), "{}", plan);
-            let before = snapshot(&d.0);
-            let (code, _, err) = migrate(&d.0, &[]);
-            assert_eq!(code, 1, "{}", err);
-            assert_eq!(snapshot(&d.0), before);
-            continue;
+            // refuses: the move takes it out and lists it for a person (0.4.0 review, O3)
+            assert!(plan["wants_you"].to_string().contains("param `region`: `unit:` taken out"), "{}", plan);
         }
         assert!(plan["new_errors"].as_array().map(|a| a.is_empty()).unwrap_or(true), "{}: {}", src.display(), plan);
         let (code, out, err) = migrate(&d.0, &[]);
@@ -160,6 +159,7 @@ fn every_older_fixture_moves_as_text_and_compiles() {
         let after = validate(&d.0);
         assert!(errors(&after).is_empty(), "{}: {:?}", src.display(), errors(&after));
         assert_eq!(count(&after, "W157"), 0, "{}", src.display());
+        assert_eq!(count(&after, "W165"), 0, "{}", src.display());
         assert_eq!(count(&after, "W113"), count(&before, "W113"), "{}: grades that matched still match, and one that didn't still says W113", src.display());
         // the same comment lines, in the same order
         for (rel, text) in snapshot(&src).into_iter().filter(|(r, _)| r.ends_with(".yaml")) {
@@ -169,6 +169,7 @@ fn every_older_fixture_moves_as_text_and_compiles() {
         }
         let (_, again, _) = migrate(&d.0, &[]);
         assert!(again.contains("Already format 5"), "{}", again);
+        std::mem::forget(d); // removed with `top`
     }
 }
 
@@ -230,16 +231,24 @@ fn a_space_with_no_history_gets_a_backup() {
 
 #[test]
 fn a_result_that_would_not_compile_is_refused_with_nothing_written() {
-    // format 4 keeps a key it doesn't read beside `divide_by` (W165); format 5 refuses it
-    let d = Dir::new("refuse");
-    d.write("ontology.yaml", "name: shop\nformat: 4\n");
-    d.write("sources/shop.yaml", "connection: shop\nkind: csv\npath: data\n");
-    d.write("types/order.yaml", "type: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n  amount: { type: number }\nsource:\n  connection: shop\n  table: orders\n  convert: { amount: { divide_by: 100, roundd: 2 } }\n");
+    // a format 4 base keeps a key its param doesn't read (W165); a format 5 space built on it
+    // refuses it, and the move of the space alone can't take it out of the base
+    let top = Dir::new("refuse");
+    top.write("base/ontology.yaml", "name: base\nformat: 4\nparams:\n  region: { description: Which region., values: [eu, us], default: eu, unit: a code }\n");
+    top.write("base/types/customer.yaml", "type: Customer\ndescription: Someone who buys.\nproperties:\n  customer_id: { type: string, key: true }\n");
+    top.write("shop/ontology.yaml", "name: shop\nformat: 4\nuses:\n  - { space: base }\n");
+    top.write("shop/types/order.yaml", "type: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n");
+    let d = Dir(top.0.join("shop"));
     let before = snapshot(&d.0);
+    let (code, out, _) = migrate(&d.0, &["--dry-run"]);
+    assert_eq!(code, 1, "{}", out);
+    assert!(out.contains("would not compile") && out.contains("unknown field `unit`"), "{}", out);
+    assert!(!out.contains("Run without --dry-run"), "a move that would be refused is never offered: {}", out);
     let (code, _, err) = migrate(&d.0, &[]);
     assert_eq!(code, 1);
-    assert!(err.contains("would not compile") && err.contains("roundd"), "{}", err);
+    assert!(err.contains("would not compile") && err.contains("unknown field `unit`"), "{}", err);
     assert_eq!(snapshot(&d.0), before, "nothing written");
+    std::mem::forget(d); // removed with `top`
 }
 
 #[test]
