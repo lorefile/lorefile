@@ -238,6 +238,10 @@ pub fn validate(ont: &Ontology) -> Report {
             r.warn_on("W151", "ontology.yaml", ("entity", &n.name), format!("ontology.yaml records an override of {} {}, which this space no longer overrides: remove the record", n.kind, n.name));
         }
     }
+    // W163: `retired:` that doesn't add up, or something not retired pointing at a retired definition
+    for w in crate::retired::w163(ont) {
+        r.warn_on("W163", &w.file, (w.kind, &w.name), w.message);
+    }
     // W165: a key Lorefile doesn't read where it can't refuse one (a conversion's `divide_by`)
     for (file, entity, words) in &ont.unread {
         r.warn_on("W165", file, ("entity", entity), words.clone());

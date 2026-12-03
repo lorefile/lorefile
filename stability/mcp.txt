@@ -17,7 +17,7 @@ instances type                               text, required
 learn_file                                   may change the space (a person accepts)
 learn_file answers                           {success, exclude, exclude_words, currency, metric, basis, also_called, renamed, kind_of}
 learn_file answers.also_called               list of text
-learn_file answers.basis                     one of: transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted
+learn_file answers.basis                     one of: transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated
 learn_file answers.currency                  text
 learn_file answers.exclude                   list of {column, equals}
 learn_file answers.exclude[]                 {column, equals}
@@ -63,7 +63,7 @@ list                                         reads only
 list about                                   text
 list approver                                text
 list area                                    text
-list basis                                   one of: transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, none
+list basis                                   one of: transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated, none
 list by                                      text
 list coverage                                one of: no_rule, checks_nothing, unreached
 list grade                                   one of: accepted, proposed, checked, ungraded, not_accepted
@@ -108,7 +108,7 @@ propose_change file                          text, required
 propose_change reason                        text
 propose_patch                                may change the space (a person accepts)
 propose_patch decided                        map | list of map
-propose_patch op                             one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_type_description, set_property_description, add_relationship, set_relationship_description, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval
+propose_patch op                             one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_type_description, set_property_description, add_relationship, set_relationship_description, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_retired
 propose_patch ops                            list of map of any value
 propose_patch reason                         text
 query                                        reads only

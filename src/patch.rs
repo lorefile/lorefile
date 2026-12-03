@@ -334,6 +334,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_variant" => (&["metric", "when"], &["description", "connection", "table", "tool", "params", "filter", "measure", "basis"]),
         "set_filter" => (&["metric", "?filter"], &["when"]),
         "set_row" => (&["type", "key", "set"], &[]),
+        // format 5 (D6): a definition replaced, kept so what was built on it doesn't break
+        "set_retired" => (&["kind", "name", "?since"], &["field", "link", "use", "why"]),
         _ => return None,
     })
 }
@@ -1695,29 +1697,7 @@ fn record_in_text(text: &str, file: &str, target: &Target, ds: &[Decision]) -> R
         Target::Function(name) => record_lines(text, file, "functions", "function", name, ds),
         Target::Source(conn) => record_lines(text, file, "sources", "connection", conn, ds),
         Target::Entity(name) => record_lines(text, file, "entities", "entity", name, ds),
-        Target::Field(name, fld) => entity_item(name, &mut |m| {
-            let props = m.get_mut(key("properties")).and_then(|p| p.as_mapping_mut()).ok_or_else(|| format!("{} has no fields of its own", name))?;
-            let entry = props.get_mut(key(fld)).ok_or_else(|| format!("{} has no field `{}` of its own", name, fld))?;
-            if let Yaml::String(kind) = entry {
-                let mut mm = Mapping::new();
-                mm.insert(key("type"), Yaml::String(kind.clone()));
-                *entry = Yaml::Mapping(mm);
-            }
-            let mm = entry.as_mapping_mut().ok_or_else(|| format!("field `{}` has an unexpected shape", fld))?;
-            push_decisions(mm, ds)
-        }),
-        Target::Link(from, link) => {
-            // a link in its own file, else one written inside its entity
-            let standalone = serde_yaml::from_str::<Yaml>(text).ok().map(|v| v.get("relationship").and_then(|x| x.as_str()) == Some(link.as_str()) || v.get("relationships").map(|r| r.is_sequence()).unwrap_or(false)).unwrap_or(false);
-            if standalone {
-                return edit_item(text, file, "relationships", "relationship", link, |m| push_decisions(m, ds));
-            }
-            entity_item(from, &mut |m| {
-                let rels = m.get_mut(key("relationships")).and_then(|r| r.as_mapping_mut()).ok_or_else(|| format!("{} has no links of its own", from))?;
-                let r = rels.get_mut(key(link)).and_then(|r| r.as_mapping_mut()).ok_or_else(|| format!("{} has no link `{}` of its own", from, link))?;
-                push_decisions(r, ds)
-            })
-        }
+        Target::Field(..) | Target::Link(..) => edit_target(text, file, target, &mut |m| push_decisions(m, ds)),
         Target::Binding(name) => entity_item(name, &mut |m| {
             let src = m.get_mut(key("source")).and_then(|s| s.as_mapping_mut()).ok_or_else(|| format!("{} has no binding (`source:`) to record a decision on", name))?;
             push_decisions(src, ds)
@@ -1736,6 +1716,45 @@ fn record_in_text(text: &str, file: &str, target: &Target, ds: &[Decision]) -> R
                 .ok_or_else(|| format!("{} has no inline row {}", name, row))?;
             push_decisions(r, ds)
         }),
+    }
+}
+
+/// `text` with one definition's mapping changed by `f`: a metric, guardrail, word, action,
+/// function, source, entity, or an entity's own field or link (a field written as one word becomes
+/// `{type: …}` first). Not a variant, a binding or a row.
+fn edit_target(text: &str, file: &str, target: &Target, f: &mut dyn FnMut(&mut Mapping) -> Result<(), String>) -> Result<String, String> {
+    match target {
+        Target::Metric(name, None) => edit_item(text, file, "metrics", "metric", name, f),
+        Target::Guardrail(id) => edit_item(text, file, "constraints", "id", id, f),
+        Target::Word(term) => edit_item(text, file, "terms", "term", term, f),
+        Target::Action(name) => edit_item(text, file, "actions", "action", name, f),
+        Target::Function(name) => edit_item(text, file, "functions", "function", name, f),
+        Target::Source(conn) => edit_item(text, file, "sources", "connection", conn, f),
+        Target::Entity(name) => edit_item(text, file, "entities", "entity", name, f),
+        Target::Field(name, fld) => edit_item(text, file, "entities", "entity", name, |m| {
+            let props = m.get_mut(key("properties")).and_then(|p| p.as_mapping_mut()).ok_or_else(|| format!("{} has no fields of its own", name))?;
+            let entry = props.get_mut(key(fld)).ok_or_else(|| format!("{} has no field `{}` of its own", name, fld))?;
+            if let Yaml::String(kind) = entry {
+                let mut mm = Mapping::new();
+                mm.insert(key("type"), Yaml::String(kind.clone()));
+                *entry = Yaml::Mapping(mm);
+            }
+            let mm = entry.as_mapping_mut().ok_or_else(|| format!("field `{}` has an unexpected shape", fld))?;
+            f(mm)
+        }),
+        Target::Link(from, link) => {
+            // a link in its own file, else one written inside its entity
+            let standalone = serde_yaml::from_str::<Yaml>(text).ok().map(|v| v.get("relationship").and_then(|x| x.as_str()) == Some(link.as_str()) || v.get("relationships").map(|r| r.is_sequence()).unwrap_or(false)).unwrap_or(false);
+            if standalone {
+                return edit_item(text, file, "relationships", "relationship", link, f);
+            }
+            edit_item(text, file, "entities", "entity", from, |m| {
+                let rels = m.get_mut(key("relationships")).and_then(|r| r.as_mapping_mut()).ok_or_else(|| format!("{} has no links of its own", from))?;
+                let r = rels.get_mut(key(link)).and_then(|r| r.as_mapping_mut()).ok_or_else(|| format!("{} has no link `{}` of its own", from, link))?;
+                f(r)
+            })
+        }
+        Target::Metric(_, Some(_)) | Target::Binding(_) | Target::Row(..) => Err("a variant, a binding or a row is changed through its metric or entity".into()),
     }
 }
 
@@ -2788,6 +2807,77 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             };
             let item = match &target { Target::Metric(m, _) => m.clone(), Target::Field(e, _) | Target::Link(e, _) | Target::Binding(e) | Target::Row(e, _) => e.clone(), _ => n.clone() };
             Ok(Patch { file, text: out, kind: k.into(), name: item, summary: format!("recorded a decision on {} ({})", n, decided_words(decided)) })
+        }
+        "set_retired" => {
+            // a definition replaced, kept so nothing built on it breaks (format 5, D6); an empty
+            // `since` brings it back. Never a guardrail, and it never changes a verdict. The file's
+            // `reason:` comes from `why`: every op's own `reason` says why the change was sent
+            let name = field(body, "name").to_string();
+            let kind = field(body, "kind").to_ascii_lowercase();
+            let sub = |k: &str| {
+                let v = field(body, k);
+                if v.is_empty() { None } else { Some(v.to_string()) }
+            };
+            let target = match kind.as_str() {
+                "metric" => Target::Metric(name.clone(), None),
+                "word" | "term" => Target::Word(name.clone()),
+                "action" => Target::Action(name.clone()),
+                "function" => Target::Function(name.clone()),
+                "source" => Target::Source(name.clone()),
+                "entity" | "type" | "field" | "link" => match (sub("field"), sub("link")) {
+                    (Some(f), _) => Target::Field(name.clone(), f),
+                    (_, Some(l)) => Target::Link(name.clone(), l),
+                    _ => Target::Entity(name.clone()),
+                },
+                "guardrail" | "constraint" | "rule" => return Err("a guardrail is never retired: a rule runs or it doesn't. To leave it out of one action's check, use add_skip with the reason".into()),
+                other => return Err(format!("set_retired retires an entity (or its `field` or `link`), metric, word, action, function or source; not `{}`", other)),
+            };
+            let since = field(body, "since").to_string();
+            let (successor, reason) = (sub("use"), sub("why"));
+            if since.is_empty() && (successor.is_some() || reason.is_some()) {
+                return Err("set_retired needs `since` (the day it was retired, 2026-11-03) with `use` or `why`; an empty `since` brings the definition back".into());
+            }
+            for (k, v) in [("since", Some(&since)), ("use", successor.as_ref()), ("why", reason.as_ref())] {
+                if v.map(|v| v.chars().any(char::is_control)).unwrap_or(false) {
+                    return Err(format!("set_retired's `{}` is one line", k));
+                }
+            }
+            let target = target_canon(ws, target);
+            let file = target_file(ws, &target)?;
+            let text = ws.read(&file)?;
+            let out = edit_target(&text, &file, &target, &mut |m| {
+                if since.is_empty() {
+                    m.remove(key("retired"));
+                } else {
+                    let mut r = Mapping::new();
+                    r.insert(key("since"), Yaml::String(since.clone()));
+                    if let Some(s) = &successor {
+                        r.insert(key("use"), Yaml::String(s.clone()));
+                    }
+                    if let Some(w) = &reason {
+                        r.insert(key("reason"), Yaml::String(w.clone()));
+                    }
+                    m.insert(key("retired"), Yaml::Mapping(r));
+                }
+                Ok(())
+            })?;
+            let (k, n, item) = match &target {
+                Target::Metric(n, _) => ("metric", format!("metric {}", n), n.clone()),
+                Target::Word(n) => ("term", format!("word {}", n), n.clone()),
+                Target::Action(n) => ("action", format!("action {}", n), n.clone()),
+                Target::Function(n) => ("function", format!("function {}", n), n.clone()),
+                Target::Source(n) => ("source", format!("source {}", n), n.clone()),
+                Target::Field(e, f) => ("type", format!("field {}.{}", e, f), e.clone()),
+                Target::Link(e, l) => ("type", format!("link {}.{}", e, l), e.clone()),
+                Target::Entity(e) | Target::Binding(e) | Target::Row(e, _) => ("type", format!("entity {}", e), e.clone()),
+                Target::Guardrail(g) => ("constraint", format!("guardrail {}", g), g.clone()),
+            };
+            let summary = match (&since.is_empty(), &successor) {
+                (true, _) => format!("brought back {}", n),
+                (false, Some(s)) => format!("retired {} (use {})", n, s),
+                (false, None) => format!("retired {}", n),
+            };
+            Ok(Patch { file, text: out, kind: k.into(), name: item, summary })
         }
         "add_variant" => {
             // one more definition of an existing metric, chosen by a condition: a recipe change
