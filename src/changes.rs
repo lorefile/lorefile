@@ -9,8 +9,10 @@
 use crate::ontology::Ontology;
 use std::cmp::Ordering;
 
-/// Which way a change moves a verdict.
+/// Which way a change moves a verdict. Read by the test that holds the table to
+/// `stability/verdict-changes.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub enum Direction {
     /// A pass may become a fail or unknown.
     Stricter,
@@ -22,6 +24,7 @@ pub enum Direction {
 
 impl Direction {
     /// `stricter`, `looser` or `neither`, as `stability/verdict-changes.toml` writes it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn word(self) -> &'static str {
         match self {
             Direction::Stricter => "stricter",
@@ -51,9 +54,11 @@ pub struct Change {
     pub id: &'static str,
     /// The version it arrives in: `1.0.0`. Every pre-release of that version carries it too.
     pub since: &'static str,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub direction: Direction,
     /// The CHANGELOG's sentence for it, under "Checks whose answer changes", and the `changelog =`
     /// line of its `[[change]]` in `stability/verdict-changes.toml`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub changelog: &'static str,
     /// The lowest format a space must say on disk for the change to apply to it: 5 for a change
     /// that comes with format 5 (spec E4: a format 4 space read in memory keeps its verdicts), 0

@@ -402,9 +402,7 @@ fn definitions(space: &Path) -> Vec<String> {
 
 #[test]
 fn n5_the_everything_fixture_validates_with_no_errors_and_no_warnings() {
-    // W151 would only say the google-sheets pack's GS-001 changed since the fixture recorded its override
-    let all = diags(&everything());
-    let ds: Vec<&Json> = all.iter().filter(|d| d["code"] != "W151").collect();
+    let ds = diags(&everything());
     assert!(ds.is_empty(), "{:#?}", ds);
     let base = diags(&root().join("tests/fixtures/format5-base"));
     assert!(base.is_empty(), "{:#?}", base);

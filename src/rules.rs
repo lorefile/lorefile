@@ -934,7 +934,8 @@ fn find_in(ont: &Ontology, kind: Option<&str>, name: &str) -> Option<(&'static s
 }
 
 /// Whether a person accepted (or checked) a definition: its grade, unchanged since. Entities are
-/// graded by their binding; actions, functions, sources and links carry no grade.
+/// read by their binding. Format 5 grades entities, links, actions, functions and sources too, but
+/// a rule reads only the four kinds it read in 0.3, so no verdict moves.
 fn accepted_in(ont: &Ontology, kind: &str, name: &str) -> Result<bool, String> {
     use crate::trust::Kind as TK;
     let k = match kind {
@@ -942,7 +943,7 @@ fn accepted_in(ont: &Ontology, kind: &str, name: &str) -> Result<bool, String> {
         "guardrail" => TK::Guardrail,
         "word" => TK::Term,
         "entity" => TK::Binding,
-        other => return Err(format!("{} {} carries no grade: accepted() reads metrics, guardrails, words and entities' bindings", crate::ontology::a_an(other), name)),
+        other => return Err(format!("accepted() reads metrics, guardrails, words and entities' bindings, not {} {}", crate::ontology::a_an(other), name)),
     };
     let st = ont.grade_of(k, name);
     Ok(!st.changed && matches!(st.grade, Some(Grade::Accepted) | Some(Grade::Checked)))
@@ -2783,6 +2784,14 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
                 (None, Some(rec)) if st.changed => unverified.push(format!("{} rows were read through a data binding that changed since it was {} ({}); nobody has reviewed the new version", t, rec.grade.word(), crate::trust::short_date(&rec.at))),
                 _ => {}
             }
+        }
+        // the action itself, graded in format 5 (D5)
+        let st = ont.grade_of(TK::Action, &action.name);
+        match (&st.grade, &st.record) {
+            (Some(Grade::Proposed), Some(rec)) if crate::trust::imported_by_person(rec) => unverified.push(format!("action {}: imported by {} ({}), not yet reviewed", action.name, crate::trust::who_said(&rec.by), crate::trust::short_date(&rec.at))),
+            (Some(Grade::Proposed), Some(rec)) => unverified.push(format!("action {}: an agent proposed it ({}) and no person has accepted it", action.name, crate::trust::short_date(&rec.at))),
+            (None, Some(rec)) if st.changed => unverified.push(format!("action {}: changed since it was {} ({}, {}); no person has reviewed the new version", action.name, rec.grade.word(), crate::trust::who_said(&rec.by), crate::trust::short_date(&rec.at))),
+            _ => {}
         }
     }
     // a metric value the caller passed is relied on as given: no person here read it

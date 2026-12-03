@@ -951,6 +951,12 @@ pub fn export(ont: &Ontology) -> Graph {
                     TK::Binding if ont.types.get(name).map(|t| t.source.is_some()).unwrap_or(false) => Some(ont.iri_type(name)),
                     TK::Term => ont.glossary.iter().position(|g| &g.term == name).map(|i| ont.iri_term(i)),
                     TK::Guardrail if ont.constraints.contains_key(name) => Some(ont.iri_guardrail(name)),
+                    // format 5's five more graded kinds (D5)
+                    TK::Entity if ont.types.contains_key(name) => Some(ont.iri_type(name)),
+                    TK::Link => ont.relationship(name).first().map(|r| ont.iri_link(r)),
+                    TK::Action if ont.action(name).is_some() => Some(ont.iri_action(name)),
+                    TK::Function if ont.functions.contains_key(name) => Some(iris.get(&Key::Function(name.to_string()))),
+                    TK::Source if ont.sources.contains_key(name) => Some(iris.get(&Key::Source(name.to_string()))),
                     _ => None,
                 };
                 let Some(thing) = thing else {
