@@ -277,6 +277,8 @@ fn ingest(raw: &mut Raw, rel: &str, text: &str) {
         let changes = crate::migrate::up(rel, &mut value);
         raw.migrated.extend(changes);
     } else if raw.current {
+        // plain YAML (D7): a tag, an anchor or alias, a merge key or a second document is E043
+        raw.coded.extend(crate::plainyaml::coded(rel, text));
         // a format 4 spelling in a format 5 file: one sentence naming the new word (E039), and the
         // file still loads, so nothing else is said about it
         for c in crate::migrate::spellings(rel, &mut value) {

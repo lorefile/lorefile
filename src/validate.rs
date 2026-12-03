@@ -2128,7 +2128,7 @@ pub fn layout(ont: &Ontology) -> Vec<Diag> {
     // areas named in each entity's `domain:`, not in long lists in ontology.yaml
     for d in &ont.manifest.domains {
         if !d.types.is_empty() {
-            r.warn_on("W124", "ontology.yaml", ("area", &d.name), format!("area {} lists {} in ontology.yaml: say the area in each entity's own `domain:` instead, so two changes don't collide in one list", d.name, if d.types.len() == 1 { "1 entity".to_string() } else { format!("{} entities", d.types.len()) }));
+            r.warn_on("W124", "ontology.yaml", ("area", &d.name), format!("area {} lists {} in ontology.yaml: say the area in each entity's own `area:` instead, so two changes don't collide in one list", d.name, if d.types.len() == 1 { "1 entity".to_string() } else { format!("{} entities", d.types.len()) }));
         }
     }
     // one entity per file, under types/<area>/<sub-area>/

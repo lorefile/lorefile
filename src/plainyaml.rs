@@ -11,7 +11,6 @@
 //! How each plain value is read (`yes`, `0x1F`, `12:30`, …) is the table in
 //! `tests/fixtures/plain-yaml/scalars.yaml`: what today's parser does, which a new parser must
 //! give too. The test that holds the parser to it is at the bottom of this file.
-#![allow(dead_code)] // wired into the loader by the lead
 
 /// The code for YAML that format 5 doesn't read.
 pub const CODE: &str = "E043";

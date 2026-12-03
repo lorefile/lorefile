@@ -230,3 +230,35 @@ fn a_functions_callers_change_no_verdict_in_a_format_4_space() {
     let words = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(words.contains("send_report does send_report_email, which is limited to [reporting-agent]"), "{}", words);
 }
+
+#[test]
+fn plain_yaml_anchors_tags_and_merge_keys_are_e043_and_migrate_writes_an_anchor_out() {
+    // format 5: each is E043 with its line
+    let files = |order: &'static str| vec![("ontology.yaml", "name: shop\nformat: 5\n"), ("types/order.yaml", order)];
+    let cases = [
+        ("entity: Order\ndescription: &d One order.\nproperties:\n  order_id: { type: string, key: true }\n  note: { type: string, description: *d }\n", "line 2 uses an anchor (`&d`)"),
+        ("entity: Order\ndescription: !!str One order.\nproperties:\n  order_id: { type: string, key: true }\n", "line 2 uses a tag (`!!str`)"),
+    ];
+    for (order, says) in cases {
+        let sp = Space::new("e043", &files(order));
+        let e = coded(&diags(&sp.0), "E043");
+        assert!(e.iter().any(|m| m.contains(says)), "{}: {:?}", says, e);
+    }
+    // format 4, moved: the anchor's value written out, and no anchor left
+    let sp = Space::new(
+        "anchor4",
+        &[("ontology.yaml", "name: shop\nformat: 4\n"), ("types/order.yaml", "type: Order\ndescription: &d One order.\nproperties:\n  order_id: { type: string, key: true }\n  note: { type: string, description: *d }\n")],
+    );
+    let out = bin().args(["migrate", "--no-examples", "--dir"]).arg(&sp.0).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let moved = sp.read("types/order.yaml");
+    assert!(!moved.contains('&') && !moved.contains('*') && moved.matches("One order.").count() == 2 && moved.contains("entity: Order"), "{}", moved);
+    assert!(coded(&diags(&sp.0), "E043").is_empty());
+    // a tag stops the move at its line, nothing written
+    let tagged = "type: Order\ndescription: !!str One order.\nproperties:\n  order_id: { type: string, key: true }\n";
+    let sp = Space::new("tag4", &[("ontology.yaml", "name: shop\nformat: 4\n"), ("types/order.yaml", tagged)]);
+    let out = bin().args(["migrate", "--no-examples", "--dir"]).arg(&sp.0).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success() && said.contains("types/order.yaml line 2 uses a tag") && said.contains("Take it out by hand"), "{}", said);
+    assert_eq!(sp.read("types/order.yaml"), tagged);
+}
