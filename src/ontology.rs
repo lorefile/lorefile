@@ -1393,15 +1393,9 @@ impl Ontology {
         for a in self.actions.values() {
             iris.put(Key::Action(a.name.clone()), a.iri.as_deref(), &a.file, &terms);
         }
-        for m in self.metrics.values() {
-            iris.put(Key::Metric(m.name.clone()), None, &m.file, &terms);
-        }
-        for f in self.functions.values() {
-            iris.put(Key::Function(f.name.clone()), None, &f.file, &terms);
-        }
-        for s in self.sources.values() {
-            iris.put(Key::Source(s.connection.clone()), None, &s.file, &terms);
-        }
+        // areas, sub-areas, metrics, functions, sources and field sets, each with its own `iri:` when
+        // it says one (format 5, D4)
+        iris.put_the_rest(self);
         iris
     }
 
