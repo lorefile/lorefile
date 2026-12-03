@@ -641,8 +641,14 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
                 used_manifest = serde_yaml::from_value(v).ok();
                 continue;
             }
+            // a base's preview keys count as this space's (W154), and need this space to name them
+            raw.preview_uses.extend(crate::preview::uses_in(&shown, &v));
             crate::loader::classify_value(&mut used, &shown, v);
         }
+        // a base that turns on a preview: this space must turn on the same one (E037, naming the base)
+        let base_listed = used_manifest.as_ref().map(|m| m.preview.clone()).unwrap_or_default();
+        let needs = crate::preview::base_needs(&raw.previews_on, &label, &base_listed);
+        raw.preview_diags.extend(needs);
         // its own bases, whose areas come up with it
         used.manifest = used_manifest;
         if used.manifest.as_ref().map(|m| !m.uses.is_empty()).unwrap_or(false) {

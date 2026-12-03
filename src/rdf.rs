@@ -500,6 +500,10 @@ pub fn export(ont: &Ontology) -> Graph {
     if let Some(z) = &ont.manifest.time_zone {
         b.add(v(LF, "timeZone"), lit(z));
     }
+    // each preview the space turns on, with its revision (3a)
+    for n in crate::preview::render(&ont.previews_on) {
+        b.add(v(LF, "preview"), lit(&n));
+    }
     blocks.push(b);
 
     // ---- domains: one SKOS concept scheme each
@@ -2942,6 +2946,14 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
         m["prefixes"] = json!(manifest_prefixes);
         if let Some(z) = onto.as_ref().and_then(|o| g.text(o, &v(LF, "timeZone"))) {
             m["time_zone"] = json!(z);
+        }
+        // the previews it turns on; one this copy doesn't have is refused in E036's sentence
+        let listed: Vec<String> = onto.as_ref().map(|o| g.texts(o, &v(LF, "preview"))).unwrap_or_default();
+        if let Some(d) = crate::preview::e036(&listed, &[]).first() {
+            bail!("{} Nothing was imported.", d.message);
+        }
+        if !listed.is_empty() {
+            m["preview"] = json!(listed);
         }
         // kinds are format 2, sub-areas, field sets, samples and shared logic files 3: an older
         // Lorefile refuses the space plainly instead of misreading it

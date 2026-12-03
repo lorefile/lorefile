@@ -70,6 +70,12 @@ lorefile new <name>                          a value, required
 lorefile path                                command
 lorefile path <from>                         a value, required
 lorefile path <to>                           a value, required
+lorefile preview                             command
+lorefile preview list                        command
+lorefile preview off                         command
+lorefile preview off <name>                  a value, required
+lorefile preview on                          command
+lorefile preview on <name>                   a value, required
 lorefile query                               command
 lorefile query --limit                       a value
 lorefile query <sql>                         a value, required

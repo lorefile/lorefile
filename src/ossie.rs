@@ -990,6 +990,10 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
     if let Some(z) = &ont.manifest.time_zone {
         manifest.insert("time_zone".into(), json!(z));
     }
+    // the previews the space turns on travel in Lorefile's own part, never a portable one (3a)
+    if !ont.previews_on.is_empty() {
+        manifest.insert("preview".into(), json!(crate::preview::render(&ont.previews_on)));
+    }
     insert_if(&mut root_ext, "manifest", Json::Object(manifest));
     // a setting's value that could be a secret never leaves in an export (screen-gaps batch 3)
     insert_if(&mut root_ext, "sources", Json::Array(ont.sources.values().map(|s| to_json(s).map(|mut j| { crate::sources::mask_location(s, &mut j); for (k, v) in crate::sources::safe_config(s) { j[k] = v; } j })).collect::<Result<_>>()?));
@@ -2052,6 +2056,11 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
         }
         if let Some(m) = root.get("manifest").and_then(|m| m.as_object()) {
             overlay(&mut manifest, m);
+        }
+        // a preview this copy doesn't have: refused in E036's sentence, nothing imported
+        let listed: Vec<String> = manifest.get("preview").and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        if let Some(d) = crate::preview::e036(&listed, &[]).first() {
+            bail!("{} Nothing was imported.", d.message);
         }
         // a 1.x import is written in format 5 whatever the export said (an older export's
         // definitions are read through the migrate steps on the way in)

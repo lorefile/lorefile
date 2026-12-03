@@ -12,7 +12,9 @@
 //! (one key on an action) and a few more, all named `test-…`, for the replaced, withdrawn and stable
 //! states.
 
-#![allow(dead_code)] // wired by build step 6
+// No preview ships in 1.0, so outside test builds the table is empty and its replaced, withdrawn
+// and stable paths (and what lists them) are reached only by the tests below.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use crate::validate::{Diag, Level, Subject};
 use serde_yaml::{Mapping, Value as Yaml};
@@ -177,6 +179,40 @@ pub fn read(listed: &[String]) -> (Vec<Named>, Vec<String>) {
     (on, bad)
 }
 
+/// A line of the format that a preview adds (`action.test_flag`): kept out of
+/// `stability/format-5.txt`, since the table, not the frozen format, says what it is.
+pub fn is_preview_line(path: &str) -> bool {
+    let Some((owner, key)) = path.split_once('.') else { return false };
+    TABLE.iter().any(|p| p.keys.iter().any(|(k, y)| *y == key && KINDS.iter().any(|(kind, names)| kind == k && names.contains(&owner))))
+}
+
+/// `ontology.yaml`'s text with `preview:` saying exactly `on` (each with its revision), as one flow
+/// line: the old `preview:` (a flow line, or a block list under it) replaced, or a line added
+/// after `format:` (and `checked_with:`), or taken out when `on` is empty. Every other line stays.
+pub fn set_in_manifest(text: &str, on: &[Named]) -> String {
+    let top = |l: &str, k: &str| l.strip_prefix(k).map(|r| r.starts_with(':')).unwrap_or(false);
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let want = if on.is_empty() { None } else { Some(format!("preview: [{}]", render(on).join(", "))) };
+    if let Some(i) = lines.iter().position(|l| top(l, "preview")) {
+        // a block list under it: its items go with it
+        let mut end = i + 1;
+        while end < lines.len() && (lines[end].starts_with(' ') || lines[end].starts_with('-') || lines[end].trim().is_empty()) && !lines[end].trim().is_empty() {
+            end += 1;
+        }
+        lines.drain(i..end);
+        if let Some(w) = want {
+            lines.insert(i, w);
+        }
+    } else if let Some(w) = want {
+        let after = |k: &str, ls: &[String]| ls.iter().position(|l| top(l, k)).map(|i| i + 1);
+        let at = after("checked_with", &lines).or_else(|| after("format", &lines)).unwrap_or(lines.len());
+        lines.insert(at, w);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
 /// "entity Order", "action refund_order"; the manifest is "the space".
 pub fn words(kind: &str, name: &str) -> String {
     if kind == "space" {
@@ -195,12 +231,6 @@ pub struct Def<'a> {
     pub name: String,
     pub subject: Option<(&'static str, String)>,
     pub map: &'a Mapping,
-}
-
-impl Def<'_> {
-    pub fn words(&self) -> String {
-        words(self.kind, &self.name)
-    }
 }
 
 /// Every definition one file writes, read from its YAML in format 5's spelling (after the migrate
@@ -701,5 +731,160 @@ mod tests {
         assert_eq!(State::Stable { since: "2.0" }.words(), "stable since 2.0");
         assert_eq!(State::Withdrawn { since: "1.4" }.words(), "withdrawn");
         assert_eq!(State::Current.words(), "current");
+    }
+}
+
+/// Previews wired into the loader, validate, the check, the exports and `set_preview` (build step
+/// 6; format freeze spec F2), on test builds' `test-flag@1`.
+#[cfg(test)]
+mod wired {
+    use super::*;
+    use crate::ontology::Ontology;
+
+    fn space(tag: &str, files: &[(&str, &str)]) -> (std::path::PathBuf, Ontology) {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!("lorefile-previews-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&d);
+        for (rel, text) in files {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let ont = Ontology::from_raw(crate::loader::load(&d).unwrap());
+        (d, ont)
+    }
+
+    fn coded(ont: &Ontology, code: &str) -> Vec<String> {
+        crate::validate::validate(ont).diags.into_iter().filter(|d| d.code == code).map(|d| d.message).collect()
+    }
+
+    fn errors(ont: &Ontology) -> Vec<String> {
+        crate::validate::validate(ont).diags.into_iter().filter(|d| d.level == Level::Error).map(|d| format!("{} {}", d.code, d.message)).collect()
+    }
+
+    const ORDER: (&str, &str) = ("types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n");
+    const FLAGGED: (&str, &str) = ("actions/refund.yaml", "action: refund_order\ndescription: Give the money back.\ninputs: { order: Order }\ntest_flag: true\n");
+    const PLAIN: (&str, &str) = ("actions/refund.yaml", "action: refund_order\ndescription: Give the money back.\ninputs: { order: Order }\n");
+
+    #[test]
+    fn the_key_without_the_name_is_e037_with_it_w153_and_the_name_unused_w154() {
+        let (d, ont) = space("off", &[("ontology.yaml", "name: shop\nformat: 5\n"), ORDER, FLAGGED]);
+        assert_eq!(errors(&ont), vec!["E037 `test_flag:` on action refund_order is a preview. Turn it on with `lorefile preview on test-flag`, or take the key out.".to_string()]);
+        let _ = std::fs::remove_dir_all(d);
+        let (d, ont) = space("on", &[("ontology.yaml", "name: shop\nformat: 5\npreview: [test-flag]\n"), ORDER, FLAGGED]);
+        assert!(errors(&ont).is_empty(), "{:?}", errors(&ont));
+        assert_eq!(ont.actions["refund_order"].test_flag, Some(true), "the key is a real key once the preview is on");
+        assert_eq!(coded(&ont, "W153").len(), 1);
+        assert!(coded(&ont, "W154").is_empty());
+        // the check that reads it says so
+        let rep = crate::rules::check_action(&ont, &crate::data::DataLayer::new(&ont), "refund_order", &indexmap::IndexMap::from([("order".to_string(), serde_json::json!({ "order_id": "o1" }))])).unwrap();
+        assert_eq!(rep.previews, vec!["test-flag@1".to_string()]);
+        let _ = std::fs::remove_dir_all(d);
+        let (d, ont) = space("unused", &[("ontology.yaml", "name: shop\nformat: 5\npreview: [test-flag@1]\n"), ORDER, PLAIN]);
+        assert_eq!(coded(&ont, "W154"), vec!["preview `test-flag` is on and nothing uses it: take it out of `preview:` so older copies read this space again".to_string()]);
+        let rep = crate::rules::check_action(&ont, &crate::data::DataLayer::new(&ont), "refund_order", &indexmap::IndexMap::from([("order".to_string(), serde_json::json!({ "order_id": "o1" }))])).unwrap();
+        assert!(rep.previews.is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_preview_this_copy_lacks_is_e036_alone() {
+        // an unknown name whose key would be an unknown field: E036 and nothing beside it
+        let cases = [
+            ("approvals", "approvals: [{ by: Owner }]\n", "This space turns on preview `approvals`, which Lorefile"),
+            ("test-flag@2", "test_flag: true\n", "This space uses preview `test-flag@2`; Lorefile"),
+            ("test-shape@1", "", "Preview `test-shape@1` was replaced by `test-shape@2` in Lorefile 1.1."),
+            ("test-gone", "", "Preview `test-gone` was withdrawn in Lorefile 1.1."),
+        ];
+        for (named, key, says) in cases {
+            let action = format!("action: refund_order\ndescription: Give the money back.\ninputs: {{ order: Order }}\n{}", key);
+            let (d, ont) = space("e036", &[("ontology.yaml", &format!("name: shop\nformat: 5\npreview: [{}]\n", named)), ORDER, ("actions/refund.yaml", &action)]);
+            let e = errors(&ont);
+            assert_eq!(e.len(), 1, "{}: {:?}", named, e);
+            assert!(e[0].starts_with("E036 ") && e[0].contains(says), "{}: {:?}", named, e);
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn a_base_that_turns_on_a_preview_needs_this_space_to_name_it() {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let top = std::env::temp_dir().join(format!("lorefile-previews-base-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&top);
+        for (rel, text) in [
+            ("base/ontology.yaml", "name: base\nformat: 5\npreview: [test-flag]\n"),
+            ("base/types/order.yaml", ORDER.1),
+            ("base/actions/refund.yaml", FLAGGED.1),
+            ("shop/ontology.yaml", "name: shop\nformat: 5\nuses:\n  - space: base\n"),
+        ] {
+            let p = top.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let ont = Ontology::from_raw(crate::loader::load(&top.join("shop")).unwrap());
+        let e = coded(&ont, "E037");
+        assert!(e.iter().any(|m| m.contains("this space uses turns on preview `test-flag@1`. Turn it on here too with `lorefile preview on test-flag`")), "{:?}", e);
+        // named here too: the base's key loads and the space says W153
+        std::fs::write(top.join("shop/ontology.yaml"), "name: shop\nformat: 5\npreview: [test-flag]\nuses:\n  - space: base\n").unwrap();
+        let ont = Ontology::from_raw(crate::loader::load(&top.join("shop")).unwrap());
+        assert!(errors(&ont).is_empty(), "{:?}", errors(&ont));
+        assert!(coded(&ont, "W154").is_empty(), "the base's use counts");
+        let _ = std::fs::remove_dir_all(top);
+    }
+
+    #[test]
+    fn set_preview_writes_the_list_and_always_waits_for_a_person() {
+        let (d, ont) = space("set", &[("ontology.yaml", "name: shop\nformat: 5  # since 1.0\nchecked_with: 1.0.0\n"), ORDER, PLAIN]);
+        let p = crate::patch::plan(&ont, &serde_json::json!({ "op": "set_preview", "name": "test-flag", "on": true })).unwrap();
+        assert_eq!(p.text, "name: shop\nformat: 5  # since 1.0\nchecked_with: 1.0.0\npreview: [test-flag@1]\n");
+        // what makes an agent's change wait even with edits allowed
+        std::fs::write(d.join("ontology.yaml"), &p.text).unwrap();
+        let after = Ontology::from_raw(crate::loader::load(&d).unwrap());
+        let held = crate::edit::person_only(&ont, &after);
+        assert_eq!(held, vec!["it changes which previews the space turns on (only a person turns one on or off)".to_string()]);
+        // off again: the line goes
+        let off = crate::patch::plan(&after, &serde_json::json!({ "op": "set_preview", "name": "test-flag", "on": false })).unwrap();
+        assert_eq!(off.text, "name: shop\nformat: 5  # since 1.0\nchecked_with: 1.0.0\n");
+        assert!(crate::patch::plan(&after, &serde_json::json!({ "op": "set_preview", "name": "approvals", "on": true })).err().unwrap_or_default().contains("has no preview `approvals`"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn ossie_and_turtle_round_trips_keep_the_name_and_the_key() {
+        let (d, ont) = space("trip", &[("ontology.yaml", "name: shop\nformat: 5\npreview: [test-flag]\n"), ORDER, FLAGGED]);
+        assert!(errors(&ont).is_empty(), "{:?}", errors(&ont));
+        let back = |dir: &std::path::Path| Ontology::from_raw(crate::loader::load(dir).unwrap());
+        // Ossie: the three documents, then back into a new space
+        let e = crate::ossie::export(&ont).unwrap();
+        let (sm, on, map) = (d.join("x.semantic_model.yaml"), d.join("x.ontology.yaml"), d.join("x.mapping.yaml"));
+        std::fs::write(&sm, crate::ossie::to_yaml(&e.semantic_model)).unwrap();
+        std::fs::write(&on, crate::ossie::to_yaml(&e.ontology)).unwrap();
+        std::fs::write(&map, crate::ossie::to_yaml(&e.mapping)).unwrap();
+        crate::ossie::import_into(&sm, Some(&on), Some(&map), &d.join("from-ossie"), true).unwrap();
+        let o = back(&d.join("from-ossie"));
+        assert_eq!(crate::preview::render(&o.previews_on), vec!["test-flag@1".to_string()]);
+        assert_eq!(o.actions["refund_order"].test_flag, Some(true));
+        // Turtle
+        #[cfg(feature = "rdf")]
+        {
+            let ttl = d.join("x.ttl");
+            std::fs::write(&ttl, crate::rdf::export(&ont).turtle()).unwrap();
+            assert!(std::fs::read_to_string(&ttl).unwrap().contains("\"test-flag@1\""));
+            crate::rdf::import_into(&ttl, &d.join("from-ttl"), &crate::rdf::ImportOptions { keep_grades: true, ..Default::default() }).unwrap();
+            let t = back(&d.join("from-ttl"));
+            assert_eq!(crate::preview::render(&t.previews_on), vec!["test-flag@1".to_string()]);
+            assert_eq!(t.actions["refund_order"].test_flag, Some(true));
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_preview_key_is_in_no_list_of_the_frozen_format() {
+        assert!(is_preview_line("action.test_flag"));
+        assert!(!is_preview_line("action.test_flagged") && !is_preview_line("entity.test_flag"));
+        assert!(!crate::surface::format_lines().iter().any(|l| l.starts_with("action.test_flag")), "the table lists it, not format-5.txt");
+        // a block list under `preview:` is replaced whole
+        let text = "name: shop\nformat: 5\npreview:\n  - test-flag\n  - test-shape@2\ndescription: A shop.\n";
+        assert_eq!(set_in_manifest(text, &[Named { name: "test-flag".into(), revision: 1 }]), "name: shop\nformat: 5\npreview: [test-flag@1]\ndescription: A shop.\n");
     }
 }
