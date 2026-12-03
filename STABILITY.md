@@ -21,8 +21,18 @@ Three levels:
    adds a key, a value, a kind of file or a rule function, except as a preview
    (rule 4) or under `extra:` (rule 5). `stability/format-5.txt` is the full
    list, generated from the code; a test fails if the two differ, and CI
-   fails if a released list is edited. Format 4 is still written down in
-   `stability/format-4.txt`.
+   fails if a released list is edited or removed: it is compared with its
+   first frozen copy, a commit on `main` the guard names, and with the last
+   release's, and a release tag on a commit `main` doesn't have fails the
+   guard instead of being trusted. Format 4 is still written down in
+   `stability/format-4.txt`. Two values are read as written rather than
+   against a list, and no 0.4.x release changes how either is read: a
+   field's `type` (with aliases such as `int`) and a source's `kind`. The
+   kinds Lorefile knows by name, of a source (`stability/source-kinds.txt`)
+   and of a decision's source (`stability/decision-source-kinds.txt`), are
+   not part of the format and may grow in a 0.4.x release: a copy that
+   doesn't know a kind keeps it with a warning (W138, W139) and never
+   refuses it.
 2. **Same space, same verdict.** An unchanged space, asked the same check
    with the same rows, gives the same verdict in every 0.4.x release. A fix
    that has to break this is listed in the CHANGELOG under "Checks whose
@@ -33,7 +43,9 @@ Three levels:
    `checked_with:` in `ontology.yaml`). Every announced change is in
    `stability/verdict-changes.toml`, and the checks pinned in
    `tests/fixtures/verdicts/` give the same answers in every release unless
-   a change there names them.
+   a change there names them. Each pin file keeps a hash of its space's
+   files and of the bases it uses, so a space under a pin can't change
+   without the pin file changing too.
 3. **An older copy never misreads.** It refuses in one sentence: E019 for a
    newer format, E036 for a preview it doesn't have. Lorefile 0.3.x refuses
    a format 5 space with E019 on every path.
@@ -115,13 +127,11 @@ MCP tools    query, tables, instances (the data door), neighbors, path,
              `ontology://` resources. Each says "[experimental]" first in
              its description.
 Within stable tools
-             summary's `task` and `max_words`, where_is's `url`, the
-             propose_patch ops add_site_page, add_site_note and
-             set_approval, and add_source's `pages` and `notes`: each says
-             "[experimental]" first, and is marked so in
-             `stability/mcp.txt`.
+             nothing at 0.4.0. An argument or op added to a stable tool in a
+             later 0.4.x says "[experimental]" first, and is marked so in
+             `stability/mcp.txt`, until a release lists it as stable.
 CLI          query, tables, instances, neighbors, path, trust, examples,
-             preview; summary's `--task` and `--max-words`
+             preview
 Previews     every preview, and every key it adds
 Display      the names the web page reads from `extra:` (first: `icon`)
 Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an

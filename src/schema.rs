@@ -2225,7 +2225,9 @@ pub struct DecisionSource {
     pub link: Option<String>,
 }
 
-/// The kinds of place a decision is pointed at.
+/// The kinds of place a decision is pointed at, known by name. Not part of the file format (amendment
+/// M5): `stability/decision-source-kinds.txt` lists them, the list may grow in a 0.4.x release, and
+/// another word is kept as written with W139.
 pub const DECISION_SOURCES: [&str; 8] = ["gmail", "slack", "call", "document", "contract", "meeting", "url", "run"];
 
 /// An approved exception to one rule, for one row (format 4): on an entity, for that row in every

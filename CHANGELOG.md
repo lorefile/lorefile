@@ -71,11 +71,13 @@ It applies only once a space is format 5 on disk; a format 4 space read by 0.4.0
 - Every tool says its level (`_meta: {"lorefile/level": "stable"}`); an experimental tool's description starts "[experimental]". The stable tools are `spaces`, `summary`, `search`, `list`, `describe`, `constraints_for`, `validate`, `where_is`, `match_file`, `learn_file` and `propose_patch`.
 - `propose_patch`'s ops and their fields are one table, listed with their levels in `stability/mcp.txt`; a test holds the stable ones through 0.4.x from the 0.4.0 commit on.
 - New ops: `set_retired`, `set_extra`, `set_preview`. A check answer lists the previews whose keys it read (`previews`, absent when none).
+- **Stable from 0.4.0** (experimental in 0.3.6): `summary`'s `task` and `max_words` (and the CLI's `--task` and `--max-words`), `where_is`'s `url`, the `propose_patch` ops `add_site_page`, `add_site_note` and `set_approval`, and `add_source`'s `pages` and `notes`. Each lost the word "[experimental]". `learn_run` stays experimental.
 
 ### Smaller changes
 
 - YAML is read by `serde_norway` 0.9.42, a maintained fork of `serde_yaml` with the same scalars (`tests/fixtures/plain-yaml/scalars.yaml` holds the table); nothing a file says reads differently.
 - `lorefile --version` names the previews this copy has, when it has any.
+- The kinds of a decision's source Lorefile knows by name (gmail, slack, call, document, contract, meeting, url, run) are listed in `stability/decision-source-kinds.txt`, outside the format, as a source's kinds are since 0.3.6: a 0.4.x release may add one, and another word is kept as written with W139.
 
 ### The page and sheets
 

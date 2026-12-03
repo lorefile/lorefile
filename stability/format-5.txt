@@ -485,7 +485,6 @@ word action.inputs (a value)                 one of: string, integer, number, bo
 word action.may_be_called_by[]               a caller's name, or the kept word nobody
 word approval.by                             a name, a list of names, or the kept word nobody
 word decision.status                         one of: decided, open, conflict
-word decision_source.kind                    one of: gmail, slack, call, document, contract, meeting, url, run
 word derived_spec.op                         one of: add, subtract, multiply, divide, ratio
 word domain.color                            one of: blue, teal, violet, pink, slate, sky, green, rose, rust, pine, grape, cyan, wine, ochre
 word function.auth                           one of: session_only, api_key, oauth, none

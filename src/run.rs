@@ -10,9 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 /// The decision source kind for "learned in a run": `source: { kind: run, ref: "<run>#<step>" }`.
-/// 0.3.x keeps `DECISION_SOURCES` frozen with format 4, so such a decision is kept as written with
-/// W139, as any kind a copy doesn't know is; `crate::patch` already accepts it. One constant, so a
-/// later release that lists the kind changes it in one place.
+/// A known kind since 0.4.0 (`DECISION_SOURCES`, amendment M5). A format 4 space read by 0.4.x
+/// still gets W139 for it, worded as expected, as 0.3.6 gave it.
 pub const RUN_KIND: &str = "run";
 /// Steps one call may send. A size guard, not a storage limit: only the cited steps are kept.
 pub const MAX_STEPS: usize = 200;

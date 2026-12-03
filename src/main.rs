@@ -114,10 +114,10 @@ enum Cmd {
     },
     /// Print the compact Markdown summary agents load into their context.
     Summary {
-        /// [experimental] What bears on this task only, in at most 600 words unless --max-words says: `--task "refund an order"`.
+        /// What bears on this task only, in at most 600 words unless --max-words says: `--task "refund an order"`.
         #[arg(long)]
         task: Option<String>,
-        /// [experimental] At most this many words (100 or more), cut by importance; the answer's header says how many it used.
+        /// At most this many words (100 or more), cut by importance; the answer's header says how many it used.
         #[arg(long = "max-words")]
         max_words: Option<usize>,
     },
