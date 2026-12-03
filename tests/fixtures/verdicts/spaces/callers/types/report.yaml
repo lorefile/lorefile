@@ -1,0 +1,5 @@
+entity: Report
+description: A weekly report for a client.
+properties:
+  report_id: { type: string, key: true, description: The report's id. }
+  status: { type: enum, values: [draft, final], description: Only a final report goes out. }

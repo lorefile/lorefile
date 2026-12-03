@@ -8,6 +8,8 @@ inputs:
   campaign: Campaign
 checks: [GA-006]
 approvals:
-  - by: Paid search lead; measurement team if in_active_experiment is true
+  - when: campaign.in_active_experiment == true
+    by: [Paid search lead, Measurement team]
+  - by: Paid search lead
 side_effects: Mutates campaign.status to PAUSED through the google-ads MCP server; Smart Bidding re-learns on resume.
 tags: [write]

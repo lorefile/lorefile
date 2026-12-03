@@ -8,6 +8,12 @@ inputs:
   change: BudgetChange
 checks: [GA-005, GA-006]
 approvals:
-  - by: Paid search lead for changes above 20% or on a shared budget; measurement team if in_active_experiment is true
+  - when: 'campaign.in_active_experiment == true && (change.new_amount_micros > change.current_amount_micros * 1.2 || change.new_amount_micros < change.current_amount_micros * 0.8 || has(change.scope) && change.scope == "shared_budget")'
+    by: [Paid search lead, Measurement team]
+  - when: campaign.in_active_experiment == true
+    by: Measurement team
+  - when: 'change.new_amount_micros > change.current_amount_micros * 1.2 || change.new_amount_micros < change.current_amount_micros * 0.8 || has(change.scope) && change.scope == "shared_budget"'
+    by: Paid search lead
+  - by: nobody
 side_effects: Mutates campaign_budget.amount_micros through the google-ads MCP server; Smart Bidding enters LEARNING_BUDGET_CHANGE after a large change.
 tags: [write, budget]

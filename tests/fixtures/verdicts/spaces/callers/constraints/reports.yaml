@@ -1,0 +1,8 @@
+constraints:
+  - id: RP-001
+    name: Only a final report goes out
+    applies_to: send_report
+    rule: report.status == "final"
+    severity: block
+    rationale: A draft has numbers nobody has checked.
+    owner: Reporting

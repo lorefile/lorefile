@@ -2,6 +2,8 @@ action: stripe_refund_charge
 description: >
   Return money on a charge, in full or in part. The agent describes the refund
   as a StripeRefund row (charge, amount in minor units, reason).
+  A refund on an invoice already reported goes to Finance whatever its reason;
+  the invoice is not one of the inputs, so look it up before you act.
 inputs:
   charge: StripeCharge
   refund: StripeRefund
@@ -12,7 +14,9 @@ does:
     amount: "{{refund.amount}}"
     reason: "{{refund.reason}}"
 approvals:
-  - by: Support lead up to the charge amount for requested_by_customer; Finance for fraudulent, duplicate or anything on an invoice already reported
+  - when: 'refund.reason == "requested_by_customer" && refund.amount <= charge.amount_captured - charge.amount_refunded'
+    by: Support lead
+  - by: Finance
 side_effects: >
   Creates a refund on the stripe MCP server. Money returns through the original
   payment method in about 5 to 10 business days; the refund reduces collected

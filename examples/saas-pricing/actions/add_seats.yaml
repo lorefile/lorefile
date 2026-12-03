@@ -8,6 +8,6 @@ inputs:
   account: Account
 checks: [SP-007]
 approvals:
-  - by: Nobody; Sales is notified when an account crosses 80% of its cap
-side_effects: Increments seats, issues a prorated invoice, raises the Seat cap in the product.
+  - by: nobody
+side_effects: Increments seats, issues a prorated invoice, raises the Seat cap in the product. Sales is notified when an account crosses 80% of its cap.
 tags: [billing, sales]

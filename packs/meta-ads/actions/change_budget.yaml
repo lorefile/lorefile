@@ -10,6 +10,12 @@ inputs:
   change: BudgetChange
 checks: [MA-007, MA-008, MA-009]
 approvals:
-  - by: Paid social lead for changes above 20%; measurement team if in_active_experiment is true
+  - when: campaign.in_active_experiment == true && (change.new_amount > change.current_amount * 1.2 || change.new_amount < change.current_amount * 0.8)
+    by: [Paid social lead, Measurement team]
+  - when: campaign.in_active_experiment == true
+    by: Measurement team
+  - when: change.new_amount > change.current_amount * 1.2 || change.new_amount < change.current_amount * 0.8
+    by: Paid social lead
+  - by: nobody
 side_effects: Calls update_campaign or update_adset with daily_budget or lifetime_budget on the meta-ads MCP server; a change above about 20% restarts the learning phase.
 tags: [write, budget]

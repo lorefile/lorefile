@@ -1,0 +1,41 @@
+# Pinned verdicts for tests/fixtures/verdicts/spaces/callers (format 5 spec, A5 and E4 `0.4-function-callers`):
+# the function send_report's `does:` picks may be called by reporting-agent only, so in format 5 the
+# check wants `caller` (unknown without it) and fails another caller. A format 4 space passed both.
+# `cargo test --test format_guard n7` runs them; a different answer fails unless
+# stability/verdict-changes.toml names the pin.
+space: tests/fixtures/verdicts/spaces/callers
+now: "2026-12-03T12:00:00Z"
+space_sha256: 9d5f23039f43b4849cb346569732a909be5708efb7523289bbc289a91ede3ebc
+checks:
+  - pin: callers/send_report/pass
+    action: send_report
+    inputs:
+      - 'report={"report_id":"R-1","status":"final"}'
+      - '--caller=reporting-agent'
+    verdict: pass
+    ran: [RP-001]
+    failed: []
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: callers/send_report/unknown
+    action: send_report
+    inputs:
+      - 'report={"report_id":"R-1","status":"final"}'
+    verdict: unknown
+    ran: [RP-001]
+    failed: []
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: callers/send_report/fail
+    action: send_report
+    inputs:
+      - 'report={"report_id":"R-1","status":"final"}'
+      - '--caller=marketing-agent'
+    verdict: fail
+    ran: [RP-001]
+    failed: []
+    unknown: []
+    skipped: []
+    waived: []

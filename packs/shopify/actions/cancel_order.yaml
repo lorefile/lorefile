@@ -7,6 +7,8 @@ inputs:
   order: Order
 checks: [SH-001, SH-002]
 approvals:
-  - by: Store manager; Finance when financial_status is paid
+  - when: 'order.financial_status == "paid"'
+    by: [Store manager, Finance]
+  - by: Store manager
 side_effects: Calls orderCancel (or POST /orders/{id}/cancel.json) on the shopify MCP server with reason, restock and refund flags; the order leaves sales reports net of zero; the customer is emailed unless suppressed.
 tags: [write]

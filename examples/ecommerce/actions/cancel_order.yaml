@@ -4,6 +4,8 @@ inputs:
   order: Order
 checks: []
 approvals:
-  - by: Nobody below $1,000; Support Lead above
+  - when: order.total_usd < 1000
+    by: nobody
+  - by: Support Lead
 side_effects: Sets status=cancelled, voids the authorisation or refunds the charge, releases reserved inventory.
 tags: [support]

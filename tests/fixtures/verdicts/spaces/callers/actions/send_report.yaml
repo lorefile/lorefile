@@ -1,0 +1,4 @@
+action: send_report
+description: Send a finished report to its client.
+inputs: { report: Report }
+does: send_report_email

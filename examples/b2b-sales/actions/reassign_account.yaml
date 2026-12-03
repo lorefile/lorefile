@@ -11,6 +11,8 @@ effects:
   - create: { relationship: owned_by, from: account, to: to }
 checks: [RP-001, RP-003]
 approvals:
-  - by: Sales Ops; the VP Sales for strategic accounts
+  - when: 'account.tier == "strategic"'
+    by: [Sales Ops, VP Sales]
+  - by: Sales Ops
 side_effects: Changes account and open-opportunity ownership in the CRM, re-points quota credit, notifies both reps.
 tags: [people]

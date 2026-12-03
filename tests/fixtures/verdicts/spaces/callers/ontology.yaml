@@ -1,0 +1,4 @@
+name: callers
+format: 5
+checked_with: 0.4.0
+description: Reports sent by a function only the reporting agent may call (format 5 spec, A5 and E4).

@@ -8,6 +8,8 @@ inputs:
   account: Account
 checks: []
 approvals:
-  - by: Finance above $5,000; Support Lead below
+  - when: invoice.credit_usd > 5000
+    by: Finance
+  - by: Support Lead
 side_effects: Creates a credit note in the payment provider and applies it to the next invoice.
 tags: [billing, support]

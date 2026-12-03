@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: examples/saas-pricing
 now: "2026-12-02T12:00:00Z"
-space_sha256: a6b639d2b2fb80724560294cd7760d9ecf5b6898ff79f974f159413d3eddda1c
+space_sha256: 5d4379016d918afdcc9f0d571e3ad2807da3f9fbb2275deb0a2423d74293aab4
 checks:
   - pin: saas-pricing/issue_credit/pass
     action: issue_credit
