@@ -1035,9 +1035,7 @@ mod tests {
         "relationship_inline.extra", "relationship_inline.private",
         "relationship_standalone.extra", "relationship_standalone.private",
         "source.extra", "source.private",
-        "sub_area.extra", "sub_area.private",
-        "trust_book.actions", "trust_book.entities", "trust_book.functions", "trust_book.links", "trust_book.sources",
-        "trust_record.accepted_at", "trust_record.accepted_by", "use_spec.private",
+        "sub_area.extra", "sub_area.private", "use_spec.private",
     ];
 
     /// Every key `NOT_READ_YET` names is a line of the format (a key wired and renamed can't stay on

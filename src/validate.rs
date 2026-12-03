@@ -1007,7 +1007,7 @@ pub fn validate(ont: &Ontology) -> Report {
                 }
             }
         }
-        for (k, name) in &ont.graded.all {
+        for (k, name) in ont.graded.every() {
             let st = ont.graded.get(*k, name);
             if let (true, Some(rec)) = (st.changed, &st.record) {
                 // a kind that picks its parent's rows was graded together with that parent's source
@@ -2174,14 +2174,9 @@ fn label(name: &str) -> String {
     crate::review::words::label(name)
 }
 
-/// What a trust.yaml line is about: a binding's subject is its entity.
+/// What a trust.yaml line is about: a binding's subject is its entity (`trust::Kind::subject`).
 fn subject_of(k: crate::trust::Kind, name: &str) -> (&'static str, &str) {
-    match k {
-        crate::trust::Kind::Metric => ("metric", name),
-        crate::trust::Kind::Binding => ("entity", name),
-        crate::trust::Kind::Term => ("term", name),
-        crate::trust::Kind::Guardrail => ("guardrail", name),
-    }
+    k.subject(name)
 }
 
 /// The item an IRI belongs to; the space itself and a domain have none.

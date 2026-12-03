@@ -390,12 +390,15 @@ enum ExamplesCmd {
 
 #[derive(Subcommand)]
 enum TrustCmd {
-    /// Every metric, data binding, glossary word and guardrail, grouped by grade (the default).
+    /// Every metric, data binding, glossary word, guardrail, entity, link, action, function and
+    /// source, grouped by grade (the default).
     List,
     /// Say you stand behind a definition: proposed or changed becomes accepted.
-    /// `--all` vouches for every ungraded one in one change; `--area` accepts one area you read.
+    /// `--all` vouches for every ungraded metric, data binding, word and guardrail in one change;
+    /// `--area` accepts one area you read (the same four kinds).
     Accept {
-        /// A metric, an entity (for its data binding), a glossary word or a guardrail id.
+        /// A metric, an entity (for its data binding; `--kind entity` for the entity itself), a
+        /// glossary word, a guardrail id, a link (`From.name`), an action, a function or a source.
         #[arg(required_unless_present_any = ["all", "area"], conflicts_with_all = ["all", "area"])]
         name: Option<String>,
         #[arg(long, conflicts_with = "area")]
@@ -407,7 +410,9 @@ enum TrustCmd {
         /// With --area: say what it would accept and leave, and write nothing.
         #[arg(long, requires = "area")]
         dry_run: bool,
-        /// metric, binding, word or guardrail, when the name is used by more than one.
+        /// metric, binding, word, guardrail, entity, link, action, function or source, when the
+        /// name is used by more than one. With none, a metric, binding, word or guardrail of that
+        /// name comes first.
         #[arg(long, conflicts_with = "area")]
         kind: Option<String>,
         /// Your name, shown on what you accept.
@@ -424,7 +429,8 @@ enum TrustCmd {
         /// What you compared, e.g. "412 paid orders for 16–22 Nov, the same as Shopify's own report".
         #[arg(long)]
         note: String,
-        /// metric, binding, word or guardrail, when the name is used by more than one.
+        /// metric, binding, guardrail, entity, link, action, function or source, when the name is
+        /// used by more than one.
         #[arg(long)]
         kind: Option<String>,
         /// Your name, shown on what you checked.
@@ -1096,13 +1102,14 @@ fn trust_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root:
     let kind_of = |k: &Option<String>| -> Result<Option<Kind>> {
         match k {
             None => Ok(None),
-            Some(s) => Kind::parse(s).map(Some).ok_or_else(|| anyhow::anyhow!("--kind is metric, binding, word or guardrail, not `{}`", s)),
+            Some(s) => Kind::parse(s).map(Some).ok_or_else(|| anyhow::anyhow!("--kind is metric, binding, word, guardrail, entity, link, action, function or source, not `{}`", s)),
         }
     };
     let (gop, by) = match op {
         TrustCmd::List => {
             if as_json {
-                print_json(&json!({ "file": ont.graded.has_file, "counts": ont.graded.counts(), "items": ont.graded.list() }));
+                // `counts` are the four first kinds', as the summary says them; `by_kind` has every kind's
+                print_json(&json!({ "file": ont.graded.has_file, "counts": ont.graded.counts(), "by_kind": ont.graded.counts_by_kind(), "items": ont.graded.list_every() }));
                 return Ok(());
             }
             if !ont.graded.has_file {
@@ -1123,8 +1130,7 @@ fn trust_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root:
                 let test = |s: &trust::Status| group(s) == i;
                 let rows: Vec<String> = ont
                     .graded
-                    .all
-                    .iter()
+                    .every()
                     .filter(|(k, n)| test(&ont.grade_of(*k, n)))
                     .map(|(k, n)| {
                         let st = ont.grade_of(*k, n);
