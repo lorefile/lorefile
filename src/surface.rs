@@ -1026,16 +1026,16 @@ mod tests {
     /// release candidate (step 15), when `every_key_has_a_reader` is switched on.
     const NOT_READ_YET: &[&str] = &[
         "action.may_be_called_by", "action.private", "action.extra", "approval.when",
-        "area.extra", "area.iri", "area.private", "constraint.extra", "constraint.private", "decision.extra", "decision.private",
-        "entity.extra", "entity.private", "field_set.extra", "field_set.iri", "field_set.private",
-        "function.extra", "function.iri", "function.private", "glossary_term.extra", "glossary_term.private",
-        "metric.extra", "metric.iri", "metric.private", "metric_variant.extra",
-        "ontology.checked_with", "ontology.extra", "ontology.preview",
+        "area.extra", "area.private", "constraint.extra", "constraint.private", "decision.extra", "decision.private",
+        "entity.extra", "entity.private", "field_set.extra", "field_set.private",
+        "function.extra", "function.private", "glossary_term.extra", "glossary_term.private",
+        "metric.extra", "metric.private", "metric_variant.extra",
+        "ontology.extra", "ontology.preview",
         "property.extra", "property.private",
         "relationship_inline.extra", "relationship_inline.private",
         "relationship_standalone.extra", "relationship_standalone.private",
-        "source.extra", "source.iri", "source.private",
-        "sub_area.extra", "sub_area.iri", "sub_area.private",
+        "source.extra", "source.private",
+        "sub_area.extra", "sub_area.private",
         "trust_book.actions", "trust_book.entities", "trust_book.functions", "trust_book.links", "trust_book.sources",
         "trust_record.accepted_at", "trust_record.accepted_by", "use_spec.private",
     ];
