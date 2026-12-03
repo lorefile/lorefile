@@ -5,7 +5,10 @@
 //! schema.org (vendored in tests/fixtures/rdf, CC BY-SA 3.0) imports as
 //! entities with fields, links and descriptions. A SHACL shape becomes a
 //! guardrail that `check` enforces. One IRI on two things is an error, and an
-//! entity's own `iri:` reaches both the RDF and the Ossie export.
+//! entity's own `iri:` reaches both the RDF and the Ossie export. A metric's, a
+//! function's, a source's, an area's, a sub-area's and a field set's own `iri:`
+//! (format 5) names it in the export and comes back from Turtle and Ossie, so a
+//! renamed area keeps its IRI.
 #![cfg(feature = "rdf")]
 
 use serde_json::Value as Json;
@@ -615,4 +618,219 @@ fn grades_travel_as_lorefile_trust_and_prov_and_come_back_only_when_asked() {
     let _ = fs::remove_dir_all(&two);
     let _ = fs::remove_dir_all(&work);
     let _ = fs::remove_dir_all(&space);
+}
+
+// ---------------- format 5, D4: `iri:` on metrics, functions, sources, areas, sub-areas, field sets ----------------
+
+const RDF_TYPE: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
+
+/// A format 5 studio whose area is called `area` (and says `iri: <area_iri>` unless it is empty),
+/// with a metric, a function, a source, a sub-area and a field set that each say their own `iri:`:
+/// a declared prefix, an absolute IRI, the space's own `:local` and a built-in prefix.
+fn studio_space(dir: &Path, area: &str, area_iri: &str) {
+    let own = if area_iri.is_empty() { String::new() } else { format!("    iri: {}\n", area_iri) };
+    let manifest = format!(
+        "name: studio\nformat: 5\nprefixes:\n  studio: https://studio.example/terms#\nareas:\n  - name: {}\n    description: Projects and the people on them.\n{}    areas:\n      - name: Delivery\n        description: Making the work.\n        iri: studio:Delivery\n      - name: Back office\n        description: What clients never see.\n",
+        area, own
+    );
+    let project = format!("entity: Project\ndescription: A job for a client.\narea: {} / Delivery\nincludes: [audit_trail]\nproperties:\n  project_id: {{ type: string, key: true, description: The id. }}\n", area);
+    write(
+        dir,
+        &[
+            ("ontology.yaml", manifest.as_str()),
+            ("types/project.yaml", project.as_str()),
+            ("metrics/money.yaml", "metrics:\n  - metric: budget\n    description: What the studio planned to bill.\n    iri: studio:Budget\n    source: { connection: finance, table: budgets }\n  - metric: spend\n    description: What the studio spent.\n    source: { connection: finance, table: spend }\n"),
+            ("functions/mail.yaml", "functions:\n  - function: email_supplier\n    description: Email a supplier.\n    iri: https://other.example/fn#Email\n    runs: { kind: manual }\n"),
+            ("sources/finance.yaml", "connection: finance\nkind: postgres\ndescription: The finance database.\niri: \":FinanceDb\"\n"),
+            ("fields/audit.yaml", "field_set: audit_trail\ndescription: Who last touched a row.\niri: schema:Audit\nproperties:\n  touched_by: { type: string, description: Who last changed it. }\n"),
+        ],
+    );
+}
+
+/// `<s> rdf:type <class> .` is in the N-Triples.
+fn typed(nt: &str, subject: &str, class: &str) -> bool {
+    let want = format!("<{}> {} <{}> .", subject, RDF_TYPE, class);
+    nt.lines().any(|l| l == want)
+}
+
+#[test]
+fn an_area_renamed_with_its_own_iri_keeps_it_through_turtle() {
+    let d = scratch("area-iri");
+    let work = scratch("area-iri-rt");
+    studio_space(&d, "Work", "studio:Work");
+    assert!(stdout(&["export", "--rdf"], &d).contains("studio:Work a skos:ConceptScheme ;\n    rdfs:label \"Work\""));
+    // renamed: the name changes, the IRI does not
+    let _ = fs::remove_dir_all(&d);
+    studio_space(&d, "Studio work", "studio:Work");
+    let ttl = work.join("renamed.ttl");
+    export(&d, &ttl);
+    let turtle = fs::read_to_string(&ttl).unwrap();
+    assert!(turtle.contains("studio:Work a skos:ConceptScheme ;\n    rdfs:label \"Studio work\""), "{}", turtle);
+    assert!(turtle.contains("dcterms:isPartOf studio:Work") && turtle.contains("skos:inScheme studio:Work"), "the sub-area and the entity point at it: {}", turtle);
+    assert!(!turtle.contains("domain.studio-work a"), "{}", turtle);
+    // into a new folder: the area says its `iri:` again, and its IRI is the declared one
+    let imp = work.join("imp");
+    ok(import(&ttl, &imp, &[]), "import of the renamed area");
+    let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
+    assert!(manifest.contains("  - name: Studio work\n    iri: studio:Work\n"), "{}", manifest);
+    let nt = work.join("imp.nt");
+    export(&imp, &nt);
+    assert!(typed(&fs::read_to_string(&nt).unwrap(), "https://studio.example/terms#Work", "http://www.w3.org/2004/02/skos/core#ConceptScheme"));
+    let again = work.join("again.ttl");
+    export(&imp, &again);
+    assert_eq!(turtle, fs::read_to_string(&again).unwrap(), "exporting the imported space gave different Turtle");
+    // without `iri:`, the derived IRI follows the name
+    let _ = fs::remove_dir_all(&d);
+    studio_space(&d, "Studio work", "");
+    let t = stdout(&["export", "--rdf"], &d);
+    assert!(t.contains(":domain.studio-work a skos:ConceptScheme") && !t.contains("studio:Work"), "{}", t);
+    let _ = fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn metrics_functions_sources_sub_areas_and_field_sets_keep_their_own_iri_through_turtle() {
+    let d = scratch("rest-iri");
+    let work = scratch("rest-iri-rt");
+    studio_space(&d, "Work", "");
+    let ns = "https://lorefile.dev/ns/studio#";
+    let lf = "https://lorefile.dev/vocab#";
+    let skos = "http://www.w3.org/2004/02/skos/core#";
+    let nt_file = work.join("space.nt");
+    export(&d, &nt_file);
+    let nt = fs::read_to_string(&nt_file).unwrap();
+    let own = [
+        ("https://studio.example/terms#Budget", format!("{}Metric", lf)),
+        ("https://other.example/fn#Email", format!("{}Function", lf)),
+        ("https://lorefile.dev/ns/studio#FinanceDb", format!("{}Source", lf)),
+        ("https://studio.example/terms#Delivery", format!("{}Collection", skos)),
+        ("https://schema.org/Audit", format!("{}FieldSet", lf)),
+    ];
+    for (iri, class) in &own {
+        assert!(typed(&nt, iri, class), "<{}> a <{}> is in the export:\n{}", iri, class, nt);
+    }
+    // what says no `iri:` keeps its derived IRI; what says one is not named by its derived IRI
+    assert!(typed(&nt, &format!("{}spend", ns), &format!("{}Metric", lf)));
+    assert!(typed(&nt, &format!("{}domain.work.back-office", ns), &format!("{}Collection", skos)));
+    for derived in ["budget", "email_supplier", "source.finance", "domain.work.delivery", "fieldset.audit_trail"] {
+        assert!(!nt.contains(&format!("<{}{}>", ns, derived)), "{} is not named by its derived IRI:\n{}", derived, nt);
+    }
+    // a sub-area is part of its area and holds its entities
+    assert!(nt.contains(&format!("<https://studio.example/terms#Delivery> <http://purl.org/dc/terms/isPartOf> <{}domain.work> .", ns)), "{}", nt);
+    assert!(nt.contains(&format!("<https://studio.example/terms#Delivery> <{}member> <{}Project> .", skos, ns)), "{}", nt);
+
+    // and they come back from Turtle, written as compactly as the space's prefixes allow
+    let ttl = work.join("space.ttl");
+    export(&d, &ttl);
+    let turtle = fs::read_to_string(&ttl).unwrap();
+    let imp = work.join("imp");
+    ok(import(&ttl, &imp, &[]), "import of the studio");
+    for (file, line) in [
+        ("metrics/money.yaml", "iri: studio:Budget"),
+        ("functions/mail.yaml", "iri: https://other.example/fn#Email"),
+        ("sources/finance.yaml", "iri: \":FinanceDb\""),
+        ("fields/audit.yaml", "iri: schema:Audit"),
+        ("ontology.yaml", "iri: studio:Delivery"),
+    ] {
+        let text = fs::read_to_string(imp.join(file)).unwrap();
+        assert!(text.contains(line), "{} says `{}`:\n{}", file, line, text);
+    }
+    let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
+    assert_eq!(manifest.matches("iri:").count(), 1, "only the sub-area that said one: {}", manifest);
+    assert_eq!(fs::read_to_string(imp.join("metrics/money.yaml")).unwrap().matches("iri:").count(), 1, "spend says none");
+    let again = work.join("again.ttl");
+    export(&imp, &again);
+    assert_eq!(turtle, fs::read_to_string(&again).unwrap(), "exporting the imported space gave different Turtle");
+
+    // an undeclared prefix (E017 once the compiler reads these) leaves the derived IRI in the export
+    write(&d, &[("metrics/money.yaml", "metrics:\n  - metric: budget\n    description: What the studio planned to bill.\n    iri: nope:Budget\n    source: { connection: finance, table: budgets }\n")]);
+    let nt_file = work.join("nope.nt");
+    export(&d, &nt_file);
+    let nt = fs::read_to_string(&nt_file).unwrap();
+    assert!(typed(&nt, &format!("{}budget", ns), &format!("{}Metric", lf)) && !nt.contains("nope"), "{}", nt);
+    let _ = fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// Every definition a space has, by kind and name (areas and sub-areas too), read from its Ossie
+/// export, which lists them all.
+fn definitions(space: &Path) -> Vec<String> {
+    let b = json(&["export", "--ossie"], space);
+    let mut out: Vec<String> = b["ontology"]["ontology"].as_array().unwrap().iter().map(|c| format!("concept {}", c["concept"].as_str().unwrap())).collect();
+    let ext = b["semantic_model"]["nonportable_extensions"].as_array().unwrap().iter().find(|e| e["vendor_name"] == "lorefile").cloned().unwrap();
+    for (list, key) in [("constraints", "id"), ("actions", "action"), ("functions", "function"), ("sources", "connection"), ("field_sets", "field_set"), ("glossary", "term")] {
+        for x in ext["data"][list].as_array().into_iter().flatten() {
+            out.push(format!("{} {}", list, x[key].as_str().unwrap_or("?")));
+        }
+    }
+    out.extend(ext["data"]["metric_order"].as_array().into_iter().flatten().map(|m| format!("metric {}", m.as_str().unwrap())));
+    for a in ext["data"]["manifest"]["areas"].as_array().into_iter().flatten() {
+        let area = a["name"].as_str().unwrap_or("?");
+        out.push(format!("area {}", area));
+        for s in a["areas"].as_array().into_iter().flatten() {
+            out.push(format!("area {} / {}", area, s["name"].as_str().unwrap_or("?")));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn the_format5_fixture_keeps_its_definitions_and_its_own_iris_through_turtle_and_ossie() {
+    let space = root().join("tests/fixtures/format5-everything");
+    let before = definitions(&space);
+    assert!(before.len() > 40 && before.contains(&"area Work / Delivery".to_string()), "{:?}", before);
+    let work = scratch("f5-iris");
+    let ttl = work.join("space.ttl");
+    export(&space, &ttl);
+    let from_rdf = work.join("from-rdf");
+    ok(import(&ttl, &from_rdf, &["--keep-grades"]), "import --from-rdf of the fixture");
+    let out = work.join("ossie");
+    ok(bin().args(["export", "--ossie", "--no-examples", "--dir"]).arg(&space).arg("--out").arg(&out).output().unwrap(), "export --ossie");
+    let from_ossie = work.join("from-ossie");
+    let sm = out.join("format5-everything.semantic_model.yaml");
+    let onto = out.join("format5-everything.ontology.yaml");
+    let mapping = out.join("format5-everything.mapping.yaml");
+    ok(
+        bin().args(["import", "--from-ossie"]).arg(&sm).arg("--ontology").arg(&onto).arg("--mapping").arg(&mapping).arg("--into").arg(&from_ossie).output().unwrap(),
+        "import --from-ossie of the fixture",
+    );
+    let studio = "https://studio.example/terms#";
+    let lf = "https://lorefile.dev/vocab#";
+    let skos = "http://www.w3.org/2004/02/skos/core#";
+    let own = [
+        ("Work", format!("{}ConceptScheme", skos)),
+        ("Delivery", format!("{}Collection", skos)),
+        ("Budget", format!("{}Metric", lf)),
+        ("EmailSupplier", format!("{}Function", lf)),
+        ("FinanceDb", format!("{}Source", lf)),
+        ("AuditTrail", format!("{}FieldSet", lf)),
+    ];
+    let nt = work.join("fixture.nt");
+    export(&space, &nt);
+    let nt = fs::read_to_string(&nt).unwrap();
+    for (local, class) in &own {
+        assert!(typed(&nt, &format!("{}{}", studio, local), class), "the fixture's export names {} by its own IRI", local);
+    }
+    for (how, imp) in [("Turtle", &from_rdf), ("Ossie", &from_ossie)] {
+        assert_eq!(definitions(imp), before, "a {} round trip changed the definitions", how);
+        for (file, line) in [
+            ("ontology.yaml", "iri: studio:Work"),
+            ("ontology.yaml", "iri: studio:Delivery"),
+            ("metrics/format5.yaml", "iri: studio:Budget"),
+            ("functions/format5.yaml", "iri: studio:EmailSupplier"),
+            ("sources/format5.yaml", "iri: studio:FinanceDb"),
+            ("fields/format5.yaml", "iri: studio:AuditTrail"),
+        ] {
+            let text = fs::read_to_string(imp.join(file)).unwrap_or_default();
+            assert!(text.contains(line), "after a {} round trip {} says `{}`:\n{}", how, file, line, text);
+        }
+        let back = work.join(format!("back-{}.nt", how));
+        export(imp, &back);
+        let back = fs::read_to_string(&back).unwrap();
+        for (local, class) in &own {
+            assert!(typed(&back, &format!("{}{}", studio, local), class), "after a {} round trip {} keeps its own IRI", how, local);
+        }
+    }
+    let _ = fs::remove_dir_all(&work);
 }

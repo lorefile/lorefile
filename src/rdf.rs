@@ -8,9 +8,14 @@
 //! datatype, required, allowed values, at most one) and carries every guardrail
 //! as a `sh:NodeShape` with its severity and message, with native constraints
 //! when the CEL rule is simple and the rule itself always as `lorefile:cel`.
-//! What the standards have no home for (actions, functions, metrics, sources,
-//! owners, data bindings) uses a small `lorefile:` vocabulary, so the graph is
-//! valid RDF that other tools can store, and Lorefile reads back losslessly.
+//! Each area is a `skos:ConceptScheme`, each sub-area a `skos:Collection` of its
+//! entities that is `dcterms:isPartOf` its area. What the standards have no home
+//! for (actions, functions, metrics, sources, field sets, owners, data bindings)
+//! uses a small `lorefile:` vocabulary, so the graph is valid RDF that other
+//! tools can store, and Lorefile reads back losslessly. Everything is named by
+//! its IRI, its own `iri:` when it says one (format 5: metrics, functions,
+//! sources, areas, sub-areas and field sets too), and an import gives `iri:`
+//! back to whatever the graph names other than by its derived IRI.
 //!
 //! `import` reads Turtle, N-Triples, RDF/XML or JSON-LD. A graph Lorefile wrote
 //! comes back exactly (its nodes carry `lorefile:file`). Anything else is
@@ -450,8 +455,29 @@ fn definition<T: serde::Serialize>(v: &T) -> Json {
     j
 }
 
+/// Puts `iri` back into a definition `definition` wrote without it: right after its name.
+fn with_iri(def: &mut Json, name_key: &str, iri: &str) {
+    let mut m = Map::new();
+    for (k, val) in def.as_object().cloned().unwrap_or_default() {
+        if k == "iri" {
+            continue;
+        }
+        let is_name = k == name_key;
+        m.insert(k, val);
+        if is_name {
+            m.insert("iri".into(), json!(iri));
+        }
+    }
+    if !m.contains_key("iri") {
+        m.insert("iri".into(), json!(iri));
+    }
+    *def = Json::Object(m);
+}
+
 pub fn export(ont: &Ontology) -> Graph {
     let ns = ont.iris.namespace.clone();
+    // with the `iri:` a metric, function, source, area, sub-area or field set says (format 5, D4)
+    let iris = iri::of(ont);
     let mut notes = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
     let rdf_type = v(RDF, "type");
@@ -479,7 +505,8 @@ pub fn export(ont: &Ontology) -> Graph {
     // ---- domains: one SKOS concept scheme each
     let domain_names: HashSet<&str> = ont.manifest.domains.iter().map(|d| d.name.as_str()).collect();
     for (i, d) in ont.manifest.domains.iter().enumerate() {
-        let mut b = Block::new(Some(ont.iri_domain(&d.name)));
+        let area_iri = iris.get(&Key::Domain(d.name.clone()));
+        let mut b = Block::new(Some(area_iri.clone()));
         b.add(rdf_type.clone(), iri_o(&v(SKOS, "ConceptScheme")));
         b.add(v(RDFS, "label"), lit(&d.name));
         b.text(v(RDFS, "comment"), &d.description);
@@ -490,9 +517,11 @@ pub fn export(ont: &Ontology) -> Graph {
         if let Some(c) = &d.color {
             b.add(v(LF, "color"), lit(c));
         }
-        // its sub-areas (format 3), as written, each with its own owner and reviewer
+        // its sub-areas (format 3), as written, each with its own owner and reviewer; each IRI is
+        // its node's (format 5), so the JSON goes without `iri`
         if !d.areas.is_empty() {
-            b.add(v(LF, "areas"), json_lit(&to_json(&d.areas)));
+            let subs: Vec<Json> = d.areas.iter().map(definition).collect();
+            b.add(v(LF, "areas"), json_lit(&Json::Array(subs)));
         }
         // who answers for the area and who reads it (format 3): names, as a source's owner is
         for (k, val) in [("owner", &d.owner), ("reviewer", &d.reviewer)] {
@@ -501,12 +530,24 @@ pub fn export(ont: &Ontology) -> Graph {
             }
         }
         blocks.push(b);
+        // each sub-area a SKOS collection of its entities, part of its area
+        for s in &d.areas {
+            let path = crate::ontology::area_path(&d.name, &s.name);
+            let mut sb = Block::new(Some(iris.get(&iri::sub_area_key(&d.name, &s.name))));
+            sb.add(rdf_type.clone(), iri_o(&v(SKOS, "Collection")));
+            sb.add(v(RDFS, "label"), lit(&s.name));
+            sb.add(v(DCTERMS, "isPartOf"), iri_o(&area_iri));
+            for t in ont.types.keys().filter(|t| ont.domain_of(t).as_deref() == Some(path.as_str())) {
+                sb.add(v(SKOS, "member"), iri_o(&ont.iri_type(t)));
+            }
+            blocks.push(sb);
+        }
     }
 
     // ---- field sets (format 3): each entity's shape lists the set's fields as its own, marked
     // lorefile:fieldSet; the sets themselves are here, so Lorefile reads `includes:` back
     for (i, fs) in ont.field_sets.values().enumerate() {
-        let mut b = Block::new(Some(format!("{}fieldset.{}", ns, iri::local(&fs.name))));
+        let mut b = Block::new(Some(iris.field_set(&fs.name)));
         b.add(rdf_type.clone(), iri_o(&v(LF, "FieldSet")));
         b.add(v(RDFS, "label"), lit(&fs.name));
         b.text(v(RDFS, "comment"), &fs.description);
@@ -569,7 +610,7 @@ pub fn export(ont: &Ontology) -> Graph {
             b.text(v(RDFS, "comment"), &t.description);
             // a sub-area's entity is in its area's scheme (`Airside / Stands` is in Airside)
             if let Some(d) = ont.domain_of(&t.name).map(|d| if domain_names.contains(d.as_str()) { d } else { crate::ontology::area_top(&d).to_string() }).filter(|d| domain_names.contains(d.as_str())) {
-                b.add(v(SKOS, "inScheme"), iri_o(&ont.iri_domain(&d)));
+                b.add(v(SKOS, "inScheme"), iri_o(&iris.get(&Key::Domain(d))));
             }
             // a kind that follows its parent's area says none of its own
             if let Some(d) = t.domain.as_ref().filter(|_| !t.domain_follows) {
@@ -854,7 +895,7 @@ pub fn export(ont: &Ontology) -> Graph {
         blocks.push(b);
     }
     for (i, m) in ont.metrics.values().enumerate() {
-        let mut b = Block::new(Some(ont.iri_metric(&m.name)));
+        let mut b = Block::new(Some(iris.get(&Key::Metric(m.name.clone()))));
         b.add(rdf_type.clone(), iri_o(&v(LF, "Metric")));
         b.add(v(RDFS, "label"), lit(&m.name));
         b.text(v(RDFS, "comment"), &m.description);
@@ -864,7 +905,7 @@ pub fn export(ont: &Ontology) -> Graph {
         blocks.push(b);
     }
     for (i, f) in ont.functions.values().enumerate() {
-        let mut b = Block::new(Some(ont.iri_function(&f.name)));
+        let mut b = Block::new(Some(iris.get(&Key::Function(f.name.clone()))));
         b.add(rdf_type.clone(), iri_o(&v(LF, "Function")));
         b.add(v(RDFS, "label"), lit(&f.name));
         b.text(v(RDFS, "comment"), &f.description);
@@ -874,7 +915,7 @@ pub fn export(ont: &Ontology) -> Graph {
         blocks.push(b);
     }
     for (i, s) in ont.sources.values().enumerate() {
-        let mut b = Block::new(Some(ont.iri_source(&s.connection)));
+        let mut b = Block::new(Some(iris.get(&Key::Source(s.connection.clone()))));
         b.add(rdf_type.clone(), iri_o(&v(LF, "Source")));
         b.add(v(RDFS, "label"), lit(&s.connection));
         b.text(v(RDFS, "comment"), &s.description);
@@ -906,7 +947,7 @@ pub fn export(ont: &Ontology) -> Graph {
         for k in TK::ALL {
             for (name, rec) in crate::trust::entries(book, k) {
                 let thing = match k {
-                    TK::Metric if ont.metrics.contains_key(name) => Some(ont.iri_metric(name)),
+                    TK::Metric if ont.metrics.contains_key(name) => Some(iris.get(&Key::Metric(name.to_string()))),
                     TK::Binding if ont.types.get(name).map(|t| t.source.is_some()).unwrap_or(false) => Some(ont.iri_type(name)),
                     TK::Term => ont.glossary.iter().position(|g| &g.term == name).map(|i| ont.iri_term(i)),
                     TK::Guardrail if ont.constraints.contains_key(name) => Some(ont.iri_guardrail(name)),
@@ -958,7 +999,7 @@ pub fn export(ont: &Ontology) -> Graph {
                 }
                 r.add(v(PROV, "used"), iri_o(&thing));
                 if let Some(a) = rec.against.as_deref().filter(|a| ont.sources.contains_key(*a)) {
-                    r.add(v(PROV, "used"), iri_o(&ont.iri_source(a)));
+                    r.add(v(PROV, "used"), iri_o(&iris.get(&Key::Source(a.to_string()))));
                 }
                 if let Some(n) = &rec.note {
                     r.text(v(RDFS, "comment"), n);
@@ -2674,17 +2715,17 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
                     }
                 }
                 let name = def[name_key].as_str().unwrap_or("").to_string();
-                if let (Id::N(i), FileKind::Actions) = (&s, kind) {
-                    if *i != iri::derive(&ns, &Key::Action(name.clone()), &[]) {
-                        // keep `action` first, then `iri`
-                        let mut m = Map::new();
-                        for (k, val) in def.as_object().cloned().unwrap_or_default() {
-                            m.insert(k.clone(), val);
-                            if k == "action" {
-                                m.insert("iri".into(), json!(i));
-                            }
-                        }
-                        def = Json::Object(m);
+                // an IRI other than the derived one is the thing's own `iri:` (a metric's, a
+                // function's and a source's from format 5 on, D4)
+                let key = match kind {
+                    FileKind::Actions => Key::Action(name.clone()),
+                    FileKind::Metrics => Key::Metric(name.clone()),
+                    FileKind::Functions => Key::Function(name.clone()),
+                    _ => Key::Source(name.clone()),
+                };
+                if let Id::N(i) = &s {
+                    if *i != iri::derive(&ns, &key, &[]) {
+                        with_iri(&mut def, name_key, i);
                     }
                 }
                 vocab.push((kind, def, g.text(&s, &v(LF, "file")), g.int(&s, &v(LF, "order")).unwrap_or(1_000_000)));
@@ -2752,6 +2793,66 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
         ));
     }
 
+    // ---- areas, for a new space: each a concept scheme, its sub-areas in it as written; an area's
+    // or a sub-area's node named other than its derived IRI is its own `iri:` (format 5, D4)
+    let mut domains: Vec<(i64, Json)> = Vec::new();
+    if ours_graph && target.existing.is_none() {
+        let collections = g.of_type(&v(SKOS, "Collection"));
+        for d in g.of_type(&v(SKOS, "ConceptScheme")) {
+            let Some(name) = g.text(&d, &rdfs_label) else { continue };
+            let types: Vec<String> = g.all(&d, &v(LF, "types")).first().map(|h| g.list(h)).unwrap_or_default().iter().filter_map(|t| if let Term::NamedNode(n) = t { Some(name_of_class(n.as_str())) } else { None }).collect();
+            let mut dj = json!({ "name": name, "description": g.text(&d, &rdfs_comment).unwrap_or_default(), "entities": types });
+            if let Some(c) = g.text(&d, &v(LF, "color")) {
+                dj["color"] = json!(c);
+            }
+            if let Some(mut a) = g.json(&d, &v(LF, "areas")) {
+                if let Id::N(area_iri) = &d {
+                    for sub in a.as_array_mut().into_iter().flatten().filter(|x| x.is_object() && x.get("iri").is_none()) {
+                        let sub_name = sub["name"].as_str().unwrap_or("").to_string();
+                        let node = collections.iter().find(|c| g.text(c, &rdfs_label).as_deref() == Some(sub_name.as_str()) && g.iris(c, &v(DCTERMS, "isPartOf")).contains(area_iri));
+                        if let Some(Id::N(i)) = node {
+                            if *i != iri::derive(&ns, &iri::sub_area_key(&name, &sub_name), &[]) {
+                                with_iri(sub, "name", i);
+                            }
+                        }
+                    }
+                }
+                dj["areas"] = a;
+            }
+            for k in ["owner", "reviewer"] {
+                if let Some(n) = g.text(&d, &v(LF, k)) {
+                    dj[k] = json!(n);
+                }
+            }
+            if let Id::N(i) = &d {
+                if *i != iri::derive(&ns, &Key::Domain(name.clone()), &[]) {
+                    with_iri(&mut dj, "name", i);
+                }
+            }
+            domains.push((g.int(&d, &v(LF, "order")).unwrap_or(0), dj));
+        }
+    }
+    domains.sort_by_key(|d| d.0);
+
+    // ---- field sets (format 3), with their own `iri:` as the rest (format 5)
+    let mut field_sets: Vec<(Json, Option<String>, i64)> = Vec::new();
+    if ours_graph && opts.only.is_empty() {
+        for s in g.of_type(&v(LF, "FieldSet")) {
+            if let Some(mut def) = g.json(&s, &v(LF, "definition")).filter(|d| d.is_object()) {
+                if older_graph {
+                    crate::migrate::up_json("field_set", &mut def);
+                }
+                if let Id::N(i) = &s {
+                    if *i != iri::derive_field_set(&ns, def["field_set"].as_str().unwrap_or("")) {
+                        with_iri(&mut def, "field_set", i);
+                    }
+                }
+                field_sets.push((def, g.text(&s, &v(LF, "file")), g.int(&s, &v(LF, "order")).unwrap_or(1_000_000)));
+            }
+        }
+    }
+    field_sets.sort_by_key(|f| f.2);
+
     // ---- IRIs written compactly, with the prefixes they need
     let mut used_extra: BTreeSet<String> = BTreeSet::new();
     let mut compact = |full: &str| -> String {
@@ -2798,23 +2899,20 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
     for (_, def, _, _) in vocab.iter_mut() {
         fix(def);
     }
+    for (def, _, _) in field_sets.iter_mut() {
+        fix(def);
+    }
+    for (_, dj) in domains.iter_mut() {
+        fix(dj);
+        for sub in dj.get_mut("areas").and_then(|a| a.as_array_mut()).into_iter().flatten() {
+            fix(sub);
+        }
+    }
     for p in &used_extra {
         manifest_prefixes.insert(p.clone(), extra_prefixes[p].clone());
     }
 
-    // ---- field sets (format 3): read back, and each entity keeps only what it says itself
-    let mut field_sets: Vec<(Json, Option<String>, i64)> = Vec::new();
-    if ours_graph && opts.only.is_empty() {
-        for s in g.of_type(&v(LF, "FieldSet")) {
-            if let Some(mut def) = g.json(&s, &v(LF, "definition")).filter(|d| d.is_object()) {
-                if older_graph {
-                    crate::migrate::up_json("field_set", &mut def);
-                }
-                field_sets.push((def, g.text(&s, &v(LF, "file")), g.int(&s, &v(LF, "order")).unwrap_or(1_000_000)));
-            }
-        }
-    }
-    field_sets.sort_by_key(|f| f.2);
+    // ---- field sets: each entity keeps only what it says itself
     {
         let defs: Vec<Json> = field_sets.iter().map(|f| f.0.clone()).collect();
         for e in entities.values_mut() {
@@ -2831,27 +2929,6 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             m["version"] = json!(g.text(o, &v(OWL, "versionInfo")).unwrap_or_default());
             m["description"] = json!(g.text(o, &rdfs_comment).or_else(|| g.text(o, &v(DCTERMS, "description"))).map(|d| if ours_graph { d } else { clean_text(&d) }).unwrap_or_default());
         }
-        let mut domains: Vec<(i64, Json)> = Vec::new();
-        if ours_graph {
-            for d in g.of_type(&v(SKOS, "ConceptScheme")) {
-                let Some(name) = g.text(&d, &rdfs_label) else { continue };
-                let types: Vec<String> = g.all(&d, &v(LF, "types")).first().map(|h| g.list(h)).unwrap_or_default().iter().filter_map(|t| if let Term::NamedNode(n) = t { Some(name_of_class(n.as_str())) } else { None }).collect();
-                let mut dj = json!({ "name": name, "description": g.text(&d, &rdfs_comment).unwrap_or_default(), "entities": types });
-                if let Some(c) = g.text(&d, &v(LF, "color")) {
-                    dj["color"] = json!(c);
-                }
-                if let Some(a) = g.json(&d, &v(LF, "areas")) {
-                    dj["areas"] = a;
-                }
-                for k in ["owner", "reviewer"] {
-                    if let Some(n) = g.text(&d, &v(LF, k)) {
-                        dj[k] = json!(n);
-                    }
-                }
-                domains.push((g.int(&d, &v(LF, "order")).unwrap_or(0), dj));
-            }
-        }
-        domains.sort_by_key(|d| d.0);
         m["areas"] = json!(domains.into_iter().map(|d| d.1).collect::<Vec<_>>());
         if let Some(n) = &declare_ns {
             m["namespace"] = json!(n);

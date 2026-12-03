@@ -1,11 +1,14 @@
 //! IRIs: a standard identity for every entity, field, link, glossary term,
-//! guardrail and action, so the same thing can be named in Lorefile, in Apache
-//! Ossie and in OWL, SKOS and SHACL.
+//! guardrail, action, metric, function, source, area, sub-area and field set, so
+//! the same thing can be named in Lorefile, in Apache Ossie and in OWL, SKOS and
+//! SHACL.
 //!
 //! A space's `ontology.yaml` may set `namespace:` (default
 //! `https://lorefile.dev/ns/<space>#`) and `prefixes:`. Each object may set
-//! `iri:`, absolute or `prefix:local` (`:local` is the space's own namespace).
-//! Without one, the IRI is derived from the namespace and the name:
+//! `iri:`, absolute or `prefix:local` (`:local` is the space's own namespace):
+//! metrics, functions, sources, areas, sub-areas and field sets from format 5 on
+//! (D4), where the key means what it means on the rest. Without one, the IRI is
+//! derived from the namespace and the name, so it follows a rename:
 //!
 //! | thing     | derived IRI                     |
 //! |-----------|---------------------------------|
@@ -17,14 +20,20 @@
 //! | term      | `<ns>term.basket`               |
 //! | metric, function | `<ns>success`            |
 //! | source    | `<ns>source.shop_files`         |
-//! | domain    | `<ns>domain.orders`             |
+//! | area      | `<ns>domain.orders`             |
+//! | sub-area  | `<ns>domain.orders.returns`     |
+//! | field set | `<ns>fieldset.audit`            |
 //!
-//! The compiler resolves them all (`Ontology::iris`), and the validator turns
-//! the problems found here into E016 (one IRI, two things) and E017 (an IRI
-//! that does not resolve).
+//! The compiler resolves them all (`Ontology::iris`; the six format 5 kinds'
+//! own `iri:` through `Iris::put_the_rest`), and the validator turns the
+//! problems found here into E016 (one IRI, two things) and E017 (an IRI that
+//! does not resolve). A sub-area is keyed by its path, as an entity's `area:`
+//! names it: `Key::Domain("Orders / Returns")`.
 
-use crate::schema::Manifest;
+use crate::ontology::Ontology;
+use crate::schema::{Manifest, AREA_SEP};
 use indexmap::IndexMap;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// Prefixes every space knows without declaring them (`prefixes:` may override).
@@ -59,6 +68,7 @@ pub enum Key {
     Metric(String),
     Function(String),
     Source(String),
+    /// An area by its name, or a sub-area by its path (`Orders / Returns`).
     Domain(String),
 }
 
@@ -76,7 +86,8 @@ impl Key {
             Key::Metric(n) => format!("metric `{}`", n),
             Key::Function(n) => format!("function `{}`", n),
             Key::Source(n) => format!("source `{}`", n),
-            Key::Domain(n) => format!("domain `{}`", n),
+            Key::Domain(n) if n.contains(AREA_SEP) => format!("sub-area `{}`", n),
+            Key::Domain(n) => format!("area `{}`", n),
         }
     }
 }
@@ -95,6 +106,11 @@ pub struct Iris {
     pub declared: HashMap<Key, String>,
     /// (file, message) for values that do not resolve: E017.
     pub problems: Vec<(String, String)>,
+    /// Each field set's IRI by name, declared or derived (format 5). A field set has no `Key`
+    /// yet, so it is not in `map`, and `clashes` doesn't see it.
+    pub field_sets: HashMap<String, String>,
+    /// Whether `put_the_rest` has run on these.
+    pub the_rest: bool,
 }
 
 impl Iris {
@@ -118,6 +134,11 @@ impl Iris {
     /// The `owl:Ontology` IRI: the namespace without its trailing `#` or `/`.
     pub fn ontology_iri(&self) -> String {
         self.get(&Key::Space)
+    }
+
+    /// A field set's IRI: its own `iri:`, else derived.
+    pub fn field_set(&self, name: &str) -> String {
+        self.field_sets.get(name).cloned().unwrap_or_else(|| derive_field_set(&self.namespace, name))
     }
 }
 
@@ -167,8 +188,22 @@ pub fn derive(ns: &str, key: &Key, terms: &[String]) -> String {
         Key::Field(t, f) | Key::Link(t, f) => format!("{}{}.{}", ns, local(t), local(f)),
         Key::Term(i) => format!("{}term.{}", ns, local(terms.get(*i).map(String::as_str).unwrap_or("term"))),
         Key::Source(n) => format!("{}source.{}", ns, local(n)),
-        Key::Domain(n) => format!("{}domain.{}", ns, slug(n)),
+        // a slug never holds a `.`, so a sub-area's never meets an area's
+        Key::Domain(n) => match n.split_once(AREA_SEP) {
+            Some((area, sub)) => format!("{}domain.{}.{}", ns, slug(area), slug(sub)),
+            None => format!("{}domain.{}", ns, slug(n)),
+        },
     }
+}
+
+/// The IRI a field set gets without `iri:`.
+pub fn derive_field_set(ns: &str, name: &str) -> String {
+    format!("{}fieldset.{}", ns, local(name))
+}
+
+/// A sub-area's key: its path, as an entity's `area:` writes it.
+pub fn sub_area_key(area: &str, sub: &str) -> Key {
+    Key::Domain(crate::ontology::area_path(area, sub))
 }
 
 /// A scheme, then nothing an IRI may not contain. Strict enough that every
@@ -315,6 +350,57 @@ impl Iris {
         };
         self.map.insert(key, iri);
     }
+
+    /// Format 5 (D4): metrics, functions, sources, areas, sub-areas and field sets may say `iri:`,
+    /// which wins over the derived IRI with the same checks as on the rest (one that does not
+    /// resolve is E017; one shared with another thing is E016). The compiler's `resolve_iris` is
+    /// to call this last; until it does, `of` adds them to a copy. A second run changes nothing.
+    pub fn put_the_rest(&mut self, ont: &Ontology) {
+        if self.the_rest {
+            return;
+        }
+        self.the_rest = true;
+        let man = "ontology.yaml";
+        for d in &ont.manifest.domains {
+            self.put(Key::Domain(d.name.clone()), d.iri.as_deref(), man, &[]);
+            for s in &d.areas {
+                self.put(sub_area_key(&d.name, &s.name), s.iri.as_deref(), man, &[]);
+            }
+        }
+        for m in ont.metrics.values() {
+            self.put(Key::Metric(m.name.clone()), m.iri.as_deref(), &m.file, &[]);
+        }
+        for f in ont.functions.values() {
+            self.put(Key::Function(f.name.clone()), f.iri.as_deref(), &f.file, &[]);
+        }
+        for s in ont.sources.values() {
+            self.put(Key::Source(s.connection.clone()), s.iri.as_deref(), &s.file, &[]);
+        }
+        for fs in ont.field_sets.values() {
+            let derived = derive_field_set(&self.namespace, &fs.name);
+            let iri = match fs.iri.as_deref().map(|v| expand(v, &self.namespace, &self.prefixes)) {
+                None => derived,
+                Some(Ok(full)) => full,
+                Some(Err(e)) => {
+                    self.problems.push((fs.file.clone(), format!("field set `{}`: {}", fs.name, e)));
+                    derived
+                }
+            };
+            self.field_sets.insert(fs.name.clone(), iri);
+        }
+    }
+}
+
+/// Every IRI of a compiled space with the six format 5 kinds' own `iri:` in (D4): `ont.iris` once
+/// the compiler has put them there, else a copy with them added. Both exports read this.
+pub fn of(ont: &Ontology) -> Cow<'_, Iris> {
+    if ont.iris.the_rest {
+        Cow::Borrowed(&ont.iris)
+    } else {
+        let mut iris = ont.iris.clone();
+        iris.put_the_rest(ont);
+        Cow::Owned(iris)
+    }
 }
 
 /// One IRI used by two things: E016 when either was written with `iri:`, a
@@ -387,5 +473,113 @@ mod tests {
         let iris = base(&m);
         assert_eq!(iris.problems.len(), 1);
         assert_eq!(iris.namespace, "https://lorefile.dev/ns/x#");
+    }
+
+    /// A format 5 space whose six kinds may say `iri:`: `area` and `sub` are the area's and the
+    /// sub-area's lines, `metric` … `set` each kind's.
+    fn studio(area: &str, sub: &str, metric: &str, function: &str, source: &str, set: &str) -> crate::ontology::Ontology {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("lorefile-iri-{}-{}", std::process::id(), n));
+        let _ = std::fs::remove_dir_all(&d);
+        let files = [
+            ("ontology.yaml", format!("name: studio\nformat: 5\nprefixes:\n  studio: https://studio.example/terms#\nareas:\n  - name: {}\n    description: Projects.\n{}    areas:\n      - name: Delivery\n{}      - name: Back office\n", area.lines().next().unwrap_or("Work"), area.lines().skip(1).map(|l| format!("    {}\n", l)).collect::<String>(), sub.lines().map(|l| format!("        {}\n", l)).collect::<String>())),
+            ("types/project.yaml", format!("entity: Project\ndescription: A job.\narea: {} / Delivery\nproperties:\n  project_id: {{ type: string, key: true, description: The id. }}\n", area.lines().next().unwrap_or("Work"))),
+            ("metrics/m.yaml", format!("metrics:\n  - metric: budget\n    description: The plan.\n{}    source: {{ connection: finance, table: budgets }}\n  - metric: spend\n    description: The spend.\n    source: {{ connection: finance, table: spend }}\n", metric.lines().map(|l| format!("    {}\n", l)).collect::<String>())),
+            ("functions/f.yaml", format!("functions:\n  - function: email_supplier\n    description: Email a supplier.\n{}    runs: {{ kind: manual }}\n", function.lines().map(|l| format!("    {}\n", l)).collect::<String>())),
+            ("sources/s.yaml", format!("sources:\n  - connection: finance\n    kind: postgres\n    description: The finance database.\n{}", source.lines().map(|l| format!("    {}\n", l)).collect::<String>())),
+            ("fields/audit.yaml", format!("field_set: audit_trail\ndescription: Who touched a row.\n{}properties:\n  touched_by: {{ type: string, description: Who. }}\n", set.lines().map(|l| format!("{}\n", l)).collect::<String>())),
+        ];
+        for (rel, text) in &files {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let ont = crate::ontology::Ontology::from_raw(crate::loader::load(&d).unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+        ont
+    }
+
+    #[test]
+    fn metrics_functions_sources_areas_sub_areas_and_field_sets_say_iri_too() {
+        let ont = studio("Work\niri: studio:Work", "iri: studio:Delivery", "iri: studio:Budget", "iri: https://other.example/fn#Email", "iri: :FinanceDb", "iri: schema:Audit");
+        let iris = of(&ont);
+        assert!(iris.problems.is_empty(), "{:?}", iris.problems);
+        let ns = "https://lorefile.dev/ns/studio#";
+        for (key, want) in [
+            (Key::Domain("Work".into()), "https://studio.example/terms#Work"),
+            (sub_area_key("Work", "Delivery"), "https://studio.example/terms#Delivery"),
+            (Key::Metric("budget".into()), "https://studio.example/terms#Budget"),
+            (Key::Function("email_supplier".into()), "https://other.example/fn#Email"),
+            (Key::Source("finance".into()), "https://lorefile.dev/ns/studio#FinanceDb"),
+        ] {
+            assert_eq!(iris.get(&key), want, "{:?}", key);
+            assert!(iris.declared.contains_key(&key), "{:?} was written with iri:", key);
+        }
+        assert_eq!(iris.field_set("audit_trail"), "https://schema.org/Audit");
+        // the rest stay derived, and follow the name
+        assert_eq!(iris.get(&Key::Metric("spend".into())), format!("{}spend", ns));
+        assert_eq!(iris.get(&sub_area_key("Work", "Back office")), format!("{}domain.work.back-office", ns));
+        assert!(!iris.declared.contains_key(&Key::Metric("spend".into())));
+        assert_eq!(sub_area_key("Work", "Back office").describe(&[]), "sub-area `Work / Back office`");
+        assert_eq!(Key::Domain("Work".into()).describe(&[]), "area `Work`");
+        // a second run changes nothing
+        let mut again = iris.clone().into_owned();
+        again.put_the_rest(&ont);
+        assert_eq!(again.map, iris.map);
+        assert_eq!(again.problems, iris.problems);
+        assert!(again.the_rest);
+
+        let plain = studio("Work", "", "", "", "", "");
+        let iris = of(&plain);
+        assert_eq!(iris.get(&Key::Domain("Work".into())), format!("{}domain.work", ns));
+        assert_eq!(iris.get(&sub_area_key("Work", "Delivery")), format!("{}domain.work.delivery", ns));
+        assert_eq!(iris.get(&Key::Function("email_supplier".into())), format!("{}email_supplier", ns));
+        assert_eq!(iris.get(&Key::Source("finance".into())), format!("{}source.finance", ns));
+        assert_eq!(iris.field_set("audit_trail"), format!("{}fieldset.audit_trail", ns));
+        assert!(iris.declared.is_empty() && iris.problems.is_empty(), "{:?}", iris.declared);
+    }
+
+    #[test]
+    fn an_area_renamed_with_its_own_iri_keeps_it_and_one_without_does_not() {
+        let before = studio("Work\niri: studio:Work", "", "", "", "", "");
+        let after = studio("Studio work\niri: studio:Work", "", "", "", "", "");
+        assert_eq!(of(&before).get(&Key::Domain("Work".into())), "https://studio.example/terms#Work");
+        assert_eq!(of(&after).get(&Key::Domain("Studio work".into())), "https://studio.example/terms#Work");
+        let (b, a) = (studio("Work", "", "", "", "", ""), studio("Studio work", "", "", "", "", ""));
+        assert_ne!(of(&b).get(&Key::Domain("Work".into())), of(&a).get(&Key::Domain("Studio work".into())));
+    }
+
+    #[test]
+    fn an_undeclared_prefix_on_the_rest_is_e017_and_a_shared_iri_e016() {
+        // what validate turns into E017: one problem each, in the file that says it
+        let ont = studio("Work\niri: nope:Work", "iri: nope:Delivery", "iri: nope:Budget", "iri: nope:Email", "iri: nope:Finance", "iri: nope:Audit");
+        let iris = of(&ont);
+        let mut got: Vec<(String, String)> = iris.problems.clone();
+        got.sort();
+        let want = [
+            ("fields/audit.yaml", "field set `audit_trail`"),
+            ("functions/f.yaml", "function `email_supplier`"),
+            ("metrics/m.yaml", "metric `budget`"),
+            ("ontology.yaml", "area `Work`"),
+            ("ontology.yaml", "sub-area `Work / Delivery`"),
+            ("sources/s.yaml", "source `finance`"),
+        ];
+        assert_eq!(got.len(), want.len(), "{:?}", got);
+        for ((file, msg), (wf, what)) in got.iter().zip(want) {
+            assert_eq!(file, wf, "{}", msg);
+            assert!(msg.starts_with(what) && msg.contains("the prefix `nope`, which is not declared"), "{}", msg);
+        }
+        // an undeclared prefix keeps the derived IRI, as on the rest
+        assert_eq!(iris.get(&Key::Metric("budget".into())), "https://lorefile.dev/ns/studio#budget");
+        assert!(!iris.declared.contains_key(&Key::Metric("budget".into())));
+
+        // what validate turns into E016: one IRI written on a metric and on an entity's area
+        let ont = studio("Work\niri: studio:Budget", "", "iri: studio:Budget", "", "", "");
+        let found = clashes(&of(&ont));
+        assert_eq!(found.len(), 1, "{:?}", found.iter().map(|c| &c.iri).collect::<Vec<_>>());
+        assert_eq!(found[0].iri, "https://studio.example/terms#Budget");
+        assert_eq!(found[0].keys, [Key::Metric("budget".into()), Key::Domain("Work".into())]);
+        assert!(found[0].declared);
     }
 }
