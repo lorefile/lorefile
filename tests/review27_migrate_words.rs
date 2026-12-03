@@ -42,3 +42,15 @@ fn e7_none_n_a_and_no_one_are_w160_in_a_format_5_file() {
         assert!(w.contains(&format!("`by` on {} says `{}`, which reads as someone's name, so the check would name `{}` as the approver. Write `nobody` if no one approves.", action, word, word)), "{:?}", w);
     }
 }
+
+/// N7 through the CLI: when every entry has a `when` and none holds, `lorefile check` says so on its
+/// approval line instead of printing none (spec A3).
+#[test]
+fn n7_the_cli_check_says_none_of_the_entries_applies() {
+    let d = Dir::new("n7-cli");
+    d.write("ontology.yaml", "name: shop\nformat: 5\n");
+    d.write("types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n");
+    d.write("actions/refund.yaml", "action: refund_order\ndescription: Give money back.\ninputs:\n  order: Order\n  amount: number\napprovals:\n  - when: amount > 500\n    by: Owner\n  - when: amount > 50\n    by: Store manager\n");
+    let (_, out, err) = run(&d.0, &["check", "refund_order", r#"order={"order_id":"o1"}"#, "amount=5"]);
+    assert!(out.contains("approval: nobody (none of 2 entries applies)"), "{}{}", out, err);
+}

@@ -761,7 +761,7 @@ fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) 
             let files: Vec<Json> = plan.files.iter().map(|(f, _, m)| json!({ "file": f, "rewritten": m.rewritten, "changes": m.changes.iter().map(|c| c.words()).collect::<Vec<_>>() })).collect();
             answers.push(json!({
                 "space": id, "from": plan.from, "to": schema::FORMAT, "dry_run": dry_run,
-                "files": files, "wants_you": plan.wants_you(), "may_change": plan.may_change, "waiting": plan.waiting.len(),
+                "files": files, "wants_you": plan.wants_you(), "may_change": plan.may_change, "waiting": plan.waiting.len(), "drafts": plan.drafts, "uncommitted": plan.uncommitted,
                 "errors_after": plan.errors_after, "warnings_after": plan.warnings_after, "new_errors": plan.new_errors,
                 "regraded": plan.regraded, "unmatched": plan.unmatched,
                 "done": result.as_ref().ok(), "refused": result.as_ref().err(),
@@ -1175,17 +1175,8 @@ fn main() -> Result<()> {
                     }
                 }
                 // who approves: the name alone for one entry with no `when`, else with its entry
-                match &rep.approval {
-                    Some(a) if a.of > 1 || a.when.is_some() => {
-                        let who = if rep.requires_approval_from.is_empty() { "nobody".to_string() } else { rep.requires_approval_from.clone() };
-                        let at = match a.entry {
-                            Some(n) => format!("entry {} of {}: {}", n, a.of, a.when.as_deref().unwrap_or("otherwise")),
-                            None => format!("none of {} entries applies", a.of),
-                        };
-                        println!("approval: {} ({})", who, at);
-                    }
-                    _ if !rep.requires_approval_from.is_empty() => println!("approval: {}", rep.requires_approval_from),
-                    _ => {}
+                if let Some(l) = approvals::approval_line(&rep.requires_approval_from, rep.approval.as_ref()) {
+                    println!("{}", l);
                 }
                 if let Some(c) = &rep.caller {
                     println!("caller: {}", c.words());

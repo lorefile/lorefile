@@ -431,6 +431,21 @@ pub struct Private<'a> {
 pub const PRIVATE_REFUSED: &str = "include_private is not allowed on this connection: this is the answer without private definitions. A person can allow it in Settings › Connections (\"May read private definitions\").";
 
 /// The `include_private` argument, as each tool that takes it describes it.
+/// The sentence for a file a proposal sends that nests brackets past `plainyaml::MAX_NESTING`
+/// (`propose_change`'s content, each of `propose_bundle`'s files), checked in one linear scan before
+/// any step parses it.
+fn too_deep_in(name: &str, args: &Json) -> Option<String> {
+    match name {
+        "propose_change" => {
+            let path = args.get("file").or_else(|| args.get("path")).and_then(|v| v.as_str()).unwrap_or("");
+            let text = args.get("content").or_else(|| args.get("text")).and_then(|v| v.as_str()).unwrap_or("");
+            crate::plainyaml::too_deep(path, text)
+        }
+        "propose_bundle" => args.get("files").and_then(|f| f.as_array()).into_iter().flatten().find_map(|f| crate::plainyaml::too_deep(f["path"].as_str().unwrap_or(""), f["content"].as_str().unwrap_or(""))),
+        _ => None,
+    }
+}
+
 fn include_private_arg() -> Json {
     json!({ "type": "boolean", "default": false, "description": "Also show definitions the space keeps private (format 5). Allowed on stdio, the CLI and the agent token; an OAuth connection only once a person allows it in Settings › Connections. Without it, private definitions are left out and a check holds back a private rule's name and words, never its result" })
 }
@@ -1226,6 +1241,11 @@ impl<'a> Server<'a> {
             if let Some(sentence) = self.ont.older_refusal() {
                 return Self::text(sentence, true);
             }
+        }
+        // YAML nested past the parser's comfort is refused before anything reads it (review of #27,
+        // S7): every later step (decisions kept, the private check, the compile) parses the text
+        if let Some(sentence) = too_deep_in(name, args) {
+            return Self::text(sentence, true);
         }
         if self.guest && matches!(name, "query" | "sql") {
             let sql = Self::arg_str(args, &["sql", "query"]).unwrap_or_default();
