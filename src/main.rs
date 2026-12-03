@@ -285,7 +285,7 @@ enum Cmd {
         #[arg(long, value_name = "NAME")]
         preview: Option<String>,
     },
-    /// Make a space built on another (format 4): `lorefile new acme --from client-base --param
+    /// Make a space built on another (format 5): `lorefile new acme --from client-base --param
     /// business_model=d2c --param time_zone=America/New_York`. It is written beside the base (in
     /// the folder `--dir` names) as one ontology.yaml that uses the base and fills its params.
     New {
@@ -713,22 +713,28 @@ struct MigrateAsk<'a> {
     json: bool,
 }
 
+/// A command written wrong: its sentence, and exit 2, as a flag clap doesn't know exits (spec E1).
+fn written_wrong(sentence: impl std::fmt::Display) -> ! {
+    eprintln!("Error: {}", sentence);
+    std::process::exit(2)
+}
+
 fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) -> Result<()> {
     let MigrateAsk { to, dry_run, all, leave_waiting, preview, json } = ask;
     if let Some(p) = preview {
-        bail!("this Lorefile has no preview `{}` to move between revisions (no preview ships in {})", p, env!("CARGO_PKG_VERSION"));
+        written_wrong(format!("this Lorefile has no preview `{}` to move between revisions (no preview ships in {})", p, env!("CARGO_PKG_VERSION")));
     }
     let to = to.unwrap_or(schema::FORMAT);
     if to > schema::FORMAT {
-        bail!("this Lorefile writes format {}, not {}: upgrade Lorefile first", schema::FORMAT, to);
+        written_wrong(format!("this Lorefile writes format {}, not {}: upgrade Lorefile first", schema::FORMAT, to));
+    }
+    if to < schema::FORMAT && !dry_run {
+        written_wrong(format!("Lorefile never writes an older format: `--to {}` is a report only, with --dry-run. Use History to go back to before the move.", to));
     }
     let mut refused = false;
     let mut answers = Vec::new();
     for (id, dir) in dirs {
         if to < schema::FORMAT {
-            if !dry_run {
-                bail!("Lorefile never writes an older format: `--to {}` is a report only, with --dry-run. Use History to go back to before the move.", to);
-            }
             let words = migrate::down_words(dir, to).map_err(|e| anyhow::anyhow!(e))?;
             if json {
                 answers.push(json!({ "space": id, "to": to, "report": words }));
@@ -876,7 +882,8 @@ fn main() -> Result<()> {
         let dirs: Vec<(String, PathBuf)> = match (&cli.space, reg.single) {
             (None, false) => migrate_order(&reg),
             _ => {
-                let id = reg.resolve(cli.space.as_deref()).map_err(|e| anyhow::anyhow!("{}. Pass --space <id>.", e))?;
+                // a space that isn't there is a command written wrong (exit 2, spec E1)
+                let id = reg.resolve(cli.space.as_deref()).unwrap_or_else(|e| written_wrong(format!("{}. Pass --space <id>.", e)));
                 let info = reg.info(&id).ok_or_else(|| anyhow::anyhow!("no space {}", id))?;
                 if info.builtin {
                     bail!("{} ships inside Lorefile and is already format {}", id, schema::FORMAT);

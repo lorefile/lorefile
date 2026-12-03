@@ -138,3 +138,38 @@ fn s2_the_sql_catalogue_names_no_private_field() {
     let r = tools(&dir, false, &[("query", json!({ "sql": "select engagement_id, hours, markup from Engagement order by engagement_id" }))]);
     assert!(answer(&r[0]).contains("E-1") && answer(&r[0]).contains("E-2"), "{}", answer(&r[0]));
 }
+
+#[test]
+fn n9_the_connect_time_text_names_every_basis_word() {
+    let s = Space::new("n9");
+    let mut child = bin().args(["mcp", "--no-examples", "--dir"]).arg(s.dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "0" } } })).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let init: Json = serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
+    let words = init["result"]["instructions"].as_str().unwrap();
+    assert!(words.contains("(transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated)"), "{}", words);
+}
+
+#[test]
+fn n2_engineer_a_migrate_command_written_wrong_exits_2() {
+    let s = Space::new("n2");
+    let dir = s.dir();
+    for args in [vec!["migrate", "--to", "9"], vec!["migrate", "--to", "3"], vec!["migrate", "--preview", "x"], vec!["migrate", "--space", "nosuchspace"]] {
+        let o = run(&dir, &args);
+        assert_eq!(o.status.code(), Some(2), "{:?}: {}", args, text(&o));
+        assert!(text(&o).starts_with("Error: "), "{:?}: {}", args, text(&o));
+    }
+    // done, nothing to do: 0, as before
+    assert_eq!(run(&dir, &["migrate"]).status.code(), Some(0));
+    assert_eq!(run(&dir, &["migrate", "--to", "3", "--dry-run"]).status.code(), Some(0));
+}
+
+#[test]
+fn n10_engineer_new_help_names_format_5() {
+    let o = bin().args(["new", "--help"]).output().unwrap();
+    let t = text(&o);
+    assert!(!t.contains("(format 4)") && t.contains("(format 5)"), "{}", t);
+}
