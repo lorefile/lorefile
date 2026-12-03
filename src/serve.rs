@@ -778,6 +778,42 @@ const MAX_BODY: usize = 4 * 1024 * 1024;
 /// can nearly double), so `/mcp` takes more.
 const MAX_MCP_BODY: usize = 12 * 1024 * 1024;
 
+/// Needs you › Move to format 5 (format 5 spec, E8): `lorefile migrate` on this one space, pressed
+/// by a person on the page. The same engine as the CLI: refused when the moved space would not
+/// compile, or while proposals wait unless the body says `leave_waiting: true` (they are then set
+/// aside); one commit, "Migrate to format 5", by "<name> via page" when the space's history is its own.
+fn migrate_space(st: &mut State<'_>, spaces_root: &Path, body: &Json, by: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let plan = match crate::migrate::plan(&st.dir) {
+        Ok(p) => p,
+        Err(e) => return json_response_private(409, &json!({ "error": e })),
+    };
+    let to = crate::migrate::TO;
+    if plan.from >= to {
+        return json_response_private(200, &json!({ "ok": true, "written": false, "nothing": true, "summary": format!("This space is already format {}: there is nothing to move.", to) }));
+    }
+    let leave_waiting = body.get("leave_waiting").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !plan.waiting.is_empty() && !leave_waiting {
+        let n = plan.waiting.len();
+        let (them, wait) = if n == 1 { ("it", "proposal waits") } else { ("them", "proposals wait") };
+        return json_response_private(409, &json!({
+            "error": format!("{} {} for a person, written in format {}'s spelling. Accept or set {} aside first, or move anyway: {} then set aside, to be proposed again.", n, wait, plan.from, them, if n == 1 { "it is" } else { "they are" }),
+            "waiting": n,
+        }));
+    }
+    let files = plan.files.len() + usize::from(plan.trust.is_some());
+    match crate::migrate::write(&plan, leave_waiting, by, spaces_root) {
+        Ok(words) => {
+            proposals::log(&st.dir, by, &format!("moved the space from format {} to format {}", plan.from, to), crate::loader::manifest_rel(&st.dir, &Default::default()));
+            st.reload();
+            let mut j = json!({ "ok": true, "written": true, "summary": words, "from": plan.from, "to": to, "files": files, "set_aside": if leave_waiting { plan.waiting.len() } else { 0 }, "by": by });
+            j["git"] = edit::git_status(&st.dir).unwrap_or(Json::Null);
+            j["stats"] = json!(st.ont.stats());
+            json_response_private(200, &j)
+        }
+        Err(e) => json_response_private(409, &json!({ "error": e })),
+    }
+}
+
 /// The write endpoints. Takes the write lock, applies the change, reloads.
 #[allow(clippy::too_many_arguments)] // one call site per transport; a struct would only rename the arguments
 fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Path, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, as_tool: bool) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -806,6 +842,9 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
     }
     let mut extra = json!({});
     let by = page_by(body);
+    if path == "/api/migrate" {
+        return migrate_space(st, spaces_root, body, &by);
+    }
     let mut outcome: Outcome = if path == "/api/trust" {
         let kind_word = str_field(body, "kind");
         let kind = crate::trust::Kind::parse(kind_word);
@@ -2614,12 +2653,13 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     // a time; requests that only read go on with the space as it was until the write lands.
     let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle");
     let is_write = as_tool
-        || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/accept_group" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people" || path == "/api/seen"))
+        || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/accept_group" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people" || path == "/api/seen" || path == "/api/migrate"))
         || (method == Method::Delete && path == "/api/file");
     if is_write {
         // a space in an older format is read, never saved to, until a person migrates it (W157);
-        // setting a proposal aside or opening it again touches only `.lorefile/`, which the move asks for
-        let older = st.ont.older_refusal().filter(|_| !matches!(path.as_str(), "/api/proposals/dismiss" | "/api/proposals/reopen"));
+        // setting a proposal aside or opening it again touches only `.lorefile/`, which the move asks
+        // for, and the move itself is what the refusal asks for
+        let older = st.ont.older_refusal().filter(|_| !matches!(path.as_str(), "/api/proposals/dismiss" | "/api/proposals/reopen" | "/api/migrate"));
         drop(st);
         let resp = if !write_allowed(&req) {
             json_response_private(403, &json!({ "error": WRITE_REFUSED }))
@@ -2750,6 +2790,10 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         (Method::Get, "/api/summary") => {
             let mut j = overview(&st, &space, root_s, single, space_edit());
             j["history"] = json!(if space.builtin { SHIPPED_HISTORY } else { edit::home(&st.dir, &spaces_root).word() });
+            // the format this copy writes, and the older one the space says (W157), for the page's
+            // "Move to format 5"
+            j["format"] = json!(crate::schema::FORMAT);
+            j["older_format"] = json!(ont.older_format);
             json_response(200, &j)
         }
         (Method::Get, "/api/summary.md") => text_response(200, "text/markdown; charset=utf-8", ont.summary_markdown()),
@@ -2926,6 +2970,30 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             Err(e) => json_response(404, &json!({ "error": e })),
         },
         (Method::Get, "/api/trust") => json_response(200, &trust_json(ont)),
+        // Needs you › Move to format 5 (format 5 spec, E8): the dry run in words with its counts,
+        // read from the space's files; nothing is written. `all=1` lists every file, as `--all` does
+        (Method::Get, "/api/migrate") => match crate::migrate::plan(&space.dir) {
+            Ok(plan) => {
+                let all = params.get("all").map(|v| v == "1").unwrap_or(false);
+                let to = crate::migrate::TO;
+                let mut j = json!({
+                    "space": space_id, "from": plan.from, "to": to, "older": plan.from < to,
+                    "words": crate::migrate::dry_run_words(&plan, all), "all": all,
+                    "files": plan.files.len() + usize::from(plan.trust.is_some()),
+                    "errors_after": plan.errors_after, "warnings_after": plan.warnings_after, "new_errors": plan.new_errors,
+                    "wants_you": plan.wants_you(), "may_change": plan.may_change, "waiting": plan.waiting.len(),
+                    "regraded": plan.regraded, "unmatched": plan.unmatched, "no_history": plan.no_history,
+                    "editable": base_edit.allow && !space.builtin,
+                });
+                if space.builtin {
+                    j["refused"] = json!(SHIPPED_READ_ONLY);
+                } else if !base_edit.allow {
+                    j["refused"] = json!("edit mode is off; start the server with --allow-edit");
+                }
+                json_response_private(200, &j)
+            }
+            Err(e) => json_response_private(409, &json!({ "error": e })),
+        },
         // Settings › Previews: what this copy has, which the space turns on and where each is used
         (Method::Get, "/api/previews") => {
             let rows: Vec<Json> = crate::preview::table()
