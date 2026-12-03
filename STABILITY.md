@@ -1,12 +1,17 @@
 # Stability
 
-Lorefile is at 0.x. This page says the little that is promised before 1.0,
-and what will be promised from 1.0.
+Lorefile is at 0.3. This page says the little every 0.3.x release promises,
+and what may still change in one.
 
-## Promised until 1.0
+**The file format changes only when the first non-zero part of the version
+changes**: 0.3 to 0.4, and later 1.0 to 2.0. That is the part semver calls
+breaking, so npm `^0.3` and Cargo `0.3` never bring in a new format by
+themselves. 0.3.x reads and writes format 4; format 5 comes once, in 0.4.0.
 
-- **The file format stays at format 4.** Lorefile 0.3.4 and every later 0.x
-  release read and write format 4. No 0.x release adds a key, a value a key
+## Promised in every 0.3.x release
+
+- **The file format stays at format 4.** Lorefile 0.3.4 and every later 0.3.x
+  release read and write format 4. No 0.3.x release adds a key, a value a key
   may take, a kind of file, or a function to the rule language. The list is
   in `stability/format-4.txt`, generated from the code: every key, every
   closed set of words the code checks a value against, every kind of file,
@@ -15,7 +20,7 @@ and what will be promised from 1.0.
   compared with its first frozen copy, a commit on `main` the guard names,
   and with the last release's, and a release tag on a commit `main` doesn't
   have fails the guard instead of being trusted. Three
-  values are read as written rather than against a list, and no 0.x release
+  values are read as written rather than against a list, and no 0.3.x release
   changes how any of them is read: a field's `type` (with aliases such as
   `int`), a link's `cardinality`, and a source's `kind`. The kinds of source
   Lorefile knows by name (`stability/source-kinds.txt`) are not part of the
@@ -50,15 +55,15 @@ and what will be promised from 1.0.
 - **Guardrail ids never change.** Names can.
 - **A pack is part of the release that ships it.** A space that says
   `uses: [{ pack: stripe }]` reads the pack inside whichever Lorefile opens
-  it, so two copies of different 0.x versions can read different rules from
+  it, so two copies of different 0.3.x versions can read different rules from
   the same files, and an upgrade can change a space's rules with no file
-  changing. A pack's definitions may change in a 0.x release; each change is
+  changing. A pack's definitions may change in a 0.3.x release; each change is
   in the CHANGELOG, and every shipped pack has a pass, a fail and an unknown
   pinned, so a change to what one of its checks answers is announced like any
   other. A space that must read exactly the same rules pins its Lorefile
   version, or copies the pack into its own files.
 
-## May still change before 1.0
+## May still change in a 0.3.x release
 
 - MCP tools, their arguments and their answer fields. Every change is in the
   CHANGELOG. `stability/mcp.txt` is the list as it stands, and
@@ -75,10 +80,11 @@ and what will be promised from 1.0.
 - The `lorefile:` vocabulary in Turtle and the Lorefile part of an Ossie
   export.
 
-## What 1.0 will bring
+## Format 5, in 0.4.0
 
-Format 5, once, with `lorefile migrate` to move a space to it. Every 1.x
-release stays on format 5. This page then lists what is stable,
-experimental and internal.
+Format 5 comes once, in 0.4.0, with `lorefile migrate` to move a space to
+it. A 0.3.x copy refuses a format 5 space in one sentence (E019, above).
+0.4.0's own page says what 0.4.x promises. A later 1.0 may keep format 5;
+nothing here promises what 1.0 contains.
 
 The plan, and why, is in `specs/2026-12-02-format-freeze.md`.
