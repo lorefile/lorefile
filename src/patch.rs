@@ -336,6 +336,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "set_row" => (&["type", "key", "set"], &[]),
         // format 5 (D6): a definition replaced, kept so what was built on it doesn't break
         "set_retired" => (&["kind", "name", "?since"], &["field", "link", "use", "why"]),
+        // format 5 (phase 1, 3a): a person turns a preview on; an agent's always waits
+        "set_preview" => (&["name", "on"], &[]),
         _ => return None,
     })
 }
@@ -2805,6 +2807,25 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             };
             let item = match &target { Target::Metric(m, _) => m.clone(), Target::Field(e, _) | Target::Link(e, _) | Target::Binding(e) | Target::Row(e, _) => e.clone(), _ => n.clone() };
             Ok(Patch { file, text: out, kind: k.into(), name: item, summary: format!("recorded a decision on {} ({})", n, decided_words(decided)) })
+        }
+        "set_preview" => {
+            // `preview:` in ontology.yaml, with this preview's current revision added or taken out
+            let name = field(body, "name").to_string();
+            let on = body.get("on").and_then(|v| v.as_bool()).ok_or("set_preview's `on` is true or false")?;
+            let mut list = ont.previews_on.clone();
+            if on {
+                let p = crate::preview::current(&name).ok_or_else(|| format!("Lorefile {} has no preview `{}`", env!("CARGO_PKG_VERSION"), name))?;
+                list.retain(|n| n.name != name);
+                list.push(crate::preview::Named { name: name.clone(), revision: p.revision });
+            } else if list.iter().any(|n| n.name == name) {
+                list.retain(|n| n.name != name);
+            } else {
+                return Err(format!("preview `{}` is not on in this space", name));
+            }
+            let file = crate::loader::manifest_rel(&ont.root, &Default::default()).to_string();
+            let text = ws.read(&file)?;
+            let out = crate::preview::set_in_manifest(&text, &list);
+            Ok(Patch { file, text: out, kind: "space".into(), name: ont.manifest.name.clone(), summary: format!("turned preview {} {}", name, if on { "on" } else { "off" }) })
         }
         "set_retired" => {
             // a definition replaced, kept so nothing built on it breaks (format 5, D6); an empty

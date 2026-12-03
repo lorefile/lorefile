@@ -249,6 +249,11 @@ pub struct Ontology {
     pub migrated: Vec<crate::migrate::Change>,
     /// Load problems with a code of their own: `(code, file, sentence)` (E039).
     pub coded: Vec<(&'static str, String, String)>,
+    /// The previews the space turns on (read from `preview:`), every place a preview key is
+    /// written, and E036/E037 from the loader (format freeze spec, 3a).
+    pub previews_on: Vec<crate::preview::Named>,
+    pub preview_uses: Vec<crate::preview::Use>,
+    pub preview_diags: Vec<crate::validate::Diag>,
     /// Files that did not load, each with the names it looks like it defines (read from its
     /// text), so `validate` can say which later errors follow from it.
     pub failed_files: Vec<(String, Vec<String>)>,
@@ -526,6 +531,9 @@ impl Ontology {
             older_format: raw.older_format,
             migrated: raw.migrated,
             coded: raw.coded,
+            previews_on: raw.previews_on,
+            preview_uses: raw.preview_uses,
+            preview_diags: raw.preview_diags,
             failed_files: raw.failed,
             logic_files: raw.logic_files,
             used: raw.used,
@@ -2754,6 +2762,10 @@ impl Ontology {
             }
         }
         md.push_str("Use `describe(name)` for full detail, `constraints_for(name)` for rules, `validate(action, inputs)` before acting, `where_is(type)` to find the data.\n\n");
+        // the previews the space turns on: keys that may change before the next major (3a)
+        if !self.previews_on.is_empty() {
+            md.push_str(&format!("Previews on: {} (features being tried out; they may change before Lorefile 2.0).\n\n", crate::preview::render(&self.previews_on).join(", ")));
+        }
         md.push_str(&format!("IRIs: each name below is `{}<Name>` unless an IRI follows it.\n\n", self.iris.namespace));
         if self.graded.has_file {
             md.push_str(&format!("{}\n\n", self.graded.line()));

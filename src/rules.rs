@@ -1422,6 +1422,10 @@ pub struct CheckReport {
     /// Rules the check would run that the action skips, each with its written reason.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedRule>,
+    /// The previews whose keys the check read (`approvals@1`), on the action, its inputs' entities
+    /// or a rule it ran (format freeze spec, 3a). Absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub previews: Vec<String>,
 }
 
 /// A rule an action's check leaves out, and the reason the action gives.
@@ -2798,6 +2802,20 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
         ri.record = rows.pop().unwrap_or_default();
     }
 
+    // the previews whose keys this check read: on the action, an input's entity, or a rule it ran
+    let mut previews: Vec<String> = Vec::new();
+    if !ont.preview_uses.is_empty() {
+        let owner_of = |o: &str| o.split('.').next().unwrap_or(o).to_string();
+        let read: Vec<String> = std::iter::once(action.name.clone()).chain(inputs.iter().map(|i| i.type_name.clone())).chain(results.iter().map(|r| r.id.clone())).collect();
+        for u in ont.preview_uses.iter().filter(|u| read.contains(&owner_of(&u.owner))) {
+            if let Some(n) = ont.previews_on.iter().find(|n| n.name == u.preview) {
+                let w = n.to_string();
+                if !previews.contains(&w) {
+                    previews.push(w);
+                }
+            }
+        }
+    }
     Ok(CheckReport {
         action: action.name.clone(),
         verdict: verdict.to_string(),
@@ -2810,6 +2828,7 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
         notes,
         unverified,
         skipped,
+        previews,
     })
 }
 

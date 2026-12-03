@@ -10,9 +10,9 @@ use crate::ontology::Ontology;
 use std::cmp::Ordering;
 
 /// Which way a change moves a verdict. Read by the test that holds the table to
-/// `stability/verdict-changes.toml`.
+/// `stability/verdict-changes.toml`; no announced change is looser yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub enum Direction {
     /// A pass may become a fail or unknown.
     Stricter,

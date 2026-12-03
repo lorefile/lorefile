@@ -245,6 +245,12 @@ enum Cmd {
         #[command(subcommand)]
         op: Option<TrustCmd>,
     },
+    /// Features being tried out (previews): list them, or turn one on or off for this space. Copies
+    /// of Lorefile without a preview a space turns on will not read that space.
+    Preview {
+        #[command(subcommand)]
+        op: Option<PreviewCmd>,
+    },
     /// Write a small starter ontology into a folder.
     Init { path: Option<PathBuf> },
     /// Move a space to the file format this Lorefile writes (format 5), as one commit. Until then
@@ -386,6 +392,16 @@ enum ExamplesCmd {
     },
     /// Take an added example out of this folder (the download stays in the cache).
     Remove { id: String },
+}
+
+#[derive(Subcommand)]
+enum PreviewCmd {
+    /// Every preview this Lorefile has, and which ones this space turns on (the default).
+    List,
+    /// Turn a preview on for this space: written into `preview:` in ontology.yaml.
+    On { name: String },
+    /// Turn a preview off: taken out of `preview:`.
+    Off { name: String },
 }
 
 #[derive(Subcommand)]
@@ -588,7 +604,74 @@ fn parse_inputs(pairs: &[String]) -> Result<IndexMap<String, Json>> {
 /// What `lorefile --version` prints after the program's name: the release and the file format it
 /// reads and writes (STABILITY.md).
 fn version_line() -> &'static str {
-    Box::leak(format!("{} (file format {})", env!("CARGO_PKG_VERSION"), schema::FORMAT).into_boxed_str())
+    // and the previews this copy has, when it has any (format freeze spec, 1d): `previews: approvals@1`
+    let current: Vec<String> = preview::table().iter().filter(|p| p.state == preview::State::Current).map(|p| format!("{}@{}", p.name, p.revision)).collect();
+    let previews = if current.is_empty() { String::new() } else { format!("; previews: {}", current.join(", ")) };
+    Box::leak(format!("{} (file format {}{})", env!("CARGO_PKG_VERSION"), schema::FORMAT, previews).into_boxed_str())
+}
+
+/// `lorefile preview list|on|off`: what this copy has, and a person turning one on or off for a
+/// space, through the save gate like any edit (Lorefile never turns one on by itself).
+fn preview_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root: &Path, builtin: bool, op: &PreviewCmd, as_json: bool) -> Result<()> {
+    let running = env!("CARGO_PKG_VERSION");
+    let on_words = |on: &[preview::Named]| if on.is_empty() { "nothing".to_string() } else { preview::render(on).join(", ") };
+    let (name, turn_on) = match op {
+        PreviewCmd::List => {
+            let rows: Vec<Json> = preview::table()
+                .iter()
+                .filter(|p| p.state == preview::State::Current)
+                .map(|p| json!({ "preview": format!("{}@{}", p.name, p.revision), "about": p.about, "since": p.since, "on": ont.previews_on.iter().any(|n| n.name == p.name), "used": ont.preview_uses.iter().filter(|u| u.preview == p.name).count() }))
+                .collect();
+            if as_json {
+                print_json(&json!({ "previews": rows, "on": preview::render(&ont.previews_on) }));
+                return Ok(());
+            }
+            if rows.is_empty() {
+                println!("Lorefile {} has no previews. A preview is a feature being tried out; when one ships, `lorefile preview on <name>` turns it on for a space.", running);
+            }
+            for r in &rows {
+                println!("{:<22} since {:<6} {:<4} used in {} places\n    {}", r["preview"].as_str().unwrap_or(""), r["since"].as_str().unwrap_or(""), if r["on"] == true { "on" } else { "off" }, r["used"], r["about"].as_str().unwrap_or(""));
+            }
+            println!("This space turns on: {}", on_words(&ont.previews_on));
+            return Ok(());
+        }
+        PreviewCmd::On { name } => (name.trim().to_string(), true),
+        PreviewCmd::Off { name } => (name.trim().to_string(), false),
+    };
+    if builtin {
+        bail!("this is a shipped example and stays read-only; copy it into a space of your own");
+    }
+    let mut on = ont.previews_on.clone();
+    if turn_on {
+        let p = preview::current(&name).ok_or_else(|| anyhow::anyhow!("Lorefile {} has no preview `{}`: `lorefile preview list` says which it has", running, name))?;
+        on.retain(|n| n.name != name);
+        on.push(preview::Named { name: name.clone(), revision: p.revision });
+    } else {
+        if !on.iter().any(|n| n.name == name) {
+            bail!("preview `{}` is not on in this space (it turns on {})", name, on_words(&on));
+        }
+        on.retain(|n| n.name != name);
+    }
+    let rel = loader::manifest_rel(dir, &Default::default());
+    let text = std::fs::read_to_string(dir.join(rel)).unwrap_or_default();
+    let new = preview::set_in_manifest(&text, &on);
+    let cfg = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, spaces_root);
+    let summary = format!("Turned preview {} {}", name, if turn_on { "on" } else { "off" });
+    let out = edit::apply_many(dir, cfg, report, &[(rel.to_string(), new)], &edit::Note { via: "person via CLI", summary: &summary, ..Default::default() }, None);
+    if as_json {
+        print_json(&out.to_json());
+    }
+    if let Some(r) = &out.refused {
+        bail!("{}", r);
+    }
+    if !out.written {
+        let why: Vec<String> = out.diagnostics.iter().filter(|d| d.level == validate::Level::Error).map(|d| format!("{} {}", d.code, d.message)).collect();
+        bail!("nothing was written: {}", why.join("; "));
+    }
+    if !as_json {
+        println!("✓ preview {} is {}; this space turns on {}", name, if turn_on { "on" } else { "off" }, on_words(&on));
+    }
+    Ok(())
 }
 
 /// The user's spaces in the order a folder is moved: a base (`uses: [{ space: … }]`) before the
@@ -831,6 +914,12 @@ fn main() -> Result<()> {
             bail!("{}", sentence);
         }
     }
+    if let Cmd::Preview { op } = &cli.cmd {
+        let builtin = reg.info(&space_id).map(|s| s.builtin).unwrap_or(false);
+        let root = reg.root.clone();
+        let loaded = reg.get(&space_id)?;
+        return preview_cmd(&loaded.ont, &loaded.report, &loaded.dir, &root, builtin, op.as_ref().unwrap_or(&PreviewCmd::List), cli.json);
+    }
     if let Cmd::Trust { op } = &cli.cmd {
         let builtin = reg.info(&space_id).map(|s| s.builtin).unwrap_or(false);
         let root = reg.root.clone();
@@ -1031,6 +1120,9 @@ fn main() -> Result<()> {
                 for u in &rep.unverified {
                     println!("note: {}", u);
                 }
+                if !rep.previews.is_empty() {
+                    println!("read with preview {}", rep.previews.join(", "));
+                }
             }
             if rep.verdict == "fail" {
                 std::process::exit(2);
@@ -1061,7 +1153,7 @@ fn main() -> Result<()> {
         }
         Cmd::Export { ossie: false, rdf: true, format, out } => export_rdf(ont, report, format.as_deref(), out)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Examples { .. } | Cmd::Migrate { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Examples { .. } | Cmd::Migrate { .. } => unreachable!(),
     }
     Ok(())
 }
