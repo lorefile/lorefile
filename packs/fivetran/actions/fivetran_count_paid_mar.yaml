@@ -6,6 +6,6 @@ description: >
 inputs:
   mar: FivetranIncrementalMar
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, analysis, usage]

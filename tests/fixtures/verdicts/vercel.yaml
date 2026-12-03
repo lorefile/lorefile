@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/vercel
 now: "2026-12-02T12:00:00Z"
-space_sha256: 7a3285bd2b492f2b2ad1c3a2e73121e182fa629f168424b41874715dfa32d8e9
+space_sha256: 2822ab08d74973f2a6cede15025b17c518acb9a518f265ba4ef77f056e2dce95
 checks:
   - pin: vercel/vercel_quote_tenant_share/pass
     action: vercel_quote_tenant_share

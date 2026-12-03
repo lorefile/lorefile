@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/shopify
 now: "2026-12-02T12:00:00Z"
-space_sha256: cd7b58258c2c1150bf73f9749fe5a3dd07c13027223959cabb91af78809da386
+space_sha256: 3474719e9b1cebf385abecf2cc934561d94098d5eda67a8d0175177ddd413a9a
 checks:
   - pin: shopify/refund_order/pass
     action: refund_order

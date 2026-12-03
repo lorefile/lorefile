@@ -7,6 +7,6 @@ description: >
 inputs:
   invoice: StripeInvoice
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, analysis, revenue]

@@ -6,6 +6,6 @@ description: >
 inputs:
   charge: VercelCharge
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, analysis, costs]

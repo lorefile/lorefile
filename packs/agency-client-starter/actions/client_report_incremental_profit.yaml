@@ -10,6 +10,6 @@ inputs:
   settings: ClientSettings
   read: ClientProfitRead
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, profit]

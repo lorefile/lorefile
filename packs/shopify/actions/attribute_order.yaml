@@ -9,6 +9,6 @@ inputs:
   order: Order
 checks: [SH-001, SH-002, SH-003, SH-004, SH-005, SH-006]
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, analysis, attribution]

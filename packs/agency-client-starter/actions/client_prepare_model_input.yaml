@@ -10,6 +10,6 @@ inputs:
   settings: ClientSettings
   channel: ClientChannel
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, modelling]

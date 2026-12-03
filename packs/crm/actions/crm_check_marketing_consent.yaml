@@ -8,6 +8,6 @@ inputs:
   contact: CrmContact
   consent: CrmConsent
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, consent]

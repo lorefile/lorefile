@@ -9,6 +9,6 @@ inputs:
   b: Conversion
 checks: [MA-002, MA-003, MA-004]
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, analysis]

@@ -8,6 +8,6 @@ inputs:
   b: Readout
 checks: [GA-002, GA-003]
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, analysis]

@@ -10,6 +10,6 @@ inputs:
   item: StripeSubscriptionItem
   price: StripePrice
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, analysis, mrr]
