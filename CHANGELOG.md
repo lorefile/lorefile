@@ -52,8 +52,10 @@ What the move changes in the files, and nothing else:
 
 - A function's `may_be_called_by` is honoured when an action's `does:` picks it: the caller must be in both lists. Stricter: a check of such an action now answers unknown without `caller`, and fails for a caller not on the function's list.
 - A `|` or a backslash inside a part of a composite key is escaped with a backslash, wherever a row key is written.
+- A shipped pack's or example's approver is chosen by its inputs: a check answers unknown when a row leaves out a field the choice reads, also in a format 4 space that uses the pack.
+- Three shipped actions take an input their approver reads, and a call without it is refused: `premium` on `expedite_order` (both supply-chain examples), `invoice_reported` on stripe `stripe_refund_charge`, and `customer` on ecommerce `refund_order`.
 
-Each applies only once a space is format 5 on disk; a format 4 space read by 0.4.0 keeps its verdicts. `lorefile validate` names each place it touches (W156) until you say you have seen it: `lorefile validate --seen`, the page's "Seen" button, or `checked_with:` in `ontology.yaml`, which `migrate` sets.
+The first two apply only once a space is format 5 on disk; a format 4 space read by 0.4.0 keeps its own verdicts. The last two come with the shipped packs and examples, which are the release's, so they reach a format 4 space that uses a pack at once (the fields each action's approver reads are listed under Packs and examples). `lorefile validate` names each place the first three touch (W156) until you say you have seen it: `lorefile validate --seen`, the page's "Seen" button, or `checked_with:` in `ontology.yaml`, which `migrate` sets. A format 4 space can't record that, so W156 names the pack approvals that read a field on every `validate` until the space moves. A call without one of the three new inputs is refused in one sentence that names the input.
 
 ### What format 5 adds
 
@@ -102,8 +104,18 @@ Each applies only once a space is format 5 on disk; a format 4 space read by 0.4
   - shopify `create_discount_code` asks the Marketing lead and Finance for every `fixed_amount` code (it said "above the usual promo budget", which no input carries);
   - google-sheets `sheets_append_row` asks the Tab owner for every tab (it said "for any tab other people rely on");
   - stripe `stripe_cancel_at_period_end` names the Account owner (`by` can't say "either of"; its description says the Customer success lead may approve in the owner's place);
-  - a condition no input carries stays in the action's description, for the agent to look up: Risk for a fraud-flagged customer (ecommerce `refund_order`), Finance for a refund on an invoice already reported (stripe `stripe_refund_charge`);
+  - two conditions the old sentences named get an input, so each action keeps its old approver: stripe `stripe_refund_charge` takes `invoice_reported: boolean` (a refund on an invoice already reported goes to Finance), and ecommerce `refund_order` takes `customer: Customer` (a fraud-flagged customer's refund goes to Risk, and to the Support Lead and Risk above $500);
+  - google-ads `change_budget` asks the Paid search lead when a change leaves out its `scope`, as for a shared budget (it read a missing scope as "not shared");
+  - the 29 read-only guards that said `by: none` say `by: nobody`, the kept word, so `describe` tells agents "run: no one approves" (it said "ask first: none") and `requires_approval_from` is empty where 0.3.6 said `none`;
   - `expedite_order` (both supply-chain examples) takes `premium: number`, which its entry reads ("Plant manager if premium > $5k"). It is required: a call written for 0.3.6 without `premium` is now refused ("missing input `premium`").
+- **The fields a check must now carry for its approver** (a row that leaves one out answers unknown, never a lesser approver):
+  - shopify: `cancel_order` order.financial_status; `create_discount_code` code.value_type; `refund_order` refund.amount and order.current_total_price;
+  - stripe `stripe_refund_charge`: refund.reason, refund.amount, charge.amount_captured and charge.amount_refunded, and the `invoice_reported` input;
+  - crm `crm_move_deal_stage`: to_stage.is_won, deal.is_closed and to_stage.is_closed;
+  - google-ads and meta-ads: `pause_campaign` campaign.in_active_experiment; `change_budget` campaign.in_active_experiment and the change's new and current amounts;
+  - b2b-sales: opportunity.amount_usd, account.tier, quote.amount_usd and quote.discount_pct;
+  - ecommerce: order.total_usd, customer.fraud_flag, rma.refund_amount_usd and the base rates of the two carriers (`to`, `from`);
+  - saas-pricing: discount.percent_off, subscription.mrr_usd, invoice.credit_usd and to.tier.
 
 ### The page and sheets
 

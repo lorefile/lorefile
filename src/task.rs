@@ -1753,8 +1753,8 @@ mod tests {
         let text = answer(&ont, None, Some("refund an order"), None);
         assert_fits(&text, DEFAULT_WORDS, CEIL, "refund an order");
         assert!(text.starts_with("# lumen-ecommerce · for: \"refund an order\"   ("), "{}", text);
-        assert!(text.contains("\n  refund_order(order: Order, rma: Return, payment_method: PaymentMethod)\n"), "{}", text);
-        assert!(text.contains("    approval: Support Lead or nobody, by rma.refund_amount_usd\n"), "{}", text);
+        assert!(text.contains("\n  refund_order(order: Order, rma: Return, payment_method: PaymentMethod, customer: Customer)\n"), "{}", text);
+        assert!(text.contains("    approval: Support Lead and Risk, Risk, Support Lead or nobody, by customer.fraud_flag and rma.refund_amount_usd\n"), "{}", text);
         let blocking = blocking_of(&ont, "refund_order");
         assert!(blocking.len() >= 5, "{:?}", blocking.iter().map(|c| &c.id).collect::<Vec<_>>());
         for c in blocking {
@@ -1908,7 +1908,7 @@ mod tests {
         let mut lines = text.lines();
         assert!(lines.next().unwrap().starts_with("# lumen-ecommerce · short summary   ("));
         assert_eq!(lines.next().unwrap(), "12 entities · 13 links · 25 rules · 5 actions · 6 data sources");
-        assert!(text.contains("\n  refund_order (Support Lead or nobody, by rma.refund_amount_usd), 6 blocking rules\n"), "{}", text);
+        assert!(text.contains("\n  refund_order (Support Lead and Risk, Risk, Support Lead or nobody, by customer.fraud_flag and rma.refund_amount_usd), 6 blocking rules\n"), "{}", text);
         assert!(text.contains("\nBlocking rules\n  EC-001 Only unshipped orders can be cancelled · EC-004 Refunds need a paid order · "), "{}", text);
         assert!(text.contains("\nAreas\n  Customers & orders (5): Order, Customer, OrderLine\n"), "{}", text);
         assert!(text.contains("\nMore: summary(task=\"…\"), summary(area=\"Customers & orders\"), describe(\"Order\")\n"), "{}", text);
