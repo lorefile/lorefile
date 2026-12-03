@@ -1,4 +1,4 @@
-type: Campaign
+entity: Campaign
 description: >
   The top of the delivery tree and where the objective lives. The objective fixes
   which result Meta optimises for and therefore which KPI the campaign may be
@@ -11,7 +11,7 @@ description: >
   own amounts are spend floors and caps, not budgets. status is what someone
   set; effective_status is what is happening (ACTIVE can still mean no delivery:
   WITH_ISSUES, IN_PROCESS, or disapproved ads below it).
-domain: Account structure
+area: Account structure
 properties:
   campaign_id:            { type: string, key: true }
   account_id:             string
@@ -39,5 +39,5 @@ source:
   connection: meta_ads
   tool: get_campaigns
   params: { account_id: "act_<Account.account_id>", limit: 100, status_filter: "" }
-owner: measurement@yourcompany.example
+owner: Measurement
 tags: [meta, structure]

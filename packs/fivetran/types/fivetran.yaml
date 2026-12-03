@@ -1,5 +1,5 @@
-types:
-  - type: FivetranConnection
+entities:
+  - entity: FivetranConnection
     description: >
       One pipeline: one source account (a Shopify store, an ad account, a
       database) into one destination schema. Fivetran now calls the source
@@ -11,7 +11,7 @@ types:
       and setup states (scheduled, syncing, paused, rescheduled; connected,
       incomplete, broken) come from the REST API
       (GET /v1/connections/{id}), not from the Platform Connector table.
-    domain: Connections
+    area: Connections
     properties:
       connection_id:        { type: string, key: true }
       connection_name:      { type: string, description: "For app connectors, the destination schema name" }
@@ -30,15 +30,15 @@ types:
     source:
       connection: fivetran_metadata
       table: connection
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [fivetran, connections]
 
-  - type: FivetranDestination
+  - entity: FivetranDestination
     description: >
       The warehouse a group of connections loads (Fivetran's API calls it a
       group). MAR is counted separately per destination: the same Shopify
       store loaded into two destinations is billed twice.
-    domain: Connections
+    area: Connections
     properties:
       destination_id: { type: string, key: true, description: "Also the group_id connections name" }
       name:           string
@@ -47,10 +47,10 @@ types:
     source:
       connection: fivetran_metadata
       table: destination
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [fivetran, connections]
 
-  - type: FivetranIncrementalMar
+  - entity: FivetranIncrementalMar
     description: >
       One table's new monthly active rows on one day, from the Platform
       Connector's INCREMENTAL_MAR. MAR counts each primary key once per UTC
@@ -64,7 +64,7 @@ types:
       by volume tiers, with a minimum per connection since 2026; the money is
       on Fivetran's invoice, not in this table. Rows are keyed by connection
       name; the old connector id column is gone.
-    domain: Usage
+    area: Usage
     properties:
       mar_key:          { type: string, key: true, description: "Made by the agent: connection_name|schema_name|table_name|measured_date|free_type|sync_type" }
       destination_id:   string
@@ -81,10 +81,10 @@ types:
     source:
       connection: fivetran_metadata
       table: incremental_mar
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [fivetran, usage]
 
-  - type: FivetranShopifyOrder
+  - entity: FivetranShopifyOrder
     description: >
       A Shopify order as Fivetran copies it: the `order` table of the
       connection's schema (the param shopify_schema; quote the name, `order`
@@ -96,7 +96,7 @@ types:
       in Shopify stays, with _fivetran_deleted true. Fivetran has two
       Shopify schemas (legacy and GraphQL, the default for accounts made
       since August 2025); column names differ between them for money fields.
-    domain: Shopify copy
+    area: Shopify copy
     properties:
       id:                 { type: string, key: true, description: "Shopify's numeric order id" }
       name:               { type: string, description: "#1001" }
@@ -116,17 +116,17 @@ types:
     source:
       connection: fivetran_warehouse
       table: "{{shopify_schema}}.order"
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [fivetran, shopify, copy]
 
-  - type: FivetranShopifyOrderTag
+  - entity: FivetranShopifyOrderTag
     description: >
       One tag on one Shopify order, from the schema's order_tag table: the
       order, the tag's position and its text. An order with three tags has
       three rows, so filter orders with EXISTS or NOT EXISTS on this table,
       never a JOIN, which repeats each order once per tag. Compare tags
       case-insensitively and trimmed: Shopify keeps what staff typed.
-    domain: Shopify copy
+    area: Shopify copy
     properties:
       order_tag_key:    { type: string, key: true, description: "Made by the agent: order_id|index (the table's key is the pair)" }
       order_id:         string
@@ -138,10 +138,10 @@ types:
     source:
       connection: fivetran_warehouse
       table: "{{shopify_schema}}.order_tag"
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [fivetran, shopify, copy]
 
-  - type: FivetranShopifyTagRule
+  - entity: FivetranShopifyTagRule
     description: >
       The order tags this business leaves out of revenue and order counts
       (wholesale, staff, replacement, test), with who decided it. One row,
@@ -149,7 +149,7 @@ types:
       is left out. The same decision belongs in the Airbyte pack's
       AirbyteShopifyTagRule when both tools are in use, until spaces can share
       a setting.
-    domain: Shopify copy
+    area: Shopify copy
     properties:
       rule_id:       { type: string, key: true, description: "default" }
       excluded_tags: { type: json, description: "Tags whose orders are left out, compared case-insensitively, e.g. [\"wholesale\"]. Each is read as a regular expression: escape . + ( ) in a tag" }
@@ -158,5 +158,5 @@ types:
       decided_in:    { type: string, description: "Where: a document, an email thread, a meeting" }
     instances:
       - { rule_id: default, excluded_tags: [], decided_by: null, decided_on: null, decided_in: null }
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [fivetran, shopify, settings]

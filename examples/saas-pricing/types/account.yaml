@@ -1,4 +1,4 @@
-type: Account
+entity: Account
 description: >
   A paying (or trialling) company. Status follows the money: trial accounts have
   no payment method on file, past_due accounts have an unpaid invoice, churned
@@ -17,5 +17,5 @@ source:
   connection: billing_files
   table: accounts
   key: account_id
-owner: billing@northstar.example
+owner: Billing
 tags: [accounts, core]

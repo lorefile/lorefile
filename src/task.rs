@@ -1698,9 +1698,9 @@ mod tests {
         let (d, ont) = space(
             "an",
             &[
-                ("ontology.yaml", "name: t\n"),
-                ("types/plan.yaml", "type: Plan\ndescription: A pricing plan.\nproperties: { plan_id: { type: string, key: true, description: id } }\n"),
-                ("types/order.yaml", "type: Order\ndescription: One checkout.\nproperties: { order_id: { type: string, key: true, description: id } }\n"),
+                ("ontology.yaml", "name: t\nformat: 5\n"),
+                ("types/plan.yaml", "entity: Plan\ndescription: A pricing plan.\nproperties: { plan_id: { type: string, key: true, description: id } }\n"),
+                ("types/order.yaml", "entity: Order\ndescription: One checkout.\nproperties: { order_id: { type: string, key: true, description: id } }\n"),
             ],
         );
         let text = answer(&ont, None, Some("an order"), Some(200));
@@ -1775,9 +1775,9 @@ mod tests {
         space(
             "depot",
             &[
-                ("ontology.yaml", "name: depot\ndomains:\n  - name: Depot\n    types: [Parcel]\n"),
-                ("types/parcel.yaml", "type: Parcel\ndescription: One box that leaves the depot.\nproperties: { parcel_id: { type: string, key: true, description: id }, weight_kg: { type: number, description: w } }\n"),
-                ("actions/ship_parcel.yaml", "action: ship_parcel\ndescription: Send a parcel on its way.\ninputs: { parcel: Parcel }\nrequires_approval_from: Depot lead\n"),
+                ("ontology.yaml", "name: depot\nformat: 5\nareas:\n  - name: Depot\n    entities: [Parcel]\n"),
+                ("types/parcel.yaml", "entity: Parcel\ndescription: One box that leaves the depot.\nproperties: { parcel_id: { type: string, key: true, description: id }, weight_kg: { type: number, description: w } }\n"),
+                ("actions/ship_parcel.yaml", "action: ship_parcel\ndescription: Send a parcel on its way.\ninputs: { parcel: Parcel }\napprovals: [{ by: Depot lead }]\n"),
                 ("constraints/ship.yaml", &format!("constraints:\n{}", rules)),
             ],
         )
@@ -1891,10 +1891,10 @@ mod tests {
         let (d, mut ont) = space(
             "marks",
             &[
-                ("ontology.yaml", "name: depot\n"),
+                ("ontology.yaml", "name: depot\nformat: 5\n"),
                 ("sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: The warehouse.\n"),
-                ("types/parcel.yaml", "type: Parcel\ndescription: One box that leaves the depot.\nproperties: { parcel_id: { type: string, key: true, description: id }, weight_kg: { type: number, description: w } }\nsource: { connection: wh, table: parcels, key: parcel_id }\n"),
-                ("actions/ship_parcel.yaml", "action: ship_parcel\ndescription: Send a parcel on its way.\ninputs: { parcel: Parcel }\nrequires_approval_from: Depot lead\n"),
+                ("types/parcel.yaml", "entity: Parcel\ndescription: One box that leaves the depot.\nproperties: { parcel_id: { type: string, key: true, description: id }, weight_kg: { type: number, description: w } }\nsource: { connection: wh, table: parcels, key: parcel_id }\n"),
+                ("actions/ship_parcel.yaml", "action: ship_parcel\ndescription: Send a parcel on its way.\ninputs: { parcel: Parcel }\napprovals: [{ by: Depot lead }]\n"),
                 ("constraints/ship.yaml", "constraints:\n  - { id: S-1, name: a parcel weighs something, applies_to: ship_parcel, rule: 'parcel.weight_kg > 0', severity: block }\n"),
                 ("glossary.yaml", "terms:\n  - { term: box, means: Parcel }\n"),
                 ("logic/m.yaml", "metrics:\n  - metric: parcels_shipped\n    description: Parcels that left the depot.\n    source: { connection: wh, table: parcels, measure: count }\n"),
@@ -1981,8 +1981,8 @@ mod tests {
         let (d, ont) = space(
             "new",
             &[
-                ("ontology.yaml", "name: t\n"),
-                ("types/thing.yaml", "type: Thing\ndescription: A new one we add.\nproperties: { thing_id: { type: string, key: true, description: id } }\n"),
+                ("ontology.yaml", "name: t\nformat: 5\n"),
+                ("types/thing.yaml", "entity: Thing\ndescription: A new one we add.\nproperties: { thing_id: { type: string, key: true, description: id } }\n"),
             ],
         );
         let text = answer(&ont, None, Some("add new"), Some(150));
@@ -2008,9 +2008,9 @@ mod tests {
         let (d, ont) = space(
             "site",
             &[
-                ("ontology.yaml", "name: t\n"),
+                ("ontology.yaml", "name: t\nformat: 5\n"),
                 ("sources/social.yaml", "connection: social\nkind: website\ndescription: Our social account.\nurl: https://social.example\naccount: Acme Shop\npages:\n  post: /posts/*\n  reply: /posts/*/replies/*\n"),
-                ("types/post.yaml", "type: Post\ndescription: One post.\nproperties: { post_id: { type: string, key: true, description: id } }\nsource: { connection: social, table: post, key: post_id }\n"),
+                ("types/post.yaml", "entity: Post\ndescription: One post.\nproperties: { post_id: { type: string, key: true, description: id } }\nsource: { connection: social, table: post, key: post_id }\n"),
             ],
         );
         let text = answer(&ont, None, Some("a post"), Some(200));
@@ -2038,15 +2038,15 @@ mod tests {
     fn a_large_space_stays_within_both_limits_and_says_what_it_left_out() {
         // 12 areas of 50 linked entities, an action on every fifth with three blocking rules and a warning
         let mut files: Vec<(String, String)> = Vec::new();
-        let mut man = String::from("name: big\ndomains:\n");
+        let mut man = String::from("name: big\nformat: 5\nareas:\n");
         let mut rules = String::from("constraints:\n");
         for a in 0..12 {
             let names: Vec<String> = (0..50).map(|i| format!("Thing{}x{}", a, i)).collect();
-            man.push_str(&format!("  - name: Area {}\n    types: [{}]\n", a, names.join(", ")));
+            man.push_str(&format!("  - name: Area {}\n    entities: [{}]\n", a, names.join(", ")));
             for i in 0..50 {
-                files.push((format!("types/t{}_{}.yaml", a, i), format!("type: Thing{}x{}\ndescription: An order thing, number {}.\nproperties: {{ id: {{ type: string, key: true, description: id }} }}\nrelationships:\n  next_one: {{ to: Thing{}x{}, cardinality: many-to-one, description: n }}\n", a, i, i, a, (i + 1) % 50)));
+                files.push((format!("types/t{}_{}.yaml", a, i), format!("entity: Thing{}x{}\ndescription: An order thing, number {}.\nproperties: {{ id: {{ type: string, key: true, description: id }} }}\nrelationships:\n  next_one: {{ to: Thing{}x{}, cardinality: many-to-one, description: n }}\n", a, i, i, a, (i + 1) % 50)));
                 if i % 5 == 0 {
-                    files.push((format!("actions/a{}_{}.yaml", a, i), format!("action: refund_order_{}_{}\ndescription: Refund it.\ninputs: {{ thing: Thing{}x{} }}\nrequires_approval_from: Lead {}\n", a, i, a, i, a)));
+                    files.push((format!("actions/a{}_{}.yaml", a, i), format!("action: refund_order_{}_{}\ndescription: Refund it.\ninputs: {{ thing: Thing{}x{} }}\napprovals: [{{ by: \"Lead {}\" }}]\n", a, i, a, i, a)));
                     for r in 0..4 {
                         rules.push_str(&format!("  - {{ id: R-{}-{}-{}, name: order rule {}, applies_to: refund_order_{}_{}, rule: 'thing.id != \"\"', severity: {} }}\n", a, i, r, r, a, i, if r < 3 { "block" } else { "warn" }));
                     }
@@ -2083,15 +2083,15 @@ mod tests {
         let words = ["order", "refund", "customer", "payment", "shipment", "invoice", "ticket", "account", "booking", "flight"];
         let cap = |w: &str| format!("{}{}", w[..1].to_uppercase(), &w[1..]);
         let nm = |k: usize| format!("{}{}", cap(words[k % 10]), k);
-        std::fs::write(d.join("ontology.yaml"), "name: big\nversion: 0.1.0\nformat: 4\ndescription: A big space for timing.\n").unwrap();
+        std::fs::write(d.join("ontology.yaml"), "name: big\nversion: 0.1.0\nformat: 5\ndescription: A big space for timing.\n").unwrap();
         let mut terms = String::from("terms:\n");
         for i in 0..n {
             let w = words[i % 10];
-            std::fs::write(d.join(format!("types/e{}.yaml", i)), format!("type: {}\ndomain: Area {}\ndescription: The {} number {}, with a refund and an order in its words.\ntags: [{}, order]\nproperties:\n  id: {{ type: string, key: true }}\n  status: string\n  amount: number\n", nm(i), i / 40, w, i, w)).unwrap();
+            std::fs::write(d.join(format!("types/e{}.yaml", i)), format!("entity: {}\narea: Area {}\ndescription: The {} number {}, with a refund and an order in its words.\ntags: [{}, order]\nproperties:\n  id: {{ type: string, key: true }}\n  status: string\n  amount: number\n", nm(i), i / 40, w, i, w)).unwrap();
             if i > 0 {
                 std::fs::write(d.join(format!("relationships/r{}.yaml", i)), format!("relationship: rel_{}\nfrom: {}\nto: {}{}\ncardinality: many-to-one\n", i, nm(i), cap(words[(i / 2) % 10]), i / 2)).unwrap();
             }
-            std::fs::write(d.join(format!("actions/a{}.yaml", i)), format!("action: refund_{}_{}\ndescription: Refund the {} of an order, number {}.\ninputs:\n  x: {}\n  y: {}\n  z: {}\nrequires_approval_from: Lead {}\ntags: [refund]\n", w, i, w, i, nm(i), nm((i * 7 + 1) % n), nm(0), i)).unwrap();
+            std::fs::write(d.join(format!("actions/a{}.yaml", i)), format!("action: refund_{}_{}\ndescription: Refund the {} of an order, number {}.\ninputs:\n  x: {}\n  y: {}\n  z: {}\napprovals: [{{ by: \"Lead {}\" }}]\ntags: [refund]\n", w, i, w, i, nm(i), nm((i * 7 + 1) % n), nm(0), i)).unwrap();
             let mut cs = String::from("constraints:\n");
             for k in 0..3 {
                 cs.push_str(&format!("  - id: R{}-{}\n    name: Refund order rule {} of {}\n    applies_to: refund_{}_{}\n    rule: x.amount >= {}.0\n    severity: block\n    rationale: Refund an order only when it holds.\n", i, k, k, i, w, i, k));

@@ -3190,10 +3190,10 @@ mod tests {
 
     #[test]
     fn describe_content_names_what_a_file_declares() {
-        assert_eq!(describe_content("t.yaml", "type: Widget\n"), ("type".into(), "Widget".into()));
+        assert_eq!(describe_content("t.yaml", "entity: Widget\n"), ("type".into(), "Widget".into()));
         assert_eq!(describe_content("c.yaml", "constraints:\n  - id: A-1\n  - id: A-2\n"), ("rule".into(), "A-1, A-2".into()));
         assert_eq!(describe_content("a.yaml", "action: ship\n"), ("action".into(), "ship".into()));
-        assert_eq!(describe_content("ontology.yaml", "name: acme\n"), ("manifest".into(), "acme".into()));
+        assert_eq!(describe_content("ontology.yaml", "name: acme\nformat: 5\n"), ("manifest".into(), "acme".into()));
         assert_eq!(describe_content("x.yaml", "nonsense: 1\n"), ("file".into(), "x.yaml".into()));
     }
 
@@ -3201,12 +3201,12 @@ mod tests {
     fn a_pre_existing_error_elsewhere_does_not_block_an_unrelated_save() {
         let dir = scratch("preexisting");
         std::fs::create_dir_all(dir.join("types")).unwrap();
-        std::fs::write(dir.join("ontology.yaml"), "name: empty\ndomains:\n  - name: Core\n    types: []\n").unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: empty\nformat: 5\nareas:\n  - name: Core\n    entities: []\n").unwrap();
         let (_, before) = check(&dir, "ontology.yaml", &Change::Write(std::fs::read_to_string(dir.join("ontology.yaml")).unwrap())).unwrap();
         assert!(!before.ok(), "an empty space has the no-types error");
         let out = apply(&dir, EditConfig { allow: true, ..Default::default() }, &before, "sources/files.yaml", Change::Write("connection: files\nkind: csv\npath: data\n".into()), &Note::via("test"), None);
         assert!(out.written, "{:?}", out.diagnostics);
-        let out = apply(&dir, EditConfig { allow: true, ..Default::default() }, &before, "types/bad.yaml", Change::Write("type: Bad\nproperties: { id: { type: string, key: true } }\nrelationships:\n  - { name: has, to: Nope }\n".into()), &Note::via("test"), None);
+        let out = apply(&dir, EditConfig { allow: true, ..Default::default() }, &before, "types/bad.yaml", Change::Write("entity: Bad\nproperties: { id: { type: string, key: true } }\nrelationships:\n  - { name: has, to: Nope }\n".into()), &Note::via("test"), None);
         assert!(!out.written, "a new error of its own is still refused");
     }
 
@@ -3232,7 +3232,7 @@ mod tests {
     fn a_valid_edit_is_written_and_a_dry_run_is_not() {
         let dir = starter("valid-edit");
         let before = validate::validate(&load(&dir));
-        let text = "type: Widget\ndescription: A thing we sell.\nproperties:\n  widget_id: { type: string, key: true }\n";
+        let text = "entity: Widget\ndescription: A thing we sell.\nproperties:\n  widget_id: { type: string, key: true }\n";
         // edit mode off: validated, not written
         let dry = apply(&dir, EditConfig::default(), &before, "types/widget.yaml", Change::Write(text.into()), &Note::via("test"), None);
         assert!(dry.ok && !dry.written);
@@ -3266,11 +3266,11 @@ mod tests {
     #[test]
     fn create_picks_paths_and_appends_rules_to_an_existing_list() {
         let dir = starter("create");
-        let (rel, text) = plan_create(&dir, "type", "PurchaseOrder", "type: PurchaseOrder\ndescription: x\n", None).unwrap();
+        let (rel, text) = plan_create(&dir, "type", "PurchaseOrder", "entity: PurchaseOrder\ndescription: x\n", None).unwrap();
         assert_eq!(rel, "types/purchase_order.yaml");
-        assert!(text.starts_with("type: PurchaseOrder"));
-        assert!(plan_create(&dir, "type", "Customer", "type: Customer\n", Some("types/customer.yaml")).unwrap_err().contains("already exists"));
-        assert!(plan_create(&dir, "type", "X", "action: X\n", None).unwrap_err().contains("`type:`"));
+        assert!(text.starts_with("entity: PurchaseOrder"));
+        assert!(plan_create(&dir, "type", "Customer", "entity: Customer\n", Some("types/customer.yaml")).unwrap_err().contains("already exists"));
+        assert!(plan_create(&dir, "type", "X", "action: X\n", None).unwrap_err().contains("`entity:`"));
 
         let rule = "id: ACC-003\nname: Big balances need a VIP\napplies_to: Account\nrule: balance <= 1000000.0\nseverity: warn\nrationale: >\n  Two lines of\n  rationale.\n";
         let (rel, text) = plan_create(&dir, "constraint", "ACC-003", rule, Some("constraints/basics.yaml")).unwrap();
@@ -3371,7 +3371,7 @@ mod tests {
         // `/data/` is the space's own data folder, not a folder called data anywhere below it
         let dir = starter("data-anchored");
         std::fs::create_dir_all(dir.join("types/data")).unwrap();
-        std::fs::write(dir.join("types/data/x.yaml"), "types:\n").unwrap();
+        std::fs::write(dir.join("types/data/x.yaml"), "entities:\n").unwrap();
         assert_eq!(init_space(&dir, &dir, PAGE), "on");
         assert!(sh(&dir, &["ls-files"]).contains("types/data/x.yaml"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3396,7 +3396,7 @@ mod tests {
         let root = scratch("own-root");
         outer_repo(&root);
         let dir = root.join("shop");
-        for (rel, content) in [("ontology.yaml", "name: shop\n"), ("data/orders.csv", "id\n1\n")] {
+        for (rel, content) in [("ontology.yaml", "name: shop\nformat: 5\n"), ("data/orders.csv", "id\n1\n")] {
             let p = dir.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, content).unwrap();
@@ -3422,7 +3422,7 @@ mod tests {
         sh(&bare, &["init", "-q", "--bare", "-b", "main"]);
         let a = base.join("a");
         std::fs::create_dir_all(&a).unwrap();
-        std::fs::write(a.join("ontology.yaml"), "name: s\n").unwrap();
+        std::fs::write(a.join("ontology.yaml"), "name: s\nformat: 5\n").unwrap();
         assert_eq!(init_space(&a, &a, PAGE), "on");
         sh(&a, &["remote", "add", "origin", &bare.to_string_lossy()]);
         sh(&a, &["push", "-q", "origin", "main"]);
@@ -3461,7 +3461,7 @@ mod tests {
         // a space somewhere inside a project: the project keeps its own history
         let nested = outer.join("work/onto");
         std::fs::create_dir_all(&nested).unwrap();
-        std::fs::write(nested.join("ontology.yaml"), "name: n\n").unwrap();
+        std::fs::write(nested.join("ontology.yaml"), "name: n\nformat: 5\n").unwrap();
         assert_eq!(init_space(&nested, &nested, PAGE), "off (inside another repository)");
         assert!(!nested.join(".git").exists());
         assert_eq!(sh(&outer, &["rev-list", "--count", "HEAD"]), "1", "the project was not committed to");
@@ -3469,7 +3469,7 @@ mod tests {
         std::fs::write(outer.join(".gitignore"), "spaces/\n").unwrap();
         let ignored = outer.join("spaces/brand");
         std::fs::create_dir_all(&ignored).unwrap();
-        std::fs::write(ignored.join("ontology.yaml"), "name: b\n").unwrap();
+        std::fs::write(ignored.join("ontology.yaml"), "name: b\nformat: 5\n").unwrap();
         assert_eq!(home(&ignored, &outer.join("spaces")), Home::Nowhere);
         assert_eq!(init_space(&ignored, &outer.join("spaces"), PAGE), "on");
         assert!(ignored.join(".git").is_dir());
@@ -3504,7 +3504,7 @@ mod tests {
         outer_repo(&root);
         let space = root.join("brand");
         std::fs::create_dir_all(&space).unwrap();
-        std::fs::write(space.join("ontology.yaml"), "name: brand\n").unwrap();
+        std::fs::write(space.join("ontology.yaml"), "name: brand\nformat: 5\n").unwrap();
         assert!(on.for_space(&space, &root).commit);
         assert_eq!(init_space(&space, &root, PAGE), "on");
         assert!(!space.join(".git").exists(), "no repository inside a repository");
@@ -3518,7 +3518,7 @@ mod tests {
         // and a write in the space's own history is one commit in words, by whoever made it
         let cfg = on.for_space(&own, &own);
         let before = validate::validate(&load(&own));
-        let text = "type: Widget\ndescription: A thing we sell.\nproperties:\n  widget_id: { type: string, key: true }\n";
+        let text = "entity: Widget\ndescription: A thing we sell.\nproperties:\n  widget_id: { type: string, key: true }\n";
         let out = apply(&own, cfg, &before, "types/widget.yaml", Change::Write(text.into()), &Note { via: "agent via MCP", summary: "An agent learned: created Widget", reason: "The user sells widgets.", accepted_by: Some(PAGE), ..Default::default() }, None);
         assert!(out.written && out.commit.is_some() && out.git_error.is_none(), "{:?}", out);
         assert_eq!(sh(&own, &["log", "-1", "--format=%an <%ae>|%cn|%s|%b"]), "agent via MCP <agent-via-mcp@localhost>|person via page|An agent learned: created Widget|The user sells widgets.");
@@ -3541,9 +3541,9 @@ mod tests {
         let report = |d: &Path| validate::validate(&load(d));
         let head = |d: &Path| sh(d, &["rev-parse", "HEAD"]);
         // A: a new entity; B: another that links to it; C: a glossary word; D: another word, far from C
-        let widget = "type: Widget\nproperties:\n  widget_id: { type: string, key: true }\n";
+        let widget = "entity: Widget\nproperties:\n  widget_id: { type: string, key: true }\n";
         let a = apply(&dir, cfg, &report(&dir), "types/widget.yaml", Change::Write(widget.into()), &Note { via: PAGE, summary: "created Widget", ..Default::default() }, None);
-        let gadget = "type: Gadget\nproperties:\n  gadget_id: { type: string, key: true }\nrelationships:\n  uses: { to: Widget, cardinality: many-to-one }\n";
+        let gadget = "entity: Gadget\nproperties:\n  gadget_id: { type: string, key: true }\nrelationships:\n  uses: { to: Widget, cardinality: many-to-one }\n";
         let b = apply(&dir, cfg, &report(&dir), "types/gadget.yaml", Change::Write(gadget.into()), &Note { via: PAGE, summary: "created Gadget", ..Default::default() }, None);
         assert!(a.commit.is_some() && b.commit.is_some(), "{:?} {:?}", a, b);
         let glossary = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap();
@@ -3572,18 +3572,18 @@ mod tests {
         // another sentence in the rewritten text: the lines clash, the YAML does not, so X alone is undone
         let original = std::fs::read_to_string(dir.join("types/customer.yaml")).unwrap();
         let mut doc: Yaml = serde_yaml::from_str(&original).unwrap();
-        doc["types"][0]["description"] = Yaml::String("Someone who buys from us.".into());
+        doc["entities"][0]["description"] = Yaml::String("Someone who buys from us.".into());
         let x = apply(&dir, cfg, &report(&dir), "types/customer.yaml", Change::Write(serde_yaml::to_string(&doc).unwrap()), &Note { via: PAGE, summary: "described Customer", ..Default::default() }, None);
-        doc["types"][1]["description"] = Yaml::String("Money we hold for a customer.".into());
+        doc["entities"][1]["description"] = Yaml::String("Money we hold for a customer.".into());
         let y = apply(&dir, cfg, &report(&dir), "types/customer.yaml", Change::Write(serde_yaml::to_string(&doc).unwrap()), &Note { via: "agent via MCP", summary: "described Account", ..Default::default() }, None);
         assert!(x.commit.is_some() && y.commit.is_some());
         let out = undo(&dir, cfg, &report(&dir), x.commit.as_deref().unwrap(), PAGE);
         assert!(out.written, "{:?}", out);
         let back: Yaml = serde_yaml::from_str(&std::fs::read_to_string(dir.join("types/customer.yaml")).unwrap()).unwrap();
-        assert_eq!(back["types"][0]["description"].as_str(), Some("A person or company that has signed up with us."), "X is undone");
-        assert_eq!(back["types"][1]["description"].as_str(), Some("Money we hold for a customer."), "Y stays");
+        assert_eq!(back["entities"][0]["description"].as_str(), Some("A person or company that has signed up with us."), "X is undone");
+        assert_eq!(back["entities"][1]["description"].as_str(), Some("Money we hold for a customer."), "Y stays");
         // and two edits of the very same sentence really clash: refused, nothing written
-        doc["types"][1]["description"] = Yaml::String("Money held.".into());
+        doc["entities"][1]["description"] = Yaml::String("Money held.".into());
         let z = apply(&dir, cfg, &report(&dir), "types/customer.yaml", Change::Write(serde_yaml::to_string(&doc).unwrap()), &Note { via: PAGE, summary: "shortened Account", ..Default::default() }, None);
         assert!(z.commit.is_some());
         let tip = head(&dir);
@@ -3782,8 +3782,8 @@ mod tests {
         let original = std::fs::read_to_string(&file).unwrap();
         // the owner moves up to the top of the metric, with a comment and a blank line
         let shuffled = original
-            .replacen("    owner: growth@lumenhome\n    caveats: >\n      Platform", "    caveats: >\n      Platform", 1)
-            .replacen("  - metric: success\n", "  - metric: success\n    # who decides\n    owner: growth@lumenhome\n\n", 1);
+            .replacen("    owner: Growth\n    caveats: >\n      Platform", "    caveats: >\n      Platform", 1)
+            .replacen("  - metric: success\n", "  - metric: success\n    # who decides\n    owner: Growth\n\n", 1);
         assert_ne!(shuffled, original);
         std::fs::write(&file, &shuffled).unwrap();
         assert_eq!(load(&dir).grade_of(TKind::Metric, "success").grade, Some(Grade::Accepted), "still the same thing");
@@ -4073,6 +4073,9 @@ mod tests {
     fn a_written_save_keeps_what_a_fresh_read_would_give() {
         let dir = scratch("kept");
         copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format2"), &dir);
+        // a format 2 space is read, never saved to, until it is moved to format 5
+        let moved = crate::migrate::plan(&dir).unwrap();
+        crate::migrate::write(&moved, false, "test", &dir).unwrap();
         let cfg = EditConfig { allow: true, ..Default::default() };
         let same = |kept: &Kept, dir: &Path| {
             let (ont, report) = &*kept.0;
@@ -4101,7 +4104,7 @@ mod tests {
         // a new file is read in another place in the order: nothing kept
         let ont = load(&dir);
         let before = validate::validate(&ont);
-        let out = apply(&dir, cfg, &before, "types/aaa_new.yaml", Change::Write("type: AaaNew\ndescription: New.\nproperties: { id: { type: string, key: true, description: id } }\n".into()), &Note { via: PAGE, loaded: Some(&ont), ..Default::default() }, None);
+        let out = apply(&dir, cfg, &before, "types/aaa_new.yaml", Change::Write("entity: AaaNew\ndescription: New.\nproperties: { id: { type: string, key: true, description: id } }\n".into()), &Note { via: PAGE, loaded: Some(&ont), ..Default::default() }, None);
         assert!(out.written && out.state.is_none(), "{:?}", out);
         let _ = std::fs::remove_dir_all(&dir);
     }

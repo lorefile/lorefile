@@ -1812,7 +1812,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lorefile-learn-{}-{}-{}", tag, std::process::id(), n));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("types")).unwrap();
-        std::fs::write(dir.join("ontology.yaml"), "name: branda\ndomains:\n  - name: Core\n    types: []\n").unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: branda\nformat: 5\nareas:\n  - name: Core\n    entities: []\n").unwrap();
         std::fs::write(dir.join("glossary.yaml"), "terms: []\n").unwrap();
         dir
     }

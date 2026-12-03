@@ -1,5 +1,5 @@
-types:
-  - type: StripeCustomer
+entities:
+  - entity: StripeCustomer
     description: >
       The party Stripe bills: a person or a company, keyed cus_. One business
       customer can be several Stripe customers (one per app, per currency, per
@@ -8,7 +8,7 @@ types:
       Stripe owes the customer and applies it to the next invoice. delinquent
       is true while an invoice is past due. Email, name and address are
       personal data: aggregate, do not copy.
-    domain: Customers and catalogue
+    area: Customers and catalogue
     properties:
       customer_id:            { type: string, key: true, description: "cus_..." }
       email:                  { type: string, sensitivity: personal, description: "Personal data" }
@@ -29,16 +29,16 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/customers", limit: 100 }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, customers, pii]
 
-  - type: StripeProduct
+  - entity: StripeProduct
     description: >
       What is sold, by name: a plan, an add-on, a service. A product has no
       amount; its prices do. One product can have several prices (monthly and
       yearly, per currency, old and new), and old prices stay attached to old
       subscriptions after a price change.
-    domain: Customers and catalogue
+    area: Customers and catalogue
     properties:
       product_id:    { type: string, key: true, description: "prod_..." }
       name:          string
@@ -52,10 +52,10 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/products", limit: 100 }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, catalogue]
 
-  - type: StripePrice
+  - entity: StripePrice
     description: >
       An amount and how often it is charged, for one product and one currency.
       unit_amount is in minor units (cents). A recurring price has an interval
@@ -66,7 +66,7 @@ types:
       value. Tiered prices (billing_scheme tiered) keep their amounts in tiers,
       not in unit_amount. Prices are not edited: a price change is a new price,
       and subscriptions stay on the old one until moved.
-    domain: Customers and catalogue
+    area: Customers and catalogue
     properties:
       price_id:           { type: string, key: true, description: "price_..." }
       product_id:         string
@@ -87,10 +87,10 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/prices", limit: 100 }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, catalogue]
 
-  - type: StripeCoupon
+  - entity: StripeCoupon
     description: >
       A discount rule: percent_off, or amount_off in minor units of one
       currency, for a duration: once (the first invoice), repeating (for
@@ -100,7 +100,7 @@ types:
       times_redeemed counts every application. On a subscription's or an
       invoice's discount the coupon sits at discount.source.coupon since
       clover (2025-09-30), not expanded by default.
-    domain: Customers and catalogue
+    area: Customers and catalogue
     properties:
       coupon_id:          { type: string, key: true, description: "Chosen by you, or generated" }
       name:               string
@@ -119,16 +119,16 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/coupons", limit: 100 }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, catalogue, promotions]
 
-  - type: StripePromotionCode
+  - entity: StripePromotionCode
     description: >
       The code a customer types at checkout, pointing at one coupon, with its
       own limits (max_redemptions, expires_at, first-time customers only, a
       minimum amount). As with any code, a redemption proves the code was used,
       not where the customer came from: codes leak to coupon sites.
-    domain: Customers and catalogue
+    area: Customers and catalogue
     properties:
       promotion_code_id:      { type: string, key: true, description: "promo_..." }
       code:                   { type: string, description: "What the customer types; case-insensitive" }
@@ -145,5 +145,5 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/promotion_codes", limit: 100 }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, catalogue, promotions]

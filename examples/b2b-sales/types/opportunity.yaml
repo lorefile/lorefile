@@ -1,4 +1,4 @@
-type: Opportunity
+entity: Opportunity
 description: >
   One potential deal with one account. Moves through Stages; the flags on it
   (economic buyer named, approved quote, signed order form) are what the stage
@@ -27,5 +27,5 @@ source:
   connection: crm_files
   table: opportunities
   key: opportunity_id
-owner: sales-ops@meridian.example
+owner: Sales ops
 tags: [pipeline, core]

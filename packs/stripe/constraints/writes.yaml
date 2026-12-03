@@ -6,7 +6,7 @@ constraints:
     rule: invoice.status == "draft"
     severity: block
     rationale: A finalised invoice cannot take new items or change its amounts. Void it and issue a new one, or credit the difference with a credit note.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [invoices]
 
   - id: ST-051
@@ -20,7 +20,7 @@ constraints:
       invoice you finalise goes out empty. Create the draft first and pass its
       id on every item (when describing both before creating them, give them
       the same placeholder id).
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [invoices]
 
   - id: ST-052
@@ -29,7 +29,7 @@ constraints:
     rule: invoice.customer_id == customer.customer_id && item.customer_id == customer.customer_id && item.currency == invoice.currency
     severity: block
     rationale: An invoice bills one customer in one currency. An item for another customer stays pending on theirs; another currency is refused.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [invoices]
 
   - id: ST-053
@@ -38,7 +38,7 @@ constraints:
     rule: customer.deleted != true
     severity: block
     rationale: Deleting a customer cancels its subscriptions and removes its payment methods; Stripe refuses new invoices for it.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [invoices]
 
   - id: ST-054
@@ -51,7 +51,7 @@ constraints:
       invoice is finalised. With none on file the payment fails at once and the
       invoice sits open. Use send_invoice with days_until_due, or collect a
       payment method first.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [invoices]
 
   - id: ST-060
@@ -62,7 +62,7 @@ constraints:
     rationale: >
       An uncaptured authorisation is released by cancelling its PaymentIntent,
       not refunded; a failed or pending charge took nothing.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [money]
 
   - id: ST-061
@@ -73,7 +73,7 @@ constraints:
     rationale: >
       Earlier refunds count against the same charge; Stripe refuses more than
       remains. Amounts are minor units of the charge's currency.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [money]
 
   - id: ST-062
@@ -86,7 +86,7 @@ constraints:
       a disputed charge (charge_disputed); accept the dispute or respond to it
       instead, or the customer could be paid twice. An inquiry, before it
       becomes a dispute, can still be settled with a full refund.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [money]
 
   - id: ST-063
@@ -95,7 +95,7 @@ constraints:
     rule: refund.charge_id == charge.charge_id
     severity: block
     rationale: The refund the agent describes names the charge it returns money on; a refund written for another charge checks the wrong ceiling.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [money]
 
   - id: ST-070
@@ -107,7 +107,7 @@ constraints:
       canceled and incomplete_expired have already ended. An incomplete one
       never started: cancel it outright. unpaid and paused have stopped
       billing, so there is no period end to wait for; decide with Finance.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [subscriptions]
 
   - id: ST-071
@@ -116,5 +116,5 @@ constraints:
     rule: subscription.cancel_at_period_end == false
     severity: info
     rationale: Setting it again changes nothing. Read current_period_end (on the items in newer API versions) for the date it ends.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [subscriptions]

@@ -16,7 +16,7 @@ functions:
       server: google-sheets
       tool: get_values
       args: { spreadsheet_id: "{{spreadsheet_id}}", range: "{{range}}", value_render_option: UNFORMATTED_VALUE, date_time_render_option: FORMATTED_STRING }
-    owner: ops@yourcompany.example
+    owner: Operations
     caveats: "API: GET /v4/spreadsheets/{spreadsheetId}/values/{range}. Trailing empty cells are left out, so pad rows to the header's length. # TODO verify: tool name on your server."
     tags: [sheets, read]
 
@@ -34,7 +34,7 @@ functions:
       tool: append_values
       args: { spreadsheet_id: "{{spreadsheet_id}}", range: "{{range}}", values: "{{values}}", value_input_option: RAW, insert_data_option: INSERT_ROWS }
     writes_back: { entity: SheetsTab, connection: google_sheets }
-    owner: ops@yourcompany.example
+    owner: Operations
     caveats: >
       API: POST /v4/spreadsheets/{spreadsheetId}/values/{range}:append. The
       range names the table ('Decisions'!A1:H); the API finds its last row.
@@ -54,7 +54,7 @@ functions:
     runs: { kind: manual }
     auth: session_only
     writes_back: { entity: SheetsTab, connection: google_sheets }
-    owner: ops@yourcompany.example
+    owner: Operations
     caveats: >
       Paste as values (Paste special, values only) so nothing becomes a
       formula. Give the agent the key of the new row, not its row number.

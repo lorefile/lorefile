@@ -5,7 +5,7 @@ constraints:
     rule: on_hand >= 0 && reserved >= 0
     severity: block
     rationale: A negative count means the system and the shelf disagree; the warehouse recounts before anything is booked against the record.
-    owner: planning@lumen.example
+    owner: Planning
 
   - id: INV-002
     name: Reserved cannot exceed on hand
@@ -13,7 +13,7 @@ constraints:
     rule: reserved <= on_hand
     severity: warn
     rationale: We have promised more units than we hold (oversold); Support has to warn the affected customers.
-    owner: planning@lumen.example
+    owner: Planning
 
   - id: INV-004
     name: Hazardous stock only in licensed warehouses
@@ -21,7 +21,7 @@ constraints:
     rule: inventory.hazardous == true implies warehouse.hazmat_licensed == true
     severity: block
     rationale: Fire code and the dangerous-goods storage licence; unlicensed sites may not hold lithium or aerosols.
-    owner: compliance@lumen.example
+    owner: Compliance
     tags: [hazmat, compliance]
 
   - id: WH-001
@@ -30,4 +30,4 @@ constraints:
     rule: warehouse.status == "active"
     severity: block
     rationale: Closed sites still exist in the data for history; nothing new is booked into them.
-    owner: fulfilment@lumen.example
+    owner: Fulfilment

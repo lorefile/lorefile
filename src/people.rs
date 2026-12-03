@@ -198,9 +198,27 @@ pub fn approver_names(text: &str) -> Vec<String> {
     out
 }
 
-/// Every action and the names that approve it, in the order of the files.
+/// Every action and the names that approve it, in the order of the files: each entry's `by` names
+/// exactly (format 5), and a `by` that still reads as a sentence read the old way (spec A8).
 pub fn approvals(ont: &Ontology) -> Vec<(String, Vec<String>)> {
-    ont.actions.values().map(|a| (a.name.clone(), approver_names(&a.requires_approval_from))).filter(|(_, n)| !n.is_empty()).collect()
+    ont.actions
+        .values()
+        .map(|a| {
+            let mut names: Vec<String> = Vec::new();
+            for e in &a.approvals {
+                for n in e.names() {
+                    // a name comes back as itself; a sentence moved from format 4 is read as before
+                    for f in approver_names(&n) {
+                        if !names.iter().any(|x| fold(x) == fold(&f)) {
+                            names.push(f);
+                        }
+                    }
+                }
+            }
+            (a.name.clone(), names)
+        })
+        .filter(|(_, n)| !n.is_empty())
+        .collect()
 }
 
 /// One person (or team) as the page and `describe` show them.
@@ -759,12 +777,12 @@ fn rewrite_owner_mapping(text: &str, names: &[String], to: &str) -> Result<(Stri
         }
     };
     if let Some(root) = doc.as_mapping_mut() {
-        let single = ["type", "metric", "function"].iter().any(|k| root.contains_key(serde_yaml::Value::String((*k).into())));
+        let single = ["entity", "metric", "function"].iter().any(|k| root.contains_key(serde_yaml::Value::String((*k).into())));
         if single {
             fix(root, &["owner"]);
         }
         // ontology.yaml: each area's and sub-area's owner and reviewer
-        if let Some(serde_yaml::Value::Sequence(ds)) = root.get_mut(serde_yaml::Value::String("domains".into())) {
+        if let Some(serde_yaml::Value::Sequence(ds)) = root.get_mut(serde_yaml::Value::String("areas".into())) {
             for d in ds.iter_mut().filter_map(|d| d.as_mapping_mut()) {
                 fix(d, &["owner", "reviewer"]);
                 if let Some(serde_yaml::Value::Sequence(subs)) = d.get_mut(serde_yaml::Value::String("areas".into())) {
@@ -774,7 +792,7 @@ fn rewrite_owner_mapping(text: &str, names: &[String], to: &str) -> Result<(Stri
                 }
             }
         }
-        for list in ["types", "metrics", "functions", "constraints"] {
+        for list in ["entities", "metrics", "functions", "constraints"] {
             if let Some(serde_yaml::Value::Sequence(items)) = root.get_mut(serde_yaml::Value::String(list.into())) {
                 for it in items.iter_mut().filter_map(|i| i.as_mapping_mut()) {
                     fix(it, &["owner"]);
@@ -868,16 +886,16 @@ fn owners_after(text: &str, keys: &[String]) -> usize {
             }
         }
     };
-    if ["type", "metric", "function"].iter().any(|k| doc.get(*k).is_some()) {
+    if ["entity", "metric", "function"].iter().any(|k| doc.get(*k).is_some()) {
         count(&doc);
     }
-    for list in ["types", "metrics", "functions", "constraints"] {
+    for list in ["entities", "metrics", "functions", "constraints"] {
         for it in doc.get(list).and_then(|l| l.as_sequence()).into_iter().flatten() {
             count(it);
         }
     }
     // ontology.yaml: an area's and a sub-area's owner and reviewer
-    for d in doc.get("domains").and_then(|l| l.as_sequence()).into_iter().flatten() {
+    for d in doc.get("areas").and_then(|l| l.as_sequence()).into_iter().flatten() {
         for a in std::iter::once(d).chain(d.get("areas").and_then(|l| l.as_sequence()).into_iter().flatten()) {
             for k in ["owner", "reviewer"] {
                 if a.get(k).and_then(|o| o.as_str()).map(|o| keys.contains(&fold(o))).unwrap_or(false) {
@@ -950,7 +968,7 @@ mod tests {
     }
 
     const ONT: &str = "name: shop\n";
-    const ORDER: &str = "type: Order\ndescription: One checkout.\nowner: Vinay\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n";
+    const ORDER: &str = "entity: Order\ndescription: One checkout.\nowner: Vinay\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n";
     const METRICS: &str = "metrics:\n  - metric: revenue\n    description: Money in. # what we run on\n    sql: select 1\n    owner: vinay   # set in the trial\n  - metric: refunds\n    description: Money back.\n    sql: select 2\n  - { metric: orders, description: Orders., sql: select 3, owner: Vinay Karode }\n";
     const RULES: &str = "constraints:\n  - id: OR-001\n    name: No negative totals\n    applies_to: Order\n    rule: \"true\"\n    owner: finance@shop.example\n  - id: OR-002\n    name: Growth rule\n    applies_to: Order\n    rule: \"true\"\n    owner: Growth team\n";
 

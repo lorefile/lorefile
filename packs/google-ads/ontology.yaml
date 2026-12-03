@@ -1,6 +1,6 @@
 name: google-ads
 version: 0.1.0
-format: 3
+format: 5
 description: >
   What Google Ads data means. The Google Ads MCP server runs GAQL and returns
   rows: campaigns, ad groups, keywords, conversion actions, metrics. This pack
@@ -10,16 +10,16 @@ description: >
   click date so recent days keep moving, that a geo segment is the targeted
   location that matched (presence or interest) and not where the person stood,
   and that none of it is incrementality. Load it next to the data MCP.
-domains:
+areas:
   - name: Account structure
     description: Customer, campaign, ad group, keyword, ad.
-    types: [Account, Campaign, AdGroup, Keyword, Ad]
+    entities: [Account, Campaign, AdGroup, Keyword, Ad]
   - name: Bidding and targeting
     description: What the auction optimises for, who and where.
-    types: [BiddingStrategy, Audience, GeoTarget]
+    entities: [BiddingStrategy, Audience, GeoTarget]
   - name: Measurement
     description: Conversion actions and the metric rows built on them.
-    types: [ConversionAction, Readout]
+    entities: [ConversionAction, Readout]
   - name: Changes
     description: Proposed edits an agent writes down before asking validate.
-    types: [BudgetChange, TargetChange]
+    entities: [BudgetChange, TargetChange]

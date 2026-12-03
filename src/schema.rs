@@ -295,6 +295,7 @@ pub struct Person {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[cfg_attr(test, schemars(inline))]
 #[serde(untagged)]
+#[allow(clippy::large_enum_variant)] // a field's long form grew with format 5's keys; matched by value everywhere
 pub enum PropertySpec {
     Short(String),
     Full(Property),
@@ -1031,6 +1032,18 @@ pub struct ActionDef {
     pub extra: IndexMap<String, Yaml>,
     #[serde(skip_deserializing)]
     pub file: String,
+}
+
+impl ActionDef {
+    /// The action as an answer shows it: its keys as written, and `requires_approval_from` (the
+    /// approvals in words), which is no key of the file.
+    pub fn answer_json(&self) -> serde_json::Value {
+        let mut j = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
+        if let Some(o) = j.as_object_mut() {
+            o.insert("requires_approval_from".into(), serde_json::Value::String(self.requires_approval_from.clone()));
+        }
+        j
+    }
 }
 
 /// One entry of an action's `approvals:` (format 5): who approves (`by`: a name, a list of names

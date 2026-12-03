@@ -5,7 +5,7 @@ constraints:
     rule: contract.status == "draft"
     severity: block
     rationale: Active or expired contracts are amended through a new draft, never re-approved.
-    owner: legal@acme.example
+    owner: Legal
 
   - id: CT-002
     name: Contract dates must make sense
@@ -34,7 +34,7 @@ constraints:
     rule: supplier.status != "suspended"
     severity: block
     rationale: Suspension is a Quality decision; a contract waits until Quality lifts it.
-    owner: quality@acme.example
+    owner: Quality
 
   - id: PO-001
     name: Only open orders can be expedited

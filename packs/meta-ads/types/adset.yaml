@@ -1,4 +1,4 @@
-type: AdSet
+entity: AdSet
 description: >
   Where targeting, placements, schedule, optimisation goal and (without Advantage
   campaign budget) the budget live. optimization_goal is what the auction buys
@@ -10,7 +10,7 @@ description: >
   ad set optimises toward; insights are reported in the account window unless you
   ask for another one. Under Advantage campaign budget the ad set has no budget of
   its own: daily_min_spend_target and daily_spend_cap are advisory bounds.
-domain: Account structure
+area: Account structure
 properties:
   adset_id:                     { type: string, key: true }
   campaign_id:                  string
@@ -47,5 +47,5 @@ source:
   connection: meta_ads
   tool: get_adsets
   params: { account_id: "act_<Account.account_id>", campaign_id: "<Campaign.campaign_id>", limit: 100 }
-owner: measurement@yourcompany.example
+owner: Measurement
 tags: [meta, structure]

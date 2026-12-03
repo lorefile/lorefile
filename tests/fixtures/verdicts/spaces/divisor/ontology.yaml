@@ -7,4 +7,4 @@
 # guardrail's `sql:` that reads the field, or its entity's view, from another entity's check.
 name: divisor
 version: 0.1.0
-format: 4
+format: 5

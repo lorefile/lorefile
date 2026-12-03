@@ -100,9 +100,9 @@ fn has(ds: &[Json], code: &str, bit: &str) -> bool {
     ds.iter().any(|d| d["code"] == code && d["message"].as_str().unwrap_or("").contains(bit))
 }
 
-const MANIFEST: &str = "name: shop\nversion: 0.1.0\ndomains:\n  - name: Core\n    description: The main things.\n    types: [Order, Customer]\n";
-const ORDER: &str = "type: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n";
-const CUSTOMER: &str = "type: Customer\ndescription: Someone who buys.\nproperties:\n  customer_id: { type: string, key: true, description: The id. }\n";
+const MANIFEST: &str = "name: shop\nformat: 5\nversion: 0.1.0\nareas:\n  - name: Core\n    description: The main things.\n    entities: [Order, Customer]\n";
+const ORDER: &str = "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n";
+const CUSTOMER: &str = "entity: Customer\ndescription: Someone who buys.\nproperties:\n  customer_id: { type: string, key: true, description: The id. }\n";
 
 #[test]
 fn deleting_an_entity_listed_in_an_area_also_takes_it_off_the_list() {
@@ -121,12 +121,12 @@ fn deleting_an_entity_listed_in_an_area_also_takes_it_off_the_list() {
     assert!(!has(&diags(port), "E010", ""), "{:?}", diags(port));
 }
 
-const SHOP: &str = "# the shop's areas\nname: shop\nversion: 0.1.0\nformat: 2\ndomains:\n  - name: Core\n    description: The main things.\n    types: [Order, Customer]\n  - name: Pipeline\n    description: Deals.\n    types: [Deal]\n  - name: Channel\n    types: []\n# said last\nprefixes: {}\n";
-const DEAL: &str = "type: Deal\ndescription: A deal.\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\n";
-const LEAD: &str = "type: Lead\ndomain: Pipeline # page-made\ndescription: A lead.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n";
-const SALE: &str = "type: Sale\ndomain: Core\ndescription: A sale.\nproperties:\n  sale_id: { type: string, key: true, description: The id. }\n  kind: { type: string, description: promo or not. }\n";
-const PROMO: &str = "type: PromoSale\nextends: Sale\ndescription: A promo sale.\nwhere: { kind: promo }\n";
-const PARTNER: &str = "type: Partner\ndescription: A partner.\nproperties:\n  partner_id: { type: string, key: true, description: The id. }\n";
+const SHOP: &str = "# the shop's areas\nname: shop\nversion: 0.1.0\nformat: 5\nareas:\n  - name: Core\n    description: The main things.\n    entities: [Order, Customer]\n  - name: Pipeline\n    description: Deals.\n    entities: [Deal]\n  - name: Channel\n    entities: []\n# said last\nprefixes: {}\n";
+const DEAL: &str = "entity: Deal\ndescription: A deal.\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\n";
+const LEAD: &str = "entity: Lead\narea: Pipeline # page-made\ndescription: A lead.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n";
+const SALE: &str = "entity: Sale\narea: Core\ndescription: A sale.\nproperties:\n  sale_id: { type: string, key: true, description: The id. }\n  kind: { type: string, description: promo or not. }\n";
+const PROMO: &str = "entity: PromoSale\nextends: Sale\ndescription: A promo sale.\nwhere: { kind: promo }\n";
+const PARTNER: &str = "entity: Partner\ndescription: A partner.\nproperties:\n  partner_id: { type: string, key: true, description: The id. }\n";
 
 fn shop(tag: &str) -> Space {
     Space::new(tag, &[("ontology.yaml", SHOP), ("types/order.yaml", ORDER), ("types/customer.yaml", CUSTOMER), ("types/deal.yaml", DEAL), ("types/lead.yaml", LEAD), ("types/sale.yaml", SALE), ("types/promo_sale.yaml", PROMO), ("types/partner.yaml", PARTNER)])
@@ -152,7 +152,7 @@ fn areas_are_added_renamed_described_and_reordered_from_the_page() {
     assert_eq!(r["summary"], "added the area Sales & Ops");
     let m = sp.read("ontology.yaml");
     assert!(m.starts_with("# the shop's areas\n") && m.contains("# said last\nprefixes: {}"), "comments outside the list stay:\n{}", m);
-    assert!(m.contains("  - name: Sales & Ops\n    description: Selling.\n    types: []\n"), "{}", m);
+    assert!(m.contains("  - name: Sales & Ops\n    description: Selling.\n    entities: []\n"), "{}", m);
     assert!(!m.contains("color:"), "appending recolours nothing");
     for (bad, why) in [("other", "Other is where"), ("core", "already an area called Core"), ("Sales Ops", "domain.sales-ops"), ("Bad<name>", "letters, digits")] {
         let e = patch(port, json!({ "op": "add_area", "name": bad }));
@@ -163,8 +163,8 @@ fn areas_are_added_renamed_described_and_reordered_from_the_page() {
     let r = patch(port, json!({ "op": "rename_area", "area": "Pipeline", "to": "Sales" }));
     assert_eq!(r["written"], true, "{}", r);
     assert_eq!(r["summary"], "renamed the area Pipeline to Sales");
-    assert!(sp.read("types/lead.yaml").contains("domain: Sales # page-made"), "line edit, comment kept: {}", sp.read("types/lead.yaml"));
-    assert!(sp.read("ontology.yaml").contains("- name: Sales\n    description: Deals.\n    types: [Deal]"));
+    assert!(sp.read("types/lead.yaml").contains("area: Sales # page-made"), "line edit, comment kept: {}", sp.read("types/lead.yaml"));
+    assert!(sp.read("ontology.yaml").contains("- name: Sales\n    description: Deals.\n    entities: [Deal]"));
     assert_eq!(area_of(port, "Lead"), "Sales");
     assert_eq!(area_of(port, "Deal"), "Sales");
     assert_eq!(patch(port, json!({ "op": "rename_area", "area": "Channel", "to": "channel" }))["written"], true, "capitals only");
@@ -180,8 +180,8 @@ fn areas_are_added_renamed_described_and_reordered_from_the_page() {
     let core = m.find("- name: Core").unwrap();
     let sales = m.find("- name: Sales\n").unwrap();
     assert!(sales < core, "{}", m);
-    assert!(m.contains("- name: Sales\n    description: Deals.\n    types: [Deal]\n    color: teal\n"), "Sales was second (teal) and keeps it:\n{}", m);
-    assert!(m.contains("types: [Order, Customer]\n    color: blue\n"), "Core keeps blue: {}", m);
+    assert!(m.contains("- name: Sales\n    description: Deals.\n    entities: [Deal]\n    color: teal\n"), "Sales was second (teal) and keeps it:\n{}", m);
+    assert!(m.contains("entities: [Order, Customer]\n    color: blue\n"), "Core keeps blue: {}", m);
     assert!(!m[m.find("- name: channel").unwrap()..].split("- name: Sales & Ops").next().unwrap().contains("color:"), "channel stayed third: {}", m);
     assert!(!diags(port).iter().any(|d| d["code"] == "W118"), "format 2 is said");
     let plane = get(port, "/api/plane");
@@ -202,21 +202,21 @@ fn moving_an_entity_writes_where_its_area_is_said_and_kinds_follow() {
     assert_eq!(r["written"], true, "{}", r);
     assert_eq!(r["summary"], "moved Order from Core to Pipeline");
     let m = sp.read("ontology.yaml");
-    assert!(m.contains("types: [Customer]") && m.contains("types: [Deal, Order]"), "{}", m);
+    assert!(m.contains("entities: [Customer]") && m.contains("entities: [Deal, Order]"), "{}", m);
     assert!(!sp.read("types/order.yaml").contains("domain:"), "its file says nothing, as before");
     // says `domain:` in its file: that line changes
     assert_eq!(patch(port, json!({ "op": "move_to_area", "type": "Lead", "area": "Channel" }))["written"], true);
-    assert!(sp.read("types/lead.yaml").contains("domain: Channel # page-made"));
+    assert!(sp.read("types/lead.yaml").contains("area: Channel # page-made"));
     // in no area (Other): `domain:` is added to its file, after `type:`
     assert_eq!(area_of(port, "Partner"), "Other");
     assert_eq!(patch(port, json!({ "op": "move_to_area", "type": "Partner", "area": "Channel" }))["written"], true);
-    assert!(sp.read("types/partner.yaml").starts_with("type: Partner\ndomain: Channel\n"), "{}", sp.read("types/partner.yaml"));
+    assert!(sp.read("types/partner.yaml").starts_with("entity: Partner\narea: Channel\n"), "{}", sp.read("types/partner.yaml"));
     // both: listed under one area while saying another (W120); a move writes both places
-    sp.write("types/deal.yaml", &DEAL.replace("type: Deal\n", "type: Deal\ndomain: Core\n"));
+    sp.write("types/deal.yaml", &DEAL.replace("entity: Deal\n", "entity: Deal\narea: Core\n"));
     post(port, "/api/reload", json!({}));
     assert!(has(&diags(port), "W120", "Deal is listed under Pipeline but says Core"), "{:?}", diags(port));
     assert_eq!(patch(port, json!({ "op": "move_to_area", "type": "Deal", "area": "Channel" }))["written"], true);
-    assert!(sp.read("types/deal.yaml").contains("domain: Channel") && sp.read("ontology.yaml").contains("types: [Deal]"), "{}", sp.read("ontology.yaml"));
+    assert!(sp.read("types/deal.yaml").contains("area: Channel") && sp.read("ontology.yaml").contains("entities: [Deal]"), "{}", sp.read("ontology.yaml"));
     assert!(!has(&diags(port), "W120", "Deal"), "the move clears it");
     // kinds: PromoSale follows Sale, and moves with it
     assert_eq!(area_of(port, "PromoSale"), "Core");
@@ -226,7 +226,7 @@ fn moving_an_entity_writes_where_its_area_is_said_and_kinds_follow() {
     // moving the kind alone gives it its own area: it stops following
     let r = patch(port, json!({ "op": "move_to_area", "type": "PromoSale", "area": "Core" }));
     assert_eq!(r["summary"], "moved PromoSale from Pipeline to Core (PromoSale stops following Sale's area)");
-    assert!(sp.read("types/promo_sale.yaml").contains("domain: Core"));
+    assert!(sp.read("types/promo_sale.yaml").contains("area: Core"));
     assert_eq!(patch(port, json!({ "op": "move_to_area", "type": "Sale", "area": "Channel" }))["written"], true);
     assert_eq!(area_of(port, "PromoSale"), "Core", "it stays");
     // into its own area: nothing written
@@ -255,13 +255,13 @@ fn an_area_is_deleted_only_when_empty_and_later_areas_keep_their_colours() {
     assert_eq!(r["written"], true, "{}", r);
     assert_eq!(r["summary"], "deleted the empty area Pipeline");
     let m = sp.read("ontology.yaml");
-    assert!(!m.contains("Pipeline") && m.contains("- name: Channel\n    types: []\n    color: violet\n"), "{}", m);
+    assert!(!m.contains("Pipeline") && m.contains("- name: Channel\n    entities: []\n    color: violet\n"), "{}", m);
     // a colour that isn't one of the eight
     sp.write("ontology.yaml", &m.replace("color: violet", "color: purple"));
     post(port, "/api/reload", json!({}));
     assert!(has(&diags(port), "W120", "area Channel: colour `purple` isn't one of blue, teal, violet, pink, slate, sky, green, rose"), "{:?}", diags(port));
     // an area an entity names that ontology.yaml doesn't list
-    sp.write("types/partner.yaml", &PARTNER.replace("type: Partner\n", "type: Partner\ndomain: Pipline\n"));
+    sp.write("types/partner.yaml", &PARTNER.replace("entity: Partner\n", "entity: Partner\narea: Pipline\n"));
     post(port, "/api/reload", json!({}));
     assert!(has(&diags(port), "W120", "Partner says area `Pipline`, which ontology.yaml doesn't list"), "{:?}", diags(port));
     // W120 lights nothing on Home

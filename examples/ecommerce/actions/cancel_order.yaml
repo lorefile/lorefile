@@ -3,6 +3,7 @@ description: Cancel an order before it ships and release its reserved stock. No 
 inputs:
   order: Order
 checks: []
-requires_approval_from: Nobody below $1,000; Support Lead above
+approvals:
+  - by: Nobody below $1,000; Support Lead above
 side_effects: Sets status=cancelled, voids the authorisation or refunds the charge, releases reserved inventory.
 tags: [support]

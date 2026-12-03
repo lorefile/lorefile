@@ -10,6 +10,7 @@ effects:
   - remove: { relationship: at_stage, from: opportunity, to: from }
   - create: { relationship: at_stage, from: opportunity, to: to }
 checks: [ST-001, ST-002, ST-003]
-requires_approval_from: Nobody; the sales manager is notified when a stage is skipped
+approvals:
+  - by: Nobody; the sales manager is notified when a stage is skipped
 side_effects: Updates the stage and probability in the CRM, recalculates the weighted forecast.
 tags: [pipeline]

@@ -466,7 +466,10 @@ pub fn export(ont: &Ontology) -> Graph {
     for (p, base) in &ont.manifest.prefixes {
         b.add(v(SH, "declare"), Obj::Node(vec![(v(SH, "prefix"), lit(p)), (v(SH, "namespace"), any_uri(base))]));
     }
-    b.add(v(LF, "formatVersion"), int(ont.format_needed().0 as i64));
+    // the format its definitions are written in: 5 in every 1.x export, so a 0.x copy refuses the
+    // graph in one sentence (E019) instead of misreading a format 5 key
+    let _ = ont.format_needed();
+    b.add(v(LF, "formatVersion"), int(FORMAT_VERSION));
     // the zone `today()` reads (format 4)
     if let Some(z) = &ont.manifest.time_zone {
         b.add(v(LF, "timeZone"), lit(z));
@@ -1733,19 +1736,19 @@ fn tidy(kind: FileKind, mut v: Json) -> Json {
                     prune(r, &["cardinality", "description", "properties", "source", "iri"]);
                 }
             }
-            prune(&mut v, &["iri", "description", "domain", "properties", "relationships", "source", "owner", "tags", "instances"]);
+            prune(&mut v, &["iri", "description", "area", "properties", "relationships", "source", "owner", "tags", "instances"]);
         }
         FileKind::Relationships => {
             prune_properties(&mut v["properties"]);
             prune(&mut v, &["iri", "cardinality", "description", "properties", "source"]);
         }
         FileKind::Constraints => prune(&mut v, &["iri", "description", "sql", "rationale", "owner", "tags"]),
-        FileKind::Actions => prune(&mut v, &["iri", "description", "inputs", "effects", "checks", "skips", "requires_approval_from", "side_effects", "tags"]),
+        FileKind::Actions => prune(&mut v, &["iri", "description", "inputs", "effects", "checks", "skips", "approvals", "side_effects", "tags"]),
         FileKind::Sources => prune(&mut v, &["description", "server", "path"]),
         FileKind::Metrics => prune(&mut v, &[]),
         FileKind::Functions => prune(&mut v, &["description", "inputs", "outputs"]),
         FileKind::Glossary => prune(&mut v, &["iri", "description"]),
-        FileKind::Manifest => prune(&mut v, &["version", "description", "domains", "namespace", "prefixes"]),
+        FileKind::Manifest => prune(&mut v, &["version", "description", "areas", "namespace", "prefixes"]),
         FileKind::FieldSets => {
             prune_properties(&mut v["properties"]);
             prune(&mut v, &["description"]);
@@ -1764,7 +1767,7 @@ fn render(kind: FileKind, objs: Vec<Json>, header: &str) -> String {
     let doc = match kind {
         FileKind::Manifest => objs.into_iter().next().unwrap_or(json!({})),
         FileKind::Types if single => objs.into_iter().next().unwrap(),
-        FileKind::Types => json!({ "types": objs }),
+        FileKind::Types => json!({ "entities": objs }),
         FileKind::Relationships if single => objs.into_iter().next().unwrap(),
         FileKind::Relationships => json!({ "relationships": objs }),
         FileKind::Actions if single => objs.into_iter().next().unwrap(),
@@ -1851,6 +1854,9 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             bail!("{} Nothing was imported.", crate::schema::newer_sentence(&format!("This graph (lorefile:formatVersion {})", fv), u32::try_from(fv).unwrap_or(u32::MAX)));
         }
     }
+    // a graph Lorefile 0.x wrote is format 4: its definitions go through the migrate steps on the way
+    // in, so the space written is format 5 (format 5 spec, E7)
+    let older_graph = onto.as_ref().and_then(|o| g.int(o, &v(LF, "formatVersion"))).is_some_and(|fv| fv < FORMAT_VERSION);
     let src_name = onto.as_ref().and_then(|o| g.text(o, &rdfs_label).or_else(|| g.text(o, &v(DCTERMS, "title"))));
     let mut manifest_prefixes: IndexMap<String, String> = IndexMap::new();
     if let Some(o) = &onto {
@@ -2126,10 +2132,10 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
         } else {
             clean_text(&g.text(&id, &rdfs_comment).or_else(|| g.text(&id, &v(SKOS, "definition"))).unwrap_or_default())
         };
-        let mut j = json!({ "type": name, "iri": null, "description": desc });
+        let mut j = json!({ "entity": name, "iri": null, "description": desc });
         if ours {
             if let Some(d) = g.text(&id, &v(LF, "domain")) {
-                j["domain"] = json!(d);
+                j["area"] = json!(d);
             }
         }
         j["properties"] = json!({});
@@ -2659,6 +2665,9 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
                     notes.dropped.push(format!("a lorefile:{} without a usable definition", t));
                     continue;
                 };
+                if older_graph {
+                    crate::migrate::up_json(match kind { FileKind::Actions => "action", FileKind::Sources => "source", _ => "" }, &mut def);
+                }
                 if let Some(c) = g.text(&s, &rdfs_comment) {
                     if def.get("description").map(|d| d.as_str() != Some(c.as_str())).unwrap_or(true) {
                         def["description"] = json!(c);
@@ -2797,7 +2806,10 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
     let mut field_sets: Vec<(Json, Option<String>, i64)> = Vec::new();
     if ours_graph && opts.only.is_empty() {
         for s in g.of_type(&v(LF, "FieldSet")) {
-            if let Some(def) = g.json(&s, &v(LF, "definition")).filter(|d| d.is_object()) {
+            if let Some(mut def) = g.json(&s, &v(LF, "definition")).filter(|d| d.is_object()) {
+                if older_graph {
+                    crate::migrate::up_json("field_set", &mut def);
+                }
                 field_sets.push((def, g.text(&s, &v(LF, "file")), g.int(&s, &v(LF, "order")).unwrap_or(1_000_000)));
             }
         }
@@ -2824,7 +2836,7 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             for d in g.of_type(&v(SKOS, "ConceptScheme")) {
                 let Some(name) = g.text(&d, &rdfs_label) else { continue };
                 let types: Vec<String> = g.all(&d, &v(LF, "types")).first().map(|h| g.list(h)).unwrap_or_default().iter().filter_map(|t| if let Term::NamedNode(n) = t { Some(name_of_class(n.as_str())) } else { None }).collect();
-                let mut dj = json!({ "name": name, "description": g.text(&d, &rdfs_comment).unwrap_or_default(), "types": types });
+                let mut dj = json!({ "name": name, "description": g.text(&d, &rdfs_comment).unwrap_or_default(), "entities": types });
                 if let Some(c) = g.text(&d, &v(LF, "color")) {
                     dj["color"] = json!(c);
                 }
@@ -2840,7 +2852,7 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             }
         }
         domains.sort_by_key(|d| d.0);
-        m["domains"] = json!(domains.into_iter().map(|d| d.1).collect::<Vec<_>>());
+        m["areas"] = json!(domains.into_iter().map(|d| d.1).collect::<Vec<_>>());
         if let Some(n) = &declare_ns {
             m["namespace"] = json!(n);
         }
@@ -2854,15 +2866,9 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             let files = |k: FileKind| -> HashSet<String> { vocab.iter().filter(|x| x.0 == k).filter_map(|x| x.2.clone()).collect() };
             !files(FileKind::Metrics).is_disjoint(&files(FileKind::Functions))
         };
-        let three = !field_sets.is_empty()
-            || entities.values().any(|e| e.json.get("includes").is_some() || e.json.get("sample").is_some())
-            || m["domains"].as_array().map(|ds| ds.iter().any(|d| d["areas"].as_array().map(|a| !a.is_empty()).unwrap_or(false) || d.get("owner").is_some() || d.get("reviewer").is_some())).unwrap_or(false)
-            || logic_shared;
-        if three {
-            m["format"] = json!(3);
-        } else if entities.values().any(|e| e.json.get("extends").is_some()) {
-            m["format"] = json!(2);
-        }
+        // a 1.x import is written in format 5, whatever the graph's own number
+        let _ = logic_shared;
+        m["format"] = json!(crate::schema::FORMAT);
         layout.add(FileKind::Manifest, None, "ontology.yaml", m);
     } else if !used_extra.is_empty() {
         notes.todo.push(format!("add these prefixes to ontology.yaml to shorten the IRIs: {}", used_extra.iter().map(|p| format!("{}: {}", p, extra_prefixes[p])).collect::<Vec<_>>().join(", ")));

@@ -9,6 +9,7 @@ inputs:
   draft:   Draft     # the one being sent
 
 # the approver changed in March
-requires_approval_from:   "Editor"   # was: Owner
+approvals:   # was: Owner
+  - by: "Editor"
 side_effects: Mail goes out.   # cannot be undone
 tags: [ mail,   weekly ]

@@ -16,7 +16,7 @@ functions:
       tool: mmm_run_budget_optimizer
       args: { studyId: "{{study_id}}", totalBudget: "{{total_budget}}", timePeriodWeeks: "{{weeks}}" }
     may_be_called_by: [growth_agent, analyst]
-    owner: growth@lumenhome
+    owner: Growth
     caveats: >
       Asynchronous: the call returns a run that takes two to five minutes;
       poll it with mmm_refresh_study on the same server until it is done.
@@ -31,5 +31,5 @@ functions:
     inputs: { order: Order, reason: string }
     outputs: { refund_reference: string }
     runs: { kind: manual }
-    owner: support@lumenhome
+    owner: Support
     caveats: No Shopify MCP is connected in this example, so a person does it from the store admin. Shipped orders are returns, not cancellations.

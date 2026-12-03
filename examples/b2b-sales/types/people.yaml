@@ -1,5 +1,5 @@
-types:
-  - type: Territory
+entities:
+  - entity: Territory
     description: "A sales patch: a region and a segment. Every account and every rep belongs to one."
     properties:
       territory_id: { type: string, key: true }
@@ -14,10 +14,10 @@ types:
       - { territory_id: TER-EU-ENT, name: EMEA Enterprise,          region: emea,      segment: enterprise }
       - { territory_id: TER-EU-MM,  name: EMEA Mid-market,          region: emea,      segment: mid_market }
       - { territory_id: TER-AP,     name: APAC,                     region: apac,      segment: enterprise }
-    owner: sales-ops@meridian.example
+    owner: Sales ops
     tags: [people]
 
-  - type: Rep
+  - entity: Rep
     description: >
       A member of the sales team. Only active account executives and managers
       own accounts; a rep is ramped after two full quarters.
@@ -37,10 +37,10 @@ types:
       connection: crm_files
       table: reps
       key: rep_id
-    owner: sales-ops@meridian.example
+    owner: Sales ops
     tags: [people, core]
 
-  - type: Quota
+  - entity: Quota
     description: A rep's target for a fiscal period and what they have booked against it.
     properties:
       quota_id:     { type: string, key: true }
@@ -55,10 +55,10 @@ types:
       connection: crm_files
       table: quotas
       key: quota_id
-    owner: sales-ops@meridian.example
+    owner: Sales ops
     tags: [people]
 
-  - type: Partner
+  - entity: Partner
     description: >
       A channel partner that sources or influences deals for a referral fee.
       Tier reflects certification and bookings; regions come from the partner
@@ -77,10 +77,10 @@ types:
       - { partner_id: PTR-04, name: Pacific Plant Partners,  tier: registered, status: active,    referral_fee_pct: 8.0,  regions: [apac] }
       - { partner_id: PTR-05, name: Vantage Consulting,      tier: gold,       status: active,    referral_fee_pct: 12.0, regions: [emea, amer_east] }
       - { partner_id: PTR-06, name: Ironclad Reliability,    tier: registered, status: active,    referral_fee_pct: 8.0,  regions: [amer_west] }
-    owner: channel@meridian.example
+    owner: Channel team
     tags: [channel]
 
-  - type: Activity
+  - entity: Activity
     description: A logged touch on a deal (call, email, meeting, demo). Used for pipeline hygiene reviews.
     properties:
       activity_id:    { type: string, key: true }
@@ -96,5 +96,5 @@ types:
       connection: crm_files
       table: activities
       key: activity_id
-    owner: sales-ops@meridian.example
+    owner: Sales ops
     tags: [pipeline]

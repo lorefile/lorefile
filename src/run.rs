@@ -1190,8 +1190,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lorefile-run-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::remove_dir_all(&dir);
         let files = [
-            ("ontology.yaml", "name: shop\n"),
-            ("types/draft.yaml", "type: Draft\ndescription: A newsletter.\nproperties:\n  draft_id: { type: string, key: true }\n  subject: string\n"),
+            ("ontology.yaml", "name: shop\nformat: 5\n"),
+            ("types/draft.yaml", "entity: Draft\ndescription: A newsletter.\nproperties:\n  draft_id: { type: string, key: true }\n  subject: string\n"),
             ("actions/send_newsletter.yaml", "action: send_newsletter\ndescription: Send the newsletter to a list.\ninputs:\n  draft: Draft\n"),
             ("actions/publish_post.yaml", "action: publish_post\ndescription: Publish a post.\ninputs:\n  draft: Draft\n"),
         ];

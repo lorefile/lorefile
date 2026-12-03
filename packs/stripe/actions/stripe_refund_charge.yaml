@@ -11,7 +11,8 @@ does:
     charge_id: "{{charge.charge_id}}"
     amount: "{{refund.amount}}"
     reason: "{{refund.reason}}"
-requires_approval_from: Support lead up to the charge amount for requested_by_customer; Finance for fraudulent, duplicate or anything on an invoice already reported
+approvals:
+  - by: Support lead up to the charge amount for requested_by_customer; Finance for fraudulent, duplicate or anything on an invoice already reported
 side_effects: >
   Creates a refund on the stripe MCP server. Money returns through the original
   payment method in about 5 to 10 business days; the refund reduces collected

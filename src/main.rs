@@ -601,7 +601,18 @@ fn migrate_order(reg: &Registry) -> Vec<(String, PathBuf)> {
 
 /// `lorefile migrate`: the dry run, the down report, or the move, for each space in turn. Exits 1
 /// when a move is refused.
-fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, to: Option<u32>, dry_run: bool, all: bool, leave_waiting: bool, preview: Option<&str>, json: bool) -> Result<()> {
+/// What `lorefile migrate` was asked for.
+struct MigrateAsk<'a> {
+    to: Option<u32>,
+    dry_run: bool,
+    all: bool,
+    leave_waiting: bool,
+    preview: Option<&'a str>,
+    json: bool,
+}
+
+fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) -> Result<()> {
+    let MigrateAsk { to, dry_run, all, leave_waiting, preview, json } = ask;
     if let Some(p) = preview {
         bail!("this Lorefile has no preview `{}` to move between revisions (no preview ships in {})", p, env!("CARGO_PKG_VERSION"));
     }
@@ -772,7 +783,7 @@ fn main() -> Result<()> {
             }
         };
         let spaces_root = reg.root.clone();
-        return migrate_cmd(&dirs, &spaces_root, *to, *dry_run, *all, *leave_waiting, preview.as_deref(), cli.json);
+        return migrate_cmd(&dirs, &spaces_root, MigrateAsk { to: *to, dry_run: *dry_run, all: *all, leave_waiting: *leave_waiting, preview: preview.as_deref(), json: cli.json });
     }
 
     // `validate` on a folder of spaces checks each of them

@@ -1,4 +1,4 @@
-type: Audience
+entity: Audience
 description: >
   A custom audience: people Meta lists from your data (website visitors through
   the pixel, app events, a customer file, engagement) or expands into a lookalike.
@@ -9,7 +9,7 @@ description: >
   audiences keep at most 180 days of visitors. Membership says nothing about
   whether an ad caused anything, and overlapping audiences across ad sets make
   those ad sets compete against each other.
-domain: Targeting and delivery
+area: Targeting and delivery
 properties:
   audience_id:                   { type: string, key: true }
   account_id:                    string
@@ -31,5 +31,5 @@ source:
   connection: meta_ads
   tool: get_custom_audiences   # TODO verify: tool name on your Meta Ads MCP server
   params: { account_id: "act_<Account.account_id>", limit: 100 }
-owner: measurement@yourcompany.example
+owner: Measurement
 tags: [meta, targeting]

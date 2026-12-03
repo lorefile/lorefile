@@ -9,7 +9,7 @@ constraints:
       Fivetran keeps deleted source rows and sets _fivetran_deleted. Every
       count and sum over the copy filters `_fivetran_deleted = false` (or
       `_fivetran_active` under history mode), or deleted orders come back.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [copy, revenue]
 
   - id: FT-002
@@ -18,7 +18,7 @@ constraints:
     rule: test != true
     severity: block
     rationale: As in Shopify itself (the Shopify pack's SH-001), a test gateway placed the order and no money moved.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [revenue]
 
   - id: FT-003
@@ -27,7 +27,7 @@ constraints:
     rule: cancelled_at == null
     severity: block
     rationale: As in Shopify itself (SH-002). The copy keeps the cancelled order with cancelled_at set.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [revenue]
 
   # Conditions for counting an order from the copy.
@@ -46,7 +46,7 @@ constraints:
       <schema>.order_tag t WHERE t.order_id = o.id AND LOWER(TRIM(t.value)) IN
       (<left-out tags>))`. Never a JOIN: an order with three tags would count
       three times.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [revenue, tags]
 
   # Conditions for counting MAR as billed.
@@ -59,7 +59,7 @@ constraints:
       Initial syncs, unchanged re-synced rows, trials and promotions are
       recorded with their free_type and cost nothing. Paid MAR sums
       incremental_rows where free_type = 'PAID'.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [usage]
 
   - id: FT-021
@@ -71,7 +71,7 @@ constraints:
       Paid rows from a historical sync come from a re-sync whose rows had
       changed (unchanged ones are FREE_RESYNC). A re-sync of a large table can
       be the month's biggest cost; say so beside the number.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [usage]
 
   # Conditions for trusting the copy is current.
@@ -81,7 +81,7 @@ constraints:
     rule: connection.paused != true
     severity: warn
     rationale: Nothing has synced since it was paused; the copy shows the source as it was then.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [copy]
 
   - id: FT-031
@@ -90,7 +90,7 @@ constraints:
     rule: connection.setup_state == null || connection.setup_state == "connected"
     severity: warn
     rationale: incomplete or broken means credentials or permissions failed; syncs stop until someone fixes the connection in Fivetran.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [copy]
 
   - id: FT-032
@@ -102,5 +102,5 @@ constraints:
       The last successful sync (succeeded_at, against now) is older than two
       intervals: syncs are failing or delayed. Today's and yesterday's
       numbers from the copy undercount; read the source system for them.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [copy, time]

@@ -1,10 +1,10 @@
-types:
-  - type: AirbyteWorkspace
+entities:
+  - entity: AirbyteWorkspace
     description: >
       A container for sources, destinations and connections, and the unit
       access is granted on. On Airbyte Cloud, credits are bought and spent per
       organisation across its workspaces.
-    domain: Connections
+    area: Connections
     properties:
       workspace_id: { type: string, key: true }
       name:         string
@@ -13,16 +13,16 @@ types:
       connection: airbyte
       tool: list_workspaces
       params: { api: "GET /v1/workspaces" }
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [airbyte, connections]
 
-  - type: AirbyteSource
+  - entity: AirbyteSource
     description: >
       One configured source: a Shopify store, an ad account, a database. Its
       type decides the billing unit on volume plans: API and custom sources
       are billed by rows, database and file sources by gigabytes of the
       serialized records (which can be larger than the data in the database).
-    domain: Connections
+    area: Connections
     properties:
       source_id:    { type: string, key: true }
       name:         string
@@ -35,12 +35,12 @@ types:
       connection: airbyte
       tool: list_connectors
       params: { api: "GET /v1/sources" }
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [airbyte, connections]
 
-  - type: AirbyteDestination
+  - entity: AirbyteDestination
     description: The warehouse or lake a connection writes to, with its settings (dataset, loading mode).
-    domain: Connections
+    area: Connections
     properties:
       destination_id:   { type: string, key: true }
       name:             string
@@ -52,10 +52,10 @@ types:
       connection: airbyte
       tool: list_connectors
       params: { api: "GET /v1/destinations" }
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [airbyte, connections]
 
-  - type: AirbyteConnection
+  - entity: AirbyteConnection
     description: >
       One source syncing into one destination on a schedule: manual, a cron
       expression, or basic (every N hours). Its namespace setting picks the
@@ -64,7 +64,7 @@ types:
       stream has a sync mode: incremental streams copy and bill only rows
       added, changed or deleted; full refresh streams copy, and bill, every
       row on every sync, so their cost grows with the schedule's frequency.
-    domain: Connections
+    area: Connections
     properties:
       connection_id:        { type: string, key: true }
       name:                 string
@@ -89,17 +89,17 @@ types:
       connection: airbyte
       tool: list_connections
       params: { api: "GET /v1/connections" }
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [airbyte, connections]
 
-  - type: AirbyteJob
+  - entity: AirbyteJob
     description: >
       One run of a connection: a sync, or a reset (shown as Clear in the
       app), with its status and how much it moved. rows_synced and
       bytes_synced are the volume that drives credits on volume plans; a
       connection's first sync is billed like any other. A refresh (re-copying
       streams from scratch) is started from the app, not through the jobs API.
-    domain: Connections
+    area: Connections
     properties:
       job_id:          { type: string, key: true }
       connection_id:   string
@@ -116,10 +116,10 @@ types:
       connection: airbyte
       tool: list_connection_sync_jobs
       params: { connection_id: "<AirbyteConnection.connection_id>", api: "GET /v1/jobs?connectionId=<id>" }
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [airbyte, usage]
 
-  - type: AirbyteShopifyOrder
+  - entity: AirbyteShopifyOrder
     description: >
       A Shopify order as Airbyte copies it: the orders stream, in the table
       orders of the connection's dataset with the stream prefix in front
@@ -131,7 +131,7 @@ types:
       '%wholesale%' would also drop a "wholesale-sample" order. An order
       deleted in Shopify arrives as a record with its id and deleted_at set
       and every other field empty.
-    domain: Shopify copy
+    area: Shopify copy
     properties:
       id:                    { type: string, key: true, description: "Shopify's numeric order id" }
       name:                  string
@@ -150,17 +150,17 @@ types:
     source:
       connection: airbyte_warehouse
       table: "{{shopify_dataset}}.{{stream_prefix}}orders"
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [airbyte, shopify, copy]
 
-  - type: AirbyteShopifyTagRule
+  - entity: AirbyteShopifyTagRule
     description: >
       The order tags this business leaves out of revenue and order counts,
       with who decided it. One row, passed to airbyte_count_shopify_order by
       its key. Empty means nothing is left out. The same decision belongs in
       the Fivetran pack's FivetranShopifyTagRule when both tools are in use,
       until spaces can share a setting.
-    domain: Shopify copy
+    area: Shopify copy
     properties:
       rule_id:       { type: string, key: true, description: "default" }
       excluded_tags: { type: json, description: "Tags whose orders are left out, compared whole and case-insensitively, e.g. [\"wholesale\"]. Each is read as a regular expression: escape . + ( ) in a tag" }
@@ -169,5 +169,5 @@ types:
       decided_in:    string
     instances:
       - { rule_id: default, excluded_tags: [], decided_by: null, decided_on: null, decided_in: null }
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [airbyte, shopify, settings]

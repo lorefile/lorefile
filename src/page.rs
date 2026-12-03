@@ -296,7 +296,7 @@ pub fn first_answer(st: &Loaded, pending: usize) -> Json {
                 "terms": ont.glossary.iter().take(3).collect::<Vec<_>>(),
                 "metrics": ont.metrics.values().take(5).map(|m| crate::serve::metric_json(m, ont)).collect::<Vec<_>>(),
                 "functions": ont.functions.values().take(5).collect::<Vec<_>>(),
-                "actions": ont.actions.values().take(3).collect::<Vec<_>>(),
+                "actions": ont.actions.values().take(3).map(|a| a.answer_json()).collect::<Vec<_>>(),
             },
         },
     })

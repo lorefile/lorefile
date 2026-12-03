@@ -48,7 +48,7 @@ pub fn large_by_shape(p: &Proposal) -> bool {
 
 /// The lists a file can hold, the key that names an item in each, and the kind of thing it is.
 const LISTS: [(&str, &str, &str); 10] = [
-    ("types", "type", "entity"),
+    ("entities", "entity", "entity"),
     ("relationships", "relationship", "relationship"),
     ("constraints", "id", "rule"),
     ("actions", "action", "action"),
@@ -57,11 +57,11 @@ const LISTS: [(&str, &str, &str); 10] = [
     ("functions", "function", "function"),
     ("field_sets", "field_set", "field_set"),
     ("terms", "term", "word"),
-    ("domains", "name", "area"),
+    ("areas", "name", "area"),
 ];
 
 /// A file that is one thing: its key and kind.
-const SINGLE: [(&str, &str); 7] = [("type", "entity"), ("relationship", "relationship"), ("action", "action"), ("connection", "source"), ("metric", "metric"), ("function", "function"), ("field_set", "field_set")];
+const SINGLE: [(&str, &str); 7] = [("entity", "entity"), ("relationship", "relationship"), ("action", "action"), ("connection", "source"), ("metric", "metric"), ("function", "function"), ("field_set", "field_set")];
 
 /// One thing a file of the proposal defines or removes.
 #[derive(Debug, Clone)]
@@ -1237,11 +1237,11 @@ mod tests {
         let t = merge_partial(Some(base), theirs, &takes).unwrap();
         assert!(t.contains("client") && t.contains("bay") && !t.contains("strip"), "{}", t);
         // an area list: main's areas stay, only the group's new one is laid in
-        let base = "name: x\ndomains:\n  - name: Customers\n";
-        let theirs = "name: x\nformat: 2\ndomains:\n  - name: Customers\n  - name: Stands\n  - name: Runways\n";
-        let takes = |list: &str, name: &str| list == "domains" && name == "Stands";
+        let base = "name: x\nformat: 5\nareas:\n  - name: Customers\n";
+        let theirs = "name: x\nformat: 5\nareas:\n  - name: Customers\n  - name: Stands\n  - name: Runways\n";
+        let takes = |list: &str, name: &str| list == "areas" && name == "Stands";
         let t = merge_partial(Some(base), theirs, &takes).unwrap();
-        assert!(t.contains("Customers") && t.contains("Stands") && !t.contains("Runways") && t.contains("format: 2"), "{}", t);
+        assert!(t.contains("Customers") && t.contains("Stands") && !t.contains("Runways") && t.contains("format: 5"), "{}", t);
         // what the proposal takes away goes only with its group
         let base = "terms:\n  - term: old\n    means: Stand\n  - term: keep\n    means: Runway\n";
         let theirs = "terms:\n  - term: new\n    means: Stand\n";

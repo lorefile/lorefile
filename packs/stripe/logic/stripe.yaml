@@ -27,7 +27,7 @@ metrics:
     grain: snapshot (as of the moment it is read), per currency
     basis: contracted
     unit: { currency_from: currency }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       It is what is agreed, not what was billed or collected: never add it to
       stripe_revenue.
@@ -74,7 +74,7 @@ metrics:
         basis: transactional
     grain: month (UTC), per currency
     unit: { currency_from: currency }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       Billed and collected are two moments of the same money: never add them,
       and never subtract one from the other for anything but accounts
@@ -104,7 +104,7 @@ metrics:
     grain: snapshot as of a date, per currency
     basis: transactional
     unit: { currency_from: currency }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       Needs an as-of date and the time zone it is read in, which the format
       cannot state yet: say both. Uncollectible invoices have left
@@ -129,7 +129,7 @@ metrics:
     grain: per subscription
     basis: scheduled
     unit: { currency_from: currency }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       It has not been billed: never add it to stripe_revenue. A trialing
       subscription's next bill is its first. Unit price times quantity is not
@@ -153,7 +153,7 @@ metrics:
     time: { field: created, of: StripeBalanceTransaction, zone: UTC }
     basis: transactional
     unit: { currency_from: currency }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       Settlement currency, which can differ from the charges' currency. Stripe
       keeps the processing fee when a charge is refunded. Disputes add their
@@ -190,7 +190,7 @@ functions:
           description: Email it, for send_invoice; with auto_advance false, finalising emails nothing.
           args: { method: POST, path: "/v1/invoices/{id}/send" }
     writes_back: { entity: StripeInvoice, connection: stripe }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       Finalising is the point of no return: after it the invoice can only be
       voided. Stripe's MCP server lists no send method by name; the generic
@@ -212,7 +212,7 @@ functions:
       tool: stripe_api_write
       args: { method: POST, path: "/v1/refunds", charge: "{{charge_id}}", amount: "{{amount}}", reason: "{{reason}}" }
     writes_back: { entity: StripeRefund, connection: stripe }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       Amount in minor units. The API also takes payment_intent instead of
       charge. On Stripe's MCP server a refund waits for a person to confirm it
@@ -233,7 +233,7 @@ functions:
       tool: stripe_api_write
       args: { method: POST, path: "/v1/subscriptions/{{subscription_id}}", cancel_at_period_end: true }
     writes_back: { entity: StripeSubscription, connection: stripe }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: Never DELETE /v1/subscriptions/{id}, which cancels at once.
     tags: [stripe, write, subscriptions]
 
@@ -250,7 +250,7 @@ functions:
       server: stripe
       tool: stripe_api_write
       args: { method: POST, path: "/v1/invoices/create_preview", subscription: "{{subscription_id}}" }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       A POST that creates nothing: it returns the invoice Stripe would make.
       Older API versions call it GET /v1/invoices/upcoming.

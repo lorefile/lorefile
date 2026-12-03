@@ -34,7 +34,7 @@ metrics:
       # The business names the events that count (AMP-014); Amplitude's own
       # autocapture and session events never do.
       exclude: ["[Amplitude] *", session_start, session_end]   # TODO verify: the names your SDKs send
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     caveats: >
       Which events count is a definition someone decides and writes down
       (AMP-014); the events the SDK sends by itself never do (`events`).
@@ -57,7 +57,7 @@ metrics:
     grain: cohort of the first step's day, project time zone
     time: { field: event_time, of: AmplitudeEvent, zone: AmplitudeProject.time_zone }
     basis: transactional
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     caveats: >
       The window, the step order (this order, or any order) and the unit
       decide the number; say all three. Recent cohorts are still inside
@@ -77,6 +77,6 @@ metrics:
     grain: starting cohort x later period, project time zone
     time: { field: event_time, of: AmplitudeEvent, zone: AmplitudeProject.time_zone }
     basis: transactional
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     caveats: Anonymous users who sign in on another device look like churn and a new user. Say the start and return events.
     tags: [amplitude, retention]

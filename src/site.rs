@@ -1285,12 +1285,12 @@ notes:
   - Scheduled posts live under Publishing tools, not the feed.
 sensitivity: internal
 ";
-    const POST: &str = "type: Post
+    const POST: &str = "entity: Post
 properties:
   post_id: { type: string, key: true }
 source: { connection: social, table: posts, key: post_id }
 ";
-    const REPLY: &str = "type: Reply\ndescription: A reply in the inbox.\nproperties:\n  reply_id: { type: string, key: true }\nsource: { connection: social, table: inbox, key: reply_id }\n";
+    const REPLY: &str = "entity: Reply\ndescription: A reply in the inbox.\nproperties:\n  reply_id: { type: string, key: true }\nsource: { connection: social, table: inbox, key: reply_id }\n";
 
     // the security review's planted space (rev036/security/leak/sources/social.yaml): no LEAK
     // marker may come out of any answer piece
@@ -1335,11 +1335,11 @@ notes:
   - { cookie: LEAKNOTEMAP35 }
 sensitivity: internal
 "##;
-    const LEAK_POST: &str = "type: Post\ndescription: A post on the brand's page.\nproperties:\n  post_id: { type: string, key: true }\n  author: string\n  list_size: integer\nsource: { connection: social, table: posts, key: post_id }\n";
+    const LEAK_POST: &str = "entity: Post\ndescription: A post on the brand's page.\nproperties:\n  post_id: { type: string, key: true }\n  author: string\n  list_size: integer\nsource: { connection: social, table: posts, key: post_id }\n";
 
     // the ontology review's space written the way 0.3.5 allowed (rev036/ontology/old)
     const OLD: &str = "connection: portal\nkind: website\ndescription: The supplier portal, read by a browser agent.\nbase_url: https://portal.example\nlogin_page: /signin\naccount: buyer@acme.example\nregion: eu\nnotes: Export lives under Reports. Use the EU tenant.\npages: [orders, invoices]\n";
-    const OLD_PO: &str = "type: PurchaseOrder\ndescription: One order to a supplier.\nproperties:\n  po_id: { type: string, key: true }\nsource: { connection: portal, table: /orders/export, key: po_id }\n";
+    const OLD_PO: &str = "entity: PurchaseOrder\ndescription: One order to a supplier.\nproperties:\n  po_id: { type: string, key: true }\nsource: { connection: portal, table: /orders/export, key: po_id }\n";
 
     /// A small space written to a fresh folder and loaded; the folder is removed again.
     fn load(tag: &str, files: &[(&str, &str)]) -> (Ontology, crate::validate::Report) {
@@ -1547,7 +1547,7 @@ sensitivity: internal
 
     #[test]
     fn a_binding_on_no_page_is_w158_naming_the_pages() {
-        let bad = "type: Post\nproperties:\n  post_id: { type: string, key: true }\nsource: { connection: social, table: post, key: post_id }\n";
+        let bad = "entity: Post\nproperties:\n  post_id: { type: string, key: true }\nsource: { connection: social, table: post, key: post_id }\n";
         let metrics = "metrics:\n  - metric: reach\n    description: People who saw a post.\n    source: { connection: social, table: insights }\n";
         let ont = load("nopage", &[("ontology.yaml", ONT), ("sources/social.yaml", SOCIAL), ("types/post.yaml", bad), ("logic/metrics.yaml", metrics)]).0;
         let p = problems(&ont);
@@ -1573,7 +1573,7 @@ sensitivity: internal
 
     #[test]
     fn nothing_planted_in_the_leak_space_comes_out_of_any_answer() {
-        let ont = load("leak", &[("ontology.yaml", "name: acme-shop\nversion: 0.1.0\nformat: 4\ndescription: A shop's social page.\n"), ("sources/social.yaml", LEAK), ("types/post.yaml", LEAK_POST)]).0;
+        let ont = load("leak", &[("ontology.yaml", "name: acme-shop\nversion: 0.1.0\nformat: 5\ndescription: A shop's social page.\n"), ("sources/social.yaml", LEAK), ("types/post.yaml", LEAK_POST)]).0;
         let sd = &ont.sources["social"];
         let site = read(sd).unwrap();
         // the account and the pages that look like a login or a secret are left out and marked
@@ -1620,7 +1620,7 @@ sensitivity: internal
 
     #[test]
     fn a_space_written_for_0_3_5_keeps_its_settings_and_never_says_an_empty_address() {
-        let ont = load("old", &[("ontology.yaml", "name: old-shop\nversion: 0.1.0\nformat: 4\ndescription: Written for 0.3.5.\n"), ("sources/portal.yaml", OLD), ("types/po.yaml", OLD_PO)]).0;
+        let ont = load("old", &[("ontology.yaml", "name: old-shop\nversion: 0.1.0\nformat: 5\ndescription: Written for 0.3.5.\n"), ("sources/portal.yaml", OLD), ("types/po.yaml", OLD_PO)]).0;
         let sd = &ont.sources["portal"];
         let other = other_settings(sd);
         assert_eq!(other["base_url"], "https://portal.example");
@@ -1829,7 +1829,7 @@ sensitivity: internal
         let brand = "connection: social_brand\nkind: website\nurl: https://social.example\naccount: Acme Shop\npages:\n  posts: /acme/posts/*\n";
         let owner = "connection: social_owner\nkind: website\nurl: https://social.example\naccount: Sam Rivera\npages:\n  profile_posts: /acme/posts/*\n";
         let post = POST.replace("connection: social,", "connection: social_brand,");
-        let note = "type: OwnerPost\nproperties:\n  post_id: { type: string, key: true }\nsource: { connection: social_owner, table: profile_posts, key: post_id }\n";
+        let note = "entity: OwnerPost\nproperties:\n  post_id: { type: string, key: true }\nsource: { connection: social_owner, table: profile_posts, key: post_id }\n";
         let ont = load("two", &[("ontology.yaml", ONT), ("sources/social_brand.yaml", brand), ("sources/social_owner.yaml", owner), ("types/post.yaml", &post), ("types/owner_post.yaml", note)]).0;
         assert!(problems(&ont).is_empty(), "{:?}", problems(&ont));
         let all = sites(&ont);
@@ -1844,7 +1844,7 @@ sensitivity: internal
 
     #[test]
     fn an_address_says_when_what_it_holds_is_an_agents_unreviewed_guess() {
-        let campaign = "type: Campaign\ndescription: A campaign.\nproperties:\n  campaign_id: { type: string, key: true }\nsource: { connection: social, table: publishing, key: campaign_id }\n";
+        let campaign = "entity: Campaign\ndescription: A campaign.\nproperties:\n  campaign_id: { type: string, key: true }\nsource: { connection: social, table: publishing, key: campaign_id }\n";
         let files = [("ontology.yaml", ONT), ("sources/social.yaml", SOCIAL), ("types/post.yaml", POST), ("types/campaign.yaml", campaign)];
         let first = load("graded0", &files).0;
         let of = |n: &str| crate::trust::fingerprint(&crate::trust::things(&first, crate::trust::Kind::Binding)[n]);

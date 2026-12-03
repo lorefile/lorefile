@@ -1,4 +1,4 @@
-type: Promotion
+entity: Promotion
 description: >
   A discount code. Marketing owns the budget (max_redemptions); Finance owns
   the stacking cap. Codes can be combined on one order unless the total
@@ -19,5 +19,5 @@ source:
   connection: shop_files
   table: promotions
   key: promotion_id
-owner: marketing@lumen.example
+owner: Marketing
 tags: [marketing]

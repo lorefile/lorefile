@@ -37,7 +37,7 @@ metrics:
         basis: transactional
     grain: month x service x project (or SKU, or label value), in the billing account's currency
     unit: { currency_from: currency }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       The two variants never agree at month end; say which month you mean. A
       month read by usage time is not final for several days, and corrections
@@ -61,7 +61,7 @@ metrics:
     time: { field: invoice_month, of: GcpBillingLine }
     basis: transactional
     unit: { currency_from: currency }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       Close to the invoice, not equal to it until the month has closed and
       Google has issued it; the invoice in the Billing console is the record.
@@ -81,7 +81,7 @@ metrics:
     time: { field: invoice_month, of: GcpBillingLine }
     basis: transactional
     unit: { currency_from: currency }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       A label covers usage only after it was set; many SKUs carry no resource
       labels. Project labels (project.labels) and resource labels (labels)
@@ -103,7 +103,7 @@ metrics:
     time: { field: creation_time, of: GcpBigQueryJob, zone: UTC }
     basis: transactional
     unit: bytes
-    owner: data@yourcompany.example
+    owner: Data team
     caveats: >
       A driver, not a cost: never add it to money. Even splitting a job across
       the datasets it read is a choice; say it. Jobs on a reservation bill
@@ -126,7 +126,7 @@ metrics:
     time: { field: invoice_month, of: GcpBillingLine }
     basis: allocated
     unit: { currency_from: currency }
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       A rule's split, not a bill. Quoted only once someone agreed the rule
       (GCP-020), always with its driver, and never added to costs a line names

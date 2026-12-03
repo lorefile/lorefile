@@ -1,5 +1,5 @@
-types:
-  - type: Feature
+entities:
+  - entity: Feature
     description: A capability of the product, gated by plan tier. Add-ons can be bought on top of any tier at or above min_tier.
     properties:
       feature_id: { type: string, key: true }
@@ -15,10 +15,10 @@ types:
       - { feature_id: FEAT-SSO,    name: SSO / SAML,           min_tier: enterprise, add_on: false }
       - { feature_id: FEAT-AUDIT,  name: Audit log,            min_tier: enterprise, add_on: false }
       - { feature_id: FEAT-SLA,    name: 99.9% uptime SLA,     min_tier: enterprise, add_on: false }
-    owner: product@northstar.example
+    owner: Product
     tags: [features]
 
-  - type: Entitlement
+  - entity: Entitlement
     description: >
       What one subscription may use of one feature, and why. Overrides are
       hand-granted by Support and should expire.
@@ -36,10 +36,10 @@ types:
       connection: billing_files
       table: entitlements
       key: entitlement_id
-    owner: product@northstar.example
+    owner: Product
     tags: [features]
 
-  - type: Usage
+  - entity: Usage
     description: >
       Monthly roll-up of one metered quantity for one subscription. Anything above
       included_quantity is billed at overage_rate_usd on the next invoice. The raw
@@ -58,5 +58,5 @@ types:
       connection: billing_files
       table: usage
       key: usage_id
-    owner: billing@northstar.example
+    owner: Billing
     tags: [usage]

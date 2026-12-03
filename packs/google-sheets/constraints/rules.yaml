@@ -9,7 +9,7 @@ constraints:
       Without a known header row, an agent guesses which row names the
       columns, and a title or a note above the header shifts every field by a
       row. Say which row it is.
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets]
 
   - id: GS-002
@@ -21,7 +21,7 @@ constraints:
       Row 14 today is another record after someone sorts the tab or inserts a
       row above it. An update or a reference by row number lands on the wrong
       record. Name the column that identifies a record, and find rows by it.
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets]
 
   - id: GS-003
@@ -32,7 +32,7 @@ constraints:
     rationale: >
       A merged range keeps its value in the top-left cell; every other cell in
       it reads empty. Records under a merged label lose that value.
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets]
 
   - id: GS-004
@@ -44,7 +44,7 @@ constraints:
       Read as formatted text, 1.234 is one thousand two hundred and thirty-four
       in de_DE and one point two three four in en_US, and 01/02 is 1 February
       or 2 January. Read unformatted values, or parse with this locale.
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets]
 
   # Conditions for reading a tab.
@@ -54,7 +54,7 @@ constraints:
     rule: tab.spreadsheet_id == spreadsheet.spreadsheet_id
     severity: block
     rationale: Tab names repeat across files ("Sheet1", "Data"); read the tab of the file you mean.
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets]
 
   # Conditions for appending a row.
@@ -64,7 +64,7 @@ constraints:
     rule: append.spreadsheet_id == tab.spreadsheet_id && append.tab_title == tab.title
     severity: block
     rationale: The append names the file and tab it writes to; one written for another tab checks the wrong header.
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets, write]
 
   - id: GS-021
@@ -76,7 +76,7 @@ constraints:
       An append writes values left to right from the table's first column. If
       a column was added, moved or renamed since the agent last looked, every
       value after it lands in the wrong column. Read the header row first.
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets, write]
 
   - id: GS-022
@@ -89,7 +89,7 @@ constraints:
       letter) becomes a formula. Text copied from an email, a page or a form
       can then fetch URLs or change what the sheet shows. Append with RAW, or
       prefix the value with an apostrophe.
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets, write, security]
 
   - id: GS-023
@@ -103,7 +103,7 @@ constraints:
       API took for empty (a row of formulas returning "", a note below the
       table). A blank row inside the table ends it early, so the row lands in
       the middle. INSERT_ROWS adds new rows instead.
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets, write]
 
   - id: GS-024
@@ -112,5 +112,5 @@ constraints:
     rule: tab.protected != true
     severity: info
     rationale: Only the editors a protected range lists may write to it; the append fails for anyone else. Ask an owner, or append by hand.
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets, write]

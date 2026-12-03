@@ -1,4 +1,5 @@
 # The 0.3.4 null-field fix (GAPS B2): a declared field a row leaves out. Before 0.3.4 each rule that
 # read it could not evaluate (unknown); since 0.3.4 it reads as null, and the check's notes say so.
 name: orders
+format: 5
 version: 0.1.0

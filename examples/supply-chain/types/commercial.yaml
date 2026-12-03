@@ -1,5 +1,5 @@
-types:
-  - type: Contract
+entities:
+  - entity: Contract
     description: A supply agreement with one supplier.
     properties:
       contract_id: { type: string, key: true }
@@ -14,9 +14,9 @@ types:
       connection: erp_files
       table: contracts
       key: contract_id
-    owner: legal@acme.example
+    owner: Legal
 
-  - type: PurchaseOrder
+  - entity: PurchaseOrder
     description: >
       A single order line to a supplier. Lives in the warehouse only; agents use
       where_is() to find the table and query it with their own connector.
@@ -37,4 +37,4 @@ types:
       table: ERP.PURCHASE_ORDERS
       key: PO_ID
       columns: { po_id: PO_ID, supplier_id: VENDOR_ID, part_id: PART_NO, qty: QTY, unit_price: UNIT_PRICE_USD, ordered_on: ORDER_DT, expected_on: PROMISE_DT, status: STATUS }
-    owner: procurement@acme.example
+    owner: Procurement

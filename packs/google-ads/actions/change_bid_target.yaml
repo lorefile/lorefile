@@ -6,6 +6,7 @@ inputs:
   campaign: Campaign
   change: TargetChange
 checks: [GA-005]
-requires_approval_from: Paid search lead
+approvals:
+  - by: Paid search lead
 side_effects: Mutates the campaign's target_cpa or target_roas through the google-ads MCP server; the strategy re-learns for one to two weeks. On a portfolio strategy the change hits every campaign sharing it.
 tags: [write, bidding]

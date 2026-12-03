@@ -1,5 +1,5 @@
-types:
-  - type: ClientSettings
+entities:
+  - entity: ClientSettings
     description: >
       Who signed off this client's settings, and when the promotion calendar
       arrived: the facts three guards read before any number is quoted. The
@@ -8,7 +8,7 @@ types:
       ontology.yaml, filled when a client space is made; this row says who
       decided the margin and the left-out tags, when and where. One row,
       written again with the client's values in each client space.
-    domain: Client settings
+    area: Client settings
     properties:
       settings_id:          { type: string, key: true, description: "Always this-client: one row" }
       margin_signed_off_by: { type: string, description: "The client's role that signed the contribution_margin_pct param off (e.g. CFO); empty until then" }
@@ -32,7 +32,7 @@ types:
     owner: Client lead analyst
     tags: [template, settings]
 
-  - type: ClientProfitRead
+  - entity: ClientProfitRead
     description: >
       Made by the agent, never stored: an incremental-profit number it is
       about to quote, what it was read from, and the margin it used, passed
@@ -41,7 +41,7 @@ types:
       the incremental marketing cost. A holdout's number is experimental and a
       forward-tested model's is modelled: two reads of the same question,
       shown side by side, never added.
-    domain: Client settings
+    area: Client settings
     properties:
       read_id:              { type: string, key: true, description: "Made by the agent: study or model id plus the window" }
       source_kind:          { type: enum, values: [holdout, forward_tested_model, model, mta, survey, platform], description: "What the number is read from. model is a model not tested on unseen weeks" }

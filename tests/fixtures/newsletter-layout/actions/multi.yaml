@@ -3,10 +3,12 @@ actions:
   - action: archive_draft
     description: Archive it.
     inputs: { draft: Draft }
-    requires_approval_from: Editor   # one
+    approvals:   # one
+      - by: Editor
   - action: delete_draft
     description: Delete it.
     inputs: { draft: Draft }
-    requires_approval_from: >
-      Editor,
-      then Owner
+    approvals:
+      - by: >
+          Editor,
+          then Owner

@@ -926,7 +926,7 @@ mod tests {
         let j = stats_json(&o, &r);
         assert_eq!((j["empty"].as_bool(), j["ok"].as_bool()), (Some(true), Some(false)), "{}", j);
         // E000 and another error: "2 errors", not "empty"
-        let m = std::fs::read_to_string(d.join("ontology.yaml")).unwrap().replace("types: []", "types: [Ghost]");
+        let m = std::fs::read_to_string(d.join("ontology.yaml")).unwrap().replace("entities: []", "entities: [Ghost]");
         std::fs::write(d.join("ontology.yaml"), m).unwrap();
         let (o, r) = load_ontology(&d).unwrap();
         let j = stats_json(&o, &r);

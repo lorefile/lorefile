@@ -79,15 +79,15 @@ fn ids(v: &Json) -> Vec<String> {
 /// A small baggage space: Bag (and its kind TransferBag, picked by `kind`), Flight, the link
 /// Bag departs_on Flight, a Stand nobody acts on and a Gate with no rule.
 const BAGS: &[(&str, &str)] = &[
-    ("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 3\ndomains:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n"),
+    ("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 5\nareas:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n"),
     ("sources/ops.yaml", "connection: ops\nkind: csv\npath: data\ndescription: The sample rows.\n"),
     ("data/bags.csv", "bag_id,screened,kind,connection_ok\nB1,true,local,\nB2,false,local,\nB3,true,transfer,false\nB4,true,transfer,true\n"),
     ("data/flights.csv", "flight_id,status\nF1,scheduled\nF2,departed\n"),
-    ("types/bag.yaml", "type: Bag\ndomain: Baggage\ndescription: A checked bag.\nproperties:\n  bag_id: { type: string, key: true, description: The tag. }\n  screened: { type: boolean, description: Screened. }\n  kind: { type: string, description: local or transfer. }\nrelationships:\n  departs_on: { to: Flight, cardinality: many-to-one, description: The flight it leaves on. }\nsource: { connection: ops, table: bags, key: bag_id }\n"),
-    ("types/transfer_bag.yaml", "type: TransferBag\ndomain: Baggage\ndescription: A bag changing flights here.\nextends: Bag\nwhere: { kind: transfer }\nproperties:\n  connection_ok: { type: boolean, description: The connection is long enough. }\n"),
-    ("types/flight.yaml", "type: Flight\ndomain: Airside\ndescription: A flight.\nproperties:\n  flight_id: { type: string, key: true, description: The id. }\n  status: { type: string, description: scheduled or departed. }\nsource: { connection: ops, table: flights, key: flight_id }\n"),
-    ("types/stand.yaml", "type: Stand\ndomain: Airside\ndescription: Where an aircraft parks.\nproperties:\n  stand_code: { type: string, key: true, description: The code. }\n  open: { type: boolean, description: Open. }\n"),
-    ("types/gate.yaml", "type: Gate\ndomain: Airside\ndescription: A door to an aircraft.\nproperties:\n  gate_code: { type: string, key: true, description: The code. }\n"),
+    ("types/bag.yaml", "entity: Bag\narea: Baggage\ndescription: A checked bag.\nproperties:\n  bag_id: { type: string, key: true, description: The tag. }\n  screened: { type: boolean, description: Screened. }\n  kind: { type: string, description: local or transfer. }\nrelationships:\n  departs_on: { to: Flight, cardinality: many-to-one, description: The flight it leaves on. }\nsource: { connection: ops, table: bags, key: bag_id }\n"),
+    ("types/transfer_bag.yaml", "entity: TransferBag\narea: Baggage\ndescription: A bag changing flights here.\nextends: Bag\nwhere: { kind: transfer }\nproperties:\n  connection_ok: { type: boolean, description: The connection is long enough. }\n"),
+    ("types/flight.yaml", "entity: Flight\narea: Airside\ndescription: A flight.\nproperties:\n  flight_id: { type: string, key: true, description: The id. }\n  status: { type: string, description: scheduled or departed. }\nsource: { connection: ops, table: flights, key: flight_id }\n"),
+    ("types/stand.yaml", "entity: Stand\narea: Airside\ndescription: Where an aircraft parks.\nproperties:\n  stand_code: { type: string, key: true, description: The code. }\n  open: { type: boolean, description: Open. }\n"),
+    ("types/gate.yaml", "entity: Gate\narea: Airside\ndescription: A door to an aircraft.\nproperties:\n  gate_code: { type: string, key: true, description: The code. }\n"),
     ("constraints/rules.yaml", "constraints:\n  - { id: BAG-001, name: A bag is screened, applies_to: Bag, rule: screened == true, severity: block, rationale: Security. }\n  - { id: TRF-001, name: A transfer makes its connection, applies_to: TransferBag, rule: connection_ok == true, severity: block, rationale: Missed bags. }\n  - { id: LNK-001, name: No bag onto a flight that has left, applies_to: departs_on, rule: 'flight.status != \"departed\"', severity: block, rationale: It has gone. }\n  - { id: STD-001, name: A stand is open, applies_to: Stand, rule: open == true, severity: warn, rationale: Parking. }\n"),
     ("actions/load_bag.yaml", "action: load_bag\ndescription: Load a bag onto its flight.\ninputs: { bag: Bag, flight: Flight }\neffects:\n  - create: { relationship: departs_on, from: bag, to: flight }\n"),
     ("actions/screen_bag.yaml", "action: screen_bag\ndescription: Send a bag to screening.\ninputs: { bag: Bag }\n"),
@@ -211,12 +211,12 @@ fn a_skip_needs_its_reason_and_one_that_skips_nothing_is_said() {
     let (v, ran, _, _) = check(&sp.0, "screen_bag", &["bag=B2"]);
     assert_eq!(v, "fail", "listed and skipped: it still runs");
     assert!(ran.contains(&"BAG-001".to_string()));
-    // skips need format 3, as the next save writes it
+    // skips needed format 3 in 0.x; in 1.x a format 5 space takes them and nothing asks for a number
     let sp2 = Space::new("skips-fmt", BAGS);
-    sp2.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 2\n");
+    sp2.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 5\n");
     sp2.write("actions/screen_bag.yaml", "action: screen_bag\ndescription: Send a bag to screening.\ninputs: { bag: Bag }\nskips:\n  - { id: BAG-001, reason: not here }\n");
     let w = coded(&diags(&sp2.0), "W118");
-    assert!(w.iter().any(|m| m.contains("an action's `skips:`") && m.contains("format: 3")), "{:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
 }
 
 #[test]
@@ -387,7 +387,7 @@ fn a_person_or_an_agent_adds_and_removes_a_skip_with_an_op() {
     // `add_skip`, `remove_skip`, or any change that alters `skips:`, waits for a person even on an
     // --allow-edit server; a person's own edit from the page is written as before.
     let sp = Space::new("op", BAGS);
-    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 2\ndomains:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n");
+    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 5\nareas:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n");
     let r = mcp(
         &sp.0,
         true,
@@ -413,7 +413,7 @@ fn a_person_or_an_agent_adds_and_removes_a_skip_with_an_op() {
     assert_eq!((v.as_str(), failed), ("fail", vec!["BAG-001".to_string()]), "the guardrail still runs");
     // the same skip written as a whole file through propose_change waits too
     let skipped = "action: offload_bag\ndescription: Take a bag off its flight.\ninputs: { bag: Bag, flight: Flight }\neffects:\n  - remove: { relationship: departs_on, from: bag, to: flight }\nskips:\n  - { id: BAG-001, reason: offloading happens before screening }\n";
-    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 3\ndomains:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n");
+    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 5\nareas:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n");
     let escaped = skipped.replace("skips:", "\"\\x73kips\":");
     let r = mcp(&sp.0, true, &[("propose_change", json!({ "file": "actions/offload_bag.yaml", "content": skipped, "reason": "r" })), ("propose_change", json!({ "file": "actions/offload_bag.yaml", "content": escaped, "reason": "r" }))]);
     assert!(text(&r[0]).contains("queued as p-") && text(&r[0]).contains("it makes `offload_bag` skip BAG-001"), "{}", text(&r[0]));
@@ -426,12 +426,12 @@ fn a_person_or_an_agent_adds_and_removes_a_skip_with_an_op() {
     // a person adds it from the page: written, as before
     let port = 7403;
     let _srv = serve_edit(&sp.0, port);
-    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 2\ndomains:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n");
+    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 5\nareas:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n");
     let w = post(port, "/api/patch", &json!({ "op": "add_skip", "action": "offload_bag", "id": "BAG-001", "reason": "offloading happens before screening" }));
     assert_eq!(w["written"], true, "{}", w);
     let file = sp.read("actions/offload_bag.yaml");
     assert!(file.contains("skips:") && file.contains("id: BAG-001") && file.contains("reason: offloading happens before screening"), "{}", file);
-    assert!(sp.read("ontology.yaml").contains("format: 3"), "a skip needs format 3, written in the same save");
+    assert!(sp.read("ontology.yaml").contains("format: 5"), "a skip needs format 3, written in the same save");
     let (v, _, _, j) = check(&sp.0, "offload_bag", &["bag=B2", "flight=F1"]);
     assert_eq!(v, "pass", "{}", j);
     assert!(diags(&sp.0).iter().all(|d| d["level"] != "error"), "{:?}", diags(&sp.0));
@@ -513,7 +513,7 @@ fn the_actions_sheet_has_a_skips_column() {
     assert!(ok, "{}", err);
     let d = cli(&into, &["describe", "offload_bag"]);
     assert_eq!(d["skips"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["reason"].as_str().unwrap().to_string())).collect::<Vec<_>>(), vec![("BAG-001".to_string(), "offloading happens before screening".to_string()), ("BAG-002".to_string(), "it is coming off, not going on, so its weight no longer matters".to_string())], "{}", d);
-    assert!(fs::read_to_string(into.join("ontology.yaml")).unwrap().contains("format: 3"));
+    assert!(fs::read_to_string(into.join("ontology.yaml")).unwrap().contains("format: 5"));
     assert!(diags(&into).iter().all(|x| x["level"] != "error"), "{:?}", diags(&into));
     // a skip with no reason stops the import in words
     fs::write(sheets.join("actions.csv"), "name,description,inputs,checks,skips\noffload_bag,Take a bag off.,\"bag: Bag, flight: Flight\",,BAG-001\n").unwrap();
@@ -535,6 +535,7 @@ fn each_result_says_why_it_ran_and_a_space_before_format_3_hears_what_runs_since
         (r["because"].as_str().unwrap_or("").to_string(), r["upgrade"].as_str().map(|s| s.to_string()))
     };
     let new_since = "runs since 0.3.0 because `bag` is a Bag: move it onto the action or add a skip";
+    // a space before format 3, read in memory by 1.x: the note still says what runs since 0.3.0
     for format in ["format: 2\n", ""] {
         sp.write("ontology.yaml", &format!("name: bags\nversion: 0.1.0\n{}domains:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n", format));
         // on the input's entity, not listed: new in 0.3.0, said with what to do
@@ -562,7 +563,7 @@ fn each_result_says_why_it_ran_and_a_space_before_format_3_hears_what_runs_since
     assert_eq!(why(&j, "BAG-001"), ("`bag` is a Bag".to_string(), Some(new_since.to_string())), "{}", r);
     drop(srv);
     // format 3 was written for 0.3.0: the reason, and nothing about 0.2.0
-    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 3\n");
+    sp.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 5\n");
     let (_, _, _, j) = check(&sp.0, "screen_bag", &["bag=B2"]);
     assert_eq!(why(&j, "BAG-001"), ("`bag` is a Bag".to_string(), None));
     // the CLI's words carry the note too

@@ -54,7 +54,7 @@ fn copied(tmp: &Tmp) -> PathBuf {
     let file = dir.join("ontology.yaml");
     let text = fs::read_to_string(&file).unwrap();
     let start = text.find("params:\n").expect("the pack declares params");
-    let end = start + text[start..].find("\ndomains:").expect("domains follow params");
+    let end = start + text[start..].find("\nareas:").expect("domains follow params");
     fs::write(&file, format!("{}params: {{ owner: Sam }}{}", &text[..start], &text[end..])).unwrap();
     dir
 }
@@ -221,7 +221,7 @@ fn beside_meta_ads_under_a_prefix_no_entity_is_duplicated() {
     let tmp = Tmp::new("meta");
     let dir = tmp.0.join("both");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("ontology.yaml"), "name: both\nversion: 0.1.0\nformat: 4\nuses:\n  - { pack: personal }\n  - { pack: meta-ads, prefix: Meta }\nparams: { owner: Sam }\n").unwrap();
+    fs::write(dir.join("ontology.yaml"), "name: both\nversion: 0.1.0\nformat: 5\nuses:\n  - { pack: personal }\n  - { pack: meta-ads, prefix: Meta }\nparams: { owner: Sam }\n").unwrap();
     let (errors, warnings) = diagnostics(&dir);
     assert!(errors.is_empty() && warnings.is_empty(), "{:?} {:?}", errors, warnings);
     let d = cli(&dir, &["describe", "Account"]);

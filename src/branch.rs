@@ -736,8 +736,8 @@ mod tests {
         let head = sh(&dir, &["rev-parse", "HEAD"]);
         let glossary = std::fs::read_to_string(dir.join("glossary.yaml")).unwrap();
         let files = vec![
-            ("types/gate.yaml".to_string(), Some("type: Gate\ndescription: Where a plane parks.\nproperties:\n  gate_id: { type: string, key: true }\n".to_string())),
-            ("types/stand.yaml".to_string(), Some("type: Stand\nproperties:\n  stand_id: { type: string, key: true }\n".to_string())),
+            ("types/gate.yaml".to_string(), Some("entity: Gate\ndescription: Where a plane parks.\nproperties:\n  gate_id: { type: string, key: true }\n".to_string())),
+            ("types/stand.yaml".to_string(), Some("entity: Stand\nproperties:\n  stand_id: { type: string, key: true }\n".to_string())),
         ];
         let (name, tip) = open(&repo, Kind::Import, "airside-2", &files, "agent via MCP (Claude Code)", "Import airside draft 2").unwrap();
         assert_eq!(name, "imports/airside-2");
@@ -754,7 +754,7 @@ mod tests {
         let b = &l["branches"][0];
         assert_eq!((b["name"].as_str(), b["kind"].as_str(), b["files"].as_u64(), b["who"].as_str(), b["state"].as_str()), (Some("imports/airside-2"), Some("import"), Some(2), Some("Claude Code"), Some("open")), "{}", l);
         assert_eq!(l["counts"]["imports"], 1);
-        assert!(diff(&repo, "imports/airside-2").unwrap()["diff"].as_str().unwrap().contains("+type: Gate"));
+        assert!(diff(&repo, "imports/airside-2").unwrap()["diff"].as_str().unwrap().contains("+entity: Gate"));
         // a second branch by the same name is refused, and the first stays whole
         assert!(open(&repo, Kind::Import, "airside-2", &files, "agent", "again").is_err());
         assert_eq!(repo.tip(&repo.refname(Kind::Import, "airside-2").unwrap()).unwrap().as_deref(), Some(tip.as_str()));
@@ -797,7 +797,7 @@ mod tests {
         assert_eq!(edit::init_space(&dir, &root, "person via CLI"), "on");
         let repo = Repo::of(&dir, &root).unwrap().expect("the folder of spaces' repository");
         assert_eq!(repo.refname(Kind::Draft, "vinay").unwrap(), "refs/heads/drafts/brand/vinay");
-        let (name, _) = open(&repo, Kind::Proposal, "p-1", &[("types/x.yaml".into(), Some("type: X\n".into()))], "agent via MCP", "x").unwrap();
+        let (name, _) = open(&repo, Kind::Proposal, "p-1", &[("types/x.yaml".into(), Some("entity: X\n".into()))], "agent via MCP", "x").unwrap();
         assert_eq!(name, "proposals/brand/p-1");
         assert_eq!(repo.changed(&repo.head().unwrap(), &name).unwrap(), vec![("types/x.yaml".to_string(), false)], "paths are the space's own");
         let l = listing(&repo, &[], None).unwrap();

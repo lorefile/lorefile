@@ -5,5 +5,6 @@ description: >
 inputs:
   order: PurchaseOrder
 checks: []
-requires_approval_from: Plant manager if premium > $5k
+approvals:
+  - by: Plant manager if premium > $5k
 side_effects: Sends an expedite request to the supplier portal.

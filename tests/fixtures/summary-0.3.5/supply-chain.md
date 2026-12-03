@@ -8,7 +8,7 @@ Use `describe(name)` for full detail, `constraints_for(name)` for rules, `valida
 
 IRIs: each name below is `https://lorefile.dev/ns/acme-supply-chain#<Name>` unless an IRI follows it.
 
-Owners: Quality team (6 guardrails, 1 entity), Planning team (3 guardrails), Legal team (1 guardrail, 1 entity), Procurement team (2 entities), Cfo-office team (1 guardrail), Engineering team (1 entity), Risk team (1 guardrail)
+Owners: Quality (6 guardrails, 1 entity), Planning (3 guardrails), Legal (1 guardrail, 1 entity), Procurement (2 entities), CFO office (1 guardrail), Engineering (1 entity), Risk (1 guardrail)
 
 ## Types
 

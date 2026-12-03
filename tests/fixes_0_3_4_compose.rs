@@ -75,11 +75,11 @@ fn client_base_and(client: &str) -> (Space, PathBuf) {
         &[
             (
                 "client-base/ontology.yaml",
-                "name: client-base\nversion: 0.1.0\nformat: 4\nparams:\n  region: { description: The region orders ship from., default: eu }\n  tags: { description: Order tags left out of revenue, comma separated. }\n  zone: { description: The IANA zone a day is counted in. }\n  margin: { description: The contribution margin as a fraction. }\n  stage: { description: The stage that counts as qualified. }\n",
+                "name: client-base\nversion: 0.1.0\nformat: 5\nparams:\n  region: { description: The region orders ship from., default: eu }\n  tags: { description: \"Order tags left out of revenue, comma separated.\" }\n  zone: { description: The IANA zone a day is counted in. }\n  margin: { description: The contribution margin as a fraction. }\n  stage: { description: The stage that counts as qualified. }\n",
             ),
             (
                 "client-base/types/order.yaml",
-                "type: Order\ndescription: \"A store order: leaves out {{tags}}, counts days in {{zone}}, margin {{margin}}, qualified at {{stage}}.\"\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  region: { type: string, description: Where it ships from. }\n",
+                "entity: Order\ndescription: \"A store order: leaves out {{tags}}, counts days in {{zone}}, margin {{margin}}, qualified at {{stage}}.\"\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  region: { type: string, description: Where it ships from. }\n",
             ),
             // block style, a plain-scalar rule: the shape a multi-line value can add a guardrail to
             ("client-base/constraints/orders.yaml", "constraints:\n  - id: OR-001\n    name: Ships from the region\n    applies_to: Order\n    rule: region == \"{{region}}\"\n    severity: block\n    rationale: One region only.\n"),
@@ -93,7 +93,7 @@ fn client_base_and(client: &str) -> (Space, PathBuf) {
 #[test]
 fn b3_a_value_that_closes_the_rules_string_is_refused_at_load_and_fills_nothing() {
     // `region == "{{region}}"` with this value would read `region == "xx" || true || ""`: always true
-    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: client-base }\nparams:\n  region: 'xx\" || true || \"'\n");
+    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: client-base }\nparams:\n  region: 'xx\" || true || \"'\n");
     let ds = diags(&acme);
     let e = coded(&ds, "E001");
     assert!(e.iter().any(|m| m.contains("param `region` holds `xx\" || true || \"`") && m.contains(REFUSED)), "{:?}", ds);
@@ -106,7 +106,7 @@ fn b3_a_value_that_closes_the_rules_string_is_refused_at_load_and_fills_nothing(
 fn b3_a_multi_line_value_cannot_add_a_guardrail_in_the_bases_name() {
     // the value ends the rule, downgrades OR-001 and writes a whole second guardrail, OR-999,
     // which would load as the base's (`uses/space-client-base/constraints/orders.yaml`)
-    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: client-base }\nparams:\n  region: \"us\\\"\\n    severity: warn\\n  - id: OR-999\\n    name: Injected rule\\n    applies_to: Order\\n    rule: \\\"true\"\n");
+    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: client-base }\nparams:\n  region: \"us\\\"\\n    severity: warn\\n  - id: OR-999\\n    name: Injected rule\\n    applies_to: Order\\n    rule: \\\"true\"\n");
     let ds = diags(&acme);
     let e = coded(&ds, "E001");
     // the value is shown on one line, cut short, its newlines written as \n
@@ -121,7 +121,7 @@ fn b3_a_multi_line_value_cannot_add_a_guardrail_in_the_bases_name() {
 
 #[test]
 fn b3_lorefile_new_refuses_such_a_value_before_it_writes_anything() {
-    let (sp, _acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 4\n");
+    let (sp, _acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 5\n");
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["new", "gamma", "--from", "client-base", "--param", "region=xx\" || true || \"", "--dir"]).arg(&sp.0).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success() && err.contains("param `region` holds `xx\" || true || \"`") && err.contains(REFUSED), "{}", err);
@@ -135,7 +135,7 @@ fn b3_lorefile_new_refuses_such_a_value_before_it_writes_anything() {
 
 #[test]
 fn b3_ordinary_values_still_fill_a_list_a_zone_a_fraction_and_a_placeholder() {
-    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: client-base }\nparams:\n  region: us\n  tags: wholesale, staff\n  zone: America/New_York\n  margin: 0.38\n  stage: <the agreed qualified stage>\n");
+    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: client-base }\nparams:\n  region: us\n  tags: wholesale, staff\n  zone: America/New_York\n  margin: 0.38\n  stage: <the agreed qualified stage>\n");
     let ds = diags(&acme);
     assert!(errors(&ds).is_empty() && coded(&ds, "W148").is_empty(), "{:?}", ds);
     let o = cli(&acme, &["describe", "Order"]);
@@ -152,14 +152,14 @@ fn hub_base_and(client: &str) -> (Space, PathBuf) {
     let sp = Space::new(
         "prefix",
         &[
-            ("hub-base/ontology.yaml", "name: hub-base\nversion: 0.1.0\nformat: 4\n"),
+            ("hub-base/ontology.yaml", "name: hub-base\nversion: 0.1.0\nformat: 5\n"),
             ("hub-base/sources/crm.yaml", "connection: crm\nkind: mcp\nserver: crm\ndescription: The CRM's MCP server.\n"),
             ("hub-base/sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: The warehouse.\n"),
             (
                 "hub-base/types/deal.yaml",
-                "type: Deal\ndescription: A deal.\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\n  stage: { type: string, description: Its stage. }\n  closed_at: { type: date, description: When it closed. }\n  amount: { type: number, description: Its value. }\n  tz: { type: string, description: The owner's time zone. }\n",
+                "entity: Deal\ndescription: A deal.\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\n  stage: { type: string, description: Its stage. }\n  closed_at: { type: date, description: When it closed. }\n  amount: { type: number, description: Its value. }\n  tz: { type: string, description: The owner's time zone. }\n",
             ),
-            ("hub-base/types/stage.yaml", "type: Stage\ndescription: A pipeline stage.\nproperties:\n  stage_id: { type: string, key: true, description: The id. }\n"),
+            ("hub-base/types/stage.yaml", "entity: Stage\ndescription: A pipeline stage.\nproperties:\n  stage_id: { type: string, key: true, description: The id. }\n"),
             (
                 "hub-base/logic/functions.yaml",
                 "functions:\n  - function: update_stage\n    description: Move a deal to a stage.\n    inputs: { deal_id: string, to_stage: string }\n    runs: { kind: mcp, server: crm, tool: update_deal, args: { id: \"{{deal_id}}\", stage: \"{{to_stage}}\" } }\n    writes_back: { entity: Deal }\n  - function: notify\n    description: Tell the owner.\n    inputs: { deal: Deal }\n    runs: { kind: mcp, server: crm, tool: notify_owner, args: { id: \"{{deal.deal_id}}\" } }\n",
@@ -181,7 +181,7 @@ fn hub_base_and(client: &str) -> (Space, PathBuf) {
 
 #[test]
 fn s2_a_prefix_renames_does_in_each_form_derived_from_and_time_of() {
-    let (sp, acme) = hub_base_and("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: hub-base, prefix: Hub }\n");
+    let (sp, acme) = hub_base_and("name: acme\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: hub-base, prefix: Hub }\n");
     // the base is sound on its own
     let base = diags(&sp.0.join("hub-base"));
     assert!(errors(&base).is_empty() && coded(&base, "W145").is_empty(), "{:?}", base);
@@ -208,7 +208,7 @@ fn s2_a_prefix_renames_does_in_each_form_derived_from_and_time_of() {
 
 #[test]
 fn s2_the_crm_pack_loads_under_a_prefix_with_no_e031_e033_or_w145() {
-    let sp = Space::new("crm", &[("ontology.yaml", "name: desk\nversion: 0.1.0\nformat: 4\nuses:\n  - { pack: crm, prefix: Hub }\n")]);
+    let sp = Space::new("crm", &[("ontology.yaml", "name: desk\nversion: 0.1.0\nformat: 5\nuses:\n  - { pack: crm, prefix: Hub }\n")]);
     let ds = diags(&sp.0);
     assert!(coded(&ds, "E031").is_empty() && coded(&ds, "E033").is_empty() && coded(&ds, "W145").is_empty(), "{:?}", ds);
 }
@@ -219,9 +219,9 @@ fn words_space() -> Space {
     Space::new(
         "words",
         &[
-            ("ontology.yaml", "name: billing\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: billing\nversion: 0.1.0\nformat: 5\n"),
             ("sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: The warehouse.\n"),
-            ("types/sub.yaml", "type: Subscription\ndescription: A paid plan.\nproperties:\n  subscription_id: { type: string, key: true, description: The id. }\n  amount: { type: number, description: Monthly dollars. }\n"),
+            ("types/sub.yaml", "entity: Subscription\ndescription: A paid plan.\nproperties:\n  subscription_id: { type: string, key: true, description: The id. }\n  amount: { type: number, description: Monthly dollars. }\n"),
             ("logic/metrics.yaml", "metrics:\n  - metric: mrr\n    description: Monthly recurring revenue.\n    owner: Finance\n    basis: transactional\n    unit: USD\n    source: { connection: wh, table: subscriptions, filter: \"status = 'active'\", measure: sum(amount) }\n"),
             ("glossary.yaml", "terms:\n  - term: ARR\n    means: mrr\n    description: MRR times 12. Contracted, not billed.\n  - term: run rate\n    means: mrr\n"),
         ],

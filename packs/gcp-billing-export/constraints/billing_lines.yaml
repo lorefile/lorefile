@@ -12,7 +12,7 @@ constraints:
       (SUM(cost) + SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) c), 0))).
       A sum of cost alone overstates the bill; a promotion credit ends when
       the promotion does, so next year's cost is not this year's net.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [costs]
 
   - id: GCP-002
@@ -33,7 +33,7 @@ constraints:
       done; the two differ every month end. Say which. The rule reads the
       usage month from usage_start_time in Pacific time, so the agent no
       longer works it out.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [costs, time]
 
   - id: GCP-003
@@ -45,5 +45,5 @@ constraints:
       cost is in the billing account's currency. Lines from two billing
       accounts in different currencies are not added until converted:
       cost / currency_conversion_rate is US dollars at the rate Google used.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [costs, currency]

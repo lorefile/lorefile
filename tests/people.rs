@@ -108,11 +108,11 @@ fn grade(port: u16, prefix: &str, name: &str) -> (String, String, String) {
     }
 }
 
-const ONT: &str = "name: brand\nversion: 0.1.0\n";
+const ONT: &str = "name: brand\nformat: 5\nversion: 0.1.0\n";
 const SOURCES: &str = "sources:\n  - connection: shop\n    kind: csv\n    description: The shop's exports.\n";
-const ORDER: &str = "type: Order\ndescription: One checkout.\nowner: Vinay\nproperties:\n  order_id: { type: string, key: true, description: The id. }\nsource: { connection: shop, table: orders, key: order_id }\n";
+const ORDER: &str = "entity: Order\ndescription: One checkout.\nowner: Vinay\nproperties:\n  order_id: { type: string, key: true, description: The id. }\nsource: { connection: shop, table: orders, key: order_id }\n";
 const METRICS: &str = "metrics:\n  - metric: m_checked\n    description: Checked one.\n    sql: select 1\n    owner: vinay # who decides\n  - metric: m_accepted\n    description: Accepted one.\n    sql: select 2\n    owner: Vinay\n  - metric: m_changed\n    description: Changed one.\n    sql: select 3\n    owner: Vinay\n  - metric: m_ungraded\n    description: Ungraded one.\n    sql: select 4\n    owner: Vinay\n";
-const ACTION: &str = "action: refund_order\ndescription: Refund an order.\ninputs: { order: Order }\nrequires_approval_from: Vinay above $10k; Finance otherwise\n";
+const ACTION: &str = "action: refund_order\ndescription: Refund an order.\ninputs: { order: Order }\napprovals: [{ by: Vinay above $10k; Finance otherwise }]\n";
 
 /// Grades in the states the spec names: checked and accepted by Priya, an agent's unverified
 /// metric, one changed since it was accepted, and one never graded.
@@ -198,8 +198,8 @@ fn rename_rewrites_owners_keeps_every_grade_and_undoes_in_one_step() {
     for (r, t) in [("brand/ontology.yaml", ONT), ("brand/sources/shop.yaml", SOURCES), ("brand/types/order.yaml", ORDER), ("brand/logic/metrics.yaml", METRICS), ("brand/logic/actions.yaml", ACTION)] {
         root.write(r, t);
     }
-    root.write("other/ontology.yaml", "name: other\n");
-    root.write("other/types/thing.yaml", "type: Thing\ndescription: A thing.\nowner: Sam\nproperties:\n  thing_id: { type: string, key: true, description: The id. }\n");
+    root.write("other/ontology.yaml", "name: other\nformat: 5\n");
+    root.write("other/types/thing.yaml", "entity: Thing\ndescription: A thing.\nowner: Sam\nproperties:\n  thing_id: { type: string, key: true, description: The id. }\n");
     let port = 7311;
     let _srv = serve(&root.0, port, true);
     let p = "/s/brand";
@@ -222,10 +222,10 @@ fn rename_rewrites_owners_keeps_every_grade_and_undoes_in_one_step() {
     assert_eq!(r["summary"], "Priya renamed Vinay to Vinay Karode: 5 metrics, 1 entity");
     let m = fs::read_to_string(brand.join("logic/metrics.yaml")).unwrap();
     assert!(!m.contains("owner: Vinay\n") && m.contains("owner: Vinay Karode # who decides"), "every spelling rewritten, comments kept:\n{}", m);
-    assert!(fs::read_to_string(brand.join("logic/actions.yaml")).unwrap().contains("requires_approval_from: Vinay above $10k"), "approvers left alone");
+    assert!(fs::read_to_string(brand.join("logic/actions.yaml")).unwrap().contains("approvals: [{ by: Vinay above $10k; Finance otherwise }]"), "approvers left alone");
     let pf = fs::read_to_string(brand.join("people.yaml")).unwrap();
     assert!(pf.contains("name: Vinay Karode") && pf.contains("- Vinay"), "{}", pf);
-    assert!(fs::read_to_string(brand.join("ontology.yaml")).unwrap().contains("format: 2"), "the first people.yaml writes format 2");
+    assert!(fs::read_to_string(brand.join("ontology.yaml")).unwrap().contains("format: 5"), "one number in 1.x");
     // rename mode: every grade as it was, with a fresh fingerprint; unverified stays unverified
     let after: Vec<(String, String, String)> = ["m_checked", "m_accepted", "m_proposed", "m_changed"].iter().map(|n| grade(port, p, n)).collect();
     assert_eq!(after, before, "a rename is a spelling fix, not a review");
@@ -269,14 +269,14 @@ fn the_people_file_its_warnings_and_what_agents_see() {
     let t = post(port, "/api/people", json!({ "op": "team", "name": "Owner1", "by": "Vinay" }));
     assert_eq!(t["written"], true, "{}", t);
     assert!(d.read("people.yaml").contains("name: Owner1") && d.read("people.yaml").contains("team: true"));
-    assert!(d.read("ontology.yaml").contains("format: 2"));
+    assert!(d.read("ontology.yaml").contains("format: 5"));
     assert_eq!(get(port, "/api/describe?name=m1")["owner_kind"], "team");
     // a raw edit of people.yaml is refused, and so is an agent's
     let raw = post(port, "/api/edit", json!({ "file": "people.yaml", "content": "people: []\n" }));
     assert_ne!(raw["written"], true, "{}", raw);
     let a = post(port, "/api/tool", json!({ "name": "propose_change", "arguments": { "file": "people.yaml", "content": "people:\n  - name: Agent Smith\n", "reason": "x" } }));
     assert!(a.to_string().contains("written by Lorefile"), "{}", a);
-    // hand-written: other spellings give W119 on the owner, contradictions give W121, no format gives W118
+    // hand-written: other spellings give W119 on the owner, contradictions give W121 (W118 is retired)
     d.write("ontology.yaml", ONT);
     d.write("people.yaml", "people:\n  - name: Owner Zero\n    also: [Owner0]\n  - name: Owner Two\n    also: [Owner0]\n  - name: Sam\n    left: soon\n");
     post(port, "/api/reload", json!({}));
@@ -285,7 +285,7 @@ fn the_people_file_its_warnings_and_what_agents_see() {
     assert!(has("W119", "metric m0: owner `Owner0` is another spelling of Owner Zero (people.yaml)"), "{:?}", ds);
     assert!(has("W121", "Owner0 is a spelling of both Owner Zero and Owner Two"), "{:?}", ds);
     assert!(has("W121", "isn't a date"), "{:?}", ds);
-    assert!(has("W118", "people.yaml"), "{:?}", ds);
+    assert!(!ds.iter().any(|x| x["code"] == "W118"), "{:?}", ds);
     let w119 = ds.iter().find(|x| x["code"] == "W119").unwrap();
     assert_eq!(w119["subject"]["kind"], "metric");
     // W119 lights nothing on Home

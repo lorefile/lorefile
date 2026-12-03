@@ -10,6 +10,7 @@ list             (text)
 describe         actions
 describe         constraints
 describe         constraints[].applies_to
+describe         constraints[].grade
 describe         constraints[].id
 describe         constraints[].iri
 describe         constraints[].name
@@ -115,6 +116,11 @@ describe         source.kind
 describe         source.params
 describe         source.table
 describe         source.tool
+describe         source.trust
+describe         source.trust.at
+describe         source.trust.by
+describe         source.trust.grade
+describe         source.trust.say
 describe         tags
 describe         waivers
 describe         waivers[].at
@@ -184,6 +190,7 @@ validate         results
 validate         results[].applies_to
 validate         results[].because
 validate         results[].bound_to
+validate         results[].grade
 validate         results[].id
 validate         results[].message
 validate         results[].name
@@ -271,6 +278,11 @@ where_is         sample.recipe.words
 where_is         sample.row_count
 where_is         sample.table
 where_is         table
+where_is         trust
+where_is         trust.at
+where_is         trust.by
+where_is         trust.grade
+where_is         trust.say
 where_is         type
 instances        name
 instances        rows
@@ -305,6 +317,12 @@ tables           not_readable.StudioSheetsTab
 tables           not_readable.Timesheet
 tables           skipped
 tables           sources_loaded
+tables           sources_loaded.old_finance
+tables           sources_loaded.old_finance.missing
+tables           sources_loaded.old_finance.of
+tables           sources_loaded.old_finance.rows
+tables           sources_loaded.old_finance.tables
+tables           sources_loaded.old_finance.words
 tables           sources_loaded.studio
 tables           sources_loaded.studio.missing
 tables           sources_loaded.studio.of

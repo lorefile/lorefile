@@ -191,7 +191,7 @@ fn an_areas_owner_and_reviewer_come_in_from_the_sheets_need_format_3_and_travel_
     let s = scratch("format");
     let dir = imported(&s);
     let y = fs::read_to_string(dir.join("ontology.yaml")).unwrap();
-    assert!(y.contains("format: 3"), "{}", y);
+    assert!(y.contains("format: 5"), "{}", y);
     for want in ["owner: Baggage operations manager", "reviewer: Baggage lead", "reviewer: Screening lead", "owner: Airfield lead"] {
         assert!(y.contains(want), "{} missing:\n{}", want, y);
     }
@@ -204,12 +204,12 @@ fn an_areas_owner_and_reviewer_come_in_from_the_sheets_need_format_3_and_travel_
     assert_eq!((sc["owner"].as_str(), sc["owner_from"].as_str(), sc["reviewer"].as_str(), sc.get("reviewer_from")), (Some("Baggage operations manager"), Some("Baggage"), Some("Screening lead"), None), "{}", sc);
     assert_eq!(cli(&dir, &["describe", "Bag"])["kind"], "type", "an entity of that name still wins");
 
-    // a hand edit: an address is no name (W131); without `format: 3`, W118 names what needs it
-    let bad = y.replace("reviewer: Baggage lead", "reviewer: baggage@airport.example").replace("format: 3\n", "");
+    // a hand edit: an address is no name (W131); without `format:` the space reads as format 1 (W157)
+    let bad = y.replace("reviewer: Baggage lead", "reviewer: baggage@airport.example").replace("format: 5\n", "");
     fs::write(dir.join("ontology.yaml"), &bad).unwrap();
     let w131 = codes(&dir, "W131");
     assert!(w131.iter().any(|m| m.contains("area Baggage: reviewer `baggage@airport.example`") && m.contains("names, not addresses")), "{:?}", w131);
-    assert!(codes(&dir, "W118").iter().any(|m| m.contains("an area's owner or reviewer")), "{:?}", codes(&dir, "W118"));
+    assert!(codes(&dir, "W118").is_empty() && codes(&dir, "W157").len() == 1, "{:?}", codes(&dir, "W157"));
     fs::write(dir.join("ontology.yaml"), &y).unwrap();
 
     // Ossie: in Lorefile's own part, and back
@@ -221,7 +221,7 @@ fn an_areas_owner_and_reviewer_come_in_from_the_sheets_need_format_3_and_travel_
     let (ok, out, err) = lorefile(&["import", "--from-ossie", sm.to_str().unwrap(), "--into", back.to_str().unwrap()]);
     assert!(ok, "{}{}", out, err);
     let by = fs::read_to_string(back.join("ontology.yaml")).unwrap();
-    assert!(by.contains("format: 3") && by.contains("reviewer: Screening lead") && by.contains("owner: Baggage operations manager"), "{}", by);
+    assert!(by.contains("format: 5") && by.contains("reviewer: Screening lead") && by.contains("owner: Baggage operations manager"), "{}", by);
 
     // RDF: literals on the area's concept scheme (a sub-area's inside its definition), and back
     let ttl = s.join("space.ttl");
@@ -246,13 +246,13 @@ fn the_ops_set_an_areas_owner_and_reviewer_write_format_3_and_peoples_rename_rew
     let s = scratch("ops");
     let dir = s.join("plain");
     fs::create_dir_all(dir.join("types")).unwrap();
-    fs::write(dir.join("ontology.yaml"), "name: plain\nversion: 0.1.0\n# the areas\ndomains:\n  - name: Sales\n    description: Selling.\n    types: [Order]\n").unwrap();
-    fs::write(dir.join("types/order.yaml"), "type: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: The id }\n").unwrap();
+    fs::write(dir.join("ontology.yaml"), "name: plain\nformat: 5\nversion: 0.1.0\n# the areas\nareas:\n  - name: Sales\n    description: Selling.\n    entities: [Order]\n").unwrap();
+    fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: The id }\n").unwrap();
     let srv = serve(&dir, 7920, &["--allow-edit"]);
     let r = write(srv.port, "/api/patch", "Priya", json!({ "op": "set_area_steward", "area": "sales", "owner": "Sales ops lead", "reviewer": "Priya" }));
     assert_eq!(r["written"], true, "{}", r);
     let y = fs::read_to_string(dir.join("ontology.yaml")).unwrap();
-    assert!(y.contains("format: 3") && y.contains("owner: Sales ops lead") && y.contains("reviewer: Priya") && y.contains("# the areas"), "{}", y);
+    assert!(y.contains("format: 5") && y.contains("owner: Sales ops lead") && y.contains("reviewer: Priya") && y.contains("# the areas"), "{}", y);
     assert!(r["summary"].as_str().unwrap().contains("made Sales ops lead the owner of the area Sales"), "{}", r);
 
     // names only: an address, an agent, nothing at all are refused in words

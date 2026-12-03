@@ -1,4 +1,4 @@
-type: Seat
+entity: Seat
 description: A named user on a subscription. Deactivated seats still count against the cap until the period ends.
 properties:
   seat_id:         { type: string, key: true }
@@ -13,4 +13,4 @@ source:
   connection: billing_files
   table: seats
   key: seat_id
-owner: support@northstar.example
+owner: Support

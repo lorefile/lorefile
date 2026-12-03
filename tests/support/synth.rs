@@ -328,10 +328,10 @@ pub fn readiness(n: usize, seed: u64) -> Made {
 
     let label = format!("a{}", n);
     let mut w = Writer::new(&label);
-    let mut man = format!("name: airport-synth-{}\nversion: 0.1.0\nformat: 2\ndescription: >\n  A synthetic airport-shaped space with {} entities, for load tests.\ndomains:\n", n, n);
+    let mut man = format!("name: airport-synth-{}\nversion: 0.1.0\nformat: 5\ndescription: >\n  A synthetic airport-shaped space with {} entities, for load tests.\nareas:\n", n, n);
     for a in &area_names {
         let members: Vec<&str> = by_area.get(a).map(|v| v.iter().map(|i| ents[*i].name.as_str()).collect()).unwrap_or_default();
-        man.push_str(&format!("  - name: {}\n    description: Everything about {}.\n    types: [{}]\n", a, a.to_lowercase(), members.join(", ")));
+        man.push_str(&format!("  - name: {}\n    description: Everything about {}.\n    entities: [{}]\n", a, a.to_lowercase(), members.join(", ")));
     }
     w.write("ontology.yaml", &man);
     for (c, k) in &sources {
@@ -344,7 +344,7 @@ pub fn readiness(n: usize, seed: u64) -> Made {
     for e in &ents {
         let sn = snake(&e.name);
         let nf = rnd.between(5, 16);
-        let mut y = format!("type: {}\ndescription: >\n  One {} at the airport. Operations staff and agents read this\n  before they touch anything that depends on it.\n", e.name, words_of(&sn));
+        let mut y = format!("entity: {}\ndescription: >\n  One {} at the airport. Operations staff and agents read this\n  before they touch anything that depends on it.\n", e.name, words_of(&sn));
         if let Some(p) = &e.parent {
             y.push_str(&format!("extends: {}\n", p));
         }
@@ -400,7 +400,7 @@ pub fn readiness(n: usize, seed: u64) -> Made {
             let sn = snake(&e.name);
             let verb = *rnd.choice(&["open", "close", "reassign", "approve", "escalate"]);
             let checks: Vec<String> = guards_by_ent.get(&e.name).map(|v| v.iter().take(2).cloned().collect()).unwrap_or_default();
-            w.write(&format!("actions/{}/{}_{}.yaml", slug(&e.area), verb, sn), &format!("action: {}_{}\ndescription: {} one {}.\ninputs:\n  item: {}\nchecks: [{}]\nrequires_approval_from: Duty manager\nside_effects: Updates the status in the operations system.\n", verb, sn, capital(verb), words_of(&sn), e.name, checks.join(", ")));
+            w.write(&format!("actions/{}/{}_{}.yaml", slug(&e.area), verb, sn), &format!("action: {}_{}\ndescription: {} one {}.\ninputs:\n  item: {}\nchecks: [{}]\napprovals: [{{ by: Duty manager }}]\nside_effects: Updates the status in the operations system.\n", verb, sn, capital(verb), words_of(&sn), e.name, checks.join(", ")));
         }
     }
     let mut mets: BTreeMap<String, String> = BTreeMap::new();
@@ -593,7 +593,7 @@ fn airport_with(scale: f64, seed: u64, format3: bool) -> Made {
 
     let label = if format3 { format!("ap{}f3", n) } else { format!("ap{}", n) };
     let mut w = Writer::new(&label);
-    let mut man = format!("name: airport-shape-{}\nversion: 0.1.0\nformat: {}\ndescription: >\n  A generated space with the planned airport example's shape ({} entities), for timing only.\ndomains:\n", n, if format3 { 3 } else { 2 }, n);
+    let mut man = format!("name: airport-shape-{}\nversion: 0.1.0\nformat: {}\ndescription: >\n  A generated space with the planned airport example's shape ({} entities), for timing only.\nareas:\n", n, { let _ = format3; 5 }, n);
     let mut areas_in_order: Vec<String> = Vec::new();
     for e in &ents {
         if !areas_in_order.contains(&e.area) {
@@ -640,7 +640,7 @@ fn airport_with(scale: f64, seed: u64, format3: bool) -> Made {
             let p: String = e.top.split_whitespace().filter(|w| *w != "and").filter_map(|w| w.chars().next()).collect::<String>().to_uppercase().chars().take(3).collect();
             format!("{:X<3}", p)
         };
-        let mut y = format!("type: {}\ndescription: >\n  One {} at the airport. Operations staff and agents read this\n  before they touch anything that depends on it.\ndomain: \"{}\"\n", e.name, words_of(&sn), e.area);
+        let mut y = format!("entity: {}\ndescription: >\n  One {} at the airport. Operations staff and agents read this\n  before they touch anything that depends on it.\narea: \"{}\"\n", e.name, words_of(&sn), e.area);
         if let Some(p) = &e.parent {
             y.push_str(&format!("extends: {}\n", p));
         }
@@ -720,7 +720,7 @@ fn airport_with(scale: f64, seed: u64, format3: bool) -> Made {
                 let verb = all[vi];
                 na += 1;
                 let checks: Vec<String> = guards_by_ent.get(&e.name).map(|v| v.iter().take(3).cloned().collect()).unwrap_or_default();
-                w.write(&format!("actions/{}/{}_{}.yaml", slug(&e.top), verb, sn), &format!("action: {}_{}\ndescription: {} one {}.\ninputs:\n  item: {}\nchecks: [{}]\nrequires_approval_from: Duty manager\nside_effects: Updates the status in the operations system.\n", verb, sn, capital(verb), words_of(&sn), e.name, checks.join(", ")));
+                w.write(&format!("actions/{}/{}_{}.yaml", slug(&e.top), verb, sn), &format!("action: {}_{}\ndescription: {} one {}.\ninputs:\n  item: {}\nchecks: [{}]\napprovals: [{{ by: Duty manager }}]\nside_effects: Updates the status in the operations system.\n", verb, sn, capital(verb), words_of(&sn), e.name, checks.join(", ")));
             }
         }
         if rnd.f64() < 0.17 && *k != "mcp" && e.parent.is_none() {
@@ -891,7 +891,7 @@ pub fn draft(n: usize, seed: u64, prefix: &str) -> (Made, Vec<String>) {
     let mut cons_by_area: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in &ents {
         let sn = snake(&e.name);
-        let mut y = format!("type: {}\ndescription: >\n  One {} on the airside. Operations staff and agents read this\n  before they touch anything that depends on it.\ndomain: \"{}\"\n", e.name, words_of(&sn), e.area);
+        let mut y = format!("entity: {}\ndescription: >\n  One {} on the airside. Operations staff and agents read this\n  before they touch anything that depends on it.\narea: \"{}\"\n", e.name, words_of(&sn), e.area);
         if let Some(p) = &e.parent {
             y.push_str(&format!("extends: {}\n", p));
         }
@@ -943,7 +943,7 @@ pub fn draft(n: usize, seed: u64, prefix: &str) -> (Made, Vec<String>) {
             let sn = snake(&e.name);
             let verb = *rnd.choice(&["open", "close", "reassign", "approve", "escalate"]);
             let checks: Vec<String> = guards_by_ent.get(&e.name).map(|v| v.iter().take(2).cloned().collect()).unwrap_or_default();
-            w.write(&format!("actions/{}/{}_{}.yaml", slug(&e.area), verb, sn), &format!("action: {}_{}\ndescription: {} one {}.\ninputs:\n  item: {}\nchecks: [{}]\nrequires_approval_from: Duty manager\nside_effects: Updates the status in the operations system.\n", verb, sn, capital(verb), words_of(&sn), e.name, checks.join(", ")));
+            w.write(&format!("actions/{}/{}_{}.yaml", slug(&e.area), verb, sn), &format!("action: {}_{}\ndescription: {} one {}.\ninputs:\n  item: {}\nchecks: [{}]\napprovals: [{{ by: Duty manager }}]\nside_effects: Updates the status in the operations system.\n", verb, sn, capital(verb), words_of(&sn), e.name, checks.join(", ")));
         }
     }
     let (hub, typical, other) = pick(&ents);

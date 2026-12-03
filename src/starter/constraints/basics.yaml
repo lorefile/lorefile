@@ -5,7 +5,7 @@ constraints:
     rule: balance == 0.0
     severity: block
     rationale: Closing an account with funds would strand customer money.
-    owner: finance@example.com
+    owner: Finance
 
   - id: ACC-002
     name: Account must currently be open

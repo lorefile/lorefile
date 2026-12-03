@@ -12,7 +12,7 @@ constraints:
     rule: to.lead_time_days <= from.lead_time_days + 14
     severity: warn
     rationale: Planning needs to re-plan safety stock if lead time grows by more than two weeks.
-    owner: planning@acme.example
+    owner: Planning
 
   - id: QS-001
     name: Minimum delivery performance to qualify
@@ -20,7 +20,7 @@ constraints:
     rule: supplier.on_time_rate >= 0.85
     severity: block
     rationale: Below 85% on-time we do not qualify suppliers for new parts; fix delivery first.
-    owner: quality@acme.example
+    owner: Quality
 
   - id: QS-002
     name: A suspended supplier is not qualified
@@ -28,4 +28,4 @@ constraints:
     rule: supplier.status != "suspended"
     severity: block
     rationale: Quality lifts a suspension as its own decision first; qualifying is for suppliers on probation or due for re-approval.
-    owner: quality@acme.example
+    owner: Quality

@@ -9,6 +9,7 @@ description: >
 inputs:
   settings: ClientSettings
   read: ClientProfitRead
-requires_approval_from: none
+approvals:
+  - by: none
 side_effects: None. Read-only.
 tags: [read, profit]

@@ -1,12 +1,12 @@
-types:
-  - type: SheetsSpreadsheet
+entities:
+  - entity: SheetsSpreadsheet
     description: >
       One Google Sheets file. Its locale decides how formatted values read
       (1,234.56 in en_US, 1.234,56 in de_DE; month or day first in dates), and
       its time zone decides what NOW() and TODAY() mean and the day a date
       typed without a zone falls on. Sharing is per file: anyone with edit
       access can change any unprotected cell.
-    domain: Spreadsheets
+    area: Spreadsheets
     properties:
       spreadsheet_id: { type: string, key: true, description: "The long id in the URL, between /d/ and /edit" }
       title:          string
@@ -19,10 +19,10 @@ types:
       connection: google_sheets
       tool: get_spreadsheet
       params: { spreadsheet_id: "<id>", api: "GET /v4/spreadsheets/{spreadsheetId}?fields=properties,sheets.properties" }
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets]
 
-  - type: SheetsTab
+  - entity: SheetsTab
     description: >
       One tab (sheet) of a spreadsheet, used as a table: one header row naming
       each column once, one record per row below it, one column that
@@ -34,7 +34,7 @@ types:
       unless asked as formatted strings. Trailing empty cells and empty rows
       are left out of a read, so rows have different lengths. Merged cells
       leave the value in the top-left cell only.
-    domain: Spreadsheets
+    area: Spreadsheets
     properties:
       tab_id:         { type: string, key: true, description: "Made by the agent: spreadsheet_id|sheetId (sheetId is the gid in the URL)" }
       spreadsheet_id: string
@@ -53,10 +53,10 @@ types:
       connection: google_sheets
       tool: get_values
       params: { spreadsheet_id: "<id>", range: "'<tab title>'!A1:ZZ", value_render_option: UNFORMATTED_VALUE, date_time_render_option: FORMATTED_STRING, api: "GET /v4/spreadsheets/{spreadsheetId}/values/{range}" }
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets]
 
-  - type: SheetsAppend
+  - entity: SheetsAppend
     description: >
       Made by the agent, never stored: the row it is about to add to a tab,
       passed inline to validate sheets_append_row. values are in the order of
@@ -67,7 +67,7 @@ types:
       run in someone's sheet. insert_data_option INSERT_ROWS adds new rows;
       OVERWRITE (the API's default) writes into whatever empty cells follow
       the table and over rows that look empty to the API.
-    domain: Spreadsheets
+    area: Spreadsheets
     properties:
       append_id:          { type: string, key: true, description: "Made by the agent" }
       spreadsheet_id:     string
@@ -76,5 +76,5 @@ types:
       matches_header:     { type: boolean, description: "Filled in by the agent: it read the header row and the values follow it, one per column" }
       value_input_option: { type: enum, values: [RAW, USER_ENTERED] }
       insert_data_option: { type: enum, values: [INSERT_ROWS, OVERWRITE] }
-    owner: ops@yourcompany.example
+    owner: Operations
     tags: [sheets, write]

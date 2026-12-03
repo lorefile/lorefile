@@ -1,4 +1,4 @@
-type: Subscription
+entity: Subscription
 description: >
   One account's paid access to one plan: how many seats, how it is billed, and
   the current period. mrr_usd is after discounts. contract_id is empty for
@@ -23,5 +23,5 @@ source:
   connection: billing_files
   table: subscriptions
   key: subscription_id
-owner: billing@northstar.example
+owner: Billing
 tags: [plans, core]

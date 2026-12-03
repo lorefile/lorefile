@@ -5,7 +5,7 @@ constraints:
     rule: part.safety_critical == true implies supplier.country_risk != "high"
     severity: block
     rationale: Board policy RP-2024-03 after the 2024 port closures.
-    owner: risk@acme.example
+    owner: Risk
     tags: [risk]
 
   - id: SC-061
@@ -14,7 +14,7 @@ constraints:
     rule: annual_spend_usd <= 25000000.0
     severity: warn
     rationale: No single supplier should hold more than $25M of annual spend without a dual-source plan.
-    owner: cfo-office@acme.example
+    owner: CFO office
 
   - id: SC-062
     name: Approved status required
@@ -31,5 +31,5 @@ constraints:
     rule: part.safety_critical == true implies supplier.iatf_certified == true
     severity: block
     rationale: Customer PPAP requirements; uncertified suppliers fail the audit trail.
-    owner: quality@acme.example
+    owner: Quality
     tags: [safety, compliance]

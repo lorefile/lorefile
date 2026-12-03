@@ -9,7 +9,8 @@ actions:
     inputs:
       account: Account
       project: Project?
-    requires_approval_from: "{{owner}}"
+    approvals:
+      - by: "{{owner}}"
     side_effects: A message leaves your account and cannot be taken back.
     tags: [write, messages]
 
@@ -21,7 +22,8 @@ actions:
     inputs:
       project: Project
       account: Account
-    requires_approval_from: "{{owner}}"
+    approvals:
+      - by: "{{owner}}"
     side_effects: The client receives an invoice, and the invoicing tool records it as owed.
     tags: [write, money]
 
@@ -34,7 +36,8 @@ actions:
     inputs:
       site: Site
       account: Account
-    requires_approval_from: "{{owner}}"
+    approvals:
+      - by: "{{owner}}"
     side_effects: The post is public under your name as soon as it goes out.
     tags: [write, sites]
 
@@ -46,6 +49,7 @@ actions:
     inputs:
       routine: Routine
       reviewed: boolean
-    requires_approval_from: "{{owner}}"
+    approvals:
+      - by: "{{owner}}"
     side_effects: Whatever the routine does (a report sent, files moved, invoices drafted) happens now.
     tags: [write, routines]

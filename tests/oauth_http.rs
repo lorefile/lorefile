@@ -1089,7 +1089,7 @@ impl Blank {
         let dir = std::env::temp_dir().join(format!("lorefile-oauth-learn-{}-{}", port, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("types")).unwrap();
-        fs::write(dir.join("ontology.yaml"), "name: branda\ndomains:\n  - name: Core\n    types: []\n").unwrap();
+        fs::write(dir.join("ontology.yaml"), "name: branda\nformat: 5\nareas:\n  - name: Core\n    entities: []\n").unwrap();
         fs::write(dir.join("glossary.yaml"), "terms: []\n").unwrap();
         Blank(dir)
     }

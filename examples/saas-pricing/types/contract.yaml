@@ -1,4 +1,4 @@
-type: Contract
+entity: Contract
 description: >
   Signed paper for mid-market and enterprise accounts: the order form plus the
   MSA. A subscription under an active contract cannot be cancelled before the
@@ -19,5 +19,5 @@ source:
   connection: billing_files
   table: contracts
   key: contract_id
-owner: legal@northstar.example
+owner: Legal
 tags: [contracts]

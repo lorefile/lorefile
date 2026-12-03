@@ -1,4 +1,4 @@
-type: Order
+entity: Order
 description: An order.
 properties:
   order_id: { type: string, key: true, description: The id. }

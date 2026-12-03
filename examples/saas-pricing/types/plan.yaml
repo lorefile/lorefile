@@ -1,4 +1,4 @@
-type: Plan
+entity: Plan
 description: >
   A price point we sell. Caps and minimums are part of the offer; the
   enterprise plan is only sold on an annual contract. Legacy plans stay in the
@@ -19,5 +19,5 @@ instances:
   - { plan_id: PLAN-GROWTH,  name: Growth,      tier: growth,     monthly_price_usd: 199.0,  seat_cap: 50, unlimited_seats: false, min_seats: 3,  requires_annual: false, status: active }
   - { plan_id: PLAN-ENT,     name: Enterprise,  tier: enterprise, monthly_price_usd: 1500.0, seat_cap: 0,  unlimited_seats: true,  min_seats: 25, requires_annual: true,  status: active }
   - { plan_id: PLAN-TEAM22,  name: Team (2022), tier: growth,     monthly_price_usd: 149.0,  seat_cap: 25, unlimited_seats: false, min_seats: 2,  requires_annual: false, status: legacy }
-owner: pricing@northstar.example
+owner: Pricing
 tags: [plans, core]
