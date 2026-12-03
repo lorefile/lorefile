@@ -48,12 +48,15 @@ What the move changes in the files, and nothing else:
 
 ### Checks whose answer changes
 
+- A function's `may_be_called_by` is honoured when an action's `does:` picks it: the caller must be in both lists. Stricter: a check of such an action now answers unknown without `caller`, and fails for a caller not on the function's list.
 - A `|` or a backslash inside a part of a composite key is escaped with a backslash, wherever a row key is written.
 
-It applies only once a space is format 5 on disk; a format 4 space read by 0.4.0 keeps its verdicts. `lorefile validate` names each place it touches (W156) until you say you have seen it: `lorefile validate --seen`, the page's "Seen" button, or `checked_with:` in `ontology.yaml`, which `migrate` sets.
+Each applies only once a space is format 5 on disk; a format 4 space read by 0.4.0 keeps its verdicts. `lorefile validate` names each place it touches (W156) until you say you have seen it: `lorefile validate --seen`, the page's "Seen" button, or `checked_with:` in `ontology.yaml`, which `migrate` sets.
 
 ### What format 5 adds
 
+- **`approvals:`** in place of `requires_approval_from` (#14): a list of `{ when, by }`, the first entry whose `when` holds applies, and an entry with no `when` means "otherwise". `by` is a name, a list of names (each approves) or `nobody`; `when` is a rule over the action's inputs. A check answers the name that applies in `requires_approval_from` (a moved one-entry action answers its old text byte for byte) and the entry in `approval: { by, entry, of, when }`. A `when` that can't be worked out (a field the row left out, an input not given) makes the check unknown, naming what to fetch; no later entry is used in its place. E040 for a list that can't work (a `when` that doesn't parse or reads something other than the inputs, an entry with no `by`, `nobody` beside a name, more than 20 entries), W159 for one that doesn't say who approves otherwise or an entry that can never apply, W160 for a `by` that reads as a sentence, an address or an agent. `describe` gives the entries with their words and `agents` (run, ask first or never); `summary` says "Approval: Store manager or Owner, by amount" where it said the sentence. The shipped packs and examples are split by hand into entries; nothing is guessed at run time.
+- **`may_be_called_by:`** on an action, and **`caller`** on `validate` (`check --caller`): an action limited to some callers fails another caller, answers unknown when nobody says who is asking, and `[nobody]` means no agent may do it. The answer says who asked and how that is known: `caller: { name, known_by, allowed }`, `known_by` one of `said` (stdio, the CLI, the agent token: the argument, taken as said) and `connection` (an OAuth connection: the client name the person approved, which wins over a different `caller`, with a note). Lorefile is not the lock: the system that runs the action is.
 - **`retired:`** on an entity, field, link, metric, word, action, function or source: `{ since, use, reason }`. The definition stays, so nothing built on it breaks. `describe` says so first ("RETIRED on 3 Nov 2026. Use net_revenue."), `summary` counts it without showing it, `search` and `list` put it last and mark it, a check of a retired action answers as before with a note, and W163 names what still points at it or a `use:` that names nothing. `propose_patch` op `set_retired`. Never on a guardrail: a rule runs or it doesn't.
 - **`extra:`**: plain values about a definition that no check reads (an icon, an ERP table name), up to 20 keys and 2,000 characters. Kept by every edit, returned by `describe`, carried by both exports, never searched or summarised. E038 for what it can't hold; W155 for a key spelled like a real key of its definition. `propose_patch` op `set_extra`.
 - **Previews** (`preview:` in `ontology.yaml`): how 0.4.x tries out a new key without changing the format. A space turns one on by name; a copy that lacks it refuses the space (E036); a preview key with the preview off is E037; W153 says one is on, W154 that nothing uses it. `lorefile preview list|on|off`, `propose_patch` op `set_preview` (always waits for a person). 0.4.0 ships none.
@@ -70,7 +73,9 @@ It applies only once a space is format 5 on disk; a format 4 space read by 0.4.0
 
 - Every tool says its level (`_meta: {"lorefile/level": "stable"}`); an experimental tool's description starts "[experimental]". The stable tools are `spaces`, `summary`, `search`, `list`, `describe`, `constraints_for`, `validate`, `where_is`, `match_file`, `learn_file` and `propose_patch`.
 - `propose_patch`'s ops and their fields are one table, listed with their levels in `stability/mcp.txt`; a test holds the stable ones through 0.4.x from the 0.4.0 commit on.
-- New ops: `set_retired`, `set_extra`, `set_preview`. A check answer lists the previews whose keys it read (`previews`, absent when none).
+- New ops: `set_retired`, `set_extra`, `set_preview`, `set_approvals {action, approvals}` and `set_callers {action or function, may_be_called_by}`. `add_action` takes `approvals` as well as `requires_approval_from` (one entry). `set_approval` writes one entry over an action with none or one entry with no `when`, and is refused over a list that picks by its inputs ("refund_order has 3 approval entries. Send the whole list with set_approvals."). A check answer lists the previews whose keys it read (`previews`, absent when none).
+- `validate` takes `caller`, and answers `approval` and `caller` (both absent when there is nothing to say).
+- **What always waits for a person, on every route** (`propose_patch`, `propose_change` with the whole file, bundles): any change to an existing action's `approvals:`, removing or renaming away an action that names an approver, any change to `may_be_called_by` on an action or a function, and any change to `checked_with:` (an agent must not silence W156), besides what 0.3.6 held. A new action's `approvals:` follows the server's edit mode.
 - **Stable from 0.4.0** (experimental in 0.3.6): `summary`'s `task` and `max_words` (and the CLI's `--task` and `--max-words`), `where_is`'s `url`, the `propose_patch` ops `add_site_page`, `add_site_note` and `set_approval`, and `add_source`'s `pages` and `notes`. Each lost the word "[experimental]". `learn_run` stays experimental.
 
 ### Smaller changes
@@ -86,6 +91,9 @@ It applies only once a space is format 5 on disk; a format 4 space read by 0.4.0
 - A definition's About tab shows "Extra · not read by any check".
 - A retired definition starts with "RETIRED on … Use X." (X a link), and is greyed with its tag in every list.
 - W156's lines have a [Seen, stop asking] button under Needs you and above the diagnostics.
+- An action's page shows "Who may ask" and "Who approves" (each entry with its number and its rule), and what agents may do in three words; Try it names the entry that applied and the caller.
+- The actions sheet's column is `approvals`: one entry per line, `when => by`, a line with no `=>` a `by` alone, `[a, b]` several names; the old `approval` column is still read.
+- People count the names an action's `approvals:` gives exactly; a `by` that still reads as a sentence is read the old way.
 - A sheets column named `extra.<key>` reads into that row's `extra:` (every sheet whose rows are definitions); a key YAML can't hold plainly, or a 21st key, is refused with nothing written.
 
 ## 0.3.6 (2026-12-03)

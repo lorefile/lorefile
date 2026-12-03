@@ -94,12 +94,15 @@ MCP tools
   optional argument required, or adds a required one. Every tool says its level in
   `tools/list` as `_meta: {"lorefile/level": …}`.
 
-  validate arguments   space, action, inputs, kinds, metrics
+  validate arguments   space, action, inputs, kinds, metrics, caller
   validate answer      verdict       one of: pass, warn, fail, unknown
                        summary
                        results[]     id, name, severity, passed, message,
                                      because, error
                        requires_approval_from
+                       approval      by[], entry, of, when
+                       caller        name, known_by, allowed
+                                     known_by one of: said, connection
                        suggestions[] input, replace_with, label
                        unverified[]
                        notes[]
