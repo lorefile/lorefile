@@ -1,90 +1,133 @@
-# Stability
+# Stability (Lorefile 1.x)
 
-Lorefile is at 0.3. This page says the little every 0.3.x release promises,
-and what may still change in one.
+Three levels:
 
-**The file format changes only when the first non-zero part of the version
-changes**: 0.3 to 0.4, and later 1.0 to 2.0. That is the part semver calls
-breaking, so npm `^0.3` and Cargo `0.3` never bring in a new format by
-themselves. 0.3.x reads and writes format 4; format 5 comes once, in 0.4.0.
+- **Stable**: not removed, not renamed, and its meaning does not change,
+  until Lorefile 2.0. Things may be added beside it.
+- **Experimental**: may change or go in any 1.x release. The CHANGELOG says
+  when.
+- **Internal**: not for building on. No notice is given.
 
-## Promised in every 0.3.x release
+## The rules
 
-- **The file format stays at format 4.** Lorefile 0.3.4 and every later 0.3.x
-  release read and write format 4. No 0.3.x release adds a key, a value a key
-  may take, a kind of file, or a function to the rule language. The list is
-  in `stability/format-4.txt`, generated from the code: every key, every
-  closed set of words the code checks a value against, every kind of file,
-  and the rule functions and shorthands. A test fails if the code and the
-  list differ, and CI fails if a frozen list is edited or removed: it is
-  compared with its first frozen copy, a commit on `main` the guard names,
-  and with the last release's, and a release tag on a commit `main` doesn't
-  have fails the guard instead of being trusted. Three
-  values are read as written rather than against a list, and no 0.3.x release
-  changes how any of them is read: a field's `type` (with aliases such as
-  `int`), a link's `cardinality`, and a source's `kind`. The kinds of source
-  Lorefile knows by name (`stability/source-kinds.txt`) are not part of the
-  format and may grow, as `website` did in 0.3.6: a source's kind says where
-  its rows live, and any MCP server or system can be one. A copy that doesn't
-  know a kind keeps the source with W138 ("declared only") and never refuses
-  it. A source's own settings are open by design, and
-  two places keep a key Lorefile doesn't read with a warning (W165) instead
-  of refusing it: beside `divide_by` in a conversion, and in a param.
-  Format 5 refuses those keys.
-- **An older copy never misreads a newer space.** A copy that can't read a
-  space's format refuses it in one sentence (E019) on every path: `validate`
-  says it, and every other command, every MCP tool, the web page, every save
-  and every import into the space answer with that sentence instead of an
-  answer. So does a space whose base (`uses: [{ space: … }]`) says a newer
-  format, a `format:` that is no whole number (`5.0`, `"5"`; this copy can't
-  tell which format that is), and a Turtle graph that says a newer
-  `lorefile:formatVersion`. A
-  space says the format it needs, and every save through Lorefile writes the
-  number the space needs, saying so in its answer (W118 asks for it after a
-  hand edit).
-- **A fix that changes what a check answers is announced.** It is in the
-  CHANGELOG under "Checks whose answer changes", with its direction (stricter
-  or looser), and `lorefile validate` names each check it changes in your
-  space; where no such search is possible, the check's own answer says so
-  each time it runs. Every announced change is listed in
-  `stability/verdict-changes.toml`, and the checks pinned in
-  `tests/fixtures/verdicts/` keep their checks and give the same answers in
-  every release unless a change there names them. Each pin file keeps a hash
-  of its space's files and of the bases it uses, so a space under a pin
-  can't change without the pin file changing too.
-- **Guardrail ids never change.** Names can.
-- **A pack is part of the release that ships it.** A space that says
-  `uses: [{ pack: stripe }]` reads the pack inside whichever Lorefile opens
-  it, so two copies of different 0.3.x versions can read different rules from
-  the same files, and an upgrade can change a space's rules with no file
-  changing. A pack's definitions may change in a 0.3.x release; each change is
-  in the CHANGELOG, and every shipped pack has a pass, a fail and an unknown
-  pinned, so a change to what one of its checks answers is announced like any
-  other. A space that must read exactly the same rules pins its Lorefile
-  version, or copies the pack into its own files.
+1. **The file format is format 5 in every 1.x release.** No 1.x release adds
+   a key, a value, a kind of file or a rule function, except as a preview
+   (rule 4) or under `extra:` (rule 5). `stability/format-5.txt` is the full
+   list, generated from the code; a test fails if the two differ, and CI
+   fails if a released list is edited. Format 4 is still written down in
+   `stability/format-4.txt`.
+2. **Same space, same verdict.** An unchanged space, asked the same check
+   with the same rows, gives the same verdict in every 1.x release. A fix
+   that has to break this is listed in the CHANGELOG under "Checks whose
+   answer changes", with its direction (stricter, looser, or neither: a key
+   that reads differently), and `lorefile validate` names each place it
+   changes in your space (W156) until you say you have seen it
+   (`lorefile validate --seen`, the page's "Seen" button, or
+   `checked_with:` in `ontology.yaml`). Every announced change is in
+   `stability/verdict-changes.toml`, and the checks pinned in
+   `tests/fixtures/verdicts/` give the same answers in every release unless
+   a change there names them.
+3. **An older copy never misreads.** It refuses in one sentence: E019 for a
+   newer format, E036 for a preview it doesn't have. Lorefile 0.3.x refuses
+   a format 5 space with E019 on every path.
+4. **A preview is opt-in and may change.** A space turns one on by name in
+   `preview:` (`lorefile preview on <name>`; only a person does). A preview
+   may change shape, or be withdrawn, in any 1.x release. A copy that can't
+   read the shape a space uses refuses the space; it never guesses. Shipped
+   packs never use one. 1.0 ships none; `stability/previews.txt` lists them.
+5. **`extra:` is never read by a check.** Lorefile keeps it, shows it and
+   exports it. Nothing under it changes a verdict, a mask, a grade or what a
+   check runs.
+6. **Stable things leave only at 2.0**, and the last 1.x release before 2.0
+   warns about each one a space or a caller still uses.
+7. **Answers grow.** A stable answer field is never removed and never
+   changes type. New fields may appear in any release: ignore the ones you
+   don't know. Where a field takes one of a fixed set of words, the set is
+   listed below and does not grow in 1.x.
+8. **A format 4 space keeps its verdicts.** 1.x reads a space in an older
+   format through `lorefile migrate`'s steps in memory and checks it exactly
+   as 0.3.x did. It never saves to it (W157) until a person runs
+   `lorefile migrate`, which moves it as one commit. The changes that come
+   with format 5 apply only once a space is format 5 on disk.
+9. **A pack is part of the release that ships it.** A space that says
+   `uses: [{ pack: stripe }]` reads the pack inside whichever Lorefile opens
+   it. A pack's definitions may change in a 1.x release; each change is in
+   the CHANGELOG, and every shipped pack has a pass, a fail and an unknown
+   pinned, so a change to what one of its checks answers is announced like
+   any other. A pack never removes a definition in 1.x: it retires it
+   (`retired:`, with what to use instead).
 
-## May still change in a 0.3.x release
+## Stable
 
-- MCP tools, their arguments and their answer fields. Every change is in the
-  CHANGELOG. `stability/mcp.txt` is the list as it stands, and
-  `stability/answers.txt` the fields each tool answers with.
-- CLI commands and flags (`stability/cli.txt`).
-- The meaning of an E or W code. New codes are added often
-  (`stability/codes.txt`); a code is never removed or used for something
-  else, and E036 to E038 and W153 to W157 are kept for format 5. "Meaning"
-  is what a code says and when: it may say more, or less often, never
-  something else.
-- The wording of every message and tool description.
-- The web page, its `/api/*`, everything under `.lorefile/`, and the layout
-  of `trust.yaml` and `people.yaml` (Lorefile writes those two itself).
-- The `lorefile:` vocabulary in Turtle and the Lorefile part of an Ossie
-  export.
+File format
+  Every key, value word and rule function in `stability/format-5.txt`.
+  Guardrail ids.
 
-## Format 5, in 0.4.0
+MCP tools
+  spaces, summary, search, list, describe, constraints_for, validate,
+  where_is, match_file, learn_file, propose_patch
 
-Format 5 comes once, in 0.4.0, with `lorefile migrate` to move a space to
-it. A 0.3.x copy refuses a format 5 space in one sentence (E019, above).
-0.4.0's own page says what 0.4.x promises. A later 1.0 may keep format 5;
-nothing here promises what 1.0 contains.
+  Each tool's arguments, and each `propose_patch` op with its fields, are
+  listed with their level in `stability/mcp.txt`; at 1.0.0 that list is
+  kept as mcp-1.0.txt beside it, and a test fails if a later list loses a
+  stable line, retypes it, drops a word from a word list, makes an optional
+  argument required, or adds a required one. Every tool says its level in
+  `tools/list` as `_meta: {"lorefile/level": …}`.
 
-The plan, and why, is in `specs/2026-12-02-format-freeze.md`.
+  validate arguments   space, action, inputs, kinds, metrics
+  validate answer      verdict       one of: pass, warn, fail, unknown
+                       summary
+                       results[]     id, name, severity, passed, message,
+                                     because, error
+                       requires_approval_from
+                       suggestions[] input, replace_with, label
+                       unverified[]
+                       notes[]
+                       skipped[]     id, name, severity, reason
+  Answer fields        every field `stability/answers.txt` lists for a
+                       stable tool
+
+CLI
+  validate, check, summary, describe, search, where, rules, new, init,
+  export, import, migrate, mcp, serve
+  Exit codes: 0 clean, 1 an error was found, 2 the command was wrong.
+  `--json` on validate and check answers with the fields above.
+  `stability/cli.txt` lists every command and flag.
+
+Codes
+  An E or W code keeps its meaning and is never used for something else.
+  New codes may be added. A release never gives an unchanged space a new
+  error, except under rule 2. `stability/codes.txt` lists them.
+
+## Experimental
+
+MCP tools    query, tables, instances (the data door), neighbors, path,
+             propose_change, propose_bundle, learn_run, the
+             `ontology://` resources. Each says "[experimental]" first in
+             its description.
+Within stable tools
+             summary's `task` and `max_words`, where_is's `url`, the
+             propose_patch ops add_site_page, add_site_note and
+             set_approval, and add_source's `pages` and `notes`: each says
+             "[experimental]" first, and is marked so in
+             `stability/mcp.txt`.
+CLI          query, tables, instances, neighbors, path, trust, examples,
+             preview; summary's `--task` and `--max-words`
+Previews     every preview, and every key it adds
+Display      the names the web page reads from `extra:` (first: `icon`)
+Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an
+             Ossie export. The portable parts follow their own standards.
+
+## Internal
+
+Everything under `.lorefile/`. The layout of `trust.yaml` and
+`people.yaml`. The web page and its `/api/*`. The SQL names behind the data
+door's views. The wording of every message and every tool description.
+
+## Not covered
+
+A Rust library. Lorefile ships as a program; if a library crate is ever
+published it will have its own page and start as experimental.
+
+The plan, and why, is in `specs/2026-12-02-format-freeze.md` and
+`specs/2026-12-02-format-5.md`.
