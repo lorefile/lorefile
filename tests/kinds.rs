@@ -295,7 +295,7 @@ fn ops_write_extends_and_never_inherited_fields() {
     assert!(!text.contains("line_id") && !text.contains("status:"), "fields now from Sale are dropped: {}", text);
     assert!(text.contains("What was paid after the promo."), "a differing description stays as a narrowing: {}", text);
     assert!(r["summary"].as_str().unwrap().contains("keeps its own words for revenue"), "{}", r);
-    assert!(sp.read("ontology.yaml").contains("format: 5"), "one number in 1.x: {}", sp.read("ontology.yaml"));
+    assert!(sp.read("ontology.yaml").contains("format: 5"), "one number in 0.4.x: {}", sp.read("ontology.yaml"));
     // describing a field of the kind writes only its own fields back
     let r = post(port, "/api/patch", json!({ "op": "set_property_description", "type": "PromoSale", "property": "promo_code", "text": "The promo code typed at checkout." }));
     assert_eq!(r["written"], true, "{}", r);

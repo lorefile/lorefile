@@ -50,9 +50,9 @@ pub struct Place {
 /// One announced change to what a check answers.
 #[derive(Clone, Copy)]
 pub struct Change {
-    /// Its short id: `1.0-function-callers`.
+    /// Its short id: `0.4-function-callers`.
     pub id: &'static str,
-    /// The version it arrives in: `1.0.0`. Every pre-release of that version carries it too.
+    /// The version it arrives in: `0.4.0`. Every pre-release of that version carries it too.
     pub since: &'static str,
     #[cfg_attr(not(test), allow(dead_code))]
     pub direction: Direction,
@@ -75,7 +75,7 @@ pub struct Change {
 
 impl Change {
     /// The first version that carries it: its `since`, or the first pre-release of it when `since`
-    /// is a release (`1.0.0-rc.1` carries a change announced for `1.0.0`).
+    /// is a release (`0.4.0-rc.1` carries a change announced for `0.4.0`).
     pub fn arrives(&self) -> Version {
         let mut v = Version::parse(self.since).unwrap_or_default();
         if v.pre.is_empty() {
@@ -100,8 +100,8 @@ impl Change {
 /// (W135, E035, a note on the check) and are not repeated here.
 pub const CHANGES: &[Change] = &[
     Change {
-        id: "1.0-function-callers",
-        since: "1.0.0",
+        id: "0.4-function-callers",
+        since: "0.4.0",
         direction: Direction::Stricter,
         changelog: "A function's `may_be_called_by` is honoured when an action's `does:` picks it: the caller must be in both lists.",
         from_format: 5,
@@ -111,8 +111,8 @@ pub const CHANGES: &[Change] = &[
         find: function_callers,
     },
     Change {
-        id: "1.0-key-escape",
-        since: "1.0.0",
+        id: "0.4-key-escape",
+        since: "0.4.0",
         direction: Direction::Neither,
         // no backslash in the sentence: tests/format_guard.rs reads the toml line without unescaping
         changelog: "A `|` or a backslash inside a part of a composite key is escaped with a backslash, wherever a row key is written.",
@@ -395,31 +395,31 @@ mod tests {
     #[test]
     fn w156_names_a_change_newer_than_checked_with() {
         let ont = callers_space(5);
-        let w = w156(&ont, Some("0.4.0"), "1.0.0");
+        let w = w156(&ont, Some("0.3.6"), "0.4.0");
         assert_eq!(w.len(), 1, "{:?}", w);
-        assert_eq!((w[0].change, w[0].kind, w[0].name.as_str(), w[0].file.as_str()), ("1.0-function-callers", "action", "send_report", "actions/send_report.yaml"));
+        assert_eq!((w[0].change, w[0].kind, w[0].name.as_str(), w[0].file.as_str()), ("0.4-function-callers", "action", "send_report", "actions/send_report.yaml"));
         assert_eq!(
             w[0].message,
-            "Since Lorefile 1.0.0, send_report does send_report_email, which is limited to [reporting-agent]. Its check now wants `caller`, and fails for a caller not on that list. A check that passed may now stop. Pass `caller` with each check. (change 1.0-function-callers; CHANGELOG 1.0.0, \"Checks whose answer changes\")"
+            "Since Lorefile 0.4.0, send_report does send_report_email, which is limited to [reporting-agent]. Its check now wants `caller`, and fails for a caller not on that list. A check that passed may now stop. Pass `caller` with each check. (change 0.4-function-callers; CHANGELOG 0.4.0, \"Checks whose answer changes\")"
         );
     }
 
     #[test]
     fn w156_is_gone_once_checked_with_is_that_version_or_later() {
         let ont = callers_space(5);
-        for seen in ["1.0.0", "1.0.1", "1.2.1", "2.0.0", "1.0.0-rc.1", "1.0.0-dev", "v1.0"] {
-            assert!(w156(&ont, Some(seen), "1.2.1").is_empty(), "checked_with {} has seen 1.0.0's changes", seen);
+        for seen in ["0.4.0", "0.4.1", "0.4.3", "1.0.0", "0.4.0-rc.1", "0.4.0-dev", "v0.4"] {
+            assert!(w156(&ont, Some(seen), "0.4.3").is_empty(), "checked_with {} has seen 0.4.0's changes", seen);
         }
-        assert_eq!(w156(&ont, Some("0.9.9"), "1.2.1").len(), 1);
-        // a pre-release of 1.0.0 carries its changes; the copy before it does not
-        assert_eq!(w156(&ont, Some("0.4.0"), "1.0.0-rc.1").len(), 1);
-        assert!(w156(&ont, Some("0.4.0"), "0.4.2").is_empty(), "a change this copy doesn't carry is never named");
+        assert_eq!(w156(&ont, Some("0.3.9"), "0.4.3").len(), 1);
+        // a pre-release of 0.4.0 carries its changes; the copy before it does not
+        assert_eq!(w156(&ont, Some("0.3.6"), "0.4.0-rc.1").len(), 1);
+        assert!(w156(&ont, Some("0.3.6"), "0.3.9").is_empty(), "a change this copy doesn't carry is never named");
     }
 
-    /// A test-only change, newer than 1.0's two.
+    /// A test-only change, newer than 0.4.0's two.
     const NEWER: Change = Change {
-        id: "1.1-test-only",
-        since: "1.1.0",
+        id: "0.4.1-test-only",
+        since: "0.4.1",
         direction: Direction::Stricter,
         changelog: "A test-only change.",
         from_format: 0,
@@ -447,29 +447,29 @@ mod tests {
             ],
         );
         let table = [CHANGES, &[NEWER]].concat();
-        // seen up to 1.0.0, and running 1.1.0: only the newer change is named, guardrail and action
-        let w = w156_in(&table, &ont, Some("1.0.0"), "1.1.0");
+        // seen up to 0.4.0, and running 0.4.1: only the newer change is named, guardrail and action
+        let w = w156_in(&table, &ont, Some("0.4.0"), "0.4.1");
         assert_eq!(w.len(), 1, "{:?}", w);
-        assert_eq!((w[0].change, w[0].kind, w[0].name.as_str()), ("1.1-test-only", "guardrail", "SR-001"));
-        assert_eq!(w[0].message, "Since Lorefile 1.1.0, SR-001 on send_report reads the test-only way. A check that passed may now stop. (change 1.1-test-only; CHANGELOG 1.1.0, \"Checks whose answer changes\")");
-        // seen 1.1.0: gone again; a copy that is still 1.0.x doesn't carry it
-        assert!(w156_in(&table, &ont, Some("1.1.0"), "1.1.0").is_empty());
-        assert!(w156_in(&table, &ont, Some("1.0.0"), "1.0.5").is_empty());
+        assert_eq!((w[0].change, w[0].kind, w[0].name.as_str()), ("0.4.1-test-only", "guardrail", "SR-001"));
+        assert_eq!(w[0].message, "Since Lorefile 0.4.1, SR-001 on send_report reads the test-only way. A check that passed may now stop. (change 0.4.1-test-only; CHANGELOG 0.4.1, \"Checks whose answer changes\")");
+        // seen 0.4.1: gone again; a copy that is still 0.4.0 doesn't carry it
+        assert!(w156_in(&table, &ont, Some("0.4.1"), "0.4.1").is_empty());
+        assert!(w156_in(&table, &ont, Some("0.4.0"), "0.4.0").is_empty());
     }
 
     #[test]
     fn a_space_without_checked_with_has_seen_nothing() {
         let ont = callers_space(5);
         assert_eq!(ont.manifest.checked_with, None);
-        assert_eq!(w156(&ont, ont.manifest.checked_with.as_deref(), "1.0.0").len(), 1);
-        assert_eq!(w156(&ont, Some("lately"), "1.0.0").len(), 1, "a checked_with that is no version has seen nothing");
+        assert_eq!(w156(&ont, ont.manifest.checked_with.as_deref(), "0.4.0").len(), 1);
+        assert_eq!(w156(&ont, Some("lately"), "0.4.0").len(), 1, "a checked_with that is no version has seen nothing");
     }
 
     #[test]
     fn a_format_4_space_gets_no_w156_for_a_change_that_comes_with_format_5() {
         let ont = callers_space(4);
         assert_eq!(ont.older_format, Some(4));
-        assert!(w156(&ont, None, "1.0.0").is_empty(), "read in memory, it keeps its verdicts");
+        assert!(w156(&ont, None, "0.4.0").is_empty(), "read in memory, it keeps its verdicts");
         assert_eq!(dry_run_lines(&ont).len(), 1, "the dry run still says what the move changes");
     }
 

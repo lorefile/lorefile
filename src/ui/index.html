@@ -4956,7 +4956,7 @@ function connectorRecipes(){
 // change to ontology.yaml (the set_preview op). Lorefile never turns one on by itself; an agent can only propose it.
 async function previewsCard(){
   let P = null; try { P = await api(B + '/api/previews'); } catch (e) { P = null; }
-  const head = `<b>Previews</b><div class="muted">Previews are features being tried out. They may change or be withdrawn before Lorefile 2.0. Copies of Lorefile that don't have a preview will not read this space while it is on.</div>`;
+  const head = `<b>Previews</b><div class="muted">Previews are features being tried out. They may change or be withdrawn in any later release. Copies of Lorefile that don't have a preview will not read this space while it is on.</div>`;
   if (!P || P.error) return `<div class="card">${head}<div class="hint">Couldn't read the previews: ${esc((P && P.error) || 'the server did not answer')}</div></div>`;
   const list = P.previews || [];
   if (!list.length) return `<div class="card">${head}<div class="hint">Lorefile ${esc(P.version || O.version || '')} has no previews, so there is nothing to turn on. When a later version brings one, it is listed here with an On/Off switch.</div></div>`;

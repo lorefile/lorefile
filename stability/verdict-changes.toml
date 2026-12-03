@@ -41,8 +41,8 @@ changelog = "A `sql:` that reads a refused field through a column pattern or a p
 pins      = ["divisor/settle_claim/unknown", "divisor/open_dispute/unknown"]
 
 [[change]]
-id        = "1.0-key-escape"
-since     = "1.0.0"
+id        = "0.4-key-escape"
+since     = "0.4.0"
 direction = "neither"
 warning   = "W156"
 changelog = "A `|` or a backslash inside a part of a composite key is escaped with a backslash, wherever a row key is written."

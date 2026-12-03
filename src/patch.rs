@@ -370,7 +370,7 @@ fn listed_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'stati
 }
 
 /// The op table (format freeze spec 4c, decision 18): each op, the fields it needs (`?`: present,
-/// may be empty) and takes, and its level. `stability/mcp.txt` lists it, and in 1.x no stable op
+/// may be empty) and takes, and its level. `stability/mcp.txt` lists it, and within 0.4.x no stable op
 /// or field goes and no op gains a needed field. Every op also takes `decided` and `reason`.
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
 pub fn op_table() -> Vec<(&'static str, &'static [&'static str], &'static [&'static str], &'static str)> {

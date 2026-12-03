@@ -291,7 +291,7 @@ fn b1_a_turtle_graph_from_a_newer_lorefile_is_refused_and_nothing_is_written() {
 }
 
 // ---------------- B2 and S7 are retired with format 5 ----------------
-// In 0.x every format 4 spelling raised a space's number in the save that brought it. In 1.x there is
+// In 0.x every format 4 spelling raised a space's number in the save that brought it. In 0.4.x there is
 // one number: a save never raises it (tests/format_guard.rs, N3), and a space in an older format is
 // read, never saved to (tests/format5_read.rs).
 

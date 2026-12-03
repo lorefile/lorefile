@@ -1,18 +1,18 @@
 //! Previews (format freeze spec, step 3a): the table of previews, the gate that runs before
 //! parsing, and E036, E037, W153, W154. Filled by build step 5c; wired by step 6.
 //!
-//! A preview is a key a 1.x release is trying out. A space turns one on by name in `preview:`
+//! A preview is a key a 0.4.x release is trying out. A space turns one on by name in `preview:`
 //! (`approvals` is `approvals@1`; `approvals@2` names a later shape), and a copy of Lorefile that
 //! doesn't have that name and revision refuses the space in one sentence (E036) instead of reading
 //! the keys with another meaning. A file that writes a preview's key while the space doesn't name
 //! the preview is refused too (E037). That check reads the YAML before it is parsed, from the one
 //! table below, so no preview can forget its own gate.
 //!
-//! No preview ships in 1.0: outside test builds the table is empty. Test builds hold `test-flag@1`
+//! No preview ships in 0.4.0: outside test builds the table is empty. Test builds hold `test-flag@1`
 //! (one key on an action) and a few more, all named `test-…`, for the replaced, withdrawn and stable
 //! states.
 
-// No preview ships in 1.0, so outside test builds the table is empty and its replaced, withdrawn
+// No preview ships in 0.4.0, so outside test builds the table is empty and its replaced, withdrawn
 // and stable paths (and what lists them) are reached only by the tests below.
 #![cfg_attr(not(test), allow(dead_code))]
 
@@ -61,7 +61,7 @@ pub enum State {
 }
 
 impl State {
-    /// The state in words: `current`, `replaced by approvals@2`, `withdrawn`, `stable since 2.0`.
+    /// The state in words: `current`, `replaced by approvals@2`, `withdrawn`, `stable since 0.5`.
     pub fn words(&self) -> String {
         match self {
             State::Current => "current".into(),
@@ -86,7 +86,7 @@ pub struct Preview {
     pub state: State,
 }
 
-/// No preview ships in 1.0.
+/// No preview ships in 0.4.0.
 #[cfg(not(test))]
 const TABLE: &[Preview] = &[];
 
@@ -94,11 +94,11 @@ const TABLE: &[Preview] = &[];
 /// replaced, withdrawn and stable states something to stand on.
 #[cfg(test)]
 const TABLE: &[Preview] = &[
-    Preview { name: "test-flag", revision: 1, about: "A flag on an action, for tests.", keys: &[("action", "test_flag")], since: "1.0", state: State::Current },
-    Preview { name: "test-shape", revision: 1, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "1.0", state: State::Replaced { name: "test-shape", revision: 2 } },
-    Preview { name: "test-shape", revision: 2, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "1.1", state: State::Current },
-    Preview { name: "test-gone", revision: 1, about: "A note on a guardrail, for tests.", keys: &[("guardrail", "test_gone")], since: "1.0", state: State::Withdrawn { since: "1.1" } },
-    Preview { name: "test-done", revision: 1, about: "A mark on a metric, for tests.", keys: &[("metric", "test_done")], since: "1.0", state: State::Stable { since: "2.0" } },
+    Preview { name: "test-flag", revision: 1, about: "A flag on an action, for tests.", keys: &[("action", "test_flag")], since: "0.4", state: State::Current },
+    Preview { name: "test-shape", revision: 1, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4", state: State::Replaced { name: "test-shape", revision: 2 } },
+    Preview { name: "test-shape", revision: 2, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4.1", state: State::Current },
+    Preview { name: "test-gone", revision: 1, about: "A note on a guardrail, for tests.", keys: &[("guardrail", "test_gone")], since: "0.4", state: State::Withdrawn { since: "0.4.1" } },
+    Preview { name: "test-done", revision: 1, about: "A mark on a metric, for tests.", keys: &[("metric", "test_done")], since: "0.4", state: State::Stable { since: "0.5" } },
 ];
 
 /// Every preview this copy knows, each revision once, in any state.
@@ -440,10 +440,15 @@ fn this_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// The next major version, `2.0` for any 1.x: what W153 says a preview may change before.
-fn next_major() -> String {
-    let major: u64 = this_version().split('.').next().and_then(|m| m.parse().ok()).unwrap_or(0);
-    format!("{}.0", major + 1)
+/// The next version that may change the format: `0.5` for any 0.4.x, `2.0` for any 1.x (the
+/// next first non-zero part, which semver treats as breaking). What W153 says a preview may change
+/// before.
+pub fn next_breaking() -> String {
+    let line = crate::schema::release_line(this_version());
+    match line.strip_prefix("0.") {
+        Some(minor) => format!("0.{}", minor.parse::<u64>().unwrap_or(0) + 1),
+        None => format!("{}.0", line.parse::<u64>().unwrap_or(0) + 1),
+    }
 }
 
 /// The gate that runs before parsing (E037): each key a preview adds that this file writes while
@@ -528,7 +533,7 @@ pub fn e036(listed: &[String], uses: &[Use]) -> Vec<Diag> {
 pub fn w153(on: &[Named]) -> Vec<Diag> {
     on.iter()
         .filter_map(|n| find(&n.name, n.revision).filter(|p| p.state == State::Current))
-        .map(|p| diag(Level::Warning, "W153", "ontology.yaml", None, format!("preview `{}@{}` is on: it may change or be withdrawn before Lorefile {}, and copies older than {} will not read this space", p.name, p.revision, next_major(), p.since)))
+        .map(|p| diag(Level::Warning, "W153", "ontology.yaml", None, format!("preview `{}@{}` is on: it may change or be withdrawn before Lorefile {}, and copies older than {} will not read this space", p.name, p.revision, next_breaking(), p.since)))
         .collect()
 }
 
@@ -585,7 +590,7 @@ mod tests {
         let space = on(&["test-flag"]);
         assert!(gate(&space, "actions/refund_order.yaml", &yaml(ACTION)).is_empty());
         let w = w153(&space);
-        assert_eq!(messages(&w, "W153"), vec![format!("preview `test-flag@1` is on: it may change or be withdrawn before Lorefile {}, and copies older than 1.0 will not read this space", next_major())]);
+        assert_eq!(messages(&w, "W153"), vec![format!("preview `test-flag@1` is on: it may change or be withdrawn before Lorefile {}, and copies older than 0.4 will not read this space", next_breaking())]);
         assert_eq!(w[0].level, Level::Warning);
         // used, so no W154
         let uses = uses_in("actions/refund_order.yaml", &yaml(ACTION));
@@ -625,7 +630,7 @@ mod tests {
 
     #[test]
     fn a_replaced_one_is_e036() {
-        assert_eq!(messages(&e036(&listed(&["test-shape"]), &[]), "E036"), vec!["Preview `test-shape@1` was replaced by `test-shape@2` in Lorefile 1.1. Run `lorefile migrate --preview test-shape` to move this space to it."]);
+        assert_eq!(messages(&e036(&listed(&["test-shape"]), &[]), "E036"), vec!["Preview `test-shape@1` was replaced by `test-shape@2` in Lorefile 0.4.1. Run `lorefile migrate --preview test-shape` to move this space to it."]);
     }
 
     #[test]
@@ -633,11 +638,11 @@ mod tests {
         let rules = "constraints:\n  - { id: OR-001, name: a, applies_to: Order, rule: 'true', test_gone: x }\n  - { id: OR-002, name: b, applies_to: Order, rule: 'true', test_gone: y }\n  - { id: OR-003, name: c, applies_to: Order, rule: 'true' }\n";
         let mut uses = uses_in("constraints/orders.yaml", &yaml(rules));
         assert_eq!(uses.len(), 2);
-        assert_eq!(messages(&e036(&listed(&["test-gone"]), &uses), "E036"), vec!["Preview `test-gone` was withdrawn in Lorefile 1.1. Take it out of `preview:` and remove the 2 places that use it (listed below)."]);
+        assert_eq!(messages(&e036(&listed(&["test-gone"]), &uses), "E036"), vec!["Preview `test-gone` was withdrawn in Lorefile 0.4.1. Take it out of `preview:` and remove the 2 places that use it (listed below)."]);
         uses.extend(uses_in("constraints/more.yaml", &yaml("constraints:\n  - { id: OR-009, name: d, applies_to: Order, rule: 'true', test_gone: z }\n")));
-        assert_eq!(messages(&e036(&listed(&["test-gone@1"]), &uses), "E036"), vec!["Preview `test-gone@1` was withdrawn in Lorefile 1.1. Take it out of `preview:` and remove the 3 places that use it (listed below)."]);
-        assert_eq!(messages(&e036(&listed(&["test-gone"]), &uses[..1]), "E036"), vec!["Preview `test-gone` was withdrawn in Lorefile 1.1. Take it out of `preview:` and remove the one place that uses it (listed below)."]);
-        assert_eq!(messages(&e036(&listed(&["test-gone"]), &[]), "E036"), vec!["Preview `test-gone` was withdrawn in Lorefile 1.1. Take it out of `preview:`."]);
+        assert_eq!(messages(&e036(&listed(&["test-gone@1"]), &uses), "E036"), vec!["Preview `test-gone@1` was withdrawn in Lorefile 0.4.1. Take it out of `preview:` and remove the 3 places that use it (listed below)."]);
+        assert_eq!(messages(&e036(&listed(&["test-gone"]), &uses[..1]), "E036"), vec!["Preview `test-gone` was withdrawn in Lorefile 0.4.1. Take it out of `preview:` and remove the one place that uses it (listed below)."]);
+        assert_eq!(messages(&e036(&listed(&["test-gone"]), &[]), "E036"), vec!["Preview `test-gone` was withdrawn in Lorefile 0.4.1. Take it out of `preview:`."]);
         // named, its keys pass the gate (E036 is the one sentence); not named, they are refused
         assert!(gate(&on(&["test-gone"]), "constraints/orders.yaml", &yaml(rules)).is_empty());
         let v = env!("CARGO_PKG_VERSION");
@@ -646,7 +651,7 @@ mod tests {
 
     #[test]
     fn a_stable_one_is_named_in_e036_and_its_keys_are_plain() {
-        assert_eq!(messages(&e036(&listed(&["test-done"]), &[]), "E036"), vec!["Preview `test-done@1` is a plain key since Lorefile 2.0. Run `lorefile migrate --preview test-done` to take it out of `preview:`."]);
+        assert_eq!(messages(&e036(&listed(&["test-done"]), &[]), "E036"), vec!["Preview `test-done@1` is a plain key since Lorefile 0.5. Run `lorefile migrate --preview test-done` to take it out of `preview:`."]);
         let m = yaml("metric: revenue\ntest_done: true\n");
         assert!(uses_in("logic/revenue.yaml", &m).is_empty());
         assert!(gate(&[], "logic/revenue.yaml", &m).is_empty());
@@ -728,8 +733,8 @@ mod tests {
         assert_eq!(table().iter().filter(|p| p.name == "test-flag").count(), 1);
         assert_eq!(current("test-flag").map(|p| (p.revision, p.keys)), Some((1, &[("action", "test_flag")][..])));
         assert_eq!(State::Replaced { name: "approvals", revision: 2 }.words(), "replaced by approvals@2");
-        assert_eq!(State::Stable { since: "2.0" }.words(), "stable since 2.0");
-        assert_eq!(State::Withdrawn { since: "1.4" }.words(), "withdrawn");
+        assert_eq!(State::Stable { since: "0.5" }.words(), "stable since 0.5");
+        assert_eq!(State::Withdrawn { since: "0.4.4" }.words(), "withdrawn");
         assert_eq!(State::Current.words(), "current");
     }
 }
@@ -793,8 +798,8 @@ mod wired {
         let cases = [
             ("approvals", "approvals: [{ by: Owner }]\n", "This space turns on preview `approvals`, which Lorefile"),
             ("test-flag@2", "test_flag: true\n", "This space uses preview `test-flag@2`; Lorefile"),
-            ("test-shape@1", "", "Preview `test-shape@1` was replaced by `test-shape@2` in Lorefile 1.1."),
-            ("test-gone", "", "Preview `test-gone` was withdrawn in Lorefile 1.1."),
+            ("test-shape@1", "", "Preview `test-shape@1` was replaced by `test-shape@2` in Lorefile 0.4.1."),
+            ("test-gone", "", "Preview `test-gone` was withdrawn in Lorefile 0.4.1."),
         ];
         for (named, key, says) in cases {
             let action = format!("action: refund_order\ndescription: Give the money back.\ninputs: {{ order: Order }}\n{}", key);
@@ -834,9 +839,9 @@ mod wired {
 
     #[test]
     fn set_preview_writes_the_list_and_always_waits_for_a_person() {
-        let (d, ont) = space("set", &[("ontology.yaml", "name: shop\nformat: 5  # since 1.0\nchecked_with: 1.0.0\n"), ORDER, PLAIN]);
+        let (d, ont) = space("set", &[("ontology.yaml", "name: shop\nformat: 5  # since 0.4\nchecked_with: 0.4.0\n"), ORDER, PLAIN]);
         let p = crate::patch::plan(&ont, &serde_json::json!({ "op": "set_preview", "name": "test-flag", "on": true })).unwrap();
-        assert_eq!(p.text, "name: shop\nformat: 5  # since 1.0\nchecked_with: 1.0.0\npreview: [test-flag@1]\n");
+        assert_eq!(p.text, "name: shop\nformat: 5  # since 0.4\nchecked_with: 0.4.0\npreview: [test-flag@1]\n");
         // what makes an agent's change wait even with edits allowed
         std::fs::write(d.join("ontology.yaml"), &p.text).unwrap();
         let after = Ontology::from_raw(crate::loader::load(&d).unwrap());
@@ -844,7 +849,7 @@ mod wired {
         assert_eq!(held, vec!["it changes which previews the space turns on (only a person turns one on or off)".to_string()]);
         // off again: the line goes
         let off = crate::patch::plan(&after, &serde_json::json!({ "op": "set_preview", "name": "test-flag", "on": false })).unwrap();
-        assert_eq!(off.text, "name: shop\nformat: 5  # since 1.0\nchecked_with: 1.0.0\n");
+        assert_eq!(off.text, "name: shop\nformat: 5  # since 0.4\nchecked_with: 0.4.0\n");
         assert!(crate::patch::plan(&after, &serde_json::json!({ "op": "set_preview", "name": "approvals", "on": true })).err().unwrap_or_default().contains("has no preview `approvals`"));
         let _ = std::fs::remove_dir_all(d);
     }

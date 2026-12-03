@@ -1,4 +1,4 @@
-//! The format guard (Lorefile 0.3.5, `specs/2026-12-02-format-freeze.md`, moved to 1.x's one number
+//! The format guard (Lorefile 0.3.5, `specs/2026-12-02-format-freeze.md`, moved to 0.4.x's one number
 //! by format 5): every export says format 5 (N1), a save never writes another number (N3), the
 //! everything fixture (N5), pinned verdicts (N7) and the written promise (N8). Through the real binary.
 
@@ -75,7 +75,7 @@ fn turtle_round_trip(space: &Path, work: &Path) -> PathBuf {
 // ---------------- N1: one function decides the format ----------------
 
 /// Every shipped example and pack, and the older format fixtures. In 0.x each one's number was
-/// pinned here (what 0.3.4's Turtle export said); in 1.x there is one number, and every export of
+/// pinned here (what 0.3.4's Turtle export said); in 0.4.x there is one number, and every export of
 /// any of them says it: format 5, so a 0.x copy refuses the export (E019) instead of misreading it.
 const SPACES: [&str; 20] = [
     "tests/fixtures/format2",
@@ -108,7 +108,7 @@ fn n1_every_export_says_format_5() {
         assert_eq!(turtle_format(&space, &work), 5, "{}: the Turtle export's formatVersion", rel);
         assert_eq!(ossie_format(&space), 5, "{}: the Ossie export's format", rel);
         let w118: Vec<Json> = diags(&space).into_iter().filter(|d| d["code"] == "W118").collect();
-        assert!(w118.is_empty(), "{}: W118 is retired in 1.x (W157 says to migrate): {:?}", rel, w118);
+        assert!(w118.is_empty(), "{}: W118 is retired in 0.4.x (W157 says to migrate): {:?}", rel, w118);
         let _ = fs::remove_dir_all(&work);
     }
 }
@@ -243,7 +243,7 @@ fn n3_propose_bundle_queues_no_manifest_change() {
     let j: Json = serde_json::from_str(&r[0]).unwrap_or_else(|_| panic!("{:?}", r));
     let id = j["queued"].as_str().unwrap_or_else(|| panic!("{}", j));
     let p: Json = serde_json::from_str(&fs::read_to_string(dir.join(format!(".lorefile/proposals/{}.json", id))).unwrap()).unwrap();
-    assert!(!p["files"].as_array().unwrap().iter().any(|f| f["file"] == "ontology.yaml"), "nothing to raise in 1.x: {}", p["files"]);
+    assert!(!p["files"].as_array().unwrap().iter().any(|f| f["file"] == "ontology.yaml"), "nothing to raise in 0.4.x: {}", p["files"]);
     let _ = fs::remove_dir_all(&dir);
 }
 

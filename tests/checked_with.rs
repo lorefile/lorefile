@@ -91,7 +91,7 @@ fn validate_seen_writes_checked_with_after_format_and_keeps_every_other_line() {
     let (ok, said) = run(&sp.0, &["validate", "--seen"]);
     assert!(ok && said.contains("was already set"), "{}", said);
     // an older version written by hand is moved up to this one, its comment kept
-    fs::write(sp.0.join("ontology.yaml"), "name: shop\nformat: 5\nchecked_with: 1.0.0-rc.1  # by Priya\n").unwrap();
+    fs::write(sp.0.join("ontology.yaml"), "name: shop\nformat: 5\nchecked_with: 0.4.0-rc.1  # by Priya\n").unwrap();
     assert!(run(&sp.0, &["validate", "--seen"]).0);
     assert_eq!(sp.read("ontology.yaml"), format!("name: shop\nformat: 5\nchecked_with: {}  # by Priya\n", RUNNING));
 }

@@ -53,7 +53,7 @@ pub struct Manifest {
     /// underneath (W151) instead of warning about the override itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<OverrideNote>,
-    /// The previews this space turns on, by name and revision (`approvals@1`): keys a 1.x release
+    /// The previews this space turns on, by name and revision (`approvals@1`): keys a 0.4.x release
     /// is trying out. Only a person turns one on; a copy that lacks one refuses the space (E036).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preview: Vec<String>,
@@ -140,11 +140,25 @@ pub fn odd_format_sentence(what: &str, said: &str) -> String {
     )
 }
 
-/// The file format each major version reads and writes (format freeze spec, step 2): 0.x, from
-/// 0.3.4 on, is format 4; 1.x is format 5. `FORMAT` is this table's entry for the major version in
-/// Cargo.toml (a test says so), so the format can only move with the major.
-#[cfg_attr(not(test), allow(dead_code))] // read by the format guard (`surface::format_follows_the_major`)
-pub const FORMAT_OF_MAJOR: [(u64, u32); 2] = [(0, 4), (1, 5)];
+/// The file format each release line reads and writes (format freeze spec, step 2). A line is the
+/// version up to its first non-zero part, the part semver treats as breaking: `0.3` (from 0.3.4 on)
+/// is format 4, `0.4` is format 5 (released as 0.4.0, not 1.0: Vinay, 2026-12-03). `FORMAT` is
+/// this table's entry for the line in Cargo.toml (a test says so), so npm `^0.3` and Cargo `0.3`
+/// never bring a newer format by themselves. A later `1` may keep format 5; nothing promises it.
+#[cfg_attr(not(test), allow(dead_code))] // read by the format guard (`surface::format_follows_the_line`)
+pub const FORMAT_OF_LINE: [(&str, u32); 2] = [("0.3", 4), ("0.4", 5)];
+
+/// A version's release line, up to its first non-zero part: `0.4.2` is `0.4`, `1.3.0` is `1`.
+#[cfg_attr(not(test), allow(dead_code))] // read by the format guard and the preview words
+pub fn release_line(version: &str) -> String {
+    let mut parts = version.trim_start_matches('v').split(['.', '-', '+']);
+    let major = parts.next().unwrap_or("0");
+    if major == "0" {
+        format!("0.{}", parts.next().unwrap_or("0"))
+    } else {
+        major.to_string()
+    }
+}
 
 /// What separates an area from its sub-area in a path: `Airside / Stands`.
 pub const AREA_SEP: &str = " / ";
@@ -999,7 +1013,7 @@ pub struct ActionDef {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_be_called_by: Vec<String>,
     /// The key of `test-flag@1`, the preview that exists only in test builds (format freeze spec
-    /// F2): a real, strict key, gated before parsing by `preview::gate`. No preview ships in 1.0.
+    /// F2): a real, strict key, gated before parsing by `preview::gate`. No preview ships in 0.4.0.
     #[cfg(test)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_flag: Option<bool>,

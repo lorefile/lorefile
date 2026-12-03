@@ -146,8 +146,8 @@ fn a_format_2_space_survives_turtle_and_back() {
     let ttl = work.join("shop.ttl");
     export(&space, &ttl);
     let turtle = fs::read_to_string(&ttl).unwrap();
-    // a 1.x export is format 5 whatever the space read in memory says
-    assert!(turtle.contains("lorefile:formatVersion 5") || turtle.contains("formatVersion> 5"), "a 1.x export says format 5:\n{}", &turtle[..turtle.len().min(1500)]);
+    // a 0.4.x export is format 5 whatever the space read in memory says
+    assert!(turtle.contains("lorefile:formatVersion 5") || turtle.contains("formatVersion> 5"), "a 0.4.x export says format 5:\n{}", &turtle[..turtle.len().min(1500)]);
     let imp = work.join("imp");
     ok(import(&ttl, &imp, &["--keep-grades"]), "import of format2");
     let all = names(&space);
@@ -182,7 +182,7 @@ fn a_format_3_space_survives_turtle_and_back() {
     let ttl = work.join("field.ttl");
     export(&space, &ttl);
     let turtle = fs::read_to_string(&ttl).unwrap();
-    assert!(turtle.contains("lorefile:formatVersion 5") || turtle.contains("formatVersion> 5"), "a 1.x export says format 5:\n{}", &turtle[..turtle.len().min(1500)]);
+    assert!(turtle.contains("lorefile:formatVersion 5") || turtle.contains("formatVersion> 5"), "a 0.4.x export says format 5:\n{}", &turtle[..turtle.len().min(1500)]);
     // a field set exports as its fields on each entity: each is a property of the entity's shape
     for f in ["TurnaroundTask.start_scheduled_at", "TurnaroundTask.end_actual_at", "Bag.recorded_at"] {
         assert!(turtle.contains(f), "{} is in the entity's shape:\n{}", f, turtle);
