@@ -1282,7 +1282,9 @@ pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
     plan.errors_after = report_after.errors().len();
     plan.warnings_after = report_after.warnings().len();
     // grades: each one that matched before keeps its record with the fingerprint of the moved
-    // definition; one that already did not match is left alone, so W113 still says so (spec E3)
+    // definition; one that already did not match is left alone, so W113 still says so (spec E3).
+    // A format 4 space's definitions are fingerprinted as format 4 named them (`trust::things`),
+    // so a source setting renamed `x_<name>` keeps the grades of what reads it (0.4.0 review, E5)
     if let Some(book) = before.trust.clone() {
         let mut book = book;
         let mut n = 0;
