@@ -1209,7 +1209,6 @@ mod tests {
     /// The format moves only with the version's first non-zero part (semver's breaking part): the
     /// line in Cargo.toml (`0.4`) names schema::FORMAT (5).
     #[test]
-    #[ignore = "format 5 is built ahead of the version bump to 0.4.0, the build's last commit, which takes this back out"]
     fn format_follows_the_line() {
         let line = crate::schema::release_line(env!("CARGO_PKG_VERSION"));
         let want = FORMAT_OF_LINE.iter().find(|(l, _)| *l == line).map(|(_, f)| *f);
