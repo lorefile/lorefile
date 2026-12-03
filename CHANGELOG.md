@@ -6,7 +6,8 @@ The file format is 5, and it stays 5 in every 0.4.x release: the format changes 
 
 ### Upgrading from 0.3.6
 
-1. Run the dry run in the space. It writes nothing:
+1. Upgrade every copy of Lorefile that reads the space, and every agent's, first: after the move 0.3.x refuses it (E019).
+2. Run the dry run in the space. It writes nothing:
 
    ```
    $ lorefile migrate --dry-run
@@ -31,10 +32,10 @@ The file format is 5, and it stays 5 in every 0.4.x release: the format changes 
    Lorefile 0.3.x will not read this space afterwards (E019).
    ```
 
-2. Read "Checks that may answer differently", when the dry run has it: each line is a place where a check may now answer otherwise (below).
-3. Accept or set aside what is waiting for review first, or pass `--leave-waiting` (those proposals then say they were written for format 4).
-4. Run `lorefile migrate`. It is one commit, "Migrate to format 5", and it writes `checked_with:` with the version that ran it, so the changes it showed you are not warned about again. On a folder of spaces it moves each one, a base before the spaces built on it; with `--dry-run`, `--all` lists every file instead of the first few of each kind of change.
-5. Upgrade every copy of Lorefile that reads the space: 0.3.x refuses it afterwards (E019).
+3. Read "Checks that may answer differently", when the dry run has it: each line is a place where a check may now answer otherwise (below).
+4. Accept or set aside what is waiting for review first, or pass `--leave-waiting` (those proposals then say they were written for format 4).
+5. Run `lorefile migrate`. It is one commit, "Migrate to format 5", and it writes `checked_with:` with the version that ran it, so the changes it showed you are not warned about again. On a folder of spaces it moves each one, a base before the spaces built on it; with `--dry-run`, `--all` lists every file instead of the first few of each kind of change.
+6. To go back: History's Undo on the "Migrate to format 5" commit, or, for a space with no history, the files as they were in `.lorefile/migrate-backup/`.
 
 What the move changes in the files, and nothing else:
 
@@ -89,12 +90,13 @@ Each applies only once a space is format 5 on disk; a format 4 space read by 0.4
 
 ### Packs and examples
 
+- **Owners written as addresses are team names** in every shipped pack and example (412 `owner:` lines, `finance@yourcompany.example` → `Finance`), as owners are names, never addresses. No check reads an owner, so no verdict moves. A 0.3.6 space that overrides a pack definition whose owner changed gets W151 once ("changed since this space overrode it"): read the pack's new owner, bring the override up to date and record the `base:` W151 gives.
 - **Approvers written as one sentence are split into `approvals:` entries**, by hand, so a check names the one that applies: the crm, google-ads, google-sheets, meta-ads, shopify and stripe packs, and the b2b-sales, ecommerce, saas-pricing, supply-chain and supply-chain-parquet examples. Every pinned verdict holds. What changes for an agent is the name a check answers:
   - shopify `create_discount_code` asks the Marketing lead and Finance for every `fixed_amount` code (it said "above the usual promo budget", which no input carries);
   - google-sheets `sheets_append_row` asks the Tab owner for every tab (it said "for any tab other people rely on");
   - stripe `stripe_cancel_at_period_end` names the Account owner (`by` can't say "either of"; its description says the Customer success lead may approve in the owner's place);
   - a condition no input carries stays in the action's description, for the agent to look up: Risk for a fraud-flagged customer (ecommerce `refund_order`), Finance for a refund on an invoice already reported (stripe `stripe_refund_charge`);
-  - `expedite_order` (both supply-chain examples) takes `premium: number`, which its entry reads ("Plant manager if premium > $5k").
+  - `expedite_order` (both supply-chain examples) takes `premium: number`, which its entry reads ("Plant manager if premium > $5k"). It is required: a call written for 0.3.6 without `premium` is now refused ("missing input `premium`").
 
 ### The page and sheets
 
@@ -235,7 +237,7 @@ Every other check pinned in `tests/fixtures/verdicts/` (a pass, a fail and an un
 - **[STABILITY.md](STABILITY.md)**: format 4 in every 0.3.x release; an older copy refuses a newer space instead of misreading it; a fix that changes what a check answers is announced here, under "Checks whose answer changes", with a warning or note that finds it in your space; guardrail ids never change. MCP tools, CLI flags, code meanings, messages, the page and the Lorefile parts of exports may still change in a 0.3.x release.
 - **`stability/format-4.txt`** lists every key, every closed word set the code checks a value against, every kind of file and every rule function and shorthand of format 4, generated from the same structs and serde attributes the loader parses with, and from the constants the code checks words against (`rows: kinds`, `resolved: elsewhere`, a derived metric's `op`, `runs.kind`, a decision's and a source's `status`, and the rest). A test fails when the code and the list differ (printing each line that is new or gone), another when the list and serde's own answer for a strict struct differ, another when a key a hand-written parser takes (an input's long form, a `does:` step, a param) is not in its shape, and another when the evaluator registers a rule function the list leaves out. A field's `type` and a link's `cardinality` are read as written, with no closed list, so the file names them as open. CI fails when a released list is edited or removed, comparing with the last release before the commit (so a release's own tag is compared with the one before it), and `release.yml` runs the same check before anything publishes.
 - **`tests/fixtures/format4-everything/`** is one made-up space that uses every line of the list and every spelling inside a value (`Client?`, `A | B`, `enum[a, b]`, `{{param}}`, `Work / Delivery`, `2026-11-01|NYC`, `revenue[collected]`); a test fails when a line has no example there. It validates with no errors and one warning, W165 on the param key it writes on purpose where format 4 keeps any key, and survives Ossie and Turtle round trips.
-- **`stability/mcp.txt`, `cli.txt`, `codes.txt` and `answers.txt`**: every MCP tool and argument, every command and flag, every E and W code, and the fields each read tool answers with. Before 0.4 all of it may change; now every change shows as a changed line in review.
+- **`stability/mcp.txt`, `cli.txt`, `codes.txt` and `answers.txt`**: every MCP tool and argument, every command and flag, every E and W code, and the fields each read tool answers with. Before 1.0 all of it may change; now every change shows as a changed line in review.
 - **Pinned verdicts**: 72 checks in `tests/fixtures/verdicts/`, each with its answer and the rules it ran, failed, couldn't evaluate, skipped and waived, on a fixed clock. The everything fixture's `close_project` is pinned eight ways (and `log_hours` twice), so the rule language is too: `rows()` with `count`, `exists` and `all` over rows read here and rows passed in, `days()` and `duration("7d")`, `overlaps()` with an open end, `now()`, `metric()`, `defined()` and `accepted()`, a `sql:` template, a skip, a waiver and both sides of an either-or input. **`stability/verdict-changes.toml`** lists every announced change to what a check answers, starting with 0.3.4's two (links and null fields); a pin that moves needs a line there, and the line needs its sentence in the CHANGELOG. A pin the last release had can't be dropped, or keep its name and run another check (other inputs, clock, action or space), without a line either.
 - **[RELEASING.md](RELEASING.md)**: the shape of a release's CHANGELOG section, with its "Checks whose answer changes", and the release review's question: does any pinned verdict change, and does it have its five things?
 - E036 to E038 and W153 to W157 are kept for format 5 in the README's code table.
