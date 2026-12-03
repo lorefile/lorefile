@@ -1488,6 +1488,10 @@ pub fn parse(text: &str) -> Result<TrustBook, String> {
     if text.trim().is_empty() {
         return Ok(TrustBook::default());
     }
+    // nested past what the parser reads in fair time: refused before it is parsed (0.4.0 review, S7)
+    if let Some(s) = crate::plainyaml::too_deep(FILE, text) {
+        return Err(s);
+    }
     serde_yaml::from_str::<crate::schema::TrustFile>(text).map(|f| f.trust).map_err(|e| format!("trust.yaml does not parse: {}", e))
 }
 

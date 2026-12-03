@@ -479,6 +479,10 @@ fn already_has(mine: Option<&str>, base: Option<&str>, now: Option<&str>) -> boo
     if edit::merge3(m, b, n).as_deref() == Some(m) {
         return true;
     }
+    // a text nested past what the parser reads in fair time is never parsed (0.4.0 review, S7)
+    if [m, b, n].iter().any(|t| crate::plainyaml::too_deep("", t).is_some()) {
+        return false;
+    }
     let value = |t: &str| serde_yaml::from_str::<serde_yaml::Value>(t).ok();
     match edit::merge_yaml(m, b, n) {
         Some(merged) => value(&merged).is_some() && value(&merged) == value(m),
