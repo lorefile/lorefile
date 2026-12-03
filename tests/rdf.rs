@@ -757,7 +757,8 @@ fn metrics_functions_sources_sub_areas_and_field_sets_keep_their_own_iri_through
 /// Every definition a space has, by kind and name (areas and sub-areas too), read from its Ossie
 /// export, which lists them all.
 fn definitions(space: &Path) -> Vec<String> {
-    let b = json(&["export", "--ossie"], space);
+    // every definition, the private ones too (an export leaves them out unless asked, format 5)
+    let b = json(&["export", "--ossie", "--include-private"], space);
     let mut out: Vec<String> = b["ontology"]["ontology"].as_array().unwrap().iter().map(|c| format!("concept {}", c["concept"].as_str().unwrap())).collect();
     let ext = b["semantic_model"]["nonportable_extensions"].as_array().unwrap().iter().find(|e| e["vendor_name"] == "lorefile").cloned().unwrap();
     for (list, key) in [("constraints", "id"), ("actions", "action"), ("functions", "function"), ("sources", "connection"), ("field_sets", "field_set"), ("glossary", "term")] {

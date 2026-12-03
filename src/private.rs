@@ -1067,6 +1067,25 @@ impl Scrub {
         for d in ont.manifest.domains.iter().filter(|d| !set.is_private(Kind::Area, &d.name)) {
             shown.insert(d.name.to_lowercase());
         }
+        // and the names an answer writes as keys or words of what is shown: a shown entity's fields
+        // and links, a shown field set's fields, a shown action's or function's inputs and outputs
+        // (a private metric called `budget` never takes the field `budget` out of a row)
+        for t in ont.types.values().filter(|t| !set.is_private(Kind::Entity, &t.name)) {
+            shown.extend(t.properties.keys().filter(|f| !set.is_private(Kind::Field, &format!("{}.{}", t.name, f))).map(|f| f.to_lowercase()));
+        }
+        for r in ont.relationships.iter().filter(|r| !set.is_private(Kind::Link, &r.qualified())) {
+            shown.insert(r.name.to_lowercase());
+            shown.extend(r.properties.keys().map(|f| f.to_lowercase()));
+        }
+        for fs in ont.field_sets.values().filter(|s| !set.is_private(Kind::FieldSet, &s.name)) {
+            shown.extend(fs.properties.keys().map(|f| f.to_lowercase()));
+        }
+        for a in ont.actions.values().filter(|a| !set.is_private(Kind::Action, &a.name)) {
+            shown.extend(a.inputs.keys().map(|i| i.to_lowercase()));
+        }
+        for f in ont.functions.values().filter(|f| !set.is_private(Kind::Function, &f.name)) {
+            shown.extend(f.inputs.keys().chain(f.outputs.keys()).map(|i| i.to_lowercase()));
+        }
         let keep = |n: &str| {
             let l = n.trim().to_lowercase();
             l.chars().count() >= 3 && !shown.contains(&l) && !NEVER_SCRUBBED.contains(&l.as_str())
