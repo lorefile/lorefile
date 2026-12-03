@@ -1404,11 +1404,11 @@ impl<'a> Server<'a> {
                     let mut out = self.on(p.public).call_tool_inner(name, args);
                     let entity = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
                     if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
-                        let hidden = crate::private::hidden_columns(self.ont, p.set, &entity);
+                        let hidden = crate::private::hidden_keys(self.ont, p.set, &entity);
                         if !hidden.is_empty() {
                             let strip = |r: &mut Json| {
                                 if let Some(o) = r.as_object_mut() {
-                                    o.retain(|k, _| !hidden.contains(k));
+                                    o.retain(|k, _| !hidden.iter().any(|h| h.eq_ignore_ascii_case(k)));
                                 }
                             };
                             match j.get_mut("rows").and_then(|r| r.as_array_mut()) {

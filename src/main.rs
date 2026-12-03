@@ -940,7 +940,14 @@ fn main() -> Result<()> {
         let builtin = reg.info(&space_id).map(|s| s.builtin).unwrap_or(false);
         let root = reg.root.clone();
         let loaded = reg.get(&space_id)?;
-        return trust_cmd(&loaded.ont, &loaded.report, &loaded.dir, &root, builtin, op.as_ref().unwrap_or(&TrustCmd::List), cli.json);
+        let op = op.as_ref().unwrap_or(&TrustCmd::List);
+        // the list leaves private definitions out without --include-private, as every other
+        // answer does (S6); a grade is still written for a private one a person names
+        let ont = match op {
+            TrustCmd::List if !cli.include_private => loaded.public().map(|p| &p.ont).unwrap_or(&loaded.ont),
+            _ => &loaded.ont,
+        };
+        return trust_cmd(ont, &loaded.report, &loaded.dir, &root, builtin, op, cli.json);
     }
     // `validate --seen`: written first, then the space read again and validated (F4)
     if let Cmd::Validate { seen: true, .. } = &cli.cmd {
@@ -1088,6 +1095,11 @@ fn main() -> Result<()> {
             let rows = if ont.type_(&name).is_none() && !ont.relationship(&name).is_empty() { data.edges(&name)? } else { data.instances(&name)? };
             let total = rows.len();
             let mut shown: Vec<_> = rows.into_iter().take(limit).collect();
+            // without --include-private, a row read from a file loses the columns that hold a
+            // private field or a private link's other end, as MCP `instances` leaves them out (E1)
+            if public.is_some() {
+                private::strip_hidden(&mut shown, &loaded.ont, loaded.private_set(), &name);
+            }
             // personal and restricted values masked, as everywhere rows are listed (format 4)
             data::mask_rows(ont, &name, &mut shown);
             let sample = data.sample_note(&name);

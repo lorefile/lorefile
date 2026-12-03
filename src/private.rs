@@ -846,6 +846,8 @@ pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
             let name = t.name.clone();
             let field_hid = |f: &str| hid(Kind::Field, &format!("{}.{}", name, f));
             let gone: Vec<String> = t.properties.keys().filter(|f| field_hid(f)).cloned().collect();
+            // and the keys its rows carry for a private link (S1)
+            let columns = hidden_columns(ont, set, &name);
             t.properties.retain(|f, _| !field_hid(f));
             t.inherited.retain(|f, _| !field_hid(f));
             t.from_set.retain(|f, _| !field_hid(f));
@@ -874,7 +876,7 @@ pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
                 b.convert.retain(|f, _| !gone.contains(f));
             }
             for row in t.instances.iter_mut() {
-                row.retain(|f, _| !gone.contains(f));
+                row.retain(|f, _| !gone.contains(f) && !columns.iter().any(|c| c.eq_ignore_ascii_case(f)));
             }
             t.waivers.retain(|w| !hid(Kind::Guardrail, w.rule.trim()));
             public_decisions(set, Kind::Entity, &name, &mut t.decided);
@@ -1228,8 +1230,9 @@ pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateS
                 continue;
             }
             let entity = ont.type_(&ty).map(|t| t.name.clone()).unwrap_or(ty);
+            let hidden = hidden_columns(ont, set, &entity);
             if let Some(rec) = i.get_mut("record").and_then(|r| r.as_object_mut()) {
-                rec.retain(|f, _| !set.is_private(Kind::Field, &format!("{}.{}", entity, f)));
+                rec.retain(|f, _| !set.is_private(Kind::Field, &format!("{}.{}", entity, f)) && !hidden.iter().any(|h| h.eq_ignore_ascii_case(f)));
             }
             if let Some(kinds) = i.get_mut("checked_as").and_then(|k| k.as_array_mut()) {
                 kinds.retain(|k| !k.as_str().is_some_and(|k| entity_private(ont, set, k)));
@@ -1628,17 +1631,59 @@ pub fn share_json(ont: &Ontology, set: &PrivateSet) -> serde_json::Value {
 pub fn hidden_columns(ont: &Ontology, set: &PrivateSet, entity: &str) -> Vec<String> {
     let Some(t) = ont.type_(entity) else { return Vec::new() };
     let mut out = Vec::new();
-    for f in t.properties.keys().filter(|f| set.is_private(Kind::Field, &format!("{}.{}", t.name, f))) {
-        out.push(f.clone());
+    let column_of = |f: &str, out: &mut Vec<String>| {
         for b in t.source.iter().chain(t.sample.iter()) {
             if let Some(c) = b.columns.get(f) {
                 out.push(crate::schema::TypeSource::path_of(c).map(|(head, _)| head.to_string()).unwrap_or_else(|| c.clone()));
             }
         }
+    };
+    for f in t.properties.keys().filter(|f| set.is_private(Kind::Field, &format!("{}.{}", t.name, f))) {
+        out.push(f.clone());
+        column_of(f, &mut out);
     }
+    // a private link from it (one to a private entity is private with it, S1): the column its rows
+    // name the other end's key in, as the link (`for_payer`), `<link>_id`, or the other end's key
+    // field, unless the entity has a shown field of that name
+    let shown_field = |c: &str| t.properties.keys().any(|f| f.eq_ignore_ascii_case(c) && !set.is_private(Kind::Field, &format!("{}.{}", t.name, f)));
+    let mut links: Vec<String> = Vec::new();
+    for r in ont.relationships.iter().filter(|r| is_entity(ont, &r.from, &t.name) && set.is_private(Kind::Link, &r.qualified())) {
+        links.push(r.name.clone());
+        links.push(format!("{}_id", r.name));
+        column_of(&r.name, &mut links);
+        if let Some(other) = ont.type_(&r.to).filter(|o| set.is_private(Kind::Entity, &o.name)) {
+            links.extend(other.properties.iter().filter(|(_, p)| p.normalize().key).map(|(f, _)| f.clone()));
+        }
+    }
+    out.extend(links.into_iter().filter(|c| !shown_field(c)));
     out.sort();
     out.dedup();
     out
+}
+
+/// Rows of `name` (an entity, or a link's own table) as a caller who may not see private
+/// definitions reads them: without the columns that hold a private field's values or a private
+/// link's other end (`hidden_columns`), and for a link, without its private fields. The CLI and
+/// MCP `instances` both strip them this way (E1).
+pub fn strip_hidden(rows: &mut [crate::data::Record], ont: &Ontology, set: &PrivateSet, name: &str) {
+    let hidden = hidden_keys(ont, set, name);
+    if hidden.is_empty() {
+        return;
+    }
+    for row in rows.iter_mut() {
+        row.retain(|k, _| !hidden.iter().any(|h| h.eq_ignore_ascii_case(k)));
+    }
+}
+
+/// The keys `strip_hidden` takes out of the rows of `name`.
+pub fn hidden_keys(ont: &Ontology, set: &PrivateSet, name: &str) -> Vec<String> {
+    let mut hidden = hidden_columns(ont, set, name);
+    if ont.type_(name).is_none() {
+        for r in ont.relationship(name) {
+            hidden.extend(r.properties.keys().filter(|f| set.is_private(Kind::Field, &format!("{}.{}", r.qualified(), f))).cloned());
+        }
+    }
+    hidden
 }
 
 /// What is private, as numbers only, never a name: "1 private entity (4 fields), 1 private word".
