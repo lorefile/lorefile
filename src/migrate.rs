@@ -1205,16 +1205,19 @@ pub fn write(plan: &Plan, leave_waiting: bool, via: &str, spaces_root: &std::pat
             }
         }
     }
-    for (rel, _, m) in &plan.files {
+    for (rel, before, m) in &plan.files {
         let p = root.join(rel);
         if let Some(parent) = p.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&p, &m.text).map_err(|e| format!("writing {}: {}", rel, e))?;
+        // a file keeps its line ends (CRLF stays CRLF), as every save does since 0.3.6
+        let text = crate::edit::keep_line_ends(Some(before.as_str()), &m.text);
+        std::fs::write(&p, text).map_err(|e| format!("writing {}: {}", rel, e))?;
         written.push(rel.clone());
     }
     if let Some(t) = &plan.trust {
-        std::fs::write(root.join(crate::trust::FILE), t).map_err(|e| format!("writing trust.yaml: {}", e))?;
+        let was = std::fs::read_to_string(root.join(crate::trust::FILE)).ok();
+        std::fs::write(root.join(crate::trust::FILE), crate::edit::keep_line_ends(was.as_deref(), t)).map_err(|e| format!("writing trust.yaml: {}", e))?;
         written.push(crate::trust::FILE.to_string());
     }
     for id in &plan.waiting {

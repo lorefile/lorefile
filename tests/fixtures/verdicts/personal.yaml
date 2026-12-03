@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/personal
 now: "2026-12-02T12:00:00Z"
-space_sha256: 24aa681afb6e190553db72ff4aa4e8924c87219a7bc047229af9f6b0bedbf6b8
+space_sha256: 432a488efa7fc3739fd845d141d9e0677c9bf42765a97af84985a82ecb212d40
 checks:
   - pin: personal/send_invoice/pass
     action: send_invoice

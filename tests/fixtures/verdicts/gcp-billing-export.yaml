@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/gcp-billing-export
 now: "2026-12-02T12:00:00Z"
-space_sha256: 2a9ed4761082a8af01e39fcc13faac0b9a639bccd48eda243ef319106a945589
+space_sha256: af92db9e4efef93928d683209f5ddc77333af610db06ae6c508aad1a801d89cd
 checks:
   - pin: gcp-billing-export/gcp_quote_cost_share/pass
     action: gcp_quote_cost_share

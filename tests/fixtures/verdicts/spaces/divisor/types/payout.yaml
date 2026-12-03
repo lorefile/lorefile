@@ -1,4 +1,4 @@
-type: Payout
+entity: Payout
 description: Money paid out to a seller. Its rows are its kinds' (bank payouts here).
 rows: kinds
 properties:

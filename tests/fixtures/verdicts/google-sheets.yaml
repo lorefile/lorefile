@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/google-sheets
 now: "2026-12-02T12:00:00Z"
-space_sha256: e116b3b0548c01f368fb48a892fb6694c4a4abd373537f76960ce50cbfd8aa64
+space_sha256: b01a6b373b81b97a57d609079856bd57cb95f97cab0878da9bc6f8a921120dba
 checks:
   - pin: google-sheets/sheets_read_tab/pass
     action: sheets_read_tab

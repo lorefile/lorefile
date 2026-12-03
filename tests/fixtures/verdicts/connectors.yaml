@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: tests/fixtures/verdicts/spaces/connectors
 now: "2026-12-02T12:00:00Z"
-space_sha256: 19c399eeb5bfcfff0fa7e08c6c2c48eb7abee0ffef3fc64b53cbf4f47c6f8016
+space_sha256: 449b733efc90832f8adb21dce256fbbb560636ab7e59bfbbf1b0e963fc98d17c
 checks:
   - pin: connectors/pause_connector/fail
     action: pause_connector

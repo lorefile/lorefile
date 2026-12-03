@@ -1,4 +1,4 @@
-type: Dispute
+entity: Dispute
 description: A seller disputing a payout with the provider.
 source: { connection: payments, table: disputes, key: dispute_id }
 properties:
