@@ -2779,7 +2779,7 @@ fn example(sheet: &str) -> &'static [(&'static str, &'static str)] {
         "fields" => &[("entity", "Gate"), ("field", "gate_code"), ("type", "string"), ("description", "The gate's code, e.g. A12"), ("key", "true")],
         "links" => &[("from", "Gate"), ("name", "next_to"), ("to", "Gate"), ("cardinality", "many-to-many"), ("description", "Gates that share a waiting area")],
         "instances" => &[("entity", "Gate"), ("row", "1"), ("field", "gate_code"), ("value", "A12")],
-        "guardrails" => &[("id", "OPS-001"), ("applies_to", "Gate"), ("name", "A gate has its code"), ("rule", "gate_code != \"\""), ("severity", "block"), ("rationale", "Boarding passes print the code: without it, nobody finds the gate."), ("owner", "Gate operations lead"), ("tags", "safety")],
+        "guardrails" => &[("id", "OPS-001"), ("applies_to", "Gate"), ("name", "A gate has its code"), ("rule", "filled(gate_code)"), ("severity", "block"), ("rationale", "Boarding passes print the code: without it, nobody finds the gate."), ("owner", "Gate operations lead"), ("tags", "safety")],
         "actions" => &[("name", "close_gate"), ("description", "Close a gate for boarding."), ("inputs", "gate: Gate"), ("checks", "OPS-001"), ("approval", "Duty manager"), ("side_effects", "Updates the departure screens.")],
         "words" => &[("term", "door"), ("means", "Gate"), ("description", "What ramp staff call a gate.")],
         "metrics" => &[("name", "gates_open"), ("description", "Gates open for boarding, per day."), ("connection", "ops_db"), ("table_or_tool", "gates"), ("filter", "status = 'open'"), ("measure", "count distinct gate_code"), ("grain", "day"), ("basis", "transactional"), ("owner", "Gate operations lead")],

@@ -536,6 +536,13 @@ pub struct Moved {
 /// checked against the same step run on the parsed file (`up`): where a line can't be moved as
 /// text, the file is written again in full from the parsed result, and `rewritten` says so.
 pub fn text(rel: &str, text: &str, manifest: bool) -> Result<Moved, String> {
+    // plain YAML (D7): an anchor's value is written out (the file is written again in full); a tag,
+    // a merge key or a second document stops the move with its line, for a person to take out
+    let found = crate::plainyaml::e043(rel, text);
+    if let Some(p) = found.iter().find(|p| !matches!(p.construct, crate::plainyaml::Construct::Anchor(_) | crate::plainyaml::Construct::Alias(_))) {
+        return Err(format!("{} Take it out by hand, then move the space.", p.sentence()));
+    }
+    let anchors = !found.is_empty();
     let parsed: Yaml = serde_yaml::from_str(text).map_err(|e| format!("{}: invalid YAML: {}", rel, e))?;
     let mut want = parsed.clone();
     let mut changes = up(rel, &mut want);
@@ -546,7 +553,7 @@ pub fn text(rel: &str, text: &str, manifest: bool) -> Result<Moved, String> {
         }
         changes.insert(0, Change { file: rel.to_string(), row: Row::Format, path: vec![], key: "format".into(), at: rel.to_string(), from: was, to: TO.to_string() });
     }
-    if changes.is_empty() && !manifest {
+    if changes.is_empty() && !manifest && !anchors {
         return Ok(Moved { text: text.to_string(), changes, rewritten: false });
     }
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
@@ -567,7 +574,7 @@ pub fn text(rel: &str, text: &str, manifest: bool) -> Result<Moved, String> {
     if text.ends_with('\n') || !out.ends_with('\n') {
         out.push('\n');
     }
-    let same = ok && serde_yaml::from_str::<Yaml>(&out).map(|v| v == want).unwrap_or(false);
+    let same = ok && !anchors && serde_yaml::from_str::<Yaml>(&out).map(|v| v == want).unwrap_or(false);
     if same {
         return Ok(Moved { text: out, changes, rewritten: false });
     }
