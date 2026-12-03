@@ -229,7 +229,8 @@ pub fn shorthands(rule: &str) -> Vec<&'static str> {
 /// space (`Ontology::format_needed`) and an import's files (`format4::needs_4`) both ask.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct RuleFormat4 {
-    /// Lorefile's own functions the rule calls, in `OWN_FUNCTIONS` order.
+    /// Lorefile's own functions of format 4 the rule calls, in `OWN_FUNCTIONS` order (format 5's,
+    /// `FORMAT_5_FUNCTIONS`, are left out).
     pub functions: Vec<&'static str>,
     /// The shorthands, as `shorthands` names them.
     pub shorthands: Vec<&'static str>,
@@ -250,7 +251,8 @@ pub fn rule_format_4(rule: &str, sql: Option<&str>) -> RuleFormat4 {
         Err(_) => calls_in_text(rule),
     };
     RuleFormat4 {
-        functions: OWN_FUNCTIONS.iter().copied().filter(|f| called.iter().any(|c| c == f)).collect(),
+        // `filled` and `round` came with format 5: a rule that calls one does not make a space format 4
+        functions: OWN_FUNCTIONS.iter().copied().filter(|f| !FORMAT_5_FUNCTIONS.contains(f) && called.iter().any(|c| c == f)).collect(),
         shorthands: shorthands(rule),
         template: sql.map(|s| s.contains("{{")).unwrap_or(false),
     }
@@ -362,20 +364,27 @@ pub fn compile(rule: &str) -> Result<Program, String> {
 }
 
 /// The functions and macros a rule may call: CEL's own, and Lorefile's arithmetic.
-pub const KNOWN_FUNCTIONS: [&str; 41] = [
+pub const KNOWN_FUNCTIONS: [&str; 43] = [
     "size", "contains", "startsWith", "endsWith", "matches", "string", "int", "uint", "double", "bytes", "bool", "type", "dyn",
     "timestamp", "duration", "getFullYear", "getMonth", "getDate", "getDayOfMonth", "getDayOfWeek", "getDayOfYear", "getHours", "getMinutes", "getSeconds", "getMilliseconds",
     "has", "all", "exists", "exists_one", "map", "filter", "max", "min",
     // Lorefile's own (0.3.4): the clock in the space's time zone, two spans overlapping, one row's linked rows, a duration in days,
     // a metric's value the agent passed, a definition in this or another space and whether a person accepted it
     "today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted",
+    // Lorefile's own (format 5): whether a value is there, and a number rounded half away from zero
+    "filled", "round",
 ];
 
 /// Lorefile's own functions (the last of `KNOWN_FUNCTIONS`): their errors are written in words that
 /// name the function themselves, so a check's answer shows them without CEL's "Error executing
-/// function 'metric':" in front. Each came with format 4, and a rule that calls one marks its space
-/// format 4 (`rule_format_4`).
-pub const OWN_FUNCTIONS: [&str; 8] = ["today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted"];
+/// function 'metric':" in front. The first eight came with format 4, and a rule that calls one
+/// marks its space format 4 (`rule_format_4`); `filled` and `round` came with format 5
+/// (`FORMAT_5_FUNCTIONS`), and `rule_format_4` leaves them out.
+pub const OWN_FUNCTIONS: [&str; 10] = ["today", "now", "overlaps", "rows", "days", "metric", "defined", "accepted", "filled", "round"];
+
+/// Lorefile's own functions that came with format 5 (spec D2): a rule that calls one needs format 5,
+/// never format 4.
+pub const FORMAT_5_FUNCTIONS: [&str; 2] = ["filled", "round"];
 
 /// The functions a compiled rule calls that the rule language doesn't have (`now`, before 0.3.4
 /// gave it one): `check` would answer "could not evaluate", so `validate` says it first (W104).
@@ -816,6 +825,8 @@ pub fn eval_expr(e: &cel::IdedExpr, vars: &IndexMap<String, Json>) -> Result<boo
     let _ = ctx.add_function("metric", fn_metric);
     let _ = ctx.add_function("defined", fn_defined);
     let _ = ctx.add_function("accepted", fn_accepted);
+    let _ = ctx.add_function("filled", fn_filled);
+    let _ = ctx.add_function("round", fn_round);
     let expr = numeric(e, &mut Vec::new());
     match ctx.resolve(&expr) {
         Ok(Value::Bool(b)) => Ok(b),
@@ -1039,6 +1050,279 @@ pub fn literal_calls(p: &Program, names: &[&str]) -> Vec<(String, String)> {
     }
     let mut out = Vec::new();
     walk(p.expression(), names, &mut out);
+    out
+}
+
+// ---------------- filled() and round() (format 5, spec D2) ----------------
+
+/// Whether a value is there, as `filled()` reads it. Not there: null, text that is empty or only
+/// spaces (a blank cell, as `overlaps()` reads a blank end), an empty list, an empty map, empty
+/// bytes. There: anything else, a zero and `false` included, since a person gave them.
+fn is_filled(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::String(s) => !s.trim().is_empty(),
+        Value::List(l) => !l.is_empty(),
+        Value::Map(m) => !m.map.is_empty(),
+        Value::Bytes(b) => !b.is_empty(),
+        _ => true,
+    }
+}
+
+/// `filled(x)`: `x` has a value (`is_filled`). A declared field a row leaves out reads as null, so
+/// `filled(order.tracking_code)` is false for a row without one, where `order.tracking_code != ""`
+/// holds (W164). What `==` and `!=` do with null does not change.
+fn fn_filled(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    match args.as_slice() {
+        [v] => Ok(Value::Bool(is_filled(v))),
+        _ => Err(cel::ExecutionError::function_error("filled", "filled() takes one value: filled(order.tracking_code)")),
+    }
+}
+
+/// The most places `round()` rounds to.
+pub const MAX_PLACES: i64 = 6;
+
+/// What a value is, in words, for an error that must not repeat the value itself (it may be masked).
+fn value_kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::String(_) => "text",
+        Value::Bool(_) => "true or false",
+        Value::List(_) => "a list",
+        Value::Map(_) => "a map",
+        Value::Bytes(_) => "bytes",
+        Value::Int(_) | Value::UInt(_) | Value::Float(_) => "a number",
+        Value::Duration(_) => "a duration",
+        Value::Timestamp(_) => "a timestamp",
+        _ => "that",
+    }
+}
+
+/// `round()`'s `places`: a whole number from 0 to `MAX_PLACES`, or an error in words.
+fn places_of(v: &Value) -> Result<u32, cel::ExecutionError> {
+    // a decimal that is a whole number (`2.0`, from a JSON input) counts; `as` saturates
+    let (whole, shown): (Option<i64>, String) = match v {
+        Value::Int(i) => (Some(*i), i.to_string()),
+        Value::UInt(u) => (Some(i64::try_from(*u).unwrap_or(i64::MAX)), u.to_string()),
+        Value::Float(f) if f.is_finite() && f.fract() == 0.0 => (Some(*f as i64), f.to_string()),
+        Value::Float(f) => (None, f.to_string()),
+        other => (None, value_kind(other).to_string()),
+    };
+    match whole {
+        Some(n) if (0..=MAX_PLACES).contains(&n) => Ok(n as u32),
+        Some(_) => Err(cel::ExecutionError::function_error("round", format!("round() rounds to 0 to {} places, not {}", MAX_PLACES, shown))),
+        None => Err(cel::ExecutionError::function_error("round", format!("round() takes places as a whole number from 0 to {}, not {}", MAX_PLACES, shown))),
+    }
+}
+
+/// `round(x, places)`: `x` rounded half away from zero to `places` decimals (0 to 6), so money after
+/// arithmetic compares: `round(amount * pct / 100, 2) == share`. A whole number comes back as it
+/// is; null or anything not a number is an error in words, as arithmetic on it is.
+fn fn_round(cel::extractors::Arguments(args): cel::extractors::Arguments) -> cel::ResolveResult {
+    let [x, places] = args.as_slice() else {
+        return Err(cel::ExecutionError::function_error("round", "round() takes a number and how many places to keep: round(amount * pct / 100, 2)"));
+    };
+    let places = places_of(places)?;
+    match x {
+        Value::Int(_) | Value::UInt(_) => Ok(x.clone()),
+        Value::Float(f) => Ok(Value::Float(round_half_away(*f, places))),
+        other => Err(cel::ExecutionError::function_error("round", format!("round() needs a number, not {}", value_kind(other)))),
+    }
+}
+
+/// `x` rounded half away from zero to `places` decimals, on the decimal people mean, not on its
+/// binary: `1.005` is stored as `1.00499999999999989…`, which rounds down when it is read as it is
+/// stored. So `x` is read as the shortest decimal that is the same double (`1.005`), and when that
+/// decimal runs past 15 significant digits (all a double keeps faithfully; past them is arithmetic's
+/// noise) its fraction is first taken to 15: `2.05 * 30 / 100` is `0.6149999999999999` and reads as
+/// `0.615`. Digits left of the point are never touched. That decimal is then rounded at `places`, and
+/// the answer is the double nearest the result, so it equals the same number written in a rule. The
+/// cost: a number that needs more than 15 significant digits in its fraction (ten trillion and its
+/// cents) is read to 15, which is past what a double holds anyway.
+fn round_half_away(x: f64, places: u32) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+    // the shortest decimal that reads back as |x|, as digits × 10^pow
+    let text = format!("{:e}", x.abs());
+    let (mantissa, exp) = text.split_once('e').unwrap_or((text.as_str(), "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
+    let Ok(n) = digits.parse::<u64>() else { return x };
+    let pow = exp - (digits.len() as i32 - 1);
+    // the 15th significant digit's place: a fraction past it is the binary's noise
+    let fifteenth = exp - 14;
+    let (n, pow) = if fifteenth < 0 { half_away(n, pow, fifteenth) } else { (n, pow) };
+    let (n, pow) = half_away(n, pow, -(places as i32));
+    let r: f64 = format!("{}e{}", n, pow).parse().unwrap_or(x);
+    if r == 0.0 {
+        0.0
+    } else {
+        r.copysign(x)
+    }
+}
+
+/// `n × 10^pow` rounded half away from zero to a whole number of `10^at` (unchanged when it is one).
+fn half_away(n: u64, pow: i32, at: i32) -> (u64, i32) {
+    if at <= pow {
+        return (n, pow);
+    }
+    // `n` has at most 17 digits: dropping more than 19 leaves nothing, and nothing to round up
+    let Some(p) = 10u64.checked_pow((at - pow) as u32) else { return (0, at) };
+    (n / p + u64::from(n % p >= p / 2), at)
+}
+
+/// W164 (format 5): each field a rule compares with `""` where a missing value lets the rule
+/// through, as (the field as the rule writes it, the words): "OR-020 compares order.tracking_code
+/// with "". A missing value passes that. Write filled(order.tracking_code)." A field a row leaves
+/// out reads as null, and null is not `""`: `x != ""` holds when `x` is missing, and so do
+/// `!(x == "")` and `x == "" implies …` (where the words say `!filled(x)`).
+///
+/// Not named: a field `required` says is declared `required: true` (it is given the field as the
+/// rule writes it: `order.tracking_code`, a bare `tracking_code`, `self.tracking_code`); a field
+/// the rule also compares with `null` or passes to `filled()`, since the rule handles a missing value
+/// itself; a comparison where a missing value fails the rule (`x == ""` on its own), which the check
+/// shows as a fail; a list's item (`tags.all(t, t != "")`), which is there or not, never left out;
+/// text inside quotes. A comparison inside `?:`'s condition, `filter`, `exists_one` or another
+/// function's arguments can go either way and is named. A rule that does not parse names nothing
+/// (E009 says why).
+#[cfg_attr(not(test), allow(dead_code))] // `validate` calls it for W164 once it is wired (after step 5e)
+pub fn empty_text_compares(id: &str, rule: &str, required: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    use cel::common::ast::{EntryExpr, Expr, LiteralValue};
+
+    /// Whether the rule holds more often when the expression is true (`Holds`), when it is false
+    /// (`Negated`, under a `!`), or either way.
+    #[derive(Clone, Copy)]
+    enum Sense {
+        Holds,
+        Negated,
+        Either,
+    }
+
+    /// A field as the rule writes it (`order.tracking_code`), never a name a comprehension binds.
+    fn path_of(e: &cel::IdedExpr, bound: &[String]) -> Option<String> {
+        match &e.expr {
+            Expr::Ident(n) if !bound.contains(n) => Some(n.clone()),
+            Expr::Select(s) if !s.test => match &s.operand.expr {
+                // a list's item's field: `r.reason`
+                Expr::Ident(n) => Some(format!("{}.{}", n, s.field)),
+                _ => path_of(&s.operand, bound).map(|p| format!("{}.{}", p, s.field)),
+            },
+            _ => None,
+        }
+    }
+
+    struct Walk {
+        /// (field, the comparison is `!=`, sense)
+        found: Vec<(String, bool, Sense)>,
+        /// fields the rule compares with null or passes to `filled()`
+        handled: Vec<String>,
+        bound: Vec<String>,
+    }
+
+    impl Walk {
+        fn walk(&mut self, e: &cel::IdedExpr, sense: Sense) {
+            let flip = match sense {
+                Sense::Holds => Sense::Negated,
+                Sense::Negated => Sense::Holds,
+                Sense::Either => Sense::Either,
+            };
+            match &e.expr {
+                Expr::Call(c) if c.target.is_none() => match (c.func_name.as_str(), c.args.as_slice()) {
+                    ("!_", [a]) => self.walk(a, flip),
+                    ("_&&_" | "_||_", args) => args.iter().for_each(|a| self.walk(a, sense)),
+                    ("_?_:_", [cond, yes, no]) => {
+                        self.walk(cond, Sense::Either);
+                        self.walk(yes, sense);
+                        self.walk(no, sense);
+                    }
+                    (op @ ("_==_" | "_!=_"), [a, b]) => {
+                        for (side, other) in [(a, b), (b, a)] {
+                            let Some(p) = path_of(side, &self.bound) else { continue };
+                            match &other.expr {
+                                Expr::Literal(LiteralValue::String(s)) if s.inner().is_empty() => self.found.push((p, op == "_!=_", sense)),
+                                Expr::Literal(LiteralValue::Null) => self.handled.push(p),
+                                _ => {}
+                            }
+                        }
+                        self.walk(a, Sense::Either);
+                        self.walk(b, Sense::Either);
+                    }
+                    ("filled", [a]) => {
+                        if let Some(p) = path_of(a, &self.bound) {
+                            self.handled.push(p);
+                        }
+                        self.walk(a, Sense::Either);
+                    }
+                    (_, args) => args.iter().for_each(|a| self.walk(a, Sense::Either)),
+                },
+                Expr::Call(c) => {
+                    if let Some(t) = &c.target {
+                        self.walk(t, Sense::Either);
+                    }
+                    c.args.iter().for_each(|a| self.walk(a, Sense::Either));
+                }
+                Expr::Select(s) => self.walk(&s.operand, Sense::Either),
+                // `all` steps `accu && P` and `exists` `accu || P`, so P keeps the sense; `filter`
+                // and `exists_one` step through `P ? … : …`, which makes it either
+                Expr::Comprehension(c) => {
+                    self.walk(&c.iter_range, Sense::Either);
+                    self.walk(&c.accu_init, Sense::Either);
+                    let n = self.bound.len();
+                    self.bound.push(c.iter_var.clone());
+                    self.bound.extend(c.iter_var2.clone());
+                    self.bound.push(c.accu_var.clone());
+                    self.walk(&c.loop_cond, Sense::Either);
+                    self.walk(&c.loop_step, sense);
+                    self.walk(&c.result, sense);
+                    self.bound.truncate(n);
+                }
+                Expr::List(l) => l.elements.iter().for_each(|x| self.walk(x, Sense::Either)),
+                Expr::Map(m) => {
+                    for en in &m.entries {
+                        match &en.expr {
+                            EntryExpr::MapEntry(me) => {
+                                self.walk(&me.key, Sense::Either);
+                                self.walk(&me.value, Sense::Either);
+                            }
+                            EntryExpr::StructField(f) => self.walk(&f.value, Sense::Either),
+                        }
+                    }
+                }
+                Expr::Struct(s) => {
+                    for en in &s.entries {
+                        match &en.expr {
+                            EntryExpr::MapEntry(me) => {
+                                self.walk(&me.key, Sense::Either);
+                                self.walk(&me.value, Sense::Either);
+                            }
+                            EntryExpr::StructField(f) => self.walk(&f.value, Sense::Either),
+                        }
+                    }
+                }
+                Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => {}
+            }
+        }
+    }
+
+    let Ok(program) = compile(rule) else { return Vec::new() };
+    let mut w = Walk { found: Vec::new(), handled: Vec::new(), bound: Vec::new() };
+    w.walk(program.expression(), Sense::Holds);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (path, not_equal, sense) in w.found {
+        // `null != ""` is true and `null == ""` false: a missing value passes where that helps the rule hold
+        let passes = match sense {
+            Sense::Holds => not_equal,
+            Sense::Negated => !not_equal,
+            Sense::Either => true,
+        };
+        if !passes || w.handled.contains(&path) || required(&path) || out.iter().any(|(p, _)| p == &path) {
+            continue;
+        }
+        let write = if not_equal { format!("filled({})", path) } else { format!("!filled({})", path) };
+        let words = format!("{} compares {} with \"\". A missing value passes that. Write {}.", id, path, write);
+        out.push((path, words));
+    }
     out
 }
 
@@ -2707,5 +2991,183 @@ mod tests {
         assert!(rep.summary.contains("blocked by EC-001 (unreviewed: imported by Priya)"), "{}", rep.summary);
         let all = format!("{} {:?}", rep.summary, rep.unverified);
         assert!(!all.contains("agent"), "a person's import is never worded as an agent's: {}", all);
+    }
+
+    /// Neither name was taken (spec D2: check first): not CEL's (its standard library and macros
+    /// declare neither, so registering is accepted, not refused as a clash), not a word CEL keeps,
+    /// not a shorthand. They are Lorefile's own and known (no W104), and format 5's: a rule that
+    /// calls one does not mark its space format 4.
+    #[test]
+    fn filled_and_round_are_free_names_and_format_5s_own() {
+        for f in FORMAT_5_FUNCTIONS {
+            assert!(!RESERVED.contains(&f) && !SHORTHANDS.contains(&f), "{}", f);
+            assert!(KNOWN_FUNCTIONS.contains(&f) && OWN_FUNCTIONS.contains(&f), "{}", f);
+        }
+        let mut ctx = Context::default();
+        assert!(ctx.add_function("filled", fn_filled).is_ok());
+        assert!(ctx.add_function("round", fn_round).is_ok());
+        let both = "filled(a) && round(b, 2) == 1.0";
+        assert!(unknown_functions(&compile(both).unwrap()).is_empty());
+        assert!(rule_format_4(both, None).is_empty(), "{:?}", rule_format_4(both, None));
+        assert_eq!(rule_format_4("filled(a) && today() > b", None).functions, vec!["today"]);
+    }
+
+    /// `filled(x)`: null, blank text, an empty list and an empty map are not filled. Decided: text of
+    /// only spaces is blank (as a blank cell, and as `overlaps()` reads a blank end); a zero and
+    /// `false` are filled, since a person gave them. `==` and `!=` with null are as they were.
+    #[test]
+    fn filled_is_false_for_null_blank_text_and_empty_lists_and_true_for_a_zero() {
+        let f = |v: Json| holds("filled(x)", json!({ "x": v }));
+        assert_eq!(f(Json::Null), Ok(false));
+        assert_eq!(f(json!("")), Ok(false));
+        assert_eq!(f(json!("  \t")), Ok(false), "only spaces is blank");
+        assert_eq!(f(json!([])), Ok(false));
+        assert_eq!(f(json!({})), Ok(false), "an empty map holds nothing either");
+        assert_eq!(f(json!(0)), Ok(true), "a zero is a value");
+        assert_eq!(f(json!(0.0)), Ok(true));
+        assert_eq!(f(json!(false)), Ok(true), "false is a value");
+        assert_eq!(f(json!("1Z999")), Ok(true));
+        assert_eq!(f(json!(" x ")), Ok(true));
+        assert_eq!(f(json!([""])), Ok(true), "a list with an item in it");
+        assert_eq!(f(json!({ "a": 1 })), Ok(true));
+        let null_row = json!({ "order": { "tracking_code": null } });
+        assert_eq!(holds("filled(order.tracking_code)", null_row.clone()), Ok(false));
+        assert_eq!(holds(r#"order.tracking_code != """#, null_row.clone()), Ok(true), "null != \"\" still holds");
+        assert_eq!(holds("order.tracking_code == null", null_row), Ok(true));
+        assert_eq!(holds("filled(a, b)", json!({ "a": 1, "b": 2 })), Err("filled() takes one value: filled(order.tracking_code)".to_string()));
+    }
+
+    /// A declared field the row leaves out reads as null, so `filled()` is false where `!= ""`
+    /// holds: D2's before and after, through a check.
+    #[test]
+    fn filled_is_false_for_a_field_the_row_leaves_out() {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("lorefile-filled-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (rel, text) in [
+            ("ontology.yaml", "name: filled\nversion: 0.1.0\nformat: 5\n"),
+            ("types/order.yaml", "entity: Order\ndescription: o\nproperties: { order_id: { type: string, key: true }, status: string, tracking_code: string }\n"),
+            ("actions/ship.yaml", "action: ship\ndescription: Ship an order.\ninputs: { order: Order }\n"),
+            (
+                "constraints/ship.yaml",
+                "constraints:\n  - { id: OR-019, name: before, applies_to: Order, rule: 'order.tracking_code != \"\"', severity: block, rationale: r }\n  - { id: OR-020, name: after, applies_to: Order, rule: 'filled(order.tracking_code)', severity: block, rationale: r }\n",
+            ),
+        ] {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let (ont, _) = crate::load_ontology(&dir).unwrap();
+        let data = DataLayer::new(&ont);
+        let passed = |row: Json| -> Vec<(String, bool)> {
+            let rep = check_action(&ont, &data, "ship", &[("order".to_string(), row)].into_iter().collect()).unwrap();
+            assert!(rep.results.iter().all(|r| r.error.is_none()), "{:?}", rep.results);
+            let mut out: Vec<(String, bool)> = rep.results.iter().map(|r| (r.id.clone(), r.passed)).collect();
+            out.sort();
+            out
+        };
+        let pair = |before: bool, after: bool| vec![("OR-019".to_string(), before), ("OR-020".to_string(), after)];
+        assert_eq!(passed(json!({ "order_id": "O-1", "status": "packed" })), pair(true, false), "left out: `!= \"\"` lets it through, filled() does not");
+        assert_eq!(passed(json!({ "order_id": "O-2", "status": "packed", "tracking_code": "" })), pair(false, false));
+        assert_eq!(passed(json!({ "order_id": "O-3", "status": "packed", "tracking_code": "1Z999" })), pair(true, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Half away from zero at .5, on both sides of zero (half to even would give 2 for 2.5).
+    #[test]
+    fn round_goes_half_away_from_zero_to_0_to_6_places() {
+        let r = |rule: &str| holds(rule, json!({}));
+        assert_eq!(r("round(2.5, 0) == 3.0 && round(-2.5, 0) == -3.0"), Ok(true));
+        assert_eq!(r("round(0.5, 0) == 1.0 && round(-0.5, 0) == -1.0 && round(1.5, 0) == 2.0"), Ok(true));
+        assert_eq!(r("round(2.4, 0) == 2.0 && round(-2.4, 0) == -2.0 && round(0.4, 0) == 0.0"), Ok(true));
+        // a whole number comes back as it is; a decimal compares with a whole number
+        assert_eq!(r("round(7, 2) == 7 && round(2.5, 0) == 3"), Ok(true));
+        // places 0 and 6
+        assert_eq!(r("round(1234.5678, 0) == 1235.0 && round(1234.5678, 6) == 1234.5678"), Ok(true));
+        assert_eq!(r("round(0.1234565, 6) == 0.123457 && round(-0.0000005, 6) == -0.000001 && round(0.0000004, 6) == 0.0"), Ok(true));
+        assert_eq!(round_half_away(9007199254740992.0, 0), 9007199254740992.0, "digits left of the point are never touched");
+        assert_eq!(round_half_away(1e300, 2), 1e300);
+    }
+
+    /// Money at 2 places, as people mean the numbers. Decided: `0.125`, `1.005` and `2.675` all round
+    /// up to 0.13, 1.01 and 2.68, though `1.005` and `2.675` are stored a little below the half
+    /// (rounding the stored binary exactly gives 1.00 and 2.67, and scaling `1.005` by 100 first
+    /// gives 100.49999999999999). The number is read as the shortest decimal that is the same double,
+    /// and a fraction past 15 significant digits as arithmetic's noise: `2.05 * 30 / 100` is
+    /// `0.6149999999999999` in binary and rounds as 0.615, which a person checking by hand gets.
+    #[test]
+    fn round_on_money_compares_as_people_mean_the_numbers() {
+        assert_eq!((1.005f64 * 100.0).round() / 100.0, 1.0, "what scaling the binary gives, which round() does not do");
+        let r = |rule: &str| holds(rule, json!({}));
+        assert_eq!(r("round(0.125, 2) == 0.13 && round(1.005, 2) == 1.01 && round(2.675, 2) == 2.68"), Ok(true));
+        assert_eq!(r("round(-0.125, 2) == -0.13 && round(-1.005, 2) == -1.01 && round(-2.675, 2) == -2.68"), Ok(true));
+        // the spec's spelling, after arithmetic
+        let share = |amount: f64, pct: Json, share: f64| holds("round(amount * pct / 100, 2) == share", json!({ "amount": amount, "pct": pct, "share": share }));
+        assert_eq!(share(2.05, json!(30), 0.62), Ok(true));
+        assert_eq!(share(16.65, json!(30), 5.0), Ok(true), "4.994999999999999 reads as 4.995, which carries to 5.00");
+        assert_eq!(share(19.99, json!(12.5), 2.5), Ok(true));
+        assert_eq!(holds("amount * pct / 100 == share", json!({ "amount": 2.05, "pct": 30, "share": 0.615 })), Ok(false), "without round() the binary does not compare");
+        assert_eq!(r("round(0.1 + 0.2, 2) == 0.3 && 0.1 + 0.2 != 0.3"), Ok(true));
+        // a number a person wrote below the half stays below
+        assert_eq!(r("round(2.67499, 2) == 2.67 && round(1.00499999999999, 2) == 1.0"), Ok(true));
+    }
+
+    /// `places` outside 0 to 6, or not a whole number, is an evaluation error in words; so is a
+    /// value that is no number, said without repeating it (it may be masked).
+    #[test]
+    fn round_refuses_places_outside_0_to_6_in_words() {
+        let err = |rule: &str, x: Json| holds(rule, json!({ "x": x })).unwrap_err();
+        assert_eq!(err("round(x, 7) == 1.5", json!(1.5)), "round() rounds to 0 to 6 places, not 7");
+        assert_eq!(err("round(x, -1) == 1.5", json!(1.5)), "round() rounds to 0 to 6 places, not -1");
+        assert_eq!(err("round(x, 2.5) == 1.5", json!(1.5)), "round() takes places as a whole number from 0 to 6, not 2.5");
+        assert_eq!(err(r#"round(x, "2") == 1.5"#, json!(1.5)), "round() takes places as a whole number from 0 to 6, not text");
+        assert_eq!(err("round(x, 2) == 1.0", Json::Null), "round() needs a number, not null");
+        assert_eq!(err("round(x, 2) == 1.0", json!("secret")), "round() needs a number, not text");
+        assert_eq!(err("round(x) == 1.0", json!(1.5)), "round() takes a number and how many places to keep: round(amount * pct / 100, 2)");
+        assert_eq!(holds("round(x, 2.0) == 1.5", json!({ "x": 1.5 })), Ok(true), "a decimal that is a whole number counts");
+    }
+
+    /// W164: a field compared with `""` where a missing value passes, in the spec's words; the
+    /// comparison either way round, in single quotes, under `implies` and `!`.
+    #[test]
+    fn w164_is_found_where_a_missing_value_passes_a_comparison_with_empty_text() {
+        let found = |rule: &str| empty_text_compares("OR-020", rule, |_| false);
+        let words = |path: &str, write: &str| (path.to_string(), format!("OR-020 compares {} with \"\". A missing value passes that. Write {}.", path, write));
+        assert_eq!(found(r#"order.tracking_code != """#), vec![("order.tracking_code".to_string(), "OR-020 compares order.tracking_code with \"\". A missing value passes that. Write filled(order.tracking_code).".to_string())]);
+        assert_eq!(found(r#""" != order.tracking_code"#), vec![words("order.tracking_code", "filled(order.tracking_code)")]);
+        assert_eq!(found("tracking_code != ''"), vec![words("tracking_code", "filled(tracking_code)")]);
+        assert_eq!(found(r#"status == "shipped" implies tracking_code != """#), vec![words("tracking_code", "filled(tracking_code)")]);
+        // `x == ""` lets a missing value through where it is negated: an `implies` before the arrow, a `!`
+        assert_eq!(found(r#"tracking_code == "" implies status != "shipped""#), vec![words("tracking_code", "!filled(tracking_code)")]);
+        assert_eq!(found(r#"!(self.tracking_code == "")"#), vec![words("self.tracking_code", "!filled(self.tracking_code)")]);
+        // inside a list's rule: `all` keeps the sense, `count` (a filter) can go either way
+        assert_eq!(found(r#"items.all(i, i.note != "")"#), vec![words("i.note", "filled(i.note)")]);
+        assert_eq!(found(r#"count(items, i, i.note == "") == 0"#), vec![words("i.note", "!filled(i.note)")]);
+        // one line per field, in the order written
+        assert_eq!(found(r#"carrier != "" && tracking_code != "" && carrier != """#), vec![words("carrier", "filled(carrier)"), words("tracking_code", "filled(tracking_code)")]);
+    }
+
+    /// W164 is not found where a missing value can't pass: a required field, a field the rule also
+    /// compares with null or passes to `filled()`, a comparison a missing value fails, a list's item,
+    /// text inside quotes, or a rule that does not parse.
+    #[test]
+    fn w164_is_not_found_on_a_required_field_or_inside_a_string() {
+        let required = |p: &str| p == "order.tracking_code";
+        assert!(empty_text_compares("OR-020", r#"order.tracking_code != """#, required).is_empty());
+        assert_eq!(empty_text_compares("OR-020", r#"order.tracking_code != "" && order.carrier != """#, required).into_iter().map(|(p, _)| p).collect::<Vec<_>>(), vec!["order.carrier"]);
+        let found = |rule: &str| empty_text_compares("OR-020", rule, |_| false);
+        for rule in [
+            r#"note == "tracking_code != \"\"""#,
+            r#"note != 'x == ""'"#,
+            r#"tracking_code != "n/a""#,
+            r#"tracking_code != "" && tracking_code != null"#,
+            r#"filled(tracking_code) && tracking_code != """#,
+            r#"status == "draft" implies submitted_at == """#,
+            r#"!(tracking_code != "")"#,
+            r#"tags.all(t, t != "")"#,
+            r#"tracking_code != "" &&"#,
+        ] {
+            assert!(found(rule).is_empty(), "{}: {:?}", rule, found(rule));
+        }
     }
 }
