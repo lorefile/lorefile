@@ -141,11 +141,21 @@ entity.properties                            map of (text | property)
 entity.relationships                         map of relationship_inline
 entity.retired                               retired
 entity.rows                                  text
-entity.sample                                type_source
-entity.source                                type_source
+entity.sample                                entity_source
+entity.source                                entity_source
 entity.tags                                  list of text
 entity.waivers                               list of waiver
 entity.where                                 map of (list of a plain value | a plain value)
+entity_source                                strict
+entity_source.columns                        map of text
+entity_source.connection                     text, required
+entity_source.convert                        map of (text | conversion)
+entity_source.decided                        list of decision
+entity_source.filter                         map of (list of a plain value | a plain value)
+entity_source.key                            list of text | text
+entity_source.params                         map of any value
+entity_source.table                          text
+entity_source.tool                           text
 events_spec                                  strict
 events_spec.exclude                          list of text
 events_spec.include                          list of text
@@ -450,16 +460,6 @@ trust_record.by                              text
 trust_record.grade                           one of: proposed, accepted, checked, required
 trust_record.note                            text
 trust_record.of                              text
-type_source                                  strict
-type_source.columns                          map of text
-type_source.connection                       text, required
-type_source.convert                          map of (text | conversion)
-type_source.decided                          list of decision
-type_source.filter                           map of (list of a plain value | a plain value)
-type_source.key                              list of text | text
-type_source.params                           map of any value
-type_source.table                            text
-type_source.tool                             text
 unit_from                                    strict
 unit_from.currency_from                      text, required
 use_spec                                     strict
@@ -484,9 +484,11 @@ window_spec.values                           list of a plain value
 word action.inputs (a value)                 one of: string, integer, number, boolean, date, datetime, enum[a, b]
 word action.may_be_called_by[]               a caller's name, or the kept word nobody
 word approval.by                             a name, a list of names, or the kept word nobody
+word area.color                              one of: blue, teal, violet, pink, slate, sky, green, rose, rust, pine, grape, cyan, wine, ochre
 word decision.status                         one of: decided, open, conflict
 word derived_spec.op                         one of: add, subtract, multiply, divide, ratio
-word domain.color                            one of: blue, teal, violet, pink, slate, sky, green, rose, rust, pine, grape, cyan, wine, ochre
+word entity.rows                             one of: kinds
+word entity_source.convert.*                 one of: cents, unix_seconds, unix_millis
 word function.auth                           one of: session_only, api_key, oauth, none
 word property.sensitivity                    one of: public, internal, restricted, personal
 word property.type                           read as written: integer (int), number (float, decimal), boolean (bool), date, datetime, json, enum; any other word, string included, reads as text
@@ -498,8 +500,6 @@ word runs.kind                               one of: mcp, http, manual
 word source.authority                        one of: system_of_record, copy, feed, model_output
 word source.sensitivity                      one of: public, internal, restricted, personal
 word source.status                           one of: live, planned, proposed
-word type.rows                               one of: kinds
-word type_source.convert.*                   one of: cents, unix_seconds, unix_millis
 writes_back                                  strict
 writes_back.connection                       text
 writes_back.entity                           text, required
