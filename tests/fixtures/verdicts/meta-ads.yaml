@@ -1,6 +1,8 @@
 # Pinned verdicts for packs/meta-ads (format freeze spec, step 4e): each check, its answer and the
 # rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+# meta-ads/pause_campaign/approver-field-left-out (change 0.4-pack-approvals): the row leaves out
+# in_active_experiment, which the approver reads. MA-010 reads it too, so the check fails, as in 0.3.6.
 space: packs/meta-ads
 now: "2026-12-02T12:00:00Z"
 space_sha256: 7861c1a49ca911ca774b76ad7f15702cbd5bbf11a714a9998c37cb7c12534c29
@@ -36,5 +38,15 @@ checks:
     ran: [MA-001, MA-002, MA-003, MA-004, MA-005]
     failed: []
     unknown: [MA-002]
+    skipped: []
+    waived: []
+  - pin: meta-ads/pause_campaign/approver-field-left-out
+    action: pause_campaign
+    inputs:
+      - 'campaign={"campaign_id":"1","status":"ACTIVE","effective_status":"ACTIVE"}'
+    verdict: fail
+    ran: [MA-007, MA-010, MA-011]
+    failed: [MA-010]
+    unknown: []
     skipped: []
     waived: []

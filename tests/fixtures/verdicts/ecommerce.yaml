@@ -1,6 +1,8 @@
 # Pinned verdicts for examples/ecommerce (format freeze spec, step 4e): each check, its answer and the
 # rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+# ecommerce/reroute_shipment/approver-field-left-out (change 0.4-pack-approvals): the new carrier's row
+# leaves out base_rate_usd, which the approver reads; 0.3.6 passed it.
 space: examples/ecommerce
 now: "2026-12-02T12:00:00Z"
 space_sha256: 7495bbd37c3dd2f1ece6a403d10117ad6dfabfe80867bd4ed0651e9402d95949
@@ -33,5 +35,17 @@ checks:
     ran: [EC-001, EC-003]
     failed: []
     unknown: [EC-003]
+    skipped: []
+    waived: []
+  - pin: ecommerce/reroute_shipment/approver-field-left-out
+    action: reroute_shipment
+    inputs:
+      - 'shipment=SHP-3004'
+      - 'from=CAR-GRN'
+      - 'to={"carrier_id":"CAR-RGL","name":"Regional Ground","mode":"ground","regions":["east","central"],"max_parcel_kg":40.0,"accepts_oversize":true,"offers_express":false,"status":"active"}'
+    verdict: unknown
+    ran: [SH-001, SH-002, SH-003, SH-006, SH-007, SH-008]
+    failed: []
+    unknown: []
     skipped: []
     waived: []

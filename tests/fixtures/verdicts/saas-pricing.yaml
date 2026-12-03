@@ -1,6 +1,8 @@
 # Pinned verdicts for examples/saas-pricing (format freeze spec, step 4e): each check, its answer and the
 # rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+# saas-pricing/upgrade_plan/approver-field-left-out (change 0.4-pack-approvals): the plan row leaves
+# out tier, which the approver reads; 0.3.6 passed it.
 space: examples/saas-pricing
 now: "2026-12-02T12:00:00Z"
 space_sha256: 5d4379016d918afdcc9f0d571e3ad2807da3f9fbb2275deb0a2423d74293aab4
@@ -36,5 +38,17 @@ checks:
     ran: [IN-002, IN-003, IN-004, IN-005]
     failed: []
     unknown: [IN-003, IN-005]
+    skipped: []
+    waived: []
+  - pin: saas-pricing/upgrade_plan/approver-field-left-out
+    action: upgrade_plan
+    inputs:
+      - 'subscription=SUB-3001'
+      - 'from=PLAN-STARTER'
+      - 'to={"plan_id":"PLAN-GROWTH","name":"Growth","monthly_price_usd":199.0,"seat_cap":50,"unlimited_seats":false,"min_seats":3,"requires_annual":false,"status":"active"}'
+    verdict: unknown
+    ran: [SP-001, SP-002, SP-003, SP-004, SP-005, SP-006, SP-007, SP-008]
+    failed: []
+    unknown: []
     skipped: []
     waived: []

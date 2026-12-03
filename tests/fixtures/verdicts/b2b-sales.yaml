@@ -1,6 +1,8 @@
 # Pinned verdicts for examples/b2b-sales (format freeze spec, step 4e): each check, its answer and the
 # rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+# b2b-sales/reassign_account/approver-field-left-out (change 0.4-pack-approvals): the account row
+# leaves out tier, which the approver reads; 0.3.6 passed it.
 space: examples/b2b-sales
 now: "2026-12-02T12:00:00Z"
 space_sha256: 64904f9570336d38e8625b1ab53e5783d2b795e16ca2145b8b4ae963d3719810
@@ -36,5 +38,17 @@ checks:
     ran: [CW-001, CW-002, CW-003, CW-004, CW-005]
     failed: []
     unknown: [CW-003]
+    skipped: []
+    waived: []
+  - pin: b2b-sales/reassign_account/approver-field-left-out
+    action: reassign_account
+    inputs:
+      - 'account={"account_id":"ACC-9","name":"Halden","territory_id":"TER-AE-ENT","owner_rep_id":"REP-11","status":"customer"}'
+      - 'from=REP-11'
+      - 'to=REP-10'
+    verdict: unknown
+    ran: [RP-001, RP-002, RP-003, RP-005]
+    failed: []
+    unknown: []
     skipped: []
     waived: []

@@ -1,0 +1,29 @@
+# Pinned verdicts for tests/fixtures/verdicts/spaces/format4-shopify (the review of #27, O1; change
+# 0.4-pack-approvals): a format 4 space, never moved, that uses the shopify pack. A pack is the
+# release's, so cancel_order picks its approver by order.financial_status here too: a row that
+# leaves the field out answers unknown, where 0.3.6 passed it. `cargo test --test format_guard n7`
+# runs them; a different answer fails unless stability/verdict-changes.toml names the pin.
+space: tests/fixtures/verdicts/spaces/format4-shopify
+now: "2026-12-04T12:00:00Z"
+space_sha256: e0846922a73b2fae87e1e8969679b130d8eba8af6f709f6f09eb1d00200d3bb0
+checks:
+  - pin: format4-shopify/cancel_order/pass
+    action: cancel_order
+    inputs:
+      - 'order={"order_id":"1","test":false,"cancelled_at":null,"fulfillment_status":null,"created_at":"2026-11-01T10:00:00Z","financial_status":"paid"}'
+    verdict: pass
+    ran: [SH-001, SH-002, SH-003, SH-004, SH-005, SH-006, SH-008]
+    failed: [SH-005]
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: format4-shopify/cancel_order/approver-field-left-out
+    action: cancel_order
+    inputs:
+      - 'order={"order_id":"1","test":false,"cancelled_at":null,"fulfillment_status":null,"created_at":"2026-11-01T10:00:00Z"}'
+    verdict: unknown
+    ran: [SH-001, SH-002, SH-003, SH-004, SH-005, SH-006, SH-008]
+    failed: [SH-005]
+    unknown: []
+    skipped: []
+    waived: []

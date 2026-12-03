@@ -1,6 +1,8 @@
 # Pinned verdicts for packs/shopify (format freeze spec, step 4e): each check, its answer and the
 # rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+# shopify/cancel_order/approver-field-left-out (change 0.4-pack-approvals): the row leaves out
+# financial_status, which the approver reads; 0.3.6 passed it, 0.4.0 answers unknown and names it.
 space: packs/shopify
 now: "2026-12-02T12:00:00Z"
 space_sha256: 3474719e9b1cebf385abecf2cc934561d94098d5eda67a8d0175177ddd413a9a
@@ -36,5 +38,15 @@ checks:
     ran: [SH-001, SH-002, SH-003, SH-004, SH-005, SH-006, SH-009, SH-010]
     failed: []
     unknown: [SH-010]
+    skipped: []
+    waived: []
+  - pin: shopify/cancel_order/approver-field-left-out
+    action: cancel_order
+    inputs:
+      - 'order={"order_id":"1","test":false,"cancelled_at":null,"fulfillment_status":null,"created_at":"2026-11-01T10:00:00Z"}'
+    verdict: unknown
+    ran: [SH-001, SH-002, SH-003, SH-004, SH-005, SH-006, SH-008]
+    failed: [SH-005]
+    unknown: []
     skipped: []
     waived: []
