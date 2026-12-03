@@ -189,7 +189,7 @@ pub fn schema() -> Json {
 }
 
 /// The schema's definitions, by the name a line uses: `ActionDef` is `action`, `Manifest` is
-/// `ontology`, `TypeSource` is `type_source`.
+/// `ontology`, `TypeSource` is `entity_source`.
 pub fn defs(schema: &Json) -> BTreeMap<String, Json> {
     schema["$defs"].as_object().map(|d| d.iter().map(|(k, v)| (label(k), v.clone())).collect()).unwrap_or_default()
 }
@@ -201,6 +201,8 @@ fn label(def: &str) -> String {
         "TypeDef" => return "entity".into(),
         "TypesFile" => return "entities_file".into(),
         "Domain" => return "area".into(),
+        // an entity's binding (`source:` on an entity), named for format 5 before the list freezes
+        "TypeSource" => return "entity_source".into(),
         _ => {}
     }
     let mut out = String::new();
@@ -411,15 +413,15 @@ pub fn format_lines() -> Vec<String> {
     inputs.push("enum[a, b]");
     for (path, w) in [
         ("word action.inputs (a value)", words_of(&inputs)),
-        ("word domain.color", words_of(&firsts(&crate::schema::AREA_COLORS))),
+        ("word area.color", words_of(&firsts(&crate::schema::AREA_COLORS))),
         ("word function.auth", words_of(&crate::schema::FUNCTION_AUTH)),
         ("word property.sensitivity", words_of(&crate::migrate::SENSITIVITY)),
         ("word approval.by", "a name, a list of names, or the kept word nobody".to_string()),
         ("word action.may_be_called_by[]", "a caller's name, or the kept word nobody".to_string()),
         ("word source.authority", words_of(&firsts(&crate::schema::SOURCE_AUTHORITY))),
         ("word source.sensitivity", words_of(&firsts(&crate::schema::SOURCE_SENSITIVITY))),
-        ("word type_source.convert.*", words_of(&crate::schema::CONVERT_WORDS)),
-        ("word type.rows", words_of(&crate::schema::ROWS_WORDS)),
+        ("word entity_source.convert.*", words_of(&crate::schema::CONVERT_WORDS)),
+        ("word entity.rows", words_of(&crate::schema::ROWS_WORDS)),
         ("word relationship_inline.resolved", words_of(&crate::schema::RESOLVED_WORDS)),
         ("word relationship_standalone.resolved", words_of(&crate::schema::RESOLVED_WORDS)),
         ("word derived_spec.op", words_of(&crate::schema::DERIVED_OPS)),
