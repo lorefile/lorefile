@@ -4,7 +4,7 @@ Your business, written down once, so every AI agent reads the same thing and act
 
 **Lore** is what a team knows and newcomers have to be told: what counts as a sale, where the orders live, which number the business is run on, what an agent may never do. A **Lorefile** is that lore written down in plain files that agents read.
 
-> Status: version 0.3.6, open source under Apache-2.0. Built and tested: the format and its strict compiler (an unknown key in any file is an error, except a source's own settings, which it keeps, and beside `divide_by` in a conversion or in a param, where W165 warns), the web page, the MCP server over stdio and over HTTP, a login token for the page and an agent token for MCP, spaces, the save-what-you-learned loop, metrics and functions, evidence grades (proposed, accepted, checked, kept in `trust.yaml`; the gate, the API, the CLI and the exports are covered by tests, the page's grade buttons were checked by hand in a browser), local git history from day one (every change a commit, History with Undo, Share / Push / Pull to any git address), Apache Ossie import and export, OWL, SKOS and SHACL import and export with an IRI on everything, tests and CI. Install it with `npx lorefile`, the Docker image `ghcr.io/lorefile/lorefile`, `cargo install lorefile` or the install script ([Install](#install)); binaries for macOS, Linux and Windows are on the [releases page](https://github.com/lorefile/lorefile/releases). From 0.2.0: an OAuth sign-in so ChatGPT's and Claude's connectors (claude.ai, Desktop, mobile) can connect through any HTTPS tunnel; tried live with ChatGPT on the web on 27 Nov 2026 and covered by tests that script the whole flow, not yet tried with Claude's connectors or with each tunnel service ([§4](#4-connect-your-ai-tool)). `learn_file` for a file a user gives an agent ([§6](#6-teach-it-a-file)), tried live in ChatGPT the same day, and a review screen that shows what an agent proposes by meaning, with a link from the chat ([§7](#7-review-what-it-learned)), tested end to end and not yet tried live. Also: [kinds of entities](#kinds-of-entities) (`extends: Sale`, with `where:` to pick the parent's rows) and warnings when the same thing is said twice (W115–W117); tested end to end and on the page, not yet tried live. A space that uses kinds, a people file or an area colour says `format: 2`, which 0.1.0 refuses to load. Also: [people and areas](#people-and-areas) (owners picked from a list that fills itself, areas made and moved from the page), panels that fold, and the Graph in place of the flat Map; tested end to end and on the page, not yet tried live. New in 0.3.0: ready for a space of thousands of entities ([Modelling a large space](#modelling-a-large-space)): sub-areas, field sets and a sample beside a source (`format: 3`, which 0.2.0 refuses to load), import from sheets and from a database's column list, the Layers control, answers sized for agents, drafts and branches in the space's history, a review that opens on a summary and accepts area by area, a review board, and large examples fetched on request (none published yet). An action's check now runs every rule on what it takes, so an action that passed in 0.2.0 may now warn or block; a rule is skipped only with a written reason. Tested end to end and at 500, 2,000 and 5,000 entities, not yet tried live. New in 0.3.1: a new space's history leaves `data/` (its rows) out of git, so Share never pushes them, and the npm launcher gives up on a connection that never opens instead of waiting for minutes. New in 0.3.2: the sign-in page and the pages that connect ChatGPT or Claude wear the page's design, like everything else. New in 0.3.3 (not published on its own: it ships inside 0.3.4): the entity page opens on About, where its numbers, rules, actions and words meet; severity reads as a verb (stops, warns, notes); a long list of identical stamps says it once; Try it picks a row and answers in one line; and Needs you, a count in the header and one list of what waits for a person. Checked by hand in a browser, not yet tried live. Two specs came with it, [the landscape comparison](specs/2026-12-01-landscape-comparison.md) and [the hosted plan](specs/2026-12-01-hosted-plan.md). New in 0.3.4: format 4 (which 0.3.3 and earlier refuse to load), from drafting a real company's whole business as one space ([the spec](specs/2026-12-01-0.3.4-format.md)): decisions recorded on any definition, an action naming the function that does it (`does:`), rules that count linked rows and know today, metrics with their time, grain, window and unit as structure and five more basis words, spaces built on the shipped packs with `uses:` and `params:`, optional, either-or and value inputs, bindings that filter rows, convert columns and list copies, references to another space's definitions, composite keys, personal values masked where rows are listed, and rules on a field set; and nine new packs (Stripe, GCP billing export, Fivetran, Airbyte, Vercel, Amplitude, a CRM, Google Sheets and an agency client starter). Tested end to end, not yet tried live. New in 0.3.6, still on file format 4 and all marked experimental: `summary` within a word budget and scoped to a task, websites as a source (`kind: website`, with its pages, the account to be signed in as and its notes), `learn_run` to save what an agent learned in a run of its own, each claim beside the step that showed it, and a personal pack for one person's work. Tested end to end, not yet tried live. Not yet: accounts and single sign-on (one shared token for now). The hosted version is planned as 0.4.0. [BACKLOG.md](BACKLOG.md) has the honest list; [PRODUCTION.md](PRODUCTION.md) has what a team server still needs. This file is also a web page: `python3 scripts/build-tutorial.py` writes [docs/tutorial.html](docs/tutorial.html).
+> Status: version 1.0.0, open source under Apache-2.0. Built and tested: the format and its strict compiler (an unknown key in any file is an error, except a source's own settings, which it keeps; a format 4 space read by 1.0 still only warns about one beside `divide_by` or in a param, W165), the web page, the MCP server over stdio and over HTTP, a login token for the page and an agent token for MCP, spaces, the save-what-you-learned loop, metrics and functions, evidence grades (proposed, accepted, checked, kept in `trust.yaml`; the gate, the API, the CLI and the exports are covered by tests, the page's grade buttons were checked by hand in a browser), local git history from day one (every change a commit, History with Undo, Share / Push / Pull to any git address), Apache Ossie import and export, OWL, SKOS and SHACL import and export with an IRI on everything, tests and CI. Install it with `npx lorefile`, the Docker image `ghcr.io/lorefile/lorefile`, `cargo install lorefile` or the install script ([Install](#install)); binaries for macOS, Linux and Windows are on the [releases page](https://github.com/lorefile/lorefile/releases). From 0.2.0: an OAuth sign-in so ChatGPT's and Claude's connectors (claude.ai, Desktop, mobile) can connect through any HTTPS tunnel; tried live with ChatGPT on the web on 27 Nov 2026 and covered by tests that script the whole flow, not yet tried with Claude's connectors or with each tunnel service ([§4](#4-connect-your-ai-tool)). `learn_file` for a file a user gives an agent ([§6](#6-teach-it-a-file)), tried live in ChatGPT the same day, and a review screen that shows what an agent proposes by meaning, with a link from the chat ([§7](#7-review-what-it-learned)), tested end to end and not yet tried live. Also: [kinds of entities](#kinds-of-entities) (`extends: Sale`, with `where:` to pick the parent's rows) and warnings when the same thing is said twice (W115–W117); tested end to end and on the page, not yet tried live. A space that uses kinds, a people file or an area colour says `format: 2`, which 0.1.0 refuses to load. Also: [people and areas](#people-and-areas) (owners picked from a list that fills itself, areas made and moved from the page), panels that fold, and the Graph in place of the flat Map; tested end to end and on the page, not yet tried live. New in 0.3.0: ready for a space of thousands of entities ([Modelling a large space](#modelling-a-large-space)): sub-areas, field sets and a sample beside a source (`format: 3`, which 0.2.0 refuses to load), import from sheets and from a database's column list, the Layers control, answers sized for agents, drafts and branches in the space's history, a review that opens on a summary and accepts area by area, a review board, and large examples fetched on request (none published yet). An action's check now runs every rule on what it takes, so an action that passed in 0.2.0 may now warn or block; a rule is skipped only with a written reason. Tested end to end and at 500, 2,000 and 5,000 entities, not yet tried live. New in 0.3.1: a new space's history leaves `data/` (its rows) out of git, so Share never pushes them, and the npm launcher gives up on a connection that never opens instead of waiting for minutes. New in 0.3.2: the sign-in page and the pages that connect ChatGPT or Claude wear the page's design, like everything else. New in 0.3.3 (not published on its own: it ships inside 0.3.4): the entity page opens on About, where its numbers, rules, actions and words meet; severity reads as a verb (stops, warns, notes); a long list of identical stamps says it once; Try it picks a row and answers in one line; and Needs you, a count in the header and one list of what waits for a person. Checked by hand in a browser, not yet tried live. Two specs came with it, [the landscape comparison](specs/2026-12-01-landscape-comparison.md) and [the hosted plan](specs/2026-12-01-hosted-plan.md). New in 0.3.4: format 4 (which 0.3.3 and earlier refuse to load), from drafting a real company's whole business as one space ([the spec](specs/2026-12-01-0.3.4-format.md)): decisions recorded on any definition, an action naming the function that does it (`does:`), rules that count linked rows and know today, metrics with their time, grain, window and unit as structure and five more basis words, spaces built on the shipped packs with `uses:` and `params:`, optional, either-or and value inputs, bindings that filter rows, convert columns and list copies, references to another space's definitions, composite keys, personal values masked where rows are listed, and rules on a field set; and nine new packs (Stripe, GCP billing export, Fivetran, Airbyte, Vercel, Amplitude, a CRM, Google Sheets and an agency client starter). Tested end to end, not yet tried live. New in 0.3.6, still on file format 4 and all marked experimental: `summary` within a word budget and scoped to a task, websites as a source (`kind: website`, with its pages, the account to be signed in as and its notes), `learn_run` to save what an agent learned in a run of its own, each claim beside the step that showed it, and a personal pack for one person's work. Tested end to end, not yet tried live. New in 1.0: file format 5, once, for every 1.x release ([The format number](#the-format-number)): `entity:` and `area:` in place of `type:` and `domain:`, an action's `approvals:` list in place of `requires_approval_from`, `retired:`, `extra:`, previews, `checked_with:`, `iri:` and grades on more kinds, two basis words and two rule functions. `lorefile migrate` moves an older space as one commit ([Moving a space to format 5](#moving-a-space-to-format-5)); until then 1.0 reads it as 0.3.x did and saves nothing to it. [STABILITY.md](STABILITY.md) says what is stable until 2.0, and every MCP tool says its level. Tested end to end, not yet tried live. Not yet: accounts and single sign-on (one login token and one agent token per server). [BACKLOG.md](BACKLOG.md) has the honest list; [PRODUCTION.md](PRODUCTION.md) has what a team server still needs. This file is also a web page: `python3 scripts/build-tutorial.py` writes [docs/tutorial.html](docs/tutorial.html).
 
 ## The problem, in one Monday
 
@@ -50,8 +50,8 @@ The page, the review screen, the YAML keys and what agents say all use these wor
 
 | Word on the page | Plain hint | In the files | What it is | Example |
 |---|---|---|---|---|
-| **Entity** | a kind of thing in your business | `type:` under `types/` | A noun of the business, with its fields in plain words and where its rows live | Order, Customer, Campaign |
-| **Field** | one fact about an entity, like a column | `properties:` of a type | One fact about an entity, with its type, unit and a sentence | `revenue`, money (USD) |
+| **Entity** | a kind of thing in your business | `entity:` under `types/` | A noun of the business, with its fields in plain words and where its rows live | Order, Customer, Campaign |
+| **Field** | one fact about an entity, like a column | `properties:` of an entity | One fact about an entity, with its type, unit and a sentence | `revenue`, money (USD) |
 | **Link** | how two entities connect | `relationships:` inline or under `relationships/` | How two entities connect, with a sentence and a cardinality | an Order *is placed by* one Customer |
 | **Metric** | a number every agent computes the same way | `logic/` | What counts, and the recipe for where the number comes from | success = paid orders in shop_bigquery.orders |
 | **Function** | an operation an agent can run with its own tools | `logic/` | What an agent can run: inputs, outputs, and which tool does it | forecast_success → the measurement MCP |
@@ -60,10 +60,10 @@ The page, the review screen, the YAML keys and what agents say all use these wor
 | **Blocked** / **Allowed, with a warning** / **Allowed** / **Can't tell** | what Try it answers | `validate`'s verdict: `fail`, `warn`, `pass` or `unknown` | The outcome of a check in one word, with the rules that failed under it; "Can't tell" when a rule could not be evaluated or nothing was checked | Blocked · 1 rule stops it · Sign-off: Support Lead |
 | **Action** | something agents may do | `actions/` | What agents may do: inputs, what changes, which guardrails to check, who must approve | cancel_order |
 | **Source** | where an entity's rows come from | `sources/` | Where rows live: a warehouse, files, or an MCP server. Never a credential. An entity's `source:` says which one ("Promo sale's source") | shop_bigquery, meta_ads |
-| **a kind of Sale** / **Kinds of Sale** | an entity that is a narrower version of another, with all its fields | `extends:` (and `where:`) in a type | An entity that gets every field, link and guardrail of its parent and adds its own, and may pick the parent's rows | PromoSale, a kind of Sale where kind is promo |
+| **a kind of Sale** / **Kinds of Sale** | an entity that is a narrower version of another, with all its fields | `extends:` (and `where:`) in an entity | An entity that gets every field, link and guardrail of its parent and adds its own, and may pick the parent's rows | PromoSale, a kind of Sale where kind is promo |
 | **Person** / **Team** | who owns or decides something: a name, nothing more | `owner:` on entities, metrics, functions and guardrails; `people.yaml` for other spellings, teams and who left | Someone who owns a definition or decided on one. The list fills itself from owners, grades and history; no emails, no logins | Vinay Karode, Growth team |
-| **Area** | a group of entities, like Pipeline or Channel | `domains:` in `ontology.yaml`, or `domain:` in a type | How entities are grouped on Home and in the summary agents read; made, renamed and moved between on the page. An area may hold sub-areas, one level down (`domain: Airside / Stands`) | Pipeline, Accounts & people |
-| **Field set** | fields many entities share, written once | `fields/<set>.yaml`, and `includes:` in a type | A named group of fields (who recorded a row and when, a validity window) that an entity includes; fields only, never rows, links or a key | audit, validity |
+| **Area** | a group of entities, like Pipeline or Channel | `areas:` in `ontology.yaml`, or `area:` in an entity | How entities are grouped on Home and in the summary agents read; made, renamed and moved between on the page. An area may hold sub-areas, one level down (`area: Airside / Stands`) | Pipeline, Accounts & people |
+| **Field set** | fields many entities share, written once | `fields/<set>.yaml`, and `includes:` in an entity | A named group of fields (who recorded a row and when, a validity window) that an entity includes; fields only, never rows, links or a key | audit, validity |
 | **Graph** | one entity in the middle, everything it touches around it | (the page) | Home's second tab: links in and out with their words, the logic above, rows and family below; click a neighbour to move there | Quote and its 4 guardrails |
 | **Layers** | what the drawing shows, and how far it is narrowed | (the page, and MCP `list`) | One choice on the Overview, the Graph and the List: which kinds of thing show, narrowed by area, kind, owner, grade or light; kept in this browser and in the page link | Guardrails only · Baggage · not yet accepted |
 | **Also called** | another word people use for an entity | `glossary.yaml` | What people say and which entity they mean | "basket" means Order |
@@ -71,9 +71,10 @@ The page, the review screen, the YAML keys and what agents say all use these wor
 | **Waiver** / **Skip** | one row let through one rule; a rule an action never runs | `waivers:` on an entity or an action; `skips:` on an action | A skip turns a rule off for every row an action takes, with who and why; a waiver lets one named row through one rule, with who and when. A check says both | O-7 passes OR-001: waived by the Founder on 21 Nov |
 | **Done by** | the function that would do an action | `does:` on an action | The function an agent's own tools would run for the action, and how its inputs are filled from the action's; Lorefile never calls it | cancel_order is done by shopify_cancel_order |
 | **Base** / **Param** | a pack or space this one is built on; a value it fills in | `uses:` and `params:` in `ontology.yaml` | Definitions loaded from a shipped pack or a space beside this one, under a prefix when asked, with nothing copied; a param is one plain value a client space fills into the base's files | the acme space uses the agency starter with `connector_tool: fivetran` |
-| **Basis** | what kind of number a metric is | `basis:` on a metric or a variant | Where the number stands: counted from the records (`transactional`), assigned by a platform (`attributed`), estimated (`modelled`, `experimental`), told by someone (`self_reported`), agreed but not billed (`contracted`), due later (`scheduled`), split by a rule (`allocated`) or offered or expected but not agreed (`quoted`). Numbers of different basis are never added unless `combines:` says so and who decided it | MRR is contracted; revenue is transactional |
+| **Basis** | what kind of number a metric is | `basis:` on a metric or a variant | Where the number stands: counted from the records (`transactional`), assigned by a platform (`attributed`), estimated (`modelled`, `experimental`), told by someone (`self_reported`), agreed but not billed (`contracted`), due later (`scheduled`), split by a rule (`allocated`), offered or expected but not agreed (`quoted`), set by a person as a budget or a target (`planned`) or counted figures times an assumed factor (`calculated`). Numbers of different basis are never added unless `combines:` says so and who decided it | MRR is contracted; revenue is transactional |
 | **Space** | a folder of these folders | one folder under `--dir`, with its own `ontology.yaml` | One ontology per brand, business unit or client; one server holds many | brand-one, brand-two, @ecommerce |
 | **Proposal** | something an agent wants to save, waiting for you | `.lorefile/proposals/`, and a branch `proposals/<id>` or `imports/<id>` | Something an agent learned and wants to save, or an import, waiting for a person to accept | "An agent learned: added metric success" |
+| **Retired** | replaced, and kept so nothing built on it breaks | `retired:` on a definition | A definition with a successor: still there for old reports, listed last and greyed, and `describe` says what to use instead ([Retired definitions](#retired-definitions)) | gross_revenue, retired on 3 Nov: use net_revenue |
 | **Draft** | your edits from the page, not yet published | a branch `drafts/<your name>` | Your own changes, seen by you only until you press Publish; agents read `main` | "Draft · 3 changes not published" |
 
 ## Install
@@ -106,7 +107,7 @@ curl -fsSL https://raw.githubusercontent.com/lorefile/lorefile/main/scripts/inst
 
 **Full or slim.** Each release has two builds per platform. The full one (about 70 MB) includes DuckDB, so the `query` tool and the Data & SQL page can run SQL over local CSV, Parquet and DuckDB files. The slim one (`-slim`, about 10 MB) leaves DuckDB out, and reads sheets for `import --from-sheets` as a folder of CSV files only (no `.xlsx` workbook); everything else works the same, Ossie and RDF export and import included. `npx` uses the full build. From source: `cargo install lorefile --locked --no-default-features --features rdf` builds the slim one in a minute or two.
 
-**Nothing on the network unless you ask.** Lorefile calls nothing on the network by itself. The small examples and packs (369 KB) are inside the binary, so a first run works offline. Large examples, such as the airport one to come, are to live in their own repository (`lorefile/examples`) and be fetched only when a person asks for one by name: `lorefile examples add <name>`, the first-run question, or Download on the New space screen. Then Lorefile runs `curl` once for that one file, checks its SHA-256 against the list compiled into the binary ([`examples.lock`](examples.lock)), and only then unpacks it. With no network, `lorefile examples add ./file.tar.gz` adds a file someone gave you, checked the same way. **None are published yet:** the examples repository does not exist yet and the list in `examples.lock` is empty, so `lorefile examples` says "No large examples to download for Lorefile 0.2.0 yet."
+**Nothing on the network unless you ask.** Lorefile calls nothing on the network by itself. The small examples and packs (369 KB) are inside the binary, so a first run works offline. Large examples, such as the airport one to come, are to live in their own repository (`lorefile/examples`) and be fetched only when a person asks for one by name: `lorefile examples add <name>`, the first-run question, or Download on the New space screen. Then Lorefile runs `curl` once for that one file, checks its SHA-256 against the list compiled into the binary ([`examples.lock`](examples.lock)), and only then unpacks it. With no network, `lorefile examples add ./file.tar.gz` adds a file someone gave you, checked the same way. **None are published yet:** the examples repository does not exist yet and the list in `examples.lock` is empty, so `lorefile examples` says "No large examples to download for Lorefile 1.0.0 yet."
 
 The rest of this page writes `lorefile`; from a checkout, read it as `./target/release/lorefile`.
 
@@ -130,7 +131,7 @@ No space here yet. Start with:
 Type 1, 2, or 3 and an example's name (3 ecommerce).
 > 3 ecommerce
 Next time: lorefile serve --dir spaces --allow-edit
-Lorefile 0.3.5 · 0 spaces of yours in spaces, plus 8 shipped examples · edit mode on
+Lorefile 1.0.0 · 0 spaces of yours in spaces, plus 8 shipped examples · edit mode on
 Open    http://127.0.0.1:7070/s/%40ecommerce/?token=k3f9…   (first run: login token saved to spaces/.lorefile/auth.toml)
 ```
 
@@ -143,7 +144,7 @@ lorefile serve --dir ./spaces --port 7070 --allow-edit
 The first run makes two tokens and saves both in `spaces/.lorefile/auth.toml` (readable by you only): the **login token**, your password for the page, and the **agent token**, which agents connect with. It prints the page's link, then, separately, how agents connect:
 
 ```
-Lorefile 0.3.6 · 0 spaces of yours in ./spaces · edit mode on
+Lorefile 1.0.0 · 0 spaces of yours in ./spaces · edit mode on
 Open    http://127.0.0.1:7070/?token=k3f9…   (first run: login token saved to ./spaces/.lorefile/auth.toml)
         the login token is the page's password, where Accept is: never give it to an agent
 Agents  http://127.0.0.1:7070/mcp   Authorization: Bearer q7Lm…   (agent token made and saved to ./spaces/.lorefile/auth.toml)
@@ -297,7 +298,7 @@ propose_patch  reason: "First reporting conversation."  ops:
   - op: set_source   type: Order  connection: shop_bigquery  table: orders  key: order_id
   - op: add_metric   metric: success  connection: shop_bigquery  table: orders
                      filter: payment_status = 'paid'  measure: count distinct order_id
-                     grain: day  owner: growth@brand-one
+                     grain: day  owner: Growth team
   - op: add_term     term: basket  means: Order
 ```
 
@@ -346,7 +347,7 @@ What gets saved for the November file, apart from the agent's descriptions:
 connection: user_files
 kind: from_user
 # types/promo_sale.yaml (14 fields, abridged)
-type: PromoSale
+entity: PromoSale
 properties:
   line_id:  { type: string,  key: true }
   revenue:  { type: number,  unit: USD }
@@ -423,7 +424,7 @@ metrics:
       filter: payment_status = 'paid'
       measure: count distinct order_id
     grain: day
-    owner: growth@brand-one
+    owner: Growth team
 ```
 
 Accepting also records who stands behind the definition. Every metric, data binding, glossary word and guardrail carries a grade, kept in one file Lorefile writes, `trust.yaml`:
@@ -454,7 +455,7 @@ Guardrails are what an agent checks before it acts. The sentence comes first, th
 │ Expression   order.status in ["placed", "paid", "packing"]      (editable)   │
 │ Severity     (•) stop  ( ) warn  ( ) note                                    │
 │ Why          Shipped orders are returns, not cancellations.                  │
-│ Who signs    support-lead@brand-one                              [ Save ]    │
+│ Who signs    Support Lead                                        [ Save ]    │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -468,7 +469,7 @@ lorefile check cancel_order order=ORD-1007 --dir spaces/brand-one
 ✗ cancel_order is blocked by OR-001.
  FAIL  OR-001   Only unshipped orders can be cancelled — violated for order=ORD-1007
          why: Shipped orders are returns, not cancellations.
-approval: support-lead@brand-one
+approval: Support Lead
 ```
 
 An agent gets the same answer from `validate`, with the reason and the approver, and tells the user "no" before anything is touched. A key that matches no row answers `unknown`, never "blocked". The guardrail's page says which actions check it ("Checked by"), and an action that is the real exception to a rule on an entity says so with a reason ([An action](#an-action)).
@@ -486,7 +487,7 @@ functions:
     outputs: { forecast: json }
     runs: { kind: mcp, server: measurement, tool: mmm_run_budget_optimizer,
             args: { studyId: "{{study_id}}", totalBudget: "{{total_budget}}", timePeriodWeeks: "{{weeks}}" } }
-    owner: growth@brand-one
+    owner: Growth team
     caveats: Asynchronous; poll with mmm_refresh_study. A model output, not a promise.
 ```
 
@@ -504,7 +505,7 @@ History is on by default. Creating a space runs `git init` in its folder (the `g
 
 The **History** page lists the changes on `main`, newest first; a merged draft or proposal is one row, "Merged proposals/p-… · Accepted by Priya". **Branches**, above the list, shows `main` ("what agents read") and every draft ("drafts/sam · draft · yours · 1 change · since today 02:47", with Show and Publish) and proposal or import branch ("imports/p-… · import · 2 files · by a person · open"), each opening its changes or its review. There is nothing to switch to: the folder always stays on `main`. **Show** opens a change line by line; **Undo** puts the files it touched back as they were just before it, through the same compiler check as a save, as a new commit "Undo: …" (so an undo can be undone). Later edits to the same file are kept; when they overlap the change being undone, nothing is written and the page says which file. Only a space whose history is its own repository gets branches; with history off, page edits are saved straight to the files as before.
 
-**Who you are.** The page asks your name before it opens (on the sign-in page, or once on first open with `--no-auth`), keeps it in this browser and shows it in the header ("Vinay · Change"). A write from the page without a name is refused with "Say who you are first"; scripts that send `X-Lorefile: write` keep working as before, straight to `main`. Names are typed, not checked: anyone with the login can type any name. Per-person logins come with the hosted service.
+**Who you are.** The page asks your name before it opens (on the sign-in page, or once on first open with `--no-auth`), keeps it in this browser and shows it in the header ("Vinay · Change"). A write from the page without a name is refused with "Say who you are first"; scripts that send `X-Lorefile: write` keep working as before, straight to `main`. Names are typed, not checked: anyone with the login can type any name. There are no per-person logins.
 
 To share, paste any git address into **Settings › Share this space**: GitHub, GitLab, Bitbucket, Gitea, or a folder holding a bare repository on a shared drive. Create an empty repository there first. **Push** and **Pull** (fast-forward only) move `main` only, using your own git login, your SSH key or the password helper git already has; drafts and proposals stay on this computer until they are merged. Lorefile never asks for or keeps a token, and when git cannot sign in the page says so in words instead of waiting.
 
@@ -529,7 +530,7 @@ Three different questions, three different answers:
 | You want to say | It is | Written as |
 |---|---|---|
 | Gate A13 exists, and it is closed | an **object**: a row, not YAML | a line in `data/gates.csv` (or the real system), under the entity `Gate` |
-| Gates belong with stands, airside | an **area** | `domain: Airside / Stands` on the entity |
+| Gates belong with stands, airside | an **area** | `area: Airside / Stands` on the entity |
 | A remote stand is a stand | a **kind of thing** | `extends: Stand` ([Kinds of entities](#kinds-of-entities)) |
 | Gates, stands and belts all have a validity window | a **field set** | `includes: [validity]` |
 
@@ -537,8 +538,8 @@ Three different questions, three different answers:
 
 ```yaml
 # types/operations/gates/gate.yaml
-type: Gate
-domain: Operations / Gates
+entity: Gate
+area: Operations / Gates
 description: "A door from the terminal to an aircraft: one row per gate."
 properties:
   gate_code: { type: string, key: true, description: "The gate's code, e.g. A12" }
@@ -572,7 +573,7 @@ $ lorefile check close_gate gate=A13 --dir spaces/airport
  FAIL  OPS-002  Only an open gate can be closed — violated for gate=A13
 ```
 
-Inline `instances:` in the type file is still fine for a list of up to about 20 rows.
+Inline `instances:` in the entity's file is still fine for a list of up to about 20 rows.
 
 **Kinds of thing** (`extends`) mean "is a kind of, and its rows are part of the parent's". The compiler allows six levels; keep to three unless there is a reason. Two entities that only share some fields are not a kind of one another: that is what field sets are for.
 
@@ -582,8 +583,8 @@ At 2,000 entities a space has 40 to 60 natural groups. Flat, that is 50 tiles sh
 
 ```yaml
 # ontology.yaml
-format: 3
-domains:
+format: 5
+areas:
   - name: Airside
     description: Behind the fence.
     areas:
@@ -592,14 +593,14 @@ domains:
       - name: Runways
 ```
 
-An entity says where it is with `domain: Airside / Stands`. Two levels, no more: a third level, a sub-area named twice, or a sub-area name holding ` / ` is E025. A sub-area has its area's colour; there are fourteen (blue, teal, violet, pink, slate, sky, green, rose, rust, pine, grape, cyan, wine, ochre). The area ops take the path: `add_area` of `Airside / Stands` makes both levels, `move_to_area` writes the entity's `domain:`, and renaming an area rewrites every `domain:` under it. Asking for a top area (`summary(area="Airside")`, `list(area="Airside")`, Layers) includes its sub-areas.
+An entity says where it is with `area: Airside / Stands`. Two levels, no more: a third level, a sub-area named twice, or a sub-area name holding ` / ` is E025. A sub-area has its area's colour; there are fourteen (blue, teal, violet, pink, slate, sky, green, rose, rust, pine, grape, cyan, wine, ochre). The area ops take the path: `add_area` of `Airside / Stands` makes both levels, `move_to_area` writes the entity's `area:`, and renaming an area rewrites every `area:` under it. Asking for a top area (`summary(area="Airside")`, `list(area="Airside")`, Layers) includes its sub-areas.
 
 **Who answers for an area, and who reads it.** A big space is owned and reviewed area by area, so an area or a sub-area can name an `owner` (who answers for what it means) and a `reviewer` (who reads it and accepts it):
 
 ```yaml
 # ontology.yaml
-format: 3
-domains:
+format: 5
+areas:
   - name: Baggage
     owner: Baggage operations manager
     reviewer: Baggage lead
@@ -609,7 +610,7 @@ domains:
       - name: Reclaim                # Baggage's owner and reviewer
 ```
 
-They are names, a person or a team, as every owner is: never an address, never an agent; another word gets W131, and a spelling `people.yaml` lists under someone else W119. A sub-area that names none has its area's, and says so ("owner Baggage operations manager (Baggage's)"). They count as owning on the People screen, where a rename or a merge rewrites them with every other owner field. Set them on an area's card on the Overview (**Name an owner**, **Name a reviewer**), with `propose_patch` `set_area_steward {area, owner, reviewer}` (an empty one removes it; `set_owner {kind: "area", name, owner}` sets the owner too), or in the areas sheet's `owner` and `reviewer` columns. They need `format: 3`: Lorefile 0.2.0 refuses an unknown key on an area, so without the format number it would stop on a parse error instead of saying to upgrade; Lorefile writes `format: 3` in the save that brings the first one. Saying who owns or reviews an area changes no definition, so it keeps every grade.
+They are names, a person or a team, as every owner is: never an address, never an agent; another word gets W131, and a spelling `people.yaml` lists under someone else W119. A sub-area that names none has its area's, and says so ("owner Baggage operations manager (Baggage's)"). They count as owning on the People screen, where a rename or a merge rewrites them with every other owner field. Set them on an area's card on the Overview (**Name an owner**, **Name a reviewer**), with `propose_patch` `set_area_steward {area, owner, reviewer}` (an empty one removes it; `set_owner {kind: "area", name, owner}` sets the owner too), or in the areas sheet's `owner` and `reviewer` columns. They arrived in format 3 (Lorefile 0.2.0 refuses them). Saying who owns or reviews an area changes no definition, so it keeps every grade.
 
 ### Field sets
 
@@ -627,7 +628,7 @@ properties:
 An entity includes a set, or the same set twice under different prefixes:
 
 ```yaml
-type: TurnaroundTask
+entity: TurnaroundTask
 includes:
   - audit
   - { set: planned_actual, prefix: start }
@@ -667,7 +668,7 @@ From the sample rows (reference_files.gates), not from ops_db: the real Gate row
 Files are classified by what they hold, not by their folder, so nothing breaks if you ignore this. It keeps each change to one small file, and stops two branches colliding in one long list:
 
 ```
-ontology.yaml                              areas and sub-areas, no types: lists
+ontology.yaml                              areas and sub-areas, no entities: lists
 types/<area>/<sub-area>/<entity>.yaml      one entity per file
 fields/<set>.yaml
 constraints/<area>/<sub-area>.yaml         at most 50 guardrails a file
@@ -739,8 +740,8 @@ and a guardrail on the action `close_gate`, with the id left empty, at the end o
 ```
 $ lorefile import --from-sheets sheets --into spaces/airport --report
 wrote 11 files into spaces/airport
-✓ imported into spaces/airport: 1 types · 1 relationships · 2 rules · 1 actions · 1 sources · 0 errors · 1 warnings
-5 definitions are graded "proposed": a person accepts them in the page (or `lorefile trust accept`).
+✓ imported into spaces/airport: 1 types · 1 relationships · 2 rules · 1 actions · 1 sources · 0 errors · 2 warnings
+10 definitions are graded "proposed": a person accepts them in the page (or `lorefile trust accept`).
 guessed (1):
   · guardrails.csv:3: the guardrail "Only an open gate can be closed" had no id; it is OPS-002
 Next: lorefile validate --dir spaces/airport --layout
@@ -748,11 +749,11 @@ Next: lorefile validate --dir spaces/airport --layout
 
 What it did:
 
-- **Nothing is written unless the result compiles.** The one warning is the template's own: its field set `audit` has no description (W101).
-- **It writes the layout above**: `types/operations/gates/gate.yaml`, `fields/audit.yaml`, `constraints/operations/gates.yaml`, `actions/operations/close_gate.yaml`, and `format: 3` in `ontology.yaml` because the space uses sub-areas and a field set. `validate --layout` is quiet on it.
+- **Nothing is written unless the result compiles.** The two warnings are the template's own: its field set `audit` has no description (W101), and its guardrail OPS-001 compares `gate_code` with `""`, which a missing value passes (W164: write `filled(gate_code)`).
+- **It writes the layout above**: `types/operations/gates/gate.yaml`, `fields/audit.yaml`, `constraints/operations/gates.yaml`, `actions/operations/close_gate.yaml`, and `format: 5` in `ontology.yaml`. `validate --layout` gives no W124 on it.
 - **Guardrail ids.** An empty id gets the prefix the other guardrails on the same thing use (else the one most used in its area, else one made from the area's name), and the next number. `--report` lists each one. Imported again onto the space, a row with an empty id keeps the id of the guardrail the space already has on the same thing with the same rule (spaces and line breaks aside), else with the same name; `--report` says which it matched. The same sheets imported twice propose no guardrail again.
-- **Everything is graded "proposed"**, as an agent's draft is, but in the name of `--by` (default "person via CLI"): the page stamps it IMPORTED · NOT REVIEWED and `summary` says "5 imported by a person and not reviewed" ("by Priya" with `--by Priya`), never "proposed by an agent". An agent that runs the import may name itself (`--by "assets drafting agent"`), and the grades and `check` say "imported by assets drafting agent". The name is kept as given into a new folder and onto a space with content alike; one that isn't a short plain name (letters, digits, spaces and `. - ' _`, at most 60, without "via") is set aside for "a person", and the import says so. A person accepts it on the page.
-- **Owners become teams** in `people.yaml`. An area's owner and reviewer go on the area in `ontology.yaml` too (format 3); one that is not a name is left out and said.
+- **Everything is graded "proposed"** (its metric, binding, word and guardrails, and, in format 5, its entity, link, action, function and source), as an agent's draft is, but in the name of `--by` (default "person via CLI"): the page stamps it IMPORTED · NOT REVIEWED and `summary` says "5 imported by a person and not reviewed" ("by Priya" with `--by Priya`), never "proposed by an agent". An agent that runs the import may name itself (`--by "assets drafting agent"`), and the grades and `check` say "imported by assets drafting agent". The name is kept as given into a new folder and onto a space with content alike; one that isn't a short plain name (letters, digits, spaces and `. - ' _`, at most 60, without "via") is set aside for "a person", and the import says so. A person accepts it on the page.
+- **Owners become teams** in `people.yaml`. An area's owner and reviewer go on the area in `ontology.yaml` too; one that is not a name is left out and said.
 - **Credentials are refused.** In the sources sheet and in `params` and `args` cells, a column named like a password, secret, token or connection string, or a value that looks like one (`user:password@host`, a private key, a long token), stops the import in words. `${ENV}` names are fine.
 
 **4. Into a new folder, or onto a space with content.** An import into a new or empty folder is written directly, as above: there is nothing to protect yet. An import onto a space that already has content is **one proposal on its own branch**, `imports/<id>`, from `main`'s tip; `main` and the folder are untouched until a person accepts it. A branch needs the space's own history, and a server started with `--allow-edit` starts it by itself ([§11](#11-keep-the-history-and-share-it)), so start one first (`lorefile serve --dir spaces --allow-edit`, as in [Finding things with Layers](#finding-things-with-layers) below). Then copy the sheets to a folder `more` and add a stand, one row in `more/entities.csv` and its key in `more/fields.csv` (the guardrail with the empty id keeps OPS-002, as the space has it):
@@ -891,7 +892,7 @@ Narrow Layers to an area or a sub-area (`#home?area=Baggage&grade=not_accepted` 
 ```
 
 - **What an area holds** is what the big review's area holds, one piece of code for both: an entity's source, the guardrails on it (on the entity, on one of its links, or on an action that takes it), the metrics that count it, the words that mean it. A top area holds its sub-areas; a sub-area alone is just that.
-- **What it grades**: everything there that is proposed (by an agent or an import) or ungraded becomes "accepted", by you, dated today. Links, actions, functions, sources and field sets carry no grade, so the sheet counts them and leaves them be.
+- **What it grades**: everything there that is proposed (by an agent or an import) or ungraded becomes "accepted", by you, dated today. Links, actions, functions and sources take grades of their own in format 5, but Accept this area takes the first four kinds only: the sheet counts the others and leaves them be, to be accepted one at a time (field sets carry no grade).
 - **What it leaves**: anything accepted or checked stays as it is. Anything that changed since a person graded it keeps its own rule, a look each with **Looks right**; the sheet says how many and which.
 - **What no area holds**: a metric that counts no entity, or a word that means something other than an entity, is in no area, so no area's accept takes it. The sheet says how many there are in the space (57 in the airport); Looks right grades them one at a time.
 - **One change**, like Vouch for all: one commit on `main` ("Accepted 186 definitions in Baggage", by you, what it took by kind in its body), never on your draft, and **Undo** in History puts every grade back. It needs your name; an unknown area is refused with the nearest names, and an area with nothing left says so.
@@ -906,23 +907,23 @@ On the airport example, each of the 13 areas in turn on a fresh copy: the sheet'
 | Screen | What it is for |
 |---|---|
 | **Sources** | Where rows live. Warehouses, files, MCP servers. Each source says who owns it, how far its rows are the truth, who may see them and how long they are kept ([A source](#a-source)); its MCP `server` or files `path`, and its settings by name (an environment variable's name, never a value); for files read here, whether they loaded ("155 tables · 2,153 rows", or which table was not found); **what it holds**, table → entity · key · grade (tool → entity for an MCP server), with Show all; how many of those bindings a person reviewed ("0 of 13 bindings reviewed by a person", Show the unreviewed); how an agent reads it, in the words `where_is` gives, with **Copy the query** for a system Lorefile cannot read; and its rows or a sample's, **Preview** (the first 10, a sample's labelled "sample rows, not the truth") and **Open in Data & SQL**. **Look** on any line does the same for that entity. Which entities, links and metrics use it, and which take only sample rows from it. |
-| **Entities** | Each noun, opening on **About**: where it sits and where its rows live, its fields and links in one line each, then **Numbers about it** (the metrics that count it), **Rules that hold** (the guardrails on it, its parents and its links, each with its verb: stops, warns, notes; then the conditions for one step, which sit on the actions that take it), **What agents may do with it** (each action: what it takes, how many rules stop it or warn, who signs off, **Try it**), **Words people use**, and the proposals **waiting for review** that touch it ("ChatGPT proposed 2 changes to Bag", Review). Every row opens the thing's own page; `describe` gives an agent the fields, links, rules, actions and metrics (`constraints`, `on_actions`, `actions`, `metrics`) and `list(kind="word", about=…)` the words; what waits for review is the page's own. The Fields and Links tabs hold the full lists with their sentences; empty boxes are highlighted; type into them. The Data tab says how an agent reads its rows (the `where_is` words, Copy the query) and **which column holds each field** (`Bag.bag_id ← brs.bags.bag_id`, a field read from a column of another name marked), with **Query these rows** where they are read here or a sample. |
+| **Entities** | Each noun, opening on **About**: where it sits and where its rows live, its fields and links in one line each, then **Numbers about it** (the metrics that count it), **Rules that hold** (the guardrails on it, its parents and its links, each with its verb: stops, warns, notes; then the conditions for one step, which sit on the actions that take it), **What agents may do with it** (each action: what it takes, how many rules stop it or warn, who signs off, **Try it**), **Words people use**, and the proposals **waiting for review** that touch it ("ChatGPT proposed 2 changes to Bag", Review). Every row opens the thing's own page; `describe` gives an agent the fields, links, rules, actions and metrics (`constraints`, `on_actions`, `actions`, `metrics`) and `list(kind="word", about=…)` the words; what waits for review is the page's own. The Fields and Links tabs hold the full lists with their sentences; empty boxes are highlighted; type into them. The Data tab says how an agent reads its rows (the `where_is` words, Copy the query) and **which column holds each field** (`Bag.bag_id ← brs.bags.bag_id`, a field read from a column of another name marked), with **Query these rows** where they are read here or a sample. A definition's About tab shows its `extra:` values under "Extra · not read by any check"; a retired one starts with "RETIRED on … Use X." (X a link) and is greyed, with its tag, in every list. |
 | **Links** | A builder for new links and a sentence box for every existing one. |
 | **Logic** | Metrics and functions as cards led by a sentence ("Add up revenue, leaving out lines where refunded is true"), then a line in words saying who stands behind it ("Accepted by Vinay, 27 Nov: agents use it"; checking against real numbers is a quiet, optional link), then the owner, with a box to name one when there is none. The source, formula, kind and file are under Details. An entity's source, also-called words and guardrails carry the same grade line. A grade saved with no name says "a person (no name was given)" and offers Put your name on it, which only ever fills in a missing name. Each metric's name opens **its own page** (`#logic/<name>`, where search, the Graph and the Overview land): what the card shows, plus **what it counts** (the entities and their areas; a model's or a tool's output counts none and is in no area), its basis, grain, owner, caveats and grade, and how it is counted. Above the cards, **filters**: area (and "in no area"), basis, grain (Per), owner and grade, each choice counted with the others on ("modelled · 23"), with the `list` call an agent makes for the same metrics. |
 | **Words** | Every also-called word, the entity it means (one click opens it) and that entity's area, its description and its grade with Looks right, a page at a time: 1,104 on the airport. A word written with two meanings is a row per meaning, each flagged "Two meanings: … also means …" as W117 says it (unless a person marked the pair different on purpose). Filters: area (a top area takes its sub-areas), grade and entity, A to Z or as the files have them, and a find box; the line above the rows gives the `list(kind="word", …)` call that answers the same. |
 | **Guardrails** | Every rule grouped by what it applies to, a builder that writes the expression, the expression one click away. A rule's severity reads as a verb wherever it shows (**stops**, **warns**, **notes**; the files say `block`, `warn`, `info`). Each says when it is checked and **Checked by**: the actions whose check runs it and why, the ones that skip it with their reason, or "None: no action's check runs it". **Coverage** lists the guardrails no action runs, the actions that check nothing and the entities no guardrail is on, each narrowed by area, the same lists as MCP `list(coverage=…)`. |
 | **Actions** | What agents may do: every guardrail its check runs, grouped by why (from what it takes, when a row is of a kind, listed in checks), what it skips with each reason (**Skip…** asks for one; **Run it again** takes it back), the rules on its inputs' links it leaves out, and **Try it**: each input is picked from the rows read here or the sample (the key, then a few values that tell rows apart), or typed field by field where no rows are here; the answer is one line ("Blocked · 1 rule stops it · 1 warns · sign-off: Support Lead"), then the rules that failed, the ones that passed folded, and what was skipped with its reason: the same check `validate` gives an agent. |
-| **Needs you** | Everything that waits for a person, in one list, with its count in the header: proposals waiting, what is in use and not reviewed (by area, with Accept this area…), numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds. Each row opens the thing it is about. |
+| **Needs you** | Everything that waits for a person, in one list, with its count in the header: proposals waiting, what is in use and not reviewed (by area, with Accept this area…), numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds. Each row opens the thing it is about. A space in an older format gets a **Move to format 5** card here ([Moving a space to format 5](#moving-a-space-to-format-5)), and a check whose answer changed since a Lorefile version (W156) gets **Seen, stop asking** ([Announced changes](#announced-changes)). |
 | **How to use it** | The questions this space can answer now, which tool answers each, and Try-it buttons. |
 | **Home** | Three tabs. **Overview**: how things are, entities on an isometric plane with sources below and agents above, a traffic light and its reasons on anything that needs a person, waiting proposals as dashed ghosts, areas you click to rename, describe, reorder or fill, and What to do next on the right. A large space opens on its areas: each a tile with its count and lights ("Baggage · 60 entities · 8 sub-areas") and, when the space keeps grades, how far its review has come ("0 of 186 accepted"), one line between two areas as thick as the links between them, entities as you zoom in, and a corner map of every area with the part on screen outlined. **Graph**: one entity in the middle, links in on the left and out on the right with their words in their own lanes, its metrics, functions, guardrails and actions above, its source, parent and kinds below; click a neighbour to move there (`#graph/Quote`, so Back works); around a hub the neighbours are grouped by area ("Airfield · 14"). **List**: every entity, guardrail, link, action, metric, source and agent the Layers show, as sortable rows; an entity whose rows are read here has **Query these rows**. **Layers** (`F`) is one choice on all three tabs: what shows, narrowed by area, kind, owner, grade and light, kept in this browser and in the link ([Finding things with Layers](#finding-things-with-layers)). An area's card in Notes says who owns and who reviews it (**Name an owner**, **Name a reviewer**), what it holds (guardrails, how many stop, actions, metrics and words, each opening the List narrowed to it), its links within and to and from other areas, and its review with Open the review board. Narrowed to one area, the line under the toolbar offers **Accept this area…**, as an area's card in Notes does: what is proposed or ungraded there becomes accepted by you, in one change, after a sheet that says what it takes and leaves ([Accepting an area you have read](#accepting-an-area-you-have-read)). |
-| **People** | Who owns and decides things, worked out from owners, grades and history: rename or merge spellings, mark a team or someone who left, and give unowned metrics and guardrails an owner in one change. An area's owner and reviewer count as owning ("owns 1 area · reviews 2 areas"), and approvers are counted from `requires_approval_from` ("approves 14 actions", which opens Actions narrowed to them, as MCP `list(kind="action", approver=…)`). |
+| **People** | Who owns and decides things, worked out from owners, grades and history: rename or merge spellings, mark a team or someone who left, and give unowned metrics and guardrails an owner in one change. An area's owner and reviewer count as owning ("owns 1 area · reviews 2 areas"), and approvers are counted from each action's `approvals:` ("approves 14 actions", which opens Actions narrowed to them, as MCP `list(kind="action", approver=…)`). |
 | **Review board** | Area by area: each area and sub-area's stamp, "0 of 186 accepted", what is left, its owner and reviewer, who accepted it and when, Show in Layers and Accept this area… ([Accepting an area you have read](#accepting-an-area-you-have-read)). |
 | **Agents** | To review: proposals waiting for you as short cards with a Review button (more than five are grouped by the agent that sent them; an agent's reported check gets its own card: "Yes, mark as checked"), then what is in use but not reviewed (with Looks right), grouped by area when the space has areas: each top area folded with its count, **Accept this area…** and Show in Layers, an Area filter down to one sub-area, and what is in no area on its own. Recently decided, with Look again. The activity log in words, connect commands, and the tool list with a Call-it-from-here box. |
 | **Review** | One proposal by meaning (§7): what it adds, changes and removes, the questions it raises with inline fixes, Accept, Not now with a why, Take it back, the files, and Show on the graph, which draws the proposal over the Graph. Opened from a card or from `?review=<id>`, the link agents give. An import, a bundle or a proposal of more than 20 files opens on a summary instead: what it adds by kind and by area, Look at these first, Accept all, Accept one area with what belongs to it (and the areas it needs), its cards 50 at a page ([Reviewing a big import](#reviewing-a-big-import)). |
 | **History** | Every change to `main`, newest first: who (agent or person), when, what. Branches above it: `main` (what agents read), your draft with Publish, and each proposal or import waiting to join it. Show gives the diff (a commit of more than 50 files lists its files 200 at a page, each file's diff on click); Undo puts it back through the compiler check. |
 | **Data & SQL** | One read-only SQL door across the ontology tables and any readable source, for engineers. Each source read here says whether its files loaded; what is not read here lists how an agent reads each entity instead. **Query these rows** (an entity's Data tab, the List) and **Open in Data & SQL** (Sources) arrive here with `select * from "Bag" limit 20` run; only rows read here or a sample, never another system. |
 | **Files** | Every YAML file with a note on what its folder is for; `trust.yaml` is shown to read, never to edit ("Who stands behind what. Written by Lorefile."). Where a space is read-only (a shipped example, or a server without `--allow-edit`), every Edit YAML button on the page becomes View YAML: the file opens to read, copy, or jump to here. |
-| **Settings** | Your name (kept in the browser, shown on what you accept and check; every decision on the page waits for one, and the sign-in page asks for it too), the words Lorefile uses, history on or off and why, Share this space (any git address) with Push and Pull, what this server runs with, how agents connect (the stdio and HTTP commands, token masked, Copy), Sign out, and Export for other tools (Apache Ossie; OWL, SKOS and SHACL as Turtle or JSON-LD). |
+| **Settings** | Your name (kept in the browser, shown on what you accept and check; every decision on the page waits for one, and the sign-in page asks for it too), the words Lorefile uses, **Previews** (the ones this copy has, each with an On/Off switch: none in 1.0), history on or off and why, Share this space (any git address) with Push and Pull, what this server runs with, how agents connect (the stdio and HTTP commands, token masked, Copy), Sign out, and Export for other tools (Apache Ossie; OWL, SKOS and SHACL as Turtle or JSON-LD). |
 
 **Find or jump to…** (the header's search, Ctrl/⌘ K) finds entities, fields, guardrails, actions, links, metrics, functions, sources, also-called words, **areas and sub-areas** ("reclaim" is `Baggage / Arrival and reclaim`, and picking it flies the Overview to it), **field sets** (opening its fields and the entities that include it) and **owners** (opening People at what they own, review and approve). **Narrow to** (Tab from the box) takes a kind, an area, a severity and a grade, the same filters as MCP `search`, which gives the same names; each group counts all its hits. **See all N** opens the List with every hit, narrowed as it was (`#list?find=stop&find_area=Baggage`): each row opens what it found, the Layers do not narrow a search, and the line above says the `search` call an agent makes for the same rows.
 
@@ -962,7 +963,7 @@ A long list whose rows all carry the same stamp (thirty imported metrics, say) s
 | Save what this run taught you | `learn_run(run_name, run_at, steps, claims)` | Without `answers`, what it would save and the questions to ask (whose run it was, and a yes for a blocking guardrail or a change of approval); with them, one proposal, each claim beside the step that showed it. Always queued. Experimental (0.3.6) |
 | Tell me about Baggage | `summary(area="Baggage")` | That area in full, as a small space's summary reads; a top area with many sub-areas lists them. It opens with who answers for it ("owner Baggage operations manager · reviewer Baggage lead") and its review ("Review of Baggage: 0 of 186 accepted · 186 imported, not reviewed") |
 | How far is each area's review? Who signs off Baggage? | `list(kind="area")`, `describe("Baggage")` | Each area's line with its owner, reviewer and review; `owner=` narrows to what someone owns or reviews. `describe` of an area name gives its card: stewards, sub-areas, counts, links within, out and in, and `review` (counts by grade, who accepted it and when) |
-| What does the baggage manager approve? | `list(kind="action", approver="Baggage operations manager")` | The actions whose `requires_approval_from` names them, as People counts them |
+| What does the baggage manager approve? | `list(kind="action", approver="Baggage operations manager")` | The actions whose `approvals:` name them, as People counts them |
 | Make Priya Baggage's reviewer | `propose_patch(set_area_steward)` | `{area, owner, reviewer}`, names only; written, or queued for a person |
 | Which guardrails in Baggage has nobody accepted? | `list(kind="guardrail", area="Baggage", grade="not_accepted")` | One line each, 50 a page, the same set the page's Layers shows |
 | Find the stand allocation rules | `search("stand allocation", kind="guardrail", area="Airside")` | The hits, with the total and the call for the next page |
@@ -972,6 +973,12 @@ A long list whose rows all carry the same stamp (thirty imported metrics, say) s
 | What does security_queue_within_target count? | `describe("security_queue_within_target")` | `counts`: the entities it counts; `areas`: theirs; its recipe, basis, grain, owner, caveats and grade: the metric's page |
 | What touches Flight? (a hub) | `neighbors("Flight")`, `describe("Flight")` | The nearest ring, most linked first, and counts per area; fields in full, 30 links a page |
 | Here is the Baggage draft, 300 files | `propose_bundle(files, reason)` | One proposal on its own `imports/<id>` branch, checked as one, waiting for a person |
+| Is gross_revenue still the number to use? | `describe("gross_revenue")` | "RETIRED on 3 Nov 2026. Use net_revenue." first, then why, then the old definition for reading old reports; `summary` counts retired definitions without showing them, and `search` and `list` put them last, marked |
+| We replaced gross_revenue with net_revenue on 3 Nov | `propose_patch(set_retired)` | `{kind, name, since, use, why}`; written, or queued for a person. Never on a guardrail |
+| Note that Gate is table ZGATE in the ERP | `propose_patch(set_extra)` | `{kind, name, key, value}`: a plain value no check reads, kept, returned by `describe` as `extra` and carried by both exports |
+| Turn a preview on for this space | `propose_patch(set_preview)` | `{name, on}`; always waits for a person, since older copies stop reading a space with a preview on. 1.0 ships no preview |
+
+**Levels.** Every tool says its level in `tools/list` (`_meta: {"lorefile/level": "stable"}`), and an experimental one starts its description with "[experimental]". Stable until 2.0 ([STABILITY.md](STABILITY.md)): `spaces`, `summary`, `search`, `list`, `describe`, `constraints_for`, `validate`, `where_is`, `match_file`, `learn_file` and `propose_patch`, with `propose_patch`'s ops (1.0 adds three: `set_retired`, `set_extra` and `set_preview`). Experimental: `query`, `tables`, `instances`, `neighbors`, `path`, `propose_change`, `propose_bundle`, `learn_run` and the `ontology://` resources; and, inside stable tools, `summary`'s `task` and `max_words`, `where_is`'s `url`, the ops `add_site_page`, `add_site_note` and `set_approval`, and `add_source`'s `pages` and `notes`. Every argument, and every op with its fields, is listed with its level in [`stability/mcp.txt`](stability/mcp.txt). A check answer that read a preview's keys names the previews in `previews` (absent when none).
 
 **In a large space** (over 150 entities) `summary` is a map of a fixed size instead of the full text, and no answer is longer than about 24 KB (6,000 tokens). One that stops early never cuts silently: it ends with what was left out and the exact call for the rest.
 
@@ -990,7 +997,7 @@ guardrails · area Baggage: 87 in all, 1–5 shown
 
 The YAML is Lorefile's own format, because agents write it, people read it and git diffs it. It also speaks the two families of standards the industry uses, both ways, so a company starts from what it already has and nothing is locked in. [docs/standards-explained.md](docs/standards-explained.md) explains all of this with one order, start to finish.
 
-**Every thing has an IRI**, a standard identity written like a web address. Without you doing anything it is the space's namespace plus the name (`https://lorefile.dev/ns/lumen-ecommerce#Order`); set `namespace:` in `ontology.yaml` to use your own. To say "our Order is schema.org's Order", write `iri: schema:Order` on the entity; fields, links, glossary words, guardrails and actions take `iri:` too. Common prefixes (`schema`, `owl`, `skos`, `foaf` …) are built in, and `prefixes:` in `ontology.yaml` adds yours. The compiler resolves every IRI and refuses one IRI on two things (E016) and a prefix nobody declared (E017); fields of different entities may share one, which is how `schema:name` is reused. `describe` shows each IRI; the summary names the namespace.
+**Every thing has an IRI**, a standard identity written like a web address. Without you doing anything it is the space's namespace plus the name (`https://lorefile.dev/ns/lumen-ecommerce#Order`); set `namespace:` in `ontology.yaml` to use your own. To say "our Order is schema.org's Order", write `iri: schema:Order` on the entity; fields, links, glossary words, guardrails and actions take `iri:` too, and so (format 5) do metrics, functions, sources, areas, sub-areas and field sets, so a renamed area keeps its identity in both exports. Common prefixes (`schema`, `owl`, `skos`, `foaf` …) are built in, and `prefixes:` in `ontology.yaml` adds yours. The compiler resolves every IRI and refuses one IRI on two things (E016) and a prefix nobody declared (E017); fields of different entities may share one, which is how `schema:name` is reused. `describe` shows each IRI; the summary names the namespace.
 
 **Apache Ossie** is the semantic-layer world: Snowflake, dbt, Cube, Atlan, DataHub, Collibra and NVIDIA's Auto Ontology read and write it.
 
@@ -1032,34 +1039,131 @@ An import starts with every definition ungraded, whatever grades the file claims
 
 ```
 ontology/
-├── ontology.yaml          # name, version, format, domains (and their sub-areas); optional namespace and prefixes for IRIs
+├── ontology.yaml          # name, version, format, areas (and their sub-areas); optional namespace, prefixes, checked_with, preview
 ├── glossary.yaml          # "vendor" means Supplier (or glossary/<area>.yaml: any file with `terms:`)
 ├── sources/*.yaml         # connections: csv, parquet, duckdb, postgres, s3 read here; snowflake/… declared; mcp points at another MCP server; from_user is a file a person gives the agent
-├── types/**/*.yaml        # one type per file, or a `types:` list
-├── fields/*.yaml          # field sets: fields many entities include (format 3)
+├── types/**/*.yaml        # one entity per file (`entity:`), or an `entities:` list
+├── fields/*.yaml          # field sets: fields many entities include
 ├── relationships/*.yaml   # relationships with their own properties / edge tables
 ├── constraints/**/*.yaml  # rules, grouped however you like
-├── actions/**/*.yaml      # what agents may do, and which rules are checked
+├── actions/**/*.yaml      # what agents may do, which rules are checked, who approves
 ├── logic/*.yaml           # metrics and functions
 ├── people.yaml            # other spellings, teams, who left; written by Lorefile only
 ├── trust.yaml             # who stands behind each definition; written by Lorefile only
 └── data/*.csv|*.parquet   # optional local rows for csv / parquet sources: reference rows, samples
 ```
 
-Files are classified by their keys, not their folder, so organise them however suits your team. For a space of hundreds of entities, [the layout for a large space](#the-layout-for-a-large-space) keeps each change to one small file.
+Files are classified by their top key, not their folder (a file whose top key is `entity:` or `entities:` holds entities, wherever it sits), so organise them however suits your team. The folders kept their names in format 5: `lorefile migrate` moves no file, and new spaces still keep their entities under `types/`. For a space of hundreds of entities, [the layout for a large space](#the-layout-for-a-large-space) keeps each change to one small file.
 
 ### The format number
 
-A space says which version of the format it needs in `ontology.yaml`, and an older Lorefile refuses a newer space in words instead of misreading it. **The format is frozen at 4 until 1.0**: every 0.3.x and 0.4.x release reads and writes format 4 and adds no key, no value word, no kind of file and no rule function; format 5 comes once, with 1.0, and every 1.x release stays on it. [STABILITY.md](STABILITY.md) says what is promised before 1.0 and what may still change; [`stability/format-4.txt`](stability/format-4.txt) lists every key, every closed set of words the code checks a value against, every kind of file and every rule function of format 4, generated from the code, and a test fails if the two ever differ (a field's `type` and a link's `cardinality` are read as written, with no closed list). `lorefile --version` says the format it reads (`lorefile 0.3.5 (file format 4)`).
+A space says which format it is written in, in `ontology.yaml` (`format: 5`), and a Lorefile that reads an older format refuses a newer space in words instead of misreading it.
+
+**Format 5 in every 1.x release.** Lorefile 1.0 reads and writes format 5, and no 1.x release adds a key, a value word, a kind of file or a rule function to it, except as a [preview](#previews) a space turns on by name, or under [`extra:`](#extra-values-no-check-reads), which no check reads. [STABILITY.md](STABILITY.md) says what is stable until 2.0, what is experimental and what is internal. [`stability/format-5.txt`](stability/format-5.txt) lists every key, every closed set of words the code checks a value against, every kind of file and every rule function of format 5, generated from the code: a test fails if the two ever differ, and CI fails if a released list is edited. Format 4 stays written down in [`stability/format-4.txt`](stability/format-4.txt). A field's `type` and a source's `kind` are read as written, with no closed list. `lorefile --version` says the format it writes:
+
+```
+$ lorefile --version
+lorefile 1.0.0 (file format 5)
+```
+
+**An older space** (format 4 or less, or no number at all) is read in memory as it would be in format 5 and checked exactly as 0.3.x checked it: an unchanged space gives the same verdicts. Lorefile saves nothing to it until a person moves it with `lorefile migrate` ([below](#moving-a-space-to-format-5)): `validate` says so with W157, and every save (the page, an agent's proposal, `trust accept`, an import into it) is refused with the same sentence. `serve` and `mcp` never move a space by themselves.
+
+```
+$ lorefile validate --dir spaces/shop
+warn  W157: This space is format 1. Lorefile 1.0.0 reads it as it would be in format 5 and will not save to it. Run `lorefile migrate --dry-run` to see the changes, then `lorefile migrate` to write them as one commit. [ontology.yaml]
+✓ valid · 12 types · 13 relationships · 25 rules · 5 actions · 6 sources · 0 errors · 1 warnings
+```
+
+**Lorefile 0.3.x refuses a format 5 space** in one sentence (E019), on every path: "This space needs a newer Lorefile (format 5); this is Lorefile 0.3.6, which reads format 4. Upgrade with `npx lorefile@latest` or `cargo install lorefile`." Upgrade every copy that reads a space before you move it.
+
+**A format 5 file takes only format 5's words.** A format 4 spelling in it (`type:` naming an entity, `types:`, `domain:`, `domains:`, an area's `types:`, `requires_approval_from:`) is one sentence naming the new word, never an alias:
+
+```
+error E039: types/order.yaml: `type:` is format 4's spelling. Format 5 writes `entity:`. [types/order.yaml]
+```
+
+A link's `cardinality` (one-to-one, one-to-many, many-to-one, many-to-many) and a field's `sensitivity` (public, internal, restricted, personal) take only their words, so `sensitivity: persnal` is an error (E042) instead of a value nobody masks. A key Lorefile doesn't read beside `divide_by` in a conversion, or in a param, is refused like any unknown key (E001); a format 4 space read by 1.0 keeps W165's warning for it.
 
 | `format:` | Needed when the space uses | Read by |
 |---|---|---|
-| none or 1 | nothing below | every Lorefile |
+| none or 1 | nothing below | every Lorefile (1.x reads it in memory and saves nothing to it until it is moved) |
 | 2 | kinds (`extends`, `where`), `distinct:`, area colours, `people.yaml` | 0.2.0 and later |
-| 3 | sub-areas (`domain: Top / Sub`), field sets (`fields/`, `includes:`), `sample:` beside `source:`, metrics and functions in one logic file, an action's `skips:`, an area's `owner` or `reviewer` | 0.3.0 and later |
-| 4 | `uses:` and `params:` ([Spaces](#spaces-one-server-many-ontologies)), `forbidden:` and a field's `sensitivity` ([A type](#a-type)), a word's `in:`, a metric's `time`, structured `grain`, `must_fix`, `window`, `unit`, `events`, `cohort`, `as_of`, `settles_after`, `refreshed`, `derived`, `combines`, a variant's `name` and the new basis words ([A metric](#a-metric)), `time_zone:` ([A rule](#a-rule)), a link's `via:` ([An action](#an-action)), `decided:` and `waivers:` ([Decisions](#decisions-who-decided-when-and-where)), a skip's `by`, `at` and `source`, an action's `does:` and an optional, either-or or value input, or one in its long form (`{ type: Order }`) ([An action](#an-action)), a binding's `filter:` and `convert:`, `copies:`, `rows: kinds`, a link's `resolved:`, a composite key, a binding's `key:` written as a list (of one too) and a path inside JSON in its `columns:` ([A type](#a-type)), a rule on a field set, a function's `auth:`, `steps:` or several `writes_back`, `overrides:`, a field's `sensitivity` or `decided` in a field set or on a link; in a guardrail's rule, one of Lorefile's own functions (`today()`, `now()`, `rows()`, `days()`, `overlaps()`, `metric()`, `defined()`, `accepted()`) or a shorthand (`count(xs, x, P)`, `exists(xs, x, P)` and `all(xs, x, P)` written as functions, `duration("7d")`), and a `{{…}}` template in its `sql:` ([A rule](#a-rule)) | 0.3.4 and later |
+| 3 | sub-areas (`domain: Top / Sub`; `area:` in format 5), field sets (`fields/`, `includes:`), `sample:` beside `source:`, metrics and functions in one logic file, an action's `skips:`, an area's `owner` or `reviewer` | 0.3.0 and later |
+| 4 | `uses:` and `params:` ([Spaces](#spaces-one-server-many-ontologies)), `forbidden:` and a field's `sensitivity` ([An entity](#an-entity)), a word's `in:`, a metric's `time`, structured `grain`, `must_fix`, `window`, `unit`, `events`, `cohort`, `as_of`, `settles_after`, `refreshed`, `derived`, `combines`, a variant's `name` and the new basis words ([A metric](#a-metric)), `time_zone:` ([A rule](#a-rule)), a link's `via:` ([An action](#an-action)), `decided:` and `waivers:` ([Decisions](#decisions-who-decided-when-and-where)), a skip's `by`, `at` and `source`, an action's `does:` and an optional, either-or or value input, or one in its long form (`{ type: Order }`) ([An action](#an-action)), a binding's `filter:` and `convert:`, `copies:`, `rows: kinds`, a link's `resolved:`, a composite key, a binding's `key:` written as a list (of one too) and a path inside JSON in its `columns:` ([An entity](#an-entity)), a rule on a field set, a function's `auth:`, `steps:` or several `writes_back`, `overrides:`, a field's `sensitivity` or `decided` in a field set or on a link; in a guardrail's rule, one of Lorefile's own functions (`today()`, `now()`, `rows()`, `days()`, `overlaps()`, `metric()`, `defined()`, `accepted()`) or a shorthand (`count(xs, x, P)`, `exists(xs, x, P)` and `all(xs, x, P)` written as functions, `duration("7d")`), and a `{{…}}` template in its `sql:` ([A rule](#a-rule)) | 0.3.4 and later |
+| 5 | every space, in every 1.x release: `entity:`, `entities:`, `area:` and `areas:` in place of `type:`, `types:`, `domain:` and `domains:` ([An entity](#an-entity)); an action's `approvals:` list in place of `requires_approval_from` ([An action](#an-action)); a link's `cardinality` and a field's `sensitivity` as fixed words; `retired:` ([Retired definitions](#retired-definitions)); `extra:` ([Extra](#extra-values-no-check-reads)); `preview:` ([Previews](#previews)); `checked_with:` ([Announced changes](#announced-changes)); `iri:` on metrics, functions, sources, areas, sub-areas and field sets ([IRIs](#iris)); grades for entities, links, actions, functions and sources in `trust.yaml`; the basis words `planned` and `calculated` ([A metric](#a-metric)); `run` as a decision's source kind ([Decisions](#decisions-who-decided-when-and-where)); `filled()` and `round()` in a rule ([A rule](#a-rule)); a pipe or a backslash inside a part of a composite key written with a backslash before it; plain YAML ([Plain YAML](#plain-yaml)); and two keys 1.0 reads and keeps but no check honours yet, `may_be_called_by` on an action or a function and `private: true` | 1.0 and later |
 
-Lorefile writes the number in the same save that brings in the first thing that needs it: every save (the page, a draft, `propose_patch`, `propose_change`, `propose_bundle`, a sheets, Ossie or RDF import) compiles the whole space with its files laid over it and asks it which format it needs, so a need no single file shows (whether `applies_to: validity` names a field set or an entity) is written too. A space that already needs more than it says gets the number in its next save of anything, and the save's answer says so (`format`); a change queued for review carries the raised `ontology.yaml` with it. A key written empty counts (`waivers: []`, `decided: []`, or `time_zone:` with nothing after it: an older copy refuses the key, whatever it holds), and so do the spellings a compiled space no longer shows (a key list of one, an input's long form), which the save reads from the files. A hand edit without the number gets W118, which names what needs it. CEL's own spellings (`xs.exists(x, P)`, `duration("168h")`), a `sql:` with no `{{`, and subtracting two dates written as text don't mark a space format 4: Lorefile 0.3.3 reads them, and answers `unknown` where it can't evaluate them. A space that uses none of these stays format 1 or 2, so 0.2.0 still reads it. **Lorefile 0.2.0 refuses a format-3 space** with: "This space needs a newer Lorefile (format 3); this is Lorefile 0.2.0, which reads format 2. Upgrade with `npx lorefile@latest` or `cargo install lorefile`." (E019; 0.2.0 then also lists the files it could not read.) Upgrade every copy that reads the space before you use format 3.
+In 0.x Lorefile raised the number by itself, in the save that brought in the first thing that needed it, and W118 named a hand edit that used a newer key without it. In 1.x there is one number: a new space (`lorefile init`, `lorefile new`, the page, an import into a new folder) is written as format 5, and an older space moves only when a person runs `lorefile migrate`. Lorefile 0.2.0 refused a format 3 space, and 0.3.3 a format 4 one, the way 0.3.x refuses format 5 (E019).
+
+### Moving a space to format 5
+
+`lorefile migrate` moves a space to format 5 as one commit. Run the dry run first, in the space: it writes nothing, and it lists what will change, what wants a person afterwards and every check that may answer differently. This is the e-commerce example as 0.3.6 shipped it (no `format:` line, so format 1):
+
+```
+$ lorefile migrate --dry-run --dir spaces/shop
+Space lumen-ecommerce: format 1 -> 5  (dry run, nothing written)
+
+Renamed                                                         9 files
+  ontology.yaml           format: none -> format: 5   ·   domains: -> areas:   ·   types: -> entities:  (4 times)
+  types/catalogue.yaml    types: -> entities:   ·   type: -> entity:  (4 times)
+  types/customer.yaml     type: -> entity:
+  … 6 more (use --all)
+
+Approvals                                                       5 files
+  actions/apply_promotion.yaml
+      requires_approval_from: Nobody; Marketing is notified when a code passes 90% of its …
+   -> approvals:
+        - by: Nobody; Marketing is notified when a code passes 90% of its budget
+  actions/cancel_order.yaml
+      requires_approval_from: Nobody below $1,000; Support Lead above
+   -> approvals:
+        - by: Nobody below $1,000; Support Lead above
+  actions/refund_order.yaml
+      requires_approval_from: Support Lead above $500; Risk if the customer is fraud-flagg…
+   -> approvals:
+        - by: Support Lead above $500; Risk if the customer is fraud-flagged
+  … 2 more (use --all)
+
+Wants you afterwards                                            5 lines
+  W160  apply_promotion: `by` reads as a sentence. Split it into entries with `when:` so the check can name the one that applies.
+  W160  cancel_order: `by` reads as a sentence. Split it into entries with `when:` so the check can name the one that applies.
+  W160  refund_order: `by` reads as a sentence. Split it into entries with `when:` so the check can name the one that applies.
+  W160  reroute_shipment: `by` reads as a sentence. Split it into entries with `when:` so the check can name the one that applies.
+  W160  restock: `by` reads as a sentence. Split it into entries with `when:` so the check can name the one that applies.
+
+14 files would change. The result compiles: 0 errors, 0 warnings.
+This space has no history: the files it changes are copied to .lorefile/migrate-backup/ first.
+Run without --dry-run to write it as one commit, "Migrate to format 5".
+Lorefile 0.3.x will not read this space afterwards (E019).
+```
+
+Then run it. In a space with its own history it is one commit, which History's Undo takes back:
+
+```
+$ lorefile migrate --dir spaces/shop
+Moved lumen-ecommerce to format 5: 14 files written. Committed as d6b2c3c ("Migrate to format 5"); History's Undo takes it back.
+```
+
+- **What it writes.** The renames and the approvals above, word for word: `type:` becomes `entity:` and `domain:` becomes `area:` on an entity, `types:` becomes `entities:` in a list file and in an area, `domains:` becomes `areas:`, and `requires_approval_from: X` becomes `approvals: [{ by: X }]`. A `cardinality` or a field's `sensitivity` it can read is written as the format's word. A `cardinality` it can't read is kept as `extra.cardinality`, a `sensitivity` it can't read is written `restricted` (which masks more, never less), and a source setting named `private`, `retired`, `iri` or `extra` is renamed `x_<name>`; each of those is listed under "Wants you afterwards". Comments and blank lines stay where they were, and no file moves.
+- **Grades survive.** A grade in `trust.yaml` that matched its definition before the move still matches after it: its fingerprint is written again where a renamed key changed it. One that already did not match is left as it is, and W113 still says so.
+- **`checked_with:`** is set to the version that ran the move, so the changes the dry run showed you are not warned about again ([Announced changes](#announced-changes)).
+- **A result that doesn't compile is refused**, with nothing written.
+- **Proposals waiting for review** hold text in the old spelling, so `migrate` refuses while any wait. Accept them or set them aside first, or pass `--leave-waiting`, which sets them aside ("written for format 4; propose it again").
+- **A space with no history** gets the files it changes copied to `.lorefile/migrate-backup/format-<N>-<date>/` first, and the answer says where.
+- **A folder of spaces** moves each space, a base before the spaces built on it, one commit each; `--space <id>` picks one. `--all` lists every file in a dry run instead of the first few of each kind. A space already in format 5 answers "Already format 5. Nothing to do."
+- **Going down is a report only.** `--to 4 --dry-run` on a format 5 space says what format 4 can't hold. Lorefile never writes an older format.
+
+```
+$ lorefile migrate --to 4 --dry-run
+Format 4 can't hold what this space uses:
+  approvals with `when`     actions/refund_order.yaml   (2 entries)
+Lorefile never writes an older format. Use History to go back to before the move.
+```
+
+On the page, an older space shows a **Move to format 5** card under Needs you, with the dry run behind **See every change** and the move behind **Move to format 5** (one commit, as `lorefile migrate`); every other screen of that space has a banner pointing there. Proposals waiting for review must be set aside first, and the card has a tick box to do it. After the move, upgrade every copy of Lorefile that reads the space: 0.3.x refuses it (E019).
+
+### Plain YAML
+
+YAML is read by `serde_norway` 0.9.42, a maintained fork of `serde_yaml` that reads every plain value the same way, so nothing a file says reads differently from 0.3.x. [`tests/fixtures/plain-yaml/scalars.yaml`](tests/fixtures/plain-yaml/scalars.yaml) holds the table, and a test holds the parser to it: `true`, `True` and `TRUE` (and the same for false) are true or false, while `yes`, `no`, `on`, `off`, `y` and `n` are text; `~`, `null` and an empty value are null; `0x1F` is 31 and `1e3` is 1000.0; `1_000`, `12:30` and `2026-12-01` are text. Format 5 files are plain YAML: one document per file, with no tags (`!x`), no anchors or aliases (`&a`, `*a`) and no merge keys (`<<:`). E043 is the code kept for a file that isn't; 1.0 doesn't give it yet, and `migrate` leaves an anchor as it is written, so write each value out.
 
 ### A source
 
@@ -1075,7 +1179,7 @@ database: BRS                 # any other setting: names of things, never a secr
 password_env: BRS_PASSWORD    # a secret is named by its environment variable, never written
 ```
 
-A **website** a browser agent opens (0.3.6) is a source with `kind: website` and four settings. They are a source's own settings, so the file format stays 4: a Lorefile that doesn't know the kind (0.3.5 and earlier) keeps them and says W138.
+A **website** a browser agent opens (0.3.6) is a source with `kind: website` and four settings. They are a source's own settings, not keys of the file format: a Lorefile that doesn't know the kind (0.3.5 and earlier) keeps them and says W138.
 
 ```yaml
 # sources/social.yaml
@@ -1097,10 +1201,10 @@ An entity names its page with the binding's `table:` (`source: { connection: soc
 
 A source that doesn't exist yet says `status: planned` (decided, being built) or `status: proposed` (an idea); absent is `live`. Every binding on it says so: `where_is` answers "This system doesn't exist yet (`tracker` is proposed): …", so an agent never goes looking for rows. Like the four fields above, it needs no new format number. `server` names an MCP source's server as each agent has it configured; `path` names a file source's folder. A password written inside either (`postgres://app:…@db`) is shown masked everywhere (`app:***@db`) and warned about (W130). A file source reads only inside its space's folder: an absolute `path`, a `..` or a link that leads out is not read (W132; `where_is`, `instances` and `query` say why), and nothing outside is let through the SQL door. For data kept elsewhere, the person who runs Lorefile names the folder: `--data-dir <folder>`, repeatable, on any command (`lorefile serve --data-dir /srv/extracts`). It is a flag, not a key in the space, so an agent's proposal can never open it. The four optional fields say who answers for the system, how far its rows are the truth (the system of record, a copy of it, a feed, or a model's output), who may see them, and how long they are kept. A spelling like `System of record` is read as `system_of_record`, and `validate` asks for the format's spelling; another word, or an owner that is not a name, is kept and warned about (W129). Saying or changing them keeps the grades of the bindings and metrics that read the source, as its description does: they change no row. They need no new format number: Lorefile 0.2.0 reads a source with them, as plain settings. The page and `describe` show a setting by its name, with the environment variable its value names (`${SNOWFLAKE_ACCOUNT}`, `$PGHOST`, `password_env: BRS_PASSWORD`), never the value; `where_is` and the SQL `sources` table give an agent the values its query needs (`database: BRS`) and never one that could be a password, token, key or connection string, and `validate` names such a setting (W130). An agent sets the four with `propose_patch` (`add_source` takes them, `set_source_info {connection, owner, authority, sensitivity, retention}` changes them, an empty one removes it, and `set_owner` takes `kind: source`); the sources sheet has a column for each.
 
-### A type
+### An entity
 
 ```yaml
-type: Supplier
+entity: Supplier
 description: A company we buy parts from. Tier 1 is strategic and audited yearly.
 properties:
   supplier_id: { type: string, key: true, description: "ERP vendor number" }
@@ -1113,15 +1217,15 @@ source:
   connection: erp_files
   table: suppliers
   key: supplier_id
-owner: procurement@acme.example
+owner: Procurement team
 ```
 
-A field may say who may see its values, `sensitivity: personal` (public, internal, restricted or personal, as a source's), so one column of emails no longer marks a whole source. A personal or restricted value is masked (`•••`, an empty one kept empty) wherever rows are listed: `instances`, the page and the SQL door's views; a check reads the value itself; an export leaves it out of inline rows, and `validate` warns about inline rows that hold one (W152). An entity may list fields it must never carry: `forbidden: [subject, body, snippet]` on a pointer to an email thread. Declaring one is E034, and `check` refuses a row passed with one, before any rule runs (format 4).
+A field may say who may see its values, `sensitivity: personal` (public, internal, restricted or personal, and in format 5 nothing else: E042), so one column of emails no longer marks a whole source. A personal or restricted value is masked (`•••`, an empty one kept empty) wherever rows are listed: `instances`, the page and the SQL door's views; a check reads the value itself; an export leaves it out of inline rows, and `validate` warns about inline rows that hold one (W152). An entity may list fields it must never carry: `forbidden: [subject, body, snippet]` on a pointer to an email thread. Declaring one is E034, and `check` refuses a row passed with one, before any rule runs (format 4).
 
 **A binding that says more** (format 4). A table rarely holds exactly an entity's rows in the entity's units:
 
 ```yaml
-type: Subscription
+entity: Subscription
 source:
   connection: billing_export
   table: subscriptions
@@ -1134,7 +1238,7 @@ copies:                                            # the same rows elsewhere; `s
 ```
 
 - `filter:` keeps the rows whose column (or path inside a JSON column) holds one of the values given; `instances`, `check` and the SQL door read only those, and `where_is` puts it in the agent's query.
-- `convert:` turns a column into the field: `cents` (divided by 100), `unix_seconds` or `unix_millis` (a time, or a date for a `date` field), or `{ divide_by: 1000 }`. A column written `metadata.plan` is the path `plan` inside the JSON in `metadata`.
+- `convert:` turns a column into the field: `cents` (divided by 100), `unix_seconds` or `unix_millis` (a time, or a date for a `date` field), or `{ divide_by: 1000 }` (with no other key beside it: format 5 refuses one, E001). A column written `metadata.plan` is the path `plan` inside the JSON in `metadata`.
 - `copies:` are further bindings of the same rows (`authority: copy`, how far behind with `lag:`): `where_is` lists each with its recipe and says the record wins when they disagree, so an analyst reading the warehouse copy and an agent reading the system of record know they read one thing.
 - `rows: kinds` on a parent says its rows are its kinds' rows: `instances` and SQL read each kind's, a key is looked up in each kind by that kind's own key, and `check` reads the row as the kind it came from, so the kind's rules run.
 - A **composite key**: several fields marked `key: true` (`date` and `location` for a modelling day), and the binding's `key: [date, location]`. A row's key is its key fields' values joined with `|` (`2026-11-01|NYC`), which is how `check` and `instances` look one up; `describe` says so.
@@ -1148,7 +1252,7 @@ An entity can be a kind of another. A promo sale is a sale: it has every field, 
 
 ```yaml
 # types/promo_sale.yaml
-type: PromoSale
+entity: PromoSale
 extends: Sale
 description: A sale made with a promo code.
 where: { kind: promo }              # optional: its rows are Sale's rows where kind is promo
@@ -1157,12 +1261,12 @@ properties:
   promo_code: { type: string, description: The code used. }      # its own
 ```
 
-- **What it gets.** Sale's fields first, in Sale's order, then its own; Sale's key; Sale's links; the guardrails on Sale; Sale's domain. `describe` marks each one `from: Sale`, and the page shows them under "From Sale". The file holds only the kind's own fields: Lorefile never writes the inherited ones back.
+- **What it gets.** Sale's fields first, in Sale's order, then its own; Sale's key; Sale's links; the guardrails on Sale; Sale's area. `describe` marks each one `from: Sale`, and the page shows them under "From Sale". The file holds only the kind's own fields: Lorefile never writes the inherited ones back.
 - **What it may change.** A field it repeats may get a new description, become required, or allow fewer values. It may not change the field's type or unit, widen its values, or pick another key (E021, E022). A link name Sale already has is E023.
 - **Rows.** With `where:` the kind's rows are the parent's rows that match (`instances`, `find`, the DuckDB view `PromoSale` for SQL, and the actions check all follow it). `where` is a map of fields to a value or a list of values, never SQL, and it can't sit beside a `source:` (E024). Without `where`, a kind may have a `source:` of its own (a separate table), or none.
 - **Agents.** `validate` takes `kinds: {line: PromoSale}`, and a guardrail that needs a PromoSale refuses a Sale that isn't one ("`promo` needs a PromoSale; L-2 is a Sale whose kind is wholesale"). The summary tells agents never to add a kind's numbers to its parent's: the kind's rows are already among them.
 - **Limits.** One parent, at most 6 levels, no loops (E020). `extends` names an entity, not a word from the glossary.
-- **The format.** A space that uses `extends`, `where` or `distinct:` says `format: 2` in `ontology.yaml`. Lorefile writes it in the same save; a hand edit without it gets W118. **Lorefile 0.1.0 refuses to load a format 2 space** ("unknown field `format`"), so upgrade every copy that reads the space first. A space newer than the binary gets one sentence saying to upgrade (E019).
+- **The format.** `extends`, `where` and `distinct:` arrived in format 2: **Lorefile 0.1.0 refuses to load a space that uses them** ("unknown field `format`"). Every 1.x space is format 5 ([The format number](#the-format-number)), and a space newer than the binary gets one sentence saying to upgrade (E019).
 
 **The same thing said twice.** The compiler warns when two metrics have the same recipe (W115), two entities read the same rows, share most of their fields, or pick overlapping rows of one parent (W116), or one word means two things (W117). A parent and its kind are never flagged. When it is on purpose, say so on the review screen or with These are different on the Home card (or `POST /api/trust {op: distinct}`): Lorefile keeps the pair, who said it and why under `distinct:` in `trust.yaml`, and asks again only if either side changes. When three entities share a core of fields, the summary and the review screen suggest making a parent (the rule of three); the `make_parent` op creates it and makes the three kinds of it.
 
@@ -1170,7 +1274,7 @@ properties:
 
 ### People and areas
 
-An owner is a name: a person (`owner: Vinay Karode`) or a team (`owner: Growth team`, or an address such as `finance@shop.example`, shown as "Finance team"). Lorefile works out the list of people on every load from owner fields, `trust.yaml`, the activity log and git authors (names only, never emails). Spellings that differ only in capitals, spaces or accents are one person. The page's owner picker offers you first, then the people and teams here; saving shows first what else it does: naming an owner keeps a checked or accepted grade as it was, and accepts an unverified, changed or ungraded metric in your name. Agents set an owner with `propose_patch` and `op: set_owner`.
+An owner is a name: a person (`owner: Vinay Karode`) or a team (`owner: Growth team`), never an e-mail address. Lorefile works out the list of people on every load from owner fields, `trust.yaml`, the activity log and git authors (names only, never emails). Spellings that differ only in capitals, spaces or accents are one person. The page's owner picker offers you first, then the people and teams here; saving shows first what else it does: naming an owner keeps a checked or accepted grade as it was, and accepts an unverified, changed or ungraded metric in your name. Agents set an owner with `propose_patch` and `op: set_owner`.
 
 `people.yaml` at the root of the space holds only what can't be worked out, and only Lorefile writes it, from the People screen:
 
@@ -1190,11 +1294,11 @@ not_same:
 
 Renaming or merging someone rewrites every owner field that says the old name (a one-line edit that keeps comments), an area's owner and reviewer among them, adds the old spelling to `also`, keeps every grade as it was, and is one change you can undo. History and `trust.yaml` keep the names as they were written.
 
-**Areas have an owner and a reviewer** too ([Sub-areas](#sub-areas)); People counts both as owning ("owns 3 guardrails · 1 area · reviews 2 areas"). **Approvers are counted**: the names an action's `requires_approval_from` gives, each clause up to its condition ("Deal Desk above $250k; VP Sales above 20% discount" is Deal Desk and VP Sales; "Nobody; Sales is notified" is nobody), are on People with what they approve ("approves 14 actions", which opens Actions narrowed to them). A rename leaves `requires_approval_from` as written, since a clause can hold more than a name; `people.yaml`'s other spellings keep the approvals with the person.
+**Areas have an owner and a reviewer** too ([Sub-areas](#sub-areas)); People counts both as owning ("owns 3 guardrails · 1 area · reviews 2 areas"). **Approvers are counted**: the names an action's `approvals:` give, each `by` up to its condition ("Deal Desk above $250k; VP Sales above 20% discount" is Deal Desk and VP Sales; "Nobody; Sales is notified" is nobody), are on People with what they approve ("approves 14 actions", which opens Actions narrowed to them). A rename leaves `approvals:` as written, since a `by` can hold more than a name; `people.yaml`'s other spellings keep the approvals with the person.
 
 Owner names, and the `by` names on grades, go wherever the ontology goes: into the Ossie and RDF exports and into every connected agent's `summary`. Use the names you would put in a document. `people.yaml` itself never leaves the space: neither export carries it.
 
-Areas are `domains:` in `ontology.yaml`, and an area may hold [sub-areas](#sub-areas) one level down (format 3). From Home you can add one, rename it, describe it, reorder them, move entities in (written where the entity's area is said: its file's `domain:`, its area's `types:` list, or both) and delete an empty one; agents use the ops `add_area`, `rename_area`, `describe_area`, `move_to_area`, `order_areas` and `delete_area`, each of which takes a path (`Airside / Stands`). A kind with no area of its own follows its parent's. Deleting an entity takes it off its area's list in the same save. An area can say `color:` (blue, teal, violet, pink, slate, sky, green, rose, rust, pine, grape, cyan, wine, ochre); a sub-area has its area's colour. Lorefile writes the colour only when a reorder or a delete would otherwise recolour an area. A space with `people.yaml` or an area colour says `format: 2`, written in the same save.
+Areas are `areas:` in `ontology.yaml` (`domains:` before format 5), and an area may hold [sub-areas](#sub-areas) one level down. From Home you can add one, rename it, describe it, reorder them, move entities in (written where the entity's area is said: its file's `area:`, its area's `entities:` list, or both) and delete an empty one; agents use the ops `add_area`, `rename_area`, `describe_area`, `move_to_area`, `order_areas` and `delete_area`, each of which takes a path (`Airside / Stands`). A kind with no area of its own follows its parent's. Deleting an entity takes it off its area's list in the same save. An area can say `color:` (blue, teal, violet, pink, slate, sky, green, rose, rust, pine, grape, cyan, wine, ochre); a sub-area has its area's colour. Lorefile writes the colour only when a reorder or a delete would otherwise recolour an area. `people.yaml` and area colours arrived in format 2.
 
 ### IRIs
 
@@ -1207,16 +1311,24 @@ prefixes:
   fibo: https://spec.edmcouncil.org/fibo/ontology/   # schema, owl, rdfs, xsd, skos, sh, dcterms, foaf are built in
 ```
 
-An entity, field, link, glossary term, guardrail or action may then name its own identity, absolute or `prefix:local`:
+An entity, field, link, glossary term, guardrail or action may then name its own identity, absolute or `prefix:local`, and in format 5 so may a metric, a function, a source, an area, a sub-area and a field set:
 
 ```yaml
-type: Supplier
+entity: Supplier
 iri: schema:Organization
 properties:
   name: { type: string, iri: schema:legalName }
 ```
 
-Without `iri:`, an entity is `<namespace>Supplier`, a field `<namespace>Supplier.name`, a link `<namespace>Supplier.located_in`, a guardrail `<namespace>SC-041`, an action `<namespace>switch_supplier` and a glossary term `<namespace>term.vendor`.
+```yaml
+# ontology.yaml (format 5)
+areas:
+  - name: Buying
+    iri: fibo:Procurement        # kept when the area is renamed
+    entities: [Supplier]
+```
+
+Without `iri:`, an entity is `<namespace>Supplier`, a field `<namespace>Supplier.name`, a link `<namespace>Supplier.located_in`, a guardrail `<namespace>SC-041`, an action `<namespace>switch_supplier`, a glossary term `<namespace>term.vendor`, a metric or a function `<namespace>net_spend`, a source `<namespace>source.erp_files`, an area `<namespace>domain.buying`, a sub-area `<namespace>domain.operations.gates` and a field set `<namespace>fieldset.audit`. A derived IRI follows the name, so renaming an area changes it; one written with `iri:` stays, in both exports.
 
 ### A rule
 
@@ -1249,7 +1361,7 @@ constraints:
 - `count(xs, d, P)`, `exists(xs, d, P)` and `all(xs, d, P)` are shorthand for CEL's `xs.filter(d, P).size()`, `xs.exists(d, P)` and `xs.all(d, P)`. `rows()` goes one hop, from a row the rule names (an input, `self`, a link's end).
 - `today()` is the date in the space's `time_zone:` (`ontology.yaml`, an IANA name such as `America/New_York`; UTC when absent), `now()` the instant in UTC, both as text that compares with date fields. Two dates subtract to a duration, a date plus a duration is a date, `duration("7d")` works, `days(d)` gives whole days, and `overlaps(a_start, a_end, b_start, b_end)` says whether two spans share a day (an empty end is still running).
 - A guardrail's `sql:` is a query over the rows read here that returns the rows that break it: a check runs one that names this check's rows (with `{{input.field}}` filled in), and `lorefile validate --rows` runs every whole-table one (W143), for a group-by rule no action reaches.
-- Each of these marks the space format 4 (since 0.3.5): a rule that calls `today()`, `now()`, `rows()`, `days()`, `overlaps()`, `metric()`, `defined()` or `accepted()`, uses one of the three shorthands or `duration("7d")`, or a `sql:` that holds `{{…}}`. Lorefile 0.3.3 read such a rule and failed at check time; the save that adds one now writes `format: 4`, and a hand edit gets W118 naming it.
+- Each of these marks the space format 4 (since 0.3.5): a rule that calls `today()`, `now()`, `rows()`, `days()`, `overlaps()`, `metric()`, `defined()` or `accepted()`, uses one of the three shorthands or `duration("7d")`, or a `sql:` that holds `{{…}}`. Lorefile 0.3.3 read such a rule and failed at check time; from 0.3.5 the save that added one wrote `format: 4`, and in 1.x every space is format 5.
 
 **A metric's value, and another space's definitions** (format 4). Some conditions are about a number or about what another space holds:
 
@@ -1267,12 +1379,39 @@ constraints:
 - `metric("name")` reads the value the agent passes with the check: it reads the metric with its recipe, then `validate(action, inputs, metrics={"managed_starts": 7})` (CLI: `--metric managed_starts=7`). Lorefile never computes a metric; without the value the rule can't be evaluated and says which value to pass.
 - `defined("space:kind:name")` is true when that space, on this server (a folder beside this one, by folder or by `name:`), defines it; `accepted(…)` when a person also accepted or checked it there (metrics, guardrails, words, an entity's binding). The kind is one of entity, metric, guardrail, action, function, word, source, link, or left out (`acme:Order`). A reference may be a field's value, as above. `validate` reads a written reference and warns when it names no space or no definition (W150), and `metric("x")` naming no metric.
 
+**Has a value, and rounding** (format 5). An empty cell, and a field a row leaves out, read as null, and `null != ""` is true, so a rule written `gate.seal_code != ""` holds for a gate with no seal. `filled(x)` says what was meant: false for null, blank text, an empty list or an empty map, true for anything else (a zero and `false` included, since a person gave them). `round(x, places)` rounds half away from zero, to 0 to 6 places, so money after arithmetic compares: `round(amount * pct / 100, 2) == share`.
+
+```yaml
+- id: OPS-003
+  name: A gate is sealed before it is closed
+  applies_to: close_gate
+  rule: gate.seal_code != ""          # holds when the seal is missing
+- id: OPS-004
+  name: A gate is sealed before it is closed
+  applies_to: close_gate_v2
+  rule: filled(gate.seal_code)
+```
+
+```
+$ lorefile validate --dir spaces/depot
+warn  W164: OPS-003 compares gate.seal_code with "". A missing value passes that. Write filled(gate.seal_code). [constraints/rules.yaml]
+$ lorefile check close_gate gate=A14 --dir spaces/depot
+✓ close_gate may proceed: all 2 rules hold.
+  ok   OPS-002  Only an open gate can be closed — holds for gate=A14
+  ok   OPS-003  A gate is sealed before it is closed — holds for gate=A14
+$ lorefile check close_gate_v2 gate=A14 --dir spaces/depot
+✗ close_gate_v2 is blocked by OPS-004.
+ FAIL  OPS-004  A gate is sealed before it is closed — violated for gate=A14
+```
+
+What `==` and `!=` do with null does not change, so no verdict moves by itself: W164 names each rule that compares a field with `""` where a missing value passes, and you write `filled()`. It leaves out a field marked `required: true` and a rule that already handles null (compares the field with `null`, or passes it to `filled()`). It is given in a format 5 space only, since an older one can't use `filled()` until it is moved.
+
 What a rule can see depends on `applies_to`:
 
 | applies_to | Variables available |
 |---|---|
-| a type, e.g. `Supplier` | its properties as top-level names (`tier`, `status`), plus `self` |
-| a relationship, e.g. `supplies` | `supplier`, `part` (snake_case of the two type names), plus `from`, `to`; when the action takes both ends instead of creating the link, each input by name too |
+| an entity, e.g. `Supplier` | its properties as top-level names (`tier`, `status`), plus `self` |
+| a relationship, e.g. `supplies` | `supplier`, `part` (snake_case of the two entity names), plus `from`, `to`; when the action takes both ends instead of creating the link, each input by name too |
 | an action, e.g. `switch_supplier` | each action input by name (`part`, `from`, `to`) |
 
 Where a rule goes: always true of the thing → on the entity; a condition for one step → on the action; a skip is for a real exception, with its reason ([An action](#an-action)).
@@ -1290,8 +1429,8 @@ metrics:
       filter: status in ('paid', 'fulfilled')
       measure: count distinct order_id
     grain: day
-    basis: transactional            # transactional | attributed | modelled | experimental (optional)
-    owner: growth@lumenhome
+    basis: transactional            # one of the basis words below (optional)
+    owner: Growth team
     caveats: Platform conversions are attributed, not the same thing; compare, never add.
   - metric: paid_performance
     variants:                       # one definition per condition
@@ -1301,7 +1440,7 @@ metrics:
 
 A metric is a named number with its definition, where it comes from and who owns it, so every agent computes it the same way tomorrow. A **function** in the same folder is an operation an agent can run: typed inputs and outputs plus `runs: {kind: mcp, server, tool, args}` (or `http` with a `url`, or `manual`). The ontology never runs it; the agent reads the contract and calls the tool with its own login. `examples/ecommerce/logic/forecast.yaml` points `forecast_success` at the budget optimiser of the marketing-measurement MCP the example declares as a source. `success` is the same name in every space: a store counts purchases, a SaaS product counts trials, a B2B company counts qualified opportunities. `summary` lists metrics, `describe` gives the full recipe, and the Logic step of the page shows them. Derived fields and functions follow in the same folder.
 
-`basis:` says what kind of number a metric is: `transactional` (counted from the business's own records), `attributed` (credit a platform or rule assigns to a channel), `modelled` (an estimate from a model) or `experimental` (read from a controlled test); format 4 adds `self_reported` (what buyers say), `contracted` (what a contract will pay), `scheduled` (what a schedule says will happen), `allocated` (a shared amount split by a rule) and `quoted` (an amount offered or expected, not agreed: a quote, a proposal, an open deal). A variant may set its own, which wins. It is optional and nothing warns when it is absent; agents are told never to add numbers of different basis.
+`basis:` says what kind of number a metric is: `transactional` (counted from the business's own records), `attributed` (credit a platform or rule assigns to a channel), `modelled` (an estimate from a model) or `experimental` (read from a controlled test); format 4 adds `self_reported` (what buyers say), `contracted` (what a contract will pay), `scheduled` (what a schedule says will happen), `allocated` (a shared amount split by a rule) and `quoted` (an amount offered or expected, not agreed: a quote, a proposal, an open deal); format 5 adds `planned` (a budget, a target or a forecast a person set, which used to be filed as `modelled`) and `calculated` (counted figures multiplied by an assumed factor, such as emissions from distances). The list is closed: another word is an error. A variant may set its own, which wins. It is optional and nothing warns when it is absent; agents are told never to add numbers of different basis.
 
 **How the number is made, as structure** (format 4). Which timestamp, zone, window and model decide a number used to live in `caveats`, where nothing checked it:
 
@@ -1335,7 +1474,7 @@ metrics:
 ```
 
 - **Before:** "Decided: client finance lead, 20 Nov, see the thread" sat in a caveat (600 characters, one per metric, gone when someone rewrote it) or in a YAML comment the page dropped. **After:** each decision is its own entry, kept through every rewrite, returned by `describe`, listed by `list(kind="decision")` and the SQL `decisions` table, and shown on the metric's and the guardrail's pages with its link.
-- `source.kind` is gmail, slack, call, document, contract, meeting or url. A claim saved with `learn_run` points at the step of the run that showed it: `source: { kind: run, ref: "weekly newsletter, 5 Dec#14" }`. `run` is not in format 4's list of kinds, so it is kept as written with W139 until format 5 adds it (the warning says this is expected, and nothing needs fixing); the step's own text stays beside the proposal on the computer where it was reviewed, never in a file. Lorefile shows the `link` and never fetches it, and keeps only our own words: a `statement` that looks copied from a message (a mail header, an email address, a quote line, a long quotation) is refused (W139 when written by hand).
+- `source.kind` is gmail, slack, call, document, contract, meeting, url or, in format 5, run. A claim saved with `learn_run` points at the step of the run that showed it: `source: { kind: run, ref: "weekly newsletter, 5 Dec#14" }`. A format 4 space read by 1.0 still gets W139 for `run`, worded as expected (nothing needs fixing); a format 5 space gets nothing. The step's own text stays beside the proposal on the computer where it was reviewed, never in a file. Lorefile shows the `link` and never fetches it, and keeps only our own words: a `statement` that looks copied from a message (a mail header, an email address, a quote line, a long quotation) is refused (W139 when written by hand).
 - `status: open` is a question asked and not settled; `status: conflict` is two sources that disagree (`source:` then lists both). Both show on the review board under "To settle", and `list(kind="decision", status="open")` returns both.
 - An approved exception to a rule for **one row** is a waiver: `waivers: [{ rule: OR-001, row: O-7, by: Founder, at: 2026-11-21, reason: "A launch-partner rate agreed once." }]` on the entity (every action) or on an action (that action only). The check passes that row and says who approved it; every other row still blocks. A skip, which turns a rule off for every row an action takes, may say `by`, `at` and `source` too.
 - Agents record decisions with any `propose_patch` op (each takes `decided`), and four ops make one op per kind of decision: `add_variant` (a variant on an existing metric), `set_filter` (an existing metric's filter), `set_row` (one inline row, such as a settings value) and `add_decision` (a decision on something that already says it). A person adding a decision keeps a checked grade: it changes no number.
@@ -1350,9 +1489,13 @@ trust:
     blended_roas: { grade: proposed, by: "agent via MCP", at: "2026-11-24", of: "9d02b7c15a11" }
   bindings:
     Order: { grade: accepted, by: "person via page", at: "2026-11-26", of: "77b0e1aa0c3d" }
+  actions:
+    cancel_order: { grade: accepted, by: "Priya via page", at: "2026-12-03", of: "fd4a34016e15" }
+  sources:
+    shop_bigquery: { grade: checked, by: "Sam via page", at: "2026-12-03", of: "a7c5a8d539a6", against: "shop_bigquery", note: "Compared the order count with Shopify's", accepted_by: "Priya via page", accepted_at: "2026-12-01" }
 ```
 
-One line per graded thing, under `metrics`, `bindings` (by entity name), `terms` and `guardrails`. `of` is a fingerprint of the definition as compiled (comments, spacing and key order do not count; a binding's covers the entity's name, key and `source:` block). A metric's and a binding's also cover the definition of each source they read, without its description, so pointing `shop_bigquery` at another project or dataset stops the grade of everything that reads it; a word written twice is graded as one thing, every meaning counted. A definition edited behind the grade's back stops counting. The save gate writes it in the same commit as the facts: an agent's save is `proposed`, a person's edit or Accept is `accepted`, a person changing only the words of a checked metric (description, caveats, owner, tags) keeps it checked, and changing the recipe makes it accepted again. Agents cannot write the file (`propose_change` refuses it, edits on or off), and a `grade:` key typed into a fact file is an unknown key. Undo puts the file back with the facts. A copy of a space leaves it behind; imports start ungraded unless `--keep-grades`. `summary` gains one Trust line and marks proposed (UNVERIFIED) and checked lines; `describe` returns `trust` with a ready sentence (`say`); `where_is` returns the binding's `trust`; `validate` keeps its verdicts and adds an `unverified` list, and `grade` on each rule result once the space has a `trust.yaml`. It grades definitions, never answers; it is as tamper-proof as the repository's review.
+One line per graded thing, under `metrics`, `bindings` (by entity name), `terms` and `guardrails`, and, in format 5, `entities`, `links` (`From.name`), `actions`, `functions` and `sources`. Accept works on each kind: `lorefile trust accept cancel_order --by Priya` (`--kind entity` grades an entity itself rather than its data binding), and a change to the action afterwards gives W113 like any other. A field is graded with its entity, and a source's grade covers its settings. When a check replaces an accepted grade, `accepted_by` and `accepted_at` keep who accepted it. A check's `unverified` names an action an agent proposed and no person has accepted. **Vouch for all**, `trust accept --all` and Accept this area still grade the first four kinds only; the five new ones are accepted one at a time. `of` is a fingerprint of the definition as compiled (comments, spacing and key order do not count; a binding's covers the entity's name, key and `source:` block). A metric's and a binding's also cover the definition of each source they read, without its description, so pointing `shop_bigquery` at another project or dataset stops the grade of everything that reads it; a word written twice is graded as one thing, every meaning counted. A definition edited behind the grade's back stops counting. The save gate writes it in the same commit as the facts: an agent's save is `proposed`, a person's edit or Accept is `accepted`, a person changing only the words of a checked metric (description, caveats, owner, tags) keeps it checked, and changing the recipe makes it accepted again. Agents cannot write the file (`propose_change` refuses it, edits on or off), and a `grade:` key typed into a fact file is an unknown key. Undo puts the file back with the facts. A copy of a space leaves it behind; imports start ungraded unless `--keep-grades`. `summary` gains one Trust line and marks proposed (UNVERIFIED) and checked lines; `describe` returns `trust` with a ready sentence (`say`); `where_is` returns the binding's `trust`; `validate` keeps its verdicts and adds an `unverified` list, and `grade` on each rule result once the space has a `trust.yaml`. It grades definitions, never answers; it is as tamper-proof as the repository's review.
 
 ### An action
 
@@ -1364,8 +1507,29 @@ effects:
   - remove: { relationship: supplies, from: from, to: part }
   - create: { relationship: supplies, from: to, to: part }
 checks: [SC-041, SC-042]
-requires_approval_from: Procurement Lead
+approvals:
+  - by: Procurement Lead
 ```
+
+**Who approves** (format 5). `approvals:` is a list of entries, each `{ when, by }`: `by` is a name, a list of names, or `nobody`, and `when` is a rule over the action's inputs; an entry with no `when` covers everything else. Format 4's one line, `requires_approval_from: Procurement Lead`, is one entry with no `when`, and `lorefile migrate` writes it so, word for word. A check answers with the whole list in words, in `requires_approval_from` (MCP `validate`, the page's Try it) and on the CLI's `approval:` line. It does not yet work out which entry applies to the inputs it was given: the agent reads the conditions.
+
+```yaml
+action: refund_order
+description: Give a customer money back on an order.
+inputs: { order: Order, amount: number }
+approvals:
+  - when: amount <= 500
+    by: Store manager
+  - by: Owner                 # no `when`: every other refund
+```
+
+```
+$ lorefile check refund_order order=O-2 amount=900 --dir spaces/shop
+✓ refund_order may proceed: all 0 rules hold.
+approval: Store manager when amount <= 500; Owner otherwise
+```
+
+One entry with no `when` answers its `by` exactly as written, so a moved action answers as it did in format 4, and `by: nobody` alone is no approval at all. People counts each name in `by` ("approves 14 actions"). Who may call an action (`may_be_called_by`, on an action or a function) and private definitions (`private: true`) are keys format 5 reads and keeps, but 1.0's checks don't honour either yet: they arrive in a later 1.x release.
 
 **Every rule on what an action takes runs by itself.** `check` (the CLI, MCP `validate`, the page's Try it) runs:
 
@@ -1427,10 +1591,97 @@ skips:
 
 Each rule in the answer says why it ran (`because`: "`order` is an Order", "it is on the action", "listed in `checks`"). In a space written before format 3, a rule Lorefile 0.2.0 did not run there (not on the action, not listed, not a kind's) also says so with what to do (`upgrade`: "runs since 0.3.0 because `order` is an Order: move it onto the action or add a skip"), on the page's Try it, over MCP and on the CLI.
 
-The answer says so ("skipped OR-002: This is how an order without a customer gets one."), and so do the action's page, the guardrail's Checked by, and MCP `describe`. A skip with no reason is an error (E028) and skips nothing; one naming a rule the check would not run anyway, or no rule, or one `checks` also lists (it still runs), is a warning (W128). A person adds or takes back a skip on the action's page (Skip…, Run it again), an agent with `propose_patch` (`add_skip {action, id, reason}`, `remove_skip {action, id}`), and a sheet in the actions sheet's `skips` column. An agent's skip always waits for a person, even on an `--allow-edit` server: `add_skip`, `remove_skip` and any agent change that alters an action's `skips:` (through `propose_change` or a batch) are queued, because a skip switches a guardrail off for that action. A space that uses `skips:` says `format: 3`. A guardrail no action's check runs at all gets W127, and the Guardrails screen's Coverage lists it.
+The answer says so ("skipped OR-002: This is how an order without a customer gets one."), and so do the action's page, the guardrail's Checked by, and MCP `describe`. A skip with no reason is an error (E028) and skips nothing; one naming a rule the check would not run anyway, or no rule, or one `checks` also lists (it still runs), is a warning (W128). A person adds or takes back a skip on the action's page (Skip…, Run it again), an agent with `propose_patch` (`add_skip {action, id, reason}`, `remove_skip {action, id}`), and a sheet in the actions sheet's `skips` column. An agent's skip always waits for a person, even on an `--allow-edit` server: `add_skip`, `remove_skip` and any agent change that alters an action's `skips:` (through `propose_change` or a batch) are queued, because a skip switches a guardrail off for that action. `skips:` arrived in format 3. A guardrail no action's check runs at all gets W127, and the Guardrails screen's Coverage lists it.
 
 - **A link name two entities declare** (`offloaded_from` on PassengerOffload and on CargoOffload) is the one whose start the effect's `from` input is, so each area's action reads its own link and adding a folder never changes how another's action reads. When the inputs can't tell (they fit neither, or both), `validate` names both entities (W107): write the one you mean, `PassengerOffload.offloaded_from`, in the effect. A guardrail's `applies_to` written with the bare name can't tell either (W125); `check` still finds it through the link the action makes.
 - **A kind's guardrail** (AnnualLeave's, on an action that takes any Absence), found by itself or listed in `checks`, applies only to an input row of that kind: for a row of another kind it is skipped, and the answer's notes say why, never "could not evaluate". If none of the action's inputs can ever hold that kind's rows, `validate` warns (W126).
+
+### Retired definitions
+
+Over the years of a frozen format, definitions get replaced. Deleting one breaks every space, report and agent that names it; `retired:` keeps it, says since when and what to use instead (format 5):
+
+```yaml
+# logic/measurement.yaml
+metrics:
+  - metric: gross_spend
+    description: What we paid suppliers, before credit notes.
+    source: { connection: erp_files, table: invoices, measure: sum(amount) }
+    owner: Finance team
+    retired:
+      since: 2026-11-03
+      use: net_spend
+      reason: Gross counted invoices that were later credited.
+```
+
+```
+$ lorefile describe gross_spend --dir spaces/acme
+RETIRED on 3 Nov 2026. Use net_spend.
+Why: Gross counted invoices that were later credited.
+(the old definition follows, for reading old reports)
+
+# gross_spend (metric)
+…
+```
+
+- **Where.** On an entity, a field, a link, a metric, a word, an action, a function or a source; `use` and `reason` are optional. Never on a guardrail: a rule runs or it doesn't, and a skip with its reason is how one action leaves a rule out.
+- **It never changes a verdict.** A check of a retired action answers as before, with a note: `note: retired on 3 Nov; use switch_supplier`.
+- **Where it shows.** `summary` counts retired definitions without showing them ("3 retired, not shown: `describe` says what replaced each."), `search` and `list` put them last, marked "(retired, use net_spend)", and the page greys them, with the successor as a link.
+- **W163** names what doesn't add up: a `use:` that names nothing or something retired, or a definition not retired that still points at a retired one (`word vendor means Vendor, which was retired on 3 Nov 2026: point it at Supplier.`).
+- **Agents** propose it with `propose_patch` op `set_retired {kind, name, since, use, why}` (`why` is written as `reason:`; an empty `since` brings the definition back). A shipped pack never removes a definition in 1.x: it retires it.
+
+### Extra: values no check reads
+
+Some things about a definition matter to people and to other tools, and to no check: an icon, the table's name in the ERP, a team's own code. `extra:` holds them (format 5):
+
+```yaml
+entity: Gate
+description: "A door from the depot to the yard: one row per gate."
+properties:
+  gate_code: { type: string, key: true, description: "The gate's code, e.g. A12" }
+extra:
+  icon: door
+  erp_table: ZGATE
+```
+
+- **Plain values only**: text, a number, true or false, or a list of them, up to 20 keys and 2,000 characters on one definition. A map, a 21st key or more text is E038. It is not a place for rows, documents or anything secret.
+- **No check reads it.** Nothing under it changes a verdict, a mask, a grade or what a check runs, and the rule language can't reach it. A key spelled like a real key of its definition gets W155, so a rule never hides there: "`extra.severity` on guardrail OPS-004 is not read by any check. If you meant the guardrail's severity, write `severity:` beside `rule:`."
+- **Kept and shown.** Every edit keeps it; `describe` returns it as `extra`; both exports carry it; `summary`, `search` and `list` never show or search it. The page shows it on a definition's About tab under "Extra · not read by any check", and may read a few names for display (first: `icon`), which are experimental.
+- **Where.** On the space (`ontology.yaml`), an area and a sub-area, an entity, a field (in its long form), a link, a field set, a guardrail, an action, a metric and a variant, a function, a source, a word and a decision.
+- **Agents and sheets.** `propose_patch` op `set_extra {kind, name, key, value}` (an empty value takes the key out); a sheets column named `extra.<key>` reads into that row's `extra:`.
+
+### Previews
+
+A preview is how a 1.x release tries out a new key without changing the format: a space turns it on by name, and may turn it off again. **1.0 ships none**, and [`stability/previews.txt`](stability/previews.txt) lists the ones a release has.
+
+```
+$ lorefile preview list
+Lorefile 1.0.0 has no previews. A preview is a feature being tried out; when one ships, `lorefile preview on <name>` turns it on for a space.
+This space turns on: nothing
+```
+
+- **Turning one on.** `lorefile preview on <name>` writes it into `preview:` in `ontology.yaml` (a list of names, each with an optional revision, `<name>@2`; none means `@1`), and `lorefile preview off <name>` takes it out. Settings › Previews has an On/Off switch for each. Only a person turns one on: an agent may propose it (`propose_patch` op `set_preview {name, on}`), which always waits for a person.
+- **What it costs.** A copy of Lorefile that doesn't have a preview the space turns on (an unknown name, a newer revision, or one it replaced or withdrew) refuses the whole space in one sentence (E036); it never guesses. W153 says a preview is on (it may change or be withdrawn before 2.0); W154 says one is on and nothing uses it. Shipped packs never use one.
+- **Its keys.** A preview's keys are real, strict keys: in a file, one is an error unless the space names the preview (E037), and a space built on a base that uses one must name it too. A check answer that read one lists the preview in `previews`. `lorefile migrate --preview <name>` moves a space from one revision of a preview to the next.
+
+### Announced changes
+
+An unchanged space, asked the same check with the same rows, gives the same verdict in every 1.x release. A fix that has to break this is announced in the CHANGELOG under "Checks whose answer changes" and in [`stability/verdict-changes.toml`](stability/verdict-changes.toml), and `lorefile validate` names each place in your space it changes (W156) until you say you have seen it.
+
+1.0 announces one: in a format 5 space, a pipe or a backslash inside a part of a composite key is written with a backslash before it (`a\|b`, `a\\b`), wherever a row key is written: a waiver's `row`, a key passed to a check. W156 names each composite-key entity and each waiver whose keys in the files read differently. A format 4 space read by 1.0 keeps its verdicts; the change applies once the space is format 5 on disk.
+
+Say you have seen them in one of three ways, each of which writes `checked_with:` in `ontology.yaml`, and W156 then names only changes announced after that version:
+
+- `lorefile validate --seen` ("checked_with: 1.0.0 written to ontology.yaml; W156 now names only changes after it");
+- the page's **Seen, stop asking** button, under Needs you and above the diagnostics;
+- `lorefile migrate`, which sets it to the version that ran the move.
+
+```yaml
+# ontology.yaml
+format: 5
+checked_with: 1.0.0
+```
+
+`checked_with:` changes which warnings show, never a verdict. A space without it has seen nothing.
 
 ## Data sources: the DuckDB door
 
@@ -1478,9 +1729,9 @@ kind: mcp
 server: meta-ads         # the server name as the agent has it configured
 ```
 
-A type binds to a source with `source: { connection, table, key, columns }`. `columns` maps property names to column names when they differ; the view renames them so rules and SQL see property names. Relationships bind edge tables the same way with `from_key` / `to_key`.
+An entity binds to a source with `source: { connection, table, key, columns }`. `columns` maps property names to column names when they differ; the view renames them so rules and SQL see property names. Relationships bind edge tables the same way with `from_key` / `to_key`.
 
-A type on an `mcp` source binds with `tool` and an optional `params` map instead of a table:
+An entity on an `mcp` source binds with `tool` and an optional `params` map instead of a table:
 
 ```yaml
 source:
@@ -1489,7 +1740,7 @@ source:
   params: { account_id: "act_<Account.account_id>", limit: 100 }
 ```
 
-`where_is("Campaign")` then answers `readable_here: false` with `server`, `tool`, `params` and a `hint` that spells out the call: "Call tool `get_campaigns` on the `meta-ads` MCP server with params {…}". The agent fetches the row there and passes it inline to `validate`. The validator requires `server` on every `kind: mcp` source (E011) and a `tool` on every type bound to one (E012). This is how the [packs](#packs) work.
+`where_is("Campaign")` then answers `readable_here: false` with `server`, `tool`, `params` and a `hint` that spells out the call: "Call tool `get_campaigns` on the `meta-ads` MCP server with params {…}". The agent fetches the row there and passes it inline to `validate`. The validator requires `server` on every `kind: mcp` source (E011) and a `tool` on every entity bound to one (E012). This is how the [packs](#packs) work.
 
 **What SQL sees.** `query` runs DuckDB SQL over:
 
@@ -1521,15 +1772,15 @@ DuckDB is **fenced**, always: once a space's views are built, the catalog may to
 - **Home** is the landing page: the space's entities as tiles on an isometric plane, the sources they read underneath and the agents that wrote here above, with a traffic light on anything that needs a person: ✗ wrong (agents may get wrong answers), ! look at it, ✓ a person stands behind it, and no badge when there is nothing to fix and nobody has graded it. Each tile carries a glyph guessed from the entity's name, its metric, guardrail and action counts, and "no data yet" when nothing is bound. Click a tile for its card (the reasons in words, its source and metrics with their grades, an owner or a description to fill in right there); Enter or double-click opens its page. Waiting proposals are drawn as dashed ghosts with the agent's monogram. Over 60 entities, the fit view shows each area's most important entities and a "+N more" tile, zooming out shows areas, and zooming in shows everything in view. Over 150 entities it opens on the areas themselves: an area with sub-areas is one tile ("Baggage · 60 entities · 8 sub-areas"), lines between areas are bundled into one each, entities appear as you zoom in, and a corner map shows where you are; Find (`/`) flies to an entity, and List (`L`) is the same picture as a table. **Graph** puts one entity in the middle and draws everything it touches: links out on the right and in on the left, each in its own row with its name and cardinality in words ("many quotes → one opportunity"), so no two labels overlap; its metrics, functions, guardrails and actions above; its source, parent and kinds below. Clicking a neighbour moves the centre (and the address, so Back and Forward work); more than 12 neighbours are grouped by link name, and around a hub by area; **+ one more step** (`E`) adds the neighbours' neighbours. On a phone, and for screen readers, the same content is rows. Neither ever shows a row value or a metric's value.
 - **Panels fold**: the menu to a rail of icons (`[`), the right panel to a strip that names what is selected (`]`), and the list column on Entities, Files and Actions. The page keeps the choice in this browser; until then the menu folds below 1100 px. The header stays on one line: counts, then the meter, then Reload and Summary.md (into a "⋯" menu) give way as the window narrows.
 
-- **Build**, seven steps with live status: **Sources** (where the rows live), **Entities** (each type with a plain-English description, its fields, links, guardrails, data and YAML), **Links** (a relationship builder and one sentence per link), **Logic** (metrics: what counts and where the number comes from, each with its own page; functions: what can be run and which tool does it), **Words** (every also-called word and the entity it means, with its grade), **Guardrails** (rules grouped by what they apply to, a builder that writes the expression for you, and the expression itself one click away), **Actions** (what agents may do, with a try-it form that runs the same `validate` an agent runs).
+- **Build**, seven steps with live status: **Sources** (where the rows live), **Entities** (each entity with a plain-English description, its fields, links, guardrails, data and YAML), **Links** (a relationship builder and one sentence per link), **Logic** (metrics: what counts and where the number comes from, each with its own page; functions: what can be run and which tool does it), **Words** (every also-called word and the entity it means, with its grade), **Guardrails** (rules grouped by what they apply to, a builder that writes the expression for you, and the expression itself one click away), **Actions** (what agents may do, with a try-it form that runs the same `validate` an agent runs).
 - **Use**: **Agents** (the MCP tools, connect commands, an inbox of changes agents proposed, and an activity log), **Data & SQL** (DuckDB over the ontology and every readable source).
-- One vocabulary, three places: an **entity** on the page is a `type:` block in YAML and a type to the MCP tools (`describe`, `neighbors`). The page uses the plain word; the files and the tools keep the short one.
+- One vocabulary, three places: an **entity** on the page is an `entity:` block in YAML (format 4 wrote `type:`), and a type to some MCP tools and ops (`where_is(type=…)`, `add_type`), whose names are stable from 1.0. The page and the files use the plain word.
 - **Use**: **How to use it** (the questions an agent can now answer about this space, which tool answers each, and a Try-it button that runs it), **Agents**, **People** (who owns and decides what), **History** (every change, Show and Undo), **Data & SQL**, **Files** (every YAML file, with a note on what each folder is for) and **Settings** (history and sharing: Share to any git address, Push, Pull, and how many drafts and proposals wait to join `main`; your name, typed and not checked; what this server runs with; how agents connect over stdio or HTTP; Sign out; Export for other tools: Apache Ossie, and OWL, SKOS and SHACL as Turtle or JSON-LD).
 - A readiness meter in the header rises as fields get words, links get sentences and entities get tables.
 
 ### Editing from the page
 
-Start the server with `--allow-edit` and every description box, link sentence, builder and "Edit YAML" button writes a file. Each change is a small operation (`POST /api/patch`: describe a field, describe a link, add a link, add a guardrail, create a thing, bind a table) that becomes the full new text of one YAML file and goes through the same compiler check as any other write: errors refuse the save and are shown, warnings are allowed. Guardrails are appended as text, so their file keeps its comments; type files are rewritten through the YAML library, which keeps key order but drops comments in that one file. Each accepted change is committed when the space's history is its own (its repository is the space folder or the folder of spaces, which is how a new space starts); there, a person's edits from the page go to their draft branch until they press Publish, so agents never read half-finished work (§11). A space nested inside another project's repository stays uncommitted for `git diff` unless the server runs with `--commit-edits`. `--no-commit-edits` never commits.
+Start the server with `--allow-edit` and every description box, link sentence, builder and "Edit YAML" button writes a file. Each change is a small operation (`POST /api/patch`: describe a field, describe a link, add a link, add a guardrail, create a thing, bind a table) that becomes the full new text of one YAML file and goes through the same compiler check as any other write: errors refuse the save and are shown, warnings are allowed. Guardrails are appended as text, so their file keeps its comments; entity files are rewritten through the YAML library, which keeps key order but drops comments in that one file. Each accepted change is committed when the space's history is its own (its repository is the space folder or the folder of spaces, which is how a new space starts); there, a person's edits from the page go to their draft branch until they press Publish, so agents never read half-finished work (§11). A space nested inside another project's repository stays uncommitted for `git diff` unless the server runs with `--commit-edits`. `--no-commit-edits` never commits.
 
 Without `--allow-edit` the page is read-only and says so. The login is one shared token, not accounts: on anything reachable from the internet, put HTTPS in front and think about who holds the token before turning edits on ([PRODUCTION.md](PRODUCTION.md)).
 
@@ -1552,7 +1803,7 @@ lorefile describe Campaign --dir ./spaces --space brand-two
 ```yaml
 # spaces/acme/ontology.yaml: the whole client space
 name: acme
-format: 4
+format: 5
 uses:
   - { pack: shopify }
   - { pack: meta-ads, prefix: Meta }       # MetaCampaign, meta_pause_campaign, "Meta ROAS"
@@ -1564,13 +1815,13 @@ params:                                    # declared by client-base, filled her
 ```
 
 - **Before:** three packs in one space were nine errors (two `Campaign`s, two `pause_campaign`s, two "ROAS"es), so a client space was a copy with things renamed by hand, and every pack update meant rebuilding each client. **After:** nothing is copied; the used files are read where they are each time the space loads. A `prefix:` renames all of a base's names and every reference to them inside it.
-- `{{name}}` takes a param's value in every file (a binding's table `"{{dataset}}.orders"`, a filter, a rule). A variant whose `when` reads only params (`connector_tool == "airbyte"`) and is false here is left out, and `describe` says so. A param nobody filled, or a value the base doesn't allow, is W148.
+- `{{name}}` takes a param's value in every file (a binding's table `"{{dataset}}.orders"`, a filter, a rule). A variant whose `when` reads only params (`connector_tool == "airbyte"`) and is false here is left out, and `describe` says so. A param nobody filled, or a value the base doesn't allow, is W148. A param's declaration takes `description`, `values`, `default` or `value`; another key (`vlaues:`) is refused in format 5 (E001), and only warned about in a format 4 space (W165).
 - A definition the space writes under a used name overrides it, and `validate` says so (W147) with the base version's fingerprint. Recorded on purpose in `ontology.yaml`, `overrides: [{ kind: metric, name: revenue, base: 1a2b3c4d5e6f }]`, it is said no more, until the base's definition changes underneath: then W151 says so, with the new fingerprint to record once the space's is brought up to date.
 - `lorefile new acme --from client-base --param connector_tool=fivetran --param dataset=acme_shop` makes the client space in one command (`--from pack:shopify` builds on a pack; `lorefile new me --from pack:personal --param owner=Sam` builds one person's space on the personal pack, though copying `@personal` is the better start when agents should add your rows).
 
 The examples and packs ship inside the binary and are listed as read-only spaces whose ids start with `@` (`@ecommerce`, `@supply-chain-parquet`, `@meta-ads`), so you can open one to see how it is done and copy it. They are written out under `<dir>/.lorefile/examples/` at start (that folder hides itself from git); `--no-examples` leaves them out.
 
-**Large examples, on request.** The list of large examples is compiled into the binary from [`examples.lock`](examples.lock): each one's name, counts, address and SHA-256. **None are published yet**: the examples repository (`lorefile/examples`) does not exist yet and the list is empty, so today `lorefile examples` lists only the built-in ones and ends with "No large examples to download for Lorefile 0.2.0 yet.", and `lorefile examples add airport` answers "no example called airport". What follows is how it works once one is. `lorefile examples add <name>` runs `curl` with fixed arguments (`--fail`, https only, a 60-second limit, a size cap, no config file, no shell) to fetch that one file into `~/.cache/lorefile/<version>/examples/` (`$XDG_CACHE_HOME` if set), checks its SHA-256, and unpacks it into `<dir>/.lorefile/examples/<name>/` as the read-only `@<name>`; one download serves every spaces folder. The New space screen lists the same examples, each with a Download button until it is here; the page sends only the name, never an address. A file that does not match the list is deleted and nothing is written. Unpacking writes only folders and plain files inside the example's own folder: an absolute path, `..`, a symlink, a hard link or a device refuses the whole file; the number of files (20,000) and the size (256 MB) are capped; nothing in it is made executable or run; it unpacks into a new folder that is renamed into place only when it loads, never over an existing folder. `LOREFILE_DOWNLOAD_URL` points at a mirror holding the same files (https, or plain http on 127.0.0.1 only); the checksum still decides.
+**Large examples, on request.** The list of large examples is compiled into the binary from [`examples.lock`](examples.lock): each one's name, counts, address and SHA-256. **None are published yet**: the examples repository (`lorefile/examples`) does not exist yet and the list is empty, so today `lorefile examples` lists only the built-in ones and ends with "No large examples to download for Lorefile 1.0.0 yet.", and `lorefile examples add airport` answers "no example called airport". What follows is how it works once one is. `lorefile examples add <name>` runs `curl` with fixed arguments (`--fail`, https only, a 60-second limit, a size cap, no config file, no shell) to fetch that one file into `~/.cache/lorefile/<version>/examples/` (`$XDG_CACHE_HOME` if set), checks its SHA-256, and unpacks it into `<dir>/.lorefile/examples/<name>/` as the read-only `@<name>`; one download serves every spaces folder. The New space screen lists the same examples, each with a Download button until it is here; the page sends only the name, never an address. A file that does not match the list is deleted and nothing is written. Unpacking writes only folders and plain files inside the example's own folder: an absolute path, `..`, a symlink, a hard link or a device refuses the whole file; the number of files (20,000) and the size (256 MB) are capped; nothing in it is made executable or run; it unpacks into a new folder that is renamed into place only when it loads, never over an existing folder. `LOREFILE_DOWNLOAD_URL` points at a mirror holding the same files (https, or plain http on 127.0.0.1 only); the checksum still decides.
 
 ```bash
 lorefile examples                                  # built in, added here, available to download
@@ -1587,42 +1838,50 @@ Over MCP, agents name the space in each call. With exactly one space of yours it
 ## CLI
 
 ```
-lorefile validate [--layout] [--all] [--rows] [--area A] [--path P]   compile and report errors / warnings (exit 1 on
-                               errors); --layout adds the large-space layout warnings (W124); --all prints every line
+lorefile validate [--layout] [--all] [--rows] [--area A] [--path P] [--seen]   compile and report errors / warnings (exit 1
+                               on errors); --layout adds the large-space layout warnings (W124); --all prints every line
                                of a grouped flood; --rows runs every guardrail's `sql:` over the rows read here (W143);
                                --area and --path show only what is about one area (its sub-areas too) or in files under
-                               one path, and exit 1 only on an error there
+                               one path, and exit 1 only on an error there; --seen says you have read every announced
+                               change to what a check answers, up to this version: it writes `checked_with:` (W156)
+lorefile migrate [--dry-run [--all]] [--leave-waiting] [--to N] [--preview NAME]   move a space (each space of a folder,
+                               a base first) to format 5 as one commit; --dry-run lists every change and writes nothing,
+                               --all lists every file; --to 4 --dry-run reports what format 4 can't hold
+lorefile preview [list | on <name> | off <name>]   the previews this copy has (none in 1.0), and turning one on or off
 lorefile new <name> --from <space> [--param k=v]   make a space built on another (`uses:`), its params filled
 lorefile summary               the Markdown agents load into context; --task "refund an order" and --max-words 500
                                (100 or more) give what bears on one task within that many words (experimental, 0.3.6)
-lorefile describe <name>       type / relationship / action / rule / source
-lorefile search <words>
+lorefile describe <name>       entity / relationship / action / rule / source / metric / function / area
+lorefile search <words> [--limit N]
 lorefile neighbors <type> --depth 2
 lorefile path <from> <to>
 lorefile rules <name>
 lorefile where <type>
-lorefile instances <type|relationship>
+lorefile instances <type|relationship> [--limit N]
 lorefile check <action> k=v …  exit 2 when blocked, 3 when it could not be checked; --kind input=Entity says which
                                entity an either-or input is, --metric name=value a metric's value a rule reads
 lorefile query "<sql>"         one read-only SELECT/WITH via DuckDB (--limit, max 500; `-` reads stdin)
 lorefile tables                what SQL can see: ontology tables, data views, bindings not attached
-lorefile mcp [--allow-edit] [--no-history]    MCP server on stdio; --allow-edit lets propose_patch and propose_change write
-lorefile serve --port 7070 [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--token T --agent-token A | --no-auth]
+lorefile mcp [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits]   MCP server on stdio; --allow-edit lets
+                               propose_patch and propose_change write
+lorefile serve --port 7070 [--host H] [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--token T --agent-token A | --no-auth [--i-know]]
                [--allow-host NAME] [--no-oauth] [--public-url URL] [--oauth-redirect URL]
                                web page and JSON API behind the login token, MCP over HTTP at /mcp behind the agent token;
                                OAuth for ChatGPT's and Claude's connectors on any HTTPS address
 lorefile init [path]           starter ontology, with its own git history when it is not inside a repository
 lorefile                       on a terminal in a folder with no space: one question (blank, starter or an example), then the page
-lorefile examples [add <name>|<file.tar.gz> [--copy-to F] | remove <name>]   the examples; large ones are fetched only by name, checked against the SHA-256 built in
-lorefile trust                 every metric, data binding, word and guardrail, grouped by grade
-lorefile trust accept <name> [--all] [--by NAME]                   a person stands behind it (--all: every ungraded one)
+lorefile examples [list | add <name>|<file.tar.gz> [--copy-to F] | remove <name>]   the examples; large ones are fetched only by name, checked against the SHA-256 built in
+lorefile trust [list]          every graded kind (metric, data binding, word, guardrail, entity, link, action, function,
+                               source), grouped by grade
+lorefile trust accept <name> [--kind K] [--all] [--by NAME]        a person stands behind it (--kind when a name is used by
+                               more than one kind; --all: every ungraded metric, binding, word and guardrail)
 lorefile trust accept --area <area> --by NAME [--dry-run]          you read an area ("Baggage", "Baggage / Screening"): what is
                                proposed or ungraded there becomes accepted, in one change; --dry-run says what and writes nothing
-lorefile trust check <name> --against <source> --note "…" [--by NAME]   you ran it against real rows and it was right
+lorefile trust check <name> --against <source> --note "…" [--kind K] [--by NAME]   you ran it against real rows and it was right
 lorefile export --ossie [--out <folder>|<file>.json]          Apache Ossie: semantic model, ontology, mapping
 lorefile export --rdf [--format turtle|jsonld|ntriples|rdfxml] [--out <file>]   OWL, SKOS and SHACL
 lorefile import --from-ossie <semantic model> [--ontology F] [--mapping F] --into <folder> [--report] [--keep-grades]
-lorefile import --from-rdf <file> [--into <folder>] [--only A,B] [--depth N] [--report] [--keep-grades]
+lorefile import --from-rdf <file> [--into <folder>] [--only A,B] [--depth N] [--no-parents] [--report] [--keep-grades]
 lorefile import --template sheets [--into <folder>]            the empty sheets, one example row each (into ./sheets)
 lorefile import --from-sheets <folder>|<file.xlsx> --into <folder> [--by NAME] [--reason "…"] [--report]
 lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--kind K] [--area A] [--by NAME] [--reason "…"] [--report]
@@ -1631,25 +1890,27 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 
 `--data-dir <folder>` (any command, repeatable) lets file sources read a folder outside their space; without it they read only inside it. `--allow-host <name>` (on `serve`, repeatable) is for `--no-auth` behind a proxy or in Docker: with no login the server answers only to `localhost`, `127.0.0.1`, `[::1]`, `*.localhost` and its `--host` address, so a web page on another site cannot reach it by pointing its own name here (DNS rebinding); add the name the proxy sends. `--no-history` (on `serve` and `mcp`) leaves a space with no repository as it is; without it, a server with `--allow-edit` starts its history at start-up. `--dir` picks the folder (defaults to `./ontology`, then `.`): an ontology folder, or a folder of spaces. `--space <id>` picks a space when there are several (`@…` for a shipped example); `--no-examples` leaves the shipped ones out. `--json` switches any command to machine output.
 
+Stable until 2.0 ([STABILITY.md](STABILITY.md)): `validate`, `check`, `summary`, `describe`, `search`, `where`, `rules`, `new`, `init`, `export`, `import`, `migrate`, `mcp` and `serve`, and `--json` on `validate` and `check`. Experimental: `query`, `tables`, `instances`, `neighbors`, `path`, `trust`, `examples` and `preview`, and `summary`'s `--task` and `--max-words`. [`stability/cli.txt`](stability/cli.txt) lists every command and flag.
+
 ## Tests
 
-`cargo test` runs 681 tests (and keeps 47 slow ones for `--ignored`) in these layers: unit tests inside the modules (paths that cannot escape the folder, the save gate, the DuckDB fence, spaces, patch operations, history, IRI resolution, CEL to SHACL, grades: proposed, accepted and checked through the gate, a hand edit giving W113, Undo taking a grade back, two saves at once both landing their grade, and learning a file: names, types, the key, quoted values left out, same, changed and new, and the saved recipe run in DuckDB against the two promo-sales files), `tests/mcp_loop.rs` (the real binary over stdio: an agent lists tools, reads the summary, saves a metric with `propose_patch`, and the save is queued in words, or written and committed when edits are allowed; a file matched and learned as one proposal, recognised while it waits, replaced instead of piling up, and an example value found in no file and no commit), `tests/mcp_http.rs` (the same over HTTP with the token, and 401 without it; `server/discover` answered as method not found; every tool's `readOnlyHint`), `tests/oauth_http.rs` (OAuth through the real binary with tunnel-style headers and no network: the address rule, register, approve, token, `tools/list`, refresh, revoke, the refusals, one-space tokens that stay in their space, read-only scopes, confidential clients, concurrent refreshes, `offline_access`, a file learned over a connection and accepted on the page, no token next to a forged name, restarts and a changed login token, and plain `http://127.0.0.1` unchanged; unit tests in `src/oauth.rs` cover PKCE, return addresses, resources, the keyed login fingerprint, the store, the flood limits, code replay and the lifetimes on a fake clock), `tests/http.rs` (the server: the login, write headers, a stale proposal, read-only examples, and History, Undo, Share, Push and Pull against a bare repository, no network), `tests/review.rs` (reviewing proposals: the review answer by meaning, Accept fresh, replayed on today's files and refused in words, the fingerprint, the fixes, two Accepts at once, Not now with a why that `match_file` reports, Look again, Take it back with history off and on, a read-only server, errors not queued, `learn_file` asking first, the map, and a review link kept through sign-in; unit tests in `src/review.rs` cover the comparison, renames, removals, metric sentences and warnings), `tests/cli.rs` (every example and pack compiles with no errors and no warnings, and the documented commands answer), `tests/examples.rs` (examples on request through the real binary and a file server on this machine: added by name from a mirror, from a file with no network, a changed file and a mirror sending other bytes refused with nothing written, archives with `..` or a symlink refused even with a matching checksum, never over an existing folder, bare `lorefile` off a terminal printing the help, and the page's list and Download sending only a name; unit tests in `src/examples.rs` cover the list's rules, curl's fixed arguments, every kind of hostile archive entry and the caps), `tests/ossie.rs` (every example and pack through Ossie and back, unchanged; Ossie's own example files import) and `tests/rdf.rs` (every example and pack through Turtle and back, unchanged; JSON-LD, N-Triples and RDF/XML carry the same graph; only a rule on an action is switched off for SHACL, and each names the actions that run it; a slice of schema.org imports; a SHACL shape becomes a guardrail that `check` enforces; one IRI on two things is an error), and for grades: an agent can neither write `trust.yaml` nor overwrite an accepted binding, a reported check waits for a person's click, and grades travel in Turtle (as PROV-O) and Ossie and come back only with `--keep-grades`. For a large space: `tests/format3.rs` (sub-areas, field sets, samples, the new codes and the layout check), `tests/sheets.rs` (the template imported and checked with `--layout`, an import onto a served space as one proposal on `imports/<id>`, a 500-file `propose_bundle`, and the refusals), `tests/layers.rs` (one Layers choice gives the same names on the Overview, the Graph, the List and to MCP `list`), `tests/pages.rs` (the page's first answer, `/api/list` and the plane by area), `tests/mcp_size.rs` (no MCP answer over the ceiling, and every "Next:" followed to the end), `tests/branches.rs` (drafts, proposal and import branches, the folder always on `main`), `tests/freeze.rs` (a slow request or a hung `git` never holds up the others), `tests/checks.rs` (a link name two entities declare read through each action's inputs, a declared field with no column read as null and said (W133, a check's note), and a kind's rule in `checks` applied only to its own rows), `tests/deep_rules.rs` (a rule too long or nested too deep refused in words on every path that takes one, the server alive after), `tests/reach.rs` (every rule on an input's entity, its parents and its kinds runs without being listed; a link's rule only when the action makes the link or takes both its ends; a skip with a reason, without one (E028) and of a rule that would not run (W128); a rule no action runs (W127); `checked_by` in MCP and API `describe`; the coverage lists the same on the page and over MCP; `add_skip` and `remove_skip`; the actions sheet's `skips` column; each result's `because`, and "runs since 0.3.0" in a space before format 3), `tests/sources.rs` (sources and entity data: what a source holds, how much is reviewed, its four fields, whether its files loaded, through the API, the Sources list and MCP `describe` and `list`; `where_is`'s column map and recipe; what uses an entity and the proposals waiting on it; Query these rows only where rows are read here; the four fields through `validate`, `propose_patch`, the sheets, Ossie and RDF, with no new format; and no secret value shown anywhere, the page, the API, MCP, SQL, exports and the CLI), `tests/accept_area.rs` (Accept this area: exactly the big review's area by name and nothing outside it, a sub-area and a top area, what changed since a person graded it left and counted, the refusals, drafts and history as Vouch for all has them, Undo, and the CLI), `tests/areas_review.rs` (areas as people review them: an area's owner and reviewer through the sheets, format 3, `validate` (W131, W118), `describe`, Ossie and RDF, the ops and People's rename; the review board compared with Accept this area's preview for every area before and after accepting a sub-area, and its MCP twins `list(kind="area")`, `summary(area)` and `describe`; "In use, not reviewed" by area; approvers on People and in `list(kind="action", approver=…)`), `tests/words_search.rs` (words, metrics and search: the Words list narrowed by area, grade and entity, a metric's page (`describe`'s `counts` and `areas`) and the metric filters (area, `none`, basis, grain, owner, grade) with their choices, the jump list narrowed by kind, area, severity and grade, See all as the List's rows, and areas, sub-areas, field sets and owners as hits; each against its MCP twin, the same names), `tests/format4.rs` (Lorefile 0.3.4's format 4: a row's own key never read as its link and `via:` naming the one that is (W135, E030), a field a row leaves out read as null and said, a word for a metric followed by `describe`, the new warnings W136 to W138; decisions on every kind of definition, each kind of decision as one op, `list(kind="decision")` and the SQL `decisions` table, a rewrite that keeps them, waivers and skips that say who; `does:` naming the function, its contract in `describe`, and the inputs a `does:` can't fill refused; counts over linked rows read here or passed as a list, `today()` in the space's time zone, date arithmetic, `overlaps`, and a guardrail's `sql:` in a check and in `validate --rows`; a metric's time, `must_fix` and window as structure and an unpinned sum warned, the new basis words, derived metrics and the basis rule across them; the three packs composed into one space with prefixes and nothing copied, a client space filling its base's params, overrides and unfilled params said, and `lorefile new`; a planned source said on its bindings, a word scoped to an area, forbidden fields and a field's sensitivity; inputs that are one of several entities, optional or a value, read and checked as each says; a binding's filter, conversions and JSON paths read here and in SQL, copies in `where_is`, a parent's rows as its kinds', and a link resolved elsewhere; a rule reading a metric's value, another space's definition and whether it is accepted, overrides recorded with their base, and the time zone through Ossie and Turtle; a composite key found by every key field; personal values masked where rows are listed and left out of exports, read by checks; a rule on a field set run on each entity and include; `validate` narrowed to an area or a path), `tests/ontology_review.rs` (the 0.3.0 review's ontology fixes on the shipped examples: moving a part, an account or a parcel away from a suspended supplier, a rep who left or a suspended carrier passes, and onto one blocks; qualifying a supplier on probation no longer warns it is not approved; each one-step rule on its action; the packs' freeze on Campaign with `read_performance`'s skip; W134; a link's rule on two inputs only when their rows are linked, in its own table or by key, and "treated as linked; the link was not looked up" when nothing can tell; SP-002 and SP-003 back on `on_plan`; a word with two meanings as a row per meaning, flagged, on the page and over MCP; `describe` and `constraints_for` pointing at the rules on an entity's actions) and `tests/examples.rs`. The format guard (0.3.5, [STABILITY.md](STABILITY.md)): unit tests in `src/surface.rs` generate `stability/format-4.txt` from the structs the loader parses and fail when it differs from the checked-in list, compare each strict struct's keys with serde's own, check that every parsed struct is listed, that the keys each hand-written parser takes are its shape's, that every rule function the evaluator registers and every closed word set the code checks is listed, that the format follows the major version, that `tests/fixtures/format4-everything/` uses every line of the list, and that `stability/mcp.txt`, `cli.txt` and `codes.txt` equal the code (every code in `review.rs` and in the table below); unit tests in `src/format4.rs` keep the text check and the compiled check naming the same features; `tests/format_guard.rs` checks one function deciding the format (every fixture, example and pack gets 0.3.4's number, through Turtle and Ossie too), every save writing the number the whole space needs (a rule on a field set through `add_constraint`, a hand edit, a draft, `propose_bundle`, sheets into a space and into a new folder), the everything fixture validating and surviving Ossie and Turtle, the fields each read tool answers with (`stability/answers.txt`), the 83 pinned verdicts in `tests/fixtures/verdicts/` and their announced changes (a pin that moved, was dropped or was re-aimed since the last release needs its line), CI's format guard in a scratch repository (an edit, an edit on its own release tag, a removal), `--version`, and STABILITY.md's files; `tests/fixes_0_3_5.rs` checks the release review's fixes (a space or a base in a newer format, or with a `format:` that is no whole number, refused by every command, MCP tool, page request, save, import and `lorefile new`, and a Turtle graph that says so; every format 4 spelling asking for the number and the next save writing it; the raise never written into a line that only looks like the key; two waiting changes that each raise it both accepted; a rule that names a field whose conversion is refused answering unknown; a param's `{ default: … }` held to the base's values); `tests/format4.rs` has one test per family of rule spellings that mark format 4, and the ones that don't. For 0.3.6's agent features: `tests/summary_task.rs` (`summary` with no new argument answering as before; "refund an order" on the e-commerce example naming the action, its approver and its blocking guardrails; the word budget held on every shipped example and pack at 100, 300, 600 and 2,000 words, the header's count the real one; the 600-word default, a task that matches nothing, the refusals, and the CLI printing what the tool answers; unit tests in `src/task.rs` cover the stop list, the prefix rule, the tiers, an action never shown without its rules and the unverified marks), `tests/website_source.rs` (a website source validating clean and only a warning to a copy that doesn't know the kind; `where_is` by entity and by address, the query never echoed or logged; `instances`, `describe` and `summary`; W158 and W130; two accounts on one site; `add_site_page` and `add_site_note` always queued, and the refusals; a Turtle round trip keeping the settings; unit tests in `src/site.rs` cover the globs, the ranking and each check), `tests/learn_run.rs` (a dry run with its questions; one proposal with each decision pointing at its step and no step text in any file after Accept; a claim with no step, a blocking guardrail with no yes, a run with no person; addresses, long numbers and copied passages refused; already known; the same run queued once and a changed one replacing it; refused on a shipped example; Leave out, and a kept claim that needs a left-out one refused; `set_approval` keeping the file's comments; unit tests in `src/run.rs` cover each check), `tests/personal_pack.rs` (the pack copied and built on, its guardrails, a forbidden field, and beside `meta-ads` under a prefix) and `tests/fixes_0_3_6.rs` (the release review's fixes: an approver or a website's settings changed only by a person on every route, over stdio and HTTP; a page write refusing the agents' token; no planted secret of a website source in any answer, page endpoint or export; a space written for 0.3.5 keeping its settings; addresses, session names and grades through the tools; Leave out refusing a bad list and keeping a left-out claim out of history; a decision naming who accepted it; already known by meaning; the personal pack's invoice rule). `tests/scale.rs` holds the speed budgets at 500, 2,000 and 5,000 entities as ignored tests, on spaces `tests/support/synth.rs` generates: `cargo test --release --test scale -- --ignored --test-threads=1` ([ARCHITECTURE.md §23](ARCHITECTURE.md#23-ready-for-a-large-space)). `.github/workflows/ci.yml` runs the same on every push, then `cargo clippy -- -D warnings`. A `.mcp.json` in the repository gives any Claude Code session opened here the ontology MCP server, pointed at `spaces/`.
+`cargo test` runs 681 tests (and keeps 47 slow ones for `--ignored`) in these layers: unit tests inside the modules (paths that cannot escape the folder, the save gate, the DuckDB fence, spaces, patch operations, history, IRI resolution, CEL to SHACL, grades: proposed, accepted and checked through the gate, a hand edit giving W113, Undo taking a grade back, two saves at once both landing their grade, and learning a file: names, types, the key, quoted values left out, same, changed and new, and the saved recipe run in DuckDB against the two promo-sales files), `tests/mcp_loop.rs` (the real binary over stdio: an agent lists tools, reads the summary, saves a metric with `propose_patch`, and the save is queued in words, or written and committed when edits are allowed; a file matched and learned as one proposal, recognised while it waits, replaced instead of piling up, and an example value found in no file and no commit), `tests/mcp_http.rs` (the same over HTTP with the token, and 401 without it; `server/discover` answered as method not found; every tool's `readOnlyHint`), `tests/oauth_http.rs` (OAuth through the real binary with tunnel-style headers and no network: the address rule, register, approve, token, `tools/list`, refresh, revoke, the refusals, one-space tokens that stay in their space, read-only scopes, confidential clients, concurrent refreshes, `offline_access`, a file learned over a connection and accepted on the page, no token next to a forged name, restarts and a changed login token, and plain `http://127.0.0.1` unchanged; unit tests in `src/oauth.rs` cover PKCE, return addresses, resources, the keyed login fingerprint, the store, the flood limits, code replay and the lifetimes on a fake clock), `tests/http.rs` (the server: the login, write headers, a stale proposal, read-only examples, and History, Undo, Share, Push and Pull against a bare repository, no network), `tests/review.rs` (reviewing proposals: the review answer by meaning, Accept fresh, replayed on today's files and refused in words, the fingerprint, the fixes, two Accepts at once, Not now with a why that `match_file` reports, Look again, Take it back with history off and on, a read-only server, errors not queued, `learn_file` asking first, the map, and a review link kept through sign-in; unit tests in `src/review.rs` cover the comparison, renames, removals, metric sentences and warnings), `tests/cli.rs` (every example and pack compiles with no errors and no warnings, and the documented commands answer), `tests/examples.rs` (examples on request through the real binary and a file server on this machine: added by name from a mirror, from a file with no network, a changed file and a mirror sending other bytes refused with nothing written, archives with `..` or a symlink refused even with a matching checksum, never over an existing folder, bare `lorefile` off a terminal printing the help, and the page's list and Download sending only a name; unit tests in `src/examples.rs` cover the list's rules, curl's fixed arguments, every kind of hostile archive entry and the caps), `tests/ossie.rs` (every example and pack through Ossie and back, unchanged; Ossie's own example files import) and `tests/rdf.rs` (every example and pack through Turtle and back, unchanged; JSON-LD, N-Triples and RDF/XML carry the same graph; only a rule on an action is switched off for SHACL, and each names the actions that run it; a slice of schema.org imports; a SHACL shape becomes a guardrail that `check` enforces; one IRI on two things is an error), and for grades: an agent can neither write `trust.yaml` nor overwrite an accepted binding, a reported check waits for a person's click, and grades travel in Turtle (as PROV-O) and Ossie and come back only with `--keep-grades`. For a large space: `tests/format3.rs` (sub-areas, field sets, samples, the new codes and the layout check), `tests/sheets.rs` (the template imported and checked with `--layout`, an import onto a served space as one proposal on `imports/<id>`, a 500-file `propose_bundle`, and the refusals), `tests/layers.rs` (one Layers choice gives the same names on the Overview, the Graph, the List and to MCP `list`), `tests/pages.rs` (the page's first answer, `/api/list` and the plane by area), `tests/mcp_size.rs` (no MCP answer over the ceiling, and every "Next:" followed to the end), `tests/branches.rs` (drafts, proposal and import branches, the folder always on `main`), `tests/freeze.rs` (a slow request or a hung `git` never holds up the others), `tests/checks.rs` (a link name two entities declare read through each action's inputs, a declared field with no column read as null and said (W133, a check's note), and a kind's rule in `checks` applied only to its own rows), `tests/deep_rules.rs` (a rule too long or nested too deep refused in words on every path that takes one, the server alive after), `tests/reach.rs` (every rule on an input's entity, its parents and its kinds runs without being listed; a link's rule only when the action makes the link or takes both its ends; a skip with a reason, without one (E028) and of a rule that would not run (W128); a rule no action runs (W127); `checked_by` in MCP and API `describe`; the coverage lists the same on the page and over MCP; `add_skip` and `remove_skip`; the actions sheet's `skips` column; each result's `because`, and "runs since 0.3.0" in a space before format 3), `tests/sources.rs` (sources and entity data: what a source holds, how much is reviewed, its four fields, whether its files loaded, through the API, the Sources list and MCP `describe` and `list`; `where_is`'s column map and recipe; what uses an entity and the proposals waiting on it; Query these rows only where rows are read here; the four fields through `validate`, `propose_patch`, the sheets, Ossie and RDF, with no new format; and no secret value shown anywhere, the page, the API, MCP, SQL, exports and the CLI), `tests/accept_area.rs` (Accept this area: exactly the big review's area by name and nothing outside it, a sub-area and a top area, what changed since a person graded it left and counted, the refusals, drafts and history as Vouch for all has them, Undo, and the CLI), `tests/areas_review.rs` (areas as people review them: an area's owner and reviewer through the sheets, format 3, `validate` (W131, W118), `describe`, Ossie and RDF, the ops and People's rename; the review board compared with Accept this area's preview for every area before and after accepting a sub-area, and its MCP twins `list(kind="area")`, `summary(area)` and `describe`; "In use, not reviewed" by area; approvers on People and in `list(kind="action", approver=…)`), `tests/words_search.rs` (words, metrics and search: the Words list narrowed by area, grade and entity, a metric's page (`describe`'s `counts` and `areas`) and the metric filters (area, `none`, basis, grain, owner, grade) with their choices, the jump list narrowed by kind, area, severity and grade, See all as the List's rows, and areas, sub-areas, field sets and owners as hits; each against its MCP twin, the same names), `tests/format4.rs` (Lorefile 0.3.4's format 4: a row's own key never read as its link and `via:` naming the one that is (W135, E030), a field a row leaves out read as null and said, a word for a metric followed by `describe`, the new warnings W136 to W138; decisions on every kind of definition, each kind of decision as one op, `list(kind="decision")` and the SQL `decisions` table, a rewrite that keeps them, waivers and skips that say who; `does:` naming the function, its contract in `describe`, and the inputs a `does:` can't fill refused; counts over linked rows read here or passed as a list, `today()` in the space's time zone, date arithmetic, `overlaps`, and a guardrail's `sql:` in a check and in `validate --rows`; a metric's time, `must_fix` and window as structure and an unpinned sum warned, the new basis words, derived metrics and the basis rule across them; the three packs composed into one space with prefixes and nothing copied, a client space filling its base's params, overrides and unfilled params said, and `lorefile new`; a planned source said on its bindings, a word scoped to an area, forbidden fields and a field's sensitivity; inputs that are one of several entities, optional or a value, read and checked as each says; a binding's filter, conversions and JSON paths read here and in SQL, copies in `where_is`, a parent's rows as its kinds', and a link resolved elsewhere; a rule reading a metric's value, another space's definition and whether it is accepted, overrides recorded with their base, and the time zone through Ossie and Turtle; a composite key found by every key field; personal values masked where rows are listed and left out of exports, read by checks; a rule on a field set run on each entity and include; `validate` narrowed to an area or a path), `tests/ontology_review.rs` (the 0.3.0 review's ontology fixes on the shipped examples: moving a part, an account or a parcel away from a suspended supplier, a rep who left or a suspended carrier passes, and onto one blocks; qualifying a supplier on probation no longer warns it is not approved; each one-step rule on its action; the packs' freeze on Campaign with `read_performance`'s skip; W134; a link's rule on two inputs only when their rows are linked, in its own table or by key, and "treated as linked; the link was not looked up" when nothing can tell; SP-002 and SP-003 back on `on_plan`; a word with two meanings as a row per meaning, flagged, on the page and over MCP; `describe` and `constraints_for` pointing at the rules on an entity's actions) and `tests/examples.rs`. The format guard (0.3.5, [STABILITY.md](STABILITY.md)): unit tests in `src/surface.rs` generate `stability/format-4.txt` from the structs the loader parses and fail when it differs from the checked-in list, compare each strict struct's keys with serde's own, check that every parsed struct is listed, that the keys each hand-written parser takes are its shape's, that every rule function the evaluator registers and every closed word set the code checks is listed, that the format follows the major version, that `tests/fixtures/format4-everything/` uses every line of the list, and that `stability/mcp.txt`, `cli.txt` and `codes.txt` equal the code (every code in `review.rs` and in the table below); unit tests in `src/format4.rs` keep the text check and the compiled check naming the same features; `tests/format_guard.rs` checks one function deciding the format (every fixture, example and pack gets 0.3.4's number, through Turtle and Ossie too), every save writing the number the whole space needs (a rule on a field set through `add_constraint`, a hand edit, a draft, `propose_bundle`, sheets into a space and into a new folder), the everything fixture validating and surviving Ossie and Turtle, the fields each read tool answers with (`stability/answers.txt`), the 83 pinned verdicts in `tests/fixtures/verdicts/` and their announced changes (a pin that moved, was dropped or was re-aimed since the last release needs its line), CI's format guard in a scratch repository (an edit, an edit on its own release tag, a removal), `--version`, and STABILITY.md's files; `tests/fixes_0_3_5.rs` checks the release review's fixes (a space or a base in a newer format, or with a `format:` that is no whole number, refused by every command, MCP tool, page request, save, import and `lorefile new`, and a Turtle graph that says so; every format 4 spelling asking for the number and the next save writing it; the raise never written into a line that only looks like the key; two waiting changes that each raise it both accepted; a rule that names a field whose conversion is refused answering unknown; a param's `{ default: … }` held to the base's values); `tests/format4.rs` has one test per family of rule spellings that mark format 4, and the ones that don't. For 0.3.6's agent features: `tests/summary_task.rs` (`summary` with no new argument answering as before; "refund an order" on the e-commerce example naming the action, its approver and its blocking guardrails; the word budget held on every shipped example and pack at 100, 300, 600 and 2,000 words, the header's count the real one; the 600-word default, a task that matches nothing, the refusals, and the CLI printing what the tool answers; unit tests in `src/task.rs` cover the stop list, the prefix rule, the tiers, an action never shown without its rules and the unverified marks), `tests/website_source.rs` (a website source validating clean and only a warning to a copy that doesn't know the kind; `where_is` by entity and by address, the query never echoed or logged; `instances`, `describe` and `summary`; W158 and W130; two accounts on one site; `add_site_page` and `add_site_note` always queued, and the refusals; a Turtle round trip keeping the settings; unit tests in `src/site.rs` cover the globs, the ranking and each check), `tests/learn_run.rs` (a dry run with its questions; one proposal with each decision pointing at its step and no step text in any file after Accept; a claim with no step, a blocking guardrail with no yes, a run with no person; addresses, long numbers and copied passages refused; already known; the same run queued once and a changed one replacing it; refused on a shipped example; Leave out, and a kept claim that needs a left-out one refused; `set_approval` keeping the file's comments; unit tests in `src/run.rs` cover each check), `tests/personal_pack.rs` (the pack copied and built on, its guardrails, a forbidden field, and beside `meta-ads` under a prefix) and `tests/fixes_0_3_6.rs` (the release review's fixes: an approver or a website's settings changed only by a person on every route, over stdio and HTTP; a page write refusing the agents' token; no planted secret of a website source in any answer, page endpoint or export; a space written for 0.3.5 keeping its settings; addresses, session names and grades through the tools; Leave out refusing a bad list and keeping a left-out claim out of history; a decision naming who accepted it; already known by meaning; the personal pack's invoice rule). `tests/scale.rs` holds the speed budgets at 500, 2,000 and 5,000 entities as ignored tests, on spaces `tests/support/synth.rs` generates: `cargo test --release --test scale -- --ignored --test-threads=1` ([ARCHITECTURE.md §23](ARCHITECTURE.md#23-ready-for-a-large-space)). For 1.0's format 5: `tests/format5_read.rs` (an older space read in memory as format 5, warned about with W157 and never saved to; E039 and E042 in a format 5 file), `tests/migrate.rs` (the same table applied to text, comments and layout kept, a dry run that writes nothing, one commit, grades kept, refused when the result would not compile or proposals wait, the backup folder, bases first, going down as a report), `tests/previews.rs`, `tests/extra.rs`, `tests/retired.rs`, `tests/checked_with.rs`, `tests/grades5.rs` (Accept and Mark as checked for the five new kinds, W113, `accepted_by`, and 0.3.6's grades still matching after `migrate`) and `tests/ui_format5.rs` (the page's Move to format 5 card); unit tests in `src/surface.rs` generate `stability/format-5.txt` and hold `tests/fixtures/format5-everything/` to every line of it, and `src/plainyaml.rs` holds the parser to the scalar table. `.github/workflows/ci.yml` runs the same on every push, then `cargo clippy -- -D warnings`. A `.mcp.json` in the repository gives any Claude Code session opened here the ontology MCP server, pointed at `spaces/`.
 
 ## Validation codes
 
 | Code | Meaning |
 |---|---|
-| E000 | The space has no entity: no `types/*.yaml` file (or no file with `type:` or `types:`) |
+| E000 | The space has no entity: no `types/*.yaml` file (or no file with `entity:` or `entities:`; `type:` or `types:` in an older space) |
 | E001 | A YAML file did not parse |
-| E002 | Duplicate type, rule id, action, or source |
-| E003 | Relationship points to an unknown type |
-| E004 | Rule `applies_to` is not a type, relationship, or action |
+| E002 | Duplicate entity, rule id, action, or source |
+| E003 | Relationship points to an unknown entity |
+| E004 | Rule `applies_to` is not an entity, relationship, or action |
 | E005–E007 | Action input type, check id, or effect relationship unknown; an enum input with no values, a value among an input's several entities, or an effect on an input that is not one entity |
 | E008 | Unknown connection |
 | E009 | Rule does not parse, or is longer than 4,096 characters or nested more than 32 brackets deep ([A rule](#a-rule)) |
-| E010 | A domain in `ontology.yaml` lists an unknown type |
+| E010 | An area in `ontology.yaml` lists an unknown entity |
 | E011 | `kind: mcp` source has no `server` |
-| E012 | Type or metric binding has no `table` (or no `tool`, for an `mcp` source) |
+| E012 | An entity's or a metric's binding has no `table` (or no `tool`, for an `mcp` source) |
 | E013 | Metric says nothing about where it comes from (no `source`, `variants` or `sql`) |
 | E014 | Function `runs` is incomplete, or names an MCP server no `kind: mcp` source declares |
 | E015 | One name, two kinds (a metric or function named like an entity or action) |
@@ -1689,7 +1950,7 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 | W115 | Two metrics with the same recipe |
 | W116 | Two entities that read the same rows, share most fields, or pick overlapping rows of one parent (two kinds that pick their rows by different fields, a transfer bag and an out-of-gauge bag, are not flagged; fields from a field set don't count) |
 | W117 | One word meaning two things (both files named when they are two), unless each says the area it means it in (`in:`), or a word that is another entity's name. The Words screen and MCP `list(kind="word")` give such a word a row per meaning, each flagged |
-| W118 | The space uses what a newer format brought and `ontology.yaml` says an older one: kinds, `distinct:`, area colours or `people.yaml` without `format: 2`; sub-areas, field sets, `sample:`, one logic file of metrics and functions, an action's `skips:`, or an area's owner or reviewer without `format: 3`; anything in the format table's format 4 row (a new key, even written empty; a binding's `key:` as a list, an input's long form, a path inside JSON in `columns:`; one of Lorefile's own rule functions or shorthands, a `{{…}}` template in a guardrail's `sql:`, a rule on a field set) without `format: 4`. It names each, says whether an older copy stops at the file or loads it and answers `unknown` for those rules, and the next save through Lorefile writes the number |
+| W118 | The space uses what a newer format brought and `ontology.yaml` says an older one: kinds, `distinct:`, area colours or `people.yaml` without `format: 2`; sub-areas, field sets, `sample:`, one logic file of metrics and functions, an action's `skips:`, or an area's owner or reviewer without `format: 3`; anything in the format table's format 4 row (a new key, even written empty; a binding's `key:` as a list, an input's long form, a path inside JSON in `columns:`; one of Lorefile's own rule functions or shorthands, a `{{…}}` template in a guardrail's `sql:`, a rule on a field set) without `format: 4`. It names each, says whether an older copy stops at the file or loads it and answers `unknown` for those rules, and the next save through Lorefile writes the number. Lorefile 0.x only: in 1.x an older space gets W157 instead |
 | W119 | An owner (an area's reviewer too) written as another spelling of someone in `people.yaml` (lights nothing) |
 | W120 | An area that doesn't add up: an entity names an area or sub-area `ontology.yaml` doesn't list, is listed under one area but says another, or an area's colour isn't one of the fourteen (lights nothing) |
 | W121 | `people.yaml` contradicts itself: one spelling under two people, a `left` that isn't a date, a `not_same` pair naming one person |
@@ -1700,7 +1961,7 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 | W126 | An action checks a guardrail on a kind none of its inputs can hold rows of (AnnualLeave's rule on an action that takes only a Flight), so it never applies |
 | W127 | A guardrail no action's check runs: no action takes what it is on, creates (or takes both ends of) its link, or lists it in `checks`, or every one that would skips it. A space with no actions gets none |
 | W128 | An action skips a rule its check would not run anyway, a rule that does not exist, or one its `checks` also lists (which then still runs) |
-| W129 | A source's `authority`, `sensitivity` or `status`, or a field's `sensitivity`, is not one of the format's words (or is another spelling of one), or its `owner` is not a person's or a team's name ([A source](#a-source)) |
+| W129 | A source's `authority`, `sensitivity` or `status`, or a field's `sensitivity` in a space older than format 5 (where it is E042), is not one of the format's words (or is another spelling of one), or its `owner` is not a person's or a team's name ([A source](#a-source)) |
 | W130 | A source's setting could be a secret: a value that looks like a password, token, key or connection string, or a setting named for one with a value that is not an environment variable's name. Lorefile never shows it; name an environment variable instead. Also a password inside `server` or `path` (`postgres://app:…@db`), which Lorefile shows masked (`app:***@db`) |
 | W131 | An area's `owner` or `reviewer` is not a person's or a team's name: an address, an agent, or characters a name doesn't use ([Sub-areas](#sub-areas)) |
 | W132 | A csv, parquet or duckdb file a binding names is outside the space's folder (an absolute path, `..`, or a link that points out), so it is not read. Keep it in the space, or start Lorefile with `--data-dir <folder>` ([A source](#a-source)) |
@@ -1709,7 +1970,7 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 | W135 | A link with guardrails, no `via:` and no table of its own, whose two ends are keyed by one name (both `id`), so a check can't tell whether two rows are linked: say `via: <field>` |
 | W136 | A guardrail's name breaks the one rule `add_constraint` uses too: one line, starting with a letter or digit, at most 160 characters, no `<`, `>`, backtick or control character |
 | W137 | A field named by a word the rule language keeps for itself (`package`, `in`, `return` …): a rule reads it as `self.package`, never bare |
-| W139 | A decision that doesn't say who or when, has a date that isn't one, a `status` other than decided, open or conflict, a conflict with one source, a source kind or link Lorefile doesn't know, a `supersedes` naming nothing, or a statement that looks copied from a message; a waiver of a rule that doesn't exist |
+| W139 | A decision that doesn't say who or when, has a date that isn't one, a `status` other than decided, open or conflict, a conflict with one source, a source kind or link Lorefile doesn't know (`run` is known in format 5, and expected in a format 4 space), a `supersedes` naming nothing, or a statement that looks copied from a message; a waiver of a rule that doesn't exist |
 | W140 | An action's `does:` names a function that writes back an entity the action doesn't take, or fills an input the function has not, or a placeholder the action can't fill |
 | W142 | `time_zone:` in `ontology.yaml` is not a time zone name (an IANA name such as `America/New_York`); `today()` reads UTC until it is |
 | W143 | Only with `validate --rows`: a guardrail's `sql:` finds rows that break it (how many, the first few), or can't run because its tables aren't readable here |
@@ -1723,34 +1984,34 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 | W151 | A used definition this space overrides changed in its base since the override was recorded, or a recorded override the space no longer makes |
 | W152 | An entity's inline rows hold values of a field marked personal or restricted |
 | W141 | A function's argument names a `{{placeholder}}` that is not one of its inputs (or a field that input's entity has), or its `auth:` is not session_only, api_key, oauth or none |
-| E036 | The space turns on a preview this copy doesn't have: an unknown name, a newer revision, or one this copy has replaced or withdrawn. Said in place of the unknown-key errors that would follow |
-| E037 | A file uses a preview's key and the space doesn't name the preview in `preview:` (or a base it uses needs one this space doesn't name) |
-| E038 | `extra:` holds what it can't: a map, more than 20 keys, or more than 2,000 characters |
-| E039 | A format 5 file uses a format 4 spelling: `type:` (an entity's name; format 5 writes `entity:`), `types:`, `domain:`, `domains:`, an area's `types:`, `requires_approval_from:`. One sentence naming the new word; the file still loads, so nothing else is said about it |
-| E040 | An action's `approvals:` or `may_be_called_by:` can't work: a `when` that doesn't parse or reads something other than the action's inputs, an entry with no `by`, `nobody` beside a name, more than 20 entries |
-| E041 | A shared file needs a definition kept in `private/`, so the shared copy would not compile without that folder |
-| E042 | A word outside a closed list (format 5): a link's `cardinality` is one of one-to-one, one-to-many, many-to-one, many-to-many; a field's `sensitivity` one of public, internal, restricted, personal |
-| E043 | YAML that format 5 doesn't read: a tag, an anchor or alias, a merge key, or a second document in one file |
-| W153 | A preview is on: it may change or be withdrawn before Lorefile 2.0, and copies that lack it will not read this space |
-| W154 | A preview is on and nothing in the space uses it |
-| W155 | A key under `extra:` is spelled like a real key of that definition (`extra.severity` on a guardrail): no check reads it |
-| W156 | A check answers differently since a Lorefile version (a change announced in the CHANGELOG), until a person says they have seen it (`checked_with:`) |
-| W157 | The space is in an older format: Lorefile reads it as it would be in format 5 and will not save to it until `lorefile migrate` moves it |
-| W158 | A website source (`kind: website`) that is not shaped right: no `url` or one that is not an http(s) address, `pages` that is not a map of name to pattern or a pattern with regex characters, a binding whose `table:` names no page, `notes` that is not a list of one-line texts, or an `account` with an `@` in it (an account is the name the site shows, not a login) |
-| W159 | An action's `approvals:` doesn't say what happens otherwise (its last entry has a `when`), or has an entry that can never apply (it follows one with no `when`) |
-| W160 | An approver (`by`) that reads as a sentence, an address or an agent's name, or a caller name that is an address |
-| W161 | A `private: true` definition sits in a file that Share pushes, and the space has a remote: anyone who can read the repository can read it |
-| W162 | Something visible leans on a private definition and shows `(private)` in its place: an action's input, a `does:` |
-| W163 | `retired:` that doesn't add up: `use:` names nothing or something retired, or a definition not retired still points at a retired one |
-| W164 | A rule compares a field that may be empty with `""`, which a missing value passes: write `filled(x)` |
-| W165 | A key Lorefile doesn't read where format 4 keeps it instead of refusing it: beside `divide_by` in a conversion (`{ divide_by: 100, roundd: 2 }`), or in a param (`vlaues:`, which leaves the param with no allowed list). The key does nothing; format 5 refuses it |
+| E036 | The space turns on a preview this copy doesn't have: an unknown name, a newer revision, or one this copy has replaced or withdrawn ([Previews](#previews)). Said in place of the unknown-key errors that would follow; an import that names such a preview is refused the same way |
+| E037 | A file uses a preview's key and the space doesn't name the preview in `preview:` (or a base it uses needs a preview this space doesn't name) |
+| E038 | `extra:` holds what it can't: a map under a key, more than 20 keys, or more than 2,000 characters ([Extra](#extra-values-no-check-reads)) |
+| E039 | A format 5 file uses a format 4 spelling: `type:` (an entity's name; format 5 writes `entity:`), `types:`, `domain:`, `domains:`, an area's `types:`, `requires_approval_from:`. One sentence naming the new word ([The format number](#the-format-number)); the file still loads, so nothing else is said about it |
+| E040 | Kept for an action's `approvals:` or `may_be_called_by:` that can't work: a `when` that doesn't parse or reads something other than the action's inputs, an entry with no `by`, `nobody` beside a name, more than 20 entries. 1.0's `validate` doesn't give it yet |
+| E041 | Kept for private definitions, which 1.0 doesn't honour yet: a shared file that needs a definition kept in `private/`, so the shared copy would not compile without that folder. Not given in 1.0 |
+| E042 | A word outside a closed list (format 5): a link's `cardinality` is one of one-to-one, one-to-many, many-to-one, many-to-many; a field's `sensitivity` one of public, internal, restricted, personal. A format 4 space read by 1.0 is moved in memory instead, as `migrate` would write it |
+| E043 | Kept for YAML that format 5 doesn't read: a tag, an anchor or alias, a merge key, or a second document in one file ([Plain YAML](#plain-yaml)). 1.0 doesn't give it yet |
+| W153 | A preview is on: it may change or be withdrawn before Lorefile 2.0, and copies older than the one it arrived in will not read this space |
+| W154 | A preview is on and nothing in the space uses it: take it out of `preview:` so older copies read the space again |
+| W155 | A key under `extra:` is spelled like a real key of that definition (`extra.severity` on a guardrail): no check reads it, so a rule written there does nothing |
+| W156 | A check in this space answers differently since a Lorefile version newer than its `checked_with:` (a change announced in the CHANGELOG under "Checks whose answer changes"; in 1.0, a pipe or a backslash inside a part of a composite key), naming each place, until a person says they have seen it: `lorefile validate --seen`, the page's Seen button, or `lorefile migrate` ([Announced changes](#announced-changes)) |
+| W157 | The space is in an older format (4 or less, or no number): Lorefile reads it as it would be in format 5, with the verdicts 0.3.x gave, and refuses every save to it until `lorefile migrate` moves it ([Moving a space to format 5](#moving-a-space-to-format-5)) |
+| W158 | A website source (`kind: website`) that is not shaped right: no `url` or one that is not an http(s) address, `pages` that is not a map of name to pattern or a pattern with regex characters, a binding whose `table:` names no page, `notes` that is not a list of one-line texts, or an `account` with an `@`, a `?` or a `#` in it (an account is the name the site shows, not a login) |
+| W159 | Kept for an action's `approvals:` that doesn't say what happens otherwise (its last entry has a `when`), or has an entry that can never apply (it follows one with no `when`). 1.0's `validate` doesn't give it yet |
+| W160 | An approver (`by`) that reads as a sentence, an address or an agent's name, or a caller name that is an address. In 1.0, `lorefile migrate --dry-run` lists it under "Wants you afterwards" for an approver that reads as a sentence; `validate` doesn't give it yet |
+| W161 | Kept for private definitions, which 1.0 doesn't honour yet: a `private: true` definition in a file that Share pushes, in a space with a remote, so anyone who can read the repository can read it. Not given in 1.0 |
+| W162 | Kept for private definitions, which 1.0 doesn't honour yet: something visible that leans on a private definition and would show `(private)` in its place (an action's input, a `does:`). Not given in 1.0 |
+| W163 | `retired:` that doesn't add up: `use:` names nothing or something retired, or a definition not retired still points at a retired one, such as a word that means a retired entity ([Retired definitions](#retired-definitions)) |
+| W164 | A rule compares a field that may be empty with `""` (`x != ""`), which a missing value passes: write `filled(x)` ([A rule](#a-rule)). Not for a field marked `required: true`, a rule that already handles null, or a space older than format 5 |
+| W165 | A key Lorefile doesn't read where format 4 keeps it instead of refusing it: beside `divide_by` in a conversion (`{ divide_by: 100, roundd: 2 }`), or in a param (`vlaues:`, which leaves the param with no allowed list). The key does nothing; format 5 refuses it (E001), so W165 is only said of an older space |
 | W138 | Declared only: a source of a kind Lorefile doesn't know, or a placeholder (`TODO`, `TBD`, `FIXME`, `XXX`, `placeholder`) in a source's kind, a binding's table or tool, or a function's tool, server or url |
 
 ## Packs
 
 An ontology pack is a ready-made folder for one data source an agent already has an MCP server for. The data MCP returns rows; the pack says what they mean, which rules apply, and what the rows cannot tell you. Load both in the same agent. Each pack has a `README.md` with the Claude Desktop config and three worked questions, a source naming the MCP server, or the warehouse it reads, and validates with zero errors and zero warnings.
 
-| Pack | Types | Rules | Actions | What it fixes |
+| Pack | Entities | Rules | Actions | What it fixes |
 |---|---|---|---|---|
 | [`packs/meta-ads`](packs/meta-ads) | Account, Campaign, AdSet, Ad, Creative, Audience, Placement, Insight, Conversion, AttributionWindow, LiftStudy, BudgetChange | 16 | pause_campaign, change_budget, create_lookalike, read_performance, compare_conversions | Conversions are attributed counts under one window (7-day click, 1-day view by default), booked on the click day, modelled and late on iOS; awareness campaigns are not judged on CPA; CBO ad-set budgets are advisory; geo breakdowns stop at region/DMA and are not incrementality; test cells are frozen |
 | [`packs/google-ads`](packs/google-ads) | Account, Campaign, AdGroup, Keyword, Ad, ConversionAction, BiddingStrategy, Audience, GeoTarget, Readout, BudgetChange, TargetChange | 16 | pause_campaign, change_budget, change_bid_target, read_performance, compare_readouts, audit_conversion_action | `conversions` counts primary actions under each action's model (data-driven by default), by click date; counting rules per category; CPM/CPV strategies are not judged on CPA; geo segments are matched location, not presence; shared budgets and experiment arms |
@@ -1776,15 +2037,16 @@ lorefile validate --dir packs/meta-ads
 lorefile mcp --dir packs/meta-ads
 ```
 
-The three read-out guards (`read_performance`, `compare_conversions`, `attribute_order` and their siblings) are actions with no side effects: an agent calls `validate` on them before quoting a number, and gets the same block / warn / info verdict it would get before a write. Where a platform detail was uncertain the YAML says `# TODO verify` rather than guessing. Tool names in the bindings follow the common open-source MCP servers for each platform; change `tool:` in a type file if yours differ.
+The three read-out guards (`read_performance`, `compare_conversions`, `attribute_order` and their siblings) are actions with no side effects: an agent calls `validate` on them before quoting a number, and gets the same block / warn / info verdict it would get before a write. Where a platform detail was uncertain the YAML says `# TODO verify` rather than guessing. Tool names in the bindings follow the common open-source MCP servers for each platform; change `tool:` in an entity's file if yours differ.
 
 ## Roadmap
 
 1. **Core** (done) — format, compiler, graph, CLI, MCP, UI, CSV data door.
 2. **Doors** (this) — DuckDB inside the binary: Parquet, `.duckdb`, Postgres, S3/HTTP; `query(sql)` and the ontology as SQL tables; SQL box in the UI. Editing from the page and `propose_change` for agents, both compiler-checked. Still open: MySQL, `init --from <db>` to draft types from an existing schema, opening a PR from an edit.
-3. **Any MCP is a source** — designed in [ARCHITECTURE.md §17](ARCHITECTURE.md#17-phase-3-design-any-mcp-is-a-source-the-ontology-keeps-what-matters). Step 1 is built: `propose_patch`, metrics in `logic/`, the Logic step, the offer-to-save instruction. Still to come: derived fields in `logic/`; `does` on actions and `mutable: false` on entities, checked by `validate`; a table browser and `init --from` for warehouses. A hosted version that keeps the one copy with SSO, roles and audit is planned as 0.4.0 ([specs/2026-12-01-hosted-plan.md](specs/2026-12-01-hosted-plan.md)). The ontology never executes and never holds credentials.
+3. **Any MCP is a source** — designed in [ARCHITECTURE.md §17](ARCHITECTURE.md#17-phase-3-design-any-mcp-is-a-source-the-ontology-keeps-what-matters). Built: `propose_patch`, metrics and functions in `logic/`, the Logic step, the offer-to-save instruction, and `does:` on actions (format 4). Left out of format 5 on purpose: derived fields and `mutable: false` on entities, which a preview may bring in 1.x ([specs/2026-12-02-format-5.md](specs/2026-12-02-format-5.md)). Still to come: a table browser and `init --from` for warehouses. A hosted version is no longer planned. The ontology never executes and never holds credentials.
 4. **Ecosystem** — Apache Ossie and OWL / SKOS / SHACL import and export are built. Kinds of entities (`extends`) are built for 0.2.0, so imported class hierarchies come in as what they are. Packs for Stripe, the GCP billing export, Fivetran, Airbyte, Vercel, Amplitude, a CRM, Google Sheets and an agency client starter are built (0.3.4). Next: more packs (TikTok Ads, GA4, Klaviyo), Python/TS SDKs, LinkML, dbt/LookML import.
 5. **Ready for a large space** (built for 0.3.0, from [specs/2026-11-28-readiness-build-spec.md](specs/2026-11-28-readiness-build-spec.md)) — validation, the page and saves that stay fast at 2,000 entities; nothing freezes the server; answers sized for agents; the page in pages; Layers; format 3 (sub-areas, field sets, samples); import from sheets and column lists; drafts, proposal and import branches; reviewing a big import by area ([Reviewing a big import](#reviewing-a-big-import)); examples on request. Still to come: the examples repository and its first large example, an airport of about 1,500 entities built through the import and review path.
+6. **A frozen format** (1.0, from [specs/2026-12-02-format-freeze.md](specs/2026-12-02-format-freeze.md) and [specs/2026-12-02-format-5.md](specs/2026-12-02-format-5.md)) — format 5 for every 1.x release, [STABILITY.md](STABILITY.md), `lorefile migrate`, previews, `extra:`, `checked_with:` and W156, `retired:`, tool levels. Still to come, waiting on the owner's decisions recorded in the format 5 spec: a check that names the one approver an action's `approvals:` picks for its inputs, who may call an action or a function (`may_be_called_by`, and `caller` on `validate`), and private definitions (`private: true` and the `private/` folder). Format 5 already has their keys, so they need no new format.
 
 ## License
 
