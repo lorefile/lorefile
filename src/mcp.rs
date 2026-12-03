@@ -1118,6 +1118,15 @@ impl<'a> Server<'a> {
         if let Some(sentence) = self.ont.newer_refusal() {
             return Self::text(sentence, true);
         }
+        // a space in an older format is read and checked, never saved to, until a person migrates it
+        // (W157): every tool that would save answers with that sentence (`learn_run` without
+        // `answers` only lists what it would save)
+        let saves = matches!(name, "propose_patch" | "propose_change" | "propose_bundle" | "learn_file") || (name == "learn_run" && args.get("answers").is_some_and(|a| !a.is_null()));
+        if saves {
+            if let Some(sentence) = self.ont.older_refusal() {
+                return Self::text(sentence, true);
+            }
+        }
         if self.guest && matches!(name, "query" | "sql") {
             let sql = Self::arg_str(args, &["sql", "query"]).unwrap_or_default();
             if let Some(what) = guest_blocked_sql(&sql) {

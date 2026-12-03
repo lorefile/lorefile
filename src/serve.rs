@@ -2482,9 +2482,14 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/accept_group" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people"))
         || (method == Method::Delete && path == "/api/file");
     if is_write {
+        // a space in an older format is read, never saved to, until a person migrates it (W157);
+        // setting a proposal aside or opening it again touches only `.lorefile/`, which the move asks for
+        let older = st.ont.older_refusal().filter(|_| !matches!(path.as_str(), "/api/proposals/dismiss" | "/api/proposals/reopen"));
         drop(st);
         let resp = if !write_allowed(&req) {
             json_response_private(403, &json!({ "error": WRITE_REFUSED }))
+        } else if let Some(sentence) = older {
+            json_response_private(409, &json!({ "error": sentence, "code": "W157", "space": space_id }))
         } else if method == Method::Post && !json_body {
             json_response_private(415, &json!({ "error": "send the body as application/json" }))
         } else {

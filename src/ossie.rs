@@ -184,7 +184,7 @@ fn type_json(t: &TypeDef) -> Result<Json> {
     }
     if t.domain_follows {
         if let Some(o) = j.as_object_mut() {
-            o.shift_remove("domain");
+            o.shift_remove("area");
         }
     }
     Ok(j)
@@ -936,11 +936,11 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
     insert_if(&mut manifest, "version", json!(ont.manifest.version));
     // the format the space needs (one answer: `format_needed`), so an import says it too, even when
     // what needs it can't be seen in one file (a rule on a field set)
-    let need = ont.format_needed().0;
-    if need >= 2 {
-        manifest.insert("format".into(), json!(need));
-    }
-    insert_if(&mut manifest, "domains", to_json(&ont.manifest.domains)?);
+    // the format its definitions are written in: format 5 in 1.x, so a 0.x copy refuses the import
+    // in one sentence (E019) instead of misreading a format 5 key
+    let _ = ont.format_needed();
+    manifest.insert("format".into(), json!(crate::schema::FORMAT));
+    insert_if(&mut manifest, "areas", to_json(&ont.manifest.domains)?);
     insert_if(&mut manifest, "namespace", json!(ont.manifest.namespace));
     insert_if(&mut manifest, "prefixes", to_json(&ont.manifest.prefixes)?);
     // the zone `today()` reads (format 4)
@@ -1373,19 +1373,19 @@ fn tidy(kind: FileKind, mut v: Json) -> Json {
             if let Some(src) = v.get_mut("source") {
                 prune(src, &["table", "key", "columns", "tool", "params"]);
             }
-            prune(&mut v, &["description", "domain", "properties", "relationships", "source", "owner", "tags", "instances"]);
+            prune(&mut v, &["description", "area", "properties", "relationships", "source", "owner", "tags", "instances"]);
         }
         FileKind::Relationships => {
             prune_properties(&mut v["properties"]);
             prune(&mut v, &["cardinality", "description", "properties", "source"]);
         }
         FileKind::Constraints => prune(&mut v, &["description", "sql", "rationale", "owner", "tags"]),
-        FileKind::Actions => prune(&mut v, &["description", "inputs", "effects", "checks", "skips", "requires_approval_from", "side_effects", "tags"]),
+        FileKind::Actions => prune(&mut v, &["description", "inputs", "effects", "checks", "skips", "approvals", "side_effects", "tags"]),
         FileKind::Sources => prune(&mut v, &["description", "server", "path"]),
         FileKind::Metrics => prune(&mut v, &[]),
         FileKind::Functions => prune(&mut v, &["description", "inputs", "outputs"]),
         FileKind::Glossary => prune(&mut v, &["description"]),
-        FileKind::Manifest => prune(&mut v, &["version", "description", "domains", "namespace", "prefixes"]),
+        FileKind::Manifest => prune(&mut v, &["version", "description", "areas", "namespace", "prefixes"]),
         FileKind::FieldSets => {
             prune_properties(&mut v["properties"]);
             prune(&mut v, &["description"]);
@@ -1404,7 +1404,7 @@ fn render(kind: FileKind, objs: Vec<Json>, header: &str) -> String {
     let doc = match kind {
         FileKind::Manifest => objs.into_iter().next().unwrap_or(json!({})),
         FileKind::Types if single => objs.into_iter().next().unwrap(),
-        FileKind::Types => json!({ "types": objs }),
+        FileKind::Types => json!({ "entities": objs }),
         FileKind::Relationships if single => objs.into_iter().next().unwrap(),
         FileKind::Relationships => json!({ "relationships": objs }),
         FileKind::Actions if single => objs.into_iter().next().unwrap(),
@@ -1612,7 +1612,7 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
             overlay(&mut tj, x);
         } else {
             if let Some(c) = &concept {
-                tj["type"] = json!(c);
+                tj["entity"] = json!(c);
                 if c != &name {
                     notes.push(format!("dataset {} is the entity {} (the ontology concept it maps to)", name, c));
                 }
@@ -1645,7 +1645,7 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
                 notes.push(format!("dataset {}: unique_keys dropped (Lorefile marks one key)", name));
             }
         }
-        let ename = s(&tj["type"]).to_string();
+        let ename = s(&tj["entity"]).to_string();
         ds_entity.insert(fold(&name), ename.clone());
         if entities.contains_key(&ename) {
             notes.push(format!("dataset {} would be a second entity named {}; skipped", name, ename));
@@ -1655,7 +1655,7 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
     }
     // entities that are not datasets, carried whole
     for e in arr(&root.get("entities").cloned().unwrap_or(json!([]))) {
-        let name = s(&e["type"]).to_string();
+        let name = s(&e["entity"]).to_string();
         if name.is_empty() || entities.contains_key(&name) {
             continue;
         }
@@ -1672,7 +1672,7 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
             let shown = ds_entity.get(&fold(d)).cloned().unwrap_or_else(|| d.clone());
             desc = format!("{}{}Its values appear in {}.{} (from the Ossie mapping).", desc, if desc.is_empty() { "" } else { " " }, shown, f);
         }
-        let tj = json!({ "type": c, "description": desc, "properties": {}, "relationships": {}, "owner": "", "tags": [], "instances": [], "file": "" });
+        let tj = json!({ "entity": c, "description": desc, "properties": {}, "relationships": {}, "owner": "", "tags": [], "instances": [], "file": "" });
         entities.insert(c.clone(), Entity { json: tj, file: None, foreign: true, dataset: None });
     }
 
@@ -2004,22 +2004,9 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
         if let Some(m) = root.get("manifest").and_then(|m| m.as_object()) {
             overlay(&mut manifest, m);
         }
-        let three = root.get("field_sets").and_then(|f| f.as_array()).map(|f| !f.is_empty()).unwrap_or(false)
-            || entities.values().any(|e| e.json.get("includes").is_some() || e.json.get("sample").is_some())
-            || manifest["domains"].as_array().map(|ds| ds.iter().any(|d| d["areas"].as_array().map(|a| !a.is_empty()).unwrap_or(false) || d.get("owner").is_some() || d.get("reviewer").is_some())).unwrap_or(false)
-            || logic_shared(&root);
-        // what the files need, or what the export says the space needed when that is more
-        let said = manifest["format"].as_u64().unwrap_or(1);
-        let seen = if three {
-            3
-        } else if entities.values().any(|e| e.json.get("extends").is_some()) {
-            2
-        } else {
-            1
-        };
-        if said.max(seen) >= 2 {
-            manifest["format"] = json!(said.max(seen));
-        }
+        // a 1.x import is written in format 5 whatever the export said (an older export's
+        // definitions are read through the migrate steps on the way in)
+        manifest["format"] = json!(crate::schema::FORMAT);
         layout.add(FileKind::Manifest, None, "ontology.yaml", manifest);
     }
 

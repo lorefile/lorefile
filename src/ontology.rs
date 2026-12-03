@@ -233,6 +233,13 @@ pub struct Ontology {
     pub unread: Vec<(String, String, String)>,
     /// `format:` as ontology.yaml says (absent is 1).
     pub format: u32,
+    /// The space says an older format than this binary writes: read through the migrate steps in
+    /// memory, W157, every save refused until `lorefile migrate` (`older_refusal`).
+    pub older_format: Option<u32>,
+    /// What the migrate steps changed reading an older space in memory, file by file.
+    pub migrated: Vec<crate::migrate::Change>,
+    /// Load problems with a code of their own: `(code, file, sentence)` (E039).
+    pub coded: Vec<(&'static str, String, String)>,
     /// Files that did not load, each with the names it looks like it defines (read from its
     /// text), so `validate` can say which later errors follow from it.
     pub failed_files: Vec<(String, Vec<String>)>,
@@ -507,6 +514,9 @@ impl Ontology {
             spelled_4: raw.spelled_4,
             unread: raw.unread,
             format: raw.format.unwrap_or(1),
+            older_format: raw.older_format,
+            migrated: raw.migrated,
+            coded: raw.coded,
             failed_files: raw.failed,
             logic_files: raw.logic_files,
             used: raw.used,
@@ -530,7 +540,11 @@ impl Ontology {
         // (from, name) of every link so far: a second one of the same is a duplicate
         let mut link_names: HashSet<(String, String)> = HashSet::new();
 
-        for t in raw.types {
+        // a `|` inside a composite key part is written `\|` once the space is format 5 on disk (format 5
+        // spec D3, E4): a format 4 space read in memory keeps reading its keys as before
+        let escaped = raw.current;
+        for mut t in raw.types {
+            t.escaped_keys = escaped;
             if let Some(prev) = ont.types.get(&t.name) {
                 ont.duplicates.push((Kind::Type, t.name.clone(), format!("{} and {}", prev.file, t.file)));
                 continue;
@@ -1272,6 +1286,13 @@ impl Ontology {
             return Some(crate::schema::newer_sentence(&format!("The {} this space uses", label), *f));
         }
         self.odd_formats.first().map(|(w, said)| crate::schema::odd_format_sentence(&whose(w), said))
+    }
+
+    /// W157's sentence when the space is in an older format than this binary writes: every save,
+    /// import and accept answers with it instead (format freeze spec, step 2: read, don't write).
+    /// Reads and checks work as usual. `None` for a format 5 space.
+    pub fn older_refusal(&self) -> Option<String> {
+        self.older_format.map(crate::schema::older_sentence)
     }
 
     /// The file format this space needs, and in words what needs it: 4, 3 or 2 with what that

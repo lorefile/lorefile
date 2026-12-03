@@ -537,7 +537,7 @@ fn edit_type_file(ws: &Workspace, type_name: &str, f: impl FnOnce(&mut Mapping) 
     let ont = ws.ont;
     let t = ont.type_(type_name).ok_or_else(|| format!("no type named `{}`", type_name))?;
     let text = ws.read(&t.file)?;
-    let out = edit_item(&text, &t.file, "types", "type", &t.name, f)?;
+    let out = edit_item(&text, &t.file, "entities", "entity", &t.name, f)?;
     Ok((t.file.clone(), out))
 }
 
@@ -798,6 +798,12 @@ fn without_continuation(text: &str, list: &str, id_key: &str, id: &str, fld: &st
 /// other line and comment. A new line goes after the item's id line when `after_id`, else after
 /// its last line of content. `None` when the item can't be found as block text.
 fn set_line(text: &str, list: &str, id_key: &str, id: &str, fld: &str, value: &str, after_id: bool) -> Option<String> {
+    let raw = if value.is_empty() { String::new() } else { crate::people::yaml_scalar(value) };
+    set_line_raw(text, list, id_key, id, fld, &raw, after_id)
+}
+
+/// `set_line` with the value already written as YAML (a flow list, say), not quoted again.
+fn set_line_raw(text: &str, list: &str, id_key: &str, id: &str, fld: &str, value: &str, after_id: bool) -> Option<String> {
     let (first, end, key) = item_block(text, list, id_key, id)?;
     let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
     let head_key = format!("{}:", fld);
@@ -818,7 +824,7 @@ fn set_line(text: &str, list: &str, id_key: &str, id: &str, fld: &str, value: &s
             let l = lines[i].clone();
             let head = l.find(&head_key).map(|p| p + head_key.len())?;
             let comment = l.find(" #").filter(|p| *p > head).map(|p| l[l[..p].trim_end().len()..].to_string()).unwrap_or_default();
-            lines[i] = format!("{} {}{}", &l[..head], crate::people::yaml_scalar(value), comment);
+            lines[i] = format!("{} {}{}", &l[..head], value, comment);
         }
         (None, true) => {}
         (None, false) => {
@@ -829,7 +835,7 @@ fn set_line(text: &str, list: &str, id_key: &str, id: &str, fld: &str, value: &s
             });
             let last = (first..end).rev().find(|i| !lines[*i].trim().is_empty() && !lines[*i].trim_start().starts_with('#')).unwrap_or(first);
             let at = if after_id { id_line.unwrap_or(last) } else { last };
-            lines.insert(at + 1, format!("{}{}: {}", " ".repeat(key), fld, crate::people::yaml_scalar(value)));
+            lines.insert(at + 1, format!("{}{}: {}", " ".repeat(key), fld, value));
         }
     }
     let mut out = lines.join("\n");
@@ -837,6 +843,63 @@ fn set_line(text: &str, list: &str, id_key: &str, id: &str, fld: &str, value: &s
         out.push('\n');
     }
     Some(out)
+}
+
+/// An action's `approvals:` as YAML, each entry `{ when, by }` (no `when` when it has none).
+pub(crate) fn approvals_yaml(list: &[crate::schema::Approval]) -> Yaml {
+    serde_yaml::to_value(list).unwrap_or(Yaml::Sequence(Vec::new()))
+}
+
+/// A value written inside a flow collection (`[{ by: Store manager }]`): plain when it reads back as
+/// itself there, else a JSON string (a valid YAML double-quoted scalar).
+fn flow_scalar(s: &str) -> String {
+    let plain = crate::people::yaml_scalar(s);
+    if plain == s && !s.contains([',', '[', ']', '{', '}', '#']) {
+        plain
+    } else {
+        serde_json::to_string(s).unwrap_or_else(|_| plain)
+    }
+}
+
+/// `approvals: [{ when: …, by: … }, …]` in flow style, on one line.
+fn approvals_flow(list: &[crate::schema::Approval]) -> String {
+    let entry = |a: &crate::schema::Approval| {
+        let by = match &a.by {
+            crate::schema::OneOrMany::One(n) => flow_scalar(n),
+            crate::schema::OneOrMany::Many(ns) => format!("[{}]", ns.iter().map(|n| flow_scalar(n)).collect::<Vec<_>>().join(", ")),
+        };
+        match a.when.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+            Some(w) => format!("{{ when: {}, by: {} }}", flow_scalar(w), by),
+            None => format!("{{ by: {} }}", by),
+        }
+    };
+    format!("[{}]", list.iter().map(entry).collect::<Vec<_>>().join(", "))
+}
+
+/// An action's file with its `approvals:` set to `want` (none: the key goes): one line written in
+/// flow style where the action is block text, every other line and comment kept; the whole item
+/// written again only when the line can't be placed, or the edited text would not read back as it.
+fn set_approvals_text(ws: &Workspace, a: &crate::schema::ActionDef, want: &[crate::schema::Approval]) -> Result<(String, String), String> {
+    let text = without_continuation(&ws.read(&a.file)?, "actions", "action", &a.name, "approvals");
+    let reads_back = |t: &String| {
+        let mut doc: Yaml = match serde_yaml::from_str(t) { Ok(d) => d, Err(_) => return false };
+        let got: Vec<crate::schema::Approval> = find_item(&mut doc, "actions", "action", &a.name).and_then(|m| m.get(key("approvals")).cloned()).map(|v| serde_yaml::from_value(v).unwrap_or_default()).unwrap_or_default();
+        got == want
+    };
+    let one_line = if want.is_empty() { set_line(&text, "actions", "action", &a.name, "approvals", "", false) } else { set_line_raw(&text, "actions", "action", &a.name, "approvals", &approvals_flow(want), false) };
+    match one_line.filter(reads_back) {
+        Some(t) => Ok((a.file.clone(), t)),
+        None => edit_action_file(ws, &a.name, |m| {
+            if want.is_empty() {
+                m.remove(key("approvals"));
+            } else if m.contains_key(key("approvals")) {
+                m.insert(key("approvals"), approvals_yaml(want));
+            } else {
+                insert_after(m, "checks", "approvals", approvals_yaml(want));
+            }
+            Ok(())
+        }),
+    }
 }
 
 /// The `owner`, `authority`, `sensitivity` and `retention` an op gives, checked: an owner is a
@@ -1155,7 +1218,7 @@ fn manifest_patch(text: &str, domains: &[Domain], summary: String, name: &str) -
 fn file_domain(ws: &Workspace, t: &crate::schema::TypeDef) -> Result<Option<String>, String> {
     let text = ws.read(&t.file)?;
     let mut doc: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{} does not parse: {}", t.file, e))?;
-    Ok(find_item(&mut doc, "types", "type", &t.name).and_then(|m| m.get(key("domain")).and_then(|v| v.as_str()).map(|s| s.to_string())))
+    Ok(find_item(&mut doc, "entities", "entity", &t.name).and_then(|m| m.get(key("area")).and_then(|v| v.as_str()).map(|s| s.to_string())))
 }
 
 /// A type's file with its `domain:` line set (or removed for `None`): a line edit where it can be,
@@ -1163,10 +1226,10 @@ fn file_domain(ws: &Workspace, t: &crate::schema::TypeDef) -> Result<Option<Stri
 fn set_domain(ws: &Workspace, t: &crate::schema::TypeDef, area: Option<&str>) -> Result<(String, String), String> {
     let text = ws.read(&t.file)?;
     let want = area.unwrap_or("");
-    let line = set_line(&text, "types", "type", &t.name, "domain", want, true);
+    let line = set_line(&text, "entities", "entity", &t.name, "area", want, true);
     let ok = |s: &str| {
         let mut doc: Yaml = match serde_yaml::from_str(s) { Ok(d) => d, Err(_) => return false };
-        let got = find_item(&mut doc, "types", "type", &t.name).and_then(|m| m.get(key("domain")).and_then(|v| v.as_str()).map(|x| x.to_string()));
+        let got = find_item(&mut doc, "entities", "entity", &t.name).and_then(|m| m.get(key("area")).and_then(|v| v.as_str()).map(|x| x.to_string()));
         got.as_deref() == area
     };
     match line {
@@ -1174,9 +1237,9 @@ fn set_domain(ws: &Workspace, t: &crate::schema::TypeDef, area: Option<&str>) ->
         _ => {
             let (file, out) = edit_type_file(ws, &t.name, |m| {
                 match area {
-                    Some(a) => insert_after(m, "type", "domain", Yaml::String(a.to_string())),
+                    Some(a) => insert_after(m, "entity", "area", Yaml::String(a.to_string())),
                     None => {
-                        m.remove(key("domain"));
+                        m.remove(key("area"));
                     }
                 }
                 Ok(())
@@ -1616,7 +1679,7 @@ fn key_of(s: &str) -> Yaml {
 /// A file's text with decisions recorded on one target in it; only that item's lines are
 /// written again.
 fn record_in_text(text: &str, file: &str, target: &Target, ds: &[Decision]) -> Result<String, String> {
-    let entity_item = |name: &str, f: &mut dyn FnMut(&mut Mapping) -> Result<(), String>| -> Result<String, String> { edit_item(text, file, "types", "type", name, |m| f(m)) };
+    let entity_item = |name: &str, f: &mut dyn FnMut(&mut Mapping) -> Result<(), String>| -> Result<String, String> { edit_item(text, file, "entities", "entity", name, |m| f(m)) };
     match target {
         Target::Metric(name, when) => edit_item(text, file, "metrics", "metric", name, |m| match when {
             None => push_decisions(m, ds),
@@ -1631,7 +1694,7 @@ fn record_in_text(text: &str, file: &str, target: &Target, ds: &[Decision]) -> R
         Target::Action(name) => record_lines(text, file, "actions", "action", name, ds),
         Target::Function(name) => record_lines(text, file, "functions", "function", name, ds),
         Target::Source(conn) => record_lines(text, file, "sources", "connection", conn, ds),
-        Target::Entity(name) => record_lines(text, file, "types", "type", name, ds),
+        Target::Entity(name) => record_lines(text, file, "entities", "entity", name, ds),
         Target::Field(name, fld) => entity_item(name, &mut |m| {
             let props = m.get_mut(key("properties")).and_then(|p| p.as_mapping_mut()).ok_or_else(|| format!("{} has no fields of its own", name))?;
             let entry = props.get_mut(key(fld)).ok_or_else(|| format!("{} has no field `{}` of its own", name, fld))?;
@@ -1734,7 +1797,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let t = field(body, "type").to_string();
             let text = field(body, "text").to_string();
             let (file, out) = edit_type_file(ws, &t, |m| {
-                insert_after(m, "type", "description", Yaml::String(text.clone()));
+                insert_after(m, "entity", "description", Yaml::String(text.clone()));
                 Ok(())
             })?;
             Ok(Patch { file, text: out, kind: "type".into(), name: t.clone(), summary: format!("described {}", t) })
@@ -1946,9 +2009,10 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             if !checks.is_empty() {
                 m.insert(key("checks"), Yaml::Sequence(checks));
             }
+            // who approves: one entry from the one-line field (format 5 `approvals:`), or the list
             let approver = { let a = field(body, "requires_approval_from"); if a.is_empty() { field(body, "approval") } else { a } };
             if !approver.is_empty() {
-                m.insert(key("requires_approval_from"), Yaml::String(approver.to_string()));
+                m.insert(key("approvals"), approvals_yaml(&[crate::schema::Approval { when: None, by: crate::schema::OneOrMany::One(approver.to_string()) }]));
             }
             let side = field(body, "side_effects");
             if !side.is_empty() {
@@ -2298,7 +2362,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 return Err(format!("a type named `{}` already exists", name));
             }
             let mut m = Mapping::new();
-            m.insert(key("type"), Yaml::String(name.clone()));
+            m.insert(key("entity"), Yaml::String(name.clone()));
             // a kind of another entity: its fields, links and guardrails come with it
             let extends = field(body, "extends").to_string();
             if !extends.is_empty() {
@@ -2312,7 +2376,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             }
             let domain = field(body, "domain");
             if !domain.is_empty() {
-                m.insert(key("domain"), Yaml::String(domain.to_string()));
+                m.insert(key("area"), Yaml::String(domain.to_string()));
             }
             m.insert(key("description"), Yaml::String(field(body, "description").to_string()));
             let keyp = field(body, "key").to_string();
@@ -2400,7 +2464,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let w = where_yaml(body)?;
             let pname = pt.name.clone();
             let (file, out) = edit_type_file(ws, &ty.name, |m| {
-                insert_after(m, "type", "extends", Yaml::String(pname.clone()));
+                insert_after(m, "entity", "extends", Yaml::String(pname.clone()));
                 if let Some(w) = w {
                     insert_after(m, "extends", "where", w);
                 }
@@ -2641,7 +2705,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let (file, list, id_key, pk, item) = match kind {
                 "entity" | "type" => {
                     let t = ont.type_(&name).ok_or_else(|| format!("no entity called `{}`", name))?;
-                    (t.file.clone(), "types", "type", "type", t.name.clone())
+                    (t.file.clone(), "entities", "entity", "entity", t.name.clone())
                 }
                 "metric" => {
                     let m = ont.metrics.get(&name).ok_or_else(|| format!("no metric named `{}`", name))?;
@@ -2999,7 +3063,8 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             }
         }
         "set_approval" => {
-            // who approves an existing action (0.3.6, #11): its one line, the file's comments kept
+            // who approves an existing action (0.3.6, #11): one entry of `approvals:` (format 5), the
+            // file's other lines and comments kept
             let name = field(body, "action").to_string();
             let a = ont.action(&name).ok_or_else(|| {
                 let near = crate::ontology::nearest(&name, ont.actions.keys().map(|k| k.as_str()), 5);
@@ -3012,30 +3077,16 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 Some(_) => return Err("who approves is written as words, like \"Store manager\", or empty for nobody".into()),
             };
             approval_ok(&given)?;
+            // one entry over several, or over one with a condition, would drop conditions without a
+            // word (format 5 spec, amendment M4): the whole list goes through set_approvals
+            if a.approvals.len() > 1 || a.approvals.iter().any(|e| e.when.as_deref().is_some_and(|w| !w.trim().is_empty())) {
+                return Err(format!("{} has {} approval {}{}. Send the whole list with set_approvals.", a.name, a.approvals.len(), if a.approvals.len() == 1 { "entry" } else { "entries" }, if a.approvals.len() == 1 { " with a condition" } else { "" }));
+            }
             if a.requires_approval_from.trim() == given {
                 return Err(format!("{} already {}", a.name, if given.is_empty() { "needs nobody's approval".to_string() } else { format!("needs approval from {}", given) }));
             }
-            // the one line, as set_owner writes an owner: every other line and comment of the file stays
-            // as written (0.3.6 review, M4); the whole item is written again only when the line can't be
-            // placed as text, or the edited text would not read back as the change
-            // a folded or literal approver (`>` / `|`, or a plain value over several lines) is one line after
-            // the edit: its continuation lines go first (0.3.6 re-check, P2)
-            let text = without_continuation(&ws.read(&a.file)?, "actions", "action", &a.name, "requires_approval_from");
-            let one_line = set_line(&text, "actions", "action", &a.name, "requires_approval_from", &given, false).filter(|t| {
-                let mut doc: Yaml = match serde_yaml::from_str(t) { Ok(d) => d, Err(_) => return false };
-                find_item(&mut doc, "actions", "action", &a.name).map(|m| m.get(key("requires_approval_from")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string()) == Some(given.clone())
-            });
-            let (file, out) = match one_line {
-                Some(t) => (a.file.clone(), t),
-                None => edit_action_file(ws, &a.name, |m| {
-                    if given.is_empty() {
-                        m.remove(key("requires_approval_from"));
-                    } else {
-                        insert_after(m, "checks", "requires_approval_from", Yaml::String(given.clone()));
-                    }
-                    Ok(())
-                })?,
-            };
+            let want: Vec<crate::schema::Approval> = if given.is_empty() { Vec::new() } else { vec![crate::schema::Approval { when: None, by: crate::schema::OneOrMany::One(given.clone()) }] };
+            let (file, out) = set_approvals_text(ws, a, &want)?;
             let summary = if given.is_empty() { format!("{} needs nobody's approval", a.name) } else { format!("{} needs approval from {}", a.name, given) };
             Ok(Patch { file, text: out, kind: "action".into(), name: a.name.clone(), summary })
         }

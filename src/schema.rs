@@ -16,8 +16,9 @@ pub struct Manifest {
     pub version: String,
     #[serde(default)]
     pub description: String,
-    /// Optional grouping of types for the UI and the summary.
-    #[serde(default)]
+    /// The areas entities are grouped in, for the page and the summary (format 5 writes
+    /// `areas:`; format 4 wrote `domains:`, which `migrate` renames).
+    #[serde(default, rename = "areas")]
     pub domains: Vec<Domain>,
     /// The base every derived IRI starts with: `https://acme.example/ontology#`.
     /// Ends in `#` or `/`. Default `https://lorefile.dev/ns/<space>#`.
@@ -80,8 +81,10 @@ pub struct UseSpec {
     pub prefix: Option<String>,
 }
 
-/// The newest file format this binary reads.
-pub const FORMAT: u32 = 4;
+/// The file format this binary reads and writes. Every older format is read through the migrate
+/// steps in memory (`migrate`), and a save to such a space is refused until a person runs
+/// `lorefile migrate` (W157).
+pub const FORMAT: u32 = 5;
 
 /// E019's one sentence: `what` ("This space", "This graph", "The space `base` this one uses")
 /// says format `format`, newer than this binary reads. Every read, check, save and import answers
@@ -90,6 +93,17 @@ pub fn newer_sentence(what: &str, format: u32) -> String {
     format!(
         "{} needs a newer Lorefile (format {}); this is Lorefile {}, which reads format {}. Upgrade with `npx lorefile@latest` or `cargo install lorefile`.",
         what,
+        format,
+        env!("CARGO_PKG_VERSION"),
+        FORMAT
+    )
+}
+
+/// W157's sentence: the space says an older format (`format`, 1 when it says none) than this binary
+/// writes. It is read as it would be in format 5 and never saved to until a person migrates it.
+pub fn older_sentence(format: u32) -> String {
+    format!(
+        "This space is format {}. Lorefile {} reads it as it would be in format {} and will not save to it. Run `lorefile migrate --dry-run` to see the changes, then `lorefile migrate` to write them as one commit.",
         format,
         env!("CARGO_PKG_VERSION"),
         FORMAT
@@ -130,6 +144,12 @@ pub enum OneOrMany<T> {
     One(T),
 }
 
+impl<T> Default for OneOrMany<T> {
+    fn default() -> Self {
+        OneOrMany::Many(Vec::new())
+    }
+}
+
 impl<T: Clone> OneOrMany<T> {
     pub fn all(&self) -> Vec<T> {
         match self {
@@ -146,7 +166,8 @@ pub struct Domain {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
+    /// The entities listed in it (format 5 `entities:`; format 4 wrote `types:`).
+    #[serde(default, rename = "entities")]
     pub types: Vec<String>,
     /// One of fourteen named colours (`AREA_COLORS`). Absent: the colour of its position among
     /// the top areas. Lorefile writes it only when deleting or reordering areas would otherwise
@@ -154,7 +175,7 @@ pub struct Domain {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     /// Its sub-areas, one level and no more (format 3): an entity in one says
-    /// `domain: Airside / Stands`.
+    /// `area: Airside / Stands`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub areas: Vec<SubArea>,
     /// Who answers for the area, and who reads it and accepts it: a person or a team by name,
@@ -311,6 +332,10 @@ pub struct RelationshipInline {
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
+    /// Plain values no check reads (format 5). `migrate` moves a `cardinality` it can't read here.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Plain>"))]
+    pub extra: IndexMap<String, Yaml>,
 }
 
 /// A relationship declared in its own file under `relationships/`.
@@ -341,6 +366,10 @@ pub struct RelationshipStandalone {
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
+    /// Plain values no check reads (format 5), as on an inline link.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Plain>"))]
+    pub extra: IndexMap<String, Yaml>,
     /// Set by the loader: which file this came from.
     #[serde(skip_deserializing)]
     pub file: String,
@@ -504,11 +533,13 @@ pub struct EdgeSource {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TypeDef {
-    #[serde(rename = "type")]
+    /// Its name (format 5 `entity:`; format 4 wrote `type:`, which also named a field's kind).
+    #[serde(rename = "entity")]
     pub name: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The area (or `Area / Sub-area`) it is in (format 5 `area:`; format 4 wrote `domain:`).
+    #[serde(default, rename = "area", skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
     #[serde(default)]
     pub properties: IndexMap<String, PropertySpec>,
@@ -586,6 +617,11 @@ pub struct TypeDef {
     /// Set by the compiler: `domain` was taken from the parent (the file says no area of its own).
     #[serde(skip)]
     pub domain_follows: bool,
+    /// Set by the compiler: the space is format 5 on disk, so a `|` inside a composite key's part
+    /// is written `\|` and a `\` as `\\` (format 5 spec, D3). A format 4 space read in memory joins
+    /// the parts as before.
+    #[serde(skip)]
+    pub escaped_keys: bool,
 }
 
 impl TypeDef {
@@ -639,7 +675,8 @@ impl TypeDef {
             .map(|(n, _)| n.clone())
     }
     /// Every field marked `key: true`, in order: several make a composite key (format 4), whose
-    /// row key is their values joined with `|` (`2026-11-01|NYC`).
+    /// row key is their values joined with `|` (`2026-11-01|NYC`); in format 5 a `|` inside a part
+    /// is written `\|` (`row_key`).
     pub fn key_properties(&self) -> Vec<String> {
         self.properties.iter().filter(|(_, p)| p.normalize().key).map(|(n, _)| n.clone()).collect()
     }
@@ -647,6 +684,15 @@ impl TypeDef {
     pub fn composite_key(&self) -> bool {
         self.key_properties().len() > 1
     }
+}
+
+/// A composite row key from its parts: joined with `|`; with `escaped` (format 5), a `\` in a part
+/// written `\\` and a `|` written `\|` first, so two rows can no longer share one key by accident.
+pub fn row_key(parts: &[String], escaped: bool) -> String {
+    if !escaped {
+        return parts.join("|");
+    }
+    parts.iter().map(|p| p.replace('\\', "\\\\").replace('|', "\\|")).collect::<Vec<_>>().join("|")
 }
 
 /// One field set an entity includes: by name, or with a prefix for its fields
@@ -830,8 +876,19 @@ pub struct ActionDef {
     /// (`skips: [{ id: BAG-020, reason: "offloading happens before screening" }]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skips: Vec<Skip>,
-    #[serde(default)]
+    /// Who approves it, by its inputs (format 5): a list of `{ when, by }`, the first entry whose
+    /// `when` holds applies, and an entry with no `when` is "otherwise". Format 4 wrote one line of
+    /// text, `requires_approval_from:`, which `migrate` writes as one entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<Approval>,
+    /// The approvals in words, set by the loader (`Approval::words`): one entry with no `when` is
+    /// its `by` as written, byte for byte, so a moved action answers as it did in format 4.
+    #[serde(skip)]
     pub requires_approval_from: String,
+    /// The callers (agents, by name) that may ask for it (format 5); `[nobody]` is no agent. Absent:
+    /// any caller.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may_be_called_by: Vec<String>,
     #[serde(default)]
     pub side_effects: String,
     #[serde(default)]
@@ -853,6 +910,52 @@ pub struct ActionDef {
     pub does: Option<Yaml>,
     #[serde(skip_deserializing)]
     pub file: String,
+}
+
+/// One entry of an action's `approvals:` (format 5): who approves (`by`: a name, a list of names
+/// that each approve, or `nobody`) when its rule over the action's inputs holds (`when`; none is
+/// "otherwise").
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Approval {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    pub by: OneOrMany<String>,
+}
+
+/// The kept word for "no one approves" in an approval's `by`, and "no agent" in `may_be_called_by`.
+pub const NOBODY: &str = "nobody";
+
+impl Approval {
+    /// The names in `by`, trimmed, without `nobody`.
+    pub fn names(&self) -> Vec<String> {
+        self.by.all().into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(NOBODY)).collect()
+    }
+
+    /// The whole list in words, as `requires_approval_from` said it in format 4: one entry with no
+    /// `when` is its names joined with " and " (one name is kept exactly as written); `nobody` or no
+    /// entry is empty; several entries read "Store manager when amount <= 500; Owner otherwise".
+    pub fn words(list: &[Approval]) -> String {
+        match list {
+            [] => String::new(),
+            [one] if one.when.as_deref().is_none_or(|w| w.trim().is_empty()) => match one.by.all().as_slice() {
+                [n] if !n.trim().eq_ignore_ascii_case(NOBODY) => n.clone(),
+                _ => one.names().join(" and "),
+            },
+            many => many
+                .iter()
+                .map(|a| {
+                    let who = if a.names().is_empty() { NOBODY.to_string() } else { a.names().join(" and ") };
+                    match a.when.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+                        Some(w) => format!("{} when {}", who, w),
+                        None => format!("{} otherwise", who),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+        }
+    }
 }
 
 /// One function an action's `does:` names: when (a rule over the action's inputs; empty is
@@ -1761,6 +1864,8 @@ pub struct FieldSetsFile {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TypesFile {
+    /// Several entities in one file (format 5 `entities:`; format 4 wrote `types:`).
+    #[serde(rename = "entities")]
     pub types: Vec<TypeDef>,
 }
 #[derive(Debug, Default, Deserialize)]

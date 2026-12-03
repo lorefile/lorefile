@@ -55,6 +55,20 @@ pub struct Raw {
     /// words). Serde can't refuse them there (the conversion is a word or that mapping), and
     /// refusing them would refuse a space 0.3.4 reads; format 5 does.
     pub unread: Vec<(String, String, String)>,
+    /// The space's own format on disk is older than this binary writes (`schema::FORMAT`): the
+    /// number it says (1 when it says none). Its files were read through the migrate steps in
+    /// memory (`migrate::up`), `validate` warns W157, and every save is refused until a person
+    /// runs `lorefile migrate`.
+    pub older_format: Option<u32>,
+    /// What the migrate steps changed, file by file, reading an older space in memory: what
+    /// `lorefile migrate --dry-run` lists.
+    pub migrated: Vec<crate::migrate::Change>,
+    /// Load problems with a code of their own (not E001): `(code, file, sentence)`. E039, a format 4
+    /// spelling in a format 5 file.
+    pub coded: Vec<(&'static str, String, String)>,
+    /// The space says this binary's format on disk (`format: 5`): its files are read as written,
+    /// and a format 4 spelling in one is E039.
+    pub current: bool,
     /// What `uses:` loaded (format 4): "pack shopify", "space client-base".
     pub used: Vec<String>,
     /// The used definitions this space writes again, and so overrides (W147).
@@ -89,7 +103,21 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
         Some(None) => None,
         None => std::fs::read_to_string(root.join(manifest_rel)).ok(),
     };
-    let manifest: Option<Manifest> = manifest_text.and_then(|t| serde_yaml::from_str(&t).ok());
+    // the space's own number, read first: an older space's files go through the migrate steps in
+    // memory, and its manifest too before its params are read
+    let manifest_value: Option<Yaml> = manifest_text.as_deref().and_then(|t| serde_yaml::from_str(t).ok());
+    let disk = manifest_value.as_ref().map(format_of).unwrap_or(Ok(None));
+    raw.older_format = match disk {
+        Ok(f) if f.unwrap_or(1) < FORMAT => Some(f.unwrap_or(1)),
+        _ => None,
+    };
+    raw.current = matches!(disk, Ok(Some(f)) if f == FORMAT);
+    let manifest: Option<Manifest> = manifest_value.map(|mut v| {
+        if raw.older_format.is_some() {
+            crate::migrate::up(manifest_rel, &mut v);
+        }
+        v
+    }).and_then(|v| serde_yaml::from_value(v).ok());
     // a value that could change what the files define, not just a value in them, fills nothing
     // and is a load error (E001) that names the param
     for p in manifest.as_ref().map(crate::compose::param_problems).unwrap_or_default() {
@@ -224,9 +252,28 @@ fn ingest(raw: &mut Raw, rel: &str, text: &str) {
     if rel == "ontology.yaml" || rel == "ontology.yml" {
         read_format(raw, &value);
     }
-    // what format 4 added, as the file spells it: a compiled space has lost some spellings
-    raw.spelled_4.extend(crate::format4::uses_4(rel, &value));
-    raw.unread.extend(unread_keys(&value).into_iter().map(|(entity, words)| (rel.to_string(), entity, words)));
+    let mut value = value;
+    if raw.older_format.is_some() {
+        // what format 4 added, as the file spells it: a compiled space has lost some spellings
+        raw.spelled_4.extend(crate::format4::uses_4(rel, &value));
+        // an older space is read as it would be in format 5 (W157 says so; nothing is written)
+        let changes = crate::migrate::up(rel, &mut value);
+        raw.migrated.extend(changes);
+    } else if raw.current {
+        // a format 4 spelling in a format 5 file: one sentence naming the new word (E039), and the
+        // file still loads, so nothing else is said about it
+        for c in crate::migrate::spellings(rel, &mut value) {
+            raw.coded.push(("E039", rel.to_string(), c.e039()));
+        }
+    }
+    for (entity, words) in unread_keys(&value) {
+        if raw.older_format.is_some() {
+            raw.unread.push((rel.to_string(), entity, words));
+        } else {
+            // format 5 refuses a key beside `divide_by` as it refuses any unknown key
+            raw.problems.push(format!("{}: unknown field: {}", rel, words));
+        }
+    }
     if let Err(e) = classify(raw, rel, value) {
         // keep the cause: "parsing constraints: unknown field `severty`, expected one of …"
         raw.problems.push(format!("{}: {:#}", rel, e));
@@ -234,13 +281,14 @@ fn ingest(raw: &mut Raw, rel: &str, text: &str) {
     }
 }
 
-/// The keys a file's conversions write beside `divide_by`, which Lorefile doesn't read (W165):
-/// (entity, words). `{ divide_by: 100, roundd: 2 }` loads, and `roundd` does nothing.
+/// The keys a file's conversions write beside `divide_by`, which Lorefile doesn't read: (entity,
+/// words). Format 4 keeps them with W165 (`{ divide_by: 100, roundd: 2 }` loads, and `roundd` does
+/// nothing); format 5 refuses them. Read after the migrate steps, so in format 5's spelling.
 fn unread_keys(v: &Yaml) -> Vec<(String, String)> {
-    let types: Vec<&Yaml> = if v.get("type").is_some() { vec![v] } else { v.get("types").and_then(|l| l.as_sequence()).map(|l| l.iter().collect()).unwrap_or_default() };
+    let types: Vec<&Yaml> = if v.get("entity").is_some() { vec![v] } else { v.get("entities").and_then(|l| l.as_sequence()).map(|l| l.iter().collect()).unwrap_or_default() };
     let mut out = Vec::new();
     for t in types {
-        let name = t.get("type").and_then(|n| n.as_str()).unwrap_or("").to_string();
+        let name = t.get("entity").and_then(|n| n.as_str()).unwrap_or("").to_string();
         let mut bindings: Vec<(String, &Yaml)> = Vec::new();
         for (which, key) in [("binding", "source"), ("sample", "sample")] {
             if let Some(b) = t.get(key) {
@@ -273,11 +321,11 @@ pub(crate) fn classify_value(raw: &mut Raw, rel: &str, value: Yaml) {
 }
 
 /// The names a file that did not load looks like it defines, read from its text: a top-level
-/// `type:`, `connection:`, `metric:`, `function:`, `action:` or `relationship:`, and the same
-/// keys (and `id:`, `term:`) at the start of a list item.
+/// `entity:` (or format 4's `type:`), `connection:`, `metric:`, `function:`, `action:` or
+/// `relationship:`, and the same keys (and `id:`, `term:`) at the start of a list item.
 fn names_in(text: &str) -> Vec<String> {
     static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
-    let Some(re) = RE.get_or_init(|| regex::Regex::new(r#"(?m)^(?:\s*-\s*\{?\s*)?(type|connection|metric|function|action|relationship|field_set|id|term)\s*:\s*["']?([A-Za-z0-9_.\-]+)"#).ok()).as_ref() else { return vec![] };
+    let Some(re) = RE.get_or_init(|| regex::Regex::new(r#"(?m)^(?:\s*-\s*\{?\s*)?(entity|type|connection|metric|function|action|relationship|field_set|id|term)\s*:\s*["']?([A-Za-z0-9_.\-]+)"#).ok()).as_ref() else { return vec![] };
     let mut out: Vec<String> = Vec::new();
     for c in re.captures_iter(text) {
         let whole = c.get(0).map(|m| m.as_str()).unwrap_or("");
@@ -303,12 +351,12 @@ fn classify(raw: &mut Raw, rel: &str, value: Yaml) -> Result<()> {
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_default();
 
-    if has(&value, "type") {
-        let mut t: TypeDef = serde_yaml::from_value(value).context("parsing type")?;
+    if has(&value, "entity") {
+        let mut t: TypeDef = serde_yaml::from_value(value).context("parsing entity")?;
         t.file = rel.to_string();
         raw.types.push(t);
-    } else if has(&value, "types") {
-        let f: TypesFile = serde_yaml::from_value(value).context("parsing types list")?;
+    } else if has(&value, "entities") {
+        let f: TypesFile = serde_yaml::from_value(value).context("parsing entities list")?;
         for mut t in f.types {
             t.file = rel.to_string();
             raw.types.push(t);
@@ -335,11 +383,13 @@ fn classify(raw: &mut Raw, rel: &str, value: Yaml) -> Result<()> {
     } else if has(&value, "action") {
         let mut a: ActionDef = serde_yaml::from_value(value).context("parsing action")?;
         a.file = rel.to_string();
+        a.requires_approval_from = Approval::words(&a.approvals);
         raw.actions.push(a);
     } else if has(&value, "actions") {
         let f: ActionsFile = serde_yaml::from_value(value).context("parsing actions list")?;
         for mut a in f.actions {
             a.file = rel.to_string();
+            a.requires_approval_from = Approval::words(&a.approvals);
             raw.actions.push(a);
         }
     } else if has(&value, "connection") {
@@ -415,7 +465,7 @@ fn classify(raw: &mut Raw, rel: &str, value: Yaml) -> Result<()> {
             t.file = rel.to_string();
             t
         }));
-    } else if file_name == "ontology.yaml" || file_name == "ontology.yml" || has(&value, "domains") {
+    } else if file_name == "ontology.yaml" || file_name == "ontology.yml" || has(&value, "areas") {
         // read before the strict parse: a newer format's keys are refused in E019's one sentence
         read_format(raw, &value);
         let m: Manifest = serde_yaml::from_value(value).context("parsing manifest")?;
@@ -425,7 +475,7 @@ fn classify(raw: &mut Raw, rel: &str, value: Yaml) -> Result<()> {
         raw.manifest = Some(m);
     } else {
         anyhow::bail!(
-            "unrecognised file: expected one of type/types, relationship(s), constraints, action(s), connection/sources, metric(s), function(s), field_set(s), terms, trust, people, or ontology.yaml"
+            "unrecognised file: expected one of entity/entities, relationship(s), constraints, action(s), connection/sources, metric(s), function(s), field_set(s), terms, trust, people, or ontology.yaml"
         );
     }
     Ok(())

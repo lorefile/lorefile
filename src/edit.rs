@@ -408,8 +408,8 @@ pub fn describe_content(rel: &str, content: &str) -> (String, String) {
     };
     let one = |key: &str, kind: &str| v.get(key).and_then(scalar).map(|n| (kind.to_string(), n));
     let many = |list: &str, key: &str, kind: &str| list_names(&v, list, key).map(|n| (kind.to_string(), n));
-    one("type", "type")
-        .or_else(|| many("types", "type", "type"))
+    one("entity", "type")
+        .or_else(|| many("entities", "entity", "type"))
         .or_else(|| one("relationship", "relationship"))
         .or_else(|| many("relationships", "relationship", "relationship"))
         .or_else(|| many("constraints", "id", "rule"))
@@ -423,7 +423,7 @@ pub fn describe_content(rel: &str, content: &str) -> (String, String) {
         .or_else(|| many("functions", "function", "function"))
         .or_else(|| v.get("terms").map(|_| ("glossary".to_string(), rel.to_string())))
         .or_else(|| {
-            let is_manifest = v.get("domains").is_some() || Path::new(rel).file_name().and_then(|f| f.to_str()).map(|f| f.starts_with("ontology.")).unwrap_or(false);
+            let is_manifest = v.get("areas").is_some() || Path::new(rel).file_name().and_then(|f| f.to_str()).map(|f| f.starts_with("ontology.")).unwrap_or(false);
             if is_manifest {
                 Some(("manifest".to_string(), v.get("name").and_then(scalar).unwrap_or_else(|| rel.to_string())))
             } else {
@@ -504,6 +504,41 @@ pub fn format_text(text: &str, n: u32) -> String {
     serde_yaml::to_string(&Yaml::Mapping(want)).unwrap_or_else(|_| text.to_string())
 }
 
+/// W157's sentence when the space on disk (with `base`, a draft's files, laid over it) says an
+/// older format than this binary writes: every save, import, accept, grade and undo answers with it
+/// and writes nothing, until a person runs `lorefile migrate` (format freeze spec, step 2: read,
+/// don't write). Asked of the files as they are, never of the change being saved, so a change can't
+/// lift the space to format 5 by writing the number alone. A folder with no YAML file yet is a new
+/// space, not an old one.
+pub fn older_on_disk(root: &Path, base: &Overrides) -> Option<String> {
+    let name = loader::manifest_rel(root, base);
+    let text = match base.get(name) {
+        Some(t) => t.clone(),
+        None => std::fs::read_to_string(root.join(name)).ok(),
+    };
+    let said = match text.as_deref().map(serde_yaml::from_str::<Yaml>) {
+        Some(Ok(v)) => match loader::format_of(&v) {
+            Ok(f) => f,
+            // no whole number: refused as E019 by the newer-format gate, not here
+            Err(_) => return None,
+        },
+        // a manifest that doesn't parse: the save's own compile says why
+        Some(Err(_)) => return None,
+        None => {
+            let any_yaml = walkdir::WalkDir::new(root).max_depth(3).into_iter().flatten().any(|e| {
+                let n = e.file_name().to_string_lossy();
+                e.file_type().is_file() && (n.ends_with(".yaml") || n.ends_with(".yml"))
+            });
+            if !any_yaml {
+                return None;
+            }
+            None
+        }
+    };
+    let f = said.unwrap_or(1);
+    (f < crate::schema::FORMAT).then(|| crate::schema::older_sentence(f))
+}
+
 /// `ontology.yaml`'s text with `format:` set to what the space needs, when it says less (format
 /// freeze spec, step 5c). `ont` is the space compiled with a save's files laid over it, and
 /// `manifest` the text of the `ontology.yaml` that compile read. `None` when the space says enough,
@@ -544,6 +579,10 @@ pub fn compile_save_raised(root: &Path, base: &Overrides, files: &mut Vec<(Strin
         }
         ov
     };
+    // a space in an older format is read, never written, until a person migrates it (W157)
+    if let Some(sentence) = older_on_disk(root, base) {
+        anyhow::bail!("{}", sentence);
+    }
     let (ont, report) = check_many(root, &overlay(files))?;
     // a space (or a base it uses) in a newer format is never written by this one (E019)
     if let Some(sentence) = ont.newer_refusal() {
@@ -611,6 +650,9 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
     }
     if cfg.allow && cfg.git_silent {
         return Outcome::refuse(&files[0].0, git_silent_save());
+    }
+    if let Some(sentence) = older_on_disk(root, &Overrides::new()) {
+        return Outcome::refuse(&files[0].0, sentence);
     }
     let mut rels: Vec<String> = Vec::new();
     let mut fulls: Vec<PathBuf> = Vec::new();
@@ -748,6 +790,9 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
         return Outcome::refuse(&files[0].0, git_silent_save());
     }
     let base: Overrides = draft.map(|d| d.overrides()).unwrap_or_default();
+    if let Some(sentence) = older_on_disk(root, &base) {
+        return Outcome::refuse(&files[0].0, sentence);
+    }
     let view = |rel: &str| -> Option<String> {
         match base.get(rel) {
             Some(t) => t.clone(),
@@ -863,6 +908,9 @@ pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d
     if cfg.git_silent {
         return Outcome::refuse("", git_silent_save());
     }
+    if let Some(sentence) = older_on_disk(root, &Overrides::new()) {
+        return Outcome::refuse("", sentence);
+    }
     match crate::branch::conflicts(repo, d) {
         Ok(c) if !c.is_empty() => {
             let list = c.join(" and ");
@@ -952,6 +1000,9 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         Ok(r) => r,
         Err(e) => return Outcome::refuse(file, e),
     };
+    if let Some(sentence) = older_on_disk(root, &Overrides::new()) {
+        return Outcome::refuse(&rel, sentence);
+    }
     if is_trust_file(&rel) && !note.keep_grades {
         return Outcome::refuse(&rel, trust::REFUSED);
     }
@@ -1466,6 +1517,9 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
     if cfg.git_silent {
         return Outcome::refuse(trust::FILE, git_silent_save());
     }
+    if let Some(sentence) = older_on_disk(root, &Overrides::new()) {
+        return Outcome::refuse(trust::FILE, sentence);
+    }
     let _lock = match TrustLock::take(root) {
         Ok(l) => l,
         Err(e) => return Outcome::refuse(trust::FILE, e),
@@ -1807,7 +1861,7 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
     }
     let file = file.map(str::trim).filter(|f| !f.is_empty());
     let (folder, keys): (&str, &[&str]) = match kind {
-        "type" => ("types", &["type", "types"]),
+        "type" => ("types", &["entity", "entities"]),
         "action" => ("actions", &["action", "actions"]),
         "relationship" => ("relationships", &["relationship", "relationships"]),
         "source" => ("sources", &["connection", "sources"]),
