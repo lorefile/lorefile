@@ -8,6 +8,6 @@ inputs:
   spreadsheet: SheetsSpreadsheet
   tab: SheetsTab
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, sheets]

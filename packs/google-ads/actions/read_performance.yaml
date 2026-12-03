@@ -14,6 +14,6 @@ skips:
   - id: GA-012
     reason: "Reading a campaign changes nothing in it, so it cannot spoil an experiment; reporting on a test cell is how the experiment gets its read-out."
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, analysis]

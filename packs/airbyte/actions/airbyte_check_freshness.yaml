@@ -10,6 +10,6 @@ description: >
 inputs:
   connection: AirbyteConnection
 approvals:
-  - by: none
+  - by: nobody
 side_effects: None. Read-only.
 tags: [read, copy]

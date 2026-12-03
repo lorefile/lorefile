@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/stripe
 now: "2026-12-02T12:00:00Z"
-space_sha256: c5d34e9deae5e58d1524a2424170b7a9cc83a73e9b65cbd102380764f013bcbd
+space_sha256: 3ce82cfdf1a6777c36cc5db37b4291ed9bf6d32e7d4baee085511692f0d8b7e2
 checks:
   - pin: stripe/stripe_refund_charge/pass
     action: stripe_refund_charge
