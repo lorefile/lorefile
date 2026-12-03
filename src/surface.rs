@@ -1065,11 +1065,9 @@ mod tests {
     }
 
     /// Format 5's keys that nothing reads yet (build step 4): parsed and kept, no check, answer or
-    /// screen uses them. Each build step that wires a key takes it off; what is left waits for steps
-    /// 8 and 9 (callers, approvals by input, private), and the list is empty at the release
-    /// candidate (step 15), when `every_key_has_a_reader` is switched on.
-    const NOT_READ_YET: &[&str] = &[
-    ];
+    /// screen uses them. Each build step that wired a key took it off; empty since steps 8 and 9
+    /// (callers, approvals by input, private), and `every_key_has_a_reader` holds it so (step 15).
+    const NOT_READ_YET: &[&str] = &[];
 
     /// Every key `NOT_READ_YET` names is a line of the format (a key wired and renamed can't stay on
     /// the list unseen).
@@ -1082,7 +1080,6 @@ mod tests {
 
     /// At the release candidate every key has a reader (format 5 spec, step 15).
     #[test]
-    #[ignore = "switched on at the release candidate (build step 15), when NOT_READ_YET is empty"]
     fn every_key_has_a_reader() {
         let left: Vec<&&str> = NOT_READ_YET.iter().collect();
         assert!(left.is_empty(), "keys nothing reads yet: {:?}", left);
