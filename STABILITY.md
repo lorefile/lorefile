@@ -65,10 +65,16 @@ Three levels:
    don't know. Where a field takes one of a fixed set of words, the set is
    listed below and does not grow in 0.4.x.
 8. **A format 4 space keeps its verdicts.** 0.4.x reads a space in an older
-   format through `lorefile migrate`'s steps in memory and checks it exactly
-   as 0.3.x did. It never saves to it (W157) until a person runs
-   `lorefile migrate`, which moves it as one commit. The changes that come
-   with format 5 apply only once a space is format 5 on disk.
+   format through `lorefile migrate`'s steps in memory and checks its own
+   definitions exactly as 0.3.x did. It never saves to it (W157) until a
+   person runs `lorefile migrate`, which moves it as one commit. The changes
+   that come with format 5 apply only once a space is format 5 on disk, with
+   two exceptions. A pack it uses is the release's (rule 9), so a format 4
+   space that uses a pack gets that pack's 0.4.0 definitions at once, its
+   approvals by input among them, each announced in the CHANGELOG. And a
+   field's `sensitivity` word 0.3.x could not read (it warned with W129 and
+   showed the value) is read as `restricted` from the first read, so its
+   values are masked before the move.
 9. **A pack is part of the release that ships it.** A space that says
    `uses: [{ pack: stripe }]` reads the pack inside whichever Lorefile opens
    it. A pack's definitions may change in a 0.4.x release; each change is in
@@ -166,8 +172,8 @@ Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an
 
 ## Internal
 
-Everything under `.lorefile/`. The layout of `trust.yaml` and
-`people.yaml`. The web page and its `/api/*`. The SQL names behind the data
+Everything under `.lorefile/`, `.lorefile/migrate-backup/` included. The
+web page and its `/api/*`. The SQL names behind the data
 door's views. The wording of every message and every tool description.
 
 ## Not covered
