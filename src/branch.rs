@@ -525,7 +525,8 @@ pub fn update(repo: &Repo, d: &Draft, by: &str) -> Result<String, String> {
         } else {
             match (&n, &b, mine) {
                 (Some(n), Some(b), Some(m)) => match edit::merge3(n, b, m).or_else(|| edit::merge_yaml(n, b, m)) {
-                    Some(t) => Some(t),
+                    // the merge read as YAML is written with LF: it keeps main's line ends
+                    Some(t) => Some(edit::keep_line_ends(Some(n), &t)),
                     None => return Err(format!("{} was changed on main in the same lines as your draft, so the two can't be lined up by themselves. Discard your draft, or open {} and make your change again.", f, f)),
                 },
                 _ => return Err(format!("{} was created or removed on one side and changed on the other since your draft began. Discard your draft, or make your change again.", f)),

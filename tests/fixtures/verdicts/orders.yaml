@@ -3,6 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: tests/fixtures/verdicts/spaces/orders
 now: "2026-12-02T12:00:00Z"
+space_sha256: 70ac97819946484180f6a73fd5ab357f4b8d7bef99a276cc1ef39a6836bdd8aa
 checks:
   - pin: orders/refund_order/pass
     action: refund_order

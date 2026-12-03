@@ -1,0 +1,243 @@
+//! The 0.3.5 reviews' follow-ups, fixed before 0.3.6's tag, through the real binary:
+//! - a file whose lines end in CRLF keeps CRLF on every save that writes it again, the manifest a
+//!   save raises to `format: 4` included;
+//! - a guardrail's `sql:` that reads a field whose conversion is refused (E035) through a column
+//!   pattern (`columns('am.*')`), or through a kind's or a parent's view, answers unknown.
+//!
+//! The format guard's own two (a bad release tag, a pinned space edited) are in tests/format_guard.rs.
+
+use serde_json::{json, Value as Json};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_lorefile"))
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("lorefile-hardening-{}-{}", name, std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn write(dir: &Path, files: &[(&str, &str)]) {
+    for (rel, text) in files {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+}
+
+fn said(o: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+/// MCP over stdio with edits allowed and no history: each call's text and whether it was an error.
+fn mcp(dir: &Path, calls: &[(&str, Json)]) -> Vec<(String, bool)> {
+    use std::io::Write;
+    let mut child = bin().args(["mcp", "--dir", dir.to_str().unwrap(), "--no-examples", "--allow-edit", "--no-history"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for (i, (tool, a)) in calls.iter().enumerate() {
+            writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":i + 1,"method":"tools/call","params":{"name":tool,"arguments":a}})).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| {
+            let j: Json = serde_json::from_str(l).unwrap();
+            (j["result"]["content"][0]["text"].as_str().unwrap_or("").to_string(), j["result"]["isError"].as_bool().unwrap_or(false))
+        })
+        .collect()
+}
+
+/// Every line of the file ends in CRLF (and there is at least one).
+fn all_crlf(dir: &Path, rel: &str) -> String {
+    let text = fs::read_to_string(dir.join(rel)).unwrap();
+    assert!(text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count(), "{} should end every line in CRLF: {:?}", rel, text);
+    text
+}
+
+/// A format 3 space written on Windows: every file's lines end in CRLF.
+fn crlf_space(dir: &Path) {
+    let files = [
+        ("ontology.yaml", "# The shop, written on Windows.\nname: shop\nversion: 0.1.0\nformat: 3\n"),
+        ("sources/shop.yaml", "connection: shop\nkind: csv\npath: data\ndescription: The shop's files.\n"),
+        ("types/order.yaml", "# one checkout\ntype: Order\ndescription: One checkout.\nsource: { connection: shop, table: orders, key: order_id }\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  total: { type: number, description: The total. }\n"),
+        ("actions/refund.yaml", "action: refund_order\ndescription: Give the money back.\ninputs: { order: Order }\n"),
+        ("data/orders.csv", "order_id,total\nO1,10\n"),
+    ];
+    for (rel, text) in files {
+        write(dir, &[(rel, &text.replace('\n', "\r\n"))]);
+    }
+}
+
+#[test]
+fn a_crlf_manifest_keeps_crlf_when_a_save_raises_its_format() {
+    let dir = scratch("crlf-raise");
+    crlf_space(&dir);
+    // a guardrail that calls today() needs format 4: the save writes `format: 4` into ontology.yaml
+    let rule = "constraints:\n  - { id: OR-020, name: By today, applies_to: Order, rule: today() != \"\", severity: warn, rationale: R. }\n";
+    let r = mcp(&dir, &[("propose_change", json!({ "file": "constraints/today.yaml", "content": rule, "reason": "r" }))]);
+    assert!(!r[0].1 && r[0].0.contains("format: 4"), "{:?}", r);
+    let manifest = all_crlf(&dir, "ontology.yaml");
+    assert_eq!(manifest, "# The shop, written on Windows.\r\nname: shop\r\nversion: 0.1.0\r\nformat: 4\r\n");
+    // a new file is written as it was sent
+    assert_eq!(fs::read_to_string(dir.join("constraints/today.yaml")).unwrap(), rule);
+    let _ = fs::remove_dir_all(&dir);
+
+    // a manifest with no `format:` key gets the line added, with CRLF
+    let dir = scratch("crlf-add");
+    crlf_space(&dir);
+    fs::write(dir.join("ontology.yaml"), "name: shop\r\nversion: 0.1.0\r\n").unwrap();
+    let r = mcp(&dir, &[("propose_change", json!({ "file": "constraints/today.yaml", "content": rule, "reason": "r" }))]);
+    assert!(!r[0].1, "{:?}", r);
+    assert_eq!(all_crlf(&dir, "ontology.yaml"), "name: shop\r\nversion: 0.1.0\r\nformat: 4\r\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_crlf_file_keeps_crlf_on_every_save_that_writes_it_again() {
+    let dir = scratch("crlf-saves");
+    crlf_space(&dir);
+    // an op that edits the file's text
+    let r = mcp(&dir, &[("propose_patch", json!({ "op": "set_type_description", "type": "Order", "text": "An order placed.", "reason": "r" }))]);
+    assert!(!r[0].1, "{:?}", r);
+    let order = all_crlf(&dir, "types/order.yaml");
+    assert!(order.starts_with("# one checkout\r\n") && order.contains("An order placed."), "{:?}", order);
+    // the whole file sent again with LF
+    let lf = order.replace("\r\n", "\n").replace("The total.", "What the customer paid.");
+    let r = mcp(&dir, &[("propose_change", json!({ "file": "types/order.yaml", "content": lf, "reason": "r" }))]);
+    assert!(!r[0].1, "{:?}", r);
+    assert!(all_crlf(&dir, "types/order.yaml").contains("What the customer paid."));
+    // and a file with LF keeps LF when a save sends CRLF
+    fs::write(dir.join("actions/refund.yaml"), "action: refund_order\ndescription: Give the money back.\ninputs: { order: Order }\n").unwrap();
+    let sent = "action: refund_order\r\ndescription: Refund it.\r\ninputs: { order: Order }\r\n";
+    let r = mcp(&dir, &[("propose_change", json!({ "file": "actions/refund.yaml", "content": sent, "reason": "r" }))]);
+    assert!(!r[0].1, "{:?}", r);
+    let refund = fs::read_to_string(dir.join("actions/refund.yaml")).unwrap();
+    assert!(!refund.contains('\r') && refund.contains("Refund it."), "{:?}", refund);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------- a refused field read through a pattern, or a kind's or parent's view ----------------
+
+/// A check's results by rule id.
+fn check(dir: &Path, action: &str, input: &str) -> (String, Vec<(String, bool, String)>) {
+    let o = bin().args(["--json", "check", action, input, "--no-examples", "--dir"]).arg(dir).output().unwrap();
+    let j: Json = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", said(&o)));
+    let results = j["results"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap().to_string(), r["passed"] == true, r["error"].as_str().unwrap_or("").to_string())).collect();
+    (j["verdict"].as_str().unwrap().to_string(), results)
+}
+
+fn rules(dir: &Path, items: &[(&str, &str)]) {
+    let mut text = String::from("constraints:\n");
+    for (id, sql) in items {
+        text.push_str(&format!("  - id: {}\n    name: Rule {}\n    applies_to: Claim\n    rule: 'true'\n    severity: block\n    rationale: Finance.\n    sql: \"{}\"\n", id, id, sql));
+    }
+    write(dir, &[("constraints/claims.yaml", &text)]);
+}
+
+/// Payouts are their kinds' rows (`rows: kinds`); the kind BankPayout's binding divides `amount`
+/// by `by`. A Claim's guardrails read the parent's view, Payout.
+fn parent_space(dir: &Path, by: &str) {
+    write(
+        dir,
+        &[
+            ("ontology.yaml", "name: payouts\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/pay.yaml", "connection: pay\nkind: csv\npath: data\ndescription: The export.\n"),
+            ("types/payout.yaml", "type: Payout\ndescription: Money paid out.\nrows: kinds\nproperties:\n  payout_id: { type: string, key: true, description: The id. }\n  amount: { type: number, description: Pounds. }\n"),
+            ("types/bank.yaml", &format!("type: BankPayout\ndescription: To a bank.\nextends: Payout\nsource: {{ connection: pay, table: payouts, key: payout_id, convert: {{ amount: {{ divide_by: {} }} }} }}\n", by)),
+            ("types/claim.yaml", "type: Claim\ndescription: A claim against a payout.\nsource: { connection: pay, table: claims, key: claim_id }\nproperties:\n  claim_id: { type: string, key: true, description: The id. }\n  payout_id: { type: string, description: Its payout. }\n"),
+            ("data/payouts.csv", "payout_id,amount\nPO-1,500000\n"),
+            ("data/claims.csv", "claim_id,payout_id\nC-1,PO-1\n"),
+            ("actions/settle.yaml", "action: settle_claim\ndescription: Settle.\ninputs: { claim: Claim }\n"),
+        ],
+    );
+    rules(
+        dir,
+        &[
+            // the parent's view, the field picked by a pattern and never spelled (the follow-up's case)
+            ("CL-001", "select payout_id from Payout where payout_id = {{claim.payout_id}} and columns('am.*') < 0"),
+            // the parent's view, the field never picked at all
+            ("CL-002", "select payout_id from Payout where payout_id = {{claim.payout_id}}"),
+            // the claim's own view, a pattern that picks only its own id: as before
+            ("CL-003", "select claim_id from Claim where claim_id = {{claim.claim_id}} and columns('^claim_i') = 'no such claim'"),
+        ],
+    );
+}
+
+/// Payments with the binding that divides `amount` by `by`, and CardPayment, the `where` kind
+/// that shows the card ones. A Claim's guardrails read the kind's view.
+fn kind_space(dir: &Path, by: &str) {
+    write(
+        dir,
+        &[
+            ("ontology.yaml", "name: cards\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/pay.yaml", "connection: pay\nkind: csv\npath: data\ndescription: The export.\n"),
+            ("types/payment.yaml", &format!("type: Payment\ndescription: Money.\nsource: {{ connection: pay, table: payments, key: payment_id, convert: {{ amount: {{ divide_by: {} }} }} }}\nproperties:\n  payment_id: {{ type: string, key: true, description: The id. }}\n  amount: {{ type: number, description: Pounds. }}\n  kind: {{ type: string, description: How it was paid. }}\n", by)),
+            ("types/card.yaml", "type: CardPayment\ndescription: By card.\nextends: Payment\nwhere: { kind: card }\n"),
+            ("types/claim.yaml", "type: Claim\ndescription: A claim against a payment.\nsource: { connection: pay, table: claims, key: claim_id }\nproperties:\n  claim_id: { type: string, key: true, description: The id. }\n  payment_id: { type: string, description: Its payment. }\n"),
+            ("data/payments.csv", "payment_id,amount,kind\nP1,500000,card\n"),
+            ("data/claims.csv", "claim_id,payment_id\nC-1,P1\n"),
+            ("actions/settle.yaml", "action: settle_claim\ndescription: Settle.\ninputs: { claim: Claim }\n"),
+        ],
+    );
+    rules(
+        dir,
+        &[
+            // the kind's view, the field picked by a pattern
+            ("KD-001", "select payment_id from CardPayment where payment_id = {{claim.payment_id}} and columns('am.*') > 1000"),
+            // the kind's view, the field read by its place and never named
+            ("KD-002", "select a from CardPayment t(a, b, c) where a = {{claim.payment_id}} and c > 1000"),
+        ],
+    );
+}
+
+#[test]
+fn a_sql_reading_a_refused_field_through_a_pattern_or_a_parents_view_answers_unknown() {
+    let dir = scratch("parent");
+    parent_space(&dir, "-1");
+    let (verdict, results) = check(&dir, "settle_claim", "claim=C-1");
+    assert_eq!(verdict, "unknown", "{:?}", results);
+    for id in ["CL-001", "CL-002"] {
+        let (_, _, err) = results.iter().find(|r| r.0 == id).unwrap();
+        assert!(err.contains("`amount` can't be read: BankPayout's binding divides it by -1"), "{}: {:?}", id, results);
+    }
+    // a pattern that picks only other columns leaves the rule as it was
+    let cl3 = results.iter().find(|r| r.0 == "CL-003").unwrap();
+    assert!(cl3.1 && cl3.2.is_empty(), "{:?}", results);
+    let _ = fs::remove_dir_all(&dir);
+
+    // a divisor Lorefile reads: the same rules answer from the rows (5000 is not below 0)
+    let dir = scratch("parent-ok");
+    parent_space(&dir, "100");
+    let (verdict, results) = check(&dir, "settle_claim", "claim=C-1");
+    assert!(results.iter().all(|r| r.2.is_empty()), "{:?}", results);
+    assert_eq!(verdict, "fail", "CL-002 finds the payout: {:?}", results);
+    assert!(results.iter().find(|r| r.0 == "CL-001").unwrap().1, "{:?}", results);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sql_reading_a_refused_field_through_a_kinds_view_answers_unknown() {
+    let dir = scratch("kind");
+    kind_space(&dir, "-1");
+    let (verdict, results) = check(&dir, "settle_claim", "claim=C-1");
+    assert_eq!(verdict, "unknown", "{:?}", results);
+    for (id, _, err) in &results {
+        assert!(err.contains("`amount` can't be read: Payment's binding divides it by -1"), "{}: {:?}", id, results);
+    }
+    let _ = fs::remove_dir_all(&dir);
+
+    // with a divisor Lorefile reads, both queries run and find the payment (5000 is above 1000)
+    let dir = scratch("kind-ok");
+    kind_space(&dir, "100");
+    let (verdict, results) = check(&dir, "settle_claim", "claim=C-1");
+    assert_eq!(verdict, "fail", "{:?}", results);
+    assert!(results.iter().all(|r| !r.1 && r.2.is_empty()), "{:?}", results);
+    let _ = fs::remove_dir_all(&dir);
+}

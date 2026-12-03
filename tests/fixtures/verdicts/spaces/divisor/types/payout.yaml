@@ -1,0 +1,6 @@
+type: Payout
+description: Money paid out to a seller. Its rows are its kinds' (bank payouts here).
+rows: kinds
+properties:
+  payout_id: { type: string, key: true, description: The provider's id. }
+  amount: { type: number, description: What was paid out in pounds. }

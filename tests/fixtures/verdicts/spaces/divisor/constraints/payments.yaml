@@ -19,3 +19,20 @@ constraints:
     sql: "select p.payment_id from Payment p where p.payment_id = {{refund.payment_id}} and p.amount < 0"
     severity: block
     rationale: Something upstream is wrong.
+  # a `sql:` that reads the refused field through the parent's view and a column pattern, never
+  # spelling the field: 0.3.4 failed (the payout read -500000), 0.3.5 passed (null is not below 0),
+  # since 0.3.6 it answers unknown; a pattern that picks only other columns is left as it was
+  - id: CL-001
+    name: No claim on a negative payout
+    applies_to: Claim
+    rule: 'true'
+    sql: "select payout_id from Payout where payout_id = {{claim.payout_id}} and columns('am.*') < 0"
+    severity: block
+    rationale: Something upstream is wrong.
+  - id: CL-002
+    name: A claim we have
+    applies_to: Claim
+    rule: 'true'
+    sql: "select claim_id from Claim where claim_id = {{claim.claim_id}} and columns('^claim_i') = 'no such claim'"
+    severity: block
+    rationale: A claim is ours before we settle it.

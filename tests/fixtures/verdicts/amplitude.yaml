@@ -3,6 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/amplitude
 now: "2026-12-02T12:00:00Z"
+space_sha256: 98187f6a90c16c8bf9577f5e6a4f6b2dd89374a60bc1480bebc532748aee40db
 checks:
   - pin: amplitude/amplitude_quote_count/pass
     action: amplitude_quote_count

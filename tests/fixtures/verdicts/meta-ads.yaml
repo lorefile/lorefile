@@ -3,6 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/meta-ads
 now: "2026-12-02T12:00:00Z"
+space_sha256: fc4a3a3555370483d88ec0556a8d2cb9cfde95f20619112b249fe9e7f21a44b2
 checks:
   - pin: meta-ads/compare_conversions/pass
     action: compare_conversions

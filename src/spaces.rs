@@ -868,7 +868,7 @@ pub(crate) fn rename_manifest(dir: &Path, id: &str, title: &str) -> Result<()> {
         out = format!("name: {}\n{}", id, out);
     }
     let _ = title;
-    std::fs::write(p, out)?;
+    std::fs::write(p, crate::edit::keep_line_ends(Some(&text), &out))?;
     Ok(())
 }
 
@@ -915,6 +915,19 @@ mod tests {
         let d = std::env::temp_dir().join(format!("lorefile-spaces-{}-{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn a_copied_manifest_keeps_its_line_ends_when_it_takes_the_new_name() {
+        let d = scratch("crlf-copy");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("ontology.yaml"), "# written on Windows\r\nname: shop\r\nformat: 4\r\n").unwrap();
+        rename_manifest(&d, "acme", "Acme").unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("ontology.yaml")).unwrap(), "# written on Windows\r\nname: acme\r\nformat: 4\r\n");
+        std::fs::write(d.join("ontology.yaml"), "name: shop\nformat: 4\n").unwrap();
+        rename_manifest(&d, "acme", "Acme").unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("ontology.yaml")).unwrap(), "name: acme\nformat: 4\n");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

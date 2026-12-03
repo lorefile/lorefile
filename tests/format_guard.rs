@@ -547,7 +547,61 @@ fn n6_the_answer_fields_equal_the_checked_in_list() {
 struct PinFile {
     space: String,
     now: String,
+    /// `space_hash` of the space when its pins were blessed (0.3.6); empty in a release before it
+    #[serde(default)]
+    space_sha256: String,
     checks: Vec<Pin>,
+}
+
+/// The SHA-256 of a pinned space's files and of every base its `uses:` names (a shipped pack by
+/// name, a space beside it), at any depth: a check's answer comes from those files as much as from
+/// the code, so a pin fails when they change and nobody blessed the change. Every file counts
+/// (rows in `data/` too) but Markdown and dot-files (`.lorefile/`, `.gitignore`), each by its path
+/// from `top` and its bytes, with CRLF read as LF so a checkout that writes CRLF hashes the same.
+fn space_hash(top: &Path, space: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut folders: Vec<PathBuf> = Vec::new();
+    let mut todo = vec![top.join(space)];
+    while let Some(dir) = todo.pop() {
+        if folders.contains(&dir) {
+            continue;
+        }
+        let manifest = fs::read_to_string(dir.join("ontology.yaml")).or_else(|_| fs::read_to_string(dir.join("ontology.yml"))).unwrap_or_default();
+        let m: serde_yaml::Value = serde_yaml::from_str(&manifest).unwrap_or(serde_yaml::Value::Null);
+        for u in m["uses"].as_sequence().into_iter().flatten() {
+            if let Some(p) = u["pack"].as_str() {
+                todo.push(top.join("packs").join(p.trim()));
+            }
+            if let (Some(s), Some(beside)) = (u["space"].as_str(), dir.parent()) {
+                todo.push(beside.join(s.trim()));
+            }
+        }
+        folders.push(dir);
+    }
+    folders.sort();
+    let mut h = Sha256::new();
+    for dir in &folders {
+        assert!(dir.is_dir(), "{} uses {}, which is not there", space, dir.display());
+        for e in walkdir::WalkDir::new(dir).sort_by_file_name().into_iter().filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.')) {
+            let e = e.unwrap();
+            if !e.file_type().is_file() || e.path().extension().is_some_and(|x| x == "md") {
+                continue;
+            }
+            let rel = e.path().strip_prefix(top).unwrap().to_string_lossy().replace('\\', "/");
+            let bytes = fs::read(e.path()).unwrap();
+            let mut lf = Vec::with_capacity(bytes.len());
+            for (i, b) in bytes.iter().enumerate() {
+                if !(*b == b'\r' && bytes.get(i + 1) == Some(&b'\n')) {
+                    lf.push(*b);
+                }
+            }
+            h.update(rel.as_bytes());
+            h.update([0u8]);
+            h.update((lf.len() as u64).to_le_bytes());
+            h.update(lf);
+        }
+    }
+    h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 #[derive(serde::Deserialize, Clone)]
@@ -612,12 +666,13 @@ fn run_pin(f: &PinFile, p: &Pin) -> Outcome {
     }
 }
 
-/// A pin file written back with these outcomes (`LOREFILE_BLESS=1`), its header kept.
-fn render_pins(path: &Path, f: &PinFile, outcomes: &[Outcome]) -> String {
+/// A pin file written back with these outcomes and the space's hash (`LOREFILE_BLESS=1`), its
+/// header kept.
+fn render_pins(path: &Path, f: &PinFile, outcomes: &[Outcome], hash: &str) -> String {
     let text = fs::read_to_string(path).unwrap();
     let header: String = text.lines().take_while(|l| l.starts_with('#')).map(|l| format!("{}\n", l)).collect();
     let list = |v: &[String]| format!("[{}]", v.join(", "));
-    let mut out = format!("{}space: {}\nnow: \"{}\"\nchecks:\n", header, f.space, f.now);
+    let mut out = format!("{}space: {}\nnow: \"{}\"\nspace_sha256: {}\nchecks:\n", header, f.space, f.now, hash);
     for (p, o) in f.checks.iter().zip(outcomes) {
         out.push_str(&format!("  - pin: {}\n    action: {}\n    inputs:\n", p.pin, p.action));
         for i in &p.inputs {
@@ -632,6 +687,7 @@ fn render_pins(path: &Path, f: &PinFile, outcomes: &[Outcome]) -> String {
 fn n7_every_pinned_verdict_holds() {
     let bless = std::env::var("LOREFILE_BLESS").map(|v| v == "1").unwrap_or(false);
     let mut changed: Vec<String> = Vec::new();
+    let mut edited: Vec<String> = Vec::new();
     for (path, f) in pin_files() {
         let outcomes: Vec<Outcome> = f.checks.iter().map(|p| run_pin(&f, p)).collect();
         for (p, o) in f.checks.iter().zip(&outcomes) {
@@ -639,8 +695,12 @@ fn n7_every_pinned_verdict_holds() {
                 changed.push(format!("  {}: pinned {:?}\n  {}  answers {:?}", p.pin, p.outcome, " ".repeat(p.pin.len()), o));
             }
         }
+        let hash = space_hash(root(), &f.space);
+        if f.space_sha256 != hash {
+            edited.push(format!("  {} (pinned in {})", f.space, path.strip_prefix(root()).unwrap_or(&path).display()));
+        }
         if bless {
-            fs::write(&path, render_pins(&path, &f, &outcomes)).unwrap();
+            fs::write(&path, render_pins(&path, &f, &outcomes, &hash)).unwrap();
         }
     }
     assert!(
@@ -648,6 +708,47 @@ fn n7_every_pinned_verdict_holds() {
         "\n\nA check answers differently from its pin:\n\n{}\n\nA fix that changes a verdict ships with its five things (specs/2026-12-02-format-freeze.md, step 2a):\nwrite the new answer into the pin (LOREFILE_BLESS=1), and add a [[change]] naming the pin to stability/verdict-changes.toml.\n",
         changed.join("\n")
     );
+    assert!(
+        bless || edited.is_empty(),
+        "\n\nA pinned space changed since its pins were blessed (its files, or a base it uses):\n\n{}\n\nEvery pin on it still answers as pinned (this test ran them). If the edit is meant, record the space as it is now\nwith LOREFILE_BLESS=1 cargo test --test format_guard n7, so the pin file's diff shows the change in review.\n",
+        edited.join("\n")
+    );
+}
+
+#[test]
+fn n7_a_pin_file_keeps_its_spaces_hash_and_an_edit_moves_it() {
+    // the hash a pin file keeps, on a scratch tree: a space that uses a pack and a space beside it
+    let top = scratch("n7-hash");
+    let put = |rel: &str, text: &str| {
+        let p = top.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    put("spaces/shop/ontology.yaml", "name: shop\nformat: 4\nuses:\n  - { pack: base }\n  - { space: brand, prefix: Brand }\n");
+    put("spaces/shop/types/order.yaml", "type: Order\n");
+    put("spaces/shop/data/orders.csv", "order_id,total\nO1,10\n");
+    put("spaces/brand/ontology.yaml", "name: brand\n");
+    put("packs/base/ontology.yaml", "name: base\n");
+    put("packs/other/ontology.yaml", "name: other\n");
+    let was = space_hash(&top, "spaces/shop");
+    // what a check can't read leaves it as it is: Markdown, dot-files, CRLF for LF, a pack it doesn't use
+    put("spaces/shop/README.md", "# The shop\n");
+    put("spaces/shop/.lorefile/proposals/1.json", "{}");
+    put("spaces/shop/types/order.yaml", "type: Order\r\n");
+    put("packs/other/ontology.yaml", "name: other, changed\n");
+    assert_eq!(space_hash(&top, "spaces/shop"), was);
+    // a row, a definition, the pack it uses and the space beside it each move it
+    for (rel, text) in [("spaces/shop/data/orders.csv", "order_id,total\nO1,-10\n"), ("spaces/shop/types/order.yaml", "type: Order\ndescription: x\n"), ("packs/base/ontology.yaml", "name: base, changed\n"), ("spaces/brand/types/b.yaml", "type: B\n")] {
+        let before = space_hash(&top, "spaces/shop");
+        put(rel, text);
+        assert_ne!(space_hash(&top, "spaces/shop"), before, "{}", rel);
+    }
+    let _ = fs::remove_dir_all(&top);
+
+    // every pin file in the repository keeps one, and a released pin file without it still reads
+    assert!(pin_files().iter().all(|(_, f)| f.space_sha256.len() == 64), "every pin file has its space_sha256 (LOREFILE_BLESS=1)");
+    let old: PinFile = serde_yaml::from_str("space: x\nnow: \"2026-12-02T12:00:00Z\"\nchecks: []\n").unwrap();
+    assert!(old.space_sha256.is_empty());
 }
 
 #[test]
@@ -817,9 +918,9 @@ fn pinned_at_release() -> (String, std::collections::BTreeMap<String, Pinned>) {
     let listed = Command::new("git").arg("-C").arg(root()).args(["ls-tree", "--name-only", &tag, "tests/fixtures/verdicts/"]).output().unwrap();
     for file in String::from_utf8_lossy(&listed.stdout).lines().filter(|f| f.ends_with(".yaml")) {
         let shown = Command::new("git").arg("-C").arg(root()).args(["show", &format!("{}:{}", tag, file)]).output().unwrap();
-        if let Ok(f) = serde_yaml::from_slice::<PinFile>(&shown.stdout) {
-            old.extend(pinned(&f));
-        }
+        // a released pin file that doesn't read would drop its pins from the comparison unseen
+        let f = serde_yaml::from_slice::<PinFile>(&shown.stdout).unwrap_or_else(|e| panic!("{} at {} does not read as a pin file ({}), so its pins can't be compared with the release", file, tag, e));
+        old.extend(pinned(&f));
     }
     (tag[1..].to_string(), old)
 }
@@ -903,59 +1004,175 @@ fn n7_the_release_compared_with_is_never_this_commits_own_tag() {
     assert!(is_release("v0.3.5") && !is_release("v0.3.5-rc.1") && !is_release("v1.0") && !is_release("vx.y.z"));
 }
 
+/// A scratch git repository for scripts/format-guard.sh, the step ci.yml and release.yml run.
+struct GuardRepo {
+    dir: PathBuf,
+}
+
+impl GuardRepo {
+    fn new(name: &str) -> GuardRepo {
+        let r = GuardRepo { dir: scratch(name) };
+        r.git(&["init", "-q"]);
+        r.git(&["checkout", "-q", "-b", "main"]);
+        r
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let o = Command::new("git").arg("-C").arg(&self.dir).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "tag.gpgSign=false", "-c", "commit.gpgSign=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    /// Write the list (or other files) and commit; the new commit's id.
+    fn commit(&self, files: &[(&str, &str)], message: &str) -> String {
+        for (rel, text) in files {
+            let p = self.dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", message]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// The guard with the tags and `main` already here; `frozen` is FROZEN's "N:commit" pairs.
+    fn guard(&self, frozen: &str) -> (bool, String) {
+        let o = Command::new("sh").arg(root().join("scripts/format-guard.sh")).current_dir(&self.dir).env("FORMAT_GUARD_NO_FETCH", "1").env("FORMAT_GUARD_MAIN", "main").env("FORMAT_GUARD_FROZEN", frozen).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    }
+}
+
+impl Drop for GuardRepo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+const LIST: &str = "stability/format-4.txt";
+
 #[test]
 fn n4_the_ci_format_guard_compares_with_the_last_release_and_fails_on_an_edit_or_a_removal() {
-    // scripts/format-guard.sh, the step ci.yml and release.yml run, in a scratch repository
     if !has_git() {
         return;
     }
-    let dir = scratch("n4-guard");
-    let g = |args: &[&str]| {
-        let o = Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "tag.gpgSign=false", "-c", "commit.gpgSign=false"]).args(args).output().unwrap();
-        assert!(o.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&o.stderr));
-    };
-    let run = || {
-        let o = Command::new("sh").arg(root().join("scripts/format-guard.sh")).current_dir(&dir).env("FORMAT_GUARD_NO_FETCH", "1").output().unwrap();
-        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
-    };
-    let list = dir.join("stability/format-4.txt");
-    g(&["init", "-q"]);
-    fs::create_dir_all(list.parent().unwrap()).unwrap();
-    fs::write(&list, "action.name  text\n").unwrap();
-    g(&["add", "-A"]);
-    g(&["commit", "-qm", "one"]);
-    assert!(run().0, "no release yet: {}", run().1);
-    g(&["tag", "-a", "v0.3.5", "-m", "0.3.5"]);
-    let (passed, said) = run();
+    // the release tags alone (no frozen copy named)
+    let r = GuardRepo::new("n4-guard");
+    let list = r.dir.join(LIST);
+    r.commit(&[(LIST, "action.name  text\n")], "one");
+    assert!(r.guard("").0, "no release yet: {}", r.guard("").1);
+    r.git(&["tag", "-a", "v0.3.5", "-m", "0.3.5"]);
+    let (passed, said) = r.guard("");
     assert!(passed && said.contains("the last release before it: none"), "on the first release's own tag: {}", said);
 
-    fs::write(&list, "action.name  text\naction.approvals  list of text\n").unwrap();
-    g(&["commit", "-qam", "an edit"]);
-    let (passed, said) = run();
+    r.commit(&[(LIST, "action.name  text\naction.approvals  list of text\n")], "an edit");
+    let (passed, said) = r.guard("");
     assert!(!passed && said.contains("differs from the one released in v0.3.5"), "an edit after the release: {}", said);
     // the same edit carrying the next release's tag is still compared with v0.3.5
-    g(&["tag", "-a", "v0.3.6", "-m", "0.3.6"]);
-    let (passed, said) = run();
+    r.git(&["tag", "-a", "v0.3.6", "-m", "0.3.6"]);
+    let (passed, said) = r.guard("");
     assert!(!passed && said.contains("the last release before it: v0.3.5"), "an edit on its own tag: {}", said);
 
     // put back, then removed
-    fs::write(&list, "action.name  text\n").unwrap();
-    g(&["commit", "-qam", "put back"]);
-    g(&["tag", "-d", "v0.3.6"]);
-    assert!(run().0, "the list as released: {}", run().1);
-    g(&["rm", "-q", "stability/format-4.txt"]);
-    g(&["commit", "-qm", "removed"]);
-    let (passed, said) = run();
+    r.commit(&[(LIST, "action.name  text\n")], "put back");
+    r.git(&["tag", "-d", "v0.3.6"]);
+    assert!(r.guard("").0, "the list as released: {}", r.guard("").1);
+    r.git(&["rm", "-q", LIST]);
+    r.git(&["commit", "-qm", "removed"]);
+    let (passed, said) = r.guard("");
     assert!(!passed && said.contains("is gone"), "a removed list: {}", said);
     // a list no release has yet may change (git took the empty folder away with the file)
     fs::create_dir_all(list.parent().unwrap()).unwrap();
-    fs::write(&list, "action.name  text\n").unwrap();
-    fs::write(dir.join("stability/format-5.txt"), "entity.name  text\n").unwrap();
-    g(&["add", "-A"]);
-    g(&["commit", "-qm", "five"]);
-    let (passed, said) = run();
+    r.commit(&[(LIST, "action.name  text\n"), ("stability/format-5.txt", "entity.name  text\n")], "five");
+    let (passed, said) = r.guard("");
     assert!(passed && said.contains("format-5.txt is not in v0.3.5 yet"), "an unreleased list: {}", said);
-    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn n4_the_guard_trusts_no_tag_off_main_and_holds_a_frozen_list_to_its_first_copy() {
+    if !has_git() {
+        return;
+    }
+    // a frozen list with no release tag at all (0.3.5 and 0.3.6 were never tagged): its first copy
+    let r = GuardRepo::new("n4-frozen");
+    let first = r.commit(&[(LIST, "action.name  text\n")], "the first frozen copy");
+    let frozen = format!("4:{}", first);
+    let (passed, said) = r.guard(&frozen);
+    assert!(passed && said.contains("format-4.txt is as first frozen"), "{}", said);
+    r.commit(&[(LIST, "action.name  text\naction.approvals  list of text\n")], "an edit, no tag anywhere");
+    let (passed, said) = r.guard(&frozen);
+    assert!(!passed && said.contains("differs from its first frozen copy"), "no tag and an edit: {}", said);
+    // a release tag made on the edited commit, and a commit after it: the tag agrees, the first copy doesn't
+    r.git(&["tag", "-a", "v0.3.6", "-m", "0.3.6"]);
+    r.commit(&[("README.md", "after the bad tag\n")], "later");
+    let (passed, said) = r.guard(&frozen);
+    assert!(!passed && said.contains("the last release before it: v0.3.6") && said.contains("differs from its first frozen copy"), "a bad tag on main: {}", said);
+    // a frozen list removed
+    r.git(&["rm", "-q", LIST]);
+    r.git(&["commit", "-qm", "removed"]);
+    let (passed, said) = r.guard(&frozen);
+    assert!(!passed && said.contains("is frozen") && said.contains("is gone"), "{}", said);
+    drop(r);
+
+    // a release tag moved off main (onto a side branch's commit with an edited list)
+    let r = GuardRepo::new("n4-off-main");
+    let first = r.commit(&[(LIST, "action.name  text\n")], "one");
+    r.git(&["tag", "-a", "v0.3.5", "-m", "0.3.5"]);
+    r.git(&["checkout", "-q", "-b", "side"]);
+    let side = r.commit(&[(LIST, "action.name  text\naction.approvals  list of text\n")], "on a side branch");
+    r.git(&["checkout", "-q", "main"]);
+    r.commit(&[(LIST, "action.name  text\naction.approvals  list of text\n")], "the same edit on main");
+    assert!(!r.guard("").0, "compared with v0.3.5 on main, the edit fails");
+    r.git(&["tag", "-a", "-f", "v0.3.5", "-m", "0.3.5, moved", &side]);
+    let (passed, said) = r.guard("");
+    assert!(!passed && said.contains("v0.3.5 names") && said.contains("which is not on main"), "a tag moved off main: {}", said);
+    // a tag that names no commit here
+    r.git(&["tag", "-d", "v0.3.5"]);
+    fs::write(r.dir.join(".git/refs/tags/v0.3.5"), "1111111111111111111111111111111111111111\n").unwrap();
+    let (passed, said) = r.guard("");
+    assert!(!passed && said.contains("names no commit that is here"), "a tag with no commit: {}", said);
+    fs::remove_file(r.dir.join(".git/refs/tags/v0.3.5")).unwrap();
+    // a release tag on this commit, which main doesn't have
+    r.git(&["checkout", "-q", "side"]);
+    r.git(&["tag", "-a", "v0.3.7", "-m", "0.3.7"]);
+    let (passed, said) = r.guard("");
+    assert!(!passed && said.contains("v0.3.7 is on this commit") && said.contains("not on main"), "a release tagged off main: {}", said);
+    // a first frozen copy named off main
+    r.git(&["checkout", "-q", "main"]);
+    let (passed, said) = r.guard(&format!("4:{}", side));
+    assert!(!passed && said.contains("which is not on main"), "a frozen copy off main: {}", said);
+    let (passed, said) = r.guard(&format!("4:{}", first));
+    assert!(!passed && said.contains("differs from its first frozen copy"), "{}", said);
+    drop(r);
+
+    // no main at all: refused in words, never passed
+    let r = GuardRepo::new("n4-no-main");
+    r.commit(&[(LIST, "action.name  text\n")], "one");
+    let o = Command::new("sh").arg(root().join("scripts/format-guard.sh")).current_dir(&r.dir).env("FORMAT_GUARD_NO_FETCH", "1").env("FORMAT_GUARD_MAIN", "origin/main").output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stdout).contains("There is no origin/main here"), "{:?}", o);
+}
+
+#[test]
+fn n4_the_guard_fetches_main_and_the_tags_in_a_shallow_clone_and_makes_it_whole() {
+    if !has_git() {
+        return;
+    }
+    // the way CI's checkout leaves a clone without fetch-depth: 0, from a scratch "remote"
+    let r = GuardRepo::new("n4-remote");
+    let first = r.commit(&[(LIST, "action.name  text\n")], "one");
+    r.git(&["tag", "-a", "v0.3.5", "-m", "0.3.5"]);
+    r.commit(&[("README.md", "two\n")], "two");
+    let clone = scratch("n4-clone");
+    let _ = fs::remove_dir_all(&clone);
+    let url = format!("file://{}", r.dir.display());
+    let o = Command::new("git").args(["clone", "-q", "--depth=1", "--no-tags", &url]).arg(&clone).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let git = |args: &[&str]| String::from_utf8_lossy(&Command::new("git").arg("-C").arg(&clone).args(args).output().unwrap().stdout).trim().to_string();
+    assert_eq!(git(&["rev-parse", "--is-shallow-repository"]), "true");
+    let o = Command::new("sh").arg(root().join("scripts/format-guard.sh")).current_dir(&clone).env("FORMAT_GUARD_FROZEN", format!("4:{}", first)).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success() && said.contains("the last release before it: v0.3.5") && said.contains("is as first frozen"), "{}", said);
+    assert_eq!(git(&["rev-parse", "--is-shallow-repository"]), "false", "the clone is whole afterwards");
+    let _ = fs::remove_dir_all(&clone);
 }
 
 // ---------------- N8: the promise in writing ----------------

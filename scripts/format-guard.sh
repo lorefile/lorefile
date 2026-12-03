@@ -1,52 +1,114 @@
 #!/bin/sh
 # The format guard's second part (specs/2026-12-02-format-freeze.md, step 4b). `cargo test` checks
 # that stability/format-N.txt equals what the code generates, which regenerating the file would
-# beat. So each released format's list is compared with the last release's copy:
+# beat. So each released format's list is compared with copies a commit can't rewrite:
 #
-#   - the last release is the newest tag vX.Y.Z (no pre-release suffix) that is not on this commit,
-#     so the run on a release's own tag compares it with the release before it;
-#   - a list that release has must still be here, and unchanged;
+#   - its first frozen copy (FROZEN below): a commit on main named here once, for good. Format 4's
+#     is the commit main released 0.3.5 from. The list must equal it, whatever the tags say, so a
+#     release tag that is missing, deleted or moved can't let an edit through;
+#   - the last release: the newest tag vX.Y.Z (no pre-release suffix) that is not on this commit,
+#     so the run on a release's own tag compares it with the release before it. A list that
+#     release has must still be here, and unchanged;
+#   - a tag is trusted only when it names a commit on main: a tag moved off main, made on another
+#     branch or pointing at a commit main never had fails the guard instead of becoming the
+#     baseline, and so does a release tag on this commit when this commit is not on main;
 #   - a list for a format that hasn't shipped yet (format-5.txt while 1.0 is built) may change.
 #
 # Run by CI (ci.yml, job format-guard) and by release.yml's plan job, before anything publishes.
+# Both check out the whole history (fetch-depth: 0): whether a commit is on main needs it.
 set -eu
 
+# Each frozen format's first copy, as "N:commit" pairs; 1.0 adds format 5's once it is released.
+FROZEN=${FORMAT_GUARD_FROZEN-"4:d52dbf4c24c6eaf737f077254886d35480395c05"}
+# The branch releases are made from. FORMAT_GUARD_MAIN names another ref (tests/format_guard.rs).
+main=${FORMAT_GUARD_MAIN:-origin/main}
+
 # --force: actions/checkout leaves a pushed tag as a plain tag on its commit, and fetching the
-# annotated tag over it is refused without it ("would clobber existing tag"). --depth=1 only where
-# the clone is shallow already (CI's): on a full clone it would make the tags' commits shallow.
-# FORMAT_GUARD_NO_FETCH=1 compares with the tags already here (tests/format_guard.rs runs it so).
+# annotated tag over it is refused without it ("would clobber existing tag"). Never --depth: on a
+# full clone it would mark the tags' commits shallow. A shallow clone is made whole (--unshallow).
+# FORMAT_GUARD_NO_FETCH=1 compares with the tags and main already here (tests/format_guard.rs).
 if [ -n "${FORMAT_GUARD_NO_FETCH:-}" ]; then
   :
 elif [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-  git fetch --quiet --force --depth=1 origin 'refs/tags/v*:refs/tags/v*'
+  git fetch --quiet --force --unshallow origin 'refs/tags/v*:refs/tags/v*' '+refs/heads/main:refs/remotes/origin/main'
 else
-  git fetch --quiet --force origin 'refs/tags/v*:refs/tags/v*'
-fi
-
-here=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
-tag=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vxF "${here:-.}" | head -n 1 || true)
-echo "this commit: ${here:-no release tag}; the last release before it: ${tag:-none}"
-if [ -z "$tag" ]; then
-  exit 0
+  git fetch --quiet --force origin 'refs/tags/v*:refs/tags/v*' '+refs/heads/main:refs/remotes/origin/main'
 fi
 
 failed=0
-# every list the release has: still here, and the same
-for f in $(git ls-tree --name-only "$tag" stability/ | grep -E '^stability/format-[0-9]+\.txt$' || true); do
-  if [ ! -e "$f" ]; then
-    echo "::error file=$f::$f was released in $tag and is gone. A released format's list is never removed."
-    failed=1
-  elif ! git diff --quiet "$tag" -- "$f"; then
-    echo "::error file=$f::$f differs from the one released in $tag. A released format's list is never edited."
-    git diff "$tag" -- "$f"
-    failed=1
+fail() {
+  echo "::error${2:+ file=$2}::$1"
+  failed=1
+}
+
+if ! git rev-parse --verify --quiet "$main^{commit}" >/dev/null; then
+  echo "::error::There is no $main here, so no release tag can be checked against it. The guard needs the main branch and the whole history (actions/checkout with fetch-depth: 0)."
+  exit 1
+fi
+# is commit $1 on main's history?
+on_main() {
+  git merge-base --is-ancestor "$1" "$main" 2>/dev/null
+}
+
+here=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+tag=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vxF "${here:-.}" | head -n 1 || true)
+# shellcheck disable=SC2086 # several tags on one commit, on one line
+echo "this commit: $(echo ${here:-no release tag}); the last release before it: ${tag:-none}"
+
+# a release is tagged on main: this commit's own release tag, and the last release's
+for t in $here; do
+  if ! on_main HEAD; then
+    fail "$t is on this commit, $(git rev-parse --short HEAD), which is not on main. A release is tagged on a commit main has: merge it first, then tag main's commit."
   fi
 done
-# a list the release hasn't got yet may change until it ships
+if [ -n "$tag" ]; then
+  if ! sha=$(git rev-parse --verify --quiet "$tag^{commit}"); then
+    fail "$tag names no commit that is here, so it can't be the baseline. Fetch the tags again, or put the tag back on the commit main released."
+    tag=
+  elif ! on_main "$sha"; then
+    fail "$tag names $(git rev-parse --short "$sha"), which is not on main: a tag moved off main, or made on another branch, is not trusted as the last release. Put it back on the commit main released."
+    tag=
+  fi
+fi
+
+# every frozen list: the same as its first frozen copy, a commit on main
+frozen=
+for pair in $FROZEN; do
+  n=${pair%%:*}
+  commit=${pair#*:}
+  f="stability/format-$n.txt"
+  frozen="$frozen $f"
+  if ! git rev-parse --verify --quiet "$commit^{commit}" >/dev/null || ! on_main "$commit"; then
+    fail "The first frozen copy of $f is named as commit $commit, which is not on main. FROZEN in scripts/format-guard.sh names a commit main has, once." "$f"
+  elif ! git cat-file -e "$commit:$f" 2>/dev/null; then
+    fail "Commit $commit, named as the first frozen copy of $f, has no such file." "$f"
+  elif [ ! -e "$f" ]; then
+    fail "$f is frozen (its first copy is in $(git rev-parse --short "$commit")) and is gone. A frozen format's list is never removed." "$f"
+  elif ! git diff --quiet "$commit" -- "$f"; then
+    fail "$f differs from its first frozen copy, in $(git rev-parse --short "$commit"). A frozen format's list is never edited." "$f"
+    git diff "$commit" -- "$f"
+  else
+    echo "$f is as first frozen, in $(git rev-parse --short "$commit")"
+  fi
+done
+
+# every list the last release has: still here, and the same
+if [ -n "$tag" ]; then
+  for f in $(git ls-tree --name-only "$tag" stability/ | grep -E '^stability/format-[0-9]+\.txt$' || true); do
+    if [ ! -e "$f" ]; then
+      fail "$f was released in $tag and is gone. A released format's list is never removed." "$f"
+    elif ! git diff --quiet "$tag" -- "$f"; then
+      fail "$f differs from the one released in $tag. A released format's list is never edited." "$f"
+      git diff "$tag" -- "$f"
+    fi
+  done
+fi
+# a list neither frozen nor released yet may change until it ships
 for f in stability/format-*.txt; do
   [ -e "$f" ] || continue
-  if ! git cat-file -e "$tag:$f" 2>/dev/null; then
-    echo "$f is not in $tag yet: it may change until it ships"
+  case " $frozen " in *" $f "*) continue ;; esac
+  if [ -z "$tag" ] || ! git cat-file -e "$tag:$f" 2>/dev/null; then
+    echo "$f is not in ${tag:-a release} yet: it may change until it ships"
   fi
 done
 exit $failed

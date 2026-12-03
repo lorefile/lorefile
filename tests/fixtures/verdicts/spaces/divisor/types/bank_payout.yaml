@@ -1,0 +1,4 @@
+type: BankPayout
+description: A payout to a seller's bank account.
+extends: Payout
+source: { connection: payments, table: payouts, key: payout_id, convert: { amount: { divide_by: -1 } } }

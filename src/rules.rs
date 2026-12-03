@@ -1800,8 +1800,11 @@ fn with_rows(ont: &Ontology, data: &DataLayer, e: &cel::IdedExpr, vars: &mut Ind
 ///
 /// The rule reads one when its text names the field (as a word) on an entity the evaluation binds
 /// or one that entity inherits from. Its `sql:` reads one when the query names any entity's
-/// refused field, or the view of any entity that has one: SQL can read every entity's rows, and a
-/// query can reach a column without spelling it (`columns('am.*')`). Both err towards unknown.
+/// refused field or picks it with a column pattern (`columns('am.*')`, see `wildcard_covers`), or
+/// names a view that carries one: the view of the entity whose binding refuses it, of an entity it
+/// inherits from (a parent whose rows are its kinds') or of a kind of it (a `where` kind shows its
+/// parent's rows). SQL can read every entity's rows, and a query can reach a column without
+/// spelling it (by position, `t(a, b)`). Both err towards unknown.
 fn refused_read(ont: &Ontology, rule: &str, sql: Option<&str>, types: &HashMap<String, String>) -> Option<String> {
     let names = |text: &str, word: &str| -> bool {
         let w = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -1827,13 +1830,116 @@ fn refused_read(ont: &Ontology, rule: &str, sql: Option<&str>, types: &HashMap<S
         return Some(why(t, f, *by));
     }
     let q = sql?;
-    // the view the query reads first (its field named, then not), then a field named on its own
+    // the views that carry an entity's rows: its own, its ancestors' and its kinds'
+    let carries = |t: &TypeDef| -> bool {
+        let mut views = ont.self_and_ancestors(&t.name);
+        views.extend(ont.types.values().filter(|k| k.name != t.name && ont.is_a(&k.name, &t.name)).map(|k| k.name.clone()));
+        views.iter().any(|v| names(q, v))
+    };
+    let picks = |f: &str| names(q, f) || wildcard_covers(q, f);
+    // a view that carries it, the field picked there first (then not), then the field picked on its own
     let hit = refused
         .iter()
-        .find(|(t, f, _)| names(q, &t.name) && names(q, f))
-        .or_else(|| refused.iter().find(|(t, _, _)| names(q, &t.name)))
-        .or_else(|| refused.iter().find(|(_, f, _)| names(q, f)));
+        .find(|(t, f, _)| carries(t) && picks(f))
+        .or_else(|| refused.iter().find(|(t, _, _)| carries(t)))
+        .or_else(|| refused.iter().find(|(_, f, _)| picks(f)));
     hit.map(|(t, f, by)| why(t, f, *by))
+}
+
+/// Does a column pattern in `sql` pick the column `field`? DuckDB picks columns by pattern with
+/// `COLUMNS('regex')` and with `* LIKE`, `* ILIKE`, `* GLOB` or `* SIMILAR TO` and a pattern.
+/// `COLUMNS(…)` holding a lambda, or anything but a pattern, a list of names or `*`, could pick any
+/// column, so it picks every one, as does a pattern that doesn't compile or comes after `NOT`. A
+/// list names its columns, and `*` or `COLUMNS(*)` picks the columns of the views the query names:
+/// `refused_read` asks about both by name. A pattern is matched anywhere in the name and without
+/// regard to case, which picks at least what DuckDB picks: a doubt reads as picked.
+fn wildcard_covers(sql: &str, field: &str) -> bool {
+    let low = sql.to_ascii_lowercase();
+    let matches = |pattern: &str| regex::RegexBuilder::new(pattern).case_insensitive(true).build().map(|re| re.is_match(field)).unwrap_or(true);
+    // the quoted text `rest` starts with (a tail of `low`), a doubled quote read as one, in its own case
+    let quoted = |rest: &str| -> Option<String> {
+        let q = rest.chars().next().filter(|c| *c == '\'' || *c == '"')?;
+        let mut out = String::new();
+        let mut it = sql[low.len() - rest.len() + 1..].chars().peekable();
+        while let Some(c) = it.next() {
+            if c == q {
+                if it.peek() != Some(&q) {
+                    break;
+                }
+                it.next();
+            }
+            out.push(c);
+        }
+        Some(out)
+    };
+    // COLUMNS(…): the regex inside, or a lambda or other expression
+    for (i, _) in low.match_indices("columns") {
+        if low[..i].ends_with(is_word) {
+            continue;
+        }
+        let Some(arg) = low[i + "columns".len()..].trim_start().strip_prefix('(').map(str::trim_start) else { continue };
+        match arg.chars().next() {
+            Some('\'' | '"') if quoted(arg).is_some_and(|p| !matches(&p)) => {}
+            Some('[' | '*' | ')') => {}
+            _ => return true,
+        }
+    }
+    // * [NOT] LIKE | ILIKE | GLOB | SIMILAR TO 'pattern'
+    for (i, _) in low.match_indices('*') {
+        let rest = low[i + 1..].trim_start();
+        let after_not = after_word(rest, "not");
+        let negated = after_not.is_some();
+        let rest = after_not.unwrap_or(rest);
+        let (kind, rest) = if let Some(r) = after_word(rest, "ilike").or_else(|| after_word(rest, "like")) {
+            ("like", r)
+        } else if let Some(r) = after_word(rest, "glob") {
+            ("glob", r)
+        } else if let Some(r) = after_word(rest, "similar").and_then(|r| after_word(r, "to")) {
+            ("similar", r)
+        } else {
+            continue;
+        };
+        let Some(p) = quoted(rest) else { continue };
+        let pattern = if kind == "similar" {
+            format!("^(?:{})$", p)
+        } else {
+            let mut re = String::from("^");
+            let mut it = p.chars();
+            while let Some(c) = it.next() {
+                match (kind, c) {
+                    ("like", '%') | ("glob", '*') => re.push_str(".*"),
+                    ("like", '_') | ("glob", '?') => re.push('.'),
+                    // a set (`[a-c]`, `[!x]`) is read as any one character: it picks more, never less
+                    ("glob", '[') => {
+                        for c in it.by_ref() {
+                            if c == ']' {
+                                break;
+                            }
+                        }
+                        re.push('.');
+                    }
+                    _ => re.push_str(&regex::escape(&c.to_string())),
+                }
+            }
+            re.push('$');
+            re
+        };
+        if negated || matches(&pattern) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// `text` after the word `w` at its start and the spaces after it; `None` when it doesn't start
+/// with the whole word.
+fn after_word<'a>(text: &'a str, w: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(w)?;
+    (!rest.starts_with(is_word)).then_some(rest.trim_start())
 }
 
 /// The values of masked fields (personal, restricted; format 4) in the rows an evaluation binds,
@@ -2530,6 +2636,26 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_column_pattern_that_picks_a_field_reads_it() {
+        // COLUMNS('regex'): matched anywhere in the name, whatever the case
+        for sql in ["select columns('am.*') from P", "select COLUMNS ( \"AM.*\" ) from P", "select columns('x|amount') from P", "select columns('ou') from P", "select columns('it''s|amount') from P"] {
+            assert!(wildcard_covers(sql, "amount"), "{}", sql);
+        }
+        // a lambda or another expression could pick any column, and so could a pattern that doesn't compile
+        for sql in ["select columns(c -> c like 'am%') from P", "select columns(lambda c: c like 'am%') from P", "select columns(cols) from P", "select columns('(') from P"] {
+            assert!(wildcard_covers(sql, "amount"), "{}", sql);
+        }
+        // * LIKE, ILIKE, GLOB and SIMILAR TO, and NOT before any of them
+        for sql in ["select * like 'am%' from P", "select * ILIKE 'AM%' from P", "select * glob 'a*t' from P", "select * glob '[a-c]mount' from P", "select * similar to 'am.*' from P", "select * not like 'id%' from P", "select * not like 'am%' from P"] {
+            assert!(wildcard_covers(sql, "amount"), "{}", sql);
+        }
+        // patterns that pick other columns, a list of names, `*` and COLUMNS(*), and words that only look like one
+        for sql in ["select columns('^co') from P", "select columns(['cost']) from P", "select * from P", "select columns(*) from P", "select count(*) from P", "select mycolumns('am.*') from P", "select * like 'co%' from P", "select * glob 'c*' from P", "select * similar to 'mount' from P", "select * likely from P"] {
+            assert!(!wildcard_covers(sql, "amount"), "{}", sql);
+        }
+    }
 
     #[test]
     fn implies_is_only_special_outside_strings() {

@@ -1,0 +1,3 @@
+action: settle_claim
+description: Settle a seller's claim about a payout.
+inputs: { claim: Claim }

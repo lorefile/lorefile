@@ -29,3 +29,11 @@ direction = "stricter"
 warning   = "E035"
 changelog = "A rule that names a field whose conversion divides by a number that is no finite number above 0 answers unknown."
 pins      = ["divisor/refund_payment/unknown", "divisor/charge_fee/unknown", "divisor/approve_refund/unknown"]
+
+[[change]]
+id        = "0.3.6-divisor-patterns"
+since     = "0.3.6"
+direction = "stricter"
+warning   = "E035"
+changelog = "A `sql:` that reads a refused field through a column pattern, or through a parent's or a kind's view, answers unknown."
+pins      = ["divisor/settle_claim/unknown"]

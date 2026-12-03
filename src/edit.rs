@@ -471,6 +471,25 @@ pub fn compile_many(root: &Path, ov: &Overrides) -> anyhow::Result<Ontology> {
 /// into. A manifest neither try sets (flow style, a quoted key) is written again from its parse,
 /// without its comments; one that doesn't parse comes back unchanged, and the save says so.
 pub fn format_text(text: &str, n: u32) -> String {
+    keep_line_ends(Some(text), &format_text_lf(text, n))
+}
+
+/// `new` with the line ends of `old`, the text it replaces (0.3.6): a file whose lines end in CRLF
+/// (written on Windows) keeps CRLF when Lorefile writes it again, and one whose lines end in LF
+/// keeps LF, whichever a save's text came with. Read from `old`'s first line end; a new file, or
+/// one with no line end yet, is written as given. A YAML file reads the same with either.
+pub fn keep_line_ends(old: Option<&str>, new: &str) -> String {
+    let Some(crlf) = old.and_then(|o| o.find('\n').map(|i| o[..i].ends_with('\r'))) else { return new.to_string() };
+    let lf = new.replace("\r\n", "\n");
+    if crlf {
+        lf.replace('\n', "\r\n")
+    } else {
+        lf
+    }
+}
+
+/// `format_text` with every line ending in LF.
+fn format_text_lf(text: &str, n: u32) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let joined = |ls: &[String]| {
         let mut out = ls.join("\n");
@@ -544,6 +563,16 @@ pub fn compile_save_raised(root: &Path, base: &Overrides, files: &mut Vec<(Strin
         }
         ov
     };
+    // each text keeps the line ends of the file it replaces (a draft's, or the folder's), so what is
+    // checked, proposed, written and committed is the same text
+    for (f, t) in files.iter_mut() {
+        let Some(text) = t.as_mut() else { continue };
+        let was = match base.get(f.as_str()) {
+            Some(b) => b.clone(),
+            None => safe_rel_path(f).ok().and_then(|rel| std::fs::read_to_string(root.join(rel)).ok()),
+        };
+        *text = keep_line_ends(was.as_deref(), text);
+    }
     let (ont, report) = check_many(root, &overlay(files))?;
     // a space (or a base it uses) in a newer format is never written by this one (E019)
     if let Some(sentence) = ont.newer_refusal() {
@@ -927,6 +956,8 @@ pub fn relevant(before: &Report, after: &Report, rel: &str) -> Vec<Diag> {
 }
 
 fn write_atomic(full: &Path, text: &str) -> Result<(), String> {
+    // a file written again keeps its line ends (CRLF stays CRLF), whatever text came to write it
+    let text = &keep_line_ends(std::fs::read_to_string(full).ok().as_deref(), text);
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("creating {}: {}", parent.display(), e))?;
     }
@@ -2412,12 +2443,12 @@ fn ignore_data(dir: &Path) {
     if named {
         return;
     }
-    let mut text = cur;
+    let mut text = cur.clone();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
     text.push_str(DATA_IGNORE);
-    let _ = std::fs::write(&gi, text);
+    let _ = std::fs::write(&gi, keep_line_ends(Some(&cur), &text));
 }
 
 /// Commit everything under `root` as `via`.
@@ -3090,6 +3121,41 @@ pub fn git_pull(root: &Path, spaces_root: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_takes_the_line_ends_of_the_text_it_replaces_in_the_folder_or_a_draft() {
+        let dir = starter("crlf-save");
+        let rel = "types/customer.yaml".to_string();
+        let lf = std::fs::read_to_string(dir.join(&rel)).unwrap().replace("\r\n", "\n");
+        // the folder's file ends its lines in CRLF: the save's LF text is checked and written with CRLF
+        std::fs::write(dir.join(&rel), lf.replace('\n', "\r\n")).unwrap();
+        let mut files = vec![(rel.clone(), Some(lf.clone()))];
+        compile_save(&dir, &Overrides::new(), &mut files).unwrap();
+        assert_eq!(files[0].1.as_deref(), Some(lf.replace('\n', "\r\n").as_str()));
+        // a draft's text is what the save replaces there, whatever the folder has
+        let draft: Overrides = [(rel.clone(), Some(lf.clone()))].into_iter().collect();
+        let mut files = vec![(rel.clone(), Some(lf.replace('\n', "\r\n")))];
+        compile_save(&dir, &draft, &mut files).unwrap();
+        assert_eq!(files[0].1.as_deref(), Some(lf.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_written_again_keeps_its_line_ends() {
+        // CRLF stays CRLF, LF stays LF, whichever the new text came with; a new file is as given
+        assert_eq!(keep_line_ends(Some("a: 1\r\nb: 2\r\n"), "a: 1\nb: 3\n"), "a: 1\r\nb: 3\r\n");
+        assert_eq!(keep_line_ends(Some("a: 1\r\n"), "a: 1\r\nb: 3\n"), "a: 1\r\nb: 3\r\n");
+        assert_eq!(keep_line_ends(Some("a: 1\nb: 2\n"), "a: 1\r\nb: 3\r\n"), "a: 1\nb: 3\n");
+        assert_eq!(keep_line_ends(None, "a: 1\r\n"), "a: 1\r\n");
+        assert_eq!(keep_line_ends(Some("a: 1"), "a: 1\nb: 2\n"), "a: 1\nb: 2\n");
+        // the manifest's `format:` raise: each way it writes the key
+        let crlf = "# shop\r\nname: shop\r\nversion: 0.1.0\r\nformat: 3\r\n";
+        assert_eq!(format_text(crlf, 4), "# shop\r\nname: shop\r\nversion: 0.1.0\r\nformat: 4\r\n");
+        assert_eq!(format_text("name: shop\r\nversion: 0.1.0\r\n", 4), "name: shop\r\nversion: 0.1.0\r\nformat: 4\r\n");
+        let flow = format_text("{ name: shop, format: 3 }\r\n", 4);
+        assert!(flow.contains("format: 4\r\n") && !flow.replace("\r\n", "").contains('\n'), "{:?}", flow);
+        assert_eq!(format_text("name: shop\nformat: 3\n", 4), "name: shop\nformat: 4\n");
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
@@ -3297,6 +3363,15 @@ mod tests {
         assert!(gi.starts_with("*.tmp\n"), "the person's lines come first: {:?}", gi);
         assert_eq!(gi.matches("\n/data/\n").count(), 1, "{:?}", gi);
         assert!(!sh(&dir, &["ls-files"]).contains("data/orders.csv"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // a .gitignore with CRLF line ends gets its lines added with CRLF too
+        let dir = starter("data-crlf");
+        std::fs::write(dir.join(".gitignore"), "*.tmp\r\nsecrets.env\r\n").unwrap();
+        ignore_data(&dir);
+        let gi = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(gi.starts_with("*.tmp\r\nsecrets.env\r\n") && gi.contains("\r\n/data/\r\n"), "{:?}", gi);
+        assert_eq!(gi.matches('\n').count(), gi.matches("\r\n").count(), "every line ends in CRLF: {:?}", gi);
         let _ = std::fs::remove_dir_all(&dir);
 
         // a .gitignore that is not UTF-8 is never rewritten (its lines would be lost)

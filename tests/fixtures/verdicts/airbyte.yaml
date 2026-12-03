@@ -3,6 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/airbyte
 now: "2026-12-02T12:00:00Z"
+space_sha256: 9fe1cf3616b170fc69671773b0e3614ec5439da54e47f6db4550176381c92b5e
 checks:
   - pin: airbyte/airbyte_count_shopify_order/pass
     action: airbyte_count_shopify_order
