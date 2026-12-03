@@ -22,7 +22,7 @@ impl Space {
         let dir = std::env::temp_dir().join(format!("lorefile-review-{}-{}", tag, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("types")).unwrap();
-        fs::write(dir.join("ontology.yaml"), "name: branda\nversion: 0.1.0\ndomains:\n  - name: Core\n    description: The main things this business works with.\n    types: []\n").unwrap();
+        fs::write(dir.join("ontology.yaml"), "name: branda\nformat: 5\nversion: 0.1.0\nareas:\n  - name: Core\n    description: The main things this business works with.\n    entities: []\n").unwrap();
         fs::write(dir.join("glossary.yaml"), "# Business words and what they mean here.\nterms: []\n").unwrap();
         Space(dir)
     }
@@ -226,7 +226,7 @@ fn a_space_that_moved_on_replays_op_made_proposals_and_refuses_whole_file_ones()
     assert!(metrics.contains("gross_margin") && metrics.contains("promo_sale_revenue"), "nothing lost: {}", metrics);
 
     // Voucher now exists another way: the ops no longer plan, refused in words
-    fs::write(sp.0.join("types/voucher.yaml"), "type: Voucher\ndescription: A voucher.\nproperties:\n  code: { type: string, key: true }\n").unwrap();
+    fs::write(sp.0.join("types/voucher.yaml"), "entity: Voucher\ndescription: A voucher.\nproperties:\n  code: { type: string, key: true }\n").unwrap();
     let rv = review(port, &ops);
     assert_eq!(rv["can"]["accept"], false);
     let stale = rv["notes"].as_array().unwrap().iter().find(|n| n["kind"] == "stale").unwrap_or_else(|| panic!("{}", rv["notes"]));
@@ -239,7 +239,7 @@ fn a_space_that_moved_on_replays_op_made_proposals_and_refuses_whole_file_ones()
 #[test]
 fn a_whole_file_proposal_on_a_changed_file_is_refused_in_words() {
     let sp = Space::new("whole");
-    fs::write(sp.0.join("types/customer.yaml"), "type: Customer\ndescription: Someone who buys.\nproperties:\n  customer_id: { type: string, key: true }\n").unwrap();
+    fs::write(sp.0.join("types/customer.yaml"), "entity: Customer\ndescription: Someone who buys.\nproperties:\n  customer_id: { type: string, key: true }\n").unwrap();
     let id = queued(&agent(&sp.0, &[("propose_change", json!({ "file": "glossary.yaml", "content": "terms:\n  - term: patron\n    means: Customer\n", "reason": "the team says patron" }))])[0]);
     let port = 7192;
     let _srv = serve(&sp.0, port, &["--allow-edit"]);
@@ -363,7 +363,7 @@ fn errors_are_not_queued_and_a_waiting_name_is_pointed_at() {
     let sp = Space::new("errors");
     let r = agent(&sp.0, &[
         ("learn_file", learn()),
-        ("propose_change", json!({ "file": "types/order.yaml", "content": "type: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true }\nsource:\n  connection: nowhere\n  table: orders\n", "reason": "x" })),
+        ("propose_change", json!({ "file": "types/order.yaml", "content": "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true }\nsource:\n  connection: nowhere\n  table: orders\n", "reason": "x" })),
         ("propose_patch", json!({ "op": "add_term", "term": "promo report two", "means": "PromoSale" })),
     ]);
     let waiting = queued(&r[0]);
@@ -657,7 +657,7 @@ fn naming_an_owner_keeps_an_accepted_grade_and_accepts_unverified_or_changed() {
     let sp = Space::new("ownergrades");
     let w = |rel: &str, text: &str| { let p = sp.0.join(rel); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, text).unwrap(); };
     w("sources/user_files.yaml", "connection: user_files\nkind: from_user\ndescription: Files people hand to an agent.\n");
-    w("types/promo_sale.yaml", "type: PromoSale\ndescription: One line.\nproperties:\n  line_id: { type: string, key: true, description: One line. }\n  revenue: { type: number, description: Paid. }\nsource: { connection: user_files, table: promo_sales, key: line_id }\n");
+    w("types/promo_sale.yaml", "entity: PromoSale\ndescription: One line.\nproperties:\n  line_id: { type: string, key: true, description: One line. }\n  revenue: { type: number, description: Paid. }\nsource: { connection: user_files, table: promo_sales, key: line_id }\n");
     let metrics = |c_measure: &str| format!("metrics:\n  - metric: kept\n    description: k\n    source: {{ connection: user_files, table: promo_sales, measure: sum(revenue) }}\n  - metric: moved\n    description: m\n    source: {{ connection: user_files, table: promo_sales, measure: {} }}\n", c_measure);
     w("logic/metrics.yaml", &metrics("sum(revenue)"));
     let port = 7236;

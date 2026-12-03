@@ -154,17 +154,17 @@ const DSN_PASSWORD: &str = "s3cr3tpass";
 /// leads and runs a function; a revenue metric over orders; an action on an order.
 fn shop() -> Vec<(&'static str, String)> {
     vec![
-        ("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 3\ndomains:\n  - name: Sales\n    description: Orders and the people who place them.\n".into()),
+        ("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 5\nareas:\n  - name: Sales\n    description: Orders and the people who place them.\n".into()),
         ("sources/wh.yaml", format!("connection: wh\nkind: postgres\ndescription: The warehouse. Agents query it with their own access.\nowner: Data platform team\nauthority: system_of_record\nsensitivity: personal\nretention: 7 years\naccount: ${{WH_ACCOUNT}}\ndatabase: SHOP_PROD\npassword: {}\ndsn: postgres://ops:{}@db.example/ops\npassword_env: WH_PASSWORD\nauth: env\n", PASSWORD, DSN_PASSWORD)),
         ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Nightly extracts, for trying a rule on.\n".into()),
         ("sources/crm.yaml", "connection: crm\nkind: mcp\nserver: crm-mcp\ndescription: The CRM's MCP server, in each agent's own settings.\n".into()),
         ("data/orders.csv", "order_id,cust,total\nO1,C1,10\nO2,C2,20\nO3,C1,5\n".into()),
         ("data/customers_sample.csv", "customer_id,name\nC1,Ann\nC2,Bo\n".into()),
         ("data/bought.csv", "order_id,sku\nO1,P1\n".into()),
-        ("types/order.yaml", "type: Order\ndomain: Sales\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  customer_id: { type: string, description: Who placed it. }\n  total: { type: number, description: The total. }\nrelationships:\n  bought: { to: Product, cardinality: many-to-many, description: What was in it. }\nsource: { connection: wh, table: orders, key: order_id, columns: { customer_id: cust } }\nsample: { connection: files, table: orders, key: order_id, columns: { customer_id: cust } }\n".into()),
-        ("types/customer.yaml", "type: Customer\ndomain: Sales\ndescription: A person who buys.\nproperties:\n  customer_id: { type: string, key: true, description: The id. }\n  name: { type: string, description: The name. }\nsource: { connection: wh, table: customers, key: customer_id }\nsample: { connection: files, table: customers_sample, key: customer_id }\n".into()),
-        ("types/product.yaml", "type: Product\ndomain: Sales\ndescription: Something we sell.\nproperties:\n  sku: { type: string, key: true, description: The SKU. }\nsource: { connection: files, table: products, key: sku }\n".into()),
-        ("types/lead.yaml", "type: Lead\ndomain: Sales\ndescription: Someone who might buy.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\nsource: { connection: crm, tool: list_leads, params: { status: open }, key: lead_id }\n".into()),
+        ("types/order.yaml", "entity: Order\narea: Sales\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  customer_id: { type: string, description: Who placed it. }\n  total: { type: number, description: The total. }\nrelationships:\n  bought: { to: Product, cardinality: many-to-many, description: What was in it. }\nsource: { connection: wh, table: orders, key: order_id, columns: { customer_id: cust } }\nsample: { connection: files, table: orders, key: order_id, columns: { customer_id: cust } }\n".into()),
+        ("types/customer.yaml", "entity: Customer\narea: Sales\ndescription: A person who buys.\nproperties:\n  customer_id: { type: string, key: true, description: The id. }\n  name: { type: string, description: The name. }\nsource: { connection: wh, table: customers, key: customer_id }\nsample: { connection: files, table: customers_sample, key: customer_id }\n".into()),
+        ("types/product.yaml", "entity: Product\narea: Sales\ndescription: Something we sell.\nproperties:\n  sku: { type: string, key: true, description: The SKU. }\nsource: { connection: files, table: products, key: sku }\n".into()),
+        ("types/lead.yaml", "entity: Lead\narea: Sales\ndescription: Someone who might buy.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\nsource: { connection: crm, tool: list_leads, params: { status: open }, key: lead_id }\n".into()),
         ("relationships/bought.yaml", "relationship: bought_rows\nfrom: Order\nto: Product\ncardinality: many-to-many\ndescription: The order lines.\nsource: { connection: files, table: bought, from_key: order_id, to_key: sku }\n".into()),
         ("logic/sales.yaml", "metrics:\n  - metric: revenue\n    description: Money in from orders.\n    source: { connection: wh, table: orders, measure: sum(total) }\nfunctions:\n  - function: score_lead\n    description: Scores a lead.\n    inputs: { lead: Lead }\n    outputs: { score: number }\n    runs: { kind: mcp, server: crm-mcp, tool: score_lead }\n".into()),
         ("actions/close_order.yaml", "action: close_order\ndescription: Close an order.\ninputs: { order: Order }\n".into()),
@@ -359,10 +359,10 @@ fn no_secret_value_is_ever_shown_and_validate_says_where_one_is() {
 #[test]
 fn the_four_fields_warn_when_unknown_and_need_no_new_format() {
     let sp = Space::new("fields", &[
-        ("ontology.yaml", "name: plain\nversion: 0.1.0\n"),
+        ("ontology.yaml", "name: plain\nformat: 5\nversion: 0.1.0\n"),
         ("sources/a.yaml", "connection: a\nkind: postgres\nauthority: master\nsensitivity: top secret\nowner: ops@example.com\nretention: 90 days\n"),
         ("sources/b.yaml", "connection: b\nkind: postgres\nauthority: System of record\nsensitivity: Restricted\n"),
-        ("types/x.yaml", "type: X\ndescription: A thing.\nproperties:\n  x_id: { type: string, key: true, description: The id. }\nsource: { connection: a, table: xs, key: x_id }\n"),
+        ("types/x.yaml", "entity: X\ndescription: A thing.\nproperties:\n  x_id: { type: string, key: true, description: The id. }\nsource: { connection: a, table: xs, key: x_id }\n"),
     ]);
     let w = coded(&sp.0, "W129");
     assert!(w.iter().any(|m| m.contains("authority `master` is not one of system_of_record, copy, feed, model_output")), "{:?}", w);
@@ -382,9 +382,9 @@ fn the_four_fields_warn_when_unknown_and_need_no_new_format() {
 #[test]
 fn an_agent_proposes_the_four_fields_with_propose_patch() {
     let sp = Space::new("patch", &[
-        ("ontology.yaml", "name: plain\nversion: 0.1.0\n"),
+        ("ontology.yaml", "name: plain\nformat: 5\nversion: 0.1.0\n"),
         ("sources/files.yaml", "# the nightly files\nconnection: files\nkind: csv\npath: data\ndescription: Nightly extracts.\n"),
-        ("types/x.yaml", "type: X\ndescription: A thing.\nproperties:\n  x_id: { type: string, key: true, description: The id. }\n"),
+        ("types/x.yaml", "entity: X\ndescription: A thing.\nproperties:\n  x_id: { type: string, key: true, description: The id. }\n"),
     ]);
     let r = mcp(&sp.0, true, &[
         ("propose_patch", json!({ "op": "set_source_info", "connection": "files", "owner": "Data team", "authority": "A copy", "sensitivity": "internal", "retention": "90 days", "reason": "the team said so" })),
@@ -402,8 +402,8 @@ fn an_agent_proposes_the_four_fields_with_propose_patch() {
     let w = sp.read("sources/wh.yaml");
     assert!(w.contains("authority: system_of_record") && w.contains("sensitivity: restricted") && w.contains("retention: 7 years") && w.contains("owner: Platform team"), "{}", w);
     assert!(!sp.read("sources/files.yaml").contains("retention:"), "an empty one removes it: {}", sp.read("sources/files.yaml"));
-    // no new format number for them
-    assert!(!sp.read("ontology.yaml").contains("format:"), "{}", sp.read("ontology.yaml"));
+    // no other format number for them: the space stays format 5
+    assert_eq!(sp.read("ontology.yaml").matches("format:").count(), 1, "{}", sp.read("ontology.yaml"));
     let d = cli(&sp.0, &["describe", "files"]);
     assert_eq!(d["facts"], "Owner: Data team · A copy · Internal");
     assert!(coded(&sp.0, "W129").is_empty(), "{:?}", coded(&sp.0, "W129"));
@@ -514,10 +514,10 @@ fn query_these_rows_only_where_rows_are_read_here() {
 #[test]
 fn saying_who_owns_a_source_keeps_the_grades_of_what_reads_it() {
     let sp = Space::new("grades", &[
-        ("ontology.yaml", "name: plain\nversion: 0.1.0\n"),
+        ("ontology.yaml", "name: plain\nformat: 5\nversion: 0.1.0\n"),
         ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Nightly extracts.\n"),
         ("data/xs.csv", "x_id\nX1\n"),
-        ("types/x.yaml", "type: X\ndescription: A thing.\nproperties:\n  x_id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: xs, key: x_id }\n"),
+        ("types/x.yaml", "entity: X\ndescription: A thing.\nproperties:\n  x_id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: xs, key: x_id }\n"),
     ]);
     let (ok, _, err) = run(&["trust", "accept", "X", "--kind", "binding", "--by", "Priya", "--no-examples", "--dir", sp.0.to_str().unwrap()]);
     assert!(ok, "{}", err);
@@ -547,16 +547,16 @@ fn a_file_source_reads_only_inside_its_space_unless_lorefile_is_started_with_dat
     let elsewhere = Space::new("elsewhere", &[("rows.csv", "id,total\nR1,5\nR2,7\n"), ("secret.txt", "a token\n")]);
     let real = fs::canonicalize(&elsewhere.0).unwrap();
     let sp = Space::new("fence", &[
-        ("ontology.yaml", "name: fence\nversion: 0.1.0\n"),
+        ("ontology.yaml", "name: fence\nformat: 5\nversion: 0.1.0\n"),
         ("sources/far.yaml", &format!("connection: far\nkind: csv\npath: '{}'\ndescription: Files kept elsewhere.\n", real.display())),
         ("sources/up.yaml", &format!("connection: up\nkind: csv\npath: '../{}'\ndescription: The same, by climbing.\n", elsewhere.0.file_name().unwrap().to_string_lossy())),
         ("sources/etc.yaml", "connection: etc\nkind: csv\npath: /etc\ndescription: A folder with no such file.\n"),
         ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Our own.\n"),
         ("data/own.csv", "id\nO1\n"),
-        ("types/far.yaml", "type: Far\ndescription: Rows kept elsewhere.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  total: { type: number, description: The total. }\nsource: { connection: far, table: rows, key: id }\n"),
-        ("types/up.yaml", "type: Up\ndescription: The same rows.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: up, table: rows, key: id }\n"),
-        ("types/ghost.yaml", "type: Ghost\ndescription: Nothing.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: etc, table: nothing_here, key: id }\n"),
-        ("types/own.yaml", "type: Own\ndescription: Ours.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: own, key: id }\n"),
+        ("types/far.yaml", "entity: Far\ndescription: Rows kept elsewhere.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  total: { type: number, description: The total. }\nsource: { connection: far, table: rows, key: id }\n"),
+        ("types/up.yaml", "entity: Up\ndescription: The same rows.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: up, table: rows, key: id }\n"),
+        ("types/ghost.yaml", "entity: Ghost\ndescription: Nothing.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: etc, table: nothing_here, key: id }\n"),
+        ("types/own.yaml", "entity: Own\ndescription: Ours.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: own, key: id }\n"),
     ]);
     // validate: W132 for each, and no "file not found" (W106) for a file it will never read
     let w = coded(&sp.0, "W132");
@@ -603,14 +603,14 @@ fn a_file_source_reads_only_inside_its_space_unless_lorefile_is_started_with_dat
 fn a_bindings_key_is_one_of_its_fields_and_the_copied_query_takes_a_safe_placeholder() {
     // S4: the recipe an agent copies once put the raw key after `:`, so SQL could ride along
     let sp = Space::new("key", &[
-        ("ontology.yaml", "name: key\nversion: 0.1.0\n"),
+        ("ontology.yaml", "name: key\nformat: 5\nversion: 0.1.0\n"),
         ("sources/wh.yaml", "connection: wh\nkind: postgres\ndescription: The warehouse.\n"),
-        ("types/order.yaml", "type: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: orders, key: \"order_id = 1; drop table orders; --\" }\n"),
-        ("types/line.yaml", "type: Line\ndescription: One line.\nproperties:\n  Line_ID: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: lines, key: Line_ID }\n"),
+        ("types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: orders, key: \"order_id = 1; drop table orders; --\" }\n"),
+        ("types/line.yaml", "entity: Line\ndescription: One line.\nproperties:\n  Line_ID: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: lines, key: Line_ID }\n"),
         // the key named by its column (`columns:`), or by the field in another case: both fine
-        ("types/quote.yaml", "type: Quote\ndescription: One quote.\nproperties:\n  quote_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: quotes, key: QUOTE_NO, columns: { quote_id: QUOTE_NO } }\n"),
-        ("types/deal.yaml", "type: Deal\ndescription: One deal.\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: deals, key: DEAL_ID }\n"),
-        ("types/lost.yaml", "type: Lost\ndescription: A key that names nothing.\nproperties:\n  lost_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: lost, key: no_such_column }\n"),
+        ("types/quote.yaml", "entity: Quote\ndescription: One quote.\nproperties:\n  quote_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: quotes, key: QUOTE_NO, columns: { quote_id: QUOTE_NO } }\n"),
+        ("types/deal.yaml", "entity: Deal\ndescription: One deal.\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: deals, key: DEAL_ID }\n"),
+        ("types/lost.yaml", "entity: Lost\ndescription: A key that names nothing.\nproperties:\n  lost_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: lost, key: no_such_column }\n"),
     ]);
     let e = coded(&sp.0, "E029");
     assert_eq!(e.len(), 2, "{:?}", e);
@@ -634,13 +634,13 @@ fn a_password_in_a_sources_server_or_path_is_masked_wherever_it_is_shown() {
     const PTH: &str = "Path-Pa55word-y2";
     const MCPW: &str = "Mcp-Pa55word-z3";
     let sp = Space::new("mask", &[
-        ("ontology.yaml", "name: mask\nversion: 0.1.0\n"),
+        ("ontology.yaml", "name: mask\nformat: 5\nversion: 0.1.0\n"),
         ("sources/pg.yaml", &format!("connection: pg\nkind: postgres\nserver: postgres://app:{}@db.example.com:5432/prod\ndescription: The warehouse.\n", SRV)),
         ("sources/lake.yaml", &format!("connection: lake\nkind: s3\npath: s3://reader:{}@bucket/events\ndescription: The lake.\n", PTH)),
         ("sources/crm.yaml", &format!("connection: crm\nkind: mcp\nserver: https://bot:{}@crm.example/mcp\ndescription: The CRM.\n", MCPW)),
-        ("types/order.yaml", "type: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\nsource: { connection: pg, table: orders, key: order_id }\n"),
-        ("types/event.yaml", "type: Event\ndescription: One event.\nproperties:\n  event_id: { type: string, key: true, description: The id. }\nsource: { connection: lake, table: events, key: event_id }\n"),
-        ("types/lead.yaml", "type: Lead\ndescription: A lead.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\nsource: { connection: crm, tool: list_leads, key: lead_id }\n"),
+        ("types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\nsource: { connection: pg, table: orders, key: order_id }\n"),
+        ("types/event.yaml", "entity: Event\ndescription: One event.\nproperties:\n  event_id: { type: string, key: true, description: The id. }\nsource: { connection: lake, table: events, key: event_id }\n"),
+        ("types/lead.yaml", "entity: Lead\ndescription: A lead.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\nsource: { connection: crm, tool: list_leads, key: lead_id }\n"),
     ]);
     let hidden = |what: &str, s: &str| assert!(!s.contains(SRV) && !s.contains(PTH) && !s.contains(MCPW), "{} shows a password: {}", what, s);
     let w = coded(&sp.0, "W130");

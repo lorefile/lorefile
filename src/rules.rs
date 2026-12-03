@@ -2785,11 +2785,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lorefile-kind-typed-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
         let _ = std::fs::remove_dir_all(&dir);
         for (rel, text) in [
-            ("ontology.yaml", "name: kinds\n"),
+            ("ontology.yaml", "name: kinds\nformat: 5\n"),
             ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: d\n"),
             ("data/sales.csv", "sale_id,kind,amount,Promo_Active,promo_pct,promo_note\nS1,promo,10,true,12,spring\nS2,promo,10,false,4,\nS3,plain,10,,,\n"),
-            ("types/sale.yaml", "type: Sale\ndescription: s\nproperties: { sale_id: { type: string, key: true }, kind: string, amount: number }\nsource: { connection: files, table: sales, key: sale_id }\n"),
-            ("types/promo_sale.yaml", "type: PromoSale\ndescription: p\nextends: Sale\nwhere: { kind: promo }\nproperties: { promo_active: boolean, promo_pct: integer, promo_note: string }\n"),
+            ("types/sale.yaml", "entity: Sale\ndescription: s\nproperties: { sale_id: { type: string, key: true }, kind: string, amount: number }\nsource: { connection: files, table: sales, key: sale_id }\n"),
+            ("types/promo_sale.yaml", "entity: PromoSale\ndescription: p\nextends: Sale\nwhere: { kind: promo }\nproperties: { promo_active: boolean, promo_pct: integer, promo_note: string }\n"),
             ("actions/refund.yaml", "action: refund\ndescription: Refund a sale.\ninputs: { sale: Sale }\n"),
             ("constraints/promo.yaml", "constraints:\n  - { id: P-1, name: an active promo, applies_to: PromoSale, rule: 'promo_active == true && promo_pct * 1.5 > 10.0', severity: block, rationale: r }\n"),
         ] {

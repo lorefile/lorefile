@@ -5,7 +5,7 @@ constraints:
     rule: contract.status != "active" || contract.end_on <= subscription.period_end
     severity: block
     rationale: The order form commits the customer to the full term; early exit is a Legal conversation, not a billing change.
-    owner: legal@northstar.example
+    owner: Legal
     tags: [contracts]
 
   - id: CN-002
@@ -24,7 +24,7 @@ constraints:
       Informational: cancelling only turns auto_renew off; access and billing
       run to period_end. If auto_renew is already false the subscription is
       already scheduled to end and there is nothing to do.
-    owner: billing@northstar.example
+    owner: Billing
 
   - id: CN-005
     name: Large churn goes to the save desk first
@@ -32,7 +32,7 @@ constraints:
     rule: subscription.mrr_usd <= 5000.0
     severity: warn
     rationale: Above $5,000 MRR the CSM team gets 48 hours to offer a save before the cancellation is processed.
-    owner: customer-success@northstar.example
+    owner: Customer success
 
   - id: AS-001
     name: Subscription must belong to the account
@@ -54,4 +54,4 @@ constraints:
     rule: plan.unlimited_seats == true || subscription.seats < plan.seat_cap
     severity: block
     rationale: Seats cannot exceed the plan cap; upgrade the plan first, then add seats.
-    owner: product@northstar.example
+    owner: Product

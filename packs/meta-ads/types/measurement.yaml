@@ -1,5 +1,5 @@
-types:
-  - type: Insight
+entities:
+  - entity: Insight
     description: >
       One row from the insights endpoint: delivery and cost for one object
       (account, campaign, ad set or ad), one date range and optionally one
@@ -13,7 +13,7 @@ types:
       attribution window it was requested with (default 7d_click_1d_view), so the
       row is not final for recent dates: conversions attach to the day of the
       click or view as they arrive.
-    domain: Measurement
+    area: Measurement
     properties:
       insight_id:            { type: string, key: true, description: "Made by the agent: object_id:date_start:date_stop:breakdown_value" }
       object_id:             { type: string, description: "act_<id>, campaign, ad set or ad id" }
@@ -41,10 +41,10 @@ types:
       connection: meta_ads
       tool: get_insights
       params: { object_id: "<Account.id or Campaign.campaign_id or AdSet.adset_id or Ad.ad_id>", time_range: { since: "YYYY-MM-DD", until: "YYYY-MM-DD" }, level: campaign, breakdown: "", action_attribution_windows: [7d_click, 1d_view] }
-    owner: measurement@yourcompany.example
+    owner: Measurement
     tags: [meta, measurement]
 
-  - type: Conversion
+  - entity: Conversion
     description: >
       One conversion count as Meta reports it: one action_type (purchase, lead,
       add_to_cart) for one object and date range under ONE attribution window.
@@ -60,7 +60,7 @@ types:
       offsite_conversion.fb_pixel_purchase is the pixel alone. None of this is
       incrementality: an attributed conversion is one Meta could connect to an
       ad, not one the ad caused. Only a LiftStudy measures that.
-    domain: Measurement
+    area: Measurement
     properties:
       conversion_id:         { type: string, key: true, description: "Made by the agent: object_id:action_type:attribution_window:date_start:date_stop" }
       object_id:             string
@@ -82,10 +82,10 @@ types:
       connection: meta_ads
       tool: get_insights
       params: { object_id: "<Campaign.campaign_id or AdSet.adset_id or Ad.ad_id>", time_range: { since: "YYYY-MM-DD", until: "YYYY-MM-DD" }, level: campaign, fields: [actions, action_values], action_attribution_windows: [7d_click, 1d_view], breakdown: "" }
-    owner: measurement@yourcompany.example
+    owner: Measurement
     tags: [meta, measurement]
 
-  - type: AttributionWindow
+  - entity: AttributionWindow
     description: >
       How long after an ad interaction Meta still credits a conversion to it.
       Click windows start at a click, view windows at an impression. The account
@@ -94,7 +94,7 @@ types:
       dda is Meta's data-driven attribution; 1d_ev is 1-day engaged view (a video
       played for 10 seconds or to completion). Changing the window changes the
       number, not the business. Reference data lives inline below.
-    domain: Measurement
+    area: Measurement
     properties:
       window_id: { type: string, key: true, description: "As used in action_attribution_windows" }
       label:     string
@@ -112,10 +112,10 @@ types:
       - { window_id: 28d_click,        label: "28-day click",            event: click,        days: 28, status: retired, note: "Retired January 2021 with the iOS 14 changes" }
       - { window_id: 28d_view,         label: "28-day view",             event: view,         days: 28, status: retired, note: "Retired January 2021" }
       - { window_id: 7d_view,          label: "7-day view",              event: view,         days: 7,  status: retired, note: "Retired January 2021" }
-    owner: measurement@yourcompany.example
+    owner: Measurement
     tags: [meta, measurement, reference]
 
-  - type: LiftStudy
+  - entity: LiftStudy
     description: >
       Meta's randomised experiment. Conversion Lift holds out a random control
       group that never sees the ads and reports incremental conversions as test
@@ -126,7 +126,7 @@ types:
       re-budgeted or the result is void. Studies are set up in Experiments in Ads
       Manager and read from the business's ad_studies edge; this pack holds the
       concept and the frozen-campaign rule, not a binding.
-    domain: Measurement
+    area: Measurement
     properties:
       study_id:        { type: string, key: true }
       name:            string
@@ -140,5 +140,5 @@ types:
       powered:         { type: boolean, description: "Meta's own power estimate: can this study detect the expected lift" }
     relationships:
       measures: { to: Campaign, cardinality: many-to-many, description: "Campaigns in the test cells" }
-    owner: measurement@yourcompany.example
+    owner: Measurement
     tags: [meta, measurement, incrementality]

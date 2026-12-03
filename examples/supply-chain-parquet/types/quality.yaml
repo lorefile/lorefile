@@ -1,5 +1,5 @@
-types:
-  - type: Auditor
+entities:
+  - entity: Auditor
     description: An accredited third party that audits suppliers on our behalf.
     properties:
       auditor_id:    { type: string, key: true }
@@ -10,7 +10,7 @@ types:
       - { auditor_id: AUD-02, name: Bureau Veritas, accreditation: UKAS }
       - { auditor_id: AUD-03, name: DQS, accreditation: IATF }
 
-  - type: Certification
+  - entity: Certification
     description: A quality or environmental certificate a supplier can hold.
     properties:
       cert_id:           { type: string, key: true }
@@ -21,7 +21,7 @@ types:
       - { cert_id: ISO9001, name: ISO 9001 quality management, required_for_tier: 2 }
       - { cert_id: ISO14001, name: ISO 14001 environmental, required_for_tier: 1 }
 
-  - type: Incident
+  - entity: Incident
     description: A quality or delivery incident raised against a supplier.
     properties:
       incident_id: { type: string, key: true }
@@ -35,4 +35,4 @@ types:
       connection: erp_files
       table: incidents
       key: incident_id
-    owner: quality@acme.example
+    owner: Quality

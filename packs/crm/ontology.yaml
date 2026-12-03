@@ -1,6 +1,6 @@
 name: crm
 version: 0.1.0
-format: 4
+format: 5
 description: >
   What a CRM's sales and consent records mean, for any CRM (HubSpot,
   Salesforce, Pipedrive, Attio and the rest): deals moving through a pipeline,
@@ -13,10 +13,10 @@ description: >
   without consent you can show. Every entity starts with Crm, so the pack
   loads beside the others. Tool names are placeholders: set them to your
   CRM's server.
-domains:
+areas:
   - name: Pipeline
     description: Deals, the stages they move through, and every move.
-    types: [CrmDeal, CrmPipelineStage, CrmStageChange]
+    entities: [CrmDeal, CrmPipelineStage, CrmStageChange]
   - name: People and companies
     description: Who the deals are with, and what they agreed to receive.
-    types: [CrmContact, CrmCompany, CrmConsent]
+    entities: [CrmContact, CrmCompany, CrmConsent]

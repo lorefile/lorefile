@@ -197,7 +197,7 @@ fn a_format_2_space_survives_export_then_import() {
         assert!(!promo.contains(parents_field), "the kind does not redeclare {}:\n{}", parents_field, promo);
     }
     let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
-    assert!(manifest.contains("color: teal") && manifest.contains("format: 2"), "{}", manifest);
+    assert!(manifest.contains("color: teal") && manifest.contains("format: 5"), "{}", manifest);
     let trust = fs::read_to_string(imp.join("trust.yaml")).unwrap();
     assert!(trust.contains("distinct:") && trust.contains("metric:gross_sales"), "{}", trust);
     assert!(!imp.join("people.yaml").exists(), "people.yaml is this team's and does not travel");
@@ -246,7 +246,7 @@ fn a_format_3_space_survives_export_then_import() {
     assert!(task.contains("prefix: start") && !task.contains("start_scheduled_at"), "{}", task);
     assert!(imp.join("fields/audit.yaml").exists() && imp.join("fields/planned_actual.yaml").exists());
     let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
-    assert!(manifest.contains("format: 3") && manifest.contains("areas:") && manifest.contains("Stands"), "{}", manifest);
+    assert!(manifest.contains("format: 5") && manifest.contains("areas:") && manifest.contains("Stands"), "{}", manifest);
     let logic = fs::read_to_string(imp.join("logic/baggage.yaml")).unwrap();
     assert!(logic.contains("metrics:") && logic.contains("functions:"), "metrics and functions stay in one file:\n{}", logic);
     let _ = fs::remove_dir_all(&work);

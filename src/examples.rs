@@ -724,8 +724,8 @@ mod tests {
         d
     }
 
-    const ONTOLOGY: &str = "name: tiny\nversion: 0.1.0\ndescription: A tiny example for the tests.\ndomains:\n  - name: Core\n    description: Everything.\n    types: [Thing]\n";
-    const THING: &str = "types:\n  - type: Thing\n    description: One thing.\n    properties:\n      id: { type: string, key: true, description: \"The thing's id\" }\n";
+    const ONTOLOGY: &str = "name: tiny\nformat: 5\nversion: 0.1.0\ndescription: A tiny example for the tests.\nareas:\n  - name: Core\n    description: Everything.\n    entities: [Thing]\n";
+    const THING: &str = "entities:\n  - entity: Thing\n    description: One thing.\n    properties:\n      id: { type: string, key: true, description: \"The thing's id\" }\n";
 
     /// (name, kind, link target, body) of one archive entry.
     type Item<'a> = (&'a str, tar::EntryType, &'a str, &'a [u8]);

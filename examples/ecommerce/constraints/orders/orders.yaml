@@ -5,7 +5,7 @@ constraints:
     rule: order.status in ["placed", "paid", "packing"]
     severity: block
     rationale: Once the carrier has the parcel the order is handled as a return, not a cancellation.
-    owner: support@lumen.example
+    owner: Support
 
   - id: EC-003
     name: Large first orders need fraud review
@@ -16,7 +16,7 @@ constraints:
       A first order above $2,000 is the classic card-testing and refund-fraud
       pattern. Risk reviews it before anything changes the money on it: a
       discount, a refund, or a cancellation that voids or refunds the charge.
-    owner: risk@lumen.example
+    owner: Risk
     tags: [fraud]
 
   - id: EC-004
@@ -25,4 +25,4 @@ constraints:
     rule: order.payment_status == "paid"
     severity: block
     rationale: Pending charges are voided, not refunded; refunded orders cannot be refunded twice.
-    owner: payments@lumen.example
+    owner: Payments

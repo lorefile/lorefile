@@ -7,5 +7,5 @@ properties:
   name: string
   status: { type: enum, values: [active, inactive], description: "Lifecycle state" }
 relationships: {}
-owner: team@example.com
+owner: Team
 tags: []

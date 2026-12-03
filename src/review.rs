@@ -1948,7 +1948,7 @@ fn about_items(text: &str, entity: &str) -> Vec<(String, Json)> {
     let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(text) else { return vec![] };
     let doc = serde_json::to_value(&doc).unwrap_or(Json::Null);
     let mut items: Vec<&Json> = vec![&doc];
-    for list in ["types", "constraints", "relationships", "actions", "terms"] {
+    for list in ["entities", "constraints", "relationships", "actions", "terms"] {
         if let Some(a) = doc.get(list).and_then(|v| v.as_array()) {
             items.extend(a.iter());
         }
@@ -1957,7 +1957,7 @@ fn about_items(text: &str, entity: &str) -> Vec<(String, Json)> {
     let mut out = Vec::new();
     for it in items {
         let s = |k: &str| it.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if it.get("type").map(|v| v == entity).unwrap_or(false) {
+        if it.get("entity").map(|v| v == entity).unwrap_or(false) {
             out.push((entity.to_string(), it.clone()));
         } else if it.get("applies_to").map(on).unwrap_or(false) && it.get("id").is_some() {
             out.push((s("id"), it.clone()));
@@ -2011,9 +2011,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lorefile-review-areas-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("types")).unwrap();
-        std::fs::write(dir.join("ontology.yaml"), "name: shop\nnamespace: https://shop.example/ns#\ndomains:\n  - name: Core\n    types: [Order]\n  - name: Old\n    types: []\n  - name: Pipeline\n    types: [Deal]\n").unwrap();
-        std::fs::write(dir.join("types/order.yaml"), "type: Order\ndescription: x\nproperties:\n  order_id: { type: string, key: true, description: x }\n").unwrap();
-        std::fs::write(dir.join("types/deal.yaml"), "type: Deal\ndescription: x\nproperties:\n  deal_id: { type: string, key: true, description: x }\n").unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: shop\nformat: 5\nnamespace: https://shop.example/ns#\nareas:\n  - name: Core\n    entities: [Order]\n  - name: Old\n    entities: []\n  - name: Pipeline\n    entities: [Deal]\n").unwrap();
+        std::fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: x\nproperties:\n  order_id: { type: string, key: true, description: x }\n").unwrap();
+        std::fs::write(dir.join("types/deal.yaml"), "entity: Deal\ndescription: x\nproperties:\n  deal_id: { type: string, key: true, description: x }\n").unwrap();
         let ont = crate::load_ontology(&dir).unwrap().0;
         let said = |ops: Vec<Json>| -> Vec<String> {
             let plan = crate::patch::plan_many(&ont, &ops).unwrap();
@@ -2077,7 +2077,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lorefile-review-unit-{}-{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("types")).unwrap();
-        std::fs::write(dir.join("ontology.yaml"), "name: t\ndomains:\n  - name: Core\n    types: []\n").unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: t\nformat: 5\nareas:\n  - name: Core\n    entities: []\n").unwrap();
         for (f, t) in files {
             let p = dir.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -2090,12 +2090,12 @@ mod tests {
         overlay(dir, &over.iter().map(|(f, t)| (f.to_string(), t.map(|x| x.to_string()))).collect::<Vec<_>>()).unwrap()
     }
 
-    const ORDER: &str = "# One checkout.\n# Kept by the shop team.\ntype: Order\ndescription: One checkout.\nproperties:\n  # the key\n  order_id: { type: string, key: true, description: The order number. }\n  total: { type: number, unit: USD, description: What was paid. }\n  coupon: { type: string, description: The coupon used. }\n";
+    const ORDER: &str = "# One checkout.\n# Kept by the shop team.\nentity: Order\ndescription: One checkout.\nproperties:\n  # the key\n  order_id: { type: string, key: true, description: The order number. }\n  total: { type: number, unit: USD, description: What was paid. }\n  coupon: { type: string, description: The coupon used. }\n";
 
     #[test]
     fn a_whole_file_rewrite_reads_as_three_column_changes_and_the_comments_it_drops() {
         let dir = space("rewrite", &[("types/order.yaml", ORDER)]);
-        let after_text = "type: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n  total: { type: number, unit: USD, description: What the customer paid after discounts. }\n  gift_wrap: { type: boolean, description: True when gift-wrapped. }\n";
+        let after_text = "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n  total: { type: number, unit: USD, description: What the customer paid after discounts. }\n  gift_wrap: { type: boolean, description: True when gift-wrapped. }\n";
         let (before, _) = load(&dir, &[]);
         let (after, _) = load(&dir, &[("types/order.yaml", Some(after_text))]);
         let c = compare(&before, &after);
@@ -2111,11 +2111,11 @@ mod tests {
 
     #[test]
     fn renames_read_as_renames_and_removals_list_what_uses_them() {
-        let link = "type: Customer\ndescription: Someone who buys.\nproperties:\n  customer_id: { type: string, key: true }\nrelationships:\n  places: { to: Order, cardinality: one-to-many }\n";
+        let link = "entity: Customer\ndescription: Someone who buys.\nproperties:\n  customer_id: { type: string, key: true }\nrelationships:\n  places: { to: Order, cardinality: one-to-many }\n";
         let dir = space("rename", &[("types/order.yaml", ORDER), ("types/customer.yaml", link), ("glossary.yaml", "terms:\n  - term: basket\n    means: Order\n")]);
         let (before, _) = load(&dir, &[]);
         // Order renamed Purchase, with the link and the word following it
-        let purchase = ORDER.replace("type: Order", "type: Purchase");
+        let purchase = ORDER.replace("entity: Order", "entity: Purchase");
         let (after, _) = load(&dir, &[("types/order.yaml", None), ("types/purchase.yaml", Some(&purchase)), ("types/customer.yaml", Some(&link.replace("to: Order", "to: Purchase"))), ("glossary.yaml", Some("terms:\n  - term: basket\n    means: Purchase\n"))]);
         let c = compare(&before, &after);
         let renames: Vec<&Json> = c.iter().filter(|x| x["op"] == "rename").collect();
@@ -2147,7 +2147,7 @@ mod tests {
 
     #[test]
     fn only_the_warnings_a_proposal_adds_are_asked() {
-        let dir = space("warnings", &[("types/order.yaml", "type: Order\nproperties:\n  order_id: { type: string, key: true }\n"), ("sources/shop.yaml", "connection: shop\nkind: bigquery\n")]);
+        let dir = space("warnings", &[("types/order.yaml", "entity: Order\nproperties:\n  order_id: { type: string, key: true }\n"), ("sources/shop.yaml", "connection: shop\nkind: bigquery\n")]);
         let (before, rb) = load(&dir, &[]);
         assert!(rb.diags.iter().any(|d| d.code == "W101"), "the space already has a warning of its own");
         let m = "metrics:\n  - metric: paid_orders\n    description: Paid orders.\n    source: { connection: shop, table: orders, measure: count(*) }\n";

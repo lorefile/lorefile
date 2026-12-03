@@ -1,6 +1,6 @@
 name: agency-client-starter
 version: 0.1.0
-format: 4
+format: 5
 description: >
   A starting space for one client of a marketing-measurement agency: what this
   client's numbers mean, as agreed with the client, and who agreed each part.
@@ -84,10 +84,10 @@ params:
   qualified_stage:
     description: For lead generation, the CRM stage that counts as a qualified lead, as agreed with the client. A client space fills it.
     default: "<the agreed qualified stage>"
-domains:
+areas:
   - name: Client settings
     description: Who signed off the settings, and the reads an agent checks before quoting profit.
-    types: [ClientSettings, ClientProfitRead]
+    entities: [ClientSettings, ClientProfitRead]
   - name: Modelling inputs
     description: The channels, controls and daily rows a model or a holdout is built on, as agreed with the client.
-    types: [ClientChannel, ClientControlVariable, ClientModellingDay]
+    entities: [ClientChannel, ClientControlVariable, ClientModellingDay]

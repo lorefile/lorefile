@@ -3,5 +3,6 @@ description: Promote a supplier to approved status for new awards after an audit
 inputs:
   supplier: Supplier
 checks: [SC-042, SC-044, SC-061]
-requires_approval_from: Quality Lead
+approvals:
+  - by: Quality Lead
 side_effects: Sets status=approved, schedules the next audit.

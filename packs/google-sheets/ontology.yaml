@@ -1,6 +1,6 @@
 name: google-sheets
 version: 0.1.0
-format: 4
+format: 5
 description: >
   What a Google Sheets tab means when a team uses it as a table: a tracker, a
   list of decisions, a budget, a log. A Sheets MCP server reads and appends
@@ -12,7 +12,7 @@ description: >
   as a write-back in two forms: on an MCP server, or by a person when no
   server can write. Every entity starts with Sheets, so the pack loads beside
   the others; bind your own entities to your own tabs.
-domains:
+areas:
   - name: Spreadsheets
     description: Files, their tabs, and a row an agent is about to add.
-    types: [SheetsSpreadsheet, SheetsTab, SheetsAppend]
+    entities: [SheetsSpreadsheet, SheetsTab, SheetsAppend]

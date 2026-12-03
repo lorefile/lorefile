@@ -7,6 +7,7 @@ description: >
 inputs:
   campaign: Campaign
 checks: [MA-007]
-requires_approval_from: Paid social lead; measurement team if in_active_experiment is true
+approvals:
+  - by: Paid social lead; measurement team if in_active_experiment is true
 side_effects: Calls update_campaign(campaign_id, status=PAUSED) on the meta-ads MCP server; delivery stops within minutes; the learning phase of every ad set restarts on resume.
 tags: [write]

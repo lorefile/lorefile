@@ -127,7 +127,7 @@ fn a_blank_space_is_taught_in_one_sitting_over_mcp() {
     let dir = std::env::temp_dir().join(format!("lorefile-e2e-blank-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("types")).unwrap();
-    fs::write(dir.join("ontology.yaml"), "name: brand\ndomains:\n  - name: Core\n    types: []\n").unwrap();
+    fs::write(dir.join("ontology.yaml"), "name: brand\nformat: 5\nareas:\n  - name: Core\n    entities: []\n").unwrap();
     fs::write(dir.join("glossary.yaml"), "terms: []\n").unwrap();
     // the space's own history, as the page starts it for a new space
     let git = |args: &[&str]| -> String {
@@ -312,7 +312,7 @@ fn blank_branda(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("lorefile-e2e-learn-{}-{}", tag, std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("types")).unwrap();
-    fs::write(dir.join("ontology.yaml"), "name: branda\nversion: 0.1.0\ndomains:\n  - name: Core\n    description: The main things this business works with.\n    types: []\n").unwrap();
+    fs::write(dir.join("ontology.yaml"), "name: branda\nformat: 5\nversion: 0.1.0\nareas:\n  - name: Core\n    description: The main things this business works with.\n    entities: []\n").unwrap();
     fs::write(dir.join("glossary.yaml"), "# Business words and what they mean here.\nterms: []\n").unwrap();
     dir
 }

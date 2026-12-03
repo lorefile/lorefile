@@ -16,7 +16,7 @@ metrics:
     time: { field: charge_period_start, of: VercelCharge, zone: UTC }
     unit: { currency_from: billing_currency }
     basis: transactional
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       Per project, never per tenant. The plan, seats, credits, tax and
       adjustments are left out (they are the team's); team-level rows with no
@@ -39,7 +39,7 @@ metrics:
     grain: UTC month x project x SKU, in each SKU's own unit
     time: { field: charge_period_start, of: VercelCharge, zone: UTC }
     basis: transactional
-    owner: eng@yourcompany.example
+    owner: Engineering
     caveats: Each SKU has its own unit (CPU hours, GB, requests), in consumed_unit; quantities of different SKUs are never added.
     tags: [vercel, usage]
 
@@ -58,7 +58,7 @@ metrics:
     time: { field: charge_period_start, of: VercelCharge, zone: UTC }
     unit: { currency_from: billing_currency }
     basis: allocated
-    owner: finance@yourcompany.example
+    owner: Finance
     caveats: >
       A rule's split, not a bill. Quoted only once someone agreed the rule
       (VC-020), always with its driver, never added to costs a bill names

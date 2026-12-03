@@ -103,9 +103,9 @@ fn workspaces() -> Space {
     Space::new(
         "via-own-key",
         &[
-            ("ontology.yaml", "name: connectors\nversion: 0.1.0\nformat: 4\n"),
-            ("types/workspace.yaml", "type: Workspace\ndescription: A customer's workspace.\nproperties:\n  workspace_id: { type: string, key: true, description: The id. }\n  locked: { type: boolean, description: Locked by support. }\nrelationships:\n  has_connectors: { to: Connector, cardinality: one-to-many, description: Its connectors., via: workspace_id }\n"),
-            ("types/connector.yaml", "type: Connector\ndescription: A data connector.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  workspace_id: { type: string, description: The workspace's id. }\ninstances:\n  - { id: c1, workspace_id: ws1 }\n  - { id: c2, workspace_id: ws1 }\n  - { id: c3, workspace_id: ws2 }\n"),
+            ("ontology.yaml", "name: connectors\nversion: 0.1.0\nformat: 5\n"),
+            ("types/workspace.yaml", "entity: Workspace\ndescription: A customer's workspace.\nproperties:\n  workspace_id: { type: string, key: true, description: The id. }\n  locked: { type: boolean, description: Locked by support. }\nrelationships:\n  has_connectors: { to: Connector, cardinality: one-to-many, description: Its connectors., via: workspace_id }\n"),
+            ("types/connector.yaml", "entity: Connector\ndescription: A data connector.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  workspace_id: { type: string, description: The workspace's id. }\ninstances:\n  - { id: c1, workspace_id: ws1 }\n  - { id: c2, workspace_id: ws1 }\n  - { id: c3, workspace_id: ws2 }\n"),
             ("constraints/connectors.yaml", "constraints:\n  - { id: CN-001, name: No pausing in a locked workspace, applies_to: Workspace.has_connectors, rule: workspace.locked != true, severity: block, rationale: Support has the workspace. }\n  - { id: WS-001, name: One connector per workspace, applies_to: lock_workspace, rule: 'size(rows(workspace, \"Workspace.has_connectors\")) <= 1', severity: block, rationale: Lock a small workspace only. }\n"),
             ("actions/pause.yaml", "action: pause_connector\ndescription: Pause a connector.\ninputs: { workspace: Workspace, connector: Connector }\n"),
             ("actions/lock.yaml", "action: lock_workspace\ndescription: Lock a workspace.\ninputs: { workspace: Workspace }\n"),
@@ -151,12 +151,12 @@ fn contacts(more_rules: &str) -> Space {
     Space::new(
         "mask",
         &[
-            ("ontology.yaml", "name: crm\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: crm\nversion: 0.1.0\nformat: 5\n"),
             ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: A CRM export.\n"),
             ("data/contacts.csv", "contact_id,email,plan,phone\nc1,ana@example.com,pro,+1 555 0100\nc2,,free,\n"),
-            ("types/contact.yaml", "type: Contact\ndescription: A person we may email.\nproperties:\n  contact_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Where to write. }\n  plan: { type: string, description: Their plan. }\nsource: { connection: files, table: contacts, key: contact_id }\n"),
-            ("types/pro_contact.yaml", "type: ProContact\ndescription: A contact on the pro plan.\nextends: Contact\nwhere: { plan: pro }\nproperties:\n  phone: { type: string, sensitivity: restricted, description: Their number. }\n"),
-            ("types/note.yaml", "type: Note\ndescription: A note on a contact.\nproperties:\n  note_id: { type: string, key: true, description: The id. }\n  contact_id: { type: string, description: Whose it is. }\n  body: { type: string, sensitivity: personal, description: What it says. }\ninstances:\n  - { note_id: n1, contact_id: c1, body: met at the fair }\n"),
+            ("types/contact.yaml", "entity: Contact\ndescription: A person we may email.\nproperties:\n  contact_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Where to write. }\n  plan: { type: string, description: Their plan. }\nsource: { connection: files, table: contacts, key: contact_id }\n"),
+            ("types/pro_contact.yaml", "entity: ProContact\ndescription: A contact on the pro plan.\nextends: Contact\nwhere: { plan: pro }\nproperties:\n  phone: { type: string, sensitivity: restricted, description: Their number. }\n"),
+            ("types/note.yaml", "entity: Note\ndescription: A note on a contact.\nproperties:\n  note_id: { type: string, key: true, description: The id. }\n  contact_id: { type: string, description: Whose it is. }\n  body: { type: string, sensitivity: personal, description: What it says. }\ninstances:\n  - { note_id: n1, contact_id: c1, body: met at the fair }\n"),
             ("constraints/c.yaml", &format!("constraints:\n  - {{ id: CT-001, name: Only our own test domain, applies_to: Contact, rule: 'contact.email != null && contact.email.endsWith(\"@example.com\")', severity: block, rationale: For the test. }}\n{}", more_rules)),
             ("actions/send.yaml", "action: email_contact\ndescription: Write to a contact.\ninputs: { contact: Contact }\n"),
         ],
@@ -201,11 +201,11 @@ fn owners(name_personal: bool) -> Space {
     Space::new(
         "label",
         &[
-            ("ontology.yaml", "name: accounts\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: accounts\nversion: 0.1.0\nformat: 5\n"),
             ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: An export.\n"),
             ("data/owners.csv", "owner_id,name,active\no1,Ann Example,false\no2,Bea Example,true\n"),
-            ("types/account.yaml", "type: Account\ndescription: A customer account.\nproperties:\n  account_id: { type: string, key: true, description: The id. }\nrelationships:\n  owned_by: { to: Owner, cardinality: many-to-one, description: Who owns it. }\ninstances:\n  - { account_id: a1 }\n"),
-            ("types/owner.yaml", &format!("type: Owner\ndescription: An account owner.\nproperties:\n  owner_id: {{ type: string, key: true, description: The id. }}\n  name: {{ type: string, {}description: Their name. }}\n  active: {{ type: boolean, description: Still with us. }}\nsource: {{ connection: files, table: owners, key: owner_id }}\n", sens)),
+            ("types/account.yaml", "entity: Account\ndescription: A customer account.\nproperties:\n  account_id: { type: string, key: true, description: The id. }\nrelationships:\n  owned_by: { to: Owner, cardinality: many-to-one, description: Who owns it. }\ninstances:\n  - { account_id: a1 }\n"),
+            ("types/owner.yaml", &format!("entity: Owner\ndescription: An account owner.\nproperties:\n  owner_id: {{ type: string, key: true, description: The id. }}\n  name: {{ type: string, {}description: Their name. }}\n  active: {{ type: boolean, description: Still with us. }}\nsource: {{ connection: files, table: owners, key: owner_id }}\n", sens)),
             ("constraints/o.yaml", "constraints:\n  - { id: OW-001, name: An active owner, applies_to: Owner, rule: owner.active == true, severity: block, rationale: For the test. }\n"),
             ("actions/assign.yaml", "action: assign_owner\ndescription: Give an account an owner.\ninputs: { account: Account, owner: Owner }\neffects:\n  - create: { relationship: owned_by, from: account, to: owner }\n"),
         ],
@@ -236,7 +236,7 @@ fn s1_a_rules_error_never_repeats_a_masked_value() {
         "  - { id: CT-002, name: Arithmetic on an email, applies_to: Contact, rule: 'contact.email + 1 == 2', severity: block, rationale: Wrong on purpose. }\n",
         "  - { id: CT-003, name: Arithmetic on a note, applies_to: Contact, rule: 'rows(contact, \"Contact.has_notes\").all(n, n.body + 1 == 2)', severity: block, rationale: Wrong on purpose. }\n",
     ));
-    sp.write("types/contact.yaml", "type: Contact\ndescription: A person we may email.\nproperties:\n  contact_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Where to write. }\n  plan: { type: string, description: Their plan. }\nrelationships:\n  has_notes: { to: Note, cardinality: one-to-many, description: Its notes., via: contact_id }\nsource: { connection: files, table: contacts, key: contact_id }\n");
+    sp.write("types/contact.yaml", "entity: Contact\ndescription: A person we may email.\nproperties:\n  contact_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Where to write. }\n  plan: { type: string, description: Their plan. }\nrelationships:\n  has_notes: { to: Note, cardinality: one-to-many, description: Its notes., via: contact_id }\nsource: { connection: files, table: contacts, key: contact_id }\n");
     let j = check(&sp.0, "email_contact", &["contact=c1"]);
     assert_eq!(j["verdict"], "unknown", "{}", j);
     let e = result(&j, "CT-002")["error"].as_str().unwrap_or_else(|| panic!("{}", j)).to_string();
@@ -254,8 +254,8 @@ fn engagements() -> Space {
     Space::new(
         "metric",
         &[
-            ("ontology.yaml", "name: agency\nversion: 0.1.0\nformat: 4\n"),
-            ("types/engagement.yaml", "type: Engagement\ndescription: A client engagement.\nproperties:\n  engagement_id: { type: string, key: true, description: The id. }\ninstances:\n  - { engagement_id: E-1 }\n"),
+            ("ontology.yaml", "name: agency\nversion: 0.1.0\nformat: 5\n"),
+            ("types/engagement.yaml", "entity: Engagement\ndescription: A client engagement.\nproperties:\n  engagement_id: { type: string, key: true, description: The id. }\ninstances:\n  - { engagement_id: E-1 }\n"),
             ("constraints/e.yaml", "constraints:\n  - { id: EN-003, name: Enough managed starts, applies_to: close_engagement, rule: 'metric(\"managed_starts\") >= 10', severity: warn, rationale: For the test. }\n"),
             ("actions/close.yaml", "action: close_engagement\ndescription: Close an engagement.\ninputs: { engagement: Engagement }\n"),
         ],
@@ -296,9 +296,9 @@ fn an_either_or_row_that_fits_both_says_so_with_both_spellings() {
     let sp = Space::new(
         "either",
         &[
-            ("ontology.yaml", "name: desk\nversion: 0.1.0\nformat: 4\n"),
-            ("types/email.yaml", "type: EmailThread\ndescription: An email thread.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  text: { type: string, description: What it says. }\n"),
-            ("types/chat.yaml", "type: ChatThread\ndescription: A chat thread.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  text: { type: string, description: What it says. }\n"),
+            ("ontology.yaml", "name: desk\nversion: 0.1.0\nformat: 5\n"),
+            ("types/email.yaml", "entity: EmailThread\ndescription: An email thread.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  text: { type: string, description: What it says. }\n"),
+            ("types/chat.yaml", "entity: ChatThread\ndescription: A chat thread.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  text: { type: string, description: What it says. }\n"),
             ("actions/capture.yaml", "action: capture_decision\ndescription: Capture a decision from a thread.\ninputs: { source: EmailThread | ChatThread }\n"),
         ],
     );
@@ -332,9 +332,9 @@ fn e030_says_when_via_is_an_ends_own_key_and_w139_reads_with_a_colon() {
     let sp = Space::new(
         "e030-w139",
         &[
-            ("ontology.yaml", "name: connectors\nversion: 0.1.0\nformat: 4\n"),
-            ("types/workspace.yaml", "type: Workspace\ndescription: A customer's workspace.\nproperties:\n  workspace_id: { type: string, key: true, description: The id. }\nrelationships:\n  has_connectors: { to: Connector, cardinality: one-to-many, description: Its connectors., via: workspace_id }\n"),
-            ("types/connector.yaml", "type: Connector\ndescription: A data connector.\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
+            ("ontology.yaml", "name: connectors\nversion: 0.1.0\nformat: 5\n"),
+            ("types/workspace.yaml", "entity: Workspace\ndescription: A customer's workspace.\nproperties:\n  workspace_id: { type: string, key: true, description: The id. }\nrelationships:\n  has_connectors: { to: Connector, cardinality: one-to-many, description: Its connectors., via: workspace_id }\n"),
+            ("types/connector.yaml", "entity: Connector\ndescription: A data connector.\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
             ("constraints/more.yaml", "constraints:\n  - id: TN-001\n    name: Another\n    applies_to: Workspace\n    rule: \"true\"\n    decided: [{ by: Ops, at: yesterday, statement: x }]\n"),
         ],
     );

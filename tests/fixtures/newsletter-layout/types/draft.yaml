@@ -1,5 +1,5 @@
 # the draft
-type: Draft
+entity: Draft
 description: A newsletter being written.   # short on purpose
 properties:
   draft_id:  { type: string, key: true }   # key

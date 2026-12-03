@@ -1,6 +1,6 @@
-//! The format guard (Lorefile 0.3.5, `specs/2026-12-02-format-freeze.md`): one function decides a
-//! space's format number (N1), every save asks the compiled space for it (N3), the everything
-//! fixture (N5), pinned verdicts (N7) and the written promise (N8). Through the real binary.
+//! The format guard (Lorefile 0.3.5, `specs/2026-12-02-format-freeze.md`, moved to 1.x's one number
+//! by format 5): every export says format 5 (N1), a save never writes another number (N3), the
+//! everything fixture (N5), pinned verdicts (N7) and the written promise (N8). Through the real binary.
 
 use serde_json::Value as Json;
 use std::fs;
@@ -74,48 +74,48 @@ fn turtle_round_trip(space: &Path, work: &Path) -> PathBuf {
 
 // ---------------- N1: one function decides the format ----------------
 
-/// The number each shipped space and format fixture needs, as Lorefile 0.3.4's Turtle export said
-/// it (`lorefile:formatVersion`, worked out by the code `Ontology::format_needed` replaced). The
-/// Shopify pack says `format: 3` and needs 1.
-const BEFORE: [(&str, i64); 20] = [
-    ("tests/fixtures/format2", 2),
-    ("tests/fixtures/format3", 3),
-    ("examples/b2b-sales", 1),
-    ("examples/ecommerce", 1),
-    ("examples/saas-pricing", 1),
-    ("examples/supply-chain", 1),
-    ("examples/supply-chain-parquet", 1),
-    ("packs/agency-client-starter", 4),
-    ("packs/airbyte", 4),
-    ("packs/amplitude", 4),
-    ("packs/crm", 4),
-    ("packs/fivetran", 4),
-    ("packs/gcp-billing-export", 4),
-    ("packs/google-ads", 3),
-    ("packs/google-sheets", 4),
-    ("packs/meta-ads", 3),
-    ("packs/personal", 4),
-    ("packs/shopify", 1),
-    ("packs/stripe", 4),
-    ("packs/vercel", 4),
+/// Every shipped example and pack, and the older format fixtures. In 0.x each one's number was
+/// pinned here (what 0.3.4's Turtle export said); in 1.x there is one number, and every export of
+/// any of them says it: format 5, so a 0.x copy refuses the export (E019) instead of misreading it.
+const SPACES: [&str; 20] = [
+    "tests/fixtures/format2",
+    "tests/fixtures/format3",
+    "examples/b2b-sales",
+    "examples/ecommerce",
+    "examples/saas-pricing",
+    "examples/supply-chain",
+    "examples/supply-chain-parquet",
+    "packs/agency-client-starter",
+    "packs/airbyte",
+    "packs/amplitude",
+    "packs/crm",
+    "packs/fivetran",
+    "packs/gcp-billing-export",
+    "packs/google-ads",
+    "packs/google-sheets",
+    "packs/meta-ads",
+    "packs/personal",
+    "packs/shopify",
+    "packs/stripe",
+    "packs/vercel",
 ];
 
 #[test]
-fn n1_every_fixture_example_and_pack_gets_the_same_number_as_before() {
-    for (rel, want) in BEFORE {
+fn n1_every_export_says_format_5() {
+    for rel in SPACES {
         let space = root().join(rel);
         let work = scratch(&format!("n1-{}", rel.replace('/', "-")));
-        assert_eq!(turtle_format(&space, &work), want, "{}: the Turtle export's formatVersion changed", rel);
-        assert_eq!(ossie_format(&space) as i64, want, "{}: the Ossie export's format is not the one the space needs", rel);
+        assert_eq!(turtle_format(&space, &work), 5, "{}: the Turtle export's formatVersion", rel);
+        assert_eq!(ossie_format(&space), 5, "{}: the Ossie export's format", rel);
         let w118: Vec<Json> = diags(&space).into_iter().filter(|d| d["code"] == "W118").collect();
-        assert!(w118.is_empty(), "{}: {:?}", rel, w118);
+        assert!(w118.is_empty(), "{}: W118 is retired in 1.x (W157 says to migrate): {:?}", rel, w118);
         let _ = fs::remove_dir_all(&work);
     }
 }
 
 #[test]
 fn n1_every_shipped_example_and_pack_is_in_the_table() {
-    // a new pack or example gets its row, so its number is pinned from its first release
+    // a new pack or example gets its row, so its exports are checked from its first release
     for top in ["examples", "packs"] {
         for e in fs::read_dir(root().join(top)).unwrap() {
             let p = e.unwrap().path();
@@ -123,19 +123,20 @@ fn n1_every_shipped_example_and_pack_is_in_the_table() {
                 continue;
             }
             let rel = format!("{}/{}", top, p.file_name().unwrap().to_string_lossy());
-            assert!(BEFORE.iter().any(|(r, _)| *r == rel), "{} has no row in BEFORE", rel);
+            assert!(SPACES.contains(&rel.as_str()), "{} has no row in SPACES", rel);
         }
     }
 }
 
 #[test]
-fn n1_an_ossie_round_trip_keeps_the_number_a_single_file_cannot_show() {
-    // a rule on a field set needs format 4, and no one file says so: the export carries the number
+fn n1_an_ossie_or_turtle_round_trip_writes_format_5() {
+    // a rule on a field set (once a format 4 feature no one file could show): a format 5 space
+    // round trips as format 5
     let space = scratch("n1-ossie-set");
     for (rel, text) in [
-        ("ontology.yaml", "name: rota\nversion: 0.1.0\nformat: 4\n"),
+        ("ontology.yaml", "name: rota\nversion: 0.1.0\nformat: 5\n"),
         ("fields/validity.yaml", "field_set: validity\ndescription: When a thing holds.\nproperties:\n  valid_from: { type: date, description: From. }\n  valid_to: { type: date, description: To. }\n"),
-        ("types/shift.yaml", "type: Shift\ndescription: One shift.\nincludes: [validity]\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
+        ("types/shift.yaml", "entity: Shift\ndescription: One shift.\nincludes: [validity]\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
         ("constraints/validity.yaml", "constraints:\n  - { id: VA-001, name: Ends after it starts, applies_to: validity, rule: valid_to == null || valid_from <= valid_to, severity: block, rationale: A span runs forward. }\n"),
         ("actions/plan.yaml", "action: plan_shift\ndescription: Plan a shift.\ninputs: { shift: Shift }\n"),
     ] {
@@ -143,32 +144,28 @@ fn n1_an_ossie_round_trip_keeps_the_number_a_single_file_cannot_show() {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, text).unwrap();
     }
-    assert_eq!(ossie_format(&space), 4);
+    assert_eq!(ossie_format(&space), 5);
     let work = scratch("n1-ossie-set-out");
     let imp = ossie_round_trip(&space, &work);
     let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
-    assert!(manifest.contains("format: 4"), "{}", manifest);
-    let w118: Vec<Json> = diags(&imp).into_iter().filter(|d| d["code"] == "W118").collect();
-    assert!(w118.is_empty(), "{:?}", w118);
-    // Turtle says the number (`formatVersion 4`), and its import, which compiles, writes it
-    assert_eq!(turtle_format(&space, &work), 4);
+    assert!(manifest.contains("format: 5"), "{}", manifest);
+    assert!(diags(&imp).iter().all(|d| d["code"] != "W157" && d["code"] != "W118"), "{:?}", diags(&imp));
+    assert_eq!(turtle_format(&space, &work), 5);
     let imp = turtle_round_trip(&space, &work);
     let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
-    assert!(manifest.contains("format: 4"), "{}", manifest);
+    assert!(manifest.contains("format: 5"), "{}", manifest);
     let _ = fs::remove_dir_all(&space);
     let _ = fs::remove_dir_all(&work);
 }
 
 #[test]
-fn n2_every_pack_says_at_least_the_format_it_needs() {
+fn n2_every_pack_says_format_5_and_uses_no_preview() {
     for e in fs::read_dir(root().join("packs")).unwrap() {
         let p = e.unwrap().path();
         let Ok(m) = fs::read_to_string(p.join("ontology.yaml")) else { continue };
-        let said: i64 = m.lines().find_map(|l| l.strip_prefix("format:")).map(|n| n.trim().parse().unwrap()).unwrap_or(1);
-        let work = scratch(&format!("n2-pack-{}", p.file_name().unwrap().to_string_lossy()));
-        let need = turtle_format(&p, &work);
-        assert!(said >= need, "{} says format {} and needs {}", p.display(), said, need);
-        let _ = fs::remove_dir_all(&work);
+        let said: i64 = m.lines().find_map(|l| l.strip_prefix("format:")).map(|n| n.split('#').next().unwrap().trim().parse().unwrap()).unwrap_or(1);
+        assert_eq!(said, 5, "{} says format {}: a shipped pack is format 5", p.display(), said);
+        assert!(!m.lines().any(|l| l.starts_with("preview:")), "{}: a shipped pack never uses a preview", p.display());
     }
 }
 
@@ -192,12 +189,12 @@ fn mcp(dir: &Path, edit: bool, calls: &[(&str, Json)]) -> Vec<String> {
     String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str::<Json>(l).unwrap()["result"]["content"][0]["text"].as_str().unwrap_or("").to_string()).collect()
 }
 
-/// A format 3 space with a field set that a shift includes, and no rule on it yet.
+/// A format 5 space with a field set that a shift includes, and no rule on it yet.
 fn rota(dir: &Path) {
     for (rel, text) in [
-        ("ontology.yaml", "name: rota\nversion: 0.1.0\nformat: 3\n"),
+        ("ontology.yaml", "name: rota\nversion: 0.1.0\nformat: 5\n"),
         ("fields/validity.yaml", "field_set: validity\ndescription: When a thing holds.\nproperties:\n  valid_from: { type: date, description: From. }\n  valid_to: { type: date, description: To. }\n"),
-        ("types/shift.yaml", "type: Shift\ndescription: One shift.\nincludes: [validity]\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
+        ("types/shift.yaml", "entity: Shift\ndescription: One shift.\nincludes: [validity]\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
         ("actions/plan.yaml", "action: plan_shift\ndescription: Plan a shift.\ninputs: { shift: Shift }\n"),
     ] {
         let p = dir.join(rel);
@@ -212,36 +209,41 @@ fn w118(dir: &Path) -> Vec<String> {
     diags(dir).into_iter().filter(|d| d["code"] == "W118").map(|d| d["message"].as_str().unwrap_or("").to_string()).collect()
 }
 
+/// The `format:` lines a manifest says.
+fn formats(text: &str) -> Vec<String> {
+    text.lines().filter(|l| l.starts_with("format:")).map(|l| l.to_string()).collect()
+}
+
 #[test]
-fn n3_a_rule_on_a_field_set_saved_through_add_constraint_writes_format_4_in_the_same_save() {
+fn n3_a_save_keeps_format_5_and_writes_no_other_number() {
+    // a rule on a field set through add_constraint (a format 4 feature 0.3.5 wrote the number for)
     let dir = scratch("n3-patch");
     rota(&dir);
     let r = mcp(&dir, true, &[("propose_patch", serde_json::json!({ "op": "add_constraint", "applies_to": "validity", "name": "Ends after it starts", "rule": "valid_to == null || valid_from <= valid_to", "severity": "block", "rationale": "A span runs forward.", "reason": "r" }))]);
     let manifest = fs::read_to_string(dir.join("ontology.yaml")).unwrap();
-    assert!(manifest.contains("format: 4"), "{}\n{:?}", manifest, r);
+    assert_eq!(formats(&manifest), ["format: 5"], "{}\n{:?}", manifest, r);
+    assert!(fs::read_dir(dir.join("constraints")).map(|d| d.count()).unwrap_or(0) > 0, "the rule was written: {:?}", r);
     assert!(w118(&dir).is_empty(), "{:?}", w118(&dir));
     let _ = fs::remove_dir_all(&dir);
-
-    // by hand: W118 names it, and the next save of anything writes the number
+    // by hand, then any save: still format 5, nothing asked
     let dir = scratch("n3-hand");
     rota(&dir);
     fs::write(dir.join("constraints.yaml"), ON_THE_SET).unwrap();
-    assert!(w118(&dir).iter().any(|m| m.contains("a rule on a field set") && m.contains("add `format: 4`")), "{:?}", w118(&dir));
+    assert!(w118(&dir).is_empty(), "{:?}", w118(&dir));
     let r = mcp(&dir, true, &[("propose_patch", serde_json::json!({ "op": "set_type_description", "type": "Shift", "text": "One shift on the rota.", "reason": "r" }))]);
-    assert!(fs::read_to_string(dir.join("ontology.yaml")).unwrap().contains("format: 4"), "{:?}", r);
+    assert_eq!(formats(&fs::read_to_string(dir.join("ontology.yaml")).unwrap()), ["format: 5"], "{:?}", r);
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn n3_propose_bundle_queues_ontology_yaml_with_the_number() {
+fn n3_propose_bundle_queues_no_manifest_change() {
     let dir = scratch("n3-bundle");
     rota(&dir);
     let r = mcp(&dir, false, &[("propose_bundle", serde_json::json!({ "files": [{ "path": "constraints/validity.yaml", "content": ON_THE_SET }], "reason": "the span rule" }))]);
     let j: Json = serde_json::from_str(&r[0]).unwrap_or_else(|_| panic!("{:?}", r));
     let id = j["queued"].as_str().unwrap_or_else(|| panic!("{}", j));
     let p: Json = serde_json::from_str(&fs::read_to_string(dir.join(format!(".lorefile/proposals/{}.json", id))).unwrap()).unwrap();
-    let manifest = p["files"].as_array().unwrap().iter().find(|f| f["file"] == "ontology.yaml").unwrap_or_else(|| panic!("no ontology.yaml in {}", p["files"]));
-    assert!(manifest["content"].as_str().unwrap().contains("format: 4"), "{}", manifest);
+    assert!(!p["files"].as_array().unwrap().iter().any(|f| f["file"] == "ontology.yaml"), "nothing to raise in 1.x: {}", p["files"]);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -253,8 +255,8 @@ fn write_csvs(dir: &Path, files: &[(&str, &str)]) {
 }
 
 #[test]
-fn n3_a_sheets_import_writes_the_number_the_compiled_space_needs() {
-    // into a space: one proposal, whose ontology.yaml says format 4
+fn n3_a_sheets_import_says_format_5() {
+    // into a space: one proposal, which leaves ontology.yaml as it is
     let s = scratch("n3-sheets");
     let dir = s.join("rota");
     rota(&dir);
@@ -263,10 +265,9 @@ fn n3_a_sheets_import_writes_the_number_the_compiled_space_needs() {
     ok(bin().args(["import", "--from-sheets"]).arg(&book).arg("--into").arg(&dir).args(["--by", "Priya"]).output().unwrap(), "import --from-sheets into a space");
     let queued: Vec<Json> = fs::read_dir(dir.join(".lorefile/proposals")).unwrap().filter_map(|e| serde_json::from_str(&fs::read_to_string(e.unwrap().path()).ok()?).ok()).collect();
     assert_eq!(queued.len(), 1, "{:?}", queued);
-    let manifest = queued[0]["files"].as_array().unwrap().iter().find(|f| f["file"] == "ontology.yaml").unwrap_or_else(|| panic!("no ontology.yaml in {}", queued[0]["files"]));
-    assert!(manifest["content"].as_str().unwrap().contains("format: 4"), "{}", manifest);
+    assert!(!queued[0]["files"].as_array().unwrap().iter().any(|f| f["file"] == "ontology.yaml" && !f["content"].as_str().unwrap_or("").contains("format: 5")), "{}", queued[0]["files"]);
 
-    // into a new folder: written, saying format 4
+    // into a new folder: written, saying format 5
     let book = s.join("book2");
     write_csvs(
         &book,
@@ -279,25 +280,25 @@ fn n3_a_sheets_import_writes_the_number_the_compiled_space_needs() {
     );
     let new = s.join("fresh");
     ok(bin().args(["import", "--from-sheets"]).arg(&book).arg("--into").arg(&new).args(["--by", "Priya"]).output().unwrap(), "import --from-sheets into a new folder");
-    assert!(fs::read_to_string(new.join("ontology.yaml")).unwrap().contains("format: 4"), "{}", fs::read_to_string(new.join("ontology.yaml")).unwrap());
-    assert!(w118(&new).is_empty(), "{:?}", w118(&new));
+    assert_eq!(formats(&fs::read_to_string(new.join("ontology.yaml")).unwrap()), ["format: 5"], "{}", fs::read_to_string(new.join("ontology.yaml")).unwrap());
+    assert!(diags(&new).iter().all(|d| d["code"] != "W157" && d["code"] != "W118"), "{:?}", diags(&new));
     let _ = fs::remove_dir_all(&s);
 }
 
 #[test]
-fn n3_a_field_sets_or_a_links_format_4_field_keys_mark_the_space() {
-    // a field's `sensitivity` or `decided` in a field set or on a link, and `overrides:`, are format 4
-    // keys a format 3 Lorefile refuses: each marks the space, by hand and in a save
-    let cases: [(&str, &str, &str); 3] = [
-        ("fields/contact.yaml", "field_set: contact\ndescription: How to reach someone.\nproperties:\n  email: { type: string, description: Their address., sensitivity: personal }\n", "a field's `sensitivity`"),
-        ("types/team.yaml", "type: Team\ndescription: A team.\nproperties:\n  id: { type: string, key: true, description: The id. }\nrelationships:\n  staffs:\n    to: Shift\n    cardinality: one-to-many\n    description: The shifts it staffs.\n    properties:\n      since: { type: date, description: Since when., decided: [{ by: Ops lead, at: 2026-11-20, statement: Teams own their shifts. }] }\n", "`decided:`"),
-        ("ontology.yaml", "name: rota\nversion: 0.1.0\nformat: 3\noverrides: [{ kind: entity, name: Shift, base: abc }]\n", "`overrides:`"),
+fn n3_format_4_field_keys_are_plain_format_5_keys() {
+    // a field's `sensitivity` or `decided` in a field set or on a link, and `overrides:`, marked a
+    // space format 4 in 0.x; in format 5 they are keys like any other, and a save keeps format 5
+    let cases: [(&str, &str); 3] = [
+        ("fields/contact.yaml", "field_set: contact\ndescription: How to reach someone.\nproperties:\n  email: { type: string, description: Their address., sensitivity: personal }\n"),
+        ("types/team.yaml", "entity: Team\ndescription: A team.\nproperties:\n  id: { type: string, key: true, description: The id. }\nrelationships:\n  staffs:\n    to: Shift\n    cardinality: one-to-many\n    description: The shifts it staffs.\n    properties:\n      since: { type: date, description: Since when., decided: [{ by: Ops lead, at: 2026-11-20, statement: Teams own their shifts. }] }\n"),
+        ("ontology.yaml", "name: rota\nversion: 0.1.0\nformat: 5\noverrides: [{ kind: entity, name: Shift, base: abc }]\n"),
     ];
-    for (rel, text, words) in cases {
+    for (rel, text) in cases {
         let dir = scratch("n3-leaks");
         rota(&dir);
         fs::write(dir.join(rel), text).unwrap();
-        assert!(w118(&dir).iter().any(|m| m.contains(words) && m.contains("add `format: 4`")), "{}: {:?}", rel, w118(&dir));
+        assert!(w118(&dir).is_empty(), "{}: {:?}", rel, w118(&dir));
         let _ = fs::remove_dir_all(&dir);
         if rel == "ontology.yaml" {
             continue;
@@ -305,7 +306,8 @@ fn n3_a_field_sets_or_a_links_format_4_field_keys_mark_the_space() {
         let dir = scratch("n3-leaks-save");
         rota(&dir);
         let r = mcp(&dir, true, &[("propose_change", serde_json::json!({ "file": rel, "content": text, "reason": "r" }))]);
-        assert!(fs::read_to_string(dir.join("ontology.yaml")).unwrap().contains("format: 4"), "{}: {:?}", rel, r);
+        assert_eq!(formats(&fs::read_to_string(dir.join("ontology.yaml")).unwrap()), ["format: 5"], "{}: {:?}", rel, r);
+        assert!(dir.join(rel).exists(), "{}: written: {:?}", rel, r);
         let _ = fs::remove_dir_all(&dir);
     }
 }
@@ -349,7 +351,7 @@ fn page(port: u16, path: &str, who: &str, body: &Json) -> (u16, Json) {
 }
 
 #[test]
-fn n3_a_page_save_to_a_draft_branch_writes_the_number_on_the_draft() {
+fn n3_a_page_save_to_a_draft_branch_keeps_format_5() {
     if !has_git() {
         return;
     }
@@ -371,15 +373,16 @@ fn n3_a_page_save_to_a_draft_branch_writes_the_number_on_the_draft() {
     let _ = child.wait();
     assert_eq!(status, 200, "{}", r);
     assert_eq!(r["draft"]["branch"], "drafts/vinay", "{}", r);
-    assert!(git(&dir, &["show", "drafts/vinay:ontology.yaml"]).contains("format: 4"), "the draft's ontology.yaml: {}", git(&dir, &["show", "drafts/vinay:ontology.yaml"]));
-    assert!(fs::read_to_string(dir.join("ontology.yaml")).unwrap().contains("format: 3"), "main is untouched until Publish");
+    assert_eq!(formats(&git(&dir, &["show", "drafts/vinay:ontology.yaml"])), ["format: 5"], "the draft's ontology.yaml");
+    assert!(git(&dir, &["show", "drafts/vinay:constraints/validity.yaml"]).contains("VA-"), "the rule is on the draft: {}", git(&dir, &["ls-tree", "-r", "--name-only", "drafts/vinay"]));
+    assert!(!dir.join("constraints").exists(), "main is untouched until Publish");
     let _ = fs::remove_dir_all(&s);
 }
 
 // ---------------- N5: the everything fixture ----------------
 
 fn everything() -> PathBuf {
-    root().join("tests/fixtures/format4-everything")
+    root().join("tests/fixtures/format5-everything")
 }
 
 /// Every definition a space has, by kind and name, read from its Ossie export (which lists them all).
@@ -401,14 +404,16 @@ fn definitions(space: &Path) -> Vec<String> {
 fn n5_the_everything_fixture_validates_with_no_errors_and_no_warnings() {
     // W151 would only say the google-sheets pack's GS-001 changed since the fixture recorded its override
     let all = diags(&everything());
-    // the one key the fixture writes on purpose where format 4 keeps any key (`param_declaration.*`):
-    // W165 says it does nothing, exactly once
-    let w165: Vec<&Json> = all.iter().filter(|d| d["code"] == "W165").collect();
-    assert!(w165.len() == 1 && w165[0]["message"].as_str().unwrap_or("").contains("param `region` says `unit:`"), "{:#?}", w165);
-    let ds: Vec<&Json> = all.iter().filter(|d| d["code"] != "W151" && d["code"] != "W165").collect();
+    let ds: Vec<&Json> = all.iter().filter(|d| d["code"] != "W151").collect();
     assert!(ds.is_empty(), "{:#?}", ds);
-    let base = diags(&root().join("tests/fixtures/format4-base"));
+    let base = diags(&root().join("tests/fixtures/format5-base"));
     assert!(base.is_empty(), "{:#?}", base);
+    // format 4's fixture, read in memory: no error, W157, and W165 once for the key it keeps on purpose
+    let four = diags(&root().join("tests/fixtures/format4-everything"));
+    assert!(four.iter().all(|d| d["level"] != "error"), "{:#?}", four);
+    let w165: Vec<&Json> = four.iter().filter(|d| d["code"] == "W165").collect();
+    assert!(w165.len() == 1 && w165[0]["message"].as_str().unwrap_or("").contains("param `region` says `unit:`"), "{:#?}", w165);
+    assert_eq!(four.iter().filter(|d| d["code"] == "W157").count(), 1, "{:#?}", four);
 }
 
 #[test]
@@ -420,7 +425,7 @@ fn n5_the_everything_fixture_survives_ossie_and_turtle_round_trips() {
     assert_eq!(definitions(&imp), before, "an Ossie round trip changed the definitions");
     let errors: Vec<Json> = diags(&imp).into_iter().filter(|d| d["level"] == "error").collect();
     assert!(errors.is_empty(), "{:?}", errors);
-    assert!(fs::read_to_string(imp.join("ontology.yaml")).unwrap().contains("format: 4"));
+    assert!(fs::read_to_string(imp.join("ontology.yaml")).unwrap().contains("format: 5"));
     let _ = fs::remove_dir_all(&work);
 
     let work = scratch("n5-turtle");
@@ -428,7 +433,7 @@ fn n5_the_everything_fixture_survives_ossie_and_turtle_round_trips() {
     assert_eq!(definitions(&imp), before, "a Turtle round trip changed the definitions");
     let errors: Vec<Json> = diags(&imp).into_iter().filter(|d| d["level"] == "error").collect();
     assert!(errors.is_empty(), "{:?}", errors);
-    assert!(fs::read_to_string(imp.join("ontology.yaml")).unwrap().contains("format: 4"));
+    assert!(fs::read_to_string(imp.join("ontology.yaml")).unwrap().contains("format: 5"));
     let _ = fs::remove_dir_all(&work);
 }
 
@@ -1243,7 +1248,7 @@ fn n4_the_guard_fetches_main_and_the_tags_in_a_shallow_clone_and_makes_it_whole(
 fn n8_version_says_the_file_format() {
     let out = ok(bin().arg("--version").output().unwrap(), "--version");
     let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let re = regex::Regex::new(r"^lorefile \d+\.\d+\.\d+ \(file format 4\)$").unwrap();
+    let re = regex::Regex::new(r"^lorefile \d+\.\d+\.\d+ \(file format 5\)$").unwrap();
     assert!(re.is_match(&line), "{}", line);
 }
 

@@ -10,6 +10,7 @@ inputs:
 effects:
   - create: { relationship: seeded_from, from: lookalike, to: seed }
 checks: []
-requires_approval_from: Paid social lead
+approvals:
+  - by: Paid social lead
 side_effects: Calls create_custom_audience with a lookalike_spec on the meta-ads MCP server; the audience takes hours to populate and is not deliverable until delivery_status_code is 200.
 tags: [write, audience]

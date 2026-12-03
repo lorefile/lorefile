@@ -1,5 +1,5 @@
-types:
-  - type: ClientChannel
+entities:
+  - entity: ClientChannel
     description: >
       The channel list agreed with the client before the first model: one row
       per channel the models and tests use, which spend feeds it, and who
@@ -7,7 +7,7 @@ types:
       goes wrong: the next analyst groups campaigns differently and gets
       different contributions. The rows below are an EXAMPLE: replace them
       with this client's, each with who agreed it and where.
-    domain: Modelling inputs
+    area: Modelling inputs
     properties:
       channel:       { type: string, key: true, description: "The channel's name in models and readouts" }
       channel_group: { type: enum, values: [paid_social, paid_search, paid_video, ctv, affiliate, email, organic, retail_media, offline, other] }
@@ -25,14 +25,14 @@ types:
     owner: Client lead analyst
     tags: [template, modelling, example]
 
-  - type: ClientControlVariable
+  - entity: ClientControlVariable
     description: >
       A non-media column the client's model controls for: promotions, price
       changes, stock-outs, launches, TV flights, seasonality. One row per
       control, where its values come from, and who agreed it. Leaving a known
       promotion out makes the model credit it to media, which is how a model
       built without the client's context goes wrong. EXAMPLE rows.
-    domain: Modelling inputs
+    area: Modelling inputs
     properties:
       control:     { type: string, key: true, description: "The column's name in the modelling data" }
       kind:        { type: enum, values: [promo_flag, price_index, stockout, launch, tv_flight, seasonality, macro, data_break] }
@@ -47,7 +47,7 @@ types:
     owner: Client lead analyst
     tags: [template, modelling, example]
 
-  - type: ClientModellingDay
+  - entity: ClientModellingDay
     description: >
       One day (and one location, for a regional model) of the data a model or
       a holdout is fitted on: the KPI, revenue and orders, one spend column per
@@ -56,7 +56,7 @@ types:
       here (a field can't be a pattern). The key is date plus location, made
       by the agent. Add a `source:` naming where your platform or warehouse
       keeps these rows.
-    domain: Modelling inputs
+    area: Modelling inputs
     properties:
       row_key:   { type: string, key: true, description: "Made by the agent: date|location (location empty for a national model)" }
       date:      { type: date, description: "The day, in the reporting_time_zone param" }

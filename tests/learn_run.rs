@@ -62,10 +62,10 @@ fn scratch(name: &str) -> PathBuf {
 fn newsletter(name: &str) -> PathBuf {
     let d = scratch(name);
     let files = [
-        ("ontology.yaml", "name: newsletter\nversion: 0.1.0\nformat: 4\ndescription: A weekly newsletter.\n"),
-        ("types/draft.yaml", "type: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\n"),
+        ("ontology.yaml", "name: newsletter\nversion: 0.1.0\nformat: 5\ndescription: A weekly newsletter.\n"),
+        ("types/draft.yaml", "entity: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\n"),
         // a comment that must survive set_approval
-        ("actions/send_newsletter.yaml", "# who may send, and when\naction: send_newsletter\ndescription: Send the week's newsletter.\ninputs:\n  draft: Draft\nrequires_approval_from: Editor\n"),
+        ("actions/send_newsletter.yaml", "# who may send, and when\naction: send_newsletter\ndescription: Send the week's newsletter.\ninputs:\n  draft: Draft\napprovals: [{ by: Editor }]\n"),
         ("actions/publish_post.yaml", "action: publish_post\ndescription: Publish a post.\ninputs:\n  draft: Draft\n"),
     ];
     for (rel, text) in files {
@@ -175,18 +175,14 @@ fn with_answers_one_proposal_waits_with_each_claim_pointing_at_its_step() {
     assert!(all.contains("kind: run") && all.contains("weekly newsletter, 5 Dec#14") && all.contains("weekly newsletter, 5 Dec#22"), "{}", all);
     assert!(all.contains("Large lists need approval") && all.contains("It autosaves every 30 seconds."), "{}", all);
     assert!(!all.contains("Refused: lists over 500"), "{}", all);
-    // `run` is not in format 4's closed list of decision source kinds (stability/format-4.txt): kept as
-    // written with W139, never an error, as in Lorefile 0.3.4
+    // `run` is a known decision source kind in format 5: no W139 (0.3.6, on format 4, said it was
+    // kept as written and expected)
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["--json", "validate", "--no-examples", "--dir"]).arg(&d).output().unwrap();
     let v: Json = serde_json::from_slice(&out.stdout).unwrap();
     let diags = v["diagnostics"].as_array().cloned().unwrap_or_default();
-    // the space validates, and its only warnings are that W139, once per decision, saying it is expected
+    // the space validates with no warning at all
     assert_eq!(v["ok"], true, "{}", v);
-    assert_eq!(diags.len(), 2, "{:?}", diags);
-    for d in &diags {
-        let m = d["message"].as_str().unwrap_or("");
-        assert!(d["code"] == "W139" && m.contains("`source.kind: run`") && m.contains("That is expected") && m.contains("until format 5 adds it"), "{:?}", d);
-    }
+    assert!(diags.is_empty(), "{:?}", diags);
 }
 
 #[test]
@@ -353,17 +349,18 @@ fn set_approval_changes_only_the_approval_line_and_keeps_the_comments() {
     };
     // an approver with an inline comment, among comments, blank lines and a folded description
     let (before, after) = planned(&mut a, "send_newsletter", "Store manager", "actions/send_newsletter.yaml");
-    assert_eq!(changed_lines(&before, &after), (vec![r#"requires_approval_from:   "Editor"   # was: Owner"#.to_string()], vec!["requires_approval_from: Store manager   # was: Owner".to_string()]), "{}", after);
+    // the moved fixture writes its one entry as a block list; set_approval writes the entry on one line
+    assert_eq!(changed_lines(&before, &after), (vec!["approvals:   # was: Owner".to_string(), "  - by: \"Editor\"".to_string()], vec!["approvals: [{ by: Store manager }]   # was: Owner".to_string()]), "{}", after);
     // an action with no approver yet: one line added, nothing else
     let (before, after) = planned(&mut a, "publish_post", "Editor", "actions/publish_post.yaml");
     let (removed, added) = changed_lines(&before, &after);
-    assert!(removed.is_empty() && added == vec!["requires_approval_from: Editor".to_string()], "{:?} {:?}\n{}", removed, added, after);
+    assert!(removed.is_empty() && added == vec!["approvals: [{ by: Editor }]".to_string()], "{:?} {:?}\n{}", removed, added, after);
     // one action of two in a file: the other action's lines and comments stay
     let (before, after) = planned(&mut a, "archive_draft", "Owner", "actions/multi.yaml");
-    assert_eq!(changed_lines(&before, &after), (vec!["    requires_approval_from: Editor   # one".to_string()], vec!["    requires_approval_from: Owner   # one".to_string()]), "{}", after);
+    assert_eq!(changed_lines(&before, &after), (vec!["    approvals:   # one".to_string(), "      - by: Editor".to_string()], vec!["    approvals: [{ by: Owner }]   # one".to_string()]), "{}", after);
     // a folded approver (`>` over two lines) becomes one line, and nothing else moves (re-check P2)
     let (before, after) = planned(&mut a, "delete_draft", "Store manager", "actions/multi.yaml");
-    assert_eq!(changed_lines(&before, &after), (vec!["    requires_approval_from: >".to_string(), "      Editor,".to_string(), "      then Owner".to_string()], vec!["    requires_approval_from: Store manager".to_string()]), "{}", after);
+    assert_eq!(changed_lines(&before, &after), (vec!["    approvals:".to_string(), "      - by: >".to_string(), "          Editor,".to_string(), "          then Owner".to_string()], vec!["    approvals: [{ by: Store manager }]".to_string()]), "{}", after);
     // a value that isn't words is refused, never read as nobody
     let (text, error) = a.call("propose_patch", json!({ "op": "set_approval", "action": "send_newsletter", "requires_approval_from": ["a", "b"] }));
     assert!(error && text.contains("written as words"), "{}", text);
@@ -391,8 +388,8 @@ fn a_learned_set_approval_accepted_on_the_page_changes_one_line_and_adds_its_dec
     assert_eq!(status, 200, "{}", ok);
     let after = fs::read_to_string(d.join("actions/send_newsletter.yaml")).unwrap();
     let (removed, added) = changed_lines(&before, &after);
-    assert_eq!(removed, vec![r#"requires_approval_from:   "Editor"   # was: Owner"#.to_string()], "{}", after);
-    assert_eq!(added.first().map(|s| s.as_str()), Some("requires_approval_from: Store manager   # was: Owner"), "{}", after);
+    assert_eq!(removed, vec!["approvals:   # was: Owner".to_string(), "  - by: \"Editor\"".to_string()], "{}", after);
+    assert_eq!(added.first().map(|s| s.as_str()), Some("approvals: [{ by: Store manager }]   # was: Owner"), "{}", after);
     assert!(added[1..].iter().all(|l| l.starts_with("decided:") || l.starts_with("- ") || l.starts_with("  ")), "only the decision is added: {:?}", added);
     for kept in ["# who may send, and when", "# the approver changed in March", "draft:   Draft     # the one being sent", "side_effects: Mail goes out.   # cannot be undone", "tags: [ mail,   weekly ]", "description: >"] {
         assert!(after.contains(kept), "{} was lost:\n{}", kept, after);

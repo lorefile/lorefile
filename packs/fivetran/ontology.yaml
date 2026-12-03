@@ -1,6 +1,6 @@
 name: fivetran
 version: 0.1.0
-format: 4
+format: 5
 description: >
   What Fivetran's copies of other systems mean, and what Fivetran bills for.
   Fivetran loads each connection (one Shopify store, one ad account) into its
@@ -24,13 +24,13 @@ params:
       The shop's time zone, an IANA name such as America/New_York (Shopify's
       store setting): Shopify's reports cut days in it, and so does the
       revenue metric. No default: set it, or the metric's days have no zone.
-domains:
+areas:
   - name: Connections
     description: The pipelines Fivetran runs, where they land, and how fresh they are.
-    types: [FivetranConnection, FivetranDestination]
+    entities: [FivetranConnection, FivetranDestination]
   - name: Usage
     description: Monthly active rows, the thing Fivetran bills.
-    types: [FivetranIncrementalMar]
+    entities: [FivetranIncrementalMar]
   - name: Shopify copy
     description: Shopify orders as Fivetran lands them, and the rule for leaving tagged orders out.
-    types: [FivetranShopifyOrder, FivetranShopifyOrderTag, FivetranShopifyTagRule]
+    entities: [FivetranShopifyOrder, FivetranShopifyOrderTag, FivetranShopifyTagRule]

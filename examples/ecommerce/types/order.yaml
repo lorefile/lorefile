@@ -1,4 +1,4 @@
-type: Order
+entity: Order
 description: >
   One checkout. Status follows the parcel (placed → paid → packing → shipped →
   delivered); payment_status follows the money. Both matter for refunds and cancellations.
@@ -21,5 +21,5 @@ source:
   connection: shop_files
   table: orders
   key: order_id
-owner: support@lumen.example
+owner: Support
 tags: [orders, core]

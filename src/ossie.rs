@@ -241,6 +241,49 @@ fn our_ext(node: &Json) -> Option<Map<String, Json>> {
         .and_then(|e| e["data"].as_object().cloned())
 }
 
+/// Our entries in an export written by Lorefile 0.x, moved to format 5's spelling in place: the
+/// space's own part (manifest, entities, links, actions, sources, field sets) and each dataset's and
+/// field's part.
+fn older_to_5(sm: &mut Json) {
+    fn ours(node: &mut Json) -> Option<&mut Map<String, Json>> {
+        node.get_mut("nonportable_extensions")?.as_array_mut()?.iter_mut().find(|e| s(&e["vendor_name"]).eq_ignore_ascii_case(VENDOR))?.get_mut("data")?.as_object_mut()
+    }
+    if let Some(root) = ours(sm) {
+        if let Some(m) = root.get_mut("manifest") {
+            crate::migrate::up_json("manifest", m);
+        }
+        for (list, kind) in [("entities", "entity"), ("relationships", "link"), ("actions", "action"), ("sources", "source"), ("field_sets", "field_set")] {
+            if let Some(items) = root.get_mut(list).and_then(|l| l.as_array_mut()) {
+                for it in items.iter_mut() {
+                    crate::migrate::up_json(kind, it);
+                }
+            }
+        }
+    }
+    if let Some(datasets) = sm.get_mut("datasets").and_then(|d| d.as_array_mut()) {
+        for ds in datasets.iter_mut() {
+            if let Some(x) = ours(ds) {
+                let mut j = Json::Object(std::mem::take(x));
+                crate::migrate::up_json("entity", &mut j);
+                if let Json::Object(m) = j {
+                    *x = m;
+                }
+            }
+            if let Some(fields) = ds.get_mut("fields").and_then(|f| f.as_array_mut()) {
+                for f in fields.iter_mut() {
+                    if let Some(x) = ours(f) {
+                        let mut j = Json::Object(std::mem::take(x));
+                        crate::migrate::up_json("field", &mut j);
+                        if let Json::Object(m) = j {
+                            *x = m;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Other vendors' entries on a node, by vendor name.
 fn other_exts(node: &Json) -> Vec<String> {
     arr(&node["nonportable_extensions"])
@@ -587,7 +630,7 @@ fn type_from_dataset(ds: &Json, key_hint: Option<&str>) -> Json {
         description = format!("{}{}For AI tools: {}", description, if description.is_empty() { "" } else { "\n\n" }, for_ai);
     }
     json!({
-        "type": s(&ds["name"]),
+        "entity": s(&ds["name"]),
         "description": description,
         "properties": properties,
         "relationships": {},
@@ -1521,6 +1564,12 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
         }
     }
     let mx = MappingIndex::from(mapping.as_ref());
+    // an export made by Lorefile 0.x is format 4: its definitions go through the migrate steps on
+    // the way in, so the space written is format 5 (format 5 spec, E7)
+    if our_ext(&sm).is_some_and(|r| r.get("manifest").and_then(|m| m.get("format")).and_then(|f| f.as_u64()).unwrap_or(1) < u64::from(crate::schema::FORMAT)) {
+        older_to_5(&mut sm);
+        notes.push(format!("written by an older Lorefile (format 4 or less): read through the migrate steps, as format {}", crate::schema::FORMAT));
+    }
     let root = our_ext(&sm).unwrap_or_default();
     let model_name = s(&sm["name"]).to_string();
     let mut layout = Layout::default();
@@ -2120,12 +2169,6 @@ pub(crate) fn strip_set_fields(e: &mut Json, sets: &[Json]) {
             _ => true,
         });
     }
-}
-
-/// Did the space keep metrics and functions in one file? (The extension carries each one's file.)
-fn logic_shared(root: &Map<String, Json>) -> bool {
-    let files = |k: &str| -> HashSet<String> { root.get(k).and_then(|x| x.as_array()).into_iter().flatten().filter_map(|o| o["file"].as_str().map(String::from)).filter(|f| !f.is_empty()).collect() };
-    !files("metrics").is_disjoint(&files("functions"))
 }
 
 /// The line of `text` an error is most likely about: the last `name` it quotes

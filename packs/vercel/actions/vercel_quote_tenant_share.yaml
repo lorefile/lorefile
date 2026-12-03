@@ -7,6 +7,7 @@ description: >
   splits.
 inputs:
   share: VercelCostShare
-requires_approval_from: none
+approvals:
+  - by: none
 side_effects: None. Read-only.
 tags: [read, analysis, allocation]

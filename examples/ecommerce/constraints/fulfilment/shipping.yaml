@@ -8,7 +8,7 @@ constraints:
       IATA dangerous-goods regulations and our carrier contracts forbid lithium
       batteries, aerosols and fuels on aircraft without a certified shipper,
       which we are not.
-    owner: compliance@lumen.example
+    owner: Compliance
     tags: [hazmat, compliance]
 
   - id: SH-002
@@ -17,7 +17,7 @@ constraints:
     rule: shipment.destination_region in carrier.regions
     severity: block
     rationale: Outside its contracted regions a carrier hands the parcel to a partner we have no SLA with.
-    owner: fulfilment@lumen.example
+    owner: Fulfilment
 
   - id: SH-003
     name: Parcel within the carrier weight limit
@@ -25,7 +25,7 @@ constraints:
     rule: shipment.weight_kg <= carrier.max_parcel_kg
     severity: block
     rationale: Overweight parcels are refused at pickup or surcharged at three times the rate.
-    owner: fulfilment@lumen.example
+    owner: Fulfilment
 
   - id: SH-006
     name: Carrier must be active
@@ -36,7 +36,7 @@ constraints:
       Suspended carriers have an open contract or performance dispute; Fulfilment
       lifts the suspension. Moving a parcel off a suspended carrier is often why
       it is rerouted, so the check reads `to`, the carrier it moves to.
-    owner: fulfilment@lumen.example
+    owner: Fulfilment
 
   - id: SH-007
     name: Only unshipped parcels can be rerouted
@@ -44,7 +44,7 @@ constraints:
     rule: shipment.status in ["label_created", "ready_for_pickup"]
     severity: block
     rationale: After the pickup scan the parcel is in the carrier's network; rerouting means a return-to-sender.
-    owner: fulfilment@lumen.example
+    owner: Fulfilment
 
   - id: SH-008
     name: Rerouting to the same carrier is a no-op

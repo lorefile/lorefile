@@ -5,7 +5,7 @@ constraints:
     rule: plan.tier == "enterprise" implies subscription.billing_period == "annual"
     severity: block
     rationale: Enterprise pricing assumes a one-year commitment; monthly enterprise is not a product we sell.
-    owner: pricing@northstar.example
+    owner: Pricing
     tags: [pricing]
 
   - id: SP-002
@@ -14,7 +14,7 @@ constraints:
     rule: plan.unlimited_seats == true || subscription.seats <= plan.seat_cap
     severity: block
     rationale: The cap is enforced in the product; moving a subscription with more seats than the cap locks users out.
-    owner: product@northstar.example
+    owner: Product
 
   - id: SP-003
     name: Plan minimum seats
@@ -22,7 +22,7 @@ constraints:
     rule: subscription.seats >= plan.min_seats
     severity: block
     rationale: The minimum is part of the plan's price; fewer seats means a different plan.
-    owner: pricing@northstar.example
+    owner: Pricing
 
   - id: SP-004
     name: Legacy plans take no new subscriptions
@@ -30,7 +30,7 @@ constraints:
     rule: to.status == "active"
     severity: block
     rationale: Legacy plans exist only for grandfathered customers; nobody moves onto one.
-    owner: pricing@northstar.example
+    owner: Pricing
 
   - id: SP-005
     name: Changing to the same plan is a no-op
@@ -47,7 +47,7 @@ constraints:
     rationale: >
       Informational: when the new plan is cheaper the change is scheduled for
       period_end with no proration, so the customer keeps what they paid for.
-    owner: billing@northstar.example
+    owner: Billing
 
   - id: SP-007
     name: Subscription must be live
@@ -55,7 +55,7 @@ constraints:
     rule: status in ["trialing", "active"]
     severity: block
     rationale: Past-due subscriptions settle their invoice first; cancelled ones are reactivated through Sales, not edited.
-    owner: billing@northstar.example
+    owner: Billing
 
   - id: SP-008
     name: Enterprise plans need a signed contract
@@ -63,5 +63,5 @@ constraints:
     rule: to.tier == "enterprise" implies (subscription.contract_id != null && subscription.contract_id != "")
     severity: block
     rationale: Enterprise terms (SLA, DPA, liability) only exist on signed paper; billing cannot invent them.
-    owner: legal@northstar.example
+    owner: Legal
     tags: [contracts]

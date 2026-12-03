@@ -1,5 +1,5 @@
-types:
-  - type: BiddingStrategy
+entities:
+  - entity: BiddingStrategy
     description: >
       A portfolio bid strategy (GAQL resource bidding_strategy) shared by several
       campaigns, as opposed to the standard strategy set on one campaign. Both
@@ -10,7 +10,7 @@ types:
       target, budget or conversion-setting change. The target is a goal, not a
       promise: actual CPA drifts around tCPA, and the strategy only sees the
       primary conversion actions.
-    domain: Bidding and targeting
+    area: Bidding and targeting
     properties:
       bidding_strategy_id:     { type: string, key: true }
       customer_id:             string
@@ -29,10 +29,10 @@ types:
       params:
         customer_id: "<Account.customer_id>"
         query: "SELECT bidding_strategy.id, bidding_strategy.name, bidding_strategy.type, bidding_strategy.status, bidding_strategy.target_cpa.target_cpa_micros, bidding_strategy.target_roas.target_roas, bidding_strategy.maximize_conversion_value.target_roas, bidding_strategy.campaign_count, bidding_strategy.effective_currency_code FROM bidding_strategy WHERE bidding_strategy.status = 'ENABLED'"
-    owner: measurement@yourcompany.example
+    owner: Measurement
     tags: [google, bidding]
 
-  - type: Audience
+  - entity: Audience
     description: >
       A user list (GAQL resource user_list): remarketing visitors, customer match
       uploads, rule-based or combined lists. Attached to a campaign or ad group it
@@ -43,7 +43,7 @@ types:
       Similar Audiences were retired in 2023; optimised targeting and audience
       expansion replaced them and are campaign settings, not lists. Customer match
       match_rate_percentage is the share of uploaded records Google could match.
-    domain: Bidding and targeting
+    area: Bidding and targeting
     properties:
       user_list_id:              { type: string, key: true }
       customer_id:               string
@@ -64,10 +64,10 @@ types:
       params:
         customer_id: "<Account.customer_id>"
         query: "SELECT user_list.id, user_list.name, user_list.type, user_list.membership_status, user_list.membership_life_span, user_list.size_for_search, user_list.size_for_display, user_list.size_range_for_search, user_list.eligible_for_search, user_list.eligible_for_display, user_list.match_rate_percentage, user_list.closing_reason FROM user_list"
-    owner: measurement@yourcompany.example
+    owner: Measurement
     tags: [google, targeting]
 
-  - type: GeoTarget
+  - entity: GeoTarget
     description: >
       A location criterion on a campaign (campaign_criterion of type LOCATION,
       pointing at a geo_target_constant). target_type is the granularity: Country,
@@ -81,7 +81,7 @@ types:
       location_type LOCATION_OF_PRESENCE and user_location_view report where
       people physically were. A geo experiment needs PRESENCE targeting and
       physical-location read-outs, or the holdout leaks.
-    domain: Bidding and targeting
+    area: Bidding and targeting
     properties:
       criterion_id:        { type: string, key: true }
       campaign_id:         string
@@ -102,5 +102,5 @@ types:
         customer_id: "<Account.customer_id>"
         query: "SELECT campaign_criterion.criterion_id, campaign_criterion.campaign, campaign_criterion.location.geo_target_constant, campaign_criterion.negative, campaign_criterion.bid_modifier FROM campaign_criterion WHERE campaign_criterion.type = 'LOCATION' AND campaign.id = <Campaign.campaign_id>"
         then: "SELECT geo_target_constant.id, geo_target_constant.name, geo_target_constant.canonical_name, geo_target_constant.target_type, geo_target_constant.country_code, geo_target_constant.status FROM geo_target_constant WHERE geo_target_constant.id IN (<ids>)"
-    owner: measurement@yourcompany.example
+    owner: Measurement
     tags: [google, targeting, geo]

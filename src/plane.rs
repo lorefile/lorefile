@@ -1704,10 +1704,10 @@ mod tests {
     }
 
     const TWO: [(&str, &str); 4] = [
-        ("ontology.yaml", "name: t\n"),
+        ("ontology.yaml", "name: t\nformat: 5\n"),
         ("sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: x\n"),
-        ("types/order.yaml", "type: Order\ndescription: o\nproperties: { order_id: { type: string, key: true, description: id }, total: { type: number, description: t }, channel: { type: string, description: c } }\nsource: { connection: wh, table: orders, key: order_id }\n"),
-        ("types/payout.yaml", "type: Payout\ndescription: p\nproperties: { payout_id: { type: string, key: true, description: id }, commission: { type: number, description: c } }\nsource: { connection: wh, table: payouts, key: payout_id }\n"),
+        ("types/order.yaml", "entity: Order\ndescription: o\nproperties: { order_id: { type: string, key: true, description: id }, total: { type: number, description: t }, channel: { type: string, description: c } }\nsource: { connection: wh, table: orders, key: order_id }\n"),
+        ("types/payout.yaml", "entity: Payout\ndescription: p\nproperties: { payout_id: { type: string, key: true, description: id }, commission: { type: number, description: c } }\nsource: { connection: wh, table: payouts, key: payout_id }\n"),
     ];
 
     #[test]
@@ -1726,10 +1726,10 @@ mod tests {
     #[test]
     fn a_metric_over_a_kinds_slice_belongs_to_the_deepest_kind_it_filters_to() {
         let mut files = TWO.to_vec();
-        files[0] = ("ontology.yaml", "name: t\nformat: 2\n");
-        files.push(("types/shop_order.yaml", "type: ShopOrder\ndescription: s\nextends: Order\nwhere: { channel: shop }\n"));
-        files.push(("types/wholesale_order.yaml", "type: WholesaleOrder\ndescription: w\nextends: Order\nsource: { connection: wh, table: wholesale, key: order_id }\n"));
-        files.push(("types/big_shop_order.yaml", "type: BigShopOrder\ndescription: b\nextends: ShopOrder\nproperties: { total: { type: number, description: big } }\nwhere: { total: 100 }\n"));
+        files[0] = ("ontology.yaml", "name: t\nformat: 5\n");
+        files.push(("types/shop_order.yaml", "entity: ShopOrder\ndescription: s\nextends: Order\nwhere: { channel: shop }\n"));
+        files.push(("types/wholesale_order.yaml", "entity: WholesaleOrder\ndescription: w\nextends: Order\nsource: { connection: wh, table: wholesale, key: order_id }\n"));
+        files.push(("types/big_shop_order.yaml", "entity: BigShopOrder\ndescription: b\nextends: ShopOrder\nproperties: { total: { type: number, description: big } }\nwhere: { total: 100 }\n"));
         files.push(("logic/m.yaml", "metrics:\n  - metric: shop\n    description: s\n    owner: x\n    source: { connection: wh, table: orders, measure: sum(total), filter: \"channel = 'shop' and refunded = false\" }\n  - metric: all\n    description: a\n    owner: x\n    source: { connection: wh, table: orders, measure: sum(total) }\n  - metric: other\n    description: o\n    owner: x\n    source: { connection: wh, table: orders, measure: sum(total), filter: \"channel = 'affiliate'\" }\n  - metric: big\n    description: b\n    owner: x\n    source: { connection: wh, table: orders, measure: sum(total), filter: \"total = 100 AND channel = 'shop'\" }\n"));
         let (d, ont) = space("kinds", &files);
         let m = |n: &str| ont.metrics.get(n).unwrap();

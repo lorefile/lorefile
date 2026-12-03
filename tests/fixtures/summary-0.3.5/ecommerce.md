@@ -8,7 +8,7 @@ Use `describe(name)` for full detail, `constraints_for(name)` for rules, `valida
 
 IRIs: each name below is `https://lorefile.dev/ns/lumen-ecommerce#<Name>` unless an IRI follows it.
 
-Owners: Fulfilment team (5 guardrails, 3 entities), Support team (4 guardrails, 4 entities), Marketing team (4 guardrails, 1 entity), Payments team (4 guardrails, 1 entity), Growth team (2 metrics, 1 function), Planning team (2 guardrails, 1 entity), Compliance team (2 guardrails), Merchandising team (2 entities), Finance team (1 guardrail), Risk team (1 guardrail), Support team (1 function)
+Owners: Support (4 guardrails, 4 entities, 1 function), Fulfilment (5 guardrails, 3 entities), Marketing (4 guardrails, 1 entity), Payments (4 guardrails, 1 entity), Growth (2 metrics, 1 function), Planning (2 guardrails, 1 entity), Compliance (2 guardrails), Merchandising (2 entities), Finance (1 guardrail), Risk (1 guardrail)
 
 ## Types
 
@@ -77,8 +77,8 @@ Owners: Fulfilment team (5 guardrails, 3 entities), Support team (4 guardrails, 
 
 ## Metrics (what counts, and where it comes from)
 
-- **success** (per day) [transactional]: The one number the business is run on: paid orders. Not sessions, not add-to-carts, not the conversions the ad platform… — shop_bigquery.orders · where payment_status = 'paid' and status not in ('cancelled', 'returned') · count distinct order_id, by date(placed_on, 'Europe/London') · owner growth@lumenhome
-- **paid_performance** (per day): Paid media spend next to success, by day and channel. channel is which platform the spend row came from (meta, google);… — when channel == "meta" → meta_ads tool get_insights {"level":"campaign","fields":["campaign_name","spend"],"time_increment":1,"time_range":"{{date_range}}"}; when channel == "google" → google_ads tool campaign_report {"fields":["campaign.name"],"metrics":["cost_micros"],"segments":["date"],"date_range":"{{date_range}}"} · owner growth@lumenhome
+- **success** (per day) [transactional]: The one number the business is run on: paid orders. Not sessions, not add-to-carts, not the conversions the ad platform… — shop_bigquery.orders · where payment_status = 'paid' and status not in ('cancelled', 'returned') · count distinct order_id, by date(placed_on, 'Europe/London') · owner Growth
+- **paid_performance** (per day): Paid media spend next to success, by day and channel. channel is which platform the spend row came from (meta, google);… — when channel == "meta" → meta_ads tool get_insights {"level":"campaign","fields":["campaign_name","spend"],"time_increment":1,"time_range":"{{date_range}}"}; when channel == "google" → google_ads tool campaign_report {"fields":["campaign.name"],"metrics":["cost_micros"],"segments":["date"],"date_range":"{{date_range}}"} · owner Growth
 
 ## Functions (what agents can run, and where)
 

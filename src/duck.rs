@@ -1328,7 +1328,7 @@ mod tests {
     #[test]
     fn views_and_ontology_tables() {
         let d = tmp("views");
-        write(&d, "ontology.yaml", "name: t\n");
+        write(&d, "ontology.yaml", "name: t\nformat: 5\n");
         write(&d, "data/suppliers.csv", "supplier_id,name,tier\nV-1,Acme,1\nV-2,Beta,3\n");
         // a real .duckdb file with a differently named key column
         let dbfile = d.join("data/erp.duckdb");
@@ -1341,7 +1341,7 @@ mod tests {
         write(
             &d,
             "types/t.yaml",
-            "types:\n  - type: Supplier\n    properties: { supplier_id: { type: string, key: true }, name: string, tier: { type: enum, values: [1,2,3] } }\n    source: { connection: files, table: suppliers, key: supplier_id }\n    tags: [core]\n  - type: Part\n    properties: { part_id: { type: string, key: true }, name: string, safety_critical: boolean, unit_cost: number, since: date }\n    source: { connection: erp, table: parts, key: part_id, columns: { part_id: part_no } }\n  - type: Region\n    properties: { code: { type: string, key: true }, name: string }\n    instances:\n      - { code: EMEA, name: Europe }\n      - { code: APAC, name: Asia Pacific }\n  - type: PurchaseOrder\n    properties: { po_id: { type: string, key: true } }\n    source: { connection: wh, table: PO }\n",
+            "entities:\n  - entity: Supplier\n    properties: { supplier_id: { type: string, key: true }, name: string, tier: { type: enum, values: [1,2,3] } }\n    source: { connection: files, table: suppliers, key: supplier_id }\n    tags: [core]\n  - entity: Part\n    properties: { part_id: { type: string, key: true }, name: string, safety_critical: boolean, unit_cost: number, since: date }\n    source: { connection: erp, table: parts, key: part_id, columns: { part_id: part_no } }\n  - entity: Region\n    properties: { code: { type: string, key: true }, name: string }\n    instances:\n      - { code: EMEA, name: Europe }\n      - { code: APAC, name: Asia Pacific }\n  - entity: PurchaseOrder\n    properties: { po_id: { type: string, key: true } }\n    source: { connection: wh, table: PO }\n",
         );
         write(&d, "constraints/c.yaml", "constraints:\n  - { id: R-1, name: tier one, applies_to: Supplier, rule: tier == 1, severity: block, rationale: because }\n");
         let ont = Ontology::from_raw(loader::load(&d).unwrap());
@@ -1411,7 +1411,7 @@ mod tests {
         let out = tmp("fence-outside");
         write(&out, "rows.csv", "id\nX-1\n");
         write(&out, "secret.txt", "the token\n");
-        write(&d, "ontology.yaml", "name: t\n");
+        write(&d, "ontology.yaml", "name: t\nformat: 5\n");
         write(&d, "data/orders.csv", "id\nO-1\n");
         let outside = std::fs::canonicalize(&out).unwrap();
         let climb = format!("../{}", out.file_name().unwrap().to_string_lossy());
@@ -1430,7 +1430,7 @@ mod tests {
         write(
             &d,
             "types/t.yaml",
-            "types:\n  - type: A\n    properties: { id: { type: string, key: true } }\n    source: { connection: abs, table: rows }\n  - type: U\n    properties: { id: { type: string, key: true } }\n    source: { connection: up, table: rows }\n  - type: L\n    properties: { id: { type: string, key: true } }\n    source: { connection: linked, table: rows }\n  - type: E\n    properties: { id: { type: string, key: true } }\n    source: { connection: etc, table: nothing_here }\n  - type: G\n    properties: { id: { type: string, key: true } }\n    source: { connection: files, table: '../../*' }\n  - type: D\n    properties: { id: { type: string, key: true } }\n    source: { connection: db, table: t }\n  - type: P\n    properties: { id: { type: string, key: true } }\n    source: { connection: pq, table: gone }\n  - type: O\n    properties: { id: { type: string, key: true } }\n    source: { connection: files, table: orders }\n",
+            "entities:\n  - entity: A\n    properties: { id: { type: string, key: true } }\n    source: { connection: abs, table: rows }\n  - entity: U\n    properties: { id: { type: string, key: true } }\n    source: { connection: up, table: rows }\n  - entity: L\n    properties: { id: { type: string, key: true } }\n    source: { connection: linked, table: rows }\n  - entity: E\n    properties: { id: { type: string, key: true } }\n    source: { connection: etc, table: nothing_here }\n  - entity: G\n    properties: { id: { type: string, key: true } }\n    source: { connection: files, table: '../../*' }\n  - entity: D\n    properties: { id: { type: string, key: true } }\n    source: { connection: db, table: t }\n  - entity: P\n    properties: { id: { type: string, key: true } }\n    source: { connection: pq, table: gone }\n  - entity: O\n    properties: { id: { type: string, key: true } }\n    source: { connection: files, table: orders }\n",
         );
         let ont = Ontology::from_raw(loader::load(&d).unwrap());
         let db = Db::open(&ont).unwrap();
@@ -1462,10 +1462,10 @@ mod tests {
     #[test]
     fn remote_sources_stay_outside_the_door_and_the_fence_holds() {
         let d = tmp("remote");
-        write(&d, "ontology.yaml", "name: t\n");
+        write(&d, "ontology.yaml", "name: t\nformat: 5\n");
         write(&d, "data/orders.csv", "id,total\nO-1,10\n");
         write(&d, "sources/s.yaml", "sources:\n  - { connection: pg, kind: postgres, env: LOREFILE_TEST_PG_URL_UNSET }\n  - { connection: lake, kind: s3, path: s3://nothing/here }\n  - { connection: files, kind: csv, path: data }\n");
-        write(&d, "types/t.yaml", "types:\n  - type: Order\n    properties: { id: { type: string, key: true } }\n    source: { connection: pg, table: orders }\n  - type: Event\n    properties: { id: { type: string, key: true } }\n    source: { connection: lake, table: events }\n  - type: Local\n    properties: { id: { type: string, key: true }, total: number }\n    source: { connection: files, table: orders }\n");
+        write(&d, "types/t.yaml", "entities:\n  - entity: Order\n    properties: { id: { type: string, key: true } }\n    source: { connection: pg, table: orders }\n  - entity: Event\n    properties: { id: { type: string, key: true } }\n    source: { connection: lake, table: events }\n  - entity: Local\n    properties: { id: { type: string, key: true }, total: number }\n    source: { connection: files, table: orders }\n");
         let ont = Ontology::from_raw(loader::load(&d).unwrap());
         let db = Db::open(&ont).unwrap();
         assert!(db.view("Order").is_none() && db.view("Event").is_none(), "remote kinds get no view");

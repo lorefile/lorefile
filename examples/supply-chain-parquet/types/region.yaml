@@ -1,4 +1,4 @@
-type: Region
+entity: Region
 description: Reference list of sourcing regions with the Risk team's current risk level.
 properties:
   code:       { type: string, key: true }

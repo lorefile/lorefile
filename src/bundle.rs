@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn paths_stay_inside_the_space_and_are_yaml() {
         let dir = space("paths");
-        let ok = |p: &str| check_paths(&dir, &[(p.to_string(), "type: X\n".to_string())], false);
+        let ok = |p: &str| check_paths(&dir, &[(p.to_string(), "entity: X\n".to_string())], false);
         assert!(ok("types/x.yaml").is_ok());
         for bad in ["../x.yaml", "/etc/x.yaml", "types/../../x.yaml", ".git/config.yaml", "types/.git/x.yaml", "types/x.txt", "data/x.yaml", "trust.yaml", "people.yaml", "~/x.yaml", ".hidden/x.yaml", "types\\x.yaml"] {
             assert!(ok(bad).is_err(), "{} must be refused", bad);
@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn the_limits_are_said_in_words() {
-        let many: Vec<(String, String)> = (0..501).map(|i| (format!("types/t{}.yaml", i), format!("type: T{}\n", i))).collect();
+        let many: Vec<(String, String)> = (0..501).map(|i| (format!("types/t{}.yaml", i), format!("entity: T{}\n", i))).collect();
         let e = check_size(&many).unwrap_err();
         assert!(e.contains("501 files") && e.contains("at most 500"), "{}", e);
         let big = vec![("types/a.yaml".to_string(), "x".repeat(MAX_BYTES + 1))];
@@ -260,7 +260,7 @@ mod tests {
     fn a_bundle_with_errors_is_never_queued() {
         let dir = space("errors");
         let (ont, rep) = crate::load_ontology(&dir).unwrap();
-        let files = vec![("types/x.yaml".to_string(), "type: X\nrelationships:\n  to_nowhere: { to: Nowhere }\n".to_string())];
+        let files = vec![("types/x.yaml".to_string(), "entity: X\nrelationships:\n  to_nowhere: { to: Nowhere }\n".to_string())];
         let e = queue(&ont, &rep, &dir, &files, "", "agent via MCP", "", BUNDLE, false).err().unwrap();
         assert!(e.contains("does not compile") && e.contains("Nowhere"), "{}", e);
         assert!(proposals::list(&dir).is_empty(), "nothing queued");

@@ -104,11 +104,11 @@ fn tool(port: u16, name: &str, args: Json) -> (bool, String) {
     (r["isError"] == true, r["content"][0]["text"].as_str().unwrap_or("").to_string())
 }
 
-const MANIFEST2: &str = "name: shop\nversion: 0.1.0\nformat: 2\ndomains:\n  - name: Sales\n    description: Selling.\n    types: [Sale]\n";
+const MANIFEST2: &str = "name: shop\nversion: 0.1.0\nformat: 5\nareas:\n  - name: Sales\n    description: Selling.\n    entities: [Sale]\n";
 const SOURCES: &str = "sources:\n  - connection: shop\n    kind: csv\n    description: The shop's exports.\n  - connection: wh\n    kind: bigquery\n    description: The warehouse.\n";
-const SALE: &str = "type: Sale\ndescription: One order line.\nproperties:\n  line_id: { type: string, key: true, description: One line. }\n  kind: { type: string, description: promo or wholesale. }\n  revenue: { type: number, unit: USD, description: What was paid. }\n  status: { type: enum, values: [paid, refunded, open], description: Where it stands. }\nsource: { connection: shop, table: orders, key: line_id }\nrelationships:\n  placed_by: { to: Customer, cardinality: many-to-one, description: Who bought it. }\n";
-const CUSTOMER: &str = "type: Customer\ndescription: Someone who buys.\nproperties:\n  customer_id: { type: string, key: true, description: The id. }\n";
-const PROMO: &str = "type: PromoSale\nextends: Sale\ndescription: A sale made with a promo code.\nwhere: { kind: promo }\nproperties:\n  revenue: { description: What was paid after the promo. }\n  promo_code: { type: string, description: The code used. }\n";
+const SALE: &str = "entity: Sale\ndescription: One order line.\nproperties:\n  line_id: { type: string, key: true, description: One line. }\n  kind: { type: string, description: promo or wholesale. }\n  revenue: { type: number, unit: USD, description: What was paid. }\n  status: { type: enum, values: [paid, refunded, open], description: Where it stands. }\nsource: { connection: shop, table: orders, key: line_id }\nrelationships:\n  placed_by: { to: Customer, cardinality: many-to-one, description: Who bought it. }\n";
+const CUSTOMER: &str = "entity: Customer\ndescription: Someone who buys.\nproperties:\n  customer_id: { type: string, key: true, description: The id. }\n";
+const PROMO: &str = "entity: PromoSale\nextends: Sale\ndescription: A sale made with a promo code.\nwhere: { kind: promo }\nproperties:\n  revenue: { description: What was paid after the promo. }\n  promo_code: { type: string, description: The code used. }\n";
 const ORDERS: &str = "line_id,kind,revenue,status,promo_code\nL-1,promo,10,paid,SPRING\nL-2,wholesale,99,paid,\nL-3,promo,12,refunded,SPRING\n";
 
 fn shop(tag: &str) -> Space {
@@ -173,24 +173,24 @@ fn a_kind_gets_its_parents_fields_first_and_reads_only_its_rows() {
 #[test]
 fn the_compiler_names_what_is_wrong_with_a_kind() {
     let sp = Space::new("problems", &[
-        ("ontology.yaml", "name: p\nversion: 0.1.0\nformat: 2\n"),
+        ("ontology.yaml", "name: p\nversion: 0.1.0\nformat: 5\n"),
         ("sources/s.yaml", SOURCES),
         ("types/sale.yaml", SALE),
         ("types/customer.yaml", CUSTOMER),
         ("glossary.yaml", "terms:\n  - term: order\n    means: Sale\n"),
-        ("types/a.yaml", "type: Retyped\nextends: Sale\ndescription: x\nproperties:\n  revenue: { type: integer }\n"),
-        ("types/b.yaml", "type: Rekeyed\nextends: Sale\ndescription: x\nproperties:\n  other_id: { type: string, key: true }\n"),
-        ("types/c.yaml", "type: Relinked\nextends: Sale\ndescription: x\nrelationships:\n  placed_by: { to: Customer, cardinality: many-to-one, description: again }\n"),
-        ("types/d.yaml", "type: Orphan\nextends: Sal\ndescription: x\n"),
-        ("types/e.yaml", "type: Worded\nextends: Order\ndescription: x\n"),
-        ("types/f.yaml", "type: Twice\nextends: [Sale, Customer]\ndescription: x\n"),
-        ("types/g.yaml", "type: LoopA\nextends: LoopB\ndescription: x\n"),
-        ("types/h.yaml", "type: LoopB\nextends: LoopA\ndescription: x\n"),
-        ("types/i.yaml", "type: Loose\ndescription: x\nwhere: { kind: promo }\n"),
-        ("types/j.yaml", "type: Both\nextends: Sale\ndescription: x\nwhere: { kind: promo }\nsource: { connection: wh, table: both, key: line_id }\n"),
-        ("types/k.yaml", "type: Typo\nextends: Sale\ndescription: x\nwhere: { knd: promo }\n"),
-        ("types/l.yaml", "type: BadValue\nextends: Sale\ndescription: x\nwhere: { status: lost }\n"),
-        ("types/m.yaml", "type: Widened\nextends: Sale\ndescription: x\nproperties:\n  status: { type: enum, values: [paid, refunded, open, lost] }\n"),
+        ("types/a.yaml", "entity: Retyped\nextends: Sale\ndescription: x\nproperties:\n  revenue: { type: integer }\n"),
+        ("types/b.yaml", "entity: Rekeyed\nextends: Sale\ndescription: x\nproperties:\n  other_id: { type: string, key: true }\n"),
+        ("types/c.yaml", "entity: Relinked\nextends: Sale\ndescription: x\nrelationships:\n  placed_by: { to: Customer, cardinality: many-to-one, description: again }\n"),
+        ("types/d.yaml", "entity: Orphan\nextends: Sal\ndescription: x\n"),
+        ("types/e.yaml", "entity: Worded\nextends: Order\ndescription: x\n"),
+        ("types/f.yaml", "entity: Twice\nextends: [Sale, Customer]\ndescription: x\n"),
+        ("types/g.yaml", "entity: LoopA\nextends: LoopB\ndescription: x\n"),
+        ("types/h.yaml", "entity: LoopB\nextends: LoopA\ndescription: x\n"),
+        ("types/i.yaml", "entity: Loose\ndescription: x\nwhere: { kind: promo }\n"),
+        ("types/j.yaml", "entity: Both\nextends: Sale\ndescription: x\nwhere: { kind: promo }\nsource: { connection: wh, table: both, key: line_id }\n"),
+        ("types/k.yaml", "entity: Typo\nextends: Sale\ndescription: x\nwhere: { knd: promo }\n"),
+        ("types/l.yaml", "entity: BadValue\nextends: Sale\ndescription: x\nwhere: { status: lost }\n"),
+        ("types/m.yaml", "entity: Widened\nextends: Sale\ndescription: x\nproperties:\n  status: { type: enum, values: [paid, refunded, open, lost] }\n"),
     ]);
     let port = 7261;
     let _srv = serve(&sp.0, port);
@@ -217,10 +217,10 @@ fn the_compiler_names_what_is_wrong_with_a_kind() {
 
 #[test]
 fn seven_levels_is_too_deep_and_the_format_is_said() {
-    let mut files: Vec<(String, String)> = vec![("ontology.yaml".into(), "name: deep\nversion: 0.1.0\n".into())];
-    files.push(("types/k0.yaml".into(), "type: K0\ndescription: x\nproperties: { id: { type: string, key: true, description: id } }\n".into()));
+    let mut files: Vec<(String, String)> = vec![("ontology.yaml".into(), "name: deep\nformat: 5\nversion: 0.1.0\n".into())];
+    files.push(("types/k0.yaml".into(), "entity: K0\ndescription: x\nproperties: { id: { type: string, key: true, description: id } }\n".into()));
     for i in 1..=7 {
-        files.push((format!("types/k{}.yaml", i), format!("type: K{}\nextends: K{}\ndescription: x\n", i, i - 1)));
+        files.push((format!("types/k{}.yaml", i), format!("entity: K{}\nextends: K{}\ndescription: x\n", i, i - 1)));
     }
     let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let sp = Space::new("deep", &refs);
@@ -228,16 +228,15 @@ fn seven_levels_is_too_deep_and_the_format_is_said() {
     let _srv = serve(&sp.0, port);
     let ds = diags(port);
     assert!(has(&ds, "E020", "7 levels of kinds"), "{:?}", ds);
-    assert!(has(&ds, "W118", "add `format: 2`"), "extends without format 2: {:?}", ds);
     // a format newer than this binary: one sentence, and no unknown-field noise
-    sp.write("ontology.yaml", "name: deep\nversion: 0.1.0\nformat: 5\nicons: true\n");
+    sp.write("ontology.yaml", "name: deep\nversion: 0.1.0\nformat: 6\nicons: true\n");
     let r = post(port, "/api/reload", json!({}));
     let ds = r["diagnostics"].as_array().cloned().unwrap_or_default();
-    assert!(has(&ds, "E019", "This space needs a newer Lorefile (format 5)"), "{:?}", r);
+    assert!(has(&ds, "E019", "This space needs a newer Lorefile (format 6)"), "{:?}", r);
     assert!(!ds.iter().any(|d| d["message"].as_str().unwrap_or("").contains("unknown field")), "{:?}", ds);
     // every read of it is that one sentence too (0.3.5), never an answer read from it
     let s = get(port, "/api/summary");
-    assert!(s["code"] == "E019" && s["error"].as_str().unwrap_or("").contains("This space needs a newer Lorefile (format 5)"), "{}", s);
+    assert!(s["code"] == "E019" && s["error"].as_str().unwrap_or("").contains("This space needs a newer Lorefile (format 6)"), "{}", s);
 }
 
 #[test]
@@ -282,13 +281,13 @@ fn validate_checks_a_sale_as_its_kind_and_refuses_a_parent_for_a_kind() {
 }
 
 #[test]
-fn ops_write_extends_with_format_2_and_never_inherited_fields() {
+fn ops_write_extends_and_never_inherited_fields() {
     let sp = shop("ops");
-    sp.write("ontology.yaml", &MANIFEST2.replace("format: 2\n", ""));
-    sp.write("types/promo_sale.yaml", "type: PromoSale\ndescription: A sale made with a promo code.\nproperties:\n  line_id: { type: string, key: true, description: One line. }\n  revenue: { type: number, unit: USD, description: What was paid after the promo. }\n  status: { type: enum, values: [paid, refunded, open], description: Where it stands. }\n  promo_code: { type: string, description: The code used. }\n");
+    sp.write("ontology.yaml", MANIFEST2);
+    sp.write("types/promo_sale.yaml", "entity: PromoSale\ndescription: A sale made with a promo code.\nproperties:\n  line_id: { type: string, key: true, description: One line. }\n  revenue: { type: number, unit: USD, description: What was paid after the promo. }\n  status: { type: enum, values: [paid, refunded, open], description: Where it stands. }\n  promo_code: { type: string, description: The code used. }\n");
     let port = 7266;
     let _srv = serve(&sp.0, port);
-    // set_kind_of: the fields now inherited unchanged go; differing words stay; format 2 comes with it
+    // set_kind_of: the fields now inherited unchanged go; differing words stay; the space stays format 5
     let r = post(port, "/api/patch", json!({ "op": "set_kind_of", "type": "PromoSale", "extends": "Sale", "where": { "kind": "promo" } }));
     assert_eq!(r["written"], true, "{}", r);
     let text = sp.read("types/promo_sale.yaml");
@@ -296,7 +295,7 @@ fn ops_write_extends_with_format_2_and_never_inherited_fields() {
     assert!(!text.contains("line_id") && !text.contains("status:"), "fields now from Sale are dropped: {}", text);
     assert!(text.contains("What was paid after the promo."), "a differing description stays as a narrowing: {}", text);
     assert!(r["summary"].as_str().unwrap().contains("keeps its own words for revenue"), "{}", r);
-    assert!(sp.read("ontology.yaml").contains("format: 2"), "format 2 in the same save: {}", sp.read("ontology.yaml"));
+    assert!(sp.read("ontology.yaml").contains("format: 5"), "one number in 1.x: {}", sp.read("ontology.yaml"));
     // describing a field of the kind writes only its own fields back
     let r = post(port, "/api/patch", json!({ "op": "set_property_description", "type": "PromoSale", "property": "promo_code", "text": "The promo code typed at checkout." }));
     assert_eq!(r["written"], true, "{}", r);
@@ -326,11 +325,11 @@ fn lines(fields: &[&str], desc: &str) -> String {
 #[test]
 fn the_same_thing_said_twice_is_a_warning_and_a_person_can_say_why() {
     let sp = Space::new("twice", &[
-        ("ontology.yaml", "name: twice\nversion: 0.1.0\n"),
+        ("ontology.yaml", "name: twice\nformat: 5\nversion: 0.1.0\n"),
         ("sources/s.yaml", SOURCES),
         ("types/sale.yaml", SALE),
         ("types/customer.yaml", CUSTOMER),
-        ("types/line.yaml", "type: SaleLine\ndescription: The same rows again.\nproperties:\n  line_id: { type: string, key: true, description: id }\nsource: { connection: shop, table: orders, key: line_id }\n"),
+        ("types/line.yaml", "entity: SaleLine\ndescription: The same rows again.\nproperties:\n  line_id: { type: string, key: true, description: id }\nsource: { connection: shop, table: orders, key: line_id }\n"),
         ("logic/m.yaml", "metrics:\n  - metric: promo_sale_revenue\n    description: a\n    owner: x\n    source: { connection: shop, table: orders, filter: \"refunded = false and kind == 'promo'\", measure: sum(revenue) }\n  - metric: promo_revenue\n    description: b\n    owner: x\n    source: { connection: shop, table: orders, filter: \"kind = 'promo' AND NOT refunded\", measure: SUM( revenue ) }\n  - metric: other_revenue\n    description: c\n    owner: x\n    source: { connection: shop, table: orders, filter: \"refunded = true\", measure: sum(revenue) }\n"),
         ("glossary.yaml", "terms:\n  - term: promo\n    means: Sale\n  - term: promo\n    means: Customer\n  - term: customer\n    means: Sale\n"),
     ]);
@@ -351,7 +350,7 @@ fn the_same_thing_said_twice_is_a_warning_and_a_person_can_say_why() {
     assert_eq!(r["written"], true, "{}", r);
     let trust = sp.read("trust.yaml");
     assert!(trust.contains("distinct:") && trust.contains("promo_revenue will include tax from January") && trust.contains("Vinay via page"), "{}", trust);
-    assert!(sp.read("ontology.yaml").contains("format: 2"), "distinct: is format 2, written in the same save");
+    assert!(sp.read("ontology.yaml").contains("format: 5"), "distinct: is format 2, written in the same save");
     assert!(!has(&diags(port), "W115", ""), "quiet while both sides are as they were");
     // a change in meaning on one side brings it back, saying so
     let m = sp.read("logic/m.yaml").replace("description: b\n", "description: b changed\n").replace("SUM( revenue )", "SUM(revenue)");
@@ -376,15 +375,15 @@ fn entities_that_share_most_fields_or_overlapping_rows_are_flagged_but_never_a_p
     let mut b = core.to_vec();
     b.extend(["reseller", "terms"]);
     let sp = Space::new("w116", &[
-        ("ontology.yaml", "name: w\nversion: 0.1.0\nformat: 2\n"),
+        ("ontology.yaml", "name: w\nversion: 0.1.0\nformat: 5\n"),
         ("sources/s.yaml", SOURCES),
         ("types/sale.yaml", SALE),
         ("types/customer.yaml", CUSTOMER),
-        ("types/a.yaml", &format!("type: PromoLine\ndescription: a\nproperties:\n{}", lines(&a, "The"))),
-        ("types/b.yaml", &format!("type: ResellerLine\ndescription: b\nproperties:\n{}", lines(&b, "A"))),
-        ("types/p.yaml", "type: PromoSale\nextends: Sale\ndescription: p\nwhere: { kind: promo }\n"),
-        ("types/d.yaml", "type: DiscountSale\nextends: Sale\ndescription: d\nwhere: { kind: [promo, discount] }\n"),
-        ("types/w.yaml", "type: WholesaleSale\nextends: Sale\ndescription: w\nwhere: { kind: wholesale }\n"),
+        ("types/a.yaml", &format!("entity: PromoLine\ndescription: a\nproperties:\n{}", lines(&a, "The"))),
+        ("types/b.yaml", &format!("entity: ResellerLine\ndescription: b\nproperties:\n{}", lines(&b, "A"))),
+        ("types/p.yaml", "entity: PromoSale\nextends: Sale\ndescription: p\nwhere: { kind: promo }\n"),
+        ("types/d.yaml", "entity: DiscountSale\nextends: Sale\ndescription: d\nwhere: { kind: [promo, discount] }\n"),
+        ("types/w.yaml", "entity: WholesaleSale\nextends: Sale\ndescription: w\nwhere: { kind: wholesale }\n"),
     ]);
     let port = 7268;
     let _srv = serve(&sp.0, port);
@@ -400,14 +399,14 @@ fn three_entities_sharing_a_core_get_advice_and_make_parent_acts_on_it() {
     let core = ["line_id", "order_id", "order_date", "sku", "units", "unit_price", "discount", "revenue"];
     let with = |extra: &[&'static str]| -> Vec<&'static str> { let mut v = core.to_vec(); v.extend(extra); v };
     let sp = Space::new("three", &[
-        ("ontology.yaml", "name: three\nversion: 0.1.0\n"),
-        ("types/a.yaml", &format!("type: PromoSale\ndescription: a\nproperties:\n{}", lines(&with(&["promo_code"]), "The").replacen("line_id: { type: string,", "line_id: { type: string, key: true,", 1))),
-        ("types/b.yaml", &format!("type: WholesaleSale\ndescription: b\nproperties:\n{}", lines(&with(&["reseller"]), "The").replacen("line_id: { type: string,", "line_id: { type: string, key: true,", 1).replace("The revenue.", "What the reseller paid."))),
+        ("ontology.yaml", "name: three\nformat: 5\nversion: 0.1.0\n"),
+        ("types/a.yaml", &format!("entity: PromoSale\ndescription: a\nproperties:\n{}", lines(&with(&["promo_code"]), "The").replacen("line_id: { type: string,", "line_id: { type: string, key: true,", 1))),
+        ("types/b.yaml", &format!("entity: WholesaleSale\ndescription: b\nproperties:\n{}", lines(&with(&["reseller"]), "The").replacen("line_id: { type: string,", "line_id: { type: string, key: true,", 1).replace("The revenue.", "What the reseller paid."))),
     ]);
     let port = 7269;
     let _srv = serve(&sp.0, port);
     assert!(get(port, "/api/summary")["advice"].as_array().unwrap().is_empty(), "two entities: no advice");
-    sp.write("types/c.yaml", &format!("type: ReturnLine\ndescription: c\nproperties:\n{}", lines(&with(&["reason"]), "The").replacen("line_id: { type: string,", "line_id: { type: string, key: true,", 1)));
+    sp.write("types/c.yaml", &format!("entity: ReturnLine\ndescription: c\nproperties:\n{}", lines(&with(&["reason"]), "The").replacen("line_id: { type: string,", "line_id: { type: string, key: true,", 1)));
     post(port, "/api/reload", json!({}));
     let advice = get(port, "/api/summary")["advice"].clone();
     assert_eq!(advice.as_array().unwrap().len(), 1, "{}", advice);
@@ -421,12 +420,12 @@ fn three_entities_sharing_a_core_get_advice_and_make_parent_acts_on_it() {
     let wholesale = sp.read("types/b.yaml");
     assert!(wholesale.contains("extends: Sale") && wholesale.contains("reseller") && !wholesale.contains("order_id"), "{}", wholesale);
     assert!(wholesale.contains("What the reseller paid."), "differing words stay as a narrowing: {}", wholesale);
-    assert!(sp.read("ontology.yaml").contains("format: 2"));
+    assert!(sp.read("ontology.yaml").contains("format: 5"));
     assert!(!diags(port).iter().any(|d| d["level"] == "error"), "{:?}", diags(port));
     assert_eq!(get(port, "/api/describe?name=ReturnLine")["extends"], "Sale");
     // refused in words on a type clash
-    sp.write("types/x.yaml", "type: OddA\ndescription: x\nproperties:\n  units: integer\n  sku: string\n");
-    sp.write("types/y.yaml", "type: OddB\ndescription: y\nproperties:\n  units: string\n  sku: string\n");
+    sp.write("types/x.yaml", "entity: OddA\ndescription: x\nproperties:\n  units: integer\n  sku: string\n");
+    sp.write("types/y.yaml", "entity: OddB\ndescription: y\nproperties:\n  units: string\n  sku: string\n");
     post(port, "/api/reload", json!({}));
     let r = post(port, "/api/patch", json!({ "op": "make_parent", "name": "Odd", "children": ["OddA", "OddB"], "fields": ["units", "sku"] }));
     assert!(r["refused"].as_str().or(r["error"].as_str()).unwrap_or("").contains("`units` is integer in OddA but string in OddB"), "{}", r);
@@ -465,9 +464,9 @@ fn file(name: &str, headers: &[&str]) -> Json {
 
 #[test]
 fn a_file_is_offered_as_a_kind_only_once_a_family_exists_and_learned_as_one() {
-    let sale = "type: Sale\ndescription: One order line.\nproperties:\n  line_id: { type: string, key: true, description: One line. }\n  order_id: { type: string, description: The order. }\n  sku: { type: string, description: The product. }\n  units: { type: string, description: How many. }\nsource: { connection: shop, table: orders, key: line_id }\n";
+    let sale = "entity: Sale\ndescription: One order line.\nproperties:\n  line_id: { type: string, key: true, description: One line. }\n  order_id: { type: string, description: The order. }\n  sku: { type: string, description: The product. }\n  units: { type: string, description: How many. }\nsource: { connection: shop, table: orders, key: line_id }\n";
     let sp = Space::new("learn", &[
-        ("ontology.yaml", "name: learn\nversion: 0.1.0\n"),
+        ("ontology.yaml", "name: learn\nformat: 5\nversion: 0.1.0\n"),
         ("sources/s.yaml", "sources:\n  - connection: shop\n    kind: csv\n    description: Exports.\n  - connection: user_files\n    kind: from_user\n    description: Files people hand to an agent.\n"),
         ("types/sale.yaml", sale),
     ]);
@@ -478,8 +477,8 @@ fn a_file_is_offered_as_a_kind_only_once_a_family_exists_and_learned_as_one() {
     assert_eq!(j["match"], "changed", "{}", j);
     assert!(j.get("kind_of").is_none(), "no family yet: {}", j);
     // once Sale has a kind, the same file is offered as "a kind of Sale?"
-    sp.write("types/wholesale.yaml", "type: WholesaleSale\nextends: Sale\ndescription: To resellers.\nproperties:\n  reseller: { type: string, description: Who bought it. }\nsource: { connection: shop, table: wholesale, key: line_id }\n");
-    sp.write("ontology.yaml", "name: learn\nversion: 0.1.0\nformat: 2\n");
+    sp.write("types/wholesale.yaml", "entity: WholesaleSale\nextends: Sale\ndescription: To resellers.\nproperties:\n  reseller: { type: string, description: Who bought it. }\nsource: { connection: shop, table: wholesale, key: line_id }\n");
+    sp.write("ontology.yaml", "name: learn\nversion: 0.1.0\nformat: 5\n");
     let r = mcp(&sp.0, &[("match_file", promo.clone())]);
     let j: Json = serde_json::from_str(&r[0].1).unwrap();
     assert_eq!(j["kind_of"], "Sale", "{}", j);
@@ -524,7 +523,7 @@ fn kinds_go_through_rdf_shacl_and_ossie_and_come_back() {
     assert!(ok, "{}", text);
     let promo = fs::read_to_string(back.join("types/promo_sale.yaml")).unwrap_or_else(|_| fs::read_dir(back.join("types")).unwrap().filter_map(|e| e.ok()).map(|e| fs::read_to_string(e.path()).unwrap()).find(|t| t.contains("PromoSale")).unwrap());
     assert!(promo.contains("extends: Sale") && promo.contains("kind: promo") && !promo.contains("line_id"), "{}", promo);
-    assert!(fs::read_to_string(back.join("ontology.yaml")).unwrap().contains("format: 2"));
+    assert!(fs::read_to_string(back.join("ontology.yaml")).unwrap().contains("format: 5"));
     // Ossie: written and read back
     let oss = outside.0.join("ossie");
     let (ok, text) = bin(&["export", "--dir", dir, "--ossie", "--out", oss.to_str().unwrap(), "--no-examples"]);
@@ -560,7 +559,7 @@ schema:birthDate a rdf:Property ; rdfs:label "birthDate" ; rdfs:domain schema:Pe
     let into = sp.0.join("people");
     let (ok, text) = bin(&["import", "--from-rdf", path.to_str().unwrap(), "--into", into.to_str().unwrap(), "--only", "schema:Person,schema:LocalBusiness"]);
     assert!(ok, "{}", text);
-    let read = |n: &str| fs::read_dir(into.join("types")).unwrap().filter_map(|e| e.ok()).map(|e| fs::read_to_string(e.path()).unwrap()).find(|t| t.contains(&format!("type: {}\n", n))).unwrap_or_else(|| panic!("no {}", n));
+    let read = |n: &str| fs::read_dir(into.join("types")).unwrap().filter_map(|e| e.ok()).map(|e| fs::read_to_string(e.path()).unwrap()).find(|t| t.contains(&format!("entity: {}\n", n))).unwrap_or_else(|| panic!("no {}", n));
     assert!(read("Person").contains("extends: Thing") && read("Person").contains("birthDate") && !read("Person").contains("name:"), "{}", read("Person"));
     assert!(read("Thing").contains("name:"), "name lives on Thing only: {}", read("Thing"));
     assert!(read("LocalBusiness").contains("extends: Organization"), "the chain comes along: {}", read("LocalBusiness"));
@@ -572,6 +571,6 @@ schema:birthDate a rdf:Property ; rdfs:label "birthDate" ; rdfs:domain schema:Pe
     let flat = sp.0.join("flat");
     let (ok, text) = bin(&["import", "--from-rdf", path.to_str().unwrap(), "--into", flat.to_str().unwrap(), "--only", "schema:Person", "--no-parents"]);
     assert!(ok, "{}", text);
-    let person = fs::read_dir(flat.join("types")).unwrap().filter_map(|e| e.ok()).map(|e| fs::read_to_string(e.path()).unwrap()).find(|t| t.contains("type: Person")).unwrap();
+    let person = fs::read_dir(flat.join("types")).unwrap().filter_map(|e| e.ok()).map(|e| fs::read_to_string(e.path()).unwrap()).find(|t| t.contains("entity: Person")).unwrap();
     assert!(person.contains("subclass-of:Thing") && !person.contains("extends"), "{}", person);
 }

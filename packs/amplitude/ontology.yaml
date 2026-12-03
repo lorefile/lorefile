@@ -1,6 +1,6 @@
 name: amplitude
 version: 0.1.0
-format: 4
+format: 5
 description: >
   What Amplitude's product events mean to someone counting active users,
   accounts and funnels. Amplitude's MCP server returns charts and query
@@ -18,10 +18,10 @@ params:
       Your Amplitude project's id. The warehouse export's table is named
       after it (EVENTS_ plus the id); check your table's name.
     default: your_project_id
-domains:
+areas:
   - name: Events
     description: Projects, the events they collect, and the accounts events can belong to.
-    types: [AmplitudeProject, AmplitudeEvent, AmplitudeGroup]
+    entities: [AmplitudeProject, AmplitudeEvent, AmplitudeGroup]
   - name: Reading
     description: A count an agent is about to quote, and how it was asked.
-    types: [AmplitudeQuery]
+    entities: [AmplitudeQuery]

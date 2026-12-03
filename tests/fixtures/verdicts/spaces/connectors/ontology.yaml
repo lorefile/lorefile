@@ -2,4 +2,5 @@
 # an action that takes both ends. Before 0.3.4 the check read the connector's own `id` as its
 # workspace's key, said "not linked" and passed; since 0.3.4 the rule runs ("treated as linked").
 name: connectors
+format: 5
 version: 0.1.0

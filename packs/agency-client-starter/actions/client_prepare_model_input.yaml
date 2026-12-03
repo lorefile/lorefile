@@ -9,6 +9,7 @@ description: >
 inputs:
   settings: ClientSettings
   channel: ClientChannel
-requires_approval_from: none
+approvals:
+  - by: none
 side_effects: None. Read-only.
 tags: [read, modelling]

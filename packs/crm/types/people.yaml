@@ -1,5 +1,5 @@
-types:
-  - type: CrmContact
+entities:
+  - entity: CrmContact
     description: >
       A person the business talks to. Email, name and phone are personal data:
       aggregate, do not copy. lifecycle_stage (subscriber, lead, MQL, SQL,
@@ -8,7 +8,7 @@ types:
       CRM first saw the person, often from a tracking cookie, and is a sales
       label, not marketing attribution. Whether marketing may write to the
       person is not a field here: it is CrmConsent, per channel and purpose.
-    domain: People and companies
+    area: People and companies
     properties:
       contact_id:      { type: string, key: true }
       email:           { type: string, sensitivity: personal }
@@ -26,15 +26,15 @@ types:
       connection: crm
       tool: search_contacts
       params: { properties: [email, company_id, lifecycle_stage, owner_id, created_at], limit: 100 }
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [crm, contacts, pii]
 
-  - type: CrmCompany
+  - entity: CrmCompany
     description: >
       An organisation deals and contacts belong to. domain is the usual way to
       match it to other systems, and is not unique: subsidiaries share one,
       and free-mail domains are not companies.
-    domain: People and companies
+    area: People and companies
     properties:
       company_id: { type: string, key: true }
       name:       string
@@ -47,10 +47,10 @@ types:
       connection: crm
       tool: search_companies
       params: { properties: [name, domain, industry, employees, owner_id], limit: 100 }
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [crm, companies]
 
-  - type: CrmConsent
+  - entity: CrmConsent
     description: >
       One person's permission for one channel and one purpose: marketing
       email, a newsletter, SMS, sales calls. status granted is permission you
@@ -62,7 +62,7 @@ types:
       which is not the same as permission to market. CRMs keep this as
       subscription types, opt-in properties or a consent object; read yours
       into this shape.
-    domain: People and companies
+    area: People and companies
     properties:
       consent_id:   { type: string, key: true, description: "The CRM's id, or made by the agent: contact_id|channel|purpose" }
       contact_id:   { type: string, sensitivity: personal, description: "Whose consent it is" }
@@ -80,5 +80,5 @@ types:
       connection: crm
       tool: get_contact_subscriptions
       params: { contact_id: "<CrmContact.contact_id>" }
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [crm, consent, pii]

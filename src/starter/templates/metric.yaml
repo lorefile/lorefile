@@ -9,5 +9,5 @@ metrics:
       filter: status = 'paid'
       measure: count distinct order_id
     grain: day
-    owner: someone@company
+    owner: Someone
     caveats: What this number cannot tell you.

@@ -41,10 +41,10 @@ sensitivity: internal
 fn shop(name: &str) -> PathBuf {
     let d = scratch(name);
     let files = [
-        ("ontology.yaml", "name: acme-shop\nversion: 0.1.0\nformat: 4\ndescription: A shop's social page.\n"),
+        ("ontology.yaml", "name: acme-shop\nversion: 0.1.0\nformat: 5\ndescription: A shop's social page.\n"),
         ("sources/social.yaml", SOCIAL),
-        ("types/post.yaml", "type: Post\ndescription: A post on the brand's page.\nproperties:\n  post_id: { type: string, key: true }\n  author: string\nsource: { connection: social, table: posts, key: post_id, filter: { author: Acme Shop } }\n"),
-        ("types/reply.yaml", "type: Reply\ndescription: A reply in the page's inbox.\nproperties:\n  reply_id: { type: string, key: true }\nsource: { connection: social, table: inbox, key: reply_id }\n"),
+        ("types/post.yaml", "entity: Post\ndescription: A post on the brand's page.\nproperties:\n  post_id: { type: string, key: true }\n  author: string\nsource: { connection: social, table: posts, key: post_id, filter: { author: Acme Shop } }\n"),
+        ("types/reply.yaml", "entity: Reply\ndescription: A reply in the page's inbox.\nproperties:\n  reply_id: { type: string, key: true }\nsource: { connection: social, table: inbox, key: reply_id }\n"),
     ];
     for (rel, text) in files {
         let p = d.join(rel);
@@ -138,7 +138,7 @@ fn instances_describe_and_summary_say_where_the_site_is() {
 #[test]
 fn a_page_that_isnt_there_an_address_for_an_account_and_a_cookie_are_said() {
     let d = shop("w158");
-    fs::write(d.join("types/post.yaml"), "type: Post\nproperties:\n  post_id: { type: string, key: true }\nsource: { connection: social, table: post, key: post_id }\n").unwrap();
+    fs::write(d.join("types/post.yaml"), "entity: Post\nproperties:\n  post_id: { type: string, key: true }\nsource: { connection: social, table: post, key: post_id }\n").unwrap();
     let c = codes(&d);
     assert!(c.iter().any(|(code, m)| code == "W158" && m.contains("`social` has no page `post`") && m.contains("posts, inbox, publishing")), "{:?}", c);
     fs::write(d.join("sources/social.yaml"), SOCIAL.replace("account: Acme Shop", "account: sam@social.example\ncookie: abcdef0123456789")).unwrap();
@@ -154,7 +154,7 @@ fn a_page_that_isnt_there_an_address_for_an_account_and_a_cookie_are_said() {
 fn two_accounts_on_one_site_are_two_sources() {
     let d = shop("two");
     fs::write(d.join("sources/social_owner.yaml"), "connection: social_owner\nkind: website\ndescription: The owner's own profile on the same network.\nurl: https://social.example\naccount: Sam Rivera\npages:\n  profile: /sam/posts/*\n").unwrap();
-    fs::write(d.join("types/note.yaml"), "type: Note\ndescription: A post on the owner's profile.\nproperties:\n  note_id: { type: string, key: true }\nsource: { connection: social_owner, table: profile, key: note_id }\n").unwrap();
+    fs::write(d.join("types/note.yaml"), "entity: Note\ndescription: A post on the owner's profile.\nproperties:\n  note_id: { type: string, key: true }\nsource: { connection: social_owner, table: profile, key: note_id }\n").unwrap();
     assert!(codes(&d).is_empty(), "{:?}", codes(&d));
     let mut a = Agent::start(&d);
     assert_eq!(json_of(&a.tool("where_is", json!({ "type": "Post" })))["signed_in_as"], "Acme Shop");

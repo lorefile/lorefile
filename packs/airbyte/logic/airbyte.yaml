@@ -32,7 +32,7 @@ metrics:
         basis: transactional
     grain: UTC month x connection
     time: { field: start_time, of: AirbyteJob, zone: UTC }
-    owner: data@yourcompany.example
+    owner: Data team
     caveats: >
       Rows or GB, by the source's type, never money: the two are never added
       together, to Fivetran's MAR, or to money. Credits are volume times your
@@ -57,7 +57,7 @@ metrics:
     time: { field: processed_at, of: AirbyteShopifyOrder, zone: "{{shop_time_zone}}" }
     unit: { currency_from: currency }
     basis: transactional
-    owner: data@yourcompany.example
+    owner: Data team
     caveats: >
       A copy, up to one sync behind Shopify: for today's number read Shopify.
       Tags are one string: split on commas and compare whole, trimmed,
@@ -77,6 +77,6 @@ functions:
       server: airbyte
       tool: list_connection_sync_jobs
       args: { connection_id: "{{connection_id}}" }
-    owner: data@yourcompany.example
+    owner: Data team
     caveats: "API: GET https://api.airbyte.com/v1/jobs?connectionId=<id>. # TODO verify: parameter names on your Airbyte MCP server."
     tags: [airbyte, read]

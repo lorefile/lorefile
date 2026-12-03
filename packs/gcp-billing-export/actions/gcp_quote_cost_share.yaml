@@ -7,6 +7,7 @@ description: >
   that is not a part of a whole; it warns when scripts would be counted twice.
 inputs:
   share: GcpCostShare
-requires_approval_from: none
+approvals:
+  - by: none
 side_effects: None. Read-only.
 tags: [read, analysis, allocation]

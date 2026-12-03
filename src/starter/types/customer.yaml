@@ -1,5 +1,5 @@
-types:
-  - type: Customer
+entities:
+  - entity: Customer
     description: A person or company that has signed up with us.
     properties:
       customer_id: { type: string, key: true, description: "Internal id, e.g. C-001" }
@@ -8,13 +8,13 @@ types:
       country: string
     relationships:
       owns: { to: Account, cardinality: one-to-many, description: "A customer can hold several accounts" }
-    owner: success@example.com
+    owner: Customer success
     instances:
       - { customer_id: C-001, name: Ada Lovelace, status: vip, country: GB }
       - { customer_id: C-002, name: Grace Hopper, status: active, country: US }
       - { customer_id: C-003, name: Alan Turing, status: trial, country: GB }
 
-  - type: Account
+  - entity: Account
     description: A balance-holding account owned by exactly one customer.
     properties:
       account_id: { type: string, key: true }

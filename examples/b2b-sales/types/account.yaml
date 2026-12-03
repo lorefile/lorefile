@@ -1,4 +1,4 @@
-type: Account
+entity: Account
 description: >
   A company we sell to or already serve. Every account sits in exactly one
   territory and has exactly one owning rep; tier decides how senior that rep
@@ -19,5 +19,5 @@ source:
   connection: crm_files
   table: accounts
   key: account_id
-owner: sales-ops@meridian.example
+owner: Sales ops
 tags: [accounts, core]

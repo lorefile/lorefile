@@ -11,5 +11,5 @@ functions:
       tool: the_tool_name
       args: { id: "{{order.order_id}}", note: "{{reason}}" }
     may_be_called_by: [support_agent]
-    owner: someone@company
+    owner: Someone
     caveats: What the result cannot tell you.

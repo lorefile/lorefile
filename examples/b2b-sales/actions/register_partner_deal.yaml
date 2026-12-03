@@ -8,6 +8,7 @@ inputs:
 effects:
   - create: { relationship: sourced_by, from: opportunity, to: partner }
 checks: [PD-002, PD-003]
-requires_approval_from: Channel manager
+approvals:
+  - by: Channel manager
 side_effects: Writes the registration, sets Opportunity.partner_id, notifies the account owner.
 tags: [channel]

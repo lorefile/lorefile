@@ -12,7 +12,7 @@ constraints:
       without one is accepted and never becomes overdue). A subscription with
       send_invoice needs days_until_due for the same reason. Overdue and
       accounts receivable are measured from that date.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [invoices]
 
   - id: ST-002
@@ -29,7 +29,7 @@ constraints:
       reference said "looks back one period" up to early 2026-dahlia versions
       and has since reworded the field as the window items can attach in; read
       the lines either way.)
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [invoices, time]
 
   - id: ST-003
@@ -42,7 +42,7 @@ constraints:
       There is no PaymentIntent, charge or balance entry behind it, so revenue
       collected from payments misses it and revenue billed has it. Say which
       one you quote.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [invoices, revenue]
 
   - id: ST-004
@@ -59,7 +59,7 @@ constraints:
       when its invoice is unpaid at the due date. Until then it is still
       billed and still in MRR, at risk; an app that cuts access after a grace
       period counts the days from its own past_due_since.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [subscriptions, dunning]
 
   - id: ST-005
@@ -70,7 +70,7 @@ constraints:
     rationale: >
       delinquent is true while one of the customer's invoices is past due. A
       new invoice adds to what is owed; say so to whoever approves it.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [invoices, dunning]
 
   - id: ST-006
@@ -83,7 +83,7 @@ constraints:
       remember the creation time of the last event it applied cannot ignore an
       older one, so a late customer.subscription.updated can bring a canceled
       subscription back to active in the app.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [subscriptions, copy]
 
   # The app's copy agrees with Stripe. On the link, so every action that takes
@@ -98,7 +98,7 @@ constraints:
       or .deleted leaves a canceled or past-due customer with full access, or a
       paying one locked out. Stripe is the record: quote Stripe's status and
       have the app re-fetch the subscription.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [subscriptions, copy]
 
   - id: ST-008
@@ -110,7 +110,7 @@ constraints:
       A plan change made in the Stripe dashboard or the customer portal reaches
       the app only by webhook. Until it does, the app enforces the old plan's
       limits. Quote Stripe's price.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [subscriptions, copy]
 
   - id: ST-009
@@ -123,7 +123,7 @@ constraints:
       date is in another format (Unix seconds against ISO 8601) only looks
       different: pass both in ISO 8601 UTC. On newer API versions take
       Stripe's date from the subscription's items.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [subscriptions, copy, time]
 
   - id: ST-010
@@ -136,5 +136,5 @@ constraints:
       active, so only the updated event says it is ending. An app that misses
       it will not show the customer their end date, or will be surprised by the
       deleted event at period end.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [subscriptions, copy]

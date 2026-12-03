@@ -102,9 +102,9 @@ fn ent<'a>(p: &'a Json, name: &str) -> &'a Json {
     p["entities"].as_array().unwrap().iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("no {} in {}", name, p["entities"]))
 }
 
-const MANIFEST: &str = "name: branda\nversion: 0.1.0\ndomains:\n  - name: Core\n    description: The main things.\n    types: []\n";
+const MANIFEST: &str = "name: branda\nformat: 5\nversion: 0.1.0\nareas:\n  - name: Core\n    description: The main things.\n    entities: []\n";
 const SOURCE: &str = "connection: user_files\nkind: from_user\ndescription: Files people hand to an agent.\n";
-const PROMO: &str = "type: PromoSale\ndescription: One order line sold with a promo code.\nproperties:\n  line_id: { type: string, key: true, description: One line. }\n  revenue: { type: number, unit: USD, description: What was paid. }\n  refunded: { type: boolean, description: True when refunded. }\nsource: { connection: user_files, table: promo_sales, key: line_id }\n";
+const PROMO: &str = "entity: PromoSale\ndescription: One order line sold with a promo code.\nproperties:\n  line_id: { type: string, key: true, description: One line. }\n  revenue: { type: number, unit: USD, description: What was paid. }\n  refunded: { type: boolean, description: True when refunded. }\nsource: { connection: user_files, table: promo_sales, key: line_id }\n";
 const METRIC: &str = "metrics:\n  - metric: promo_sale_revenue\n    description: Revenue from promo lines, refunded ones left out.\n    source: { connection: user_files, table: promo_sales, filter: refunded = false, measure: sum(revenue) }\n    basis: transactional\n";
 
 fn branda(tag: &str) -> Space {
@@ -160,19 +160,19 @@ fn each_warning_lights_its_entity_amber_and_errors_red() {
         ("sources/files.yaml", "connection: files\nkind: csv\ndescription: CSV files here.\n"),
         ("sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: The warehouse.\n"),
         // W101: no description
-        ("types/plain.yaml", "type: Plain\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
+        ("types/plain.yaml", "entity: Plain\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
         // W103: bound, no key
-        ("types/nokey.yaml", "type: NoKey\ndescription: Bound with no key.\nproperties:\n  id: { type: string, description: The id. }\nsource: { connection: wh, table: nokey }\n"),
+        ("types/nokey.yaml", "entity: NoKey\ndescription: Bound with no key.\nproperties:\n  id: { type: string, description: The id. }\nsource: { connection: wh, table: nokey }\n"),
         // W106: its file is not found
-        ("types/lost.yaml", "type: Lost\ndescription: Its CSV is missing.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: lost }\n"),
+        ("types/lost.yaml", "entity: Lost\ndescription: Its CSV is missing.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: lost }\n"),
         // W105: one-of with no values
-        ("types/oneof.yaml", "type: OneOf\ndescription: A one-of with no values.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  state: { type: enum, description: The state. }\n"),
+        ("types/oneof.yaml", "entity: OneOf\ndescription: A one-of with no values.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  state: { type: enum, description: The state. }\n"),
         // red: a link to an entity that does not exist
-        ("types/broken.yaml", "type: Broken\ndescription: Links to nothing.\nproperties:\n  id: { type: string, key: true, description: The id. }\nrelationships:\n  ships_with: { to: Carrier, cardinality: many-to-one, description: The carrier. }\n"),
+        ("types/broken.yaml", "entity: Broken\ndescription: Links to nothing.\nproperties:\n  id: { type: string, key: true, description: The id. }\nrelationships:\n  ships_with: { to: Carrier, cardinality: many-to-one, description: The carrier. }\n"),
         // no badge: ungraded and clean
-        ("types/clean.yaml", "type: Clean\ndescription: Nothing to fix.\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
+        ("types/clean.yaml", "entity: Clean\ndescription: Nothing to fix.\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
         // a field without words
-        ("types/quiet.yaml", "type: Quiet\ndescription: One field has no words.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  note: string\n"),
+        ("types/quiet.yaml", "entity: Quiet\ndescription: One field has no words.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  note: string\n"),
     ]);
     let port = 7241;
     let _srv = serve(&sp.0, port, &["--no-examples"]);
@@ -289,7 +289,7 @@ fn at_most_five_waiting_proposals_are_drawn() {
 
 #[test]
 fn the_picture_never_holds_a_row_value() {
-    let sp = Space::new("rows", &[("ontology.yaml", MANIFEST), ("types/x.yaml", "type: X\ndescription: x.\nproperties: { id: { type: string, key: true, description: id } }\n")]);
+    let sp = Space::new("rows", &[("ontology.yaml", MANIFEST), ("types/x.yaml", "entity: X\ndescription: x.\nproperties: { id: { type: string, key: true, description: id } }\n")]);
     let port = 7245;
     let _srv = serve(&sp.0, port, &[]);
     let (status, body) = http(port, "GET", "/s/@supply-chain/api/plane", "");
@@ -307,10 +307,10 @@ fn the_picture_never_holds_a_row_value() {
 fn every_warning_that_names_an_item_carries_it_as_its_subject() {
     let port = 7246;
     let sp = Space::new("subjects", &[
-        ("ontology.yaml", "name: s\nversion: 0.1.0\ndomains:\n  - name: Core\n    description: x\n    types: [A, Ghost]\n"),
+        ("ontology.yaml", "name: s\nformat: 5\nversion: 0.1.0\nareas:\n  - name: Core\n    description: x\n    entities: [A, Ghost]\n"),
         ("glossary.yaml", "terms:\n  - term: thing\n    means: Nowhere\n"),
         ("sources/files.yaml", "connection: files\nkind: csv\ndescription: CSV.\n"),
-        ("types/a.yaml", "type: A\nproperties:\n  id: { type: string }\n  s: { type: enum }\nsource: { connection: files, table: gone }\n"),
+        ("types/a.yaml", "entity: A\nproperties:\n  id: { type: string }\n  s: { type: enum }\nsource: { connection: files, table: gone }\n"),
         ("constraints/c.yaml", "constraints:\n  - { id: C-1, name: c, applies_to: A, rule: nothere == 1, severity: block }\n"),
         ("actions/act.yaml", "action: act\ninputs: { a: A }\n"),
         ("logic/m.yaml", "metrics:\n  - metric: m\n    sql: select 1\n"),
@@ -351,11 +351,11 @@ fn a_space_of_two_thousand_entities_is_drawn_quickly() {
     let names: Vec<String> = (0..2000).map(|i| format!("Thing{}", i)).collect();
     for (i, n) in names.iter().enumerate() {
         let rels: String = (0..8).map(|j| format!("  r{}: {{ to: {}, cardinality: many-to-one, description: link }}\n", j, names[(i * 7 + j * 13 + 1) % 2000])).collect();
-        files.push((format!("types/t{}.yaml", i), format!("type: {}\ndescription: One thing.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\nsource: {{ connection: wh, table: t{}, key: id }}\nrelationships:\n{}", n, i, rels)));
+        files.push((format!("types/t{}.yaml", i), format!("entity: {}\ndescription: One thing.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\nsource: {{ connection: wh, table: t{}, key: id }}\nrelationships:\n{}", n, i, rels)));
     }
     let metrics: String = (0..50).map(|k| format!("  - metric: m{}\n    description: M.\n    owner: team\n    source: {{ connection: wh, table: t{}, measure: count(*) }}\n", k, k * 3)).collect();
     files.push(("logic/metrics.yaml".into(), format!("metrics:\n{}", metrics)));
-    files.push(("ontology.yaml".into(), "name: big\nversion: 0.1.0\n".into()));
+    files.push(("ontology.yaml".into(), "name: big\nformat: 5\nversion: 0.1.0\n".into()));
     let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let sp = Space::new("big", &refs);
     let port = 7247;

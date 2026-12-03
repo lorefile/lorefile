@@ -108,14 +108,14 @@ fn validate_groups_a_flood_and_what_follows_from_a_broken_file() {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
     };
-    write("ontology.yaml", "name: flood\n");
+    write("ontology.yaml", "name: flood\nformat: 5\n");
     for i in 0..25 {
-        write(&format!("types/t{:02}.yaml", i), &format!("type: T{:02}\nproperties: {{ id: {{ type: string, key: true, description: id }} }}\n", i));
+        write(&format!("types/t{:02}.yaml", i), &format!("entity: T{:02}\nproperties: {{ id: {{ type: string, key: true, description: id }} }}\n", i));
     }
     // a colon in plain words: the whole file does not load, and everything that reads `brk` fails
     write("sources/broken.yaml", "connection: brk\nkind: postgres\ndescription: Same reason: it moved\n");
     for i in 0..3 {
-        write(&format!("types/b{}.yaml", i), &format!("type: B{}\ndescription: b\nproperties: {{ id: {{ type: string, key: true, description: id }} }}\nsource: {{ connection: brk, table: b{}, key: id }}\n", i, i));
+        write(&format!("types/b{}.yaml", i), &format!("entity: B{}\ndescription: b\nproperties: {{ id: {{ type: string, key: true, description: id }} }}\nsource: {{ connection: brk, table: b{}, key: id }}\n", i, i));
     }
     let run = |extra: &[&str]| {
         let out = bin().args(["validate", "--no-examples", "--dir"]).arg(&dir).args(extra).output().unwrap();

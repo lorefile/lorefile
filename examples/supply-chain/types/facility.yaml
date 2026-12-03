@@ -1,4 +1,4 @@
-type: Facility
+entity: Facility
 description: One of our assembly plants.
 properties:
   facility_id: { type: string, key: true }

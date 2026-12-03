@@ -5,7 +5,7 @@ constraints:
     rule: supplier.lead_time_days <= part.stock_days + 7
     severity: warn
     rationale: If lead time exceeds inventory on hand (plus a week of buffer) a single late shipment stops the line.
-    owner: planning@acme.example
+    owner: Planning
 
   - id: SC-051
     name: Very long lead times

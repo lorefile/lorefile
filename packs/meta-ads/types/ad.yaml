@@ -1,4 +1,4 @@
-type: Ad
+entity: Ad
 description: >
   The unit that enters the auction: one creative inside one ad set. The ad carries
   the tracking (pixel and app events through tracking_specs, the conversion_domain)
@@ -6,7 +6,7 @@ description: >
   offers and sum to the ad set. An ad that is PAUSED, DISAPPROVED or PENDING_REVIEW
   inside an ACTIVE ad set delivers nothing, which is why an ad set can look
   active and spend zero.
-domain: Account structure
+area: Account structure
 properties:
   ad_id:             { type: string, key: true }
   adset_id:          string
@@ -26,5 +26,5 @@ source:
   connection: meta_ads
   tool: get_ads
   params: { account_id: "act_<Account.account_id>", adset_id: "<AdSet.adset_id>", limit: 100 }
-owner: measurement@yourcompany.example
+owner: Measurement
 tags: [meta, structure]

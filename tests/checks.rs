@@ -61,9 +61,9 @@ fn check(dir: &Path, action: &str, inputs: &[&str]) -> (String, Vec<Outcome>, Ve
 }
 
 const BASE: &[(&str, &str)] = &[
-    ("ontology.yaml", "name: offloads\nversion: 0.1.0\nformat: 2\n"),
+    ("ontology.yaml", "name: offloads\nversion: 0.1.0\nformat: 5\n"),
     ("sources/ops.yaml", "connection: ops\nkind: csv\ndescription: The sample rows.\n"),
-    ("types/flight.yaml", "type: Flight\ndescription: A flight.\nproperties:\n  flight_id: { type: string, key: true, description: The id. }\n  remarks: { type: string, description: A note. }\n  gate_status: { type: string, description: Added by another area; flights.csv has no such column yet. }\nsource: { connection: ops, table: flights, key: flight_id }\n"),
+    ("types/flight.yaml", "entity: Flight\ndescription: A flight.\nproperties:\n  flight_id: { type: string, key: true, description: The id. }\n  remarks: { type: string, description: A note. }\n  gate_status: { type: string, description: Added by another area; flights.csv has no such column yet. }\nsource: { connection: ops, table: flights, key: flight_id }\n"),
     ("data/flights.csv", "flight_id,remarks\nXD010,\nXD011,late\n"),
 ];
 
@@ -72,9 +72,9 @@ fn a_link_name_two_entities_declare_is_read_through_each_actions_inputs() {
     // Passengers and Cargo each have an `offloaded_from`; Cargo's file loads first
     let sp = Space::new("links", BASE);
     for (rel, text) in [
-        ("types/passengers/passenger_offload.yaml", "type: PassengerOffload\ndescription: A passenger taken off a flight.\nproperties:\n  offload_id: { type: string, key: true, description: The id. }\n  reason: { type: string, description: Why. }\nrelationships:\n  offloaded_from: { to: Flight, cardinality: many-to-one, description: The flight. }\nsource: { connection: ops, table: passenger_offloads, key: offload_id }\n"),
-        ("types/cargo/cargo_offload.yaml", "type: CargoOffload\ndescription: Freight taken off a flight.\nproperties:\n  offload_id: { type: string, key: true, description: The id. }\n  pieces: { type: integer, description: How many. }\nrelationships:\n  offloaded_from: { to: Flight, cardinality: many-to-one, description: The flight. }\nsource: { connection: ops, table: cargo_offloads, key: offload_id }\n"),
-        ("types/absence.yaml", "type: Absence\ndescription: Time away.\nproperties:\n  absence_id: { type: string, key: true, description: The id. }\n"),
+        ("types/passengers/passenger_offload.yaml", "entity: PassengerOffload\ndescription: A passenger taken off a flight.\nproperties:\n  offload_id: { type: string, key: true, description: The id. }\n  reason: { type: string, description: Why. }\nrelationships:\n  offloaded_from: { to: Flight, cardinality: many-to-one, description: The flight. }\nsource: { connection: ops, table: passenger_offloads, key: offload_id }\n"),
+        ("types/cargo/cargo_offload.yaml", "entity: CargoOffload\ndescription: Freight taken off a flight.\nproperties:\n  offload_id: { type: string, key: true, description: The id. }\n  pieces: { type: integer, description: How many. }\nrelationships:\n  offloaded_from: { to: Flight, cardinality: many-to-one, description: The flight. }\nsource: { connection: ops, table: cargo_offloads, key: offload_id }\n"),
+        ("types/absence.yaml", "entity: Absence\ndescription: Time away.\nproperties:\n  absence_id: { type: string, key: true, description: The id. }\n"),
         // as the sheets write them: the link's bare name
         ("constraints/offloads.yaml", "constraints:\n  - { id: PAX-045, name: Only a no-show comes off, applies_to: offloaded_from, rule: 'passenger_offload.reason == \"no show\"', severity: block, rationale: Audit. }\n  - { id: CGO-080, name: Something comes off, applies_to: offloaded_from, rule: cargo_offload.pieces > 0, severity: block, rationale: Weight. }\n  - { id: CGO-081, name: Cargo's own written with its entity, applies_to: CargoOffload.offloaded_from, rule: cargo_offload.pieces < 100, severity: warn, rationale: Weight. }\n"),
         ("actions/offload_passenger.yaml", "action: offload_passenger\ndescription: Take a passenger off a flight.\ninputs: { offload: PassengerOffload, flight: Flight }\nchecks: [PAX-045]\neffects:\n  - create: { relationship: offloaded_from, from: offload, to: flight }\n"),
@@ -123,7 +123,7 @@ fn a_declared_field_with_no_column_in_the_csv_reads_as_null() {
     sp.write("constraints/flights.yaml", "constraints:\n  - { id: FLT-001, name: Gate not closed, applies_to: Flight, rule: 'gate_status != \"closed\"', severity: block, rationale: Boarding. }\n  - { id: FLT-002, name: No column and an empty cell read alike, applies_to: Flight, rule: gate_status == null && remarks == null, severity: warn, rationale: Both null. }\n  - { id: FLT-003, name: A field nobody declared, applies_to: Flight, rule: nosuch == 1, severity: warn, rationale: Not declared. }\n");
     // every Flight rule runs on an action that takes a Flight (screen-gaps batch 2): `board` skips
     // FLT-003, the broken one, with its reason; skips need format 3
-    sp.write("ontology.yaml", "name: offloads\nversion: 0.1.0\nformat: 3\n");
+    sp.write("ontology.yaml", "name: offloads\nversion: 0.1.0\nformat: 5\n");
     sp.write("actions/board.yaml", "action: board\ndescription: Start boarding.\ninputs: { flight: Flight }\nchecks: [FLT-001, FLT-002]\nskips:\n  - { id: FLT-003, reason: board reads only declared fields; board_strictly shows the undeclared one }\n");
     sp.write("actions/board_strictly.yaml", "action: board_strictly\ndescription: Start boarding, reading a field nobody declared.\ninputs: { flight: Flight }\nchecks: [FLT-003]\n");
     // a field the entity declares but flights.csv lacks, as an empty cell: null either way
@@ -154,15 +154,15 @@ fn a_missing_column_is_said_in_validate_and_in_a_check_that_reads_it() {
         ("actions/board.yaml", "action: board\ndescription: Start boarding.\ninputs: { flight: Flight }\n"),
         ("actions/note.yaml", "action: note_flight\ndescription: Write a remark.\ninputs: { flight: Flight }\nskips:\n  - { id: FLT-001, reason: a remark changes no gate }\n"),
         // a kind of Flight that picks its rows, adding a field flights.csv has no column for
-        ("types/closed_flight.yaml", "type: ClosedFlight\nextends: Flight\nwhere: { remarks: closed }\ndescription: A flight that was closed.\nproperties:\n  closure_reason: { type: string, description: Why. }\n"),
+        ("types/closed_flight.yaml", "entity: ClosedFlight\nextends: Flight\nwhere: { remarks: closed }\ndescription: A flight that was closed.\nproperties:\n  closure_reason: { type: string, description: Why. }\n"),
         // a binding whose `columns:` names a column the file does not have
-        ("types/gate.yaml", "type: Gate\ndescription: A gate.\nproperties:\n  gate_code: { type: string, key: true, description: The code. }\n  zone: { type: string, description: The zone. }\nsource: { connection: ops, table: gates, key: gate_code, columns: { zone: ZONE_CD } }\n"),
+        ("types/gate.yaml", "entity: Gate\ndescription: A gate.\nproperties:\n  gate_code: { type: string, key: true, description: The code. }\n  zone: { type: string, description: The zone. }\nsource: { connection: ops, table: gates, key: gate_code, columns: { zone: ZONE_CD } }\n"),
         ("data/gates.csv", "gate_code,zone\nA1,north\n"),
         ("data/flights.csv", "flight_id,remarks\nXD010,\nXD011,late\nXD012,closed\n"),
     ] {
         sp.write(rel, text);
     }
-    sp.write("ontology.yaml", "name: offloads\nversion: 0.1.0\nformat: 3\n");
+    sp.write("ontology.yaml", "name: offloads\nversion: 0.1.0\nformat: 5\n");
     let w = warned(&diags(&sp.0), "W133");
     assert_eq!(
         w,
@@ -223,9 +223,9 @@ fn a_missing_parquet_column_is_said_too() {
 fn a_kinds_rule_in_an_actions_checks_applies_only_to_rows_of_that_kind() {
     let sp = Space::new("kinds", BASE);
     for (rel, text) in [
-        ("types/absence.yaml", "type: Absence\ndescription: Time away.\nproperties:\n  absence_id: { type: string, key: true, description: The id. }\n  absence_type: { type: enum, values: [annual_leave, sickness], description: Which. }\nsource: { connection: ops, table: absences, key: absence_id }\n"),
-        ("types/annual_leave.yaml", "type: AnnualLeave\nextends: Absence\nwhere: { absence_type: annual_leave }\ndescription: Leave booked ahead.\nproperties:\n  approved_by: { type: string, description: Who approved it. }\n"),
-        ("types/sickness.yaml", "type: SicknessAbsence\nextends: Absence\nwhere: { absence_type: sickness }\ndescription: Off sick.\nproperties:\n  return_fitness_checked: { type: boolean, description: Fit to come back. }\n"),
+        ("types/absence.yaml", "entity: Absence\ndescription: Time away.\nproperties:\n  absence_id: { type: string, key: true, description: The id. }\n  absence_type: { type: enum, values: [annual_leave, sickness], description: Which. }\nsource: { connection: ops, table: absences, key: absence_id }\n"),
+        ("types/annual_leave.yaml", "entity: AnnualLeave\nextends: Absence\nwhere: { absence_type: annual_leave }\ndescription: Leave booked ahead.\nproperties:\n  approved_by: { type: string, description: Who approved it. }\n"),
+        ("types/sickness.yaml", "entity: SicknessAbsence\nextends: Absence\nwhere: { absence_type: sickness }\ndescription: Off sick.\nproperties:\n  return_fitness_checked: { type: boolean, description: Fit to come back. }\n"),
         ("constraints/absences.yaml", "constraints:\n  - { id: PPL-081, name: Leave is approved, applies_to: AnnualLeave, rule: 'approved_by == \"S-1\"', severity: block, rationale: Cover. }\n  - { id: PPL-082, name: Fit to return, applies_to: SicknessAbsence, rule: return_fitness_checked == true, severity: block, rationale: Safety. }\n"),
         ("actions/record_absence.yaml", "action: record_absence\ndescription: Record time away.\ninputs: { absence: Absence }\nchecks: [PPL-081, PPL-082]\n"),
         ("actions/approve_flight.yaml", "action: approve_flight\ndescription: Lists a kind's rule none of its inputs can be.\ninputs: { flight: Flight }\nchecks: [PPL-081]\n"),

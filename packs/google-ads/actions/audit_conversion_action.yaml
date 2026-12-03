@@ -6,6 +6,7 @@ description: >
 inputs:
   conversion_action: ConversionAction
 checks: [GA-008, GA-009, GA-010]
-requires_approval_from: none
+approvals:
+  - by: none
 side_effects: None. Read-only.
 tags: [read, analysis]

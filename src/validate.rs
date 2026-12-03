@@ -2227,11 +2227,11 @@ mod tests {
     #[test]
     fn a_field_reached_across_a_link_is_checked_on_the_linked_entity() {
         let d = space(&[
-            ("ontology.yaml", "name: bags\nformat: 3\n"),
+            ("ontology.yaml", "name: bags\nformat: 5\n"),
             ("fields/limits.yaml", "field_set: limits\ndescription: Limits.\nproperties: { capacity_kg: { type: number, description: c } }\n"),
-            ("types/equipment.yaml", "type: Equipment\ndescription: e\nproperties: { serial: { type: string, key: true, description: s } }\n"),
-            ("types/unit.yaml", "type: BagDropUnit\ndescription: u\nextends: Equipment\nincludes: [limits]\nproperties: { max_weight_kg: { type: number, description: m } }\n"),
-            ("types/bag.yaml", "type: Bag\ndescription: b\nproperties: { tag: { type: string, key: true, description: t }, weight_kg: { type: number, description: w }, labels: { type: json, description: l } }\nrelationships:\n  dropped_at: { to: BagDropUnit, cardinality: many-to-one, description: d, properties: { fee: number } }\n"),
+            ("types/equipment.yaml", "entity: Equipment\ndescription: e\nproperties: { serial: { type: string, key: true, description: s } }\n"),
+            ("types/unit.yaml", "entity: BagDropUnit\ndescription: u\nextends: Equipment\nincludes: [limits]\nproperties: { max_weight_kg: { type: number, description: m } }\n"),
+            ("types/bag.yaml", "entity: Bag\ndescription: b\nproperties: { tag: { type: string, key: true, description: t }, weight_kg: { type: number, description: w }, labels: { type: json, description: l } }\nrelationships:\n  dropped_at: { to: BagDropUnit, cardinality: many-to-one, description: d, properties: { fee: number } }\n"),
             ("actions/drop_bag.yaml", "action: drop_bag\ndescription: Drop a bag.\ninputs: { bag: Bag, unit: BagDropUnit }\n"),
             ("constraints/bags.yaml", "constraints:\n  - { id: B-1, name: misspelt across the link, applies_to: Bag.dropped_at, rule: 'bag.weight_kg <= bag_drop_unit.max_weigth_kg', severity: warn }\n  - { id: B-2, name: right across the link, applies_to: Bag.dropped_at, rule: 'bag.weight_kg <= bag_drop_unit.max_weight_kg && to.capacity_kg > 0 && to.serial != \"\" && edge.fee >= 0', severity: warn }\n  - { id: B-3, name: the link's own field, applies_to: Bag.dropped_at, rule: 'edge.fees >= 0', severity: warn }\n  - { id: B-4, name: on the action, applies_to: drop_bag, rule: 'unit.max_wieght_kg >= bag.weight_kg && unit.serial != \"\"', severity: warn }\n  - { id: B-5, name: on the entity, applies_to: Bag, rule: 'self.weight_kgs > 0 && bag.weight_kg > 0 && bag.labels.exists(l, l.code == \"X\")', severity: warn }\n"),
         ]);
@@ -2253,8 +2253,8 @@ mod tests {
     #[test]
     fn a_misspelled_key_is_an_error_not_a_silent_downgrade() {
         let d = space(&[
-            ("ontology.yaml", "name: strict\n"),
-            ("types/order.yaml", "type: Order\nproperties: { order_id: { type: string, key: true }, status: string }\n"),
+            ("ontology.yaml", "name: strict\nformat: 5\n"),
+            ("types/order.yaml", "entity: Order\nproperties: { order_id: { type: string, key: true }, status: string }\n"),
             ("constraints/o.yaml", "constraints:\n  - { id: O-1, name: x, applies_to: Order, rule: status == 'paid', severty: block, rationale: r }\n"),
         ]);
         let ont = Ontology::from_raw(loader::load(&d).unwrap());
@@ -2268,9 +2268,9 @@ mod tests {
     #[test]
     fn a_file_only_error_names_the_entity_only_when_its_file_holds_one() {
         let d = space(&[
-            ("ontology.yaml", "name: subj\n"),
-            ("types/one.yaml", "type: One\ndescription: o\niri: \"nope:One\"\nproperties: { id: { type: string, key: true, description: id } }\n"),
-            ("types/two.yaml", "types:\n  - type: Two\n    description: t\n    iri: \"nope:Two\"\n    properties: { id: { type: string, key: true, description: id } }\n  - type: Three\n    description: t\n    properties: { id: { type: string, key: true, description: id } }\n"),
+            ("ontology.yaml", "name: subj\nformat: 5\n"),
+            ("types/one.yaml", "entity: One\ndescription: o\niri: \"nope:One\"\nproperties: { id: { type: string, key: true, description: id } }\n"),
+            ("types/two.yaml", "entities:\n  - entity: Two\n    description: t\n    iri: \"nope:Two\"\n    properties: { id: { type: string, key: true, description: id } }\n  - entity: Three\n    description: t\n    properties: { id: { type: string, key: true, description: id } }\n"),
         ]);
         let report = super::validate(&Ontology::from_raw(loader::load(&d).unwrap()));
         let e17 = |file: &str| report.diags.iter().find(|x| x.code == "E017" && x.file == file).unwrap_or_else(|| panic!("{:?}", report.diags)).subject.clone();
@@ -2282,10 +2282,10 @@ mod tests {
     #[test]
     fn a_from_user_binding_compiles_clean() {
         let d = space(&[
-            ("ontology.yaml", "name: t\n"),
+            ("ontology.yaml", "name: t\nformat: 5\n"),
             ("glossary.yaml", "terms: []\n"),
             ("sources/user_files.yaml", "connection: user_files\nkind: from_user\ndescription: Files people hand to an agent.\n"),
-            ("types/promo_sale.yaml", "type: PromoSale\ndescription: One order line.\nproperties: { line_id: { type: string, key: true, description: One line. }, revenue: { type: number, description: Paid. } }\nsource: { connection: user_files, table: promo_sales, key: line_id }\n"),
+            ("types/promo_sale.yaml", "entity: PromoSale\ndescription: One order line.\nproperties: { line_id: { type: string, key: true, description: One line. }, revenue: { type: number, description: Paid. } }\nsource: { connection: user_files, table: promo_sales, key: line_id }\n"),
         ]);
         let report = super::validate(&Ontology::from_raw(loader::load(&d).unwrap()));
         assert!(report.diags.is_empty(), "no E012, no W106 for a file nobody keeps here: {:?}", report.diags);

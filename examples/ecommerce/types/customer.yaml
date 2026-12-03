@@ -1,4 +1,4 @@
-type: Customer
+entity: Customer
 description: >
   A person or business with an account on the storefront. Segment is set
   nightly from order history; fraud_flag is set by Risk and only Risk clears it.
@@ -16,5 +16,5 @@ source:
   connection: shop_files
   table: customers
   key: customer_id
-owner: support@lumen.example
+owner: Support
 tags: [customers, core]

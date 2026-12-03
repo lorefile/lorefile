@@ -1,4 +1,4 @@
-type: Contact
+entity: Contact
 description: >
   A person at an account. The role matters more than the title: a deal cannot
   reach Proposal without a contact in the economic_buyer role.
@@ -16,5 +16,5 @@ source:
   connection: crm_files
   table: contacts
   key: contact_id
-owner: sales-ops@meridian.example
+owner: Sales ops
 tags: [accounts]

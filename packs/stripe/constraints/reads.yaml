@@ -10,7 +10,7 @@ constraints:
     rationale: >
       Test-mode objects use test cards and test banks; no money exists behind
       them. They live in the same account and often in the same warehouse copy.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [revenue]
 
   - id: ST-021
@@ -24,7 +24,7 @@ constraints:
       days later; requires_capture is an authorisation that holds funds without
       taking them; canceled never will. Count amount_received of succeeded
       intents, and take refunds off on each refund's own date.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [revenue]
 
   - id: ST-022
@@ -35,7 +35,7 @@ constraints:
     rationale: >
       A partial capture takes less than the authorised amount and releases the
       rest. Count amount_received, never amount.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [revenue]
 
   - id: ST-023
@@ -44,7 +44,7 @@ constraints:
     rule: invoice.livemode == true
     severity: block
     rationale: Test-mode invoices bill no one. They share the account, and often the warehouse copy, with live ones.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [revenue]
 
   - id: ST-024
@@ -57,7 +57,7 @@ constraints:
       an hour before Stripe finalises it. A void invoice was cancelled and was
       never owed. Billed revenue counts open, paid and uncollectible invoices
       at finalized_at.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [revenue]
 
   - id: ST-025
@@ -69,7 +69,7 @@ constraints:
       Marked uncollectible stays billed and leaves accounts receivable, but no
       money came in; it can still be paid later, and then turns paid. Count it
       in billed, not in collected.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [revenue, dunning]
 
   - id: ST-030
@@ -85,7 +85,7 @@ constraints:
       also leaves out free plans and metered prices, and item-level trials
       leave out only the items on trial. If your finance team counts
       differently, change the rule and say who decided.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [mrr]
 
   - id: ST-031
@@ -94,7 +94,7 @@ constraints:
     rule: item.subscription_id == subscription.subscription_id
     severity: block
     rationale: MRR is summed item by item. An item from another subscription would count one customer's seats against another's status.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [mrr]
 
   - id: ST-032
@@ -103,7 +103,7 @@ constraints:
     rule: item.price_id == price.price_id
     severity: block
     rationale: After a price change the old price stays on old subscriptions. Normalise the price the item is actually on, not the product's current default.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [mrr]
 
   - id: ST-033
@@ -112,7 +112,7 @@ constraints:
     rule: price.price_type == "recurring"
     severity: block
     rationale: Set-up fees and one-off items are billed once. They belong in revenue billed for their month, never in MRR.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [mrr]
 
   - id: ST-034
@@ -124,7 +124,7 @@ constraints:
       Usage is reported during the period and billed at its end. Its MRR is a
       choice: the last closed period's usage line, or nothing. Say which, and
       never multiply unit_amount by an expected volume.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [mrr]
 
   - id: ST-035
@@ -135,7 +135,7 @@ constraints:
     rationale: >
       It is active and billed until the period ends, so it stays in MRR until
       then, and its churn is already decided. Report it as committed churn.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [mrr]
 
   - id: ST-036
@@ -148,7 +148,7 @@ constraints:
       Stripe's own MRR always subtracts it; repeating and one-time discounts
       are subtracted or not by two settings in Billing analytics, so say which
       you did. A repeating one ends, and MRR then rises with no new sale.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [mrr, promotions]
 
   - id: ST-037
@@ -157,7 +157,7 @@ constraints:
     rule: subscription.livemode == true
     severity: block
     rationale: No one pays a test-mode subscription.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [mrr]
 
   - id: ST-040
@@ -169,5 +169,5 @@ constraints:
       Compare a copy with the subscription it copies. An app that stored the
       wrong subscription id (an old one after a re-subscribe, a legacy
       product's) is itself the finding: fix the id before comparing fields.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [subscriptions, copy]

@@ -11,7 +11,7 @@ constraints:
       error squares the invoice. They belong in the invoice total
       (gcp_invoice_total), never in the cost of a service, a project, a label
       or a tenant.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [costs]
 
   - id: GCP-011
@@ -23,7 +23,7 @@ constraints:
       Support, some subscriptions and commitments are billed to the account,
       not to a project. They are real cost that no project, label or tenant
       owns; report them on their own line, never spread silently.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [costs]
 
   - id: GCP-012
@@ -35,7 +35,7 @@ constraints:
       A label covers usage only from the moment it was set, and many SKUs
       carry no resource labels at all. Cost by label always has an
       unlabelled remainder: show it, never drop it.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [costs, labels]
 
   - id: GCP-013
@@ -46,7 +46,7 @@ constraints:
     rationale: >
       Marketplace lines are a third party's product on Google's invoice
       (seller_name says whose). They are cost, but not of a Google service.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [costs]
 
   - id: GCP-020
@@ -59,7 +59,7 @@ constraints:
       someone who answers for the number has agreed how this cost is split,
       a tenant's share is one analyst's choice, and the next analyst will
       choose differently. Record who agreed it, then quote it.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation]
 
   - id: GCP-021
@@ -71,7 +71,7 @@ constraints:
       Split November's cost by November's bytes, slots or storage. A driver
       from another month shifts cost between tenants whose use changed. Mind
       the month-end gap (GCP-002) when the cost is read by invoice month.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation, time]
 
   - id: GCP-022
@@ -84,7 +84,7 @@ constraints:
       for the Analysis cost. Under a reservation (capacity or Editions
       pricing) bytes are not billed: split by slot time. Storage is split by
       storage bytes, never by query bytes.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation, bigquery]
 
   - id: GCP-023
@@ -96,7 +96,7 @@ constraints:
       driver_total is everyone's driver, the part no tenant can be matched to
       included; a share outside 0 to 1, or over a total of zero, is an error
       in the working.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation]
 
   - id: GCP-024
@@ -108,7 +108,7 @@ constraints:
       A script's parent job (statement_type SCRIPT) reports the bytes and
       slot time of its child jobs again. Summing both counts scripted
       tenants twice; leave the parents out.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation, bigquery]
 
   - id: GCP-025
@@ -120,7 +120,7 @@ constraints:
       A bucket or instance named after a tenant is matched by a naming
       convention, which holds only as long as everyone follows it. Say the
       pattern, and report the cost of names that match no tenant.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation]
 
   - id: GCP-026
@@ -129,5 +129,5 @@ constraints:
     rule: share.driver != "even_split"
     severity: info
     rationale: Dividing a cost by the number of tenants is a policy, not a measurement. Quote it as one.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation]

@@ -1,4 +1,4 @@
-type: Assembly
+entity: Assembly
 description: A finished sub-system we build from parts, e.g. a front brake module for a vehicle program.
 properties:
   assembly_id: { type: string, key: true }
