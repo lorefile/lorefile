@@ -39,7 +39,9 @@ CHANGELOG section.
      `tests/fixtures/verdicts/` with its line in `stability/verdict-changes.toml`; and, for a looser
      change (a fail or unknown may become a pass), the owner's yes. See
      `specs/2026-12-02-format-freeze.md`, step 2a.
-   - Does `stability/format-4.txt` change? Before 1.0 it may not (STABILITY.md).
+   - Does `stability/format-4.txt` change? It may not: a shipped format's list is frozen (STABILITY.md).
+   - Does the diff touch `scripts/format-guard.sh`, `ci.yml` or `release.yml`? A guard kept in the
+     repository it guards can be edited with what it guards: read those lines with a second pair of eyes.
    - Which pin files' `space_sha256` changed? Each one means its space (or a base it uses)
      changed: read that space's diff as part of the pins'.
 4. **A dry run** of `release.yml` (Actions › release › Run workflow) on the branch.
@@ -67,5 +69,5 @@ git push origin vX.Y.Z
 Its first job runs `scripts/format-guard.sh`: a frozen `stability/format-N.txt` that differs from
 its first frozen copy or from the last release's, a list removed, or a release tag on a commit
 `main` doesn't have stops the release before anything publishes. When a new format ships (format 5,
-with 1.0), add its first frozen copy to `FROZEN` in that script once: `5:<the commit main released
-it from>`.
+in 0.4.0), add its first frozen copy to `FROZEN` in that script once: `5:<the commit main released
+it from>`, in the same change as `tests/format_guard.rs`'s line that pins it.
