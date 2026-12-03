@@ -4,7 +4,7 @@
 
 The file format is 5, and it stays 5 in every 0.4.x release: the format changes only when the first non-zero part of the version does (0.3 to 0.4, later 1.0 to 2.0), the part semver calls breaking, so npm `^0.3` and Cargo `0.3` never bring format 5 by themselves. (Released as 0.4.0, not 1.0, by the owner's decision on 2026-12-03.) [STABILITY.md](STABILITY.md) now says what is stable for every 0.4.x release, what is experimental and what is internal, and every MCP tool says its level. `lorefile migrate` moves a space from format 4 (or older) to format 5 as one commit; until a person runs it, 0.4.0 reads an older space as it would be in format 5, checks it exactly as 0.3.x did, and saves nothing to it (W157). Lorefile 0.3.x refuses a format 5 space in one sentence (E019). The plan and its reasons are in `specs/2026-12-02-format-5.md` and `specs/2026-12-02-format-freeze.md`.
 
-### Upgrading from 0.3
+### Upgrading from 0.3.6
 
 1. Run the dry run in the space. It writes nothing:
 
