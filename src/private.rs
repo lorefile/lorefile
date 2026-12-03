@@ -1409,6 +1409,28 @@ pub fn made_public(before: &Ontology, after: &Ontology) -> Vec<Item> {
     out
 }
 
+/// The private definitions of `before` that `after` no longer has: removing one waits for a
+/// person (M3, S4), or private could go off in two clean saves, the definition removed and then
+/// added back without the key (as removing an action that names an approver waits). A
+/// definition private because another is, removed with it, is said with it, not again.
+pub fn removed_private(before: &Ontology, after: &Ontology) -> Vec<Item> {
+    let was = PrivateSet::of(before);
+    let mut out: Vec<Item> = Vec::new();
+    for (item, e) in was.iter() {
+        if present(after, item) {
+            continue;
+        }
+        let with_another = match &e.why {
+            Why::With(from) => !present(after, from) && was.is_private(from.kind, &from.name),
+            _ => false,
+        };
+        if !with_another {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
 /// What an export writes (format 5 spec, B5), with the notes to add to the export's own. Without
 /// `include_private`: the space as a caller who may not see private definitions reads it, with
 /// every action that takes a private entity left out too; the notes count what was left out

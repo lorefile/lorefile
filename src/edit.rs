@@ -1505,6 +1505,11 @@ pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     for i in crate::private::made_public(before, after) {
         out.push(format!("it shows {} to agents and exports again (only a person turns private off)", i.words()));
     }
+    // removing a private definition (or renaming it away): else the next save could add it back
+    // without the key, and private would go off in two clean saves (0.4.0 review, S4)
+    for i in crate::private::removed_private(before, after) {
+        out.push(format!("it removes the private {} (only a person removes or renames a private definition)", i.words()));
+    }
     out
 }
 
