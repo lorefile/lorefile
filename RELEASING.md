@@ -40,10 +40,16 @@ CHANGELOG section.
      change (a fail or unknown may become a pass), the owner's yes. See
      `specs/2026-12-02-format-freeze.md`, step 2a.
    - Does `stability/format-4.txt` change? Before 1.0 it may not (STABILITY.md).
+   - Which pin files' `space_sha256` changed? Each one means its space (or a base it uses)
+     changed: read that space's diff as part of the pins'.
 4. **A dry run** of `release.yml` (Actions › release › Run workflow) on the branch.
 5. **The owner's yes**, then a rebase merge into `main`: no merge commits.
 
 ## The tag
+
+Tag `main`'s commit, after the merge and a `git pull`, never a branch's: the format guard refuses a
+release tag on a commit `main` doesn't have, and would refuse it as the next release's baseline.
+A tag made again after a failed run goes on `main`'s commit too.
 
 Tag with the CHANGELOG section as the message, keeping its `###` headings (git's default cleanup
 drops lines that start with `#`):
@@ -58,5 +64,8 @@ then push it, which starts `release.yml`:
 git push origin vX.Y.Z
 ```
 
-Its first job runs `scripts/format-guard.sh`: a released `stability/format-N.txt` that was edited
-or removed since the last release stops the release before anything publishes.
+Its first job runs `scripts/format-guard.sh`: a frozen `stability/format-N.txt` that differs from
+its first frozen copy or from the last release's, a list removed, or a release tag on a commit
+`main` doesn't have stops the release before anything publishes. When a new format ships (format 5,
+with 1.0), add its first frozen copy to `FROZEN` in that script once: `5:<the commit main released
+it from>`.
