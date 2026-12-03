@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: examples/ecommerce
 now: "2026-12-02T12:00:00Z"
-space_sha256: 5c5d311fed2f620fcdd17ac565e4a88f6ff74b1d2a2a1a7b5761f828d22f999e
+space_sha256: 7495bbd37c3dd2f1ece6a403d10117ad6dfabfe80867bd4ed0651e9402d95949
 checks:
   - pin: ecommerce/cancel_order/pass
     action: cancel_order

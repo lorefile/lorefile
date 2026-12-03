@@ -1,12 +1,13 @@
 action: stripe_refund_charge
 description: >
   Return money on a charge, in full or in part. The agent describes the refund
-  as a StripeRefund row (charge, amount in minor units, reason).
-  A refund on an invoice already reported goes to Finance whatever its reason;
-  the invoice is not one of the inputs, so look it up before you act.
+  as a StripeRefund row (charge, amount in minor units, reason), and says in
+  invoice_reported whether the charge pays an invoice already reported (look
+  the invoice up before you act).
 inputs:
   charge: StripeCharge
   refund: StripeRefund
+  invoice_reported: boolean
 does:
   function: stripe_create_refund
   with:
@@ -14,7 +15,7 @@ does:
     amount: "{{refund.amount}}"
     reason: "{{refund.reason}}"
 approvals:
-  - when: 'refund.reason == "requested_by_customer" && refund.amount <= charge.amount_captured - charge.amount_refunded'
+  - when: 'invoice_reported == false && refund.reason == "requested_by_customer" && refund.amount <= charge.amount_captured - charge.amount_refunded'
     by: Support lead
   - by: Finance
 side_effects: >
