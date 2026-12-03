@@ -41,7 +41,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-serde_yaml = "0.9"
+serde_yaml = { package = "serde_norway", version = "=0.9.42" }   # serde_yaml is unmaintained; same API and scalar table (format 5 spec, D7, step 5g)
 indexmap = { version = "2", features = ["serde"] }
 walkdir = "2"
 csv = "1"
