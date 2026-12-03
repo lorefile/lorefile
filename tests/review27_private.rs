@@ -140,6 +140,36 @@ fn s2_the_sql_catalogue_names_no_private_field() {
 }
 
 #[test]
+fn s4_removing_a_private_definition_waits_for_a_person_so_private_cant_go_off_in_two_saves() {
+    let s = Space::new("s4");
+    let dir = s.dir();
+    let glossary = s.read("glossary.yaml");
+    let logic = s.read("logic.yaml");
+    let ask = |file: &str, content: String| json!({ "file": file, "content": content, "reason": "r", "include_private": true });
+    let r = tools(
+        &dir,
+        true,
+        &[
+            // the private word removed, the private metric removed, the private entity renamed away
+            ("propose_change", ask("glossary.yaml", glossary.replace("  - { term: dingoword, means: Preference, description: A secret word., private: true }\n", ""))),
+            ("propose_change", ask("logic.yaml", "metrics:\n  - metric: hours_logged\n    description: Hours logged on engagements.\n    sql: sum(hours)\n".to_string())),
+            ("propose_change", ask("types/den.yaml", s.read("types/den.yaml").replace("entity: Ocelotden", "entity: Ocelotden2"))),
+        ],
+    );
+    for x in &r {
+        let j = answer_json(x);
+        assert_eq!(j["written"], false, "{}", j);
+        assert!(j["queued"].is_string(), "{}", j);
+        assert!(j["note"].as_str().unwrap().contains("only a person removes or renames a private definition"), "{}", j);
+    }
+    assert_eq!(s.read("glossary.yaml"), glossary, "nothing written");
+    assert_eq!(s.read("logic.yaml"), logic);
+    // removing a shown definition is written as before
+    let r = tools(&dir, true, &[("propose_change", json!({ "file": "glossary.yaml", "content": glossary.replace("  - { term: gig, means: Engagement, description: What we call a job. }\n", ""), "reason": "r", "include_private": true }))]);
+    assert_eq!(answer_json(&r[0])["written"], true, "{}", r[0]);
+}
+
+#[test]
 fn n9_the_connect_time_text_names_every_basis_word() {
     let s = Space::new("n9");
     let mut child = bin().args(["mcp", "--no-examples", "--dir"]).arg(s.dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
