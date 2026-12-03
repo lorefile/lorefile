@@ -240,10 +240,27 @@ fn sign_out_file(root: &Path) -> PathBuf {
     root.join(".lorefile").join("sign-out")
 }
 
-/// The value the last Sign out saved, or empty: its last line that isn't a comment, if it is a
-/// value a token could be.
+/// The value the last Sign out saved: its last line that isn't a comment. Empty when there is no
+/// file (nobody signed out yet). A file that is there but can't be read, or holds no value Lorefile
+/// wrote, gives a new value and a warning: every browser signs in again, and a cookie from before
+/// the first Sign out never comes back (0.3.6 review of #23, T6).
 fn read_sign_out(root: &Path) -> String {
-    std::fs::read_to_string(sign_out_file(root)).ok().and_then(|t| t.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string)).filter(|v| token_ok(v).is_ok()).unwrap_or_default()
+    let path = sign_out_file(root);
+    let why = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return String::new(),
+        Err(e) => format!("can't be read ({})", e),
+        Ok(t) => match t.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('#')) {
+            Some(v) if token_ok(v).is_ok() => return v.to_string(),
+            _ => "holds no value Lorefile wrote".to_string(),
+        },
+    };
+    let fresh = new_token().unwrap_or_else(|_| format!("unreadable-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+    let saved = match write_sign_out(root, &fresh) {
+        Ok(()) => String::new(),
+        Err(e) => format!(" It can't be written either ({}), so this happens again at every start until it can.", e),
+    };
+    eprintln!("Warning: {} {}, so the page's cookie now uses a new value and every browser signs in again.{}", path.display(), why, saved);
+    fresh
 }
 
 /// Sign out: a new value for the page's cookie, saved for the next start.
@@ -718,6 +735,14 @@ fn usable_name(body: &Json, req: &Request) -> Option<String> {
     let name = body.get("by").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| header_name(req))?;
     let by = crate::trust::by_words(Some(&name), "page");
     (crate::trust::who_said(&by) != "a person").then_some(by)
+}
+
+/// A name a write records must be a person's or a team's (polish after the 0.3.6 re-check; T4 of
+/// the #23 review): the check `learn_run` gives whose run it was, on every write that says who
+/// (decisions, grades, edits, drafts, People), so "Claude", "admin" or "the user" changes nothing.
+fn agent_name_refusal(body: &Json) -> Option<String> {
+    let typed = crate::trust::who_said(&page_by(body));
+    (typed != "a person" && crate::run::person_ok(&typed).is_err()).then(|| format!("\"{}\" reads as an agent's name or a stand-in, and every change on the page names the person who makes it. Type your own name in Your name and try again (if this is your name, add a family name or an initial); nothing was changed.", typed))
 }
 
 /// A page write with no usable name (decision 6): refused, so every change from the page says who.
@@ -1215,12 +1240,8 @@ fn decide(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, path: &str, 
     }
     let by = page_by(body);
     let name = edit::sentence(&crate::trust::who_said(&by));
-    // a decision names the person who makes it (polish after the 0.3.6 re-check): the page's typed name
-    // gets the check `learn_run` gives whose run it was, so "Claude", "admin" or "the user" decides nothing
-    let typed = crate::trust::who_said(&by);
-    if typed != "a person" && crate::run::person_ok(&typed).is_err() {
-        return json_response_private(400, &json!({ "error": format!("\"{}\" reads as an agent's name or a stand-in, and a decision on the page names the person who makes it. Type your own name in Your name and try again; nothing was decided.", typed), "name_needed": true }));
-    }
+    // a decision names the person who makes it: the request was refused before here when the name
+    // reads as an agent's (`agent_name_refusal`)
     let id = str_field(body, "id").to_string();
     // 1. one decision at a time per space, across processes; held until the log line is written
     let _lock = match edit::SpaceLock::take(&st.dir, edit::DECIDE_LOCK) {
@@ -1969,8 +1990,7 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
     if !matches!(host, "0.0.0.0" | "::" | "[::]") {
         hosts.extend(allowed_host(host).ok());
     }
-    let sign_out = read_sign_out(&reg.root);
-    let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &sign_out)));
+    let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &read_sign_out(&reg.root))));
     let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token, agent: login.agent, page_key, hosts, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     for req in server.incoming_requests() {
@@ -2267,6 +2287,13 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         let _ = req.respond(json_response_private(400, &json!({ "error": SAY_WHO, "name_needed": true })));
         return;
     }
+    // and the name it gives is a person's or a team's, from the page or a script
+    if (method == Method::Post || method == Method::Delete || method == Method::Put) && !reads_by_post(&path, &body) {
+        if let Some(e) = agent_name_refusal(&body) {
+            let _ = req.respond(json_response_private(400, &json!({ "error": e, "name_needed": true })));
+            return;
+        }
+    }
 
     // sign in: the login screen's form (a redirect back), or a script's JSON (a JSON answer)
     if is_login || is_logout {
@@ -2275,7 +2302,13 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         let next = fields.get("next").map(|n| local_path(n)).unwrap_or_else(|| "/".to_string());
         let resp = if is_logout {
             // a browser signed in changes the cookie for everyone (they share one login token), so a copy
-            // stops working; anyone else, another site included, only clears their own
+            // stops working; anyone else only clears their own. A page on another origin (another port on
+            // this machine, a sibling subdomain: the same site, so the cookie goes with it) changes nothing
+            // at all (0.3.6 review of #23, T5)
+            if !origin_matches(&req) {
+                let _ = req.respond(json_response_private(403, &json!({ "error": "Sign out comes from the page itself: this request came from another origin, so nobody was signed out" })));
+                return;
+            }
             let ended = ctx.token.is_some() && page_signed_in(&req, ctx);
             if ended {
                 ctx.sign_out();
@@ -2912,7 +2945,11 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     let large = review::big::large_by_shape(&prop);
                     // a run's claims left out on the screen (`?leave_out=2,3`): the list is what Accept would write
                     let leave_out: Vec<usize> = params.get("leave_out").map(|v| v.split(',').filter_map(|n| n.trim().parse::<usize>().ok()).collect()).unwrap_or_default();
-                    let mut j = if large { Json::Null } else { review::review_leaving(ont, &st.report, &prop, &ctx, &leave_out) };
+                    // signed by the person looking, as Accept signs a run's claims (0.3.6 review of #23, T8): the
+                    // files show the `decided:` Accept would write
+                    let typed = crate::trust::who_said(&page_by(&body));
+                    let signer = (typed != "a person" && crate::run::person_ok(&typed).is_ok()).then(|| edit::sentence(&typed));
+                    let mut j = if large { Json::Null } else { review::review_leaving(ont, &st.report, &prop, &ctx, &leave_out, signer.as_deref()) };
                     if large || j["changes"].as_array().map(|c| c.len() >= review::big::LARGE_CHANGES).unwrap_or(false) {
                         let b = review::big::get(ont, &st.report, &format!("{:?}", st.fp), &prop);
                         j = review::big::summary(&b, &prop, &ctx);
