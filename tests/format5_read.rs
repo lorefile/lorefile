@@ -212,6 +212,20 @@ fn closed_words_are_e042_in_format_5_and_moved_in_format_4() {
     assert!(words.contains("sensitivity `persnal`") && words.contains("restricted"), "{}", words);
 }
 
+/// Amendment M6: a field's `type` stays read as written in format 5, as in 0.3.x (an alias is read as
+/// its word, any other word as text); only an input's value type is a closed list.
+#[test]
+fn a_fields_type_is_read_as_written_in_format_5() {
+    let order = "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: uuid, key: true }\n  total: { type: money }\n  qty: { type: int }\n  note: { type: text }\n";
+    let sp = Space::new("m6", &[("ontology.yaml", "name: shop\nformat: 5\n"), ("types/order.yaml", order)]);
+    let ds = diags(&sp.0);
+    assert!(errors(&ds).is_empty(), "{:?}", ds);
+    assert!(coded(&ds, "E042").is_empty(), "{:?}", ds);
+    // an input's value type is closed, as it was
+    let sp = Space::new("m6-input", &[("ontology.yaml", "name: shop\nformat: 5\n"), ("types/order.yaml", order), ("actions/refund.yaml", "action: refund_order\ndescription: Give money back.\ninputs: { order: Order, amount: money }\n")]);
+    assert!(!errors(&diags(&sp.0)).is_empty(), "an input's value type is a closed list");
+}
+
 #[test]
 fn a_functions_callers_change_no_verdict_in_a_format_4_space() {
     let sp = Space::new(

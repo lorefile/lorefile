@@ -349,10 +349,11 @@ pub const OPS: [&str; 40] = [
     "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_retired", "set_preview", "set_extra",
 ];
 
-/// The ops 0.3.6 added, experimental until the stability promise lists them (format 5 spec,
-/// amendment M8 waits for the owner's answer).
+/// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
+/// set_approval) are stable from 0.4.0 (format 5 spec, amendment M8). An op added in a later 0.4.x
+/// starts here until the promise lists it.
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
-pub const EXPERIMENTAL_OPS: [&str; 3] = ["add_site_page", "add_site_note", "set_approval"];
+pub const EXPERIMENTAL_OPS: [&str; 0] = [];
 
 /// The fields of the ops whose fields aren't checked one by one (`op_fields` has none for them: a
 /// source keeps any setting, a metric and an action take many shapes), listed for the op table.

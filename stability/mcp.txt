@@ -193,13 +193,13 @@ propose_patch op add_relationship.description                    a value
 propose_patch op add_relationship.name                           a value, required
 propose_patch op add_relationship.to                             a value, required
 propose_patch op add_relationship.type                           a value, required
-propose_patch op add_site_note                                   [experimental] an op
-propose_patch op add_site_note.connection                        [experimental] a value, required
-propose_patch op add_site_note.note                              [experimental] a value, required
-propose_patch op add_site_page                                   [experimental] an op
-propose_patch op add_site_page.connection                        [experimental] a value, required
-propose_patch op add_site_page.page                              [experimental] a value, required
-propose_patch op add_site_page.pattern                           [experimental] a value, required
+propose_patch op add_site_note                                   an op
+propose_patch op add_site_note.connection                        a value, required
+propose_patch op add_site_note.note                              a value, required
+propose_patch op add_site_page                                   an op
+propose_patch op add_site_page.connection                        a value, required
+propose_patch op add_site_page.page                              a value, required
+propose_patch op add_site_page.pattern                           a value, required
 propose_patch op add_skip                                        an op
 propose_patch op add_skip.action                                 a value, required
 propose_patch op add_skip.id                                     a value, required
@@ -278,9 +278,9 @@ propose_patch op remove_skip.id                                  a value, requir
 propose_patch op rename_area                                     an op
 propose_patch op rename_area.area                                a value, required
 propose_patch op rename_area.to                                  a value, required
-propose_patch op set_approval                                    [experimental] an op
-propose_patch op set_approval.action                             [experimental] a value, required
-propose_patch op set_approval.requires_approval_from             [experimental] a value, required
+propose_patch op set_approval                                    an op
+propose_patch op set_approval.action                             a value, required
+propose_patch op set_approval.requires_approval_from             a value, required
 propose_patch op set_area_steward                                an op
 propose_patch op set_area_steward.area                           a value, required
 propose_patch op set_area_steward.owner                          a value
@@ -365,8 +365,8 @@ search severity                                                  one of: block, 
 spaces                                                           stable, reads only
 summary                                                          stable, reads only
 summary area                                                     text
-summary max_words                                                [experimental] whole number
-summary task                                                     [experimental] text
+summary max_words                                                whole number
+summary task                                                     text
 tables                                                           experimental, reads only
 validate                                                         stable, reads only
 validate action                                                  text, required
@@ -375,4 +375,4 @@ validate kinds                                                   map of text
 validate metrics                                                 map of any value
 where_is                                                         stable, reads only
 where_is type                                                    text
-where_is url                                                     [experimental] text
+where_is url                                                     text
