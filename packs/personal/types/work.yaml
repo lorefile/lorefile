@@ -1,10 +1,10 @@
-types:
-  - type: Project
+entities:
+  - entity: Project
     description: >
       A piece of work with a start and an end: a client engagement, a side
       project, the house move. Its status says whether invoices may go out
       for it (PER-001).
-    domain: Work
+    area: Work
     properties:
       project_id: { type: string, key: true, description: "Short and lower case: acme-site, home" }
       name:       string
@@ -16,13 +16,13 @@ types:
     owner: "{{owner}}"
     tags: [work, projects]
 
-  - type: Account
+  - entity: Account
     description: >
       A login by name only. Never a password. Which service, the name it
       shows when you are signed in, and what you use it for, so an agent picks
       the right one; when it belongs to one project, that project
       (PER-002). Passwords, tokens and codes stay in your password manager.
-    domain: Work
+    area: Work
     forbidden: [password, passcode, token, secret, cookie, api_key, recovery_code, otp]
     properties:
       account_id: { type: string, key: true, description: "Short and lower case: work-mail, personal-mail" }
@@ -36,11 +36,11 @@ types:
     owner: "{{owner}}"
     tags: [work, accounts]
 
-  - type: Folder
+  - entity: Folder
     description: >
       Where a project's files live, in words, so an agent looks in the right
       place. Lorefile never opens it.
-    domain: Work
+    area: Work
     properties:
       folder_id:  { type: string, key: true, description: "Short and lower case: acme-drive" }
       name:       string
@@ -51,11 +51,11 @@ types:
     owner: "{{owner}}"
     tags: [work, files]
 
-  - type: Routine
+  - entity: Routine
     description: >
       Something that happens on a schedule: the Friday report, the monthly
       invoices. One that needs review is looked at before it runs (PER-004).
-    domain: Work
+    area: Work
     properties:
       routine_id:   { type: string, key: true, description: "Short and lower case: friday-report" }
       name:         string
@@ -67,11 +67,11 @@ types:
     owner: "{{owner}}"
     tags: [work, routines]
 
-  - type: Site
+  - entity: Site
     description: >
       A website you use or post to: its name, its address, and the account
       that signs in to it (PER-003). Lorefile never opens it.
-    domain: Work
+    area: Work
     properties:
       site_id:    { type: string, key: true, description: "Short and lower case: blog, portfolio" }
       name:       string

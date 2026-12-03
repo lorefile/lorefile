@@ -1,4 +1,4 @@
-type: Account
+entity: Account
 description: >
   An ad account (act_<id>). Everything below it is in the account's currency
   and reported in the account's time zone, so two accounts compare only after
@@ -6,7 +6,7 @@ description: >
   campaigns deliver and budgets can be changed. The account attribution setting
   (default 7-day click plus 1-day view since January 2021) is the window Insight
   and Conversion rows use unless a read-out asks for another one.
-domain: Account structure
+area: Account structure
 properties:
   account_id:          { type: string, key: true, description: "Numeric id without the act_ prefix, e.g. 1234567890" }
   id:                  { type: string, description: "act_<account_id>; what most tools take as object_id" }
@@ -24,5 +24,5 @@ source:
   connection: meta_ads
   tool: get_ad_accounts
   params: { user_id: me, limit: 25 }
-owner: measurement@yourcompany.example
+owner: Measurement
 tags: [meta, structure]

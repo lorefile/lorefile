@@ -1,4 +1,4 @@
-type: Post
+entity: Post
 description: A post on the brand's page.
 properties:
   post_id: { type: string, key: true }

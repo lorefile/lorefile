@@ -11,7 +11,7 @@ constraints:
       the new owner's territory; the cross-row uniqueness check is the SQL below.
     sql: >
       select account_id from accounts group by account_id, territory_id having count(distinct owner_rep_id) > 1
-    owner: sales-ops@meridian.example
+    owner: Sales ops
     tags: [territory]
 
   - id: RP-002
@@ -23,7 +23,7 @@ constraints:
       Accounts owned by reps on leave or gone go cold; Sales Ops reassigns them
       the same week. So the check reads `to`, the rep the account moves to:
       moving it away from a rep who left is the point.
-    owner: sales-ops@meridian.example
+    owner: Sales ops
 
   - id: RP-003
     name: Strategic accounts need ramped reps
@@ -31,7 +31,7 @@ constraints:
     rule: account.tier == "strategic" implies rep.ramped == true
     severity: block
     rationale: The top 50 accounts are not where a new rep learns the product.
-    owner: sales-leadership@meridian.example
+    owner: Sales leadership
 
   - id: RP-005
     name: Reassigning to the same rep is a no-op

@@ -10,4 +10,4 @@
 # and a rule that reads it over a link to the parent (a dispute's `rows(dispute, 'Dispute.about')`).
 name: divisor
 version: 0.1.0
-format: 4
+format: 5

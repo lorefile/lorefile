@@ -1,4 +1,4 @@
-type: Return
+entity: Return
 description: >
   A customer sending goods back (the warehouse calls it an RMA). A refund is
   only paid once the return is received and inspected. delivered_on is copied
@@ -18,5 +18,5 @@ source:
   connection: shop_files
   table: returns
   key: return_id
-owner: support@lumen.example
+owner: Support
 tags: [orders]

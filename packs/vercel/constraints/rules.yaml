@@ -8,7 +8,7 @@ constraints:
     rationale: >
       A preview or staging deployment has its own URL and its own environment
       variables, and runs no crons. Its behaviour is not production's.
-    owner: eng@yourcompany.example
+    owner: Engineering
     tags: [deployments]
 
   - id: VC-002
@@ -17,7 +17,7 @@ constraints:
     rule: deployment.state == "READY"
     severity: warn
     rationale: Queued, building, failed, cancelled, blocked and deleted deployments serve nothing; production stays on the previous one.
-    owner: eng@yourcompany.example
+    owner: Engineering
     tags: [deployments]
 
   - id: VC-003
@@ -29,7 +29,7 @@ constraints:
       STAGED means it built but production still serves another deployment;
       ROLLING means traffic is moving to it. Say "deployed and live" only for
       PROMOTED.
-    owner: eng@yourcompany.example
+    owner: Engineering
     tags: [deployments]
 
   # Conditions for counting a charge as a project's usage.
@@ -43,7 +43,7 @@ constraints:
       correct the bill; tax is the government's. None is what a project used.
       They belong in the team's total, never in a project's or a tenant's
       usage cost.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [costs]
 
   - id: VC-011
@@ -52,7 +52,7 @@ constraints:
     rule: charge.project_id != null && charge.project_id != ""
     severity: info
     rationale: Some charges belong to the team, not a project. Report them on their own line; never spread them silently.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [costs]
 
   # Conditions for quoting a tenant's share.
@@ -65,7 +65,7 @@ constraints:
       Requests, function time and active users each split a project's cost
       differently. Until someone who answers for the number agreed which one,
       a tenant's share is one analyst's choice. Record who agreed it.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation]
 
   - id: VC-021
@@ -78,7 +78,7 @@ constraints:
       driver has to come from the app's own logs, analytics or database (or
       an observability query by tenant hostname). A share with no driver
       source is an even split; call it one.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation]
 
   - id: VC-022
@@ -87,7 +87,7 @@ constraints:
     rule: share.driver_month == share.month
     severity: block
     rationale: Split a month's cost by the same month's driver; another month shifts cost between tenants whose use changed.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation, time]
 
   - id: VC-023
@@ -96,7 +96,7 @@ constraints:
     rule: share.driver_total > 0 && share.share_pct >= 0 && share.share_pct <= 1
     severity: block
     rationale: driver_total includes traffic matched to no tenant (bots, health checks, the marketing site); a share outside 0 to 1 is an error in the working.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation]
 
   - id: VC-024
@@ -105,7 +105,7 @@ constraints:
     rule: share.service_name != "Builds"
     severity: info
     rationale: A build of a multi-tenant app is the same for every tenant and scales with deploys, not with any tenant's use. It is overhead; splitting it by traffic charges busy tenants for engineering.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation]
 
   - id: VC-025
@@ -114,5 +114,5 @@ constraints:
     rule: share.driver != "even_split"
     severity: info
     rationale: Dividing by the number of tenants is a policy, not a measurement. Quote it as one.
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [allocation]

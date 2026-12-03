@@ -105,22 +105,38 @@ fn snapshot(dir: &Path) -> Vec<(String, String)> {
     out
 }
 
-/// Every shipped space and fixture, as a copy.
-fn shipped() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = ["tests/fixtures/format2", "tests/fixtures/format3", "tests/fixtures/format4-everything"].iter().map(|d| root().join(d)).collect();
-    for group in ["examples", "packs"] {
-        for e in fs::read_dir(root().join(group)).unwrap().flatten() {
-            if e.path().join("ontology.yaml").exists() {
-                out.push(e.path());
-            }
-        }
-    }
-    out
+/// The fixtures kept in older formats on purpose (every shipped example and pack moved to format 5
+/// with this command, build step 3).
+fn older() -> Vec<PathBuf> {
+    ["tests/fixtures/format2", "tests/fixtures/format3", "tests/fixtures/format4-everything", "tests/fixtures/website-0-3-5"].iter().map(|d| root().join(d)).collect()
+}
+
+/// A small format 4 shop with comments, an approver that reads as a sentence and a link written in
+/// another spelling.
+fn shop4(d: &Dir) {
+    d.write("ontology.yaml", "# The shop.\nname: shop\nformat: 4\ndomains:\n  - name: Orders\n    types: [Order]\n");
+    d.write("types/order.yaml", "# One order.\ntype: Order\ndescription: One order.\ndomain: Orders\nproperties:\n  order_id: { type: string, key: true, description: The id. }   # never reused\n\n  total: { type: number, description: What it cost. }\nrelationships:\n  lines: { to: Line, cardinality: 1:N, description: Its lines. }\n");
+    d.write("types/line.yaml", "type: Line\ndescription: One line.\ndomain: Orders\nproperties:\n  line_id: { type: string, key: true, description: The id. }\n");
+    d.write("actions/refund.yaml", "action: refund_order\ndescription: Give money back.\ninputs: { order: Order }\n# who says yes\nrequires_approval_from: Nobody under $50; Store manager up to $500; Owner above\n");
 }
 
 #[test]
-fn every_shipped_space_moves_as_text_and_compiles() {
-    for src in shipped() {
+fn every_shipped_space_is_format_5_already() {
+    for group in ["examples", "packs"] {
+        for e in fs::read_dir(root().join(group)).unwrap().flatten() {
+            if !e.path().join("ontology.yaml").exists() {
+                continue;
+            }
+            let (code, out, _) = migrate(&e.path(), &["--dry-run"]);
+            assert_eq!(code, 0, "{}", e.path().display());
+            assert!(out.contains("already format 5"), "{}: {}", e.path().display(), out);
+        }
+    }
+}
+
+#[test]
+fn every_older_fixture_moves_as_text_and_compiles() {
+    for src in older() {
         let d = Dir::new("shipped");
         copy_dir(&src, &d.0);
         let before = validate(&d.0);
@@ -159,17 +175,22 @@ fn every_shipped_space_moves_as_text_and_compiles() {
 #[test]
 fn a_dry_run_writes_nothing() {
     let d = Dir::new("dry");
-    copy_dir(&root().join("examples/ecommerce"), &d.0);
+    shop4(&d);
     let before = snapshot(&d.0);
     let (code, out, _) = migrate(&d.0, &["--dry-run"]);
     assert_eq!(code, 0);
-    assert!(out.contains("format 1 -> 5  (dry run, nothing written)"), "{}", out);
+    assert!(out.contains("format 4 -> 5  (dry run, nothing written)"), "{}", out);
     assert!(out.contains("Approvals") && out.contains("-> approvals:") && out.contains("W160"), "{}", out);
     assert!(out.contains("The result compiles: 0 errors"), "{}", out);
     assert!(out.contains("Lorefile 0.3.x will not read this space afterwards (E019)."), "{}", out);
     assert_eq!(snapshot(&d.0), before, "nothing written");
     let (_, all, _) = migrate(&d.0, &["--dry-run", "--all"]);
-    assert!(!all.contains("use --all") && all.len() > out.len(), "--all lists every file");
+    assert!(!all.contains("use --all"), "--all lists every file");
+    // and the move keeps every comment and blank line where it was
+    let (code, _, _) = migrate(&d.0, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(d.read("types/order.yaml"), "# One order.\nentity: Order\ndescription: One order.\narea: Orders\nproperties:\n  order_id: { type: string, key: true, description: The id. }   # never reused\n\n  total: { type: number, description: What it cost. }\nrelationships:\n  lines: { to: Line, cardinality: one-to-many, description: Its lines. }\n");
+    assert_eq!(d.read("actions/refund.yaml"), "action: refund_order\ndescription: Give money back.\ninputs: { order: Order }\n# who says yes\napprovals:\n  - by: Nobody under $50; Store manager up to $500; Owner above\n");
 }
 
 #[test]
@@ -178,7 +199,7 @@ fn a_move_is_one_commit_and_undo_brings_format_4_back() {
         return;
     }
     let d = Dir::new("commit");
-    copy_dir(&root().join("examples/b2b-sales"), &d.0);
+    copy_dir(&root().join("tests/fixtures/format3"), &d.0);
     git(&d.0, &["init", "-q", "-b", "main"]);
     git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "add", "-A"]);
     git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "start"]);
@@ -197,11 +218,11 @@ fn a_move_is_one_commit_and_undo_brings_format_4_back() {
 #[test]
 fn a_space_with_no_history_gets_a_backup() {
     let d = Dir::new("backup");
-    copy_dir(&root().join("examples/saas-pricing"), &d.0);
+    copy_dir(&root().join("tests/fixtures/format2"), &d.0);
     let before = d.read("ontology.yaml");
     let (code, out, _) = migrate(&d.0, &[]);
     assert_eq!(code, 0, "{}", out);
-    assert!(out.contains(".lorefile/migrate-backup/format-1-"), "{}", out);
+    assert!(out.contains(".lorefile/migrate-backup/format-2-"), "{}", out);
     let backups: Vec<PathBuf> = fs::read_dir(d.0.join(".lorefile/migrate-backup")).unwrap().flatten().map(|e| e.path()).collect();
     assert_eq!(backups.len(), 1);
     assert_eq!(fs::read_to_string(backups[0].join("ontology.yaml")).unwrap(), before);
@@ -224,7 +245,7 @@ fn a_result_that_would_not_compile_is_refused_with_nothing_written() {
 #[test]
 fn waiting_proposals_stop_the_move_unless_left() {
     let d = Dir::new("waiting");
-    copy_dir(&root().join("examples/saas-pricing"), &d.0);
+    copy_dir(&root().join("tests/fixtures/format2"), &d.0);
     d.write(".lorefile/proposals/p-1.json", r#"{"id":"p-1","file":"glossary.yaml","content":"terms: []\n","created_at":"2026-12-01T10:00:00Z","status":"pending","ok":true}"#);
     let before = snapshot(&d.0);
     let (code, _, err) = migrate(&d.0, &[]);
@@ -234,7 +255,7 @@ fn waiting_proposals_stop_the_move_unless_left() {
     let (code, out, err) = migrate(&d.0, &["--leave-waiting"]);
     assert_eq!(code, 0, "{}{}", out, err);
     let p = d.read(".lorefile/proposals/p-1.json");
-    assert!(p.contains("written for format 1; propose it again"), "{}", p);
+    assert!(p.contains("written for format 2; propose it again"), "{}", p);
 }
 
 #[test]

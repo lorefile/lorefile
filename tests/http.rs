@@ -243,7 +243,7 @@ fn history_starts_with_the_space_and_undo_and_share_round_trip() {
     // an agent's batch accepted from the inbox: one commit, the agent the author, the person the committer
     let glossary = fs::read_to_string(space.join("glossary.yaml")).unwrap();
     let with_patron = format!("{}  - term: patron\n    means: Customer\n", glossary);
-    let widget = "type: Widget\ndescription: A thing we sell.\nproperties:\n  widget_id: { type: string, key: true }\n";
+    let widget = "entity: Widget\ndescription: A thing we sell.\nproperties:\n  widget_id: { type: string, key: true }\n";
     let pdir = space.join(".lorefile/proposals");
     fs::create_dir_all(&pdir).unwrap();
     let proposal = serde_json::json!({ "id": "p-agent", "file": "glossary.yaml", "content": with_patron, "before": glossary, "reason": "The team says patron.", "via": "agent via MCP", "created_at": "2026-11-26T00:00:00Z", "status": "pending", "ok": true, "kind": "batch", "name": "2 files",

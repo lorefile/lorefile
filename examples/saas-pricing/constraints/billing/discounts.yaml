@@ -5,7 +5,7 @@ constraints:
     rule: discount.percent_off <= 30.0
     severity: warn
     rationale: Deal Desk may approve up to 30%; anything deeper is a CFO decision under the pricing policy.
-    owner: finance@northstar.example
+    owner: Finance
     tags: [approvals]
 
   - id: DS-002
@@ -14,7 +14,7 @@ constraints:
     rule: discount.stackable == true || subscription.discount_pct == 0.0
     severity: block
     rationale: Most discounts are exclusive; a second one replaces the first, it does not add.
-    owner: finance@northstar.example
+    owner: Finance
 
   - id: DS-003
     name: Combined discount capped at 50%
@@ -22,7 +22,7 @@ constraints:
     rule: subscription.discount_pct + discount.percent_off <= 50.0
     severity: block
     rationale: Below half of list we lose money on support alone; this is the hard floor in the pricing policy.
-    owner: finance@northstar.example
+    owner: Finance
     tags: [margin]
 
   - id: DS-004
@@ -31,7 +31,7 @@ constraints:
     rule: discount.status == "active"
     severity: block
     rationale: Expired codes are not honoured; Marketing issues a new code if the campaign is extended.
-    owner: marketing@northstar.example
+    owner: Marketing
 
   - id: DS-005
     name: Discount must match the billing period
@@ -39,4 +39,4 @@ constraints:
     rule: discount.applies_to_period == "any" || discount.applies_to_period == subscription.billing_period
     severity: block
     rationale: Annual-only discounts are the incentive to prepay; applying them to monthly billing defeats the point.
-    owner: pricing@northstar.example
+    owner: Pricing

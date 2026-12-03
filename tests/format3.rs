@@ -127,8 +127,9 @@ fn a_format_3_space_loads_clean_and_says_where_each_field_came_from() {
     let dir = fixture();
     let v = cli(&dir, &["validate"]);
     assert_eq!(v["ok"], true, "{}", v);
-    assert!(v["diagnostics"].as_array().unwrap().is_empty(), "no warnings either (kinds on two axes are quiet): {}", v["diagnostics"]);
-    assert!(diags(&dir, &["--layout"]).is_empty(), "the fixture keeps the layout convention");
+    // the fixture stays format 3 on purpose: read in memory, W157 its only warning
+    assert!(v["diagnostics"].as_array().unwrap().iter().all(|d| d["code"] == "W157"), "no other warning (kinds on two axes are quiet): {}", v["diagnostics"]);
+    assert!(diags(&dir, &["--layout"]).iter().all(|d| d["code"] == "W157"), "the fixture keeps the layout convention");
     let task = cli(&dir, &["describe", "TurnaroundTask"]);
     let fields: Vec<(String, String)> = task["properties"].as_array().unwrap().iter().map(|p| (p["name"].as_str().unwrap().to_string(), p["field_set"].as_str().unwrap_or("").to_string())).collect();
     for (f, set) in [("task_id", ""), ("recorded_by", "audit"), ("start_scheduled_at", "planned_actual"), ("end_actual_at", "planned_actual")] {
@@ -174,7 +175,7 @@ fn validate_on_sample_rows_says_so() {
     let sp = Space::new("checks", &[]);
     synth::copy_dir(&fixture(), &sp.0);
     sp.write("constraints/baggage/weight.yaml", "constraints:\n  - { id: BAG-002, name: Not too heavy to lift, applies_to: Bag, rule: weight_kg <= 32, severity: block, rationale: Hand handling limit. }\n");
-    sp.write("actions/hold_bag.yaml", "action: hold_bag\ndescription: Hold a bag back from loading.\ninputs:\n  bag: Bag\nchecks: [BAG-001, BAG-002]\nrequires_approval_from: Baggage control\n");
+    sp.write("actions/hold_bag.yaml", "action: hold_bag\ndescription: Hold a bag back from loading.\ninputs:\n  bag: Bag\nchecks: [BAG-001, BAG-002]\napprovals: [{ by: Baggage control }]\n");
     let port = 7921;
     let _srv = serve(&sp.0, port);
     let ok = http(port, "POST", "/api/check", &json!({ "action": "hold_bag", "inputs": { "bag": "BG-1" } }).to_string());
@@ -218,16 +219,16 @@ fn the_plane_and_the_lists_know_sub_areas() {
 #[test]
 fn area_ops_take_a_path_and_bring_in_format_3() {
     let sp = Space::new("ops", &[
-        ("ontology.yaml", "# areas\nname: port\nversion: 0.1.0\ndomains:\n  - name: Airside\n    description: Behind the fence.\n    types: [Stand]\n"),
-        ("types/stand.yaml", "type: Stand\ndescription: Where aircraft park.\nproperties:\n  stand_code: { type: string, key: true, description: The code. }\n"),
-        ("types/gate.yaml", "type: Gate\ndomain: Airside\ndescription: A door to the aircraft.\nproperties:\n  gate_code: { type: string, key: true, description: The code. }\n"),
+        ("ontology.yaml", "# areas\nname: port\nversion: 0.1.0\nformat: 5\nareas:\n  - name: Airside\n    description: Behind the fence.\n    entities: [Stand]\n"),
+        ("types/stand.yaml", "entity: Stand\ndescription: Where aircraft park.\nproperties:\n  stand_code: { type: string, key: true, description: The code. }\n"),
+        ("types/gate.yaml", "entity: Gate\narea: Airside\ndescription: A door to the aircraft.\nproperties:\n  gate_code: { type: string, key: true, description: The code. }\n"),
     ]);
     let port = 7923;
     let _srv = serve(&sp.0, port);
     let r = patch(port, json!({ "op": "add_area", "name": "Airside / Stands", "description": "Where aircraft park." }));
     assert_eq!(r["written"], true, "{}", r);
     let m = sp.read("ontology.yaml");
-    assert!(m.contains("format: 3"), "a sub-area is format 3:\n{}", m);
+    assert!(m.contains("format: 5"), "a sub-area is format 3:\n{}", m);
     assert!(m.contains("    areas:\n      - name: Stands\n        description: Where aircraft park.\n"), "{}", m);
     assert!(patch(port, json!({ "op": "add_area", "name": "A / B / C" })).to_string().contains("two levels at most"));
     assert!(patch(port, json!({ "op": "add_area", "name": "Airside / stands" })).to_string().contains("already has a sub-area"));
@@ -236,16 +237,16 @@ fn area_ops_take_a_path_and_bring_in_format_3() {
     // move into a sub-area: off the list, onto the entity's own `domain:`
     let r = patch(port, json!({ "op": "move_to_area", "type": "Stand", "area": "Airside / Stands" }));
     assert_eq!(r["written"], true, "{}", r);
-    assert!(sp.read("types/stand.yaml").contains("domain: Airside / Stands"), "{}", sp.read("types/stand.yaml"));
-    assert!(!sp.read("ontology.yaml").contains("types: [Stand]"), "{}", sp.read("ontology.yaml"));
+    assert!(sp.read("types/stand.yaml").contains("area: Airside / Stands"), "{}", sp.read("types/stand.yaml"));
+    assert!(!sp.read("ontology.yaml").contains("entities: [Stand]"), "{}", sp.read("ontology.yaml"));
     assert_eq!(patch(port, json!({ "op": "move_to_area", "type": "Gate", "area": "terminal / gates" }))["written"], true, "paths ignore capitals");
-    assert!(sp.read("types/gate.yaml").contains("domain: Terminal / Gates"));
+    assert!(sp.read("types/gate.yaml").contains("area: Terminal / Gates"));
     // rename a sub-area, then its area: every `domain:` that says them follows
     assert_eq!(patch(port, json!({ "op": "rename_area", "area": "Airside / Stands", "to": "Aprons" }))["written"], true);
-    assert!(sp.read("types/stand.yaml").contains("domain: Airside / Aprons"), "{}", sp.read("types/stand.yaml"));
+    assert!(sp.read("types/stand.yaml").contains("area: Airside / Aprons"), "{}", sp.read("types/stand.yaml"));
     assert!(patch(port, json!({ "op": "rename_area", "area": "Airside / Aprons", "to": "Terminal / Aprons" })).to_string().contains("stays in its area"));
     assert_eq!(patch(port, json!({ "op": "rename_area", "area": "Airside", "to": "Airfield" }))["written"], true);
-    assert!(sp.read("types/stand.yaml").contains("domain: Airfield / Aprons"), "{}", sp.read("types/stand.yaml"));
+    assert!(sp.read("types/stand.yaml").contains("area: Airfield / Aprons"), "{}", sp.read("types/stand.yaml"));
     assert_eq!(get(port, "/api/describe?name=Stand")["domain"], "Airfield / Aprons");
     // describe, order and delete a sub-area
     assert_eq!(patch(port, json!({ "op": "add_area", "name": "Airfield / Runways" }))["written"], true);
@@ -263,15 +264,15 @@ fn area_ops_take_a_path_and_bring_in_format_3() {
 #[test]
 fn field_sets_are_made_and_included_by_ops() {
     let sp = Space::new("sets", &[
-        ("ontology.yaml", "name: port\nversion: 0.1.0\nformat: 2\n"),
-        ("types/task.yaml", "type: Task\ndescription: A task.\nproperties:\n  task_id: { type: string, key: true, description: The id. }\n"),
+        ("ontology.yaml", "name: port\nversion: 0.1.0\nformat: 5\n"),
+        ("types/task.yaml", "entity: Task\ndescription: A task.\nproperties:\n  task_id: { type: string, key: true, description: The id. }\n"),
     ]);
     let port = 7924;
     let _srv = serve(&sp.0, port);
     let r = patch(port, json!({ "op": "add_field_set", "name": "planned_actual", "description": "A moment planned and done.", "properties": { "scheduled_at": { "type": "datetime", "description": "Planned" }, "actual_at": { "type": "datetime", "description": "Done" } } }));
     assert_eq!(r["written"], true, "{}", r);
     assert!(sp.read("fields/planned_actual.yaml").contains("field_set: planned_actual"));
-    assert!(sp.read("ontology.yaml").contains("format: 3"), "a field set is format 3");
+    assert!(sp.read("ontology.yaml").contains("format: 5"), "a field set is format 3");
     assert!(patch(port, json!({ "op": "add_field_set", "name": "keys", "properties": { "k": { "type": "string", "key": true } } })).to_string().contains("can't be the key"));
     assert_eq!(patch(port, json!({ "op": "include_field_set", "type": "Task", "set": "planned_actual", "prefix": "start" }))["written"], true);
     assert_eq!(patch(port, json!({ "op": "include_field_set", "type": "Task", "set": "planned_actual", "prefix": "end" }))["written"], true);
@@ -288,14 +289,14 @@ fn field_sets_are_made_and_included_by_ops() {
 #[test]
 fn field_set_and_area_mistakes_are_refused_in_words() {
     let sp = Space::new("bad", &[
-        ("ontology.yaml", "name: bad\nversion: 0.1.0\nformat: 3\ndomains:\n  - name: Ops\n    areas:\n      - name: Desk\n      - name: desk\n      - name: A / B\n"),
+        ("ontology.yaml", "name: bad\nversion: 0.1.0\nformat: 5\nareas:\n  - name: Ops\n    areas:\n      - name: Desk\n      - name: desk\n      - name: A / B\n"),
         ("fields/audit.yaml", "field_set: audit\ndescription: Who.\nproperties:\n  recorded_by: { type: string, description: Who. }\n  audit_id: { type: string, key: true, description: No. }\n"),
         ("fields/who.yaml", "field_set: who\ndescription: Who, again.\nproperties:\n  recorded_by: { type: string, description: Who. }\n"),
         ("fields/task.yaml", "field_set: task\ndescription: Named like an entity.\nproperties:\n  x: string\n"),
-        ("types/task.yaml", "type: Task\ndomain: Ops / Desk / Left\ndescription: A task.\nincludes: [audit, who, nope]\nproperties:\n  task_id: { type: string, key: true, description: The id. }\n"),
-        ("types/parent.yaml", "type: Parent\ndomain: Ops / Desk\ndescription: A parent.\nincludes: [audit]\nproperties:\n  parent_id: { type: string, key: true, description: The id. }\n  kind: { type: string, description: k. }\n"),
-        ("types/child.yaml", "type: Child\ndescription: A child.\nextends: Parent\nwhere: { kind: c }\nincludes: [who]\n"),
-        ("types/narrow.yaml", "type: Narrow\ndomain: Ops / Seat\ndescription: Changes a set's type.\nincludes: [who]\nproperties:\n  narrow_id: { type: string, key: true, description: The id. }\n  recorded_by: { type: integer, description: No. }\n"),
+        ("types/task.yaml", "entity: Task\narea: Ops / Desk / Left\ndescription: A task.\nincludes: [audit, who, nope]\nproperties:\n  task_id: { type: string, key: true, description: The id. }\n"),
+        ("types/parent.yaml", "entity: Parent\narea: Ops / Desk\ndescription: A parent.\nincludes: [audit]\nproperties:\n  parent_id: { type: string, key: true, description: The id. }\n  kind: { type: string, description: k. }\n"),
+        ("types/child.yaml", "entity: Child\ndescription: A child.\nextends: Parent\nwhere: { kind: c }\nincludes: [who]\n"),
+        ("types/narrow.yaml", "entity: Narrow\narea: Ops / Seat\ndescription: Changes a set's type.\nincludes: [who]\nproperties:\n  narrow_id: { type: string, key: true, description: The id. }\n  recorded_by: { type: integer, description: No. }\n"),
     ]);
     let ds = diags(&sp.0, &[]);
     assert!(has(&ds, "E025", "Ops has the sub-area desk twice"), "{:?}", ds);
@@ -313,11 +314,11 @@ fn field_set_and_area_mistakes_are_refused_in_words() {
 #[test]
 fn kinds_on_two_axes_are_quiet_and_on_one_axis_still_warn() {
     let sp = Space::new("axes", &[
-        ("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 2\n"),
-        ("types/bag.yaml", "type: Bag\ndescription: A bag.\nproperties:\n  bag_id: { type: string, key: true, description: The id. }\n  origin_type: { type: enum, values: [local, transfer, rush], description: Where from. }\n  gauge: { type: enum, values: [standard, out_of_gauge], description: Size. }\n"),
-        ("types/transfer_bag.yaml", "type: TransferBag\ndescription: Connects.\nextends: Bag\nwhere: { origin_type: transfer }\n"),
-        ("types/oog_bag.yaml", "type: OutOfGaugeBag\ndescription: Too big.\nextends: Bag\nwhere: { gauge: out_of_gauge }\n"),
-        ("types/odd_bag.yaml", "type: OddBag\ndescription: Transfer or rush.\nextends: Bag\nwhere: { origin_type: [transfer, rush] }\n"),
+        ("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 5\n"),
+        ("types/bag.yaml", "entity: Bag\ndescription: A bag.\nproperties:\n  bag_id: { type: string, key: true, description: The id. }\n  origin_type: { type: enum, values: [local, transfer, rush], description: Where from. }\n  gauge: { type: enum, values: [standard, out_of_gauge], description: Size. }\n"),
+        ("types/transfer_bag.yaml", "entity: TransferBag\ndescription: Connects.\nextends: Bag\nwhere: { origin_type: transfer }\n"),
+        ("types/oog_bag.yaml", "entity: OutOfGaugeBag\ndescription: Too big.\nextends: Bag\nwhere: { gauge: out_of_gauge }\n"),
+        ("types/odd_bag.yaml", "entity: OddBag\ndescription: Transfer or rush.\nextends: Bag\nwhere: { origin_type: [transfer, rush] }\n"),
     ]);
     let ds = diags(&sp.0, &[]);
     let w116: Vec<&Json> = ds.iter().filter(|d| d["code"] == "W116").collect();
@@ -329,13 +330,13 @@ fn kinds_on_two_axes_are_quiet_and_on_one_axis_still_warn() {
 #[test]
 fn names_that_differ_only_by_case_or_plural_warn() {
     let sp = Space::new("names", &[
-        ("ontology.yaml", "name: names\nversion: 0.1.0\n"),
-        ("types/bag.yaml", "type: Bag\ndescription: A bag.\nproperties:\n  bag_id: { type: string, key: true, description: The id. }\n"),
-        ("types/bags.yaml", "type: Bags\ndescription: Many.\nproperties:\n  bags_id: { type: string, key: true, description: The id. }\n"),
-        ("types/bag_tag.yaml", "type: BagTag\ndescription: A tag.\nproperties:\n  tag_id: { type: string, key: true, description: The id. }\n"),
-        ("types/bag_tag2.yaml", "type: Bag_Tag\ndescription: A tag again.\nproperties:\n  tag2_id: { type: string, key: true, description: The id. }\n"),
-        ("types/status.yaml", "type: Status\ndescription: Not a plural.\nproperties:\n  status_id: { type: string, key: true, description: The id. }\n"),
-        ("types/address.yaml", "type: Address\ndescription: Not a plural either.\nproperties:\n  address_id: { type: string, key: true, description: The id. }\n"),
+        ("ontology.yaml", "name: names\nformat: 5\nversion: 0.1.0\n"),
+        ("types/bag.yaml", "entity: Bag\ndescription: A bag.\nproperties:\n  bag_id: { type: string, key: true, description: The id. }\n"),
+        ("types/bags.yaml", "entity: Bags\ndescription: Many.\nproperties:\n  bags_id: { type: string, key: true, description: The id. }\n"),
+        ("types/bag_tag.yaml", "entity: BagTag\ndescription: A tag.\nproperties:\n  tag_id: { type: string, key: true, description: The id. }\n"),
+        ("types/bag_tag2.yaml", "entity: Bag_Tag\ndescription: A tag again.\nproperties:\n  tag2_id: { type: string, key: true, description: The id. }\n"),
+        ("types/status.yaml", "entity: Status\ndescription: Not a plural.\nproperties:\n  status_id: { type: string, key: true, description: The id. }\n"),
+        ("types/address.yaml", "entity: Address\ndescription: Not a plural either.\nproperties:\n  address_id: { type: string, key: true, description: The id. }\n"),
     ]);
     let ds = diags(&sp.0, &[]);
     assert!(has(&ds, "W122", "entity `Bag` and `Bags` differ only by case, plural or underscore"), "{:?}", ds);
@@ -346,9 +347,9 @@ fn names_that_differ_only_by_case_or_plural_warn() {
 #[test]
 fn an_action_that_checks_a_link_rule_without_making_the_link_warns() {
     let sp = Space::new("linkrule", &[
-        ("ontology.yaml", "name: belts\nversion: 0.1.0\n"),
-        ("types/flight.yaml", "type: Flight\ndescription: A flight.\nproperties:\n  flight_id: { type: string, key: true, description: The id. }\n  bags: { type: integer, description: Bags on it. }\nrelationships:\n  allocates_belt: { to: ReclaimBelt, cardinality: many-to-one, description: Its belt. }\n"),
-        ("types/belt.yaml", "type: ReclaimBelt\ndescription: A belt.\nproperties:\n  belt_id: { type: string, key: true, description: The id. }\n  capacity: { type: integer, description: Bags at once. }\n"),
+        ("ontology.yaml", "name: belts\nformat: 5\nversion: 0.1.0\n"),
+        ("types/flight.yaml", "entity: Flight\ndescription: A flight.\nproperties:\n  flight_id: { type: string, key: true, description: The id. }\n  bags: { type: integer, description: Bags on it. }\nrelationships:\n  allocates_belt: { to: ReclaimBelt, cardinality: many-to-one, description: Its belt. }\n"),
+        ("types/belt.yaml", "entity: ReclaimBelt\ndescription: A belt.\nproperties:\n  belt_id: { type: string, key: true, description: The id. }\n  capacity: { type: integer, description: Bags at once. }\n"),
         ("constraints/belts.yaml", "constraints:\n  - { id: BAG-070, name: Belt big enough, applies_to: allocates_belt, rule: flight.bags <= reclaim_belt.capacity, severity: block, rationale: Overflow. }\n"),
         ("actions/allocate.yaml", "action: allocate_reclaim_belt\ndescription: Give a flight a belt.\ninputs: { flight: Flight, belt: ReclaimBelt }\nchecks: [BAG-070]\n"),
         ("actions/allocate2.yaml", "action: allocate_belt_properly\ndescription: Give a flight a belt, making the link.\ninputs: { flight: Flight, belt: ReclaimBelt }\nchecks: [BAG-070]\neffects:\n  - create: { relationship: allocates_belt, from: flight, to: belt }\n"),
@@ -365,9 +366,9 @@ fn an_action_that_checks_a_link_rule_without_making_the_link_warns() {
 fn the_layout_is_checked_only_when_asked() {
     let rules: String = (1..=51).map(|i| format!("  - {{ id: R-{}, name: r{}, applies_to: Order, rule: \"true\" }}\n", i, i)).collect();
     let sp = Space::new("layout", &[
-        ("ontology.yaml", "name: shop\nversion: 0.1.0\ndomains:\n  - name: Sales\n    types: [Order]\n"),
-        ("types/order.yaml", "type: Order\ndescription: An order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n"),
-        ("types/many.yaml", "types:\n  - type: Line\n    domain: Sales\n    description: A line.\n    properties: { line_id: { type: string, key: true, description: The id. } }\n  - type: Note\n    domain: Sales\n    description: A note.\n    properties: { note_id: { type: string, key: true, description: The id. } }\n"),
+        ("ontology.yaml", "name: shop\nformat: 5\nversion: 0.1.0\nareas:\n  - name: Sales\n    entities: [Order]\n"),
+        ("types/order.yaml", "entity: Order\ndescription: An order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n"),
+        ("types/many.yaml", "entities:\n  - entity: Line\n    area: Sales\n    description: A line.\n    properties: { line_id: { type: string, key: true, description: The id. } }\n  - entity: Note\n    area: Sales\n    description: A note.\n    properties: { note_id: { type: string, key: true, description: The id. } }\n"),
         ("constraints/all.yaml", &format!("constraints:\n{}", rules)),
     ]);
     assert!(!diags(&sp.0, &[]).iter().any(|d| d["code"] == "W124"), "not on by default");
@@ -386,7 +387,7 @@ fn the_airport_shape_in_format_3_compiles_clean() {
     let errors: Vec<&Json> = v["diagnostics"].as_array().unwrap().iter().filter(|d| d["level"] == "error").collect();
     assert!(errors.is_empty(), "{}: {:?}", ap.line(), errors.iter().take(5).collect::<Vec<_>>());
     let m = fs::read_to_string(ap.dir.join("ontology.yaml")).unwrap();
-    assert!(m.contains("format: 3") && m.contains("    areas:\n"), "{}", &m[..m.len().min(600)]);
+    assert!(m.contains("format: 5") && m.contains("    areas:\n"), "{}", &m[..m.len().min(600)]);
     let d = cli(&ap.dir, &["describe", "Bag"]);
     assert_eq!(d["domain"], "Baggage / Bags and tags");
     let s = cli(&ap.dir, &["export", "--ossie"]);
@@ -469,7 +470,7 @@ fn search_rows_list_positions_and_action_checks_come_from_the_server() {
     // B4, B5 and B6 as the server answers them (the page parts are checked in a browser)
     let sp = Space::new("rowsof", &[]);
     synth::copy_dir(&fixture(), &sp.0);
-    sp.write("actions/hold_bag.yaml", "action: hold_bag\ndescription: Hold a bag back from loading.\ninputs:\n  bag: Bag\nchecks: [BAG-001]\nrequires_approval_from: Baggage control\n");
+    sp.write("actions/hold_bag.yaml", "action: hold_bag\ndescription: Hold a bag back from loading.\ninputs:\n  bag: Bag\nchecks: [BAG-001]\napprovals: [{ by: Baggage control }]\n");
     let port = 7927;
     let _srv = serve(&sp.0, port);
     // the jump list's rows: a guardrail's sentence, severity and grade; an entity's area

@@ -857,7 +857,7 @@ fn flow_scalar(s: &str) -> String {
     if plain == s && !s.contains([',', '[', ']', '{', '}', '#']) {
         plain
     } else {
-        serde_json::to_string(s).unwrap_or_else(|_| plain)
+        serde_json::to_string(s).unwrap_or(plain)
     }
 }
 
@@ -1127,24 +1127,24 @@ fn flow_names(names: &[String]) -> String {
 /// none). Everything outside the block, comments included, stays as it was.
 fn with_domains(text: &str, domains: &[Domain]) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let start = lines.iter().position(|l| l.starts_with("domains:"));
+    let start = lines.iter().position(|l| l.starts_with("areas:"));
     let pad = start
         .and_then(|s| lines.iter().skip(s + 1).find(|l| l.trim_start().starts_with("- ")).map(|l| l.len() - l.trim_start().len()))
         .unwrap_or(2);
     let p = " ".repeat(pad);
     let mut block: Vec<String> = Vec::new();
     if domains.is_empty() {
-        block.push("domains: []".into());
+        block.push("areas: []".into());
     } else {
-        block.push("domains:".into());
+        block.push("areas:".into());
         for d in domains {
             block.push(format!("{}- name: {}", p, crate::people::yaml_scalar(&d.name)));
             if !d.description.trim().is_empty() {
                 block.push(format!("{}  description: {}", p, crate::people::yaml_scalar(d.description.trim())));
             }
-            // an area with sub-areas names its entities in their own `domain:`; one without keeps its list
+            // an area with sub-areas names its entities in their own `area:`; one without keeps its list
             if !d.types.is_empty() || d.areas.is_empty() {
-                block.push(format!("{}  types: {}", p, flow_names(&d.types)));
+                block.push(format!("{}  entities: {}", p, flow_names(&d.types)));
             }
             if let Some(c) = &d.color {
                 block.push(format!("{}  color: {}", p, c));
@@ -1178,7 +1178,7 @@ fn with_domains(text: &str, domains: &[Domain]) -> String {
         }
         Some(s) => {
             // the block runs to the next top-level key; trailing comments and blanks belong to what follows
-            let flow = lines[s].trim_end() != "domains:";
+            let flow = lines[s].trim_end() != "areas:";
             let mut end = s + 1;
             if !flow {
                 while end < lines.len() {
@@ -3155,7 +3155,7 @@ mod tests {
 
     #[test]
     fn set_metric_rewrites_only_its_own_metric_and_keeps_every_other_comment() {
-        let (dir, ont) = scratch("setmetric", &[("ontology.yaml", "name: shop\n"), ("sources/shop.yaml", "connection: shop\nkind: bigquery\n"), ("logic/metrics.yaml", TWO_METRICS)]);
+        let (dir, ont) = scratch("setmetric", &[("ontology.yaml", "name: shop\nformat: 5\n"), ("sources/shop.yaml", "connection: shop\nkind: bigquery\n"), ("logic/metrics.yaml", TWO_METRICS)]);
         let p = plan(&ont, &json!({ "op": "set_metric", "metric": "orders", "owner": "Growth team" })).unwrap();
         assert!(p.text.starts_with("# the shop's numbers\nmetrics:\n  # decision: finance lead, 2026-11-20, the order-day thread\n  - metric: revenue\n"), "{}", p.text);
         assert!(p.text.contains("  # decision: growth lead, 2026-11-21, the weekly call\n  - metric: orders\n"), "{}", p.text);
@@ -3204,9 +3204,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lorefile-patch-blank-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("types")).unwrap();
-        std::fs::write(dir.join("ontology.yaml"), "name: blank\n").unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: blank\nformat: 5\n").unwrap();
         std::fs::write(dir.join("glossary.yaml"), "# words\nterms: []\n").unwrap();
-        std::fs::write(dir.join("types/order.yaml"), "type: Order\nproperties: { order_id: { type: string, key: true } }\n").unwrap();
+        std::fs::write(dir.join("types/order.yaml"), "entity: Order\nproperties: { order_id: { type: string, key: true } }\n").unwrap();
         let ont = load_ontology(&dir).unwrap().0;
         let p = plan(&ont, &json!({ "op": "add_term", "term": "checkout", "means": "Order" })).unwrap();
         assert_eq!(p.text, "# words\nterms:\n  - term: checkout\n    means: Order\n", "{}", p.text);
@@ -3224,7 +3224,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lorefile-batch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("types")).unwrap();
-        std::fs::write(dir.join("ontology.yaml"), "name: blank\ndomains:\n  - name: Core\n    types: []\n").unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: blank\nformat: 5\nareas:\n  - name: Core\n    entities: []\n").unwrap();
         std::fs::write(dir.join("glossary.yaml"), "terms: []\n").unwrap();
         let ont = load_ontology(&dir).unwrap().0;
         let ops = vec![
@@ -3238,7 +3238,7 @@ mod tests {
         let files: Vec<&str> = plan.files.iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(files, vec!["sources/shop.yaml", "types/order.yaml", "logic/metrics.yaml", "glossary.yaml"], "{:?}", files);
         let order = &plan.files[1].1;
-        assert!(order.contains("type: Order") && order.contains("connection: shop") && order.contains("table: orders"), "the binding landed on the new entity:\n{}", order);
+        assert!(order.contains("entity: Order") && order.contains("connection: shop") && order.contains("table: orders"), "the binding landed on the new entity:\n{}", order);
         assert_eq!(plan.summaries.len(), 5);
         // the whole batch compiles clean together
         let ov: Overrides = plan.files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
@@ -3327,8 +3327,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("types")).unwrap();
         std::fs::create_dir_all(dir.join("logic")).unwrap();
         std::fs::create_dir_all(dir.join("constraints")).unwrap();
-        std::fs::write(dir.join("ontology.yaml"), "name: shop\n").unwrap();
-        std::fs::write(dir.join("types/order.yaml"), "# orders\ntype: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n").unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+        std::fs::write(dir.join("types/order.yaml"), "# orders\nentity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n").unwrap();
         std::fs::write(dir.join("logic/metrics.yaml"), "metrics:\n  - metric: revenue # the one number\n    description: Money in.\n    sql: select 1\n    owner: vinay  # set in the trial\n  - metric: refunds\n    description: Money back.\n    sql: select 2\n  - { metric: orders, description: Orders., sql: select 3 }\n").unwrap();
         std::fs::write(dir.join("constraints/order.yaml"), "constraints:\n  - id: OR-001\n    name: No negative totals\n    applies_to: Order\n    rule: |\n      true\n    severity: warn\n").unwrap();
         let ont = load_ontology(&dir).unwrap().0;
@@ -3398,7 +3398,7 @@ mod tests {
         assert!(e.contains("record_check needs `note`, not `comment`"), "{}", e);
         // the spellings that always worked still do
         let a = plan(&ont, &json!({ "op": "add_action", "name": "flag_order", "description": "Flag an order.", "approval": "Ops lead" })).unwrap();
-        assert!(a.text.contains("action: flag_order") && a.text.contains("requires_approval_from: Ops lead"), "{}", a.text);
+        assert!(a.text.contains("action: flag_order") && a.text.contains("approvals:") && a.text.contains("by: Ops lead"), "{}", a.text);
         let e = plan(&ont, &json!({ "op": "add_action", "description": "Flag an order." })).err().unwrap();
         assert!(e.contains("add_action needs `action`") && e.contains("`action` (or `name`)"), "{}", e);
         let w = plan_many(&ont, &[json!({ "op": "add_area", "name": "Money" }), json!({ "op": "describe_area", "area": "Money", "description": "Where money moves." })]).unwrap();

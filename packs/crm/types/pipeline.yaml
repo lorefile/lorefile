@@ -1,5 +1,5 @@
-types:
-  - type: CrmDeal
+entities:
+  - entity: CrmDeal
     description: >
       A sales opportunity as the CRM holds it now: one pipeline, one stage, an
       amount, an expected close date. Everything on it is current state. The
@@ -10,7 +10,7 @@ types:
       is booked, not billed: the invoice and the money are in the billing
       system. Deals are often created twice (by a form and by a rep), and
       test deals are common; both inflate pipeline.
-    domain: Pipeline
+    area: Pipeline
     properties:
       deal_id:               { type: string, key: true, description: "The CRM's own id" }
       name:                  string
@@ -38,10 +38,10 @@ types:
       connection: crm
       tool: search_deals
       params: { properties: [name, pipeline, stage, amount, currency, close_date, closed_at, is_closed, is_won, owner_id], limit: 100 }
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [crm, pipeline]
 
-  - type: CrmPipelineStage
+  - entity: CrmPipelineStage
     description: >
       One stage of one pipeline, in order, with whether it is closed and won.
       Reference data: each CRM and each business has its own list, so the rows
@@ -49,7 +49,7 @@ types:
       pipeline settings). probability is the CRM's default for weighting open
       pipeline, set by someone once and rarely revisited; it is not a measured
       win rate.
-    domain: Pipeline
+    area: Pipeline
     properties:
       stage_id:      { type: string, key: true, description: "The id deals carry in `stage`" }
       pipeline:      string
@@ -65,10 +65,10 @@ types:
       - { stage_id: negotiation, pipeline: default, label: "Negotiation", display_order: 4, probability: 0.7,  is_closed: false, is_won: false }
       - { stage_id: closed_won,  pipeline: default, label: "Closed won",  display_order: 5, probability: 1.0,  is_closed: true,  is_won: true }
       - { stage_id: closed_lost, pipeline: default, label: "Closed lost", display_order: 6, probability: 0.0,  is_closed: true,  is_won: false }
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [crm, pipeline, reference, example]
 
-  - type: CrmStageChange
+  - entity: CrmStageChange
     description: >
       One move of one deal from a stage to another: the history the deal itself
       does not keep. CRMs record it in different ways (a property history, a
@@ -79,7 +79,7 @@ types:
       current stages cannot give them. The same shape is the change an agent
       describes before moving a deal (made by the agent, with the target
       stage), since an action's inputs are rows, not values.
-    domain: Pipeline
+    area: Pipeline
     properties:
       change_id:   { type: string, key: true, description: "The CRM's history id, or made by the agent: deal_id|to_stage|time" }
       deal_id:     string
@@ -96,5 +96,5 @@ types:
       connection: crm
       tool: get_deal_history
       params: { deal_id: "<CrmDeal.deal_id>", property: stage }
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [crm, pipeline, history]

@@ -1,5 +1,5 @@
-types:
-  - type: Shop
+entities:
+  - entity: Shop
     description: >
       The store itself: one Shopify account, one myshopify domain. currency is the
       shop currency, the one every report and every total_price is in, even when a
@@ -7,7 +7,7 @@ types:
       day an order belongs to. taxes_included says whether product prices already
       contain tax, which changes what "revenue" means by country. plan_name tells
       you which features (multi-currency, markets, B2B) can exist.
-    domain: Store
+    area: Store
     properties:
       shop_id:                        { type: string, key: true }
       name:                           string
@@ -26,10 +26,10 @@ types:
       tool: get_shop
       params:
         graphql: "{ shop { id name myshopifyDomain primaryDomain { host } currencyCode ianaTimezone billingAddress { countryCodeV2 } plan { displayName } taxesIncluded enabledPresentmentCurrencies } }"
-    owner: ecommerce@yourcompany.example
+    owner: E-commerce
     tags: [shopify, store]
 
-  - type: Product
+  - entity: Product
     description: >
       A catalogue entry with one or more variants. product_type, vendor and tags
       are free text set by the merchant and are the only category system Shopify
@@ -37,7 +37,7 @@ types:
       Products change over time: a LineItem snapshots the title and price at order
       time, and product_exists false on a line item means the product was deleted.
       status draft or archived means not sellable.
-    domain: Store
+    area: Store
     properties:
       product_id:   { type: string, key: true, description: "Numeric id; GraphQL gid://shopify/Product/<id>" }
       title:        string
@@ -57,17 +57,17 @@ types:
       params:
         limit: 50
         graphql: "{ products(first: 50) { nodes { id title handle productType vendor status tags publishedAt createdAt updatedAt } } }"
-    owner: ecommerce@yourcompany.example
+    owner: E-commerce
     tags: [shopify, catalogue]
 
-  - type: Variant
+  - entity: Variant
     description: >
       The sellable unit: size, colour, pack. variant_id is the stable key; sku is
       the merchant's label and is not guaranteed unique. price is today's price,
       not what any order paid (that is LineItem.price). compare_at_price is the
       struck-through "was" price. inventory_quantity sums all locations;
       inventory_policy continue means it can oversell.
-    domain: Store
+    area: Store
     properties:
       variant_id:           { type: string, key: true }
       product_id:           string
@@ -91,5 +91,5 @@ types:
       params:
         product_id: "<Product.product_id>"
         graphql: "{ product(id: \"gid://shopify/Product/<Product.product_id>\") { variants(first: 100) { nodes { id sku title price compareAtPrice inventoryQuantity inventoryPolicy inventoryItem { id tracked } barcode position } } } }"
-    owner: ecommerce@yourcompany.example
+    owner: E-commerce
     tags: [shopify, catalogue]

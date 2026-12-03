@@ -5,7 +5,7 @@ constraints:
     rule: order.discount_pct + promotion.percent_off <= 40.0
     severity: block
     rationale: Finance margin floor FM-3; combined discounts above 40% sell below cost on most categories.
-    owner: finance@lumen.example
+    owner: Finance
     tags: [margin]
 
   - id: PR-002
@@ -14,7 +14,7 @@ constraints:
     rule: promotion.status == "active"
     severity: block
     rationale: Draft, paused and expired codes are not honoured, even if the customer has a screenshot.
-    owner: marketing@lumen.example
+    owner: Marketing
 
   - id: PR-003
     name: Promotion valid on the order date
@@ -22,7 +22,7 @@ constraints:
     rule: promotion.starts_on <= order.placed_on && order.placed_on <= promotion.ends_on
     severity: block
     rationale: Codes apply to orders placed inside their window; backdating is a Finance exception.
-    owner: marketing@lumen.example
+    owner: Marketing
 
   - id: PR-005
     name: First-order codes only on first orders
@@ -30,7 +30,7 @@ constraints:
     rule: promotion.first_order_only == true implies order.is_first_order == true
     severity: block
     rationale: Acquisition budget is for new customers; returning customers get the loyalty codes.
-    owner: marketing@lumen.example
+    owner: Marketing
 
   - id: PR-006
     name: Promotions apply to unpaid orders only
@@ -38,7 +38,7 @@ constraints:
     rule: order.status == "placed"
     severity: block
     rationale: Once charged, the total is fixed; Support refunds the difference instead of re-pricing.
-    owner: payments@lumen.example
+    owner: Payments
 
   - id: PR-007
     name: Promotion budget nearly used up
@@ -46,4 +46,4 @@ constraints:
     rule: promotion.redemptions < promotion.max_redemptions
     severity: info
     rationale: Informational; Marketing approved a fixed number of redemptions and tops up the budget when it runs out.
-    owner: marketing@lumen.example
+    owner: Marketing

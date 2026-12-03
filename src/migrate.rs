@@ -22,6 +22,8 @@ use serde_yaml::{Mapping, Value as Yaml};
 pub const TO: u32 = crate::schema::FORMAT;
 
 /// Each key format 4 spelled one way and format 5 another: where it is, format 4's word, format 5's.
+/// The walk below applies them; a test holds the walk to this table.
+#[cfg_attr(not(test), allow(dead_code))]
 pub const RENAMES: [(&str, &str, &str); 6] = [
     ("an entity's file", "type", "entity"),
     ("an entity", "domain", "area"),
@@ -466,6 +468,47 @@ pub fn up(rel: &str, v: &mut Yaml) -> Vec<Change> {
     w.out
 }
 
+/// The 4 → 5 step on one definition of a known kind, as parsed YAML: `entity`, `field` (one field's
+/// long form), `link`, `action`, `source`, `field_set` or `manifest`. What an import reads from an
+/// older export, where a definition comes without its file (spec E7: "Importing it into 1.x runs the
+/// same steps on the way in").
+pub fn up_one(kind: &str, v: &mut Yaml) -> Vec<Change> {
+    let mut w = Walk { file: kind, values: true, out: Vec::new(), path: Vec::new() };
+    match kind {
+        "entity" => w.entity(v),
+        "field" => {
+            let mut m = Mapping::new();
+            m.insert(key("f"), std::mem::take(v));
+            let mut props = Yaml::Mapping(m);
+            w.fields("field", Some(&mut props));
+            if let Some(back) = props.get_mut("f") {
+                *v = std::mem::take(back);
+            }
+        }
+        "link" => w.link("link", v),
+        "action" => w.action(v),
+        "source" => w.source(v),
+        "field_set" => {
+            let props = v.get_mut("properties");
+            w.fields("field set", props);
+        }
+        "manifest" => w.manifest(v),
+        _ => {}
+    }
+    w.out
+}
+
+/// `up_one` on a JSON value (an export's definitions are JSON): unchanged when it can't be read.
+pub fn up_json(kind: &str, j: &mut serde_json::Value) {
+    if let Ok(mut y) = serde_yaml::to_value(&*j) {
+        if !up_one(kind, &mut y).is_empty() {
+            if let Ok(back) = serde_json::to_value(&y) {
+                *j = back;
+            }
+        }
+    }
+}
+
 /// The format 4 spellings a file of a format 5 space still uses, each with E039's sentence. The
 /// value is renamed in place as well, so the file still loads and E039 is the only thing said
 /// about it (no "unknown field" beside it).
@@ -666,8 +709,7 @@ mod locate {
     /// Where `k` is written in a block mapping: its line and the byte where its key starts.
     fn find_key(lines: &[String], n: Node, k: &str) -> Option<(usize, usize)> {
         let Node::Map { indent: ki, start, end, dash } = n else { return None };
-        for i in start..end {
-            let l = &lines[i];
+        for (i, l) in lines.iter().enumerate().take(end).skip(start) {
             if !is_content(l) {
                 continue;
             }
@@ -1332,6 +1374,21 @@ mod tests {
         assert_eq!(v["relationships"]["r"]["cardinality"], y("one-many"));
         let mut v = y("entity: Order\narea: Orders\n");
         assert!(spellings("types/order.yaml", &mut v).is_empty());
+    }
+
+    #[test]
+    fn the_table_names_every_rename_the_walk_makes() {
+        let mut v = y("name: shop\ndomains:\n  - name: Orders\n    types: [Order]\n");
+        let mut ch = up("ontology.yaml", &mut v);
+        for (rel, t) in [("types/order.yaml", "type: Order\ndomain: Orders\n"), ("types/all.yaml", "types:\n  - type: A\n"), ("actions/a.yaml", "action: a\nrequires_approval_from: Owner\n")] {
+            let mut v = y(t);
+            ch.extend(up(rel, &mut v));
+        }
+        for c in ch.iter().filter(|c| matches!(c.row, Row::Renamed | Row::Approvals)) {
+            let new = if c.row == Row::Approvals { "approvals" } else { c.to.as_str() };
+            assert!(RENAMES.iter().any(|(_, old, to)| *old == c.key && *to == new), "{:?} is not in RENAMES", c);
+        }
+        assert_eq!(ch.iter().filter(|c| matches!(c.row, Row::Renamed | Row::Approvals)).count(), 7);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 # makes one with its params filled: the pack's pinned checks that need a client's settings run here.
 name: agency-client
 version: 0.1.0
-format: 4
+format: 5
 uses:
 - pack: agency-client-starter
 params:

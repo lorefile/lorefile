@@ -101,13 +101,14 @@ fn connectors(via: Option<&str>) -> Space {
         Some(v) => format!("relationships:\n  for_workspace: {{ to: Workspace, cardinality: many-to-one, description: The workspace it belongs to., via: {} }}\n", v),
         None => "relationships:\n  for_workspace: { to: Workspace, cardinality: many-to-one, description: The workspace it belongs to. }\n".to_string(),
     };
-    let conn = format!("type: Connector\ndescription: A data connector.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  workspace_id: {{ type: string, description: The workspace's id. }}\n{}", link);
-    let format = if via.is_some() { "format: 4\n" } else { "" };
+    let conn = format!("entity: Connector\ndescription: A data connector.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  workspace_id: {{ type: string, description: The workspace's id. }}\n{}", link);
+    // one number in 1.x: `via:` needs nothing of the manifest
+    let format = "";
     let sp = Space::new(
         "b1",
         &[
-            ("ontology.yaml", &format!("name: connectors\nversion: 0.1.0\n{}", format)),
-            ("types/workspace.yaml", "type: Workspace\ndescription: A customer's workspace.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  locked: { type: boolean, description: Locked by support. }\n"),
+            ("ontology.yaml", &format!("name: connectors\nformat: 5\nversion: 0.1.0\n{}", format)),
+            ("types/workspace.yaml", "entity: Workspace\ndescription: A customer's workspace.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  locked: { type: boolean, description: Locked by support. }\n"),
             ("types/connector.yaml", &conn),
             ("constraints/connectors.yaml", "constraints:\n  - { id: CN-001, name: No pausing in a locked workspace, applies_to: Connector.for_workspace, rule: workspace.locked != true, severity: block, rationale: Support has the workspace. }\n"),
             ("actions/pause.yaml", "action: pause_connector\ndescription: Pause a connector.\ninputs: { workspace: Workspace, connector: Connector }\n"),
@@ -158,9 +159,9 @@ fn b1_a_via_field_neither_end_has_is_an_error() {
 #[test]
 fn b1_via_without_format_4_is_w118() {
     let sp = connectors(Some("workspace_id"));
-    sp.write("ontology.yaml", "name: connectors\nversion: 0.1.0\n");
+    sp.write("ontology.yaml", "name: connectors\nformat: 5\nversion: 0.1.0\n");
     let w = coded(&diags(&sp.0), "W118");
-    assert!(w.iter().any(|m| m.contains("format: 4") && m.contains("via:")), "{:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
 }
 
 // ---------------- B2: a field a row leaves out reads as null ----------------
@@ -169,10 +170,10 @@ fn orders() -> Space {
     Space::new(
         "b2",
         &[
-            ("ontology.yaml", "name: shop\nversion: 0.1.0\n"),
+            ("ontology.yaml", "name: shop\nformat: 5\nversion: 0.1.0\n"),
             (
                 "types/order.yaml",
-                "type: Order\ndescription: An order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  status: { type: string, description: Paid or not. }\n  manual_hold: { type: boolean, description: Added later by the fraud team. }\ninstances:\n  - { order_id: O-1, status: paid }\n  - { order_id: O-2, status: paid, manual_hold: true }\n",
+                "entity: Order\ndescription: An order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  status: { type: string, description: Paid or not. }\n  manual_hold: { type: boolean, description: Added later by the fraud team. }\ninstances:\n  - { order_id: O-1, status: paid }\n  - { order_id: O-2, status: paid, manual_hold: true }\n",
             ),
             ("constraints/orders.yaml", "constraints:\n  - { id: OR-001, name: No refund on hold, applies_to: Order, rule: manual_hold != true, severity: block, rationale: Fraud review first. }\n  - { id: OR-002, name: Paid, applies_to: Order, rule: status == \"paid\", severity: block, rationale: Nothing to refund. }\n"),
             ("actions/refund.yaml", "action: refund_order\ndescription: Refund an order.\ninputs: { order: Order }\n"),
@@ -223,11 +224,11 @@ fn rough_edges() -> Space {
     Space::new(
         "b3",
         &[
-            ("ontology.yaml", "name: rough\nversion: 0.1.0\n"),
+            ("ontology.yaml", "name: rough\nformat: 5\nversion: 0.1.0\n"),
             ("sources/shop.yaml", "connection: shop\nkind: bigquery\ndescription: The warehouse.\n"),
             ("sources/later.yaml", "connection: later\nkind: todo\ndescription: Not chosen yet.\n"),
             ("sources/odd.yaml", "connection: odd\nkind: carrier_pigeon\ndescription: An unusual system.\n"),
-            ("types/plan.yaml", "type: Plan\ndescription: A price plan.\nproperties:\n  plan_id: { type: string, key: true, description: The id. }\n  package: { type: string, description: The bundle. }\nsource: { connection: shop, table: plans, key: plan_id }\n"),
+            ("types/plan.yaml", "entity: Plan\ndescription: A price plan.\nproperties:\n  plan_id: { type: string, key: true, description: The id. }\n  package: { type: string, description: The bundle. }\nsource: { connection: shop, table: plans, key: plan_id }\n"),
             ("logic/metrics.yaml", "metrics:\n  - metric: revenue\n    description: Paid orders.\n    owner: Finance team\n    source: { connection: shop, table: orders, measure: sum(total) }\nfunctions:\n  - function: update_stage\n    description: Move a deal.\n    runs: { kind: mcp, server: shop, tool: TODO_update_stage }\n"),
             ("glossary/sales.yaml", "terms:\n  - { term: Order Form, means: Plan, description: What sales sends. }\n  - { term: takings, means: revenue, description: Money in. }\n"),
             ("glossary/billing.yaml", "terms:\n  - { term: Order Form, means: revenue, description: What billing reads. }\n"),
@@ -284,11 +285,11 @@ fn agency() -> Space {
     Space::new(
         "dec",
         &[
-            ("ontology.yaml", "name: agency-client\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: agency-client\nversion: 0.1.0\nformat: 5\n"),
             ("sources/store.yaml", "connection: store\nkind: bigquery\ndescription: The client's warehouse.\n"),
             ("logic/metrics.yaml", AGENCY_METRICS),
-            ("types/settings.yaml", "type: Settings\ndescription: The client's settings, one row.\nproperties:\n  client_id: { type: string, key: true, description: The client. }\n  margin: { type: number, description: Contribution margin. }\n  currency: { type: string, description: Reporting currency. }\ninstances:\n  - { client_id: acme, currency: USD }\n"),
-            ("types/order.yaml", "type: Order\ndescription: A store order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  discount_pct: { type: number, description: Discount given. }\nwaivers:\n  - { rule: OR-001, row: O-7, by: Founder, at: 2026-11-21, reason: A launch-partner rate agreed once. }\n"),
+            ("types/settings.yaml", "entity: Settings\ndescription: The client's settings, one row.\nproperties:\n  client_id: { type: string, key: true, description: The client. }\n  margin: { type: number, description: Contribution margin. }\n  currency: { type: string, description: Reporting currency. }\ninstances:\n  - { client_id: acme, currency: USD }\n"),
+            ("types/order.yaml", "entity: Order\ndescription: A store order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  discount_pct: { type: number, description: Discount given. }\nwaivers:\n  - { rule: OR-001, row: O-7, by: Founder, at: 2026-11-21, reason: A launch-partner rate agreed once. }\n"),
             ("constraints/orders.yaml", "constraints:\n  - { id: OR-001, name: Never discount, applies_to: Order, rule: discount_pct == null || discount_pct == 0, severity: block, rationale: Price integrity. }\n  - { id: OR-002, name: Orders are paid, applies_to: Order, rule: \"true\", severity: warn, rationale: Test. }\n"),
             ("actions/refund.yaml", "action: refund_order\ndescription: Refund an order.\ninputs: { order: Order }\nskips:\n  - { id: OR-002, reason: A refund is how an unpaid order is undone., by: Finance lead, at: 2026-11-19, source: { kind: slack, ref: C01-finance } }\n"),
             ("glossary.yaml", "terms:\n  - { term: takings, means: revenue, description: Money in. }\n"),
@@ -415,11 +416,11 @@ fn item1_a_waiver_lets_one_row_through_and_a_skip_says_who_and_when() {
 #[test]
 fn item1_decisions_are_checked_and_need_format_4() {
     let sp = agency();
-    sp.write("ontology.yaml", "name: agency-client\nversion: 0.1.0\n");
+    sp.write("ontology.yaml", "name: agency-client\nformat: 5\nversion: 0.1.0\n");
     sp.write("constraints/more.yaml", "constraints:\n  - id: OR-009\n    name: Another\n    applies_to: Order\n    rule: \"true\"\n    decided: [{ by: Ops, at: yesterday, statement: x, status: maybe, source: { kind: fax } }]\n");
     let ds = diags(&sp.0);
     let w118 = coded(&ds, "W118");
-    assert!(w118.iter().any(|m| m.contains("format: 4") && m.contains("`decided:`") && m.contains("`waivers:`")), "{:?}", w118);
+    assert!(w118.is_empty(), "W118 is retired in 1.x: {:?}", w118);
     let w = coded(&ds, "W139");
     assert!(w.iter().any(|m| m.contains("OR-009") && m.contains("not a date")), "{:?}", w);
     assert!(w.iter().any(|m| m.contains("maybe")), "{:?}", w);
@@ -432,12 +433,12 @@ fn ops_team() -> Space {
     Space::new(
         "does",
         &[
-            ("ontology.yaml", "name: ops-team\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: ops-team\nversion: 0.1.0\nformat: 5\n"),
             ("sources/models.yaml", "connection: models\nkind: mcp\nserver: models\ndescription: The modelling service's MCP server.\n"),
             ("sources/billing.yaml", "connection: billing\nkind: mcp\nserver: billing\ndescription: The billing provider's MCP server.\n"),
-            ("types/run.yaml", "type: ModelRun\ndescription: One model run.\nproperties:\n  run_id: { type: string, key: true, description: The id. }\n  kind: { type: enum, values: [train, accuracy], description: What it runs. }\n  study_id: { type: string, description: The study. }\n"),
-            ("types/study.yaml", "type: Study\ndescription: A modelling study.\nproperties:\n  study_id: { type: string, key: true, description: The id. }\n"),
-            ("types/invoice.yaml", "type: Invoice\ndescription: An invoice.\nproperties:\n  invoice_id: { type: string, key: true, description: The id. }\n  customer: { type: string, description: Who pays. }\n"),
+            ("types/run.yaml", "entity: ModelRun\ndescription: One model run.\nproperties:\n  run_id: { type: string, key: true, description: The id. }\n  kind: { type: enum, values: [train, accuracy], description: What it runs. }\n  study_id: { type: string, description: The study. }\n"),
+            ("types/study.yaml", "entity: Study\ndescription: A modelling study.\nproperties:\n  study_id: { type: string, key: true, description: The id. }\n"),
+            ("types/invoice.yaml", "entity: Invoice\ndescription: An invoice.\nproperties:\n  invoice_id: { type: string, key: true, description: The id. }\n  customer: { type: string, description: Who pays. }\n"),
             (
                 "logic/functions.yaml",
                 "functions:\n  - function: train_model\n    description: Train a model for a study.\n    inputs: { study_id: string }\n    runs: { kind: mcp, server: models, tool: train_study, args: { study: \"{{study_id}}\" } }\n    writes_back: [{ entity: ModelRun }, { entity: Study }]\n  - function: check_accuracy\n    description: Check a model's accuracy.\n    inputs: { run: ModelRun }\n    runs: { kind: mcp, server: models, tool: check_accuracy, args: { study: \"{{run.study_id}}\" } }\n    writes_back: { entity: ModelRun }\n  - function: bill_customer\n    description: Create, fill and finalise an invoice.\n    inputs: { invoice: Invoice }\n    auth: api_key\n    runs:\n      kind: mcp\n      server: billing\n      steps:\n        - { tool: create_invoice, args: { customer: \"{{invoice.customer}}\" } }\n        - { tool: add_invoice_item }\n        - { tool: finalize_invoice }\n    writes_back: { entity: Invoice }\n  - function: pause_in_console\n    description: Pause in the admin console; a person signed in does it.\n    inputs: { invoice: Invoice }\n    auth: session_only\n    runs: { kind: manual }\n",
@@ -531,15 +532,15 @@ fn services() -> Space {
     Space::new(
         "agg",
         &[
-            ("ontology.yaml", "name: services\nversion: 0.1.0\nformat: 4\ntime_zone: America/New_York\n"),
+            ("ontology.yaml", "name: services\nversion: 0.1.0\nformat: 5\ntime_zone: America/New_York\n"),
             ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: The tracker's rows.\n"),
             ("sources/warehouse.yaml", "connection: warehouse\nkind: bigquery\ndescription: Not read here.\n"),
-            ("types/engagement.yaml", "type: Engagement\ndescription: A client engagement.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: engagements, key: id }\n"),
-            ("types/decision.yaml", "type: Decision\ndescription: A decision about an engagement.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  engagement_id: { type: string, description: The engagement. }\n  status: { type: enum, values: [captured, accepted], description: Where it is. }\nrelationships:\n  for_engagement: { to: Engagement, cardinality: many-to-one, via: engagement_id, description: The engagement. }\nsource: { connection: files, table: decisions, key: id }\n"),
-            ("types/question.yaml", "type: Question\ndescription: An open question.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  engagement_id: { type: string, description: The engagement. }\n  blocking: { type: boolean, description: Blocks work. }\nrelationships:\n  blocks: { to: Engagement, cardinality: many-to-one, via: engagement_id, description: The engagement it blocks. }\nsource: { connection: warehouse, table: questions, key: id }\n"),
-            ("types/plan.yaml", "type: Plan\ndescription: A workspace's plan.\nproperties:\n  plan_id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: FREE or PAID. }\n  past_due_since: { type: date, description: When the card failed. }\n"),
-            ("types/promo.yaml", "type: Promo\ndescription: A promotion.\nproperties:\n  promo_id: { type: string, key: true, description: The id. }\n  starts_on: { type: date, description: First day. }\n  ends_on: { type: date, description: Last day; empty while it runs. }\n"),
-            ("types/test.yaml", "type: Test\ndescription: A holdout test.\nproperties:\n  test_id: { type: string, key: true, description: The id. }\n  starts_on: { type: date, description: First day. }\n  ends_on: { type: date, description: Last day. }\n"),
+            ("types/engagement.yaml", "entity: Engagement\ndescription: A client engagement.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: engagements, key: id }\n"),
+            ("types/decision.yaml", "entity: Decision\ndescription: A decision about an engagement.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  engagement_id: { type: string, description: The engagement. }\n  status: { type: enum, values: [captured, accepted], description: Where it is. }\nrelationships:\n  for_engagement: { to: Engagement, cardinality: many-to-one, via: engagement_id, description: The engagement. }\nsource: { connection: files, table: decisions, key: id }\n"),
+            ("types/question.yaml", "entity: Question\ndescription: An open question.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  engagement_id: { type: string, description: The engagement. }\n  blocking: { type: boolean, description: Blocks work. }\nrelationships:\n  blocks: { to: Engagement, cardinality: many-to-one, via: engagement_id, description: The engagement it blocks. }\nsource: { connection: warehouse, table: questions, key: id }\n"),
+            ("types/plan.yaml", "entity: Plan\ndescription: A workspace's plan.\nproperties:\n  plan_id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: FREE or PAID. }\n  past_due_since: { type: date, description: When the card failed. }\n"),
+            ("types/promo.yaml", "entity: Promo\ndescription: A promotion.\nproperties:\n  promo_id: { type: string, key: true, description: The id. }\n  starts_on: { type: date, description: First day. }\n  ends_on: { type: date, description: Last day; empty while it runs. }\n"),
+            ("types/test.yaml", "entity: Test\ndescription: A holdout test.\nproperties:\n  test_id: { type: string, key: true, description: The id. }\n  starts_on: { type: date, description: First day. }\n  ends_on: { type: date, description: Last day. }\n"),
             ("data/engagements.csv", "id\nE1\nE2\n"),
             ("data/decisions.csv", "id,engagement_id,status\nD1,E1,captured\nD2,E1,accepted\nD3,E2,accepted\n"),
             (
@@ -611,7 +612,7 @@ fn item2_overlaps_reads_open_ended_spans() {
 #[test]
 fn item2_validate_checks_rows_and_the_time_zone() {
     let sp = services();
-    sp.write("ontology.yaml", "name: services\nversion: 0.1.0\nformat: 4\ntime_zone: Mars/Olympus\n");
+    sp.write("ontology.yaml", "name: services\nversion: 0.1.0\nformat: 5\ntime_zone: Mars/Olympus\n");
     sp.write("constraints/bad.yaml", "constraints:\n  - { id: BAD-1, name: Bad link, applies_to: start_run, rule: 'count(rows(engagement, \"Nope.none\"), d, true) == 0', severity: warn }\n  - { id: BAD-2, name: Bad name, applies_to: start_run, rule: 'count(rows(client, \"Decision.for_engagement\"), d, true) == 0', severity: warn }\n");
     let ds = diags(&sp.0);
     assert!(coded(&ds, "W142").iter().any(|m| m.contains("Mars/Olympus")), "{:?}", ds);
@@ -692,9 +693,9 @@ fn measurement() -> Space {
     Space::new(
         "metrics",
         &[
-            ("ontology.yaml", "name: measurement\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: measurement\nversion: 0.1.0\nformat: 5\n"),
             ("sources/warehouse.yaml", "connection: warehouse\nkind: bigquery\ndescription: The warehouse.\n"),
-            ("types/credit.yaml", "type: TouchCredit\ndescription: One touchpoint's credit for one conversion, under one model and window.\nproperties:\n  credit_id: { type: string, key: true, description: The id. }\n  order_date: { type: date, description: The conversion's day. }\n  channel: { type: string, description: The channel. }\n  credit_model: { type: string, description: The model. }\n  window_days: { type: integer, description: The window. }\n  revenue: { type: number, description: Credited revenue. }\n  currency: { type: string, description: The pixel's currency. }\n"),
+            ("types/credit.yaml", "entity: TouchCredit\ndescription: One touchpoint's credit for one conversion, under one model and window.\nproperties:\n  credit_id: { type: string, key: true, description: The id. }\n  order_date: { type: date, description: The conversion's day. }\n  channel: { type: string, description: The channel. }\n  credit_model: { type: string, description: The model. }\n  window_days: { type: integer, description: The window. }\n  revenue: { type: number, description: Credited revenue. }\n  currency: { type: string, description: The pixel's currency. }\n"),
             ("logic/metrics.yaml", MEASURE_METRICS),
         ],
     )
@@ -749,9 +750,9 @@ fn item5_new_basis_words_and_derived_metrics_keep_bases_apart() {
 #[test]
 fn item5_metric_structure_needs_format_4_and_the_basis_filter_knows_the_new_words() {
     let sp = measurement();
-    sp.write("ontology.yaml", "name: measurement\nversion: 0.1.0\n");
+    sp.write("ontology.yaml", "name: measurement\nformat: 5\nversion: 0.1.0\n");
     let w = coded(&diags(&sp.0), "W118");
-    assert!(w.iter().any(|m| m.contains("format: 4") && m.contains("derived metric") && m.contains("self_reported")), "{:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
     let r = mcp(&sp.0, false, &[("list", json!({ "kind": "metric", "basis": "self_reported" }))]);
     assert!(text(&r[0]).contains("survey_share") && text(&r[0]).contains("1 in all"), "{}", text(&r[0]));
 }
@@ -760,7 +761,7 @@ fn item5_metric_structure_needs_format_4_and_the_basis_filter_knows_the_new_word
 
 #[test]
 fn item3_the_three_packs_compose_into_one_space_with_prefixes_and_no_copied_files() {
-    let sp = Space::new("uses", &[("ontology.yaml", "name: client-a\nversion: 0.1.0\nformat: 4\nuses:\n  - { pack: shopify }\n  - { pack: meta-ads, prefix: Meta }\n  - { pack: google-ads, prefix: Google }\n")]);
+    let sp = Space::new("uses", &[("ontology.yaml", "name: client-a\nversion: 0.1.0\nformat: 5\nuses:\n  - { pack: shopify }\n  - { pack: meta-ads, prefix: Meta }\n  - { pack: google-ads, prefix: Google }\n")]);
     let ds = diags(&sp.0);
     // no errors and, with Shopify's SH-007 now run by count_line_item, no warnings either
     assert!(ds.is_empty(), "{:?}", ds);
@@ -787,9 +788,9 @@ fn client_base_and(client: &str) -> (Space, PathBuf) {
     let sp = Space::new(
         "base",
         &[
-            ("client-base/ontology.yaml", "name: client-base\nversion: 0.1.0\nformat: 4\nparams:\n  connector_tool: { description: Which copy of the store the warehouse has., values: [airbyte, fivetran], default: airbyte }\n  dataset: { description: The client's dataset. }\n"),
+            ("client-base/ontology.yaml", "name: client-base\nversion: 0.1.0\nformat: 5\nparams:\n  connector_tool: { description: Which copy of the store the warehouse has., values: [airbyte, fivetran], default: airbyte }\n  dataset: { description: The client's dataset. }\n"),
             ("client-base/sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: The client's warehouse.\n"),
-            ("client-base/types/order.yaml", "type: Order\ndescription: A store order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: \"{{dataset}}.orders\", key: order_id }\n"),
+            ("client-base/types/order.yaml", "entity: Order\ndescription: A store order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\nsource: { connection: wh, table: \"{{dataset}}.orders\", key: order_id }\n"),
             ("client-base/logic/metrics.yaml", "metrics:\n  - metric: revenue\n    description: Store revenue.\n    owner: Analytics team\n    variants:\n      - { when: connector_tool == \"airbyte\", source: { connection: wh, table: \"{{dataset}}.raw_orders\", measure: sum(total) } }\n      - { when: connector_tool == \"fivetran\", source: { connection: wh, table: \"{{dataset}}.order\", measure: sum(total) } }\n"),
             ("acme/ontology.yaml", client),
         ],
@@ -800,7 +801,7 @@ fn client_base_and(client: &str) -> (Space, PathBuf) {
 
 #[test]
 fn item3_a_client_space_fills_the_bases_params() {
-    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: client-base }\nparams:\n  connector_tool: fivetran\n  dataset: acme_shop\n");
+    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: client-base }\nparams:\n  connector_tool: fivetran\n  dataset: acme_shop\n");
     let ds = diags(&acme);
     assert!(errors(&ds).is_empty() && coded(&ds, "W148").is_empty(), "{:?}", ds);
     let m = cli(&acme, &["describe", "revenue"]);
@@ -813,7 +814,7 @@ fn item3_a_client_space_fills_the_bases_params() {
 
 #[test]
 fn item3_unfilled_or_wrong_params_and_overrides_are_said() {
-    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: client-base }\nparams:\n  connector_tool: stitch\n");
+    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: client-base }\nparams:\n  connector_tool: stitch\n");
     fs::create_dir_all(acme.join("sources")).unwrap();
     fs::write(acme.join("sources/wh.yaml"), "connection: wh\nkind: bigquery\ndescription: The client's own warehouse project.\nproject: acme-dw\n").unwrap();
     let ds = diags(&acme);
@@ -829,7 +830,7 @@ fn item3_unfilled_or_wrong_params_and_overrides_are_said() {
 
 #[test]
 fn item3_lorefile_new_makes_a_client_space_in_one_command() {
-    let (sp, _acme) = client_base_and("name: acme\nversion: 0.1.0\n");
+    let (sp, _acme) = client_base_and("name: acme\nformat: 5\nversion: 0.1.0\n");
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["new", "beta", "--from", "client-base", "--param", "connector_tool=airbyte", "--param", "dataset=beta_shop", "--json", "--dir"]).arg(&sp.0).output().unwrap();
     let j: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
     assert_eq!(j["missing_params"], json!([]), "{}", j);
@@ -837,7 +838,7 @@ fn item3_lorefile_new_makes_a_client_space_in_one_command() {
     assert!(errors(&diags(&beta)).is_empty(), "{:?}", diags(&beta));
     // the manifest says only what it means: no empty description or areas
     let m = fs::read_to_string(beta.join("ontology.yaml")).unwrap();
-    assert!(!m.contains("description: ''") && !m.contains("domains: []") && m.contains("uses:"), "{}", m);
+    assert!(!m.contains("description: ''") && !m.contains("areas: []") && m.contains("uses:"), "{}", m);
     assert_eq!(cli(&beta, &["describe", "revenue"])["variants"][0]["source"]["table"], "beta_shop.raw_orders");
     // a param the base doesn't declare is refused
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["new", "gamma", "--from", "client-base", "--param", "colour=blue", "--dir"]).arg(&sp.0).output().unwrap();
@@ -850,12 +851,12 @@ fn tracker() -> Space {
     Space::new(
         "small",
         &[
-            ("ontology.yaml", "name: tracker\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: tracker\nversion: 0.1.0\nformat: 5\n"),
             ("sources/tracker.yaml", "connection: tracker\nkind: google_sheets\nstatus: proposed\ndescription: The delivery tracker we mean to build.\n"),
             ("sources/odd.yaml", "connection: odd\nkind: bigquery\nstatus: sometime\ndescription: A source with an unknown status.\n"),
-            ("types/thread.yaml", "type: EmailPointer\ndescription: A pointer to a thread, never its text.\nforbidden: [subject, body, snippet]\nproperties:\n  thread_id: { type: string, key: true, description: The thread's id. }\n  saved_by: { type: string, description: Who saved it., sensitivity: personal }\nsource: { connection: tracker, table: pointers, key: thread_id }\n"),
-            ("types/engagement.yaml", "type: Engagement\ndescription: Running work.\nproperties:\n  engagement_id: { type: string, key: true, description: The id. }\n"),
-            ("types/offer.yaml", "type: Offer\ndescription: Priced work.\nproperties:\n  offer_id: { type: string, key: true, description: The id. }\n"),
+            ("types/thread.yaml", "entity: EmailPointer\ndescription: A pointer to a thread, never its text.\nforbidden: [subject, body, snippet]\nproperties:\n  thread_id: { type: string, key: true, description: The thread's id. }\n  saved_by: { type: string, description: Who saved it., sensitivity: personal }\nsource: { connection: tracker, table: pointers, key: thread_id }\n"),
+            ("types/engagement.yaml", "entity: Engagement\ndescription: Running work.\nproperties:\n  engagement_id: { type: string, key: true, description: The id. }\n"),
+            ("types/offer.yaml", "entity: Offer\ndescription: Priced work.\nproperties:\n  offer_id: { type: string, key: true, description: The id. }\n"),
             ("glossary.yaml", "terms:\n  - { term: trial, means: Offer, in: Sales, description: When priced. }\n  - { term: trial, means: Engagement, in: Delivery, description: When running. }\n"),
             ("actions/save.yaml", "action: save_pointer\ndescription: Save a pointer.\ninputs: { pointer: EmailPointer }\n"),
         ],
@@ -893,7 +894,7 @@ fn item10_forbidden_fields_and_field_sensitivity() {
     let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(all.contains("must never carry") && all.contains("subject"), "{}", all);
     // declaring one is an error
-    sp.write("types/thread.yaml", "type: EmailPointer\ndescription: A pointer.\nforbidden: [subject]\nproperties:\n  thread_id: { type: string, key: true, description: The id. }\n  subject: { type: string, description: Oops. }\n");
+    sp.write("types/thread.yaml", "entity: EmailPointer\ndescription: A pointer.\nforbidden: [subject]\nproperties:\n  thread_id: { type: string, key: true, description: The id. }\n  subject: { type: string, description: Oops. }\n");
     assert!(coded(&diags(&sp.0), "E034").iter().any(|m| m.contains("EmailPointer.subject")));
 }
 
@@ -906,11 +907,11 @@ fn desk(format: &str) -> Space {
         "inputs",
         &[
             ("ontology.yaml", &format!("name: desk\nversion: 0.1.0\n{}", format)),
-            ("types/email.yaml", "type: EmailThread\ndescription: An email thread.\nproperties:\n  thread_id: { type: string, key: true, description: The id. }\n  from_domain: { type: string, description: The sender's domain. }\ninstances:\n  - { thread_id: T-1, from_domain: client.example }\n  - { thread_id: T-2, from_domain: spam.example }\n"),
-            ("types/chat.yaml", "type: ChatThread\ndescription: A chat thread.\nproperties:\n  thread_ts: { type: string, key: true, description: The id. }\n  archived: { type: boolean, description: Archived. }\ninstances:\n  - { thread_ts: C-1, archived: true }\n"),
-            ("types/call.yaml", "type: CallNote\ndescription: Notes from a call.\nproperties:\n  note_id: { type: string, key: true, description: The id. }\n  recorded: { type: boolean, description: Whether the call was recorded with consent. }\n"),
-            ("types/client.yaml", "type: Client\ndescription: A client.\nproperties:\n  client_id: { type: string, key: true, description: The id. }\n  consented: { type: boolean, description: Agreed to be named. }\n  anonymised: { type: boolean, description: Named only anonymously. }\n"),
-            ("types/deal.yaml", "type: Deal\ndescription: A deal.\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\n"),
+            ("types/email.yaml", "entity: EmailThread\ndescription: An email thread.\nproperties:\n  thread_id: { type: string, key: true, description: The id. }\n  from_domain: { type: string, description: The sender's domain. }\ninstances:\n  - { thread_id: T-1, from_domain: client.example }\n  - { thread_id: T-2, from_domain: spam.example }\n"),
+            ("types/chat.yaml", "entity: ChatThread\ndescription: A chat thread.\nproperties:\n  thread_ts: { type: string, key: true, description: The id. }\n  archived: { type: boolean, description: Archived. }\ninstances:\n  - { thread_ts: C-1, archived: true }\n"),
+            ("types/call.yaml", "entity: CallNote\ndescription: Notes from a call.\nproperties:\n  note_id: { type: string, key: true, description: The id. }\n  recorded: { type: boolean, description: Whether the call was recorded with consent. }\n"),
+            ("types/client.yaml", "entity: Client\ndescription: A client.\nproperties:\n  client_id: { type: string, key: true, description: The id. }\n  consented: { type: boolean, description: Agreed to be named. }\n  anonymised: { type: boolean, description: Named only anonymously. }\n"),
+            ("types/deal.yaml", "entity: Deal\ndescription: A deal.\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\n"),
             (
                 "constraints/desk.yaml",
                 "constraints:\n  - { id: EM-001, name: Not from a spam domain, applies_to: EmailThread, rule: 'email_thread.from_domain != \"spam.example\"', severity: block, rationale: Spam is no decision. }\n  - { id: CH-001, name: An archived thread is history, applies_to: ChatThread, rule: chat_thread.archived != true, severity: warn, rationale: Someone may have changed their mind since. }\n  - { id: CA-001, name: A call note was recorded with consent, applies_to: CallNote, rule: call_note.recorded == true, severity: block, rationale: No consent means no record. }\n  - { id: CL-001, name: A named client agreed, applies_to: Client, rule: client.consented == true, severity: block, rationale: Only clients who agreed are named. }\n  - { id: CD-001, name: A proof client is anonymised, applies_to: capture_decision, rule: proof_client == null || proof_client.anonymised == true, severity: warn, rationale: Proof is shared outside. }\n  - { id: MD-001, name: A win has an amount, applies_to: move_deal, rule: 'target_stage != \"won\" || (amount != null && amount > 0)', severity: block, rationale: A win with no amount books nothing. }\n",
@@ -929,7 +930,7 @@ fn check_err(dir: &Path, args: &[&str]) -> String {
 
 #[test]
 fn item9_an_either_or_input_is_read_as_the_entity_its_key_or_row_names() {
-    let sp = desk("format: 4\n");
+    let sp = desk("format: 5\n");
     let ds = diags(&sp.0);
     assert!(errors(&ds).is_empty() && coded(&ds, "W118").is_empty(), "{:?}", ds);
     // a key only EmailThread's rows have: its rules run, the others' do not apply
@@ -956,7 +957,7 @@ fn item9_an_either_or_input_is_read_as_the_entity_its_key_or_row_names() {
 
 #[test]
 fn item9_an_optional_input_left_out_reads_null_and_its_rules_do_not_apply() {
-    let sp = desk("format: 4\n");
+    let sp = desk("format: 5\n");
     let (v, rs, notes) = check(&sp.0, "capture_decision", &["source=T-1", "decided_on=2026-11-20"]);
     assert_eq!(v, "pass", "{:?} {:?}", rs, notes);
     assert!(outcome(&rs, "CL-001").is_none(), "{:?}", rs);
@@ -974,7 +975,7 @@ fn item9_an_optional_input_left_out_reads_null_and_its_rules_do_not_apply() {
 
 #[test]
 fn item9_a_value_input_is_checked_and_read_as_it_is() {
-    let sp = desk("format: 4\n");
+    let sp = desk("format: 5\n");
     let (v, rs, _) = check(&sp.0, "move_deal", &["deal={\"deal_id\":\"D-1\"}", "target_stage=won"]);
     assert_eq!(v, "fail", "{:?}", rs);
     assert!(outcome(&rs, "MD-001").map(|o| !o.1 && o.2.is_none()).unwrap_or(false), "{:?}", rs);
@@ -1003,7 +1004,7 @@ fn item9_a_value_input_is_checked_and_read_as_it_is() {
 
 #[test]
 fn item9_validate_says_what_an_input_cant_take_and_needs_format_4() {
-    let sp = desk("format: 4\n");
+    let sp = desk("format: 5\n");
     sp.write("actions/bad.yaml", "action: bad_inputs\ndescription: Wrong on purpose.\ninputs:\n  stage: enum\n  mixed: string | Client\n  text: text\n  src: EmailThread | ChatThread\n  client: Client\neffects:\n  - create: { relationship: about, from: src, to: client }\n");
     sp.write("types/email.yaml", &sp.read("types/email.yaml").replace("instances:", "relationships:\n  about: { to: Client, cardinality: many-to-one, description: The client it is about. }\ninstances:"));
     let ds = diags(&sp.0);
@@ -1014,14 +1015,14 @@ fn item9_validate_says_what_an_input_cant_take_and_needs_format_4() {
     let e7 = coded(&ds, "E007");
     assert!(e7.iter().any(|m| m.contains("`src`") && m.contains("one entity each")), "{:?}", e7);
     // the new spellings without `format: 4`
-    let old = desk("format: 3\n");
+    let old = desk("format: 5\n");
     let w = coded(&diags(&old.0), "W118");
-    assert!(w.iter().any(|m| m.contains("an optional, either-or or value input")), "{:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
 }
 
 #[test]
 fn item9_add_action_takes_the_new_spellings() {
-    let sp = desk("format: 4\n");
+    let sp = desk("format: 5\n");
     let r = mcp(&sp.0, true, &[("propose_patch", json!({"op": "add_action", "action": "log_call", "inputs": {"source": "EmailThread | CallNote", "client": "client?", "outcome": "enum[kept, lost]", "on": "date"}, "reason": "test"}))]);
     let t = text(&r[0]);
     let path = sp.0.join("actions/log_call.yaml");
@@ -1037,11 +1038,11 @@ fn item9_a_used_base_renames_each_entity_an_input_may_be() {
     let sp = Space::new(
         "inbase",
         &[
-            ("base/ontology.yaml", "name: base\nversion: 0.1.0\nformat: 4\n"),
-            ("base/types/note.yaml", "type: Note\ndescription: A note.\nproperties:\n  note_id: { type: string, key: true, description: The id. }\n"),
-            ("base/types/mail.yaml", "type: Mail\ndescription: A mail.\nproperties:\n  mail_id: { type: string, key: true, description: The id. }\n"),
+            ("base/ontology.yaml", "name: base\nversion: 0.1.0\nformat: 5\n"),
+            ("base/types/note.yaml", "entity: Note\ndescription: A note.\nproperties:\n  note_id: { type: string, key: true, description: The id. }\n"),
+            ("base/types/mail.yaml", "entity: Mail\ndescription: A mail.\nproperties:\n  mail_id: { type: string, key: true, description: The id. }\n"),
             ("base/actions/file.yaml", "action: file_it\ndescription: File a note or a mail.\ninputs:\n  item: Note | Mail\n  about: Note?\n  on: date\n"),
-            ("acme/ontology.yaml", "name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: base, prefix: Desk }\n"),
+            ("acme/ontology.yaml", "name: acme\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: base, prefix: Desk }\n"),
         ],
     );
     let acme = sp.0.join("acme");
@@ -1061,14 +1062,14 @@ fn billing_export() -> Space {
     Space::new(
         "bind",
         &[
-            ("ontology.yaml", "name: billing\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: billing\nversion: 0.1.0\nformat: 5\n"),
             ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: The billing export.\n"),
             ("sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: The warehouse.\n"),
             ("sources/app.yaml", "connection: app\nkind: postgres\ndescription: The app's database.\n"),
             ("data/subs.csv", "id,amount,current_period_end,metadata,status\nsub_1,4900,1767225600,\"{\"\"type\"\": \"\"workspace_plan\"\", \"\"plan\"\": \"\"team\"\"}\",active\nsub_2,9900,1767225600,\"{\"\"type\"\": \"\"addon\"\", \"\"plan\"\": \"\"seats\"\"}\",active\nsub_3,0,1764547200,\"{\"\"type\"\": \"\"workspace_plan\"\", \"\"plan\"\": \"\"free\"\"}\",canceled\n"),
             (
                 "types/sub.yaml",
-                "type: Subscription\ndescription: A workspace plan subscription.\nproperties:\n  subscription_id: { type: string, key: true, description: The id. }\n  amount: { type: number, description: Dollars a period. }\n  period_end: { type: date, description: When the period ends. }\n  plan: { type: string, description: The plan. }\n  status: { type: string, description: Its status. }\nsource:\n  connection: files\n  table: subs\n  key: id\n  columns: { subscription_id: id, period_end: current_period_end, plan: metadata.plan }\n  filter: { metadata.type: workspace_plan }\n  convert: { amount: cents, period_end: unix_seconds }\ncopies:\n  - { connection: wh, table: stripe_subscriptions, key: id, lag: 1h, columns: { subscription_id: id }, description: The warehouse copy the analysts read. }\n",
+                "entity: Subscription\ndescription: A workspace plan subscription.\nproperties:\n  subscription_id: { type: string, key: true, description: The id. }\n  amount: { type: number, description: Dollars a period. }\n  period_end: { type: date, description: When the period ends. }\n  plan: { type: string, description: The plan. }\n  status: { type: string, description: Its status. }\nsource:\n  connection: files\n  table: subs\n  key: id\n  columns: { subscription_id: id, period_end: current_period_end, plan: metadata.plan }\n  filter: { metadata.type: workspace_plan }\n  convert: { amount: cents, period_end: unix_seconds }\ncopies:\n  - { connection: wh, table: stripe_subscriptions, key: id, lag: 1h, columns: { subscription_id: id }, description: The warehouse copy the analysts read. }\n",
             ),
         ],
     )
@@ -1122,9 +1123,9 @@ fn item7_where_is_and_describe_say_the_filter_conversions_and_copies() {
     assert!(d["source"]["filter_words"].as_str().unwrap_or("").contains("metadata.type is workspace_plan"), "{}", d);
     assert!(d["copies_words"].as_str().unwrap_or("").contains("wh.stripe_subscriptions, up to 1h behind"), "{}", d);
     // the same binding without `format: 4` asks for it
-    sp.write("ontology.yaml", "name: billing\nversion: 0.1.0\nformat: 3\n");
+    sp.write("ontology.yaml", "name: billing\nversion: 0.1.0\nformat: 5\n");
     let w = coded(&diags(&sp.0), "W118");
-    assert!(w.iter().any(|m| m.contains("a binding's `filter:` or `convert:`")), "{:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
 }
 
 /// An invoice is either the billing provider's or one written by hand: the parent's rows are its
@@ -1133,12 +1134,12 @@ fn invoices() -> Space {
     Space::new(
         "kinds",
         &[
-            ("ontology.yaml", "name: invoices\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: invoices\nversion: 0.1.0\nformat: 5\n"),
             ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Exports.\n"),
             ("data/provider_invoices.csv", "invoice_id,amount,paid\nin_1,120,true\nin_2,80,false\n"),
-            ("types/invoice.yaml", "type: Invoice\ndescription: An invoice, whoever issued it.\nproperties:\n  amount: { type: number, description: What it asks for. }\n  paid: { type: boolean, description: Paid in full. }\nrows: kinds\n"),
-            ("types/provider.yaml", "type: ProviderInvoice\ndescription: An invoice the billing provider issued.\nextends: Invoice\nproperties:\n  invoice_id: { type: string, key: true, description: The provider's id. }\nsource: { connection: files, table: provider_invoices, key: invoice_id }\n"),
-            ("types/manual.yaml", "type: ManualInvoice\ndescription: An invoice written by hand.\nextends: Invoice\nproperties:\n  number: { type: string, key: true, description: Its number. }\n  signed_by: { type: string, description: Who signed it. }\ninstances:\n  - { number: M-7, amount: 500, paid: false }\n"),
+            ("types/invoice.yaml", "entity: Invoice\ndescription: An invoice, whoever issued it.\nproperties:\n  amount: { type: number, description: What it asks for. }\n  paid: { type: boolean, description: Paid in full. }\nrows: kinds\n"),
+            ("types/provider.yaml", "entity: ProviderInvoice\ndescription: An invoice the billing provider issued.\nextends: Invoice\nproperties:\n  invoice_id: { type: string, key: true, description: The provider's id. }\nsource: { connection: files, table: provider_invoices, key: invoice_id }\n"),
+            ("types/manual.yaml", "entity: ManualInvoice\ndescription: An invoice written by hand.\nextends: Invoice\nproperties:\n  number: { type: string, key: true, description: Its number. }\n  signed_by: { type: string, description: Who signed it. }\ninstances:\n  - { number: M-7, amount: 500, paid: false }\n"),
             ("constraints/inv.yaml", "constraints:\n  - { id: IN-001, name: A hand invoice is signed, applies_to: ManualInvoice, rule: manual_invoice.signed_by != null, severity: block, rationale: Unsigned paper is not an invoice. }\n  - { id: IN-002, name: Only unpaid invoices are chased, applies_to: Invoice, rule: invoice.paid != true, severity: block, rationale: Chasing a paid invoice annoys the customer. }\n"),
             ("actions/chase.yaml", "action: chase_invoice\ndescription: Remind the customer to pay.\ninputs: { invoice: Invoice }\n"),
         ],
@@ -1174,8 +1175,8 @@ fn item7_a_link_resolved_elsewhere_is_never_read_as_not_linked() {
     let sp = connectors(None);
     // both keyed `id`, a guarded link, no field here naming the workspace: W135 until it says where
     assert_eq!(coded(&diags(&sp.0), "W135").len(), 1);
-    sp.write("ontology.yaml", "name: connectors\nversion: 0.1.0\nformat: 4\n");
-    sp.write("types/connector.yaml", "type: Connector\ndescription: A data connector.\nproperties:\n  id: { type: string, key: true, description: The id. }\nrelationships:\n  for_workspace: { to: Workspace, cardinality: many-to-one, description: The workspace it belongs to; the app keeps the pairs., resolved: elsewhere }\n");
+    sp.write("ontology.yaml", "name: connectors\nversion: 0.1.0\nformat: 5\n");
+    sp.write("types/connector.yaml", "entity: Connector\ndescription: A data connector.\nproperties:\n  id: { type: string, key: true, description: The id. }\nrelationships:\n  for_workspace: { to: Workspace, cardinality: many-to-one, description: The workspace it belongs to; the app keeps the pairs., resolved: elsewhere }\n");
     let ds = diags(&sp.0);
     assert!(coded(&ds, "W135").is_empty() && errors(&ds).is_empty(), "{:?}", ds);
     let j = cli(&sp.0, &["check", "pause_connector", "workspace={\"id\":\"ws1\",\"locked\":true}", "connector={\"id\":\"c2\"}"]);
@@ -1189,9 +1190,9 @@ fn item7_a_link_resolved_elsewhere_is_never_read_as_not_linked() {
 #[test]
 fn item7_validate_says_what_a_binding_cant_do() {
     let sp = billing_export();
-    sp.write("types/bad.yaml", "type: Charge\ndescription: A charge.\nproperties:\n  charge_id: { type: string, key: true, description: The id. }\n  amount: { type: number, description: Dollars. }\nsource:\n  connection: files\n  table: subs\n  key: id\n  convert: { total: cents, amount: pennies }\ncopies:\n  - { connection: nowhere, table: charges, key: id }\n  - { connection: wh, table: charges, lag: soon, authority: record }\n  - { connection: wh, table: charges_raw }\n");
-    sp.write("types/parent.yaml", "type: Payment\ndescription: A payment.\nproperties:\n  amount: { type: number, description: Dollars. }\nrows: kinds\nsource: { connection: files, table: subs }\n");
-    sp.write("types/odd.yaml", "type: Refund\ndescription: A refund.\nproperties:\n  refund_id: { type: string, key: true, description: The id. }\nrows: everything\nrelationships:\n  of_charge: { to: Charge, cardinality: many-to-one, description: The charge it returns., resolved: maybe }\n");
+    sp.write("types/bad.yaml", "entity: Charge\ndescription: A charge.\nproperties:\n  charge_id: { type: string, key: true, description: The id. }\n  amount: { type: number, description: Dollars. }\nsource:\n  connection: files\n  table: subs\n  key: id\n  convert: { total: cents, amount: pennies }\ncopies:\n  - { connection: nowhere, table: charges, key: id }\n  - { connection: wh, table: charges, lag: soon, authority: record }\n  - { connection: wh, table: charges_raw }\n");
+    sp.write("types/parent.yaml", "entity: Payment\ndescription: A payment.\nproperties:\n  amount: { type: number, description: Dollars. }\nrows: kinds\nsource: { connection: files, table: subs }\n");
+    sp.write("types/odd.yaml", "entity: Refund\ndescription: A refund.\nproperties:\n  refund_id: { type: string, key: true, description: The id. }\nrows: everything\nrelationships:\n  of_charge: { to: Charge, cardinality: many-to-one, description: The charge it returns., resolved: maybe }\n");
     let ds = diags(&sp.0);
     let e = coded(&ds, "E035");
     assert!(e.iter().any(|m| m.contains("converts `total`, which is not one of its fields")), "{:?}", e);
@@ -1214,18 +1215,18 @@ fn agency_beside_client() -> (Space, PathBuf, PathBuf) {
     let sp = Space::new(
         "xspace",
         &[
-            ("agency/ontology.yaml", "name: agency\nversion: 0.1.0\nformat: 4\n"),
+            ("agency/ontology.yaml", "name: agency\nversion: 0.1.0\nformat: 5\n"),
             ("agency/sources/crm.yaml", "connection: crm\nkind: mcp\nserver: crm\ndescription: The agency's CRM.\n"),
-            ("agency/types/engagement.yaml", "type: Engagement\ndescription: Work for one client.\nproperties:\n  engagement_id: { type: string, key: true, description: The id. }\n  client_space: { type: string, description: The client's space on this server. }\n"),
+            ("agency/types/engagement.yaml", "entity: Engagement\ndescription: Work for one client.\nproperties:\n  engagement_id: { type: string, key: true, description: The id. }\n  client_space: { type: string, description: The client's space on this server. }\n"),
             ("agency/logic/metrics.yaml", "metrics:\n  - metric: managed_starts\n    description: Managed engagements started this quarter.\n    owner: Sales lead\n    source: { connection: crm, tool: count_starts, measure: count }\n"),
             (
                 "agency/constraints/eng.yaml",
                 "constraints:\n  - { id: EN-001, name: The client's margin is accepted in its space, applies_to: Engagement, rule: 'accepted(engagement.client_space + \":metric:contribution_margin\")', severity: block, rationale: Profit is quoted only on a margin the client signed off. }\n  - { id: EN-002, name: The client space defines revenue, applies_to: close_engagement, rule: 'defined(\"acme:metric:revenue\")', severity: warn, rationale: A close-out report reads it. }\n  - { id: EN-003, name: Ten managed starts a quarter, applies_to: close_engagement, rule: 'metric(\"managed_starts\") >= 10', severity: warn, rationale: Below ten capacity planning changes. }\n",
             ),
             ("agency/actions/close.yaml", "action: close_engagement\ndescription: Close an engagement with its report.\ninputs: { engagement: Engagement }\n"),
-            ("acme/ontology.yaml", "name: acme\nversion: 0.1.0\nformat: 4\n"),
+            ("acme/ontology.yaml", "name: acme\nversion: 0.1.0\nformat: 5\n"),
             ("acme/sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: The client's warehouse.\n"),
-            ("acme/types/order.yaml", "type: Order\ndescription: A store order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n"),
+            ("acme/types/order.yaml", "entity: Order\ndescription: A store order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n"),
             ("acme/logic/metrics.yaml", "metrics:\n  - metric: revenue\n    description: Store revenue.\n    owner: Analytics team\n    source: { connection: wh, table: orders, measure: sum(total) }\n  - metric: contribution_margin\n    description: Revenue less the direct costs, as the client agreed.\n    owner: Finance lead\n    source: { connection: wh, table: margin, measure: avg(margin_pct) }\n"),
         ],
     );
@@ -1283,14 +1284,14 @@ fn item2_a_rule_reads_a_metric_value_the_agent_passes() {
 
 #[test]
 fn item3_an_override_records_the_base_it_read_and_says_when_the_base_changes() {
-    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - { space: client-base }\nparams:\n  dataset: acme_shop\n");
+    let (_sp, acme) = client_base_and("name: acme\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: client-base }\nparams:\n  dataset: acme_shop\n");
     fs::create_dir_all(acme.join("logic")).unwrap();
     fs::write(acme.join("logic/revenue.yaml"), "metrics:\n  - metric: revenue\n    description: Store revenue, as this client counts it.\n    owner: Analytics team\n    source: { connection: wh, table: acme_shop.orders, measure: sum(total) }\n").unwrap();
     let o = coded(&diags(&acme), "W147");
     let m = o.iter().find(|m| m.contains("metric revenue overrides")).cloned().unwrap_or_else(|| panic!("{:?}", o));
     let fp = m.rsplit("base: ").next().and_then(|r| r.split(' ').next()).unwrap_or_else(|| panic!("{}", m)).to_string();
     // recorded: said once, no warning
-    fs::write(acme.join("ontology.yaml"), format!("name: acme\nversion: 0.1.0\nformat: 4\nuses:\n  - {{ space: client-base }}\nparams:\n  dataset: acme_shop\noverrides:\n  - {{ kind: metric, name: revenue, base: {} }}\n", fp)).unwrap();
+    fs::write(acme.join("ontology.yaml"), format!("name: acme\nversion: 0.1.0\nformat: 5\nuses:\n  - {{ space: client-base }}\nparams:\n  dataset: acme_shop\noverrides:\n  - {{ kind: metric, name: revenue, base: {} }}\n", fp)).unwrap();
     let ds = diags(&acme);
     assert!(coded(&ds, "W147").iter().all(|m| !m.contains("metric revenue")) && coded(&ds, "W151").is_empty(), "{:?}", ds);
     // the base changes underneath
@@ -1307,7 +1308,7 @@ fn item3_an_override_records_the_base_it_read_and_says_when_the_base_changes() {
 
 #[test]
 fn item2_the_spaces_time_zone_survives_ossie_and_turtle() {
-    let sp = Space::new("tz", &[("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 4\ntime_zone: America/New_York\n"), ("types/order.yaml", "type: Order\ndescription: An order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n")]);
+    let sp = Space::new("tz", &[("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 5\ntime_zone: America/New_York\n"), ("types/order.yaml", "entity: Order\ndescription: An order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n")]);
     let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(args).output().unwrap();
         assert!(out.status.success(), "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
@@ -1323,7 +1324,7 @@ fn item2_the_spaces_time_zone_survives_ossie_and_turtle() {
     run(&["import", "--from-rdf", ttl.to_str().unwrap(), "--into", b.to_str().unwrap()]);
     for d in [&a, &b] {
         let m = fs::read_to_string(d.join("ontology.yaml")).unwrap();
-        assert!(m.contains("time_zone: America/New_York") && m.contains("format: 4"), "{}", m);
+        assert!(m.contains("time_zone: America/New_York") && m.contains("format: 5"), "{}", m);
     }
     let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
 }
@@ -1335,10 +1336,10 @@ fn item4_a_composite_key_finds_a_row_by_every_key_field() {
     let sp = Space::new(
         "ckey",
         &[
-            ("ontology.yaml", "name: model\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: model\nversion: 0.1.0\nformat: 5\n"),
             ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Model inputs.\n"),
             ("data/days.csv", "date,location,spend,orders\n2026-11-01,NYC,120,4\n2026-11-01,LA,0,3\n2026-11-02,NYC,90,0\n"),
-            ("types/day.yaml", "type: ModellingDay\ndescription: One day in one place, as a model reads it.\nproperties:\n  date: { type: date, key: true, description: The day. }\n  location: { type: string, key: true, description: The place. }\n  spend: { type: number, description: Spend that day. }\n  orders: { type: integer, description: Orders that day. }\nsource: { connection: files, table: days, key: [date, location] }\n"),
+            ("types/day.yaml", "entity: ModellingDay\ndescription: One day in one place, as a model reads it.\nproperties:\n  date: { type: date, key: true, description: The day. }\n  location: { type: string, key: true, description: The place. }\n  spend: { type: number, description: Spend that day. }\n  orders: { type: integer, description: Orders that day. }\nsource: { connection: files, table: days, key: [date, location] }\n"),
             ("constraints/day.yaml", "constraints:\n  - { id: MD-001, name: Orders without spend are said, applies_to: ModellingDay, rule: modelling_day.spend > 0 || modelling_day.orders == 0, severity: warn, rationale: A day with orders and no spend is organic or a gap. }\n"),
             ("actions/use.yaml", "action: use_day\ndescription: Put a day into the model.\ninputs: { day: ModellingDay }\n"),
         ],
@@ -1360,9 +1361,9 @@ fn item4_a_composite_key_finds_a_row_by_every_key_field() {
     let w = coded(&diags(&sp.0), "W149");
     assert!(w.iter().any(|m| m.contains("names 3 columns") && m.contains("2 key fields")), "{:?}", w);
     // without `format: 4`
-    sp.write("ontology.yaml", "name: model\nversion: 0.1.0\n");
+    sp.write("ontology.yaml", "name: model\nformat: 5\nversion: 0.1.0\n");
     let w = coded(&diags(&sp.0), "W118");
-    assert!(w.iter().any(|m| m.contains("a composite key")), "{:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
 }
 
 // ---------------- item 10: sensitivity honoured ----------------
@@ -1372,10 +1373,10 @@ fn item10_personal_values_are_masked_where_rows_are_listed_and_read_by_checks() 
     let sp = Space::new(
         "mask",
         &[
-            ("ontology.yaml", "name: crm\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: crm\nversion: 0.1.0\nformat: 5\n"),
             ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: A CRM export.\n"),
             ("data/contacts.csv", "contact_id,email,plan\nc1,ana@example.com,pro\nc2,,free\n"),
-            ("types/contact.yaml", "type: Contact\ndescription: A person we may email.\nproperties:\n  contact_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Where to write. }\n  plan: { type: string, description: Their plan. }\nsource: { connection: files, table: contacts, key: contact_id }\n"),
+            ("types/contact.yaml", "entity: Contact\ndescription: A person we may email.\nproperties:\n  contact_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Where to write. }\n  plan: { type: string, description: Their plan. }\nsource: { connection: files, table: contacts, key: contact_id }\n"),
             ("constraints/c.yaml", "constraints:\n  - { id: CT-001, name: Only our own test domain, applies_to: Contact, rule: 'contact.email != null && contact.email.endsWith(\"@example.com\")', severity: block, rationale: For the test. }\n"),
             ("actions/send.yaml", "action: email_contact\ndescription: Write to a contact.\ninputs: { contact: Contact }\n"),
         ],
@@ -1399,7 +1400,7 @@ fn item10_personal_values_are_masked_where_rows_are_listed_and_read_by_checks() 
     assert!(!text(&r[0]).contains("ana@example.com") && text(&r[0]).contains("•••"), "{}", text(&r[0]));
     assert!(!text(&r[1]).contains("ana@example.com"), "{}", text(&r[1]));
     // inline rows with a personal value: warned, and exports leave the value out
-    sp.write("types/owner.yaml", "type: AccountOwner\ndescription: Who owns an account.\nproperties:\n  owner_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Their email. }\ninstances:\n  - { owner_id: o1, email: lee@example.com }\n");
+    sp.write("types/owner.yaml", "entity: AccountOwner\ndescription: Who owns an account.\nproperties:\n  owner_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Their email. }\ninstances:\n  - { owner_id: o1, email: lee@example.com }\n");
     let w = coded(&diags(&sp.0), "W152");
     assert!(w.iter().any(|m| m.contains("AccountOwner") && m.contains("`email`")), "{:?}", w);
     let out = sp.0.join("exp");
@@ -1422,12 +1423,12 @@ fn item10_a_rule_on_a_field_set_runs_on_every_entity_that_includes_it() {
     let sp = Space::new(
         "fset",
         &[
-            ("ontology.yaml", "name: context\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: context\nversion: 0.1.0\nformat: 5\n"),
             ("fields/pointer.yaml", "field_set: pointer\ndescription: Where a saved thing lives, and who saved it.\nproperties:\n  source_ref: { type: string, description: The id in the system it lives in. }\n  saved_by: { type: string, description: Who saved it. }\n"),
             ("fields/planned.yaml", "field_set: planned_actual\ndescription: A planned time and what happened.\nproperties:\n  scheduled_at: { type: datetime, description: Planned. }\n  actual_at: { type: datetime, description: What happened. }\n"),
-            ("types/email.yaml", "type: EmailPointer\ndescription: A pointer to an email thread.\nincludes: [pointer]\nproperties:\n  pointer_id: { type: string, key: true, description: The id. }\n"),
-            ("types/chat.yaml", "type: ChatPointer\ndescription: A pointer to a chat thread.\nincludes: [pointer]\nproperties:\n  pointer_id: { type: string, key: true, description: The id. }\n"),
-            ("types/turn.yaml", "type: Turnaround\ndescription: An aircraft on the ground.\nincludes: [{ set: planned_actual, prefix: off_block }, { set: planned_actual, prefix: on_block }]\nproperties:\n  turn_id: { type: string, key: true, description: The id. }\n"),
+            ("types/email.yaml", "entity: EmailPointer\ndescription: A pointer to an email thread.\nincludes: [pointer]\nproperties:\n  pointer_id: { type: string, key: true, description: The id. }\n"),
+            ("types/chat.yaml", "entity: ChatPointer\ndescription: A pointer to a chat thread.\nincludes: [pointer]\nproperties:\n  pointer_id: { type: string, key: true, description: The id. }\n"),
+            ("types/turn.yaml", "entity: Turnaround\ndescription: An aircraft on the ground.\nincludes: [{ set: planned_actual, prefix: off_block }, { set: planned_actual, prefix: on_block }]\nproperties:\n  turn_id: { type: string, key: true, description: The id. }\n"),
             ("constraints/sets.yaml", "constraints:\n  - { id: PT-001, name: A pointer says who saved it, applies_to: pointer, rule: saved_by != null, severity: block, rationale: Every saved pointer has an owner. }\n  - { id: PA-001, name: Nothing happens before it is planned, applies_to: planned_actual, rule: actual_at == null || scheduled_at != null, severity: warn, rationale: An actual time without a plan is a data gap. }\n"),
             ("actions/a.yaml", "action: save_email\ndescription: Save an email pointer.\ninputs: { pointer: EmailPointer }\n"),
             ("actions/b.yaml", "action: save_chat\ndescription: Save a chat pointer.\ninputs: { pointer: ChatPointer }\n"),
@@ -1463,10 +1464,10 @@ fn b3_validate_narrows_to_an_area_or_a_path() {
     let sp = Space::new(
         "narrow",
         &[
-            ("ontology.yaml", "name: firm\nversion: 0.1.0\n"),
-            ("types/billing/invoice.yaml", "type: Invoice\ndescription: An invoice.\ndomain: Billing\nproperties:\n  invoice_id: { type: string, key: true, description: The id. }\n"),
-            ("types/billing/refund.yaml", "type: Refund\ndescription: A refund.\ndomain: Billing / Refunds\nproperties:\n  refund_id: { type: string, key: true, description: The id. }\n"),
-            ("types/sales/deal.yaml", "type: Deal\ndescription: A deal.\ndomain: Sales\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\n"),
+            ("ontology.yaml", "name: firm\nformat: 5\nversion: 0.1.0\n"),
+            ("types/billing/invoice.yaml", "entity: Invoice\ndescription: An invoice.\narea: Billing\nproperties:\n  invoice_id: { type: string, key: true, description: The id. }\n"),
+            ("types/billing/refund.yaml", "entity: Refund\ndescription: A refund.\narea: Billing / Refunds\nproperties:\n  refund_id: { type: string, key: true, description: The id. }\n"),
+            ("types/sales/deal.yaml", "entity: Deal\ndescription: A deal.\narea: Sales\nproperties:\n  deal_id: { type: string, key: true, description: The id. }\n"),
             ("constraints/billing.yaml", "constraints:\n  - { id: BI-001, name: Invoices have an id, applies_to: Invoice, rule: invoice_id != null, severity: block }\n  - { id: RF-001, name: Refunds have an id, applies_to: Refund, rule: refund_id != null, severity: block }\n"),
             ("constraints/sales.yaml", "constraints:\n  - { id: SA-001, name: Deals have an id, applies_to: Deal, rule: deal_id != null, severity: block }\n"),
         ],
@@ -1494,32 +1495,31 @@ fn format3_shop() -> Space {
     Space::new(
         "f3shop",
         &[
-            ("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 3\n"),
+            ("ontology.yaml", "name: shop\nversion: 0.1.0\nformat: 5\n"),
             ("fields/span.yaml", "field_set: span\ndescription: When it runs.\nproperties:\n  starts_on: { type: date, description: First day. }\n  ends_on: { type: date, description: Last day. }\n"),
-            ("types/order.yaml", "type: Order\ndescription: One order.\nincludes: [span]\nproperties:\n  id: { type: string, key: true, description: The id. }\n  total: { type: number, description: What it cost. }\n  placed_at: { type: datetime, description: When it was placed. }\n  rows: { type: integer, description: How many lines it has. }\n"),
-            ("types/refund.yaml", "type: Refund\ndescription: Money sent back.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  order_id: { type: string, description: The order. }\n  amount: { type: number, description: How much. }\nrelationships:\n  for_order: { to: Order, cardinality: many-to-one, description: The order it refunds. }\n"),
+            ("types/order.yaml", "entity: Order\ndescription: One order.\nincludes: [span]\nproperties:\n  id: { type: string, key: true, description: The id. }\n  total: { type: number, description: What it cost. }\n  placed_at: { type: datetime, description: When it was placed. }\n  rows: { type: integer, description: How many lines it has. }\n"),
+            ("types/refund.yaml", "entity: Refund\ndescription: Money sent back.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  order_id: { type: string, description: The order. }\n  amount: { type: number, description: How much. }\nrelationships:\n  for_order: { to: Order, cardinality: many-to-one, description: The order it refunds. }\n"),
             ("logic/metrics.yaml", "metrics:\n  - metric: refund_rate\n    description: Refunds over orders.\n    owner: Finance\n    sql: select 1\n"),
             ("actions/refund.yaml", "action: refund_order\ndescription: Send money back.\ninputs: { order: Order }\n"),
         ],
     )
 }
 
-/// Each rule, added to a format 3 space by `propose_patch` `add_constraint`, writes `format: 4` in
-/// the same save; written by hand instead, W118 names what needs it.
+/// Each rule (format 4's rule language, which once marked a space format 4), added by `propose_patch`
+/// `add_constraint`, saves into a format 5 space and leaves it format 5; written by hand, nothing asks
+/// for a number (W118 is retired in 1.x). `names` were W118's words in 0.x.
 fn marks_format_4(applies_to: &str, cases: &[(&str, &[&str])]) {
-    for (i, (rule, names)) in cases.iter().enumerate() {
+    for (i, (rule, _names)) in cases.iter().enumerate() {
         let sp = format3_shop();
-        let r = mcp(&sp.0, true, &[("propose_patch", json!({ "op": "add_constraint", "applies_to": applies_to, "name": format!("Rule {}", i + 1), "rule": rule, "severity": "warn", "rationale": "For the test.", "reason": "r" }))]);
+        let r = mcp(&sp.0, true, &[("propose_patch", json!({ "op": "add_constraint", "applies_to": applies_to, "name": format!("Rule {}", i + 1), "rule": rule, "severity": "warn", "rationale": "For the test.", "reason": "test" }))]);
         let manifest = sp.read("ontology.yaml");
-        assert!(manifest.contains("format: 4") && !manifest.contains("format: 3"), "{}: the save left {:?}: {}", rule, manifest, text(&r[0]));
+        assert_eq!(manifest.matches("format:").count(), 1, "{}: the save left {:?}: {}", rule, manifest, text(&r[0]));
+        assert!(manifest.contains("format: 5"), "{}: {:?}", rule, manifest);
         assert!(errors(&diags(&sp.0)).is_empty() && coded(&diags(&sp.0), "W118").is_empty(), "{}: {:?}", rule, diags(&sp.0));
 
         let sp = format3_shop();
         sp.write("constraints/hand.yaml", &format!("constraints:\n  - {{ id: HD-001, name: By hand, applies_to: {}, rule: '{}', severity: warn, rationale: For the test. }}\n", applies_to, rule.replace('\'', "''")));
-        let w = coded(&diags(&sp.0), "W118");
-        for name in names.iter() {
-            assert!(w.iter().any(|m| m.contains(name) && m.contains("add `format: 4`")), "{}: W118 does not name {}: {:?}", rule, name, w);
-        }
+        assert!(coded(&diags(&sp.0), "W118").is_empty(), "{}: {:?}", rule, diags(&sp.0));
     }
 }
 
@@ -1529,7 +1529,7 @@ fn stays_format_3(applies_to: &str, rules: &[&str]) {
         let sp = format3_shop();
         let r = mcp(&sp.0, true, &[("propose_patch", json!({ "op": "add_constraint", "applies_to": applies_to, "name": format!("Rule {}", i + 1), "rule": rule, "severity": "warn", "rationale": "For the test.", "reason": "r" }))]);
         assert!(sp.read("constraints/order.yaml").contains("Rule"), "{}: not saved: {}", rule, text(&r[0]));
-        assert!(sp.read("ontology.yaml").contains("format: 3"), "{}: {}", rule, sp.read("ontology.yaml"));
+        assert!(sp.read("ontology.yaml").contains("format: 5"), "{}: {}", rule, sp.read("ontology.yaml"));
         let ds = diags(&sp.0);
         assert!(coded(&ds, "W118").is_empty() && errors(&ds).is_empty(), "{}: {:?}", rule, ds);
     }
@@ -1586,17 +1586,17 @@ fn freeze_n2_a_sql_template_marks_format_4_and_plain_sql_does_not() {
     let templated = sql_rule("select count(*) = 0 from refunds where order_id = '{{order.id}}'");
     let sp = format3_shop();
     let r = mcp(&sp.0, true, &[("propose_change", json!({ "file": "constraints/refunds.yaml", "content": templated, "reason": "r" }))]);
-    assert!(sp.read("ontology.yaml").contains("format: 4"), "{}: {}", sp.read("ontology.yaml"), text(&r[0]));
+    assert!(sp.read("ontology.yaml").contains("format: 5"), "{}: {}", sp.read("ontology.yaml"), text(&r[0]));
     let sp = format3_shop();
     sp.write("constraints/refunds.yaml", &templated);
     let w = coded(&diags(&sp.0), "W118");
-    assert!(w.iter().any(|m| m.contains("a `{{…}}` template in a guardrail's `sql:`")), "{:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
 
     let plain = sql_rule("select count(*) = 0 from refunds where amount < 0");
     let sp = format3_shop();
     let r = mcp(&sp.0, true, &[("propose_change", json!({ "file": "constraints/refunds.yaml", "content": plain, "reason": "r" }))]);
     assert!(sp.read("constraints/refunds.yaml").contains("amount < 0"), "{}", text(&r[0]));
-    assert!(sp.read("ontology.yaml").contains("format: 3"), "{}", sp.read("ontology.yaml"));
+    assert!(sp.read("ontology.yaml").contains("format: 5"), "{}", sp.read("ontology.yaml"));
     assert!(coded(&diags(&sp.0), "W118").is_empty(), "{:?}", diags(&sp.0));
 }
 

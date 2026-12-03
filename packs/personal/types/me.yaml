@@ -1,5 +1,5 @@
-types:
-  - type: Person
+entities:
+  - entity: Person
     description: >
       You and the people you work with. Names and roles only: contact details
       stay in your address book, which a source can point at. Name and working
@@ -7,7 +7,7 @@ types:
       read them; they are still in your files and their history. You are the row
       `me`; clients and collaborators are rows too, so a project can say whose
       it is.
-    domain: Me
+    area: Me
     properties:
       person_id:     { type: string, key: true, description: "Short and lower case: me, jo-acme" }
       name:          { type: string, sensitivity: internal, description: "As agents should say it" }
@@ -24,12 +24,12 @@ types:
     owner: "{{owner}}"
     tags: [me, people]
 
-  - type: Preference
+  - entity: Preference
     description: >
       How you like things done: one rule of thumb per row, for agents to
       follow. The text is internal, not personal, so the agent that should
       follow it can read it.
-    domain: Me
+    area: Me
     properties:
       preference_id: { type: string, key: true, description: "Short and lower case: no-calls-friday" }
       topic:         { type: enum, values: [writing, meetings, money, tools, other] }

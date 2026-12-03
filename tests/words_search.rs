@@ -168,7 +168,7 @@ fn find_type(dir: &Path, name: &str) -> PathBuf {
             let p = e.unwrap().path();
             if p.is_dir() {
                 stack.push(p);
-            } else if fs::read_to_string(&p).map(|t| t.contains(&format!("type: {}\n", name))).unwrap_or(false) {
+            } else if fs::read_to_string(&p).map(|t| t.contains(&format!("entity: {}\n", name))).unwrap_or(false) {
                 return p;
             }
         }

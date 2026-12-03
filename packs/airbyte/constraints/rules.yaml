@@ -10,7 +10,7 @@ constraints:
       deleted_at, every other field empty. In a deduplicated table it replaces
       the order; in an append table it sits beside the old record. Filter
       `deleted_at is null` and keep each id's latest record.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [copy, revenue]
 
   - id: AB-002
@@ -19,7 +19,7 @@ constraints:
     rule: test != true
     severity: block
     rationale: As in Shopify itself (the Shopify pack's SH-001), a test gateway placed the order and no money moved.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [revenue]
 
   - id: AB-003
@@ -28,7 +28,7 @@ constraints:
     rule: cancelled_at == null
     severity: block
     rationale: As in Shopify itself (SH-002). The copy keeps the cancelled order with cancelled_at set.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [revenue]
 
   # Conditions for counting an order from the copy.
@@ -45,7 +45,7 @@ constraints:
       UNNEST(SPLIT(COALESCE(o.tags, ''), ',')) tag WHERE LOWER(TRIM(tag)) IN
       (<left-out tags>))`. Never `LIKE '%tag%'`, which matches inside other
       tags.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [revenue, tags]
 
   - id: AB-011
@@ -57,7 +57,7 @@ constraints:
       A left-out tag appears inside another tag here ("wholesale-sample",
       "not wholesale"), and the order is counted. A report that filtered with
       LIKE '%wholesale%' left it out: that is why the two numbers differ.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [tags]
 
   # Conditions for counting a job's volume.
@@ -67,7 +67,7 @@ constraints:
     rule: job.connection_id == connection.connection_id && connection.source_id == source.source_id
     severity: block
     rationale: The billing unit comes from the source; a job read against another connection's source is priced in the wrong unit.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [usage]
 
   - id: AB-021
@@ -76,7 +76,7 @@ constraints:
     rule: job.job_type == "sync"
     severity: info
     rationale: A reset (Clear, in the app) empties the destination's tables for the streams; the next sync, which copies everything again, is the one billed.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [usage]
 
   - id: AB-022
@@ -88,7 +88,7 @@ constraints:
       Database and file sources are billed by the gigabytes of serialized
       records (bytes_synced), which can exceed the data's size in the
       database. Rows and gigabytes are never added together.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [usage]
 
   - id: AB-023
@@ -100,7 +100,7 @@ constraints:
       A failed or incomplete sync may have loaded some rows before it
       stopped. Airbyte's documentation does not say whether those are billed;
       count them apart and say so.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [usage]
 
   # Conditions for trusting the copy is current.
@@ -110,7 +110,7 @@ constraints:
     rule: connection.status == "active"
     severity: warn
     rationale: inactive connections do not sync; deprecated ones point at a removed connector. The copy shows the source as it was at the last sync.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [copy]
 
   - id: AB-031
@@ -124,7 +124,7 @@ constraints:
       The rule reads the connection's sync jobs: pass them with the
       connection, as a list under `ran` (the latest succeeded sync is
       enough); without them the check can't answer.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [copy, time]
 
   - id: AB-032
@@ -137,5 +137,5 @@ constraints:
       and on volume plans its cost, grows with the schedule. Syncing it twice
       as often costs twice as much; an incremental mode, where the source has
       one, costs only the changes.
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [usage, copy]

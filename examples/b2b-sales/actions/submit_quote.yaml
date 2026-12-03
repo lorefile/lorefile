@@ -7,6 +7,7 @@ inputs:
   quote: Quote
   opportunity: Opportunity
 checks: [QT-001, QT-002, QT-003]
-requires_approval_from: Deal Desk above $250k; VP Sales above 20% discount
+approvals:
+  - by: Deal Desk above $250k; VP Sales above 20% discount
 side_effects: Sets the quote to submitted in CPQ, emails the PDF to the champion, starts the validity clock.
 tags: [pipeline, pricing]

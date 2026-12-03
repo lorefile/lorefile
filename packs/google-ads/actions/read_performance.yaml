@@ -13,6 +13,7 @@ checks: [GA-002, GA-003, GA-005, GA-006, GA-007, GA-011]
 skips:
   - id: GA-012
     reason: "Reading a campaign changes nothing in it, so it cannot spoil an experiment; reporting on a test cell is how the experiment gets its read-out."
-requires_approval_from: none
+approvals:
+  - by: none
 side_effects: None. Read-only.
 tags: [read, analysis]

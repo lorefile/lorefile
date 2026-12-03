@@ -9,6 +9,7 @@ description: >
   can't say how fresh the copy is.
 inputs:
   connection: AirbyteConnection
-requires_approval_from: none
+approvals:
+  - by: none
 side_effects: None. Read-only.
 tags: [read, copy]

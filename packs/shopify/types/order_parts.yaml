@@ -1,5 +1,5 @@
-types:
-  - type: LineItem
+entities:
+  - entity: LineItem
     description: >
       One product variant on one order, as it was at order time: title and price
       are snapshots, not the current catalogue. price is the unit price before
@@ -8,7 +8,7 @@ types:
       discount_allocations). gift_card true means the customer bought a gift card:
       that is a liability, not a sale, and Shopify excludes it from total sales
       until it is redeemed. fulfillable_quantity is what is still to ship.
-    domain: Orders
+    area: Orders
     properties:
       line_item_id:         { type: string, key: true }
       order_id:             string
@@ -37,10 +37,10 @@ types:
       params:
         order_id: "<Order.order_id>"
         graphql: "{ order(id: \"gid://shopify/Order/<Order.order_id>\") { lineItems(first: 100) { nodes { id sku title variantTitle vendor quantity originalUnitPriceSet { shopMoney { amount } } totalDiscountSet { shopMoney { amount } } discountAllocations { allocatedAmountSet { shopMoney { amount } } } unfulfilledQuantity isGiftCard requiresShipping taxable product { id } variant { id } } } } }"
-    owner: ecommerce@yourcompany.example
+    owner: E-commerce
     tags: [shopify, orders]
 
-  - type: Customer
+  - entity: Customer
     description: >
       A person record. Every order creates or reuses one, including guest
       checkouts (state disabled), so a customer is not the same as an account
@@ -50,7 +50,7 @@ types:
       consent lives in email_marketing_consent_state and sms_marketing_consent_state
       and is the only lawful basis for messaging. Names, email and addresses are
       personal data: aggregate, do not copy.
-    domain: Orders
+    area: Orders
     properties:
       customer_id:                   { type: string, key: true }
       email:                         { type: string, description: "Personal data" }
@@ -74,17 +74,17 @@ types:
       params:
         limit: 250
         graphql: "{ customers(first: 250) { nodes { id email state verifiedEmail numberOfOrders amountSpent { amount currencyCode } emailMarketingConsent { marketingState } smsMarketingConsent { marketingState } tags taxExempt createdAt lastOrder { id } defaultAddress { countryCodeV2 provinceCode } } } }"
-    owner: ecommerce@yourcompany.example
+    owner: E-commerce
     tags: [shopify, customers, pii]
 
-  - type: Fulfillment
+  - entity: Fulfillment
     description: >
       One shipment (or pickup) of some or all line items of an order, from one
       location. status success means Shopify created the fulfillment and the goods
       left (or were marked as such); shipment_status is the carrier's state and is
       the only thing that says delivered. Fulfillment has no effect on when revenue
       is counted: Shopify books sales at Order.processed_at, not at shipping.
-    domain: Orders
+    area: Orders
     properties:
       fulfillment_id:   { type: string, key: true }
       order_id:         string
@@ -106,10 +106,10 @@ types:
       params:
         order_id: "<Order.order_id>"
         graphql: "{ order(id: \"gid://shopify/Order/<Order.order_id>\") { fulfillments { id status displayStatus trackingInfo { company number url } location { id } service { handle } createdAt updatedAt fulfillmentLineItems(first: 50) { nodes { quantity lineItem { id } } } } } }"
-    owner: ecommerce@yourcompany.example
+    owner: E-commerce
     tags: [shopify, orders]
 
-  - type: Refund
+  - entity: Refund
     description: >
       Money or goods returned on an order after it was placed. A refund has its
       own processed_at and that, not the order's, is the day it counts as a return
@@ -119,7 +119,7 @@ types:
       shipping refunds and rounding discrepancies. After a partial refund the
       order's financial_status is partially_refunded and current_total_price
       drops; count either the refund or the drop, never both.
-    domain: Orders
+    area: Orders
     properties:
       refund_id:         { type: string, key: true }
       order_id:          string
@@ -141,10 +141,10 @@ types:
       params:
         order_id: "<Order.order_id>"
         graphql: "{ order(id: \"gid://shopify/Order/<Order.order_id>\") { refunds { id createdAt note totalRefundedSet { shopMoney { amount } } refundLineItems(first: 50) { nodes { quantity restockType lineItem { id } subtotalSet { shopMoney { amount } } } } transactions { kind gateway status amountSet { shopMoney { amount } } } orderAdjustments(first: 10) { nodes { reason amountSet { shopMoney { amount } } } } } } }"
-    owner: ecommerce@yourcompany.example
+    owner: E-commerce
     tags: [shopify, orders]
 
-  - type: DiscountCode
+  - entity: DiscountCode
     description: >
       A code customers type at checkout, with its rule: percentage or fixed
       amount off line items, or free shipping; limits on uses, per-customer use
@@ -155,7 +155,7 @@ types:
       excluding test and cancelled orders) and cross-check the customer journey;
       usage_count on the discount counts every application, including on orders
       later cancelled.
-    domain: Promotions
+    area: Promotions
     properties:
       discount_code_id:   { type: string, key: true }
       code:               { type: string, description: "What the customer types; matched case-insensitively" }
@@ -178,5 +178,5 @@ types:
       params:
         limit: 50
         graphql: "{ codeDiscountNodes(first: 50) { nodes { id codeDiscount { ... on DiscountCodeBasic { title status startsAt endsAt usageLimit asyncUsageCount appliesOncePerCustomer codes(first: 5) { nodes { code } } customerGets { value { ... on DiscountPercentage { percentage } ... on DiscountAmount { amount { amount } } } } combinesWith { orderDiscounts productDiscounts shippingDiscounts } } ... on DiscountCodeFreeShipping { title status startsAt endsAt usageLimit asyncUsageCount codes(first: 5) { nodes { code } } } } } } }"
-    owner: ecommerce@yourcompany.example
+    owner: E-commerce
     tags: [shopify, promotions]

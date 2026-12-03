@@ -1,4 +1,4 @@
-type: Part
+entity: Part
 description: >
   A purchased component with a part number. Safety-critical parts (brakes,
   steering) carry stricter sourcing rules under ISO 26262.
@@ -16,5 +16,5 @@ source:
   connection: erp_files
   table: parts
   key: part_id
-owner: engineering@acme.example
+owner: Engineering
 tags: [supply-chain, core]

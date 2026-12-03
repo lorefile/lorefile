@@ -7,6 +7,7 @@ inputs:
   plan: Plan
   account: Account
 checks: [SP-007]
-requires_approval_from: Nobody; Sales is notified when an account crosses 80% of its cap
+approvals:
+  - by: Nobody; Sales is notified when an account crosses 80% of its cap
 side_effects: Increments seats, issues a prorated invoice, raises the Seat cap in the product.
 tags: [billing, sales]

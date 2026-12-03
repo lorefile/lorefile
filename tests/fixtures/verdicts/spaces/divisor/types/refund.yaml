@@ -1,4 +1,4 @@
-type: Refund
+entity: Refund
 description: Money going back to a customer, against a payment and its fee.
 source: { connection: payments, table: refunds, key: refund_id }
 properties:

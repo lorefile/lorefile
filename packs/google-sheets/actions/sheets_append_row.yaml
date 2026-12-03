@@ -11,7 +11,8 @@ inputs:
 does:
   - function: sheets_append_values
     with: { spreadsheet_id: "{{tab.spreadsheet_id}}", values: "{{append.values}}" }
-requires_approval_from: The tab's owner, for any tab other people rely on
+approvals:
+  - by: The tab's owner, for any tab other people rely on
 side_effects: >
   Adds a row the whole sharing list sees at once. Formulas and conditional
   formatting that cover the table extend to it; filters and pivot tables

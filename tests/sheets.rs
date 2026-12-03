@@ -151,7 +151,7 @@ fn proposal(dir: &Path, id: &str) -> Json {
 /// 500 entity files, each a small entity in its own sub-area folder.
 fn five_hundred() -> Vec<Json> {
     (0..500)
-        .map(|i| json!({ "path": format!("types/airside/stands/stand_{:03}.yaml", i), "content": format!("type: Stand{:03}\ndescription: \"Stand {:03}: one place an aircraft parks.\"\ndomain: Airside\nproperties:\n  stand_code: {{ type: string, key: true }}\n", i, i) }))
+        .map(|i| json!({ "path": format!("types/airside/stands/stand_{:03}.yaml", i), "content": format!("entity: Stand{:03}\ndescription: \"Stand {:03}: one place an aircraft parks.\"\narea: Airside\nproperties:\n  stand_code: {{ type: string, key: true }}\n", i, i) }))
         .collect()
 }
 
@@ -390,14 +390,14 @@ fn a_bundle_over_the_limits_or_outside_the_space_is_refused_in_words() {
     let dir = root.join("branda");
     starter(&dir);
     let mut many = five_hundred();
-    many.push(json!({ "path": "types/one_more.yaml", "content": "type: OneMore\n" }));
-    let big = vec![json!({ "path": "types/big.yaml", "content": format!("type: Big\ndescription: \"{}\"\n", "x".repeat(5 * 1024 * 1024)) })];
+    many.push(json!({ "path": "types/one_more.yaml", "content": "entity: OneMore\n" }));
+    let big = vec![json!({ "path": "types/big.yaml", "content": format!("entity: Big\ndescription: \"{}\"\n", "x".repeat(5 * 1024 * 1024)) })];
     let r = agent(&root, "Claude Code", &[
         ("propose_bundle", json!({ "files": many })),
         ("propose_bundle", json!({ "files": big })),
-        ("propose_bundle", json!({ "files": [{ "path": "../outside.yaml", "content": "type: X\n" }] })),
+        ("propose_bundle", json!({ "files": [{ "path": "../outside.yaml", "content": "entity: X\n" }] })),
         ("propose_bundle", json!({ "files": [{ "path": "people.yaml", "content": "people: []\n" }] })),
-        ("propose_bundle", json!({ "files": [{ "path": "types/x.yaml", "content": "type: X\nrelationships:\n  to: { to: Nowhere }\n" }] })),
+        ("propose_bundle", json!({ "files": [{ "path": "types/x.yaml", "content": "entity: X\nrelationships:\n  to: { to: Nowhere }\n" }] })),
     ], &[]);
     assert!(r[0].contains("501 files") && r[0].contains("at most 500"), "{}", r[0]);
     assert!(r[1].contains("at most 5 MB"), "{}", r[1]);
@@ -410,7 +410,7 @@ fn a_bundle_over_the_limits_or_outside_the_space_is_refused_in_words() {
     {
         let mut stdin = child.stdin.take().unwrap();
         writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}})).unwrap();
-        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_bundle","arguments":{ "space": "@supply-chain", "files": [{ "path": "types/x.yaml", "content": "type: X\n" }] }}})).unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_bundle","arguments":{ "space": "@supply-chain", "files": [{ "path": "types/x.yaml", "content": "entity: X\n" }] }}})).unwrap();
     }
     let out = child.wait_with_output().unwrap();
     let last: Json = serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().last().unwrap()).unwrap();

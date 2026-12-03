@@ -1,4 +1,4 @@
-type: Payment
+entity: Payment
 description: Money a customer paid.
 source: { connection: payments, table: payments, key: payment_id, convert: { amount: { divide_by: -1 } } }
 properties:

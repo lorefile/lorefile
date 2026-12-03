@@ -1,6 +1,6 @@
 name: gcp-billing-export
 version: 0.1.0
-format: 4
+format: 5
 description: >
   What Google Cloud's billing export to BigQuery means to someone answering
   "what did this cost, and whose cost was it?". The export is a table of
@@ -13,16 +13,16 @@ description: >
   the tenants) whose queries ran it. Every entity starts with Gcp, so the pack
   loads beside the others without a clash. Load it next to a BigQuery
   connector; Lorefile never queries the export.
-domains:
+areas:
   - name: Billing export
     description: The rows Google writes into your billing dataset, standard and detailed.
-    types: [GcpBillingLine, GcpResourceLine]
+    entities: [GcpBillingLine, GcpResourceLine]
   - name: BigQuery jobs
     description: The query history that drives how a shared BigQuery bill is split.
-    types: [GcpBigQueryJob]
+    entities: [GcpBigQueryJob]
   - name: Allocation
     description: A share of a shared cost an agent works out before quoting it.
-    types: [GcpCostShare]
+    entities: [GcpCostShare]
 params:
   billing_account:
     description: >

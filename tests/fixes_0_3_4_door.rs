@@ -97,10 +97,10 @@ fn crm(extra_constraints: &str) -> Space {
     Space::new(
         "crm",
         &[
-            ("ontology.yaml", "name: crm\nversion: 0.1.0\nformat: 4\n"),
+            ("ontology.yaml", "name: crm\nversion: 0.1.0\nformat: 5\n"),
             ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: A CRM export.\n"),
             ("data/contacts.csv", "contact_id,email,plan\nc1,ana@example.com,pro\nc2,ana@example.com,free\nc3,bo@example.com,pro\n"),
-            ("types/contact.yaml", "type: Contact\ndescription: A person we may email.\nproperties:\n  contact_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Where to write. }\n  plan: { type: string, description: Their plan. }\nsource: { connection: files, table: contacts, key: contact_id }\n"),
+            ("types/contact.yaml", "entity: Contact\ndescription: A person we may email.\nproperties:\n  contact_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Where to write. }\n  plan: { type: string, description: Their plan. }\nsource: { connection: files, table: contacts, key: contact_id }\n"),
             ("constraints/c.yaml", &format!("constraints:\n  - {{ id: CT-001, name: Only our own test domain, applies_to: Contact, rule: 'contact.email != null && contact.email.endsWith(\"@example.com\")', severity: block, rationale: For the test. }}\n{}", extra_constraints)),
             ("actions/send.yaml", "action: email_contact\ndescription: Write to a contact.\ninputs: { contact: Contact }\n"),
         ],
@@ -123,7 +123,7 @@ fn security_b2_the_door_refuses_a_file_read_by_path_an_attached_source_and_the_r
         c.execute_batch("CREATE TABLE parts (part_no VARCHAR, name VARCHAR, buyer_email VARCHAR); INSERT INTO parts VALUES ('P-1', 'Caliper', 'kim@example.com'), ('P-2', 'Bolt', 'lee@example.com');").unwrap();
         drop(c);
         sp.write("sources/erp.yaml", "connection: erp\nkind: duckdb\npath: data/erp.duckdb\ndescription: The parts list.\n");
-        sp.write("types/part.yaml", "type: Part\ndescription: A part we buy.\nproperties:\n  part_id: { type: string, key: true, description: The number. }\n  name: { type: string, description: What it is. }\n  buyer_email: { type: string, sensitivity: personal, description: Who buys it. }\nsource: { connection: erp, table: parts, key: part_id, columns: { part_id: part_no } }\n");
+        sp.write("types/part.yaml", "entity: Part\ndescription: A part we buy.\nproperties:\n  part_id: { type: string, key: true, description: The number. }\n  name: { type: string, description: What it is. }\n  buyer_email: { type: string, sensitivity: personal, description: Who buys it. }\nsource: { connection: erp, table: parts, key: part_id, columns: { part_id: part_no } }\n");
     }
     assert!(errors(&diags(&sp.0, false)).is_empty(), "{:?}", diags(&sp.0, false));
     let csv = sp.real().join("data/contacts.csv").display().to_string();
@@ -192,8 +192,8 @@ fn security_b2_the_door_masks_inline_rows_too() {
     let sp = Space::new(
         "inline",
         &[
-            ("ontology.yaml", "name: crm\nversion: 0.1.0\nformat: 4\n"),
-            ("types/owner.yaml", "type: AccountOwner\ndescription: Who owns an account.\nproperties:\n  owner_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Their email. }\n  region: { type: string, description: Where. }\ninstances:\n  - { owner_id: o1, email: lee@example.com, region: EMEA }\n  - { owner_id: o2, region: APAC }\n"),
+            ("ontology.yaml", "name: crm\nversion: 0.1.0\nformat: 5\n"),
+            ("types/owner.yaml", "entity: AccountOwner\ndescription: Who owns an account.\nproperties:\n  owner_id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Their email. }\n  region: { type: string, description: Where. }\ninstances:\n  - { owner_id: o1, email: lee@example.com, region: EMEA }\n  - { owner_id: o2, region: APAC }\n"),
             ("constraints/c.yaml", "constraints:\n  - { id: AO-001, name: Owners have our domain, applies_to: AccountOwner, rule: 'account_owner.email == null || account_owner.email.endsWith(\"@example.com\")', severity: block, rationale: For the test. }\n"),
             ("actions/a.yaml", "action: assign_owner\ndescription: Hand an account to an owner.\ninputs: { account_owner: AccountOwner }\n"),
         ],
@@ -247,8 +247,8 @@ fn modelling() -> Space {
     Space::new(
         "composite",
         &[
-            ("ontology.yaml", "name: studio\nversion: 0.1.0\nformat: 4\n"),
-            ("types/day.yaml", "type: ModellingDay\ndescription: One location's day of modelling.\nproperties:\n  date: { type: date, key: true, description: The day. }\n  location: { type: string, key: true, description: Where. }\n  spend: { type: number, description: What it cost. }\ninstances:\n  - { date: 2026-11-01, location: NYC, spend: 3 }\n  - { date: 2026-11-01, location: LA, spend: 4 }\n"),
+            ("ontology.yaml", "name: studio\nversion: 0.1.0\nformat: 5\n"),
+            ("types/day.yaml", "entity: ModellingDay\ndescription: One location's day of modelling.\nproperties:\n  date: { type: date, key: true, description: The day. }\n  location: { type: string, key: true, description: Where. }\n  spend: { type: number, description: What it cost. }\ninstances:\n  - { date: 2026-11-01, location: NYC, spend: 3 }\n  - { date: 2026-11-01, location: LA, spend: 4 }\n"),
         ],
     )
 }
@@ -315,8 +315,8 @@ fn engineering_b4_set_row_on_a_single_key_is_unchanged() {
     let sp = Space::new(
         "single",
         &[
-            ("ontology.yaml", "name: studio\nversion: 0.1.0\nformat: 4\n"),
-            ("types/settings.yaml", "type: Settings\ndescription: One client's numbers.\nproperties:\n  client: { type: string, key: true, description: Who. }\n  margin: { type: number, description: Their margin. }\ninstances:\n  - { client: acme, margin: 0.3 }\n"),
+            ("ontology.yaml", "name: studio\nversion: 0.1.0\nformat: 5\n"),
+            ("types/settings.yaml", "entity: Settings\ndescription: One client's numbers.\nproperties:\n  client: { type: string, key: true, description: Who. }\n  margin: { type: number, description: Their margin. }\ninstances:\n  - { client: acme, margin: 0.3 }\n"),
         ],
     );
     let r = mcp(

@@ -14,7 +14,8 @@ does:
     customer_id: "{{customer.customer_id}}"
     collection_method: "{{invoice.collection_method}}"
     days_until_due: "{{invoice.days_until_due}}"
-requires_approval_from: Finance
+approvals:
+  - by: Finance
 side_effects: >
   Creates and finalises an invoice on the stripe MCP server. Finalising gives it
   a number and makes it immutable; with send_invoice the customer is emailed a

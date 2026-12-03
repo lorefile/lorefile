@@ -193,8 +193,8 @@ fn a_rule_for_several_steps_is_on_its_entity_and_a_read_skips_it_with_its_reason
 
 /// Two actions: `pause` owns a rule that reads its input `campaign`; `resize` names it `cmp`.
 const BORROW: &[(&str, &str)] = &[
-    ("ontology.yaml", "name: ads\nversion: 0.1.0\n"),
-    ("types/campaign.yaml", "type: Campaign\ndescription: A campaign.\nproperties:\n  campaign_id: { type: string, key: true, description: The id. }\n  frozen: { type: boolean, description: In an experiment. }\n"),
+    ("ontology.yaml", "name: ads\nformat: 5\nversion: 0.1.0\n"),
+    ("types/campaign.yaml", "entity: Campaign\ndescription: A campaign.\nproperties:\n  campaign_id: { type: string, key: true, description: The id. }\n  frozen: { type: boolean, description: In an experiment. }\n"),
     ("constraints/rules.yaml", "constraints:\n  - { id: AD-001, name: Not while frozen, applies_to: pause, rule: campaign.frozen == false, severity: block, rationale: Experiments. }\n"),
     ("actions/pause.yaml", "action: pause\ndescription: Pause a campaign.\ninputs: { campaign: Campaign }\n"),
     ("actions/resize.yaml", "action: resize\ndescription: Change a campaign's budget.\ninputs: { cmp: Campaign }\nchecks: [AD-001]\n"),
@@ -267,13 +267,13 @@ fn sp_002_and_sp_003_are_back_on_the_link_and_still_guard_a_plan_change() {
 /// A link with its own table: Supplier supplies Part, read from supplier_parts.csv; an action that
 /// takes both ends and makes no link.
 const SOURCED: &[(&str, &str)] = &[
-    ("ontology.yaml", "name: sourcing\nversion: 0.1.0\n"),
+    ("ontology.yaml", "name: sourcing\nformat: 5\nversion: 0.1.0\n"),
     ("sources/erp.yaml", "connection: erp\nkind: csv\npath: data\ndescription: ERP extracts.\n"),
     ("data/suppliers.csv", "supplier_id,tier\nV1,1\nV2,3\n"),
     ("data/parts.csv", "part_id,critical\nP1,true\nP2,false\n"),
     ("data/supplier_parts.csv", "supplier_id,part_id\nV1,P1\nV2,P2\n"),
-    ("types/supplier.yaml", "type: Supplier\ndescription: A supplier.\nproperties:\n  supplier_id: { type: string, key: true, description: The id. }\n  tier: { type: integer, description: 1 is strategic. }\nsource: { connection: erp, table: suppliers, key: supplier_id }\n"),
-    ("types/part.yaml", "type: Part\ndescription: A part.\nproperties:\n  part_id: { type: string, key: true, description: The id. }\n  critical: { type: boolean, description: Safety critical. }\nsource: { connection: erp, table: parts, key: part_id }\n"),
+    ("types/supplier.yaml", "entity: Supplier\ndescription: A supplier.\nproperties:\n  supplier_id: { type: string, key: true, description: The id. }\n  tier: { type: integer, description: 1 is strategic. }\nsource: { connection: erp, table: suppliers, key: supplier_id }\n"),
+    ("types/part.yaml", "entity: Part\ndescription: A part.\nproperties:\n  part_id: { type: string, key: true, description: The id. }\n  critical: { type: boolean, description: Safety critical. }\nsource: { connection: erp, table: parts, key: part_id }\n"),
     ("relationships/supplies.yaml", "relationship: supplies\nfrom: Supplier\nto: Part\ncardinality: many-to-many\ndescription: The supplier is a source for the part.\nsource: { connection: erp, table: supplier_parts, from_key: supplier_id, to_key: part_id }\n"),
     ("constraints/rules.yaml", "constraints:\n  - { id: SP-1, name: Critical parts from tier 1, applies_to: supplies, rule: part.critical == false || supplier.tier == 1, severity: block, rationale: Safety. }\n"),
     ("actions/audit.yaml", "action: audit\ndescription: Audit a supplier for one part.\ninputs: { supplier: Supplier, part: Part }\n"),
@@ -360,9 +360,9 @@ fn http(port: u16, method: &str, path: &str, body: Option<&Json>) -> Json {
 }
 
 const WORDS: &[(&str, &str)] = &[
-    ("ontology.yaml", "name: shop\nversion: 0.1.0\n"),
-    ("types/order.yaml", "type: Order\ndescription: A checkout.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n"),
-    ("types/cart.yaml", "type: Cart\ndescription: What a shopper is still choosing.\nproperties:\n  cart_id: { type: string, key: true, description: The id. }\n"),
+    ("ontology.yaml", "name: shop\nformat: 5\nversion: 0.1.0\n"),
+    ("types/order.yaml", "entity: Order\ndescription: A checkout.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n"),
+    ("types/cart.yaml", "entity: Cart\ndescription: What a shopper is still choosing.\nproperties:\n  cart_id: { type: string, key: true, description: The id. }\n"),
     ("glossary.yaml", "terms:\n  - { term: basket, means: Order, description: The storefront's word for an unpaid order. }\n  - { term: basket, means: Cart, description: The app's word for the cart. }\n  - { term: checkout, means: Order, description: An order. }\n"),
 ];
 

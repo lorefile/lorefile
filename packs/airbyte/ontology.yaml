@@ -1,6 +1,6 @@
 name: airbyte
 version: 0.1.0
-format: 4
+format: 5
 description: >
   What Airbyte's copies of other systems mean, and what Airbyte bills for.
   Airbyte syncs each connection (a source into a destination) on a schedule
@@ -29,10 +29,10 @@ params:
       The shop's time zone, an IANA name such as America/New_York (Shopify's
       store setting): Shopify's reports cut days in it, and so does the
       revenue metric. No default: set it, or the metric's days have no zone.
-domains:
+areas:
   - name: Connections
     description: Workspaces, sources, destinations, the connections between them, and their sync jobs.
-    types: [AirbyteWorkspace, AirbyteSource, AirbyteDestination, AirbyteConnection, AirbyteJob]
+    entities: [AirbyteWorkspace, AirbyteSource, AirbyteDestination, AirbyteConnection, AirbyteJob]
   - name: Shopify copy
     description: Shopify orders as Airbyte lands them, and the rule for leaving tagged orders out.
-    types: [AirbyteShopifyOrder, AirbyteShopifyTagRule]
+    entities: [AirbyteShopifyOrder, AirbyteShopifyTagRule]

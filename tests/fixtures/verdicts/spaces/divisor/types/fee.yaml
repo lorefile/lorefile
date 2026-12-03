@@ -1,4 +1,4 @@
-type: Fee
+entity: Fee
 description: What the provider charged for a payment.
 source: { connection: payments, table: fees, key: fee_id, convert: { amount: { divide_by: 0 } } }
 properties:

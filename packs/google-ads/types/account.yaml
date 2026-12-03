@@ -1,4 +1,4 @@
-type: Account
+entity: Account
 description: >
   A Google Ads customer (GAQL resource customer). customer_id is ten digits
   without dashes. Every metric under it is in currency_code and every date is a
@@ -8,7 +8,7 @@ description: >
   auto_tagging_enabled adds the gclid to landing-page URLs, which is what lets a
   conversion be tied back to a click; conversion_tracking_status says whether this
   account or a manager owns the conversion actions (cross-account tracking).
-domain: Account structure
+area: Account structure
 properties:
   customer_id:                { type: string, key: true, description: "Ten digits, no dashes, e.g. 1234567890" }
   descriptive_name:           string
@@ -29,5 +29,5 @@ source:
   params:
     customer_id: "<customer_id>"
     query: "SELECT customer.id, customer.descriptive_name, customer.currency_code, customer.time_zone, customer.manager, customer.test_account, customer.status, customer.auto_tagging_enabled, customer.conversion_tracking_setting.conversion_tracking_id, customer.conversion_tracking_setting.conversion_tracking_status FROM customer"
-owner: measurement@yourcompany.example
+owner: Measurement
 tags: [google, structure]

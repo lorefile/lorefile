@@ -1,4 +1,4 @@
-type: Workspace
+entity: Workspace
 description: A customer's workspace.
 properties:
   id: { type: string, key: true, description: The id. }

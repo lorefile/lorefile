@@ -6,6 +6,7 @@ description: >
   in the billing system.
 inputs:
   deal: CrmDeal
-requires_approval_from: none
+approvals:
+  - by: none
 side_effects: None. Read-only.
 tags: [read, analysis, bookings]

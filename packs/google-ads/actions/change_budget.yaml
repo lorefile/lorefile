@@ -7,6 +7,7 @@ inputs:
   campaign: Campaign
   change: BudgetChange
 checks: [GA-005, GA-006]
-requires_approval_from: Paid search lead for changes above 20% or on a shared budget; measurement team if in_active_experiment is true
+approvals:
+  - by: Paid search lead for changes above 20% or on a shared budget; measurement team if in_active_experiment is true
 side_effects: Mutates campaign_budget.amount_micros through the google-ads MCP server; Smart Bidding enters LEARNING_BUDGET_CHANGE after a large change.
 tags: [write, budget]

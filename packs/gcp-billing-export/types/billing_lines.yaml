@@ -1,5 +1,5 @@
-types:
-  - type: GcpBillingLine
+entities:
+  - entity: GcpBillingLine
     description: >
       One row of the standard billing export: the cost of one SKU of one
       service in one project (or none) and one location, over a usage window
@@ -21,7 +21,7 @@ types:
       time they were set, so older costs show up unlabelled. Nested and
       repeated columns are flattened here: service.description is
       service_description, and so on.
-    domain: Billing export
+    area: Billing export
     properties:
       line_key:                { type: string, key: true, description: "Made by the agent: there is no row key. FARM_FINGERPRINT(TO_JSON_STRING(t)) over the whole row, export_time included, names a row; never de-duplicate on it, since two identical rows can both be real charges" }
       billing_account_id:      string
@@ -84,10 +84,10 @@ types:
         price_effective_price: price.effective_price
         price_unit: price.unit
         price_tier_start_amount: price.tier_start_amount
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [gcp, billing, costs]
 
-  - type: GcpResourceLine
+  - entity: GcpResourceLine
     extends: GcpBillingLine
     description: >
       A row of the detailed (resource-level) export: the same costs as the
@@ -96,7 +96,7 @@ types:
       place a bucket or an instance can be matched to a tenant by its name.
       Its rows are the standard export's costs split by resource: use one
       table or the other, never both in one sum.
-    domain: Billing export
+    area: Billing export
     properties:
       resource_name:        { type: string, description: "resource.name, e.g. a bucket or instance name, as the service reports it" }
       resource_global_name: { type: string, description: "resource.global_name, e.g. //storage.googleapis.com/projects/_/buckets/<name>" }
@@ -106,10 +106,10 @@ types:
       columns:
         resource_name: resource.name
         resource_global_name: resource.global_name
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [gcp, billing, costs]
 
-  - type: GcpBigQueryJob
+  - entity: GcpBigQueryJob
     description: >
       One BigQuery job from INFORMATION_SCHEMA.JOBS_BY_PROJECT: a query, load,
       copy or extract, with the bytes it billed, the slot time it used and the
@@ -121,7 +121,7 @@ types:
       parent job (statement_type SCRIPT) repeats the bytes of its child jobs:
       count the children, not both (Google's own cost queries leave
       statement_type SCRIPT out). referenced_tables is empty for cache hits.
-    domain: BigQuery jobs
+    area: BigQuery jobs
     properties:
       job_id:                { type: string, key: true }
       project_id:            { type: string, description: "The project that ran, and paid for, the job" }
@@ -142,10 +142,10 @@ types:
     source:
       connection: bigquery_jobs
       table: "`region-{{bigquery_region}}`.INFORMATION_SCHEMA.JOBS_BY_PROJECT"
-    owner: data@yourcompany.example
+    owner: Data team
     tags: [gcp, bigquery, costs]
 
-  - type: GcpCostShare
+  - entity: GcpCostShare
     description: >
       Made by the agent, never stored: one tenant's share of one shared cost
       for one month, and how it was worked out, passed inline to validate
@@ -156,7 +156,7 @@ types:
       storage bytes, a label, a resource-name convention. Whatever the driver,
       a share is a rule's split, not a bill: it is quoted with its driver and
       never added to costs a line names directly.
-    domain: Allocation
+    area: Allocation
     properties:
       share_key:       { type: string, key: true, description: "Made by the agent: invoice_month|service|sku|tenant" }
       invoice_month:   { type: string, description: "YYYYMM of the cost being split" }
@@ -173,5 +173,5 @@ types:
       cost_to_split:   { type: number, description: "Net cost of the shared lines (regular only, credits applied), billing currency" }
       allocated_cost:  { type: number, description: "cost_to_split x share_pct" }
       rule_agreed_by:  { type: string, description: "Who agreed this way of splitting; empty until someone has" }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [gcp, costs, allocation]

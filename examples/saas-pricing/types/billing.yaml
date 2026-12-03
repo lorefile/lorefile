@@ -1,5 +1,5 @@
-types:
-  - type: Invoice
+entities:
+  - entity: Invoice
     description: >
       One bill to one account. Lives in the finance warehouse synced from the
       payment provider, so it is not readable here: agents call where_is(Invoice),
@@ -21,10 +21,10 @@ types:
       table: finance.invoices
       key: invoice_number
       columns: { invoice_id: invoice_number, account_id: customer_ref, subscription_id: subscription_ref, amount_usd: total_usd, status: invoice_status, issued_on: created_date, due_on: due_date, credit_usd: credit_note_usd }
-    owner: finance@northstar.example
+    owner: Finance
     tags: [billing]
 
-  - type: Discount
+  - entity: Discount
     description: >
       A percentage off list price for a limited number of months. Promotional
       codes come from Marketing, partner and nonprofit rates from Sales, and
@@ -42,5 +42,5 @@ types:
       connection: billing_files
       table: discounts
       key: discount_id
-    owner: finance@northstar.example
+    owner: Finance
     tags: [billing]

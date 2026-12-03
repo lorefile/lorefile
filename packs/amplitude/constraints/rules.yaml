@@ -9,7 +9,7 @@ constraints:
       Before sign-in an event has only a device_id. A person on a phone and a
       laptop is two users until they sign in on both; clearing cookies makes
       a new one. Counts of users before sign-in are counts of devices.
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [identity]
 
   - id: AMP-002
@@ -21,7 +21,7 @@ constraints:
       Amplitude moved event_time from what the device said, because the
       device's clock and Amplitude's differed by more than a minute. Charts
       use event_time; a query on client_event_time puts this event elsewhere.
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [time]
 
   - id: AMP-003
@@ -34,7 +34,7 @@ constraints:
       Leave them out by the business's rule (a block or drop filter, a
       segment, an internal cohort, or a separate development project), and
       say which.
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [traffic]
 
   # Conditions for quoting a count.
@@ -49,7 +49,7 @@ constraints:
       by, and is not how Amplitude's uniques work. Send the account as a
       group (Accounts add-on) for charts, or count it in a warehouse export,
       and say how many events had no value.
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [groups]
 
   - id: AMP-011
@@ -61,7 +61,7 @@ constraints:
       Product usage is customers' use. A count with the team's own traffic in
       it overstates usage, most in small accounts and in new features the
       team is testing. Say how it was left out.
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [traffic]
 
   - id: AMP-012
@@ -74,7 +74,7 @@ constraints:
       Amplitude ingested an event, which for an app that batches offline
       events can be days later. A count from export files (keyed by upload
       time) will not match a chart until re-cut by event_time.
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [time]
 
   - id: AMP-013
@@ -86,7 +86,7 @@ constraints:
       Charts cut days and weeks in the project's time zone; exports and the
       warehouse are UTC. The same day's count differs by the hours between
       the zones. Say which zone, and re-cut one side before comparing.
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [time]
 
   - id: AMP-014
@@ -98,5 +98,5 @@ constraints:
       "Any event" counts sign-ins, page views, session starts and events the
       SDK sends by itself, so a user who opened the app and left is active.
       Name the events that mean using the product, and the ones left out.
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [definitions]

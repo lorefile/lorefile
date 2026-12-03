@@ -1,5 +1,5 @@
-types:
-  - type: AmplitudeProject
+entities:
+  - entity: AmplitudeProject
     description: >
       One Amplitude project: one stream of events with its own taxonomy and
       its own time zone (UTC unless changed). Charts and the dashboard API
@@ -7,7 +7,7 @@ types:
       in UTC. Test and development traffic belongs in a separate project:
       once mixed into production it can only be filtered out, never removed
       without a block filter that drops it for good.
-    domain: Events
+    area: Events
     properties:
       project_id:  { type: string, key: true }
       name:        string
@@ -18,10 +18,10 @@ types:
       connection: amplitude
       tool: get_amplitude_context
       params: {}
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [amplitude, projects]
 
-  - type: AmplitudeEvent
+  - entity: AmplitudeEvent
     description: >
       One thing a user or a device did, as Amplitude stores it. It has several
       timestamps, all UTC. client_event_time is when the device says it
@@ -40,7 +40,7 @@ types:
       just a property of that event: not a group, not on events that don't
       carry it. session_id is the session's start in milliseconds, -1 for
       none.
-    domain: Events
+    area: Events
     properties:
       event_key:            { type: string, key: true, description: "insert_id, or the export's uuid" }
       event_type:           { type: string, description: "The event's name" }
@@ -69,10 +69,10 @@ types:
     source:
       connection: amplitude_export
       table: "EVENTS_{{amplitude_project_id}}"   # TODO verify: the export table's name in your warehouse
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [amplitude, events, pii]
 
-  - type: AmplitudeGroup
+  - entity: AmplitudeGroup
     description: >
       An account (a company, a workspace, a team) that events can belong to,
       with the Accounts add-on: a group type (company) and a value (its id),
@@ -80,7 +80,7 @@ types:
       five group types, an event at most ten values. Groups and their
       properties apply to events sent after they were set, never to older
       ones.
-    domain: Events
+    area: Events
     properties:
       group_key:        { type: string, key: true, description: "Made by the agent: group_type|group_value" }
       group_type:       { type: string, description: "e.g. company, workspace" }
@@ -90,10 +90,10 @@ types:
       connection: amplitude
       tool: get_group_types
       params: {}
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [amplitude, groups]
 
-  - type: AmplitudeQuery
+  - entity: AmplitudeQuery
     description: >
       Made by the agent, never stored: how a number it is about to quote was
       asked (active users, active accounts, a funnel, retention), passed
@@ -101,7 +101,7 @@ types:
       agree only when they count the same unit, over the same events, on the
       same timestamp, with days cut in the same zone, and with the same
       traffic left out.
-    domain: Reading
+    area: Reading
     properties:
       query_key:         { type: string, key: true, description: "Made by the agent: the chart id, or a short name" }
       query_source:      { type: enum, values: [chart, export, warehouse], description: "A chart (or the MCP query tool), the Export API, or a warehouse export" }
@@ -113,5 +113,5 @@ types:
       day_zone:          { type: string, description: "The zone days were cut in" }
       project_time_zone: string
       excludes_internal: { type: boolean, description: "Staff, QA and test traffic was left out (a filter, a segment, a cohort, or a separate project)" }
-    owner: product-analytics@yourcompany.example
+    owner: Product analytics
     tags: [amplitude, read]

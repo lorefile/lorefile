@@ -1,4 +1,4 @@
-type: Quote
+entity: Quote
 description: >
   A priced offer generated in the CPQ system. Lives in Snowflake, not here:
   agents call where_is(Quote), fetch the quote with their own connector and pass
@@ -19,5 +19,5 @@ source:
   table: CPQ.QUOTES
   key: QUOTE_NO
   columns: { quote_id: QUOTE_NO, opportunity_id: OPP_ID, amount_usd: TOTAL_USD, discount_pct: DISCOUNT_PCT, status: STATUS, valid_until: VALID_UNTIL, deal_desk_approved: DD_APPROVED, payment_terms: PAY_TERMS }
-owner: deal-desk@meridian.example
+owner: Deal desk
 tags: [pipeline]

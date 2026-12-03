@@ -1464,7 +1464,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         }
         let marked: Option<String> = e.fields.iter().find(|(_, f)| f.get("key") == Some(&json!(true))).map(|(n, _)| n.clone());
         let mut doc = Map::new();
-        doc.insert("type".into(), json!(name));
+        doc.insert("entity".into(), json!(name));
         if r.has("description") {
             doc.insert("description".into(), json!(r.get("description")));
         }
@@ -1478,7 +1478,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
             doc.insert("where".into(), Json::Object(where_pairs(r.get("where"), &r.at, &mut cx.errors)));
         }
         if let Some((top, sub)) = &e.area {
-            doc.insert("domain".into(), json!(area_name(top, sub.as_deref())));
+            doc.insert("area".into(), json!(area_name(top, sub.as_deref())));
         }
         if r.has("owner") {
             doc.insert("owner".into(), json!(r.get("owner")));
@@ -1633,8 +1633,9 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
         if !skips.is_empty() {
             m.insert("skips".into(), Json::Array(skips));
         }
-        if r.has("approval") {
-            m.insert("requires_approval_from".into(), json!(r.get("approval")));
+        // who approves: one entry from the one-line column (format 5 `approvals:`)
+        if r.has("approval") && !r.get("approval").trim().is_empty() {
+            m.insert("approvals".into(), json!([{ "by": r.get("approval") }]));
         }
         if r.has("side_effects") {
             m.insert("side_effects".into(), json!(r.get("side_effects")));
@@ -2189,11 +2190,11 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
             if let Some(ns) = space.map(|r| r.get("namespace")).filter(|v| !v.is_empty()) {
                 m.insert("namespace".into(), json!(ns));
             }
+            // a new space says format 5, so an older Lorefile refuses it in words
+            m.insert("format".into(), json!(crate::schema::FORMAT));
             if !domains.is_empty() {
-                m.insert("domains".into(), Json::Array(domains.iter().map(|(t, d)| domain_json(t, d)).collect()));
+                m.insert("areas".into(), Json::Array(domains.iter().map(|(t, d)| domain_json(t, d)).collect()));
             }
-            // no `format:` yet: the import compiles the space and writes the number it needs
-            // (`edit::compile_save`), so an older Lorefile refuses the space in words
             Some(to_yaml(&Json::Object(m), "")?)
         }
         Some(o) => {
@@ -2202,7 +2203,7 @@ pub fn plan(book: &Book, existing: Option<&Ontology>, space_name: &str) -> Resul
             let mut doc: serde_yaml::Value = serde_yaml::from_str(&text).unwrap_or(serde_yaml::Value::Mapping(Default::default()));
             let mut changed = false;
             if let Some(map) = doc.as_mapping_mut() {
-                let key = serde_yaml::Value::String("domains".into());
+                let key = serde_yaml::Value::String("areas".into());
                 if !map.contains_key(&key) && !domains.is_empty() {
                     map.insert(key.clone(), serde_yaml::Value::Sequence(vec![]));
                 }
@@ -2962,9 +2963,10 @@ mod tests {
         out
     }
 
-    /// The diagnostics as (code, message), file left out: the same problems in the same words.
+    /// The diagnostics as (code, message), file left out: the same problems in the same words. W157
+    /// (an older format, read in memory) is left out too: a round trip writes the space as format 5.
     fn problems(rep: &validate::Report) -> Vec<(String, String)> {
-        let mut v: Vec<(String, String)> = rep.diags.iter().map(|d| (d.code.to_string(), d.message.clone())).collect();
+        let mut v: Vec<(String, String)> = rep.diags.iter().filter(|d| d.code != "W157").map(|d| (d.code.to_string(), d.message.clone())).collect();
         v.sort();
         v
     }
@@ -3038,7 +3040,7 @@ mod tests {
                 assert!(*n >= 1, "the template's {} imported", k);
             }
         }
-        assert_eq!(ont.format, 3, "sub-areas and a field set: format 3");
+        assert_eq!(ont.format, crate::schema::FORMAT, "a new space says format 5");
         assert_eq!(ont.domain_of("Gate").as_deref(), Some("Operations / Gates"));
         assert!(into.join("types/operations/gates/gate.yaml").is_file());
         assert!(into.join("fields/audit.yaml").is_file());
@@ -3272,7 +3274,7 @@ mod tests {
         let p = crate::proposals::get(&space, id).unwrap();
         assert_eq!((p.kind.as_str(), p.status.as_str(), p.via.as_str()), ("import", "pending", "Priya via CLI"));
         assert!(p.parts().iter().any(|(f, t, _)| f == "people.yaml" && t.contains("Baggage lead")), "the owner is a team");
-        assert!(p.parts().iter().any(|(f, t, _)| f == "ontology.yaml" && t.contains("Bags") && t.contains("format: 3")), "the new area, and the format it needs");
+        assert!(p.parts().iter().any(|(f, t, _)| f == "ontology.yaml" && t.contains("Bags") && t.contains("format: 5")), "the new area, and the format it needs");
         let tree = git(&["ls-tree", "-r", "--name-only", branch.as_deref().unwrap()]);
         assert!(tree.contains("types/baggage/bags/bag.yaml"), "{}", tree);
         // the same sheets again: what is there already is left alone, the rest is a second proposal

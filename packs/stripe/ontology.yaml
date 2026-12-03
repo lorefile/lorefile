@@ -1,6 +1,6 @@
 name: stripe
 version: 0.1.0
-format: 4
+format: 5
 description: >
   What Stripe billing and payments data means to someone reporting revenue. The
   Stripe MCP server returns objects: customers, subscriptions, invoices, payment
@@ -12,16 +12,16 @@ description: >
   (kept by webhooks) drifts from Stripe's. Every entity carries the vendor's
   name, so this pack loads beside the Shopify pack (which has its own Customer,
   Product and Refund) without a clash. Load it next to the data MCP.
-domains:
+areas:
   - name: Customers and catalogue
     description: Who pays, what is sold, and the discounts that change the price.
-    types: [StripeCustomer, StripeProduct, StripePrice, StripeCoupon, StripePromotionCode]
+    entities: [StripeCustomer, StripeProduct, StripePrice, StripeCoupon, StripePromotionCode]
   - name: Subscriptions
     description: Recurring agreements, their items, and an app's own copy of them.
-    types: [StripeSubscription, StripeSubscriptionItem, StripeSubscriptionMirror]
+    entities: [StripeSubscription, StripeSubscriptionItem, StripeSubscriptionMirror]
   - name: Invoices
     description: What was billed, for which period, and how it is collected.
-    types: [StripeInvoice, StripeInvoiceLine, StripeInvoiceItem]
+    entities: [StripeInvoice, StripeInvoiceLine, StripeInvoiceItem]
   - name: Money movement
     description: Payments, refunds, and the balance ledger with Stripe's fees.
-    types: [StripePaymentIntent, StripeCharge, StripeRefund, StripeBalanceTransaction]
+    entities: [StripePaymentIntent, StripeCharge, StripeRefund, StripeBalanceTransaction]

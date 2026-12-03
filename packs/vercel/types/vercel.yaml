@@ -1,11 +1,11 @@
-types:
-  - type: VercelProject
+entities:
+  - entity: VercelProject
     description: >
       One app on Vercel, in one team: its deployments, domains, environment
       variables and crons. It is the smallest unit Vercel reports cost for.
       A multi-tenant app is one project serving every tenant, so its cost is
       shared and Vercel cannot say whose it is.
-    domain: Projects and deployments
+    area: Projects and deployments
     properties:
       project_id: { type: string, key: true, description: "prj_..." }
       name:       string
@@ -19,10 +19,10 @@ types:
       connection: vercel
       tool: list_projects
       params: { team_id: "<team id>" }
-    owner: eng@yourcompany.example
+    owner: Engineering
     tags: [vercel, projects]
 
-  - type: VercelDeployment
+  - entity: VercelDeployment
     description: >
       One build of a project, at one commit, with its own URL. target says
       where it was meant to go: production, staging, or none for a preview.
@@ -31,7 +31,7 @@ types:
       not that production serves it: ready_substate STAGED (built, not yet
       promoted), ROLLING (being rolled out) or PROMOTED says that. Several
       READY production deployments exist at once; one is current.
-    domain: Projects and deployments
+    area: Projects and deployments
     properties:
       deployment_id:  { type: string, key: true, description: "dpl_..." }
       project_id:     string
@@ -50,26 +50,26 @@ types:
       connection: vercel
       tool: list_deployments
       params: { project_id: "<VercelProject.project_id>", limit: 20 }
-    owner: eng@yourcompany.example
+    owner: Engineering
     tags: [vercel, deployments]
 
-  - type: VercelCronJob
+  - entity: VercelCronJob
     description: >
       A scheduled call Vercel makes to a path of a project, declared in
       vercel.json (crons: path and schedule). It runs only for the current
       production deployment, as a GET to its URL plus the path, on a cron
       schedule in UTC; preview deployments never run crons. Each run is a
       function invocation, billed like any other.
-    domain: Projects and deployments
+    area: Projects and deployments
     properties:
       cron_key:   { type: string, key: true, description: "Made by the agent: project_id|path" }
       project_id: string
       path:       { type: string, description: "e.g. /api/cron/nightly" }
       schedule:   { type: string, description: "A cron expression, in UTC" }
-    owner: eng@yourcompany.example
+    owner: Engineering
     tags: [vercel, crons]
 
-  - type: VercelCharge
+  - entity: VercelCharge
     description: >
       One row of Vercel's billing charges, in the FOCUS format: one SKU, one
       day, one project (in the row's tags) and one region. charge_category
@@ -81,7 +81,7 @@ types:
       image optimisation, runtime cache, blob storage and builds. Service names
       change (Edge Requests became CDN Requests in September 2026) while
       sku_id stays: group by sku_id. Rows with no project are team-level.
-    domain: Cost
+    area: Cost
     properties:
       charge_key:          { type: string, key: true, description: "Made by the agent: charge_period_start|sku_id|sku_price_id|project_id|region_id" }
       charge_period_start: { type: datetime, description: "The day, UTC" }
@@ -109,10 +109,10 @@ types:
       connection: vercel
       tool: list_billing_charges
       params: { from: "YYYY-MM-DD", to: "YYYY-MM-DD", api: "GET /v1/billing/charges?from=&to=&teamId=" }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [vercel, costs]
 
-  - type: VercelCostShare
+  - entity: VercelCostShare
     description: >
       Made by the agent, never stored: one tenant's share of one project's
       cost for one month, and how it was worked out, passed inline to validate
@@ -121,7 +121,7 @@ types:
       function time per tenant from its logs or analytics, requests per
       tenant hostname from an observability query, active users per tenant.
       A share is a rule's split, not a bill.
-    domain: Cost
+    area: Cost
     properties:
       share_key:      { type: string, key: true, description: "Made by the agent: month|project_id|service|tenant" }
       month:          { type: string, description: "YYYY-MM of the cost being split" }
@@ -137,5 +137,5 @@ types:
       cost_to_split:  { type: number, description: "Usage charges of the project for the month" }
       allocated_cost: number
       rule_agreed_by: { type: string, description: "Who agreed this way of splitting; empty until someone has" }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [vercel, costs, allocation]

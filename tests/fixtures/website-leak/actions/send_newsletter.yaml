@@ -3,4 +3,5 @@ action: send_newsletter
 description: Send the week's newsletter.
 inputs:
   draft: Post
-requires_approval_from: Editor
+approvals:
+  - by: Editor

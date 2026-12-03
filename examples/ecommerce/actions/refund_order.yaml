@@ -9,6 +9,7 @@ inputs:
   rma: Return
   payment_method: PaymentMethod
 checks: []
-requires_approval_from: Support Lead above $500; Risk if the customer is fraud-flagged
+approvals:
+  - by: Support Lead above $500; Risk if the customer is fraud-flagged
 side_effects: Creates a refund in the payments gateway, sets payment_status=refunded, closes the RMA.
 tags: [support]

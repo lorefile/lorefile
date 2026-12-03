@@ -1,5 +1,5 @@
-types:
-  - type: StripePaymentIntent
+entities:
+  - entity: StripePaymentIntent
     description: >
       One attempt to collect one amount, through its whole life. Only status
       succeeded means money moved; amount_received is how much. Every other
@@ -12,7 +12,7 @@ types:
       (latest_charge) carries amount_refunded, and a StripeRefund carries each
       refund with its own date. An invoice paid out of band has no
       PaymentIntent at all.
-    domain: Money movement
+    area: Money movement
     properties:
       payment_intent_id:  { type: string, key: true, description: "pi_..." }
       customer_id:        string
@@ -35,10 +35,10 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/payment_intents", limit: 100 }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, payments]
 
-  - type: StripeCharge
+  - entity: StripeCharge
     description: >
       One attempt to move money through a card network or bank, made by a
       PaymentIntent. status succeeded and captured true means the money was
@@ -47,7 +47,7 @@ types:
       cardholder's bank opened a chargeback: the money is held, and it is
       settled through the dispute, not with a refund. balance_transaction is
       the ledger entry with Stripe's fee.
-    domain: Money movement
+    area: Money movement
     properties:
       charge_id:              { type: string, key: true, description: "ch_..." }
       payment_intent_id:      string
@@ -73,17 +73,17 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/charges", limit: 100 }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, payments]
 
-  - type: StripeRefund
+  - entity: StripeRefund
     description: >
       Money returned on a charge, in the charge's currency. A refund has its
       own created time, and that, not the payment's, is the day it reduces
       collected revenue. status pending is normal for a few days; failed means
       the money did not go back (a closed card) and the refund's amount
       returns to your balance. reason is your label, not the customer's.
-    domain: Money movement
+    area: Money movement
     properties:
       refund_id:              { type: string, key: true, description: "re_...; made by the agent when describing one not yet created" }
       charge_id:              string
@@ -101,10 +101,10 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/refunds", limit: 100 }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, payments]
 
-  - type: StripeBalanceTransaction
+  - entity: StripeBalanceTransaction
     description: >
       One entry in the account's balance ledger: a charge, a refund, a payout,
       an adjustment, Stripe's own fees. amount, fee and net are in minor units
@@ -114,7 +114,7 @@ types:
       to pay out; available_on says when. Stripe's processing fees for the
       period are the fee column of charge entries plus any stripe_fee entries:
       a cost, not a reduction of revenue billed.
-    domain: Money movement
+    area: Money movement
     properties:
       balance_transaction_id: { type: string, key: true, description: "txn_..." }
       amount:                 { type: integer, description: "Gross, settlement currency, minor units" }
@@ -133,5 +133,5 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/balance_transactions", limit: 100 }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, payments, costs]

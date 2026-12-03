@@ -7,7 +7,7 @@ constraints:
     rationale: >
       ISO 26262 and customer contract clause 14.2 require audited, strategic
       suppliers for any component whose failure could cause injury.
-    owner: quality@acme.example
+    owner: Quality
     tags: [safety, sourcing]
 
   - id: SC-042
@@ -16,7 +16,7 @@ constraints:
     rule: tier == 1 implies lead_time_days <= 30
     severity: warn
     rationale: Strategic suppliers are expected to hold regional stock; longer lead times signal a planning problem.
-    owner: planning@acme.example
+    owner: Planning
 
   - id: SC-043
     name: Suspended suppliers get no new business
@@ -27,7 +27,7 @@ constraints:
       Suspension is a Quality decision and must be lifted by Quality before a
       supplier gets new business. Moving a part away from a suspended supplier
       is how its business winds down, so the check reads `to`, never `from`.
-    owner: quality@acme.example
+    owner: Quality
 
   - id: SC-044
     name: Probation requires good delivery

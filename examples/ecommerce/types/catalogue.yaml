@@ -1,5 +1,5 @@
-types:
-  - type: Product
+entities:
+  - entity: Product
     description: >
       A sellable item as merchandising sees it (a lamp, a kettle). Customers buy
       Variants of it. The hazardous flag drives carrier and warehouse rules.
@@ -15,10 +15,10 @@ types:
       connection: shop_files
       table: products
       key: product_id
-    owner: merchandising@lumen.example
+    owner: Merchandising
     tags: [catalogue, core]
 
-  - type: Variant
+  - entity: Variant
     description: >
       A specific colour or size of a Product with its own SKU, price and weight.
       Inventory and order lines point at variants, never at products.
@@ -35,10 +35,10 @@ types:
       connection: shop_files
       table: variants
       key: variant_id
-    owner: merchandising@lumen.example
+    owner: Merchandising
     tags: [catalogue, core]
 
-  - type: Inventory
+  - entity: Inventory
     description: >
       Units of one variant in one warehouse. on_hand is physical stock,
       reserved is promised to unshipped orders. The hazardous flag is copied
@@ -58,10 +58,10 @@ types:
       connection: shop_files
       table: inventory
       key: inventory_id
-    owner: planning@lumen.example
+    owner: Planning
     tags: [stock]
 
-  - type: Warehouse
+  - entity: Warehouse
     description: A distribution centre we ship from. Only licensed sites may hold hazardous goods.
     properties:
       warehouse_id:    { type: string, key: true }
@@ -74,5 +74,5 @@ types:
       - { warehouse_id: WH-TX,  name: Dallas DC,  region: central, hazmat_licensed: true,  status: active }
       - { warehouse_id: WH-SEA, name: Seattle DC, region: west,    hazmat_licensed: false, status: active }
       - { warehouse_id: WH-ATL, name: Atlanta DC, region: east,    hazmat_licensed: false, status: closed }
-    owner: fulfilment@lumen.example
+    owner: Fulfilment
     tags: [stock]

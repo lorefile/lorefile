@@ -1054,7 +1054,8 @@ mod tests {
     #[test]
     #[ignore = "switched on at the release candidate (build step 15), when NOT_READ_YET is empty"]
     fn every_key_has_a_reader() {
-        assert!(NOT_READ_YET.is_empty(), "keys nothing reads yet: {:?}", NOT_READ_YET);
+        let left: Vec<&&str> = NOT_READ_YET.iter().collect();
+        assert!(left.is_empty(), "keys nothing reads yet: {:?}", left);
     }
 
     #[test]

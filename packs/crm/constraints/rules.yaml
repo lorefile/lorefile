@@ -9,7 +9,7 @@ constraints:
       Permission you cannot date is permission you cannot show. A regulator,
       or the person, asks when and how they agreed; a granted record with no
       capture time came from somewhere nobody wrote down.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [consent]
 
   # Conditions for moving a deal.
@@ -19,7 +19,7 @@ constraints:
     rule: change.deal_id == deal.deal_id
     severity: block
     rationale: The change the agent describes names the deal it moves; one written for another deal checks the wrong stages.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [pipeline]
 
   - id: CRM-011
@@ -31,7 +31,7 @@ constraints:
       If the deal is no longer in from_stage, someone else moved it since the
       agent read it. Writing now overwrites their move and leaves a history
       that never happened. Read the deal again.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [pipeline]
 
   - id: CRM-012
@@ -43,7 +43,7 @@ constraints:
       Stage ids belong to one pipeline. A stage from another pipeline is
       refused by most CRMs, and accepted by some, which leaves the deal in a
       stage no report of its pipeline counts.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [pipeline]
 
   - id: CRM-013
@@ -52,7 +52,7 @@ constraints:
     rule: "!to_stage.is_won || (deal.amount != null && deal.amount > 0)"
     severity: block
     rationale: Bookings sum the amounts of won deals. A win with no amount is a booking of zero that someone will later edit, in a period already reported.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [pipeline, bookings]
 
   - id: CRM-014
@@ -61,7 +61,7 @@ constraints:
     rule: "!(to_stage.is_closed && !to_stage.is_won) || (change.lost_reason != null && change.lost_reason != \"\")"
     severity: block
     rationale: The reasons deals are lost are what a win-loss review reads. Without one, the loss is a number and nothing more.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [pipeline]
 
   - id: CRM-015
@@ -73,7 +73,7 @@ constraints:
       Moving a won or lost deal back to an open stage removes it from a period
       already reported (bookings, win rate), and many CRMs clear its close date.
       Usually the right move is a new deal for the new opportunity.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [pipeline, bookings]
 
   # Conditions for counting a deal as a booking.
@@ -83,7 +83,7 @@ constraints:
     rule: deal.is_won == true
     severity: block
     rationale: Open deals are pipeline (quoted, not booked); lost deals are neither. Count won deals by the time they closed.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [bookings]
 
   - id: CRM-021
@@ -95,7 +95,7 @@ constraints:
       Without closed_at the period comes from close_date, which reps edit, and
       which some CRMs reset when a deal reopens. Say which date put the deal in
       the period.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [bookings, time]
 
   - id: CRM-022
@@ -104,7 +104,7 @@ constraints:
     rule: deal.amount != null && deal.amount > 0
     severity: info
     rationale: It counts as a win and adds nothing to bookings. Report it, rather than letting the win rate and the bookings disagree silently.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [bookings]
 
   # Conditions for writing to someone.
@@ -114,7 +114,7 @@ constraints:
     rule: consent.contact_id == contact.contact_id
     severity: block
     rationale: Check the person you are about to write to, not someone with a similar record.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [consent]
 
   - id: CRM-031
@@ -126,7 +126,7 @@ constraints:
       pending is a double opt-in the person has not confirmed; withdrawn ends
       permission until they grant it again; never_asked is not yes. Being a
       contact, a customer or a lead is not consent to marketing.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [consent]
 
   - id: CRM-032
@@ -138,7 +138,7 @@ constraints:
       An imported list carries the consent its source collected, if it did.
       Before writing to imported contacts, know where the list came from and
       what those people agreed to.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [consent]
 
   - id: CRM-033
@@ -150,5 +150,5 @@ constraints:
       Uploading contacts to an ad platform's customer list (for targeting or a
       lookalike) is a use of their data that email consent may not cover.
       Check that the purpose the person agreed to includes it.
-    owner: salesops@yourcompany.example
+    owner: Sales ops
     tags: [consent, ads]

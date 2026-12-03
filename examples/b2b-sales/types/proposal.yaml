@@ -1,4 +1,4 @@
-type: Proposal
+entity: Proposal
 description: >
   The written proposal sent to the buyer, versioned. A deal closes on an
   accepted proposal; Legal reviews proposals above $100k before signature.
@@ -15,5 +15,5 @@ source:
   connection: crm_files
   table: proposals
   key: proposal_id
-owner: sales-ops@meridian.example
+owner: Sales ops
 tags: [pipeline]

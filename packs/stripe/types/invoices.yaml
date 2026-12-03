@@ -1,5 +1,5 @@
-types:
-  - type: StripeInvoice
+entities:
+  - entity: StripeInvoice
     description: >
       A bill. status: draft (editable, not yet billed), open (finalised and
       awaiting payment), paid, uncollectible (written off; can still be paid),
@@ -23,7 +23,7 @@ types:
       or payment_record. Before basil, paid_out_of_band marked an invoice paid
       by hand; since, amount_paid includes such payments and they have no
       PaymentIntent behind them.
-    domain: Invoices
+    area: Invoices
     properties:
       invoice_id:           { type: string, key: true, description: "in_..." }
       number:               { type: string, description: "The customer-facing number, set when finalised" }
@@ -62,10 +62,10 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/invoices", limit: 100 }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, invoices]
 
-  - type: StripeInvoiceLine
+  - entity: StripeInvoiceLine
     description: >
       One line on an invoice: a subscription item for its period, a one-off
       invoice item, or a proration. Its period is the service it bills for: on
@@ -74,7 +74,7 @@ types:
       marks a credit or charge from a mid-period change (since basil it sits
       under parent.subscription_item_details); prorations come in
       pairs (unused time credited, new price charged) and net to the change.
-    domain: Invoices
+    area: Invoices
     properties:
       line_id:              { type: string, key: true, description: "il_..." }
       invoice_id:           string
@@ -93,17 +93,17 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/invoices/<StripeInvoice.invoice_id>/lines" }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, invoices]
 
-  - type: StripeInvoiceItem
+  - entity: StripeInvoiceItem
     description: >
       A one-off charge (or credit, when negative) added to an invoice. An item
       created without an invoice id is pending: Stripe adds it to the
       customer's next invoice, which is often next month's subscription
       renewal, not the invoice you meant. Create the draft invoice first and
       name it on every item. Amounts are minor units of the invoice's currency.
-    domain: Invoices
+    area: Invoices
     properties:
       invoice_item_id: { type: string, key: true, description: "ii_...; made by the agent when describing one not yet created" }
       customer_id:     string
@@ -121,5 +121,5 @@ types:
       connection: stripe
       tool: stripe_api_read
       params: { path: "/v1/invoiceitems" }
-    owner: finance@yourcompany.example
+    owner: Finance
     tags: [stripe, invoices]

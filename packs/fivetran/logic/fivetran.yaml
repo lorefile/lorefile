@@ -15,7 +15,7 @@ metrics:
     time: { field: measured_date, of: FivetranIncrementalMar, zone: UTC }
     unit: MAR
     basis: transactional
-    owner: data@yourcompany.example
+    owner: Data team
     caveats: >
       Rows, not money: never added to Airbyte credits or GB, or to money.
       Each connection is priced on its own MAR by volume tiers (since March
@@ -40,7 +40,7 @@ metrics:
     time: { field: processed_at, of: FivetranShopifyOrder, zone: "{{shop_time_zone}}" }
     unit: { currency_from: currency }
     basis: transactional
-    owner: data@yourcompany.example
+    owner: Data team
     caveats: >
       A copy, up to one sync behind Shopify: for today's number read Shopify
       itself. Tags are rows of order_tag: the anti-join leaves an order out
@@ -60,6 +60,6 @@ functions:
       kind: http
       method: GET
       url: https://api.fivetran.com/v1/connections/{{connection_id}}
-    owner: data@yourcompany.example
+    owner: Data team
     caveats: The agent authenticates with its own Fivetran API key and secret; the ontology holds neither. Older accounts may still answer on /v1/connectors.
     tags: [fivetran, read]

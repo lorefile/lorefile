@@ -1,4 +1,4 @@
-type: Placement
+entity: Placement
 description: >
   Where an impression appeared: publisher_platform (facebook, instagram,
   audience_network, messenger, threads) by platform_position (feed, story, reels,
@@ -7,7 +7,7 @@ description: >
   Advantage+ placements Meta picks the mix and shifts spend to the cheapest
   result, so a placement's CPA is a selection effect as much as a property of the
   placement. Reference data lives inline below.
-domain: Targeting and delivery
+area: Targeting and delivery
 properties:
   placement_id:       { type: string, key: true, description: "publisher_platform/platform_position" }
   publisher_platform: { type: enum, values: [facebook, instagram, audience_network, messenger, threads] }
@@ -32,5 +32,5 @@ instances:
   - { placement_id: audience_network/rewarded_video, publisher_platform: audience_network, platform_position: rewarded_video,  device_platform: mobile,  note: "Rewarded video in games" }
   - { placement_id: messenger/messenger_inbox,  publisher_platform: messenger,        platform_position: messenger_inbox,      device_platform: mobile,  note: "Messenger inbox" }
   - { placement_id: messenger/messenger_stories, publisher_platform: messenger,       platform_position: messenger_stories,    device_platform: mobile,  note: "Messenger Stories" }
-owner: measurement@yourcompany.example
+owner: Measurement
 tags: [meta, delivery, reference]

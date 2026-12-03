@@ -1,4 +1,4 @@
-type: Stage
+entity: Stage
 description: >
   The sales process, in order. Each stage says what a deal must have before it
   may enter: the stage rules read these flags, so changing the process is a
@@ -19,5 +19,5 @@ instances:
   - { stage_id: ST-05, name: Negotiation,   order: 5, probability_pct: 75,  requires_economic_buyer: true,  requires_quote: true,  closed: false }
   - { stage_id: ST-06, name: Closed Won,    order: 6, probability_pct: 100, requires_economic_buyer: true,  requires_quote: true,  closed: true }
   - { stage_id: ST-07, name: Closed Lost,   order: 7, probability_pct: 0,   requires_economic_buyer: false, requires_quote: false, closed: true }
-owner: sales-ops@meridian.example
+owner: Sales ops
 tags: [pipeline, core]

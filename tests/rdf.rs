@@ -143,7 +143,8 @@ fn a_format_2_space_survives_turtle_and_back() {
     let ttl = work.join("shop.ttl");
     export(&space, &ttl);
     let turtle = fs::read_to_string(&ttl).unwrap();
-    assert!(turtle.contains("lorefile:formatVersion 2") || turtle.contains("formatVersion> 2"), "a format-2 space says so in the graph:\n{}", &turtle[..turtle.len().min(1500)]);
+    // a 1.x export is format 5 whatever the space read in memory says
+    assert!(turtle.contains("lorefile:formatVersion 5") || turtle.contains("formatVersion> 5"), "a 1.x export says format 5:\n{}", &turtle[..turtle.len().min(1500)]);
     let imp = work.join("imp");
     ok(import(&ttl, &imp, &["--keep-grades"]), "import of format2");
     let all = names(&space);
@@ -178,7 +179,7 @@ fn a_format_3_space_survives_turtle_and_back() {
     let ttl = work.join("field.ttl");
     export(&space, &ttl);
     let turtle = fs::read_to_string(&ttl).unwrap();
-    assert!(turtle.contains("lorefile:formatVersion 3") || turtle.contains("formatVersion> 3"), "a format-3 space says so in the graph:\n{}", &turtle[..turtle.len().min(1500)]);
+    assert!(turtle.contains("lorefile:formatVersion 5") || turtle.contains("formatVersion> 5"), "a 1.x export says format 5:\n{}", &turtle[..turtle.len().min(1500)]);
     // a field set exports as its fields on each entity: each is a property of the entity's shape
     for f in ["TurnaroundTask.start_scheduled_at", "TurnaroundTask.end_actual_at", "Bag.recorded_at"] {
         assert!(turtle.contains(f), "{} is in the entity's shape:\n{}", f, turtle);
@@ -199,7 +200,7 @@ fn a_format_3_space_survives_turtle_and_back() {
     let bag = fs::read_to_string(imp.join("types/baggage/bags/bag.yaml")).unwrap();
     assert!(bag.contains("includes:") && bag.contains("sample:") && !bag.contains("recorded_at"), "{}", bag);
     let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
-    assert!(manifest.contains("format: 3") && manifest.contains("areas:"), "{}", manifest);
+    assert!(manifest.contains("format: 5") && manifest.contains("areas:"), "{}", manifest);
     assert!(fs::read_to_string(imp.join("logic/baggage.yaml")).unwrap().contains("functions:"));
     let _ = fs::remove_dir_all(&work);
 }
@@ -341,10 +342,10 @@ fn one_iri_on_two_things_is_an_error() {
     write(
         &d,
         &[
-            ("ontology.yaml", "name: dup\nprefixes: { acme: \"https://acme.example/ont#\" }\n"),
-            ("types/order.yaml", "type: Order\niri: schema:Order\ndescription: One checkout.\nproperties: { id: { type: string, key: true }, name: { type: string, iri: schema:name } }\n"),
-            ("types/basket.yaml", "type: Basket\niri: schema:Order\ndescription: An unpaid order.\nproperties: { id: { type: string, key: true }, name: { type: string, iri: schema:name } }\n"),
-            ("types/part.yaml", "type: Part\niri: acme:Part\ndescription: A part.\nproperties: { id: { type: string, key: true, iri: \"nope:id\" } }\n"),
+            ("ontology.yaml", "name: dup\nformat: 5\nprefixes: { acme: \"https://acme.example/ont#\" }\n"),
+            ("types/order.yaml", "entity: Order\niri: schema:Order\ndescription: One checkout.\nproperties: { id: { type: string, key: true }, name: { type: string, iri: schema:name } }\n"),
+            ("types/basket.yaml", "entity: Basket\niri: schema:Order\ndescription: An unpaid order.\nproperties: { id: { type: string, key: true }, name: { type: string, iri: schema:name } }\n"),
+            ("types/part.yaml", "entity: Part\niri: acme:Part\ndescription: A part.\nproperties: { id: { type: string, key: true, iri: \"nope:id\" } }\n"),
         ],
     );
     let out = bin().args(["--json", "validate", "--no-examples", "--dir"]).arg(&d).output().unwrap();
@@ -357,7 +358,7 @@ fn one_iri_on_two_things_is_an_error() {
     assert!(diags.iter().any(|x| x["code"] == "E017" && x["message"].as_str().unwrap().contains("nope")), "an undeclared prefix: {:?}", diags);
 
     // the same field IRI twice on one entity is an error too
-    write(&d, &[("types/basket.yaml", "type: Basket\ndescription: An unpaid order.\nproperties: { id: { type: string, key: true }, name: { type: string, iri: schema:name }, title: { type: string, iri: schema:name } }\n")]);
+    write(&d, &[("types/basket.yaml", "entity: Basket\ndescription: An unpaid order.\nproperties: { id: { type: string, key: true }, name: { type: string, iri: schema:name }, title: { type: string, iri: schema:name } }\n")]);
     let rep = json_any(&["validate"], &d);
     assert!(rep["diagnostics"].as_array().unwrap().iter().any(|x| x["code"] == "E016" && x["message"].as_str().unwrap().contains("Basket.title")), "{}", rep);
     let _ = fs::remove_dir_all(&d);
@@ -374,8 +375,8 @@ fn an_entitys_own_iri_reaches_rdf_and_ossie() {
     write(
         &d,
         &[
-            ("ontology.yaml", "name: shop\nnamespace: \"https://shop.example/ont#\"\n"),
-            ("types/order.yaml", "type: Order\niri: schema:Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true }\n  placed_on: { type: date, iri: schema:orderDate }\nsource: { connection: files, table: orders, key: order_id }\n"),
+            ("ontology.yaml", "name: shop\nformat: 5\nnamespace: \"https://shop.example/ont#\"\n"),
+            ("types/order.yaml", "entity: Order\niri: schema:Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true }\n  placed_on: { type: date, iri: schema:orderDate }\nsource: { connection: files, table: orders, key: order_id }\n"),
             ("sources/files.yaml", "connection: files\nkind: postgres\ndescription: The shop database.\n"),
         ],
     );

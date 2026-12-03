@@ -1,4 +1,4 @@
-type: Connector
+entity: Connector
 description: A data connector.
 properties:
   id: { type: string, key: true, description: The id. }

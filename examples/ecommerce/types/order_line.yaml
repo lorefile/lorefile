@@ -1,4 +1,4 @@
-type: OrderLine
+entity: OrderLine
 description: One variant and quantity inside an order. Final-sale lines cannot be returned.
 properties:
   line_id:        { type: string, key: true }
@@ -15,4 +15,4 @@ source:
   connection: shop_files
   table: order_lines
   key: line_id
-owner: support@lumen.example
+owner: Support

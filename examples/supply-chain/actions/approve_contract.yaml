@@ -4,5 +4,6 @@ inputs:
   contract: Contract
   supplier: Supplier
 checks: [CT-002]
-requires_approval_from: Legal and the budget owner
+approvals:
+  - by: Legal and the budget owner
 side_effects: Sets contract status=active, locks pricing in the ERP.

@@ -1,5 +1,5 @@
-types:
-  - type: Shipment
+entities:
+  - entity: Shipment
     description: >
       One parcel for one order. Carrier and service are chosen at label time and
       can be changed until the carrier picks it up. contains_hazmat and oversize
@@ -24,10 +24,10 @@ types:
       connection: shop_files
       table: shipments
       key: shipment_id
-    owner: fulfilment@lumen.example
+    owner: Fulfilment
     tags: [fulfilment, core]
 
-  - type: Carrier
+  - entity: Carrier
     description: >
       A delivery company we have a contract with. Regions served, parcel limits
       and dangerous-goods capability come from the contract and are maintained
@@ -50,5 +50,5 @@ types:
       - { carrier_id: CAR-WST, name: Pacific Freight, mode: ground, regions: [west, central],       max_parcel_kg: 70.0,  accepts_oversize: true,  offers_express: false, base_rate_usd: 14.0, status: active }
       - { carrier_id: CAR-OLD, name: Metro Courier,   mode: ground, regions: [east],                max_parcel_kg: 15.0,  accepts_oversize: false, offers_express: true,  base_rate_usd: 7.0,  status: suspended }
       - { carrier_id: CAR-SEA, name: BlueWave Sea,    mode: sea,    regions: [west],                max_parcel_kg: 500.0, accepts_oversize: true,  offers_express: false, base_rate_usd: 30.0, status: active }
-    owner: fulfilment@lumen.example
+    owner: Fulfilment
     tags: [fulfilment]

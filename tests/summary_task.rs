@@ -73,15 +73,17 @@ fn no_fixture_or_doc_holds_a_machine_path() {
 
 #[test]
 fn with_no_new_argument_the_summary_is_what_it_was() {
-    // the same text as Lorefile 0.3.5 gave (saved from its binary in tests/fixtures/summary-0.3.5),
-    // with the arguments absent or null; ontology://summary unchanged
+    // the same text as Lorefile 0.3.6 gave for the same space written in format 4's spelling (saved
+    // from its binary in tests/fixtures/summary-0.3.5, the folder 0.3.6 kept 0.3.5's answers in;
+    // 1.0's examples name owners, not addresses), with the arguments absent or null;
+    // ontology://summary unchanged
     for name in ["ecommerce", "supply-chain"] {
         let dir = root().join("examples").join(name);
         let mut a = Agent::start(&dir);
         let plain = a.summary(json!({}));
         // the History line names this checkout's folder, which differs on every machine: compared without it
         let was = std::fs::read_to_string(root().join("tests/fixtures/summary-0.3.5").join(format!("{}.md", name))).unwrap();
-        assert_eq!(without_history(&plain), without_history(&was), "{}: the plain summary is not 0.3.5's", name);
+        assert_eq!(without_history(&plain), without_history(&was), "{}: the plain summary is not 0.3.6's", name);
         assert_eq!(plain, a.summary(json!({ "task": null, "max_words": null })), "{}", name);
         let r = a.rpc("resources/read", json!({ "uri": "ontology://summary" }));
         let res = r["result"]["contents"][0]["text"].as_str().unwrap_or("").to_string();

@@ -1,4 +1,4 @@
-type: PaymentMethod
+entity: PaymentMethod
 description: >
   A card or wallet a customer has saved. Lives in the payments warehouse (PCI
   scope), so it is not readable here: agents call where_is(PaymentMethod),
@@ -18,5 +18,5 @@ source:
   table: payments.payment_methods
   key: payment_method_token
   columns: { payment_method_id: payment_method_token, customer_id: customer_ref, kind: method_type, brand: card_brand, last4: card_last4, expires: card_exp_yyyymm, status: method_status }
-owner: payments@lumen.example
+owner: Payments
 tags: [payments, pci]

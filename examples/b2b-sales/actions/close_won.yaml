@@ -7,6 +7,7 @@ inputs:
   opportunity: Opportunity
   proposal: Proposal
 checks: []
-requires_approval_from: Sales Ops; Finance above $500k
+approvals:
+  - by: Sales Ops; Finance above $500k
 side_effects: Sets the stage to Closed Won, books the amount against the rep's quota, opens the onboarding project, triggers the partner fee if sourced.
 tags: [pipeline]

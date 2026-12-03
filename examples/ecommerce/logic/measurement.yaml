@@ -17,7 +17,7 @@ metrics:
       measure: count distinct order_id, by date(placed_on, 'Europe/London')
     grain: day
     basis: transactional   # counted from the shop's own records, not attributed or modelled
-    owner: growth@lumenhome
+    owner: Growth
     caveats: >
       Platform-reported conversions (Meta, Google) are attributed and modelled,
       not the same thing. Compare them to this number; never add them to it.
@@ -36,5 +36,5 @@ metrics:
         description: Campaign cost from the Google Ads MCP, one row per campaign per day; cost_micros is micro-units of the account currency.
         source: { connection: google_ads, tool: campaign_report, params: { fields: [campaign.name], metrics: [cost_micros], segments: [date], date_range: "{{date_range}}" } }
     grain: day
-    owner: growth@lumenhome
+    owner: Growth
     caveats: Unmatched spend (no campaign name match) is reported on its own line, never dropped.

@@ -4168,10 +4168,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lorefile-selflink-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("types")).unwrap();
-        std::fs::write(dir.join("ontology.yaml"), "name: selflink\nversion: 0.1.0\ndescription: A link to itself.\n").unwrap();
-        std::fs::write(dir.join("types/employee.yaml"), "type: Employee\ndescription: One person on the payroll.\nproperties:\n  employee_id: { type: string, key: true }\nrelationships:\n  reports_to: { to: Employee, cardinality: many-to-one, description: \"The manager they report to\" }\n  works_at: { to: Site, cardinality: many-to-one, description: \"Where they work\" }\n").unwrap();
-        std::fs::write(dir.join("types/site.yaml"), "type: Site\ndescription: A place of work.\nproperties:\n  site_id: { type: string, key: true }\nrelationships:\n  run_by: { to: Employee, cardinality: many-to-one, description: \"The site manager\" }\n").unwrap();
-        std::fs::write(dir.join("types/manager.yaml"), "type: Manager\nextends: Employee\ndescription: An employee who manages others.\n").unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: selflink\nformat: 5\nversion: 0.1.0\ndescription: A link to itself.\n").unwrap();
+        std::fs::write(dir.join("types/employee.yaml"), "entity: Employee\ndescription: One person on the payroll.\nproperties:\n  employee_id: { type: string, key: true }\nrelationships:\n  reports_to: { to: Employee, cardinality: many-to-one, description: \"The manager they report to\" }\n  works_at: { to: Site, cardinality: many-to-one, description: \"Where they work\" }\n").unwrap();
+        std::fs::write(dir.join("types/site.yaml"), "entity: Site\ndescription: A place of work.\nproperties:\n  site_id: { type: string, key: true }\nrelationships:\n  run_by: { to: Employee, cardinality: many-to-one, description: \"The site manager\" }\n").unwrap();
+        std::fs::write(dir.join("types/manager.yaml"), "entity: Manager\nextends: Employee\ndescription: An employee who manages others.\n").unwrap();
         let (ont, _) = crate::load_ontology(&dir).unwrap();
         let names = |j: &Json, k: &str| -> Vec<String> { j[k].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap().to_string()).collect() };
         let d = ont.describe("Employee").unwrap();
