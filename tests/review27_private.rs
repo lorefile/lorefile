@@ -122,6 +122,74 @@ fn answer_json(reply: &Json) -> Json {
 }
 
 #[test]
+fn e1_the_clis_instances_leaves_a_private_fields_column_out_of_rows_read_from_a_csv() {
+    let s = Space::new("e1");
+    let dir = s.dir();
+    for args in [vec!["instances", "Engagement"], vec!["--json", "instances", "Engagement"]] {
+        let o = run(&dir, &args);
+        assert!(o.status.success(), "{}", text(&o));
+        let t = text(&o);
+        assert!(t.contains("E-1") && t.contains("markup"), "{}", t);
+        assert!(!t.contains("quokkarate") && !t.contains("600"), "{:?}: {}", args, t);
+    }
+    let o = run(&dir, &["instances", "Engagement", "--include-private"]);
+    assert!(text(&o).contains("quokkarate") && text(&o).contains("600"), "{}", text(&o));
+    // MCP leaves it out the same way
+    let r = tools(&dir, false, &[("instances", json!({ "type": "Engagement" })), ("instances", json!({ "type": "Engagement", "key": "E-1" }))]);
+    for x in &r {
+        assert!(!x.to_string().contains("quokkarate") && !x.to_string().contains("600"), "{}", x);
+    }
+}
+
+#[test]
+fn s6_lorefile_trust_lists_no_private_name_without_include_private() {
+    let s = Space::new("s6");
+    let dir = s.dir();
+    for args in [vec!["trust"], vec!["--json", "trust"]] {
+        let o = run(&dir, &args);
+        assert!(o.status.success(), "{}", text(&o));
+        assert!(leaks(&text(&o)).is_empty(), "{:?}: {:?}: {}", args, leaks(&text(&o)), text(&o));
+        assert!(text(&o).contains("Engagement") && text(&o).contains("hours_logged"), "{}", text(&o));
+    }
+    let o = run(&dir, &["trust", "--include-private"]);
+    assert!(text(&o).contains("Narwhalpatron") && text(&o).contains("margin_okapi"), "{}", text(&o));
+}
+
+#[test]
+fn s1_a_link_to_a_private_entity_is_no_column_in_instances_a_checks_record_or_sql() {
+    let s = Space::new("s1");
+    let dir = s.dir();
+    let mut calls = vec![
+        ("instances", json!({ "type": "Engagement" })),
+        ("instances", json!({ "type": "Engagement", "key": "E-1" })),
+        ("validate", json!({ "action": "close_engagement", "inputs": { "engagement": "E-1" } })),
+    ];
+    if cfg!(feature = "duckdb") {
+        calls.push(("query", json!({ "sql": "select * from Engagement" })));
+        calls.push(("tables", json!({})));
+    }
+    let r = tools(&dir, false, &calls);
+    for (x, (tool, _)) in r.iter().zip(&calls) {
+        let t = x.to_string();
+        assert!(!t.contains("for_payer") && !t.contains("P-1") && !t.contains("P-2"), "{}: {}", tool, answer(x));
+    }
+    let rec = answer_json(&r[2]);
+    assert_eq!(rec["inputs"][0]["record"]["engagement_id"], "E-1", "{}", rec);
+    assert!(rec["inputs"][0]["record"].get("pref").is_some(), "a shown link's column stays: {}", rec);
+    if cfg!(feature = "duckdb") {
+        let r = tools(&dir, false, &[("query", json!({ "sql": "select for_payer from Engagement" }))]);
+        assert_eq!(r[0]["result"]["isError"], true, "{}", r[0]);
+        assert!(!r[0].to_string().contains("P-1"), "{}", r[0]);
+    }
+    // the CLI's instances too
+    let o = run(&dir, &["instances", "Engagement"]);
+    assert!(!text(&o).contains("for_payer") && !text(&o).contains("P-1"), "{}", text(&o));
+    // with include_private the column is there
+    let r = tools(&dir, false, &[("instances", json!({ "type": "Engagement", "include_private": true }))]);
+    assert!(answer(&r[0]).contains("for_payer"), "{}", answer(&r[0]));
+}
+
+#[test]
 fn s2_the_sql_catalogue_names_no_private_field() {
     if !cfg!(feature = "duckdb") {
         return;

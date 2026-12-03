@@ -477,10 +477,13 @@ fn a_private_definitions_grade_is_in_private_trust_yaml_and_nowhere_in_trust_yam
     assert!(shared.contains("Engagement") && shared.contains("log_hours"), "{}", shared);
     assert!(!shared.contains("Patron") && !shared.contains("bill_quietly"), "{}", shared);
     assert!(private.contains("Patron") && private.contains("bill_quietly") && !private.contains("Engagement"), "{}", private);
-    // both are read back: the grades hold, and the space still validates
-    let list = cli_json(&dir, &["trust"]);
+    // both are read back: the grades hold, and the space still validates; the list names a
+    // private definition only with --include-private (0.4.0 review, S6)
+    let list = cli_json(&dir, &["trust", "--include-private"]);
     let accepted = |n: &str| list["items"].as_array().unwrap().iter().any(|i| i["name"] == n && i["grade"] == "accepted");
     assert!(accepted("Patron") && accepted("Engagement"), "{}", list);
+    let shown = cli_json(&dir, &["trust"]);
+    assert!(shown["items"].as_array().unwrap().iter().any(|i| i["name"] == "Engagement") && !shown.to_string().contains("Patron") && !shown.to_string().contains("bill_quietly"), "{}", shown);
     assert_eq!(cli_json(&dir, &["validate"])["ok"], true);
 }
 
