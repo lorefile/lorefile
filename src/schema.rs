@@ -1109,6 +1109,20 @@ impl Approval {
                 .join("; "),
         }
     }
+
+    /// `words` as a format 4 space read in memory answers it: one entry with no `when` and one name
+    /// is that name exactly as written, the word `Nobody` (in any capitals) too, as 0.3.x answered
+    /// `requires_approval_from: Nobody` (0.4.0 review, E7). In format 5 `nobody` is the kept word,
+    /// and `words` says no one.
+    pub fn words_as_written(list: &[Approval]) -> String {
+        match list {
+            [one] if one.when.as_deref().is_none_or(|w| w.trim().is_empty()) => match one.by.all().as_slice() {
+                [n] => n.clone(),
+                _ => Approval::words(list),
+            },
+            _ => Approval::words(list),
+        }
+    }
 }
 
 /// `retired:` on a definition (format 5): replaced, with a successor. `use` and `reason` are optional.

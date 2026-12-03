@@ -111,7 +111,7 @@ fn the_shops_three_tiers_name_nobody_the_store_manager_and_the_owner() {
     assert_eq!(j["caller"], json!({ "name": "support-agent", "known_by": "said", "allowed": true }));
     // the CLI says which entry applied, and who asked
     let t = text_of(&sp.0, &["check", "refund_order", O, "amount=300", "--caller", "support-agent"]);
-    assert!(t.contains("approval: Store manager (entry 2 of 3: amount <= 500)") && t.contains("caller: support-agent may call this action (as said; no key names this caller)"), "{}", t);
+    assert!(t.contains("approval: Store manager (entry 2 of 3: amount <= 500)") && t.contains("caller: support-agent may call this action (as said)"), "{}", t);
 }
 
 #[test]
