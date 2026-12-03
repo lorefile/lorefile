@@ -1474,25 +1474,42 @@ pub fn sign_refusal(ont: &Ontology, kind: TKind, name: &str) -> Option<String> {
     }
 }
 
-/// The name of a thing as the space spells it ("order" finds the binding of `Order`).
+/// The name of a thing as the space spells it ("order" finds the binding of `Order`). With no
+/// kind, the four first kinds are looked in first, so a name that found a metric, a binding, a
+/// word or a guardrail before format 5 finds the same one now; only when none of them has it are
+/// entities, links (`From.name`), actions, functions and sources looked in.
 pub fn find_graded(ont: &Ontology, kind: Option<TKind>, name: &str) -> Result<(TKind, String), String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("say which definition: a metric, an entity (for its data binding), a glossary word or a guardrail id".into());
+        return Err("say which definition: a metric, an entity (for its data binding, or kind entity for the entity), a glossary word, a guardrail id, a link (From.name), an action, a function or a source".into());
     }
-    let kinds: Vec<TKind> = match kind { Some(k) => vec![k], None => TKind::ALL.to_vec() };
-    let all: Vec<(TKind, String)> = kinds.iter().flat_map(|k| trust::things(ont, *k).into_keys().map(move |n| (*k, n))).collect();
-    let mut found: Vec<(TKind, String)> = all.iter().filter(|(_, n)| n == name).cloned().collect();
-    if found.is_empty() {
-        found = all.iter().filter(|(_, n)| n.eq_ignore_ascii_case(name)).cloned().collect();
-    }
+    let find = |kinds: &[TKind]| -> Vec<(TKind, String)> {
+        let all: Vec<(TKind, String)> = kinds.iter().flat_map(|k| trust::things(ont, *k).into_keys().map(move |n| (*k, n))).collect();
+        let exact: Vec<(TKind, String)> = all.iter().filter(|(_, n)| n == name).cloned().collect();
+        if exact.is_empty() {
+            all.into_iter().filter(|(_, n)| n.eq_ignore_ascii_case(name)).collect()
+        } else {
+            exact
+        }
+    };
+    let mut found = match kind {
+        Some(k) => find(&[k]),
+        None => {
+            let first = find(&TKind::FIRST);
+            if first.is_empty() {
+                find(&TKind::ALL.into_iter().filter(|k| !k.is_first()).collect::<Vec<_>>())
+            } else {
+                first
+            }
+        }
+    };
     match found.len() {
         0 => {
             let why = match kind {
                 Some(k) if k != TKind::Binding => format!("there is no {} named `{}`", k.word(), name),
-                _ if ont.type_(name).is_some() => format!("`{}` is an entity with no data binding; only its binding carries a grade", name),
+                _ if ont.type_(name).is_some() => format!("`{}` is an entity with no data binding; grade the entity itself with kind entity", name),
                 Some(k) => format!("there is no {} named `{}`", k.word(), name),
-                None => format!("nothing gradable is named `{}`: grades go on metrics, data bindings (by entity name), glossary words and guardrails", name),
+                None => format!("nothing gradable is named `{}`: grades go on metrics, data bindings (by entity name), glossary words, guardrails, entities, links (From.name), actions, functions and sources", name),
             };
             Err(why)
         }
@@ -1578,7 +1595,10 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
             if st.grade.is_none() || st.grade == Some(Grade::Proposed) {
                 return Outcome::refuse(trust::FILE, format!("{} is {}; a person accepts it first (Looks right), then marks it as checked", kind.name_words(name), if st.changed { "changed since it was graded" } else { st.word() }));
             }
-            let Some(r) = record(*kind, name, Grade::Checked, Some(against.to_string()), Some(note.to_string())) else { return Outcome::refuse(trust::FILE, format!("there is no {}", kind.name_words(name))) };
+            let Some(mut r) = record(*kind, name, Grade::Checked, Some(against.to_string()), Some(note.to_string())) else { return Outcome::refuse(trust::FILE, format!("there is no {}", kind.name_words(name))) };
+            // the record keeps who first accepted it, and when (format 5): from the accepted
+            // record it replaces, or carried on from the check before when it is checked again
+            (r.accepted_by, r.accepted_at) = trust::first_accepted(st.record.as_ref());
             trust::entries_mut(&mut book, *kind).insert(name.clone(), r);
             (out.kind, out.name) = label(*kind, name);
             format!("Checked {} against {}", kind.name_words(name), against)
@@ -1661,6 +1681,10 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
                 };
                 said.push(format!("{} ({} {} with no name)", k.name_words(n), r.grade.word(), trust::short_date(&r.at)));
                 r.by = by.to_string();
+                // a check that replaced an acceptance saved with no name: that name is missing too
+                if r.accepted_by.as_deref().map(|a| trust::who_said(a) == "a person").unwrap_or(false) {
+                    r.accepted_by = Some(by.to_string());
+                }
             }
             out.kind = "signed".into();
             out.name = items.len().to_string();

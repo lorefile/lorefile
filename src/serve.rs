@@ -617,10 +617,13 @@ pub(crate) fn metric_json(m: &crate::schema::MetricDef, ont: &crate::ontology::O
     j
 }
 
-/// Every graded kind with its resolved grade: what the page's chips show and `GET /api/trust` answers.
+/// Every graded kind with its resolved grade: what the page's chips show and `GET /api/trust`
+/// answers. `items` holds every graded thing of every kind (the five kinds format 5 added after the
+/// four first), `counts` the four first kinds' counts as the summary says them, and `by_kind` each
+/// kind's counts.
 fn trust_json(ont: &crate::ontology::Ontology) -> Json {
     let orphans: Vec<Json> = ont.graded.orphans.iter().map(|(k, n, r)| json!({ "kind": k, "name": n, "grade": r.grade.word() })).collect();
-    json!({ "file": ont.graded.has_file, "counts": ont.graded.counts(), "items": ont.graded.list(), "orphans": orphans })
+    json!({ "file": ont.graded.has_file, "counts": ont.graded.counts(), "by_kind": ont.graded.counts_by_kind(), "items": ont.graded.list_every(), "orphans": orphans })
 }
 
 /// The People list for a space: owners, grades, the activity log and, when history is on, the
@@ -742,7 +745,7 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
         let kind_word = str_field(body, "kind");
         let kind = crate::trust::Kind::parse(kind_word);
         if !kind_word.trim().is_empty() && kind.is_none() {
-            return json_response_private(400, &json!({ "error": format!("kind is metric, binding, word or guardrail, not `{}`", kind_word) }));
+            return json_response_private(400, &json!({ "error": format!("kind is metric, binding, word, guardrail, entity, link, action, function or source, not `{}`", kind_word) }));
         }
         let op = match str_field(body, "op") {
             "vouch_all" => Ok(edit::GradeOp::VouchAll),

@@ -243,7 +243,7 @@ pub fn plan_check(ont: &Ontology, body: &Json) -> Result<crate::proposals::Check
     if st.grade.is_none() || st.grade == Some(crate::schema::Grade::Proposed) {
         return Err(format!("{} is {}; a person has to accept it first, then a check can be recorded", kind.name_words(&name), if st.changed { "changed since it was graded".to_string() } else { st.word().to_string() }));
     }
-    Ok(crate::proposals::CheckClaim { kind: match kind { crate::trust::Kind::Metric => "metric", crate::trust::Kind::Binding => "binding", crate::trust::Kind::Guardrail => "guardrail", crate::trust::Kind::Term => "term" }.into(), of: crate::trust::things(ont, kind).get(&name).map(crate::trust::fingerprint).unwrap_or_default(), name, against: against.to_string(), note })
+    Ok(crate::proposals::CheckClaim { kind: kind.id().into(), of: crate::trust::things(ont, kind).get(&name).map(crate::trust::fingerprint).unwrap_or_default(), name, against: against.to_string(), note })
 }
 
 pub struct Patch {
