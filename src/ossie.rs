@@ -979,7 +979,7 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
     insert_if(&mut manifest, "version", json!(ont.manifest.version));
     // the format the space needs (one answer: `format_needed`), so an import says it too, even when
     // what needs it can't be seen in one file (a rule on a field set)
-    // the format its definitions are written in: format 5 in 1.x, so a 0.x copy refuses the import
+    // the format its definitions are written in: format 5 in 0.4.x, so a 0.3.x copy refuses the import
     // in one sentence (E019) instead of misreading a format 5 key
     let _ = ont.format_needed();
     manifest.insert("format".into(), json!(crate::schema::FORMAT));
@@ -2062,7 +2062,7 @@ pub fn import(sm_path: &Path, ontology_path: Option<&Path>, mapping_path: Option
         if let Some(d) = crate::preview::e036(&listed, &[]).first() {
             bail!("{} Nothing was imported.", d.message);
         }
-        // a 1.x import is written in format 5 whatever the export said (an older export's
+        // a 0.4.x import is written in format 5 whatever the export said (an older export's
         // definitions are read through the migrate steps on the way in)
         manifest["format"] = json!(crate::schema::FORMAT);
         layout.add(FileKind::Manifest, None, "ontology.yaml", manifest);

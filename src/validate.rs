@@ -293,7 +293,7 @@ pub fn validate(ont: &Ontology) -> Report {
         }
     }
     // W118: the space uses what a newer format brought and says an older one (one answer:
-    // `format_needed`). In 1.x an older space gets W157 instead, which says to migrate.
+    // `format_needed`). In 0.4.x an older space gets W157 instead, which says to migrate.
     let (need, why) = ont.format_needed();
     if need > ont.format && ont.newer_refusal().is_none() && ont.older_format.is_none() {
         let older = match need {

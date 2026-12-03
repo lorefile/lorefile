@@ -58,7 +58,7 @@ jobs:
   # checks that stability/format-N.txt equals what the code generates, which regenerating the file
   # would beat. So each released format's list is compared with the last release's copy (the
   # newest vX.Y.Z tag not on this commit): gone or different, the job fails. A list for a format
-  # that hasn't shipped yet (format-5.txt while 1.0 is built) may change freely. release.yml's plan
+  # that hasn't shipped yet (format-5.txt while 0.4.0 is built) may change freely. release.yml's plan
   # job runs the same script before anything publishes.
   format-guard:
     runs-on: ubuntu-latest

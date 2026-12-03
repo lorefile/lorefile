@@ -211,12 +211,12 @@ fn a_skip_needs_its_reason_and_one_that_skips_nothing_is_said() {
     let (v, ran, _, _) = check(&sp.0, "screen_bag", &["bag=B2"]);
     assert_eq!(v, "fail", "listed and skipped: it still runs");
     assert!(ran.contains(&"BAG-001".to_string()));
-    // skips needed format 3 in 0.x; in 1.x a format 5 space takes them and nothing asks for a number
+    // skips needed format 3 in 0.x; in 0.4.x a format 5 space takes them and nothing asks for a number
     let sp2 = Space::new("skips-fmt", BAGS);
     sp2.write("ontology.yaml", "name: bags\nversion: 0.1.0\nformat: 5\n");
     sp2.write("actions/screen_bag.yaml", "action: screen_bag\ndescription: Send a bag to screening.\ninputs: { bag: Bag }\nskips:\n  - { id: BAG-001, reason: not here }\n");
     let w = coded(&diags(&sp2.0), "W118");
-    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 0.4.x: {:?}", w);
 }
 
 #[test]
@@ -535,7 +535,7 @@ fn each_result_says_why_it_ran_and_a_space_before_format_3_hears_what_runs_since
         (r["because"].as_str().unwrap_or("").to_string(), r["upgrade"].as_str().map(|s| s.to_string()))
     };
     let new_since = "runs since 0.3.0 because `bag` is a Bag: move it onto the action or add a skip";
-    // a space before format 3, read in memory by 1.x: the note still says what runs since 0.3.0
+    // a space before format 3, read in memory by 0.4.x: the note still says what runs since 0.3.0
     for format in ["format: 2\n", ""] {
         sp.write("ontology.yaml", &format!("name: bags\nversion: 0.1.0\n{}domains:\n  - name: Baggage\n    description: Bags.\n  - name: Airside\n    description: Flights and stands.\n", format));
         // on the input's entity, not listed: new in 0.3.0, said with what to do

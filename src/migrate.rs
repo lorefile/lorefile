@@ -8,7 +8,7 @@
 //!
 //! The 4 → 5 step is one table (`ROWS` and `RENAMES`), applied in two ways:
 //!
-//! - to the parsed YAML, here (`up`): a 1.x copy reads a format 4 space through it in memory,
+//! - to the parsed YAML, here (`up`): a 0.4.x copy reads a format 4 space through it in memory,
 //!   warns W157 and refuses to save until a person runs `lorefile migrate`;
 //! - to the text, by `lorefile migrate`, so comments and layout stay (`text`).
 //!
@@ -470,7 +470,7 @@ pub fn up(rel: &str, v: &mut Yaml) -> Vec<Change> {
 
 /// The 4 → 5 step on one definition of a known kind, as parsed YAML: `entity`, `field` (one field's
 /// long form), `link`, `action`, `source`, `field_set` or `manifest`. What an import reads from an
-/// older export, where a definition comes without its file (spec E7: "Importing it into 1.x runs the
+/// older export, where a definition comes without its file (spec E7: "Importing it into 0.4 runs the
 /// same steps on the way in").
 pub fn up_one(kind: &str, v: &mut Yaml) -> Vec<Change> {
     let mut w = Walk { file: kind, values: true, out: Vec::new(), path: Vec::new() };

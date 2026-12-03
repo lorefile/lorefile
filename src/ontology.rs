@@ -2804,9 +2804,9 @@ impl Ontology {
             }
         }
         md.push_str("Use `describe(name)` for full detail, `constraints_for(name)` for rules, `validate(action, inputs)` before acting, `where_is(type)` to find the data.\n\n");
-        // the previews the space turns on: keys that may change before the next major (3a)
+        // the previews the space turns on: keys that may change before the next breaking version (3a)
         if !self.previews_on.is_empty() {
-            md.push_str(&format!("Previews on: {} (features being tried out; they may change before Lorefile 2.0).\n\n", crate::preview::render(&self.previews_on).join(", ")));
+            md.push_str(&format!("Previews on: {} (features being tried out; they may change before Lorefile {}).\n\n", crate::preview::render(&self.previews_on).join(", "), crate::preview::next_breaking()));
         }
         md.push_str(&format!("IRIs: each name below is `{}<Name>` unless an IRI follows it.\n\n", self.iris.namespace));
         if self.graded.has_file {

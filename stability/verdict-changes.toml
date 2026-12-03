@@ -32,8 +32,8 @@ changelog = "A rule that names a field whose conversion divides by a number that
 pins      = ["divisor/refund_payment/unknown", "divisor/charge_fee/unknown", "divisor/approve_refund/unknown"]
 
 [[change]]
-id        = "1.0-key-escape"
-since     = "1.0.0"
+id        = "0.4-key-escape"
+since     = "0.4.0"
 direction = "neither"
 warning   = "W156"
 changelog = "A `|` or a backslash inside a part of a composite key is escaped with a backslash, wherever a row key is written."

@@ -1,7 +1,7 @@
 # Lorefile file format 4: every key, closed set of value words, kind of file and rule function a space may use.
 # Generated from the code by `LOREFILE_BLESS=1 cargo test surface`. Don't edit it by hand.
 # A `word` line is a set of words the code checks a value against; `read as written` says a value has none.
-# Frozen from Lorefile 0.3.5 until 1.0 (STABILITY.md): CI compares it with the last release's.
+# Frozen from Lorefile 0.3.5 for every 0.3.x release (STABILITY.md): CI compares it with the last release's.
 # trust.yaml and people.yaml are left out: Lorefile writes them itself, and their layout may change.
 # The spellings inside a value (`Client?`, `A | B`, `enum[a, b]`, `{{param}}`, `Top / Sub`) are
 # shown by tests/fixtures/format4-everything/, which uses every line below.

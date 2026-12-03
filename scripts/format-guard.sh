@@ -6,7 +6,7 @@
 #   - the last release is the newest tag vX.Y.Z (no pre-release suffix) that is not on this commit,
 #     so the run on a release's own tag compares it with the release before it;
 #   - a list that release has must still be here, and unchanged;
-#   - a list for a format that hasn't shipped yet (format-5.txt while 1.0 is built) may change.
+#   - a list for a format that hasn't shipped yet (format-5.txt while 0.4.0 is built) may change.
 #
 # Run by CI (ci.yml, job format-guard) and by release.yml's plan job, before anything publishes.
 set -eu
