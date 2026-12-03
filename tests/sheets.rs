@@ -483,3 +483,67 @@ fn a_name_with_no_latin_letter_is_refused_naming_its_row() {
     assert!(ok && out.contains("A departure café"), "{}", out);
     let _ = fs::remove_dir_all(&s);
 }
+
+/// A file the import wrote, as JSON.
+fn yaml_at(path: &Path) -> Json {
+    serde_yaml::from_str(&fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {}", path.display(), e))).unwrap()
+}
+
+/// Format 5 (format freeze spec, 3b, "Sheets"): a column named `extra.icon` reads into that row's
+/// `extra: {icon: …}`, on the entities and the guardrails sheets alike. A list cell is a list, a
+/// number and a yes keep their type, an empty cell adds nothing, and `--report` no longer lists the
+/// columns as not read.
+#[test]
+fn extra_columns_land_in_the_yaml_as_extra() {
+    let s = scratch("extra");
+    let sheets = s.join("sheets");
+    fs::create_dir_all(&sheets).unwrap();
+    fs::write(sheets.join("entities.csv"), "name,area,description,key,extra.icon,extra.erp_table,Colour of the sky\nOrder,Sales,One order from the shop.,order_id,cart,VBAK,blue\nCustomer,Sales,One customer of the shop.,customer_id,,KNA1,\n").unwrap();
+    fs::write(sheets.join("fields.csv"), "entity,field,type,extra.tabs\nOrder,order_id,string,\"[summary, lines]\"\nCustomer,customer_id,string,\n").unwrap();
+    fs::write(sheets.join("guardrails.csv"), "id,applies_to,name,rule,severity,extra.icon,extra.erp_table,extra.pinned,extra.weight\nOR-001,Order,An order has its id,order_id != \"\",block,shield,VBAK,true,3\n").unwrap();
+    let into = s.join("space");
+    let (ok, out, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", into.to_str().unwrap(), "--by", "Priya", "--json"]);
+    assert!(ok, "{}{}", out, err);
+    let done: Json = serde_json::from_str(&out).unwrap();
+    let dropped = done["notes"]["dropped"].to_string();
+    assert!(dropped.contains("Colour of the sky"), "an unknown column is still not read: {}", dropped);
+    assert!(!dropped.contains("extra."), "the extra columns are read: {}", dropped);
+
+    let order = yaml_at(&into.join("types/sales/order.yaml"));
+    assert_eq!(order["extra"], json!({ "icon": "cart", "erp_table": "VBAK" }), "{}", order);
+    assert_eq!(order["properties"]["order_id"]["extra"], json!({ "tabs": ["summary", "lines"] }), "a list cell is a list: {}", order);
+    let customer = yaml_at(&into.join("types/sales/customer.yaml"));
+    assert_eq!(customer["extra"], json!({ "erp_table": "KNA1" }), "an empty cell adds nothing: {}", customer);
+    assert!(customer["properties"]["customer_id"].get("extra").is_none(), "{}", customer);
+    let rules = yaml_at(&into.join("constraints/sales.yaml"));
+    assert_eq!(rules["constraints"][0]["extra"], json!({ "icon": "shield", "erp_table": "VBAK", "pinned": true, "weight": 3 }), "{}", rules);
+    // kept, and shown as `extra` by describe
+    let (ok, out, _) = lorefile(&["describe", "Order", "--dir", into.to_str().unwrap(), "--json"]);
+    assert!(ok, "{}", out);
+    assert_eq!(serde_json::from_str::<Json>(&out).unwrap()["extra"], json!({ "icon": "cart", "erp_table": "VBAK" }), "{}", out);
+    let _ = fs::remove_dir_all(&s);
+}
+
+/// `extra:` holds at most 20 keys: a 21st `extra.` column is E038 when the import validates what it
+/// would write, and nothing is written.
+#[test]
+fn a_21st_extra_column_is_e038_and_nothing_is_written() {
+    let s = scratch("extra21");
+    let sheets = s.join("sheets");
+    fs::create_dir_all(&sheets).unwrap();
+    let keys: Vec<String> = (1..=21).map(|i| format!("extra.k{}", i)).collect();
+    let values: Vec<String> = (1..=21).map(|i| format!("v{}", i)).collect();
+    fs::write(sheets.join("entities.csv"), format!("name,description,{}\nOrder,One order.,{}\n", keys.join(","), values.join(","))).unwrap();
+    let into = s.join("space");
+    let (ok, out, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", into.to_str().unwrap(), "--by", "Priya"]);
+    let said = format!("{}{}", out, err);
+    assert!(!ok, "refused: {}", said);
+    assert!(said.contains("does not compile, so nothing was written") && said.contains("E038") && said.contains("`extra:` on entity Order holds 21 keys. It takes up to 20."), "{}", said);
+    assert!(!into.join("ontology.yaml").exists(), "nothing written");
+    // 20 are fine
+    fs::write(sheets.join("entities.csv"), format!("name,description,{}\nOrder,One order.,{}\n", keys[..20].join(","), values[..20].join(","))).unwrap();
+    let (ok, out, err) = lorefile(&["import", "--from-sheets", sheets.to_str().unwrap(), "--into", into.to_str().unwrap(), "--by", "Priya"]);
+    assert!(ok, "{}{}", out, err);
+    assert_eq!(yaml_at(&into.join("types/order.yaml"))["extra"].as_object().map(|m| m.len()), Some(20));
+    let _ = fs::remove_dir_all(&s);
+}
