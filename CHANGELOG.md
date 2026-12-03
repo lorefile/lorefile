@@ -84,6 +84,15 @@ Each applies only once a space is format 5 on disk; a format 4 space read by 0.4
 - `lorefile --version` names the previews this copy has, when it has any.
 - The kinds of a decision's source Lorefile knows by name (gmail, slack, call, document, contract, meeting, url, run) are listed in `stability/decision-source-kinds.txt`, outside the format, as a source's kinds are since 0.3.6: a 0.4.x release may add one, and another word is kept as written with W139.
 
+### Packs and examples
+
+- **Approvers written as one sentence are split into `approvals:` entries**, by hand, so a check names the one that applies: the crm, google-ads, google-sheets, meta-ads, shopify and stripe packs, and the b2b-sales, ecommerce, saas-pricing, supply-chain and supply-chain-parquet examples. Every pinned verdict holds. What changes for an agent is the name a check answers:
+  - shopify `create_discount_code` asks the Marketing lead and Finance for every `fixed_amount` code (it said "above the usual promo budget", which no input carries);
+  - google-sheets `sheets_append_row` asks the Tab owner for every tab (it said "for any tab other people rely on");
+  - stripe `stripe_cancel_at_period_end` names the Account owner (`by` can't say "either of"; its description says the Customer success lead may approve in the owner's place);
+  - a condition no input carries stays in the action's description, for the agent to look up: Risk for a fraud-flagged customer (ecommerce `refund_order`), Finance for a refund on an invoice already reported (stripe `stripe_refund_charge`);
+  - `expedite_order` (both supply-chain examples) takes `premium: number`, which its entry reads ("Plant manager if premium > $5k").
+
 ### The page and sheets
 
 - An older space shows a "Move to format 5" card under Needs you, with the dry run behind [See every change] and the move behind [Move to format 5] (one commit, as `lorefile migrate`); every other screen of it has a banner pointing there. Proposals waiting for review must be set aside first, with a tick box to do it.
