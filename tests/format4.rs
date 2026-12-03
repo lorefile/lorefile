@@ -102,7 +102,7 @@ fn connectors(via: Option<&str>) -> Space {
         None => "relationships:\n  for_workspace: { to: Workspace, cardinality: many-to-one, description: The workspace it belongs to. }\n".to_string(),
     };
     let conn = format!("entity: Connector\ndescription: A data connector.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  workspace_id: {{ type: string, description: The workspace's id. }}\n{}", link);
-    // one number in 1.x: `via:` needs nothing of the manifest
+    // one number in 0.4.x: `via:` needs nothing of the manifest
     let format = "";
     let sp = Space::new(
         "b1",
@@ -161,7 +161,7 @@ fn b1_via_without_format_4_is_w118() {
     let sp = connectors(Some("workspace_id"));
     sp.write("ontology.yaml", "name: connectors\nformat: 5\nversion: 0.1.0\n");
     let w = coded(&diags(&sp.0), "W118");
-    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 0.4.x: {:?}", w);
 }
 
 // ---------------- B2: a field a row leaves out reads as null ----------------
@@ -420,7 +420,7 @@ fn item1_decisions_are_checked_and_need_format_4() {
     sp.write("constraints/more.yaml", "constraints:\n  - id: OR-009\n    name: Another\n    applies_to: Order\n    rule: \"true\"\n    decided: [{ by: Ops, at: yesterday, statement: x, status: maybe, source: { kind: fax } }]\n");
     let ds = diags(&sp.0);
     let w118 = coded(&ds, "W118");
-    assert!(w118.is_empty(), "W118 is retired in 1.x: {:?}", w118);
+    assert!(w118.is_empty(), "W118 is retired in 0.4.x: {:?}", w118);
     let w = coded(&ds, "W139");
     assert!(w.iter().any(|m| m.contains("OR-009") && m.contains("not a date")), "{:?}", w);
     assert!(w.iter().any(|m| m.contains("maybe")), "{:?}", w);
@@ -752,7 +752,7 @@ fn item5_metric_structure_needs_format_4_and_the_basis_filter_knows_the_new_word
     let sp = measurement();
     sp.write("ontology.yaml", "name: measurement\nformat: 5\nversion: 0.1.0\n");
     let w = coded(&diags(&sp.0), "W118");
-    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 0.4.x: {:?}", w);
     let r = mcp(&sp.0, false, &[("list", json!({ "kind": "metric", "basis": "self_reported" }))]);
     assert!(text(&r[0]).contains("survey_share") && text(&r[0]).contains("1 in all"), "{}", text(&r[0]));
 }
@@ -1017,7 +1017,7 @@ fn item9_validate_says_what_an_input_cant_take_and_needs_format_4() {
     // the new spellings without `format: 4`
     let old = desk("format: 5\n");
     let w = coded(&diags(&old.0), "W118");
-    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 0.4.x: {:?}", w);
 }
 
 #[test]
@@ -1125,7 +1125,7 @@ fn item7_where_is_and_describe_say_the_filter_conversions_and_copies() {
     // the same binding without `format: 4` asks for it
     sp.write("ontology.yaml", "name: billing\nversion: 0.1.0\nformat: 5\n");
     let w = coded(&diags(&sp.0), "W118");
-    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 0.4.x: {:?}", w);
 }
 
 /// An invoice is either the billing provider's or one written by hand: the parent's rows are its
@@ -1363,7 +1363,7 @@ fn item4_a_composite_key_finds_a_row_by_every_key_field() {
     // without `format: 4`
     sp.write("ontology.yaml", "name: model\nformat: 5\nversion: 0.1.0\n");
     let w = coded(&diags(&sp.0), "W118");
-    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 0.4.x: {:?}", w);
 }
 
 // ---------------- item 10: sensitivity honoured ----------------
@@ -1507,7 +1507,7 @@ fn format3_shop() -> Space {
 
 /// Each rule (format 4's rule language, which once marked a space format 4), added by `propose_patch`
 /// `add_constraint`, saves into a format 5 space and leaves it format 5; written by hand, nothing asks
-/// for a number (W118 is retired in 1.x). `names` were W118's words in 0.x.
+/// for a number (W118 is retired in 0.4.x). `names` were W118's words in 0.x.
 fn marks_format_4(applies_to: &str, cases: &[(&str, &[&str])]) {
     for (i, (rule, _names)) in cases.iter().enumerate() {
         let sp = format3_shop();
@@ -1590,7 +1590,7 @@ fn freeze_n2_a_sql_template_marks_format_4_and_plain_sql_does_not() {
     let sp = format3_shop();
     sp.write("constraints/refunds.yaml", &templated);
     let w = coded(&diags(&sp.0), "W118");
-    assert!(w.is_empty(), "W118 is retired in 1.x: {:?}", w);
+    assert!(w.is_empty(), "W118 is retired in 0.4.x: {:?}", w);
 
     let plain = sql_rule("select count(*) = 0 from refunds where amount < 0");
     let sp = format3_shop();

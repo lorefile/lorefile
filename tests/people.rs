@@ -225,7 +225,7 @@ fn rename_rewrites_owners_keeps_every_grade_and_undoes_in_one_step() {
     assert!(fs::read_to_string(brand.join("logic/actions.yaml")).unwrap().contains("approvals: [{ by: Vinay above $10k; Finance otherwise }]"), "approvers left alone");
     let pf = fs::read_to_string(brand.join("people.yaml")).unwrap();
     assert!(pf.contains("name: Vinay Karode") && pf.contains("- Vinay"), "{}", pf);
-    assert!(fs::read_to_string(brand.join("ontology.yaml")).unwrap().contains("format: 5"), "one number in 1.x");
+    assert!(fs::read_to_string(brand.join("ontology.yaml")).unwrap().contains("format: 5"), "one number in 0.4.x");
     // rename mode: every grade as it was, with a fresh fingerprint; unverified stays unverified
     let after: Vec<(String, String, String)> = ["m_checked", "m_accepted", "m_proposed", "m_changed"].iter().map(|n| grade(port, p, n)).collect();
     assert_eq!(after, before, "a rename is a spelling fix, not a review");

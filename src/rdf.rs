@@ -521,7 +521,7 @@ pub fn export(ont: &Ontology) -> Graph {
     for (p, base) in &ont.manifest.prefixes {
         b.add(v(SH, "declare"), Obj::Node(vec![(v(SH, "prefix"), lit(p)), (v(SH, "namespace"), any_uri(base))]));
     }
-    // the format its definitions are written in: 5 in every 1.x export, so a 0.x copy refuses the
+    // the format its definitions are written in: 5 in every 0.4.x export, so a 0.3.x copy refuses the
     // graph in one sentence (E019) instead of misreading a format 5 key
     let _ = ont.format_needed();
     b.add(v(LF, "formatVersion"), int(FORMAT_VERSION));
@@ -3024,7 +3024,7 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             let files = |k: FileKind| -> HashSet<String> { vocab.iter().filter(|x| x.0 == k).filter_map(|x| x.2.clone()).collect() };
             !files(FileKind::Metrics).is_disjoint(&files(FileKind::Functions))
         };
-        // a 1.x import is written in format 5, whatever the graph's own number
+        // a 0.4.x import is written in format 5, whatever the graph's own number
         let _ = logic_shared;
         m["format"] = json!(crate::schema::FORMAT);
         layout.add(FileKind::Manifest, None, "ontology.yaml", m);

@@ -16,7 +16,7 @@ use serde::Serialize;
 /// The most entries an `approvals:` list may hold (E040).
 pub const MAX_ENTRIES: usize = 20;
 
-/// The words `caller.known_by` takes in a check's answer. The list is closed for 1.x.
+/// The words `caller.known_by` takes in a check's answer. The list is closed for 0.4.x.
 pub const KNOWN_BY: [&str; 2] = ["said", "connection"];
 
 // ---------------------------------------------------------------------------------------------

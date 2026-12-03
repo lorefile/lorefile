@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 0.4.0 (unreleased)
 
-The file format is 5, once, and stays 5 in every 1.x release. [STABILITY.md](STABILITY.md) now says what is stable until 2.0, what is experimental and what is internal, and every MCP tool says its level. `lorefile migrate` moves a space from format 4 (or older) to format 5 as one commit; until a person runs it, 1.0 reads an older space as it would be in format 5, checks it exactly as 0.3.x did, and saves nothing to it (W157). Lorefile 0.3.x refuses a format 5 space in one sentence (E019). The plan and its reasons are in `specs/2026-12-02-format-5.md` and `specs/2026-12-02-format-freeze.md`.
+The file format is 5, and it stays 5 in every 0.4.x release: the format changes only when the first non-zero part of the version does (0.3 to 0.4, later 1.0 to 2.0), the part semver calls breaking, so npm `^0.3` and Cargo `0.3` never bring format 5 by themselves. (Released as 0.4.0, not 1.0, by the owner's decision on 2026-12-03.) [STABILITY.md](STABILITY.md) now says what is stable for every 0.4.x release, what is experimental and what is internal, and every MCP tool says its level. `lorefile migrate` moves a space from format 4 (or older) to format 5 as one commit; until a person runs it, 0.4.0 reads an older space as it would be in format 5, checks it exactly as 0.3.x did, and saves nothing to it (W157). Lorefile 0.3.x refuses a format 5 space in one sentence (E019). The plan and its reasons are in `specs/2026-12-02-format-5.md` and `specs/2026-12-02-format-freeze.md`.
 
 ### Upgrading from 0.3
 
@@ -50,13 +50,13 @@ What the move changes in the files, and nothing else:
 
 - A `|` or a backslash inside a part of a composite key is escaped with a backslash, wherever a row key is written.
 
-It applies only once a space is format 5 on disk; a format 4 space read by 1.0 keeps its verdicts. `lorefile validate` names each place it touches (W156) until you say you have seen it: `lorefile validate --seen`, the page's "Seen" button, or `checked_with:` in `ontology.yaml`, which `migrate` sets.
+It applies only once a space is format 5 on disk; a format 4 space read by 0.4.0 keeps its verdicts. `lorefile validate` names each place it touches (W156) until you say you have seen it: `lorefile validate --seen`, the page's "Seen" button, or `checked_with:` in `ontology.yaml`, which `migrate` sets.
 
 ### What format 5 adds
 
 - **`retired:`** on an entity, field, link, metric, word, action, function or source: `{ since, use, reason }`. The definition stays, so nothing built on it breaks. `describe` says so first ("RETIRED on 3 Nov 2026. Use net_revenue."), `summary` counts it without showing it, `search` and `list` put it last and mark it, a check of a retired action answers as before with a note, and W163 names what still points at it or a `use:` that names nothing. `propose_patch` op `set_retired`. Never on a guardrail: a rule runs or it doesn't.
 - **`extra:`**: plain values about a definition that no check reads (an icon, an ERP table name), up to 20 keys and 2,000 characters. Kept by every edit, returned by `describe`, carried by both exports, never searched or summarised. E038 for what it can't hold; W155 for a key spelled like a real key of its definition. `propose_patch` op `set_extra`.
-- **Previews** (`preview:` in `ontology.yaml`): how 1.x tries out a new key without changing the format. A space turns one on by name; a copy that lacks it refuses the space (E036); a preview key with the preview off is E037; W153 says one is on, W154 that nothing uses it. `lorefile preview list|on|off`, `propose_patch` op `set_preview` (always waits for a person). 1.0 ships none.
+- **Previews** (`preview:` in `ontology.yaml`): how 0.4.x tries out a new key without changing the format. A space turns one on by name; a copy that lacks it refuses the space (E036); a preview key with the preview off is E037; W153 says one is on, W154 that nothing uses it. `lorefile preview list|on|off`, `propose_patch` op `set_preview` (always waits for a person). 0.4.0 ships none.
 - **`checked_with:`** and **W156** (above).
 - **`iri:`** on metrics, functions, sources, areas, sub-areas and field sets, used by both exports, so a renamed area keeps its identity.
 - **Grades for entities, links, actions, functions and sources** in `trust.yaml`, with `accepted_by` and `accepted_at` kept through a check. A check's `unverified` names an action nobody has accepted.
@@ -69,7 +69,7 @@ It applies only once a space is format 5 on disk; a format 4 space read by 1.0 k
 ### Agents
 
 - Every tool says its level (`_meta: {"lorefile/level": "stable"}`); an experimental tool's description starts "[experimental]". The stable tools are `spaces`, `summary`, `search`, `list`, `describe`, `constraints_for`, `validate`, `where_is`, `match_file`, `learn_file` and `propose_patch`.
-- `propose_patch`'s ops and their fields are one table, listed with their levels in `stability/mcp.txt`; a test holds the stable ones to 1.0 from the 1.0.0 commit on.
+- `propose_patch`'s ops and their fields are one table, listed with their levels in `stability/mcp.txt`; a test holds the stable ones through 0.4.x from the 0.4.0 commit on.
 - New ops: `set_retired`, `set_extra`, `set_preview`. A check answer lists the previews whose keys it read (`previews`, absent when none).
 
 ### Smaller changes
@@ -80,7 +80,7 @@ It applies only once a space is format 5 on disk; a format 4 space read by 1.0 k
 ### The page and sheets
 
 - An older space shows a "Move to format 5" card under Needs you, with the dry run behind [See every change] and the move behind [Move to format 5] (one commit, as `lorefile migrate`); every other screen of it has a banner pointing there. Proposals waiting for review must be set aside first, with a tick box to do it.
-- Settings › Previews lists the previews this copy has (none in 1.0), each with an On/Off switch.
+- Settings › Previews lists the previews this copy has (none in 0.4.0), each with an On/Off switch.
 - A definition's About tab shows "Extra · not read by any check".
 - A retired definition starts with "RETIRED on … Use X." (X a link), and is greyed with its tag in every list.
 - W156's lines have a [Seen, stop asking] button under Needs you and above the diagnostics.
@@ -211,7 +211,7 @@ Every other check pinned in `tests/fixtures/verdicts/` (a pass, a fail and an un
 - **[STABILITY.md](STABILITY.md)**: format 4 in every 0.3.x release; an older copy refuses a newer space instead of misreading it; a fix that changes what a check answers is announced here, under "Checks whose answer changes", with a warning or note that finds it in your space; guardrail ids never change. MCP tools, CLI flags, code meanings, messages, the page and the Lorefile parts of exports may still change in a 0.3.x release.
 - **`stability/format-4.txt`** lists every key, every closed word set the code checks a value against, every kind of file and every rule function and shorthand of format 4, generated from the same structs and serde attributes the loader parses with, and from the constants the code checks words against (`rows: kinds`, `resolved: elsewhere`, a derived metric's `op`, `runs.kind`, a decision's and a source's `status`, and the rest). A test fails when the code and the list differ (printing each line that is new or gone), another when the list and serde's own answer for a strict struct differ, another when a key a hand-written parser takes (an input's long form, a `does:` step, a param) is not in its shape, and another when the evaluator registers a rule function the list leaves out. A field's `type` and a link's `cardinality` are read as written, with no closed list, so the file names them as open. CI fails when a released list is edited or removed, comparing with the last release before the commit (so a release's own tag is compared with the one before it), and `release.yml` runs the same check before anything publishes.
 - **`tests/fixtures/format4-everything/`** is one made-up space that uses every line of the list and every spelling inside a value (`Client?`, `A | B`, `enum[a, b]`, `{{param}}`, `Work / Delivery`, `2026-11-01|NYC`, `revenue[collected]`); a test fails when a line has no example there. It validates with no errors and one warning, W165 on the param key it writes on purpose where format 4 keeps any key, and survives Ossie and Turtle round trips.
-- **`stability/mcp.txt`, `cli.txt`, `codes.txt` and `answers.txt`**: every MCP tool and argument, every command and flag, every E and W code, and the fields each read tool answers with. Before 1.0 all of it may change; now every change shows as a changed line in review.
+- **`stability/mcp.txt`, `cli.txt`, `codes.txt` and `answers.txt`**: every MCP tool and argument, every command and flag, every E and W code, and the fields each read tool answers with. Before 0.4 all of it may change; now every change shows as a changed line in review.
 - **Pinned verdicts**: 72 checks in `tests/fixtures/verdicts/`, each with its answer and the rules it ran, failed, couldn't evaluate, skipped and waived, on a fixed clock. The everything fixture's `close_project` is pinned eight ways (and `log_hours` twice), so the rule language is too: `rows()` with `count`, `exists` and `all` over rows read here and rows passed in, `days()` and `duration("7d")`, `overlaps()` with an open end, `now()`, `metric()`, `defined()` and `accepted()`, a `sql:` template, a skip, a waiver and both sides of an either-or input. **`stability/verdict-changes.toml`** lists every announced change to what a check answers, starting with 0.3.4's two (links and null fields); a pin that moves needs a line there, and the line needs its sentence in the CHANGELOG. A pin the last release had can't be dropped, or keep its name and run another check (other inputs, clock, action or space), without a line either.
 - **[RELEASING.md](RELEASING.md)**: the shape of a release's CHANGELOG section, with its "Checks whose answer changes", and the release review's question: does any pinned verdict change, and does it have its five things?
 - E036 to E038 and W153 to W157 are kept for format 5 in the README's code table.

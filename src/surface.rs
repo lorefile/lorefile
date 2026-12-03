@@ -456,8 +456,8 @@ pub fn format_file(format: u32) -> String {
         "# Lorefile file format {}: every key, closed set of value words, kind of file and rule function a space may use.\n\
          # Generated from the code by `LOREFILE_BLESS=1 cargo test surface`. Don't edit it by hand.\n\
          # A `word` line is a set of words the code checks a value against; `read as written` says a value has none.\n\
-         # Frozen from Lorefile 1.0.0 for every 1.x release (STABILITY.md): CI compares it with the last release's.\n\
-         # trust.yaml and people.yaml are in it: Lorefile writes them itself, and a 1.0 copy reads what 1.x writes.\n\
+         # Frozen for every release of its line (STABILITY.md: format 4 is 0.3.x, format 5 is 0.4.x): CI compares it with the last release's.\n\
+         # trust.yaml and people.yaml are in it: Lorefile writes them itself, and an older copy of the line reads what a newer one writes.\n\
          # The spellings inside a value (`Client?`, `A | B`, `enum[a, b]`, `{{{{param}}}}`, `Top / Sub`, `a\\|b`) are\n\
          # shown by tests/fixtures/format{}-everything/, which uses every line below.\n",
         format, format
@@ -674,7 +674,7 @@ pub fn used_by(dir: &std::path::Path) -> (BTreeSet<String>, BTreeSet<String>) {
 
 /// Every MCP tool, whether it only reads, and each argument with what it takes, from
 /// `mcp::tool_definitions()`. 0.x promises none of it (STABILITY.md), so the list only makes every
-/// change show as a changed line; in 1.0 each tool gets a level and stable lines may not go.
+/// change show as a changed line, each tool says its level, and a stable line may not go within 0.4.x.
 pub fn mcp_lines() -> Vec<String> {
     let mut tools: Vec<Json> = crate::mcp::tool_definitions().as_array().cloned().unwrap_or_default();
     tools.push(crate::mcp::spaces_tool());
@@ -687,7 +687,7 @@ pub fn mcp_lines() -> Vec<String> {
         kv.push((name.clone(), format!("{}, {}", lvl, if read { "reads only" } else { "may change the space (a person accepts)" })));
         let required: Vec<&str> = t["inputSchema"]["required"].as_array().map(|r| r.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
         for (arg, s) in t["inputSchema"]["properties"].as_object().cloned().unwrap_or_default() {
-            // an argument whose description starts "[experimental]" may change in 1.x
+            // an argument whose description starts "[experimental]" may change within 0.4.x
             let exp = s["description"].as_str().is_some_and(|d| d.starts_with("[experimental]"));
             let from = kv.len();
             line(format!("{} {}", name, arg), &s, required.contains(&arg.as_str()), &mut kv);
@@ -715,7 +715,7 @@ pub fn mcp_lines() -> Vec<String> {
 /// How wide the name column of `stability/mcp.txt` is: room for the longest op field.
 const MCP_KEY: usize = 64;
 
-/// What marks a line of `stability/mcp.txt` that may change in 1.x (an experimental argument or op).
+/// What marks a line of `stability/mcp.txt` that may change within 0.4.x (an experimental argument or op).
 const EXPERIMENTAL: &str = "[experimental]";
 
 /// Every preview in the table but the test-only ones: `name@revision  since  state  keys`.
@@ -794,7 +794,7 @@ pub fn code_lines() -> Vec<String> {
 /// What a later list loses against a baseline (format freeze spec, step 4c, "nothing stable is
 /// lost"): a tool or an argument gone, a type changed, a word dropped from a word list, an optional
 /// argument made required, and a required argument new on a tool the baseline has. In 1.0 the
-/// baseline is `stability/mcp-1.0.txt`, narrowed to the tools STABILITY.md calls stable.
+/// baseline is `stability/mcp-0.4.txt`, narrowed to the tools STABILITY.md calls stable.
 pub fn lost(baseline: &[String], now: &[String]) -> Vec<String> {
     let parse = |ls: &[String]| -> BTreeMap<String, String> {
         ls.iter().filter(|l| !l.starts_with('#')).filter_map(|l| {
@@ -804,7 +804,7 @@ pub fn lost(baseline: &[String], now: &[String]) -> Vec<String> {
         }).collect()
     };
     let (mut was, is) = (parse(baseline), parse(now));
-    // what may change in 1.x: an experimental tool and everything under it, and a line marked so
+    // what may change within 0.4.x: an experimental tool and everything under it, and a line marked so
     let experimental: BTreeSet<String> = was.iter().filter(|(k, v)| !k.contains(' ') && v.starts_with("experimental")).map(|(k, _)| k.clone()).collect();
     was.retain(|k, v| !v.starts_with(EXPERIMENTAL) && !experimental.contains(k.split(' ').next().unwrap_or("")));
     let words_of = |w: &str| -> Option<BTreeSet<String>> { w.split(", required").next().unwrap().strip_prefix("one of: ").map(|x| x.split(", ").map(|s| s.to_string()).collect()) };
@@ -882,8 +882,8 @@ mod tests {
             &format!("format-{}.txt", FORMAT),
             &format_file(FORMAT),
             &format!(
-                "The file format changed. Format {} is frozen until Lorefile 1.0.\n\n\
-                 A new key needs format 5 (Lorefile 1.0), a preview, or `extra:`.\n\
+                "The file format changed. Format {} is frozen for every release of its line (0.4.x).\n\n\
+                 A new key needs the next format (with the next breaking version), a preview, or `extra:`.\n\
                  See STABILITY.md and specs/2026-12-02-format-freeze.md, step 2.",
                 FORMAT
             ),
@@ -1051,7 +1051,7 @@ mod tests {
             if l.starts_with("rule ") || l.starts_with("word ") || path == "file" {
                 continue;
             }
-            // no preview ships in 1.0; the test-only one arrives with previews (build step 6)
+            // no preview ships in 0.4.0, and the fixture is read by real binaries, which have no test preview
             if path == "ontology.preview" && !crate::preview::HAS_TEST_PREVIEW {
                 continue;
             }
@@ -1097,13 +1097,13 @@ mod tests {
     fn the_mcp_cli_and_codes_lists_equal_the_code() {
         same_as_checked_in(
             "mcp.txt",
-            &list_file("Every MCP tool and its arguments, as they stand. Generated by `LOREFILE_BLESS=1 cargo test surface`.\nBefore 1.0 a tool or an argument may change (STABILITY.md): this list makes every change show in review.", &mcp_lines()),
-            "An MCP tool or argument changed. That is allowed before 1.0; regenerate the list so the change shows in review, and say it in the CHANGELOG.",
+            &list_file("Every MCP tool with its level, its arguments, and every propose_patch op with its fields, as they stand. Generated by `LOREFILE_BLESS=1 cargo test surface`.\nWithin 0.4.x a stable line is never removed, retyped or made required (STABILITY.md); [experimental] marks what may change.", &mcp_lines()),
+            "An MCP tool or argument changed. An addition, or a change to an experimental line, is allowed; regenerate the list so the change shows in review, and say it in the CHANGELOG. A stable line may not go within 0.4.x.",
         );
         same_as_checked_in(
             "cli.txt",
-            &list_file("Every CLI command and flag, as they stand. Generated by `LOREFILE_BLESS=1 cargo test surface`.\nBefore 1.0 a command or a flag may change (STABILITY.md): this list makes every change show in review.", &cli_lines()),
-            "A CLI command or flag changed. That is allowed before 1.0; regenerate the list so the change shows in review, and say it in the CHANGELOG.",
+            &list_file("Every CLI command and flag, as they stand. Generated by `LOREFILE_BLESS=1 cargo test surface`.\nWithin 0.4.x a stable command stays (STABILITY.md); this list makes every change show in review.", &cli_lines()),
+            "A CLI command or flag changed. An addition is allowed; regenerate the list so the change shows in review, and say it in the CHANGELOG. A stable command may not go within 0.4.x.",
         );
         same_as_checked_in(
             "codes.txt",
@@ -1121,7 +1121,7 @@ mod tests {
         );
         same_as_checked_in(
             "previews.txt",
-            &list_file("Every preview this Lorefile has: name@revision, what it adds, when it arrived and where it stands. Generated by `LOREFILE_BLESS=1 cargo test surface`.\nA preview is opt-in and may change or be withdrawn in any 1.x release (STABILITY.md); none ships in 1.0. The test-only ones (`test-…`) are left out.", &preview_lines()),
+            &list_file("Every preview this Lorefile has: name@revision, what it adds, when it arrived and where it stands. Generated by `LOREFILE_BLESS=1 cargo test surface`.\nA preview is opt-in and may change or be withdrawn in any 0.4.x release (STABILITY.md); none ships in 0.4.0. The test-only ones (`test-…`) are left out.", &preview_lines()),
             "A preview was added, replaced, withdrawn or made stable. Regenerate the list so it shows in review, and say it in the CHANGELOG.",
         );
     }
@@ -1147,7 +1147,7 @@ mod tests {
         }
     }
 
-    /// Written now, switched on in 1.0: with no `stability/mcp-1.0.txt` there is no baseline yet.
+    /// Switched on by the 0.4.0 commit, which writes `stability/mcp-0.4.txt`: until then there is no baseline.
     #[test]
     fn nothing_stable_is_lost() {
         let fmt = |l: &str, w: &str| format!("{:<width$} {}", l, w, width = MCP_KEY);
@@ -1156,16 +1156,16 @@ mod tests {
         assert_eq!(lost(&base, &[fmt("validate", "reads only"), fmt("list kind", "one of: entity, link")]), ["validate action is gone"]);
         assert_eq!(lost(&base, &[fmt("validate", "reads only"), fmt("validate action", "text, required"), fmt("list kind", "one of: entity")]), ["list kind lost [\"link\"]"]);
         assert_eq!(lost(&base, &[fmt("validate", "reads only"), fmt("validate action", "text, required"), fmt("validate space", "text, required"), fmt("list kind", "one of: entity, link")]), ["validate space is a new required argument of validate"]);
-        // what may change in 1.x: an experimental tool, an argument or op marked so
+        // what may change within 0.4.x: an experimental tool, an argument or op marked so
         let base = vec![fmt("validate", "stable, reads only"), fmt("query", "experimental, reads only"), fmt("query sql", "text, required"), fmt("summary task", "[experimental] text"), fmt("propose_patch op set_extra", "an op"), fmt("propose_patch op set_extra.key", "a value, required"), fmt("propose_patch op add_site_note", "[experimental] an op")];
         assert!(lost(&base, &[fmt("validate", "stable, reads only"), fmt("propose_patch op set_extra", "an op"), fmt("propose_patch op set_extra.key", "a value, required")]).is_empty(), "the experimental lines may go");
         assert_eq!(lost(&base, &[fmt("validate", "stable, reads only"), fmt("propose_patch op set_extra", "an op")]), ["propose_patch op set_extra.key is gone"]);
         assert_eq!(lost(&base, &[fmt("validate", "stable, reads only"), fmt("propose_patch op set_extra", "an op"), fmt("propose_patch op set_extra.key", "a value, required"), fmt("propose_patch op set_extra.scope", "a value, required")]), ["propose_patch op set_extra.scope is a new required argument of propose_patch"]);
         assert!(lost(&base, &[fmt("validate", "stable, reads only"), fmt("propose_patch op set_extra", "an op"), fmt("propose_patch op set_extra.key", "a value, required"), fmt("propose_patch op set_more", "an op"), fmt("propose_patch op set_more.what", "a value, required")]).is_empty(), "a new op may need fields");
-        let Ok(baseline) = std::fs::read_to_string(stability("mcp-1.0.txt")) else { return };
+        let Ok(baseline) = std::fs::read_to_string(stability("mcp-0.4.txt")) else { return };
         let baseline: Vec<String> = baseline.lines().map(String::from).collect();
         let gone = lost(&baseline, &mcp_lines());
-        assert!(gone.is_empty(), "a stable MCP tool lost something since 1.0:\n{}", gone.join("\n"));
+        assert!(gone.is_empty(), "a stable MCP tool lost something since 0.4.0:\n{}", gone.join("\n"));
     }
 
     /// The tools STABILITY.md calls stable are exactly the stable tools in the level table.
@@ -1205,12 +1205,14 @@ mod tests {
         }
     }
 
+    /// The format moves only with the version's first non-zero part (semver's breaking part): the
+    /// line in Cargo.toml (`0.4`) names schema::FORMAT (5).
     #[test]
-    #[ignore = "format 5 is built ahead of the version bump to 1.0.0, the build's last commit, which takes this back out"]
-    fn format_follows_the_major() {
-        let major: u64 = env!("CARGO_PKG_VERSION").split('.').next().unwrap().parse().unwrap();
-        let want = FORMAT_OF_MAJOR.iter().find(|(m, _)| *m == major).map(|(_, f)| *f);
-        assert_eq!(want, Some(FORMAT), "Lorefile {} is major {}, whose format is {:?}; schema::FORMAT says {}", env!("CARGO_PKG_VERSION"), major, want, FORMAT);
+    #[ignore = "format 5 is built ahead of the version bump to 0.4.0, the build's last commit, which takes this back out"]
+    fn format_follows_the_line() {
+        let line = crate::schema::release_line(env!("CARGO_PKG_VERSION"));
+        let want = FORMAT_OF_LINE.iter().find(|(l, _)| *l == line).map(|(_, f)| *f);
+        assert_eq!(want, Some(FORMAT), "Lorefile {} is line {}, whose format is {:?}; schema::FORMAT says {}", env!("CARGO_PKG_VERSION"), line, want, FORMAT);
         #[cfg(feature = "rdf")]
         assert_eq!(crate::rdf::FORMAT_VERSION, FORMAT as i64, "the Turtle export's formatVersion is not schema::FORMAT");
     }

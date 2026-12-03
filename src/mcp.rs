@@ -156,7 +156,7 @@ pub fn annotations_for(name: &str) -> Json {
 /// The tools that only read. A new tool is a write until it is added here.
 const READ_TOOLS: [&str; 15] = ["spaces", "search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "check"];
 
-/// The tools that are stable until Lorefile 2.0 (STABILITY.md; format freeze spec 1d, decision 2):
+/// The tools that are stable for every 0.4.x release (STABILITY.md; format freeze spec 1d, decision 2):
 /// not removed or renamed, their arguments and answer fields only added to. Every other tool is
 /// experimental, the same way a tool nobody put in `READ_TOOLS` is a write.
 pub const STABLE_TOOLS: [&str; 11] = ["spaces", "summary", "search", "list", "describe", "constraints_for", "validate", "where_is", "match_file", "learn_file", "propose_patch"];
