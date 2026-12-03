@@ -15,6 +15,11 @@
 //! A test holds them together: for every fixture, the text result, parsed, equals the in-memory
 //! result. In a format 5 file the renames never apply silently: a format 4 spelling is E039, in one
 //! sentence that names the new word (`spellings`).
+//!
+//! Two more steps run on disk only (`tidy`), because neither changes what the space means and a
+//! format 4 space read in memory keeps what 0.3.x said of it: a key format 4 kept and never read
+//! (W165) is taken out, and an approver written `Nobody` in other capitals is written as the kept
+//! word `nobody`.
 
 use serde_yaml::{Mapping, Value as Yaml};
 
@@ -67,12 +72,15 @@ pub enum Row {
     SourceSetting,
     /// An anchor's value written out where an alias used it. Text only. Wants a person.
     Anchor,
+    /// A key format 4 kept and never read (W165), beside a conversion's `divide_by` or in a param
+    /// declaration, taken out: format 5 refuses it. On disk only (`tidy`). Wants a person.
+    Unread,
 }
 
 impl Row {
     /// Whether a person should look at the line after the move (spec E5).
     pub fn wants_you(&self) -> bool {
-        matches!(self, Row::CardinalityKept | Row::SensitivityUnread | Row::SourceSetting | Row::Anchor)
+        matches!(self, Row::CardinalityKept | Row::SensitivityUnread | Row::SourceSetting | Row::Anchor | Row::Unread)
     }
 }
 
@@ -111,13 +119,15 @@ impl Change {
         match self.row {
             Row::Format => format!("format: {} -> format: {}", self.from, self.to),
             Row::Renamed => format!("{}: -> {}:", self.from, self.to),
-            Row::Approvals => format!("requires_approval_from: {} -> approvals: [{{ by: {} }}]", self.from, self.to),
+            Row::Approvals if self.to.trim().is_empty() => format!("requires_approval_from: {} -> taken out (it named no one)", if flat(&self.from).is_empty() { "''".to_string() } else { flat(&self.from) }),
+            Row::Approvals => format!("requires_approval_from: {} -> approvals: [{{ by: {} }}]", flat(&self.from), flat(&self.to)),
             Row::Cardinality => format!("{}: cardinality {} -> {}", self.at, self.from, self.to),
             Row::CardinalityKept => format!("{}: cardinality `{}` is not one of {}; kept as extra.cardinality, read by no check", self.at, self.from, CARDINALITY.join(", ")),
             Row::Sensitivity => format!("{}: sensitivity {} -> {}", self.at, self.from, self.to),
             Row::SensitivityUnread => format!("{}: sensitivity `{}` is not one of {}; written as `restricted`, which masks its values", self.at, self.from, SENSITIVITY.join(", ")),
             Row::SourceSetting => format!("source {}: setting `{}` renamed `{}` (format 5 gives `{}:` a meaning)", self.at, self.from, self.to, self.from),
             Row::Anchor => format!("{}: anchor `{}` written out where it was used", self.at, self.from),
+            Row::Unread => format!("{}: `{}:` taken out; Lorefile never read it (W165), and format 5 refuses it", self.at, self.from),
         }
     }
 }
@@ -178,6 +188,12 @@ fn kind_of(rel: &str, v: &Yaml) -> Kind {
 
 fn key(k: &str) -> Yaml {
     Yaml::String(k.to_string())
+}
+
+/// Text on one line, for the dry run's layout: a value written over several lines (a block
+/// scalar) has its line breaks and runs of spaces said as one space.
+fn flat(t: &str) -> String {
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn text_of(v: &Yaml) -> Option<String> {
@@ -518,6 +534,91 @@ pub fn spellings(rel: &str, v: &mut Yaml) -> Vec<Change> {
     w.out
 }
 
+/// The value at `path` in a parsed file.
+fn node_mut<'a>(v: &'a mut Yaml, path: &[Seg]) -> Option<&'a mut Yaml> {
+    let mut cur = v;
+    for s in path {
+        cur = match s {
+            Seg::Key(k) => cur.get_mut(k.as_str())?,
+            Seg::Index(i) => cur.get_mut(*i)?,
+        };
+    }
+    Some(cur)
+}
+
+/// The steps `lorefile migrate` takes on disk only, after the table (`up`), on one file already
+/// moved in `v`. Neither changes what the space means, so a format 4 space read in memory keeps
+/// what 0.3.x said about it (W165, and an approver's text as written):
+///
+/// - a key format 4 kept and never read (W165), beside a conversion's `divide_by` or in a param
+///   declaration in the manifest, is taken out: format 5 refuses it, and W165 already said it did
+///   nothing (0.4.0 review, O3). Each is listed for a person;
+/// - an approver written as the word nobody in other capitals (`Nobody`, `NOBODY`) is written as the
+///   kept word, `nobody`: in format 5 it means no one approves, and the check names no approver
+///   (0.4.0 review, E7). Its `Approvals` change in `changes` says `nobody` as its new text.
+fn tidy(manifest: bool, v: &mut Yaml, changes: &mut [Change]) -> Vec<Change> {
+    for c in changes.iter_mut().filter(|c| c.row == Row::Approvals) {
+        let said = c.from.trim();
+        if said.eq_ignore_ascii_case(crate::schema::NOBODY) && c.from != crate::schema::NOBODY {
+            if let Some(Yaml::Mapping(entry)) = node_mut(v, &c.path).and_then(|a| a.get_mut("approvals")).and_then(|l| l.get_mut(0)) {
+                entry.insert(key("by"), key(crate::schema::NOBODY));
+                c.to = crate::schema::NOBODY.to_string();
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut unread = |path: Vec<Seg>, m: &mut Mapping, keep: &dyn Fn(&str) -> bool, at: String| {
+        let extra: Vec<String> = m.keys().filter_map(|k| k.as_str()).filter(|k| !keep(k)).map(str::to_string).collect();
+        for k in extra {
+            m.shift_remove(k.as_str());
+            out.push(Change { file: String::new(), row: Row::Unread, path: path.clone(), key: k.clone(), at: at.clone(), from: k, to: String::new() });
+        }
+    };
+    // a conversion's keys beside `divide_by`, on every binding of every entity in the file
+    let entities: Vec<Vec<Seg>> = if v.get("entity").is_some() {
+        vec![vec![]]
+    } else {
+        let n = v.get("entities").and_then(|l| l.as_sequence()).map(|l| l.len()).unwrap_or(0);
+        (0..n).map(|i| vec![Seg::Key("entities".into()), Seg::Index(i)]).collect()
+    };
+    for at in entities {
+        let Some(e) = node_mut(v, &at) else { continue };
+        let name = e.get("entity").and_then(text_of).unwrap_or_else(|| "?".into());
+        let mut bindings: Vec<(Vec<Seg>, String)> = Vec::new();
+        for (k, which) in [("source", "binding"), ("sample", "sample")] {
+            if e.get(k).is_some() {
+                bindings.push((vec![Seg::Key(k.into())], which.to_string()));
+            }
+        }
+        for i in 0..e.get("copies").and_then(|l| l.as_sequence()).map(|l| l.len()).unwrap_or(0) {
+            bindings.push((vec![Seg::Key("copies".into()), Seg::Index(i)], format!("copy {}", i + 1)));
+        }
+        for (b, which) in bindings {
+            let Some(Yaml::Mapping(conv)) = node_mut(e, &b).and_then(|x| x.get_mut("convert")) else { continue };
+            for (field, c) in conv.iter_mut() {
+                let Yaml::Mapping(m) = c else { continue };
+                if !m.contains_key("divide_by") {
+                    continue;
+                }
+                let field = field.as_str().unwrap_or("?").to_string();
+                let path: Vec<Seg> = at.iter().chain(b.iter()).cloned().chain([Seg::Key("convert".into()), Seg::Key(field.clone())]).collect();
+                unread(path, m, &|k| k == "divide_by", format!("{}, the conversion of `{}` in its {}", name, field, which));
+            }
+        }
+    }
+    // a param declaration's keys a param doesn't take, in the manifest
+    if manifest {
+        if let Some(Yaml::Mapping(params)) = v.get_mut("params") {
+            for (name, decl) in params.iter_mut() {
+                let Yaml::Mapping(m) = decl else { continue };
+                let name = name.as_str().unwrap_or("?").to_string();
+                unread(vec![Seg::Key("params".into()), Seg::Key(name.clone())], m, &|k| crate::compose::PARAM_KEYS.contains(&k), format!("param `{}`", name));
+            }
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // The same table, applied to text (`lorefile migrate`)
 // ---------------------------------------------------------------------------
@@ -550,6 +651,11 @@ pub fn text(rel: &str, text: &str, manifest: bool) -> Result<Moved, String> {
     let parsed: Yaml = serde_yaml::from_str(text).map_err(|e| format!("{}: invalid YAML: {}", rel, e))?;
     let mut want = parsed.clone();
     let mut changes = up(rel, &mut want);
+    let tidied = tidy(manifest, &mut want, &mut changes);
+    changes.extend(tidied.into_iter().map(|mut c| {
+        c.file = rel.to_string();
+        c
+    }));
     if manifest {
         let was = parsed.get("format").and_then(text_of).unwrap_or_else(|| "none".into());
         if let Yaml::Mapping(m) = &mut want {
@@ -849,16 +955,31 @@ mod locate {
         }
     }
 
+    /// A change that takes its key out: a key Lorefile never read, or an approver that named no
+    /// one (format 5 writes no `approvals:` then).
+    fn gone(c: &Change) -> bool {
+        c.row == Row::Unread || (c.row == Row::Approvals && c.to.trim().is_empty())
+    }
+
     pub fn apply(lines: &mut Vec<String>, c: &Change) -> Result<(), String> {
         let n = node_at(lines, &c.path)?;
         match n {
-            Node::Map { end, .. } => {
+            Node::Map { end, dash, .. } => {
                 let (i, at) = find_key(lines, n, &c.key).ok_or_else(|| format!("no `{}:` line", c.key))?;
                 let l = lines[i].clone();
                 let v0 = at + c.key.len() + 1;
                 let ve = value_end(&l, v0);
                 let value = l[v0..ve].trim().to_string();
                 let tail = l[ve..].to_string();
+                // a key taken out: its line, and the lines its value goes on over
+                if gone(c) {
+                    if dash == Some(i) {
+                        return Err("a key on a list item's first line".into());
+                    }
+                    let stop = continuation(lines, i, at, end);
+                    lines.drain(i..stop);
+                    return Ok(());
+                }
                 match c.row {
                     Row::Renamed | Row::SourceSetting => {
                         lines[i] = format!("{}{}{}", &l[..at], c.to, &l[at + c.key.len()..]);
@@ -871,7 +992,14 @@ mod locate {
                     }
                     Row::CardinalityKept | Row::Approvals => {
                         let stop = continuation(lines, i, at, end);
-                        let more: Vec<String> = lines[i + 1..stop].iter().map(|x| if x.trim().is_empty() { x.clone() } else { format!("    {}", x) }).collect();
+                        let mut more: Vec<String> = lines[i + 1..stop].iter().map(|x| if x.trim().is_empty() { x.clone() } else { format!("    {}", x) }).collect();
+                        // the word nobody in other capitals is written as the kept word (`tidy`)
+                        let value = if c.row == Row::Approvals && c.to != c.from {
+                            more.clear();
+                            c.to.clone()
+                        } else {
+                            value
+                        };
                         let pad = " ".repeat(at);
                         let (head, inner) = if c.row == Row::Approvals { ("approvals", "  - by:") } else { ("extra", "  cardinality:") };
                         let mut new = vec![format!("{}{}{}:{}", &l[..at], "", head, tail)];
@@ -879,20 +1007,29 @@ mod locate {
                         new.extend(more);
                         lines.splice(i..stop, new);
                     }
-                    Row::Format | Row::Anchor => return Err("not a row of the table".into()),
+                    Row::Format | Row::Anchor | Row::Unread => return Err("not a row of the table".into()),
                 }
                 Ok(())
             }
             Node::FlowMap { line, open, close } => {
                 let l = lines[line].clone();
+                if gone(c) {
+                    // the entry, and the comma that parts it from the one before (or after)
+                    let es = entries(&l, open, close);
+                    let j = es.iter().position(|(s, _)| key_at(&l, *s, &c.key).is_some()).ok_or_else(|| format!("no `{}:` in a flow mapping", c.key))?;
+                    let (from, to) = if j > 0 { (es[j - 1].1, es[j].1) } else if j + 1 < es.len() { (es[j].0, es[j + 1].0) } else { (open + 1, close) };
+                    lines[line] = format!("{}{}", &l[..from], &l[to..]);
+                    return Ok(());
+                }
                 let (s, vs, e) = flow_value(&l, open, close, &c.key).ok_or_else(|| format!("no `{}:` in a flow mapping", c.key))?;
                 let value = l[vs..e].to_string();
                 let new = match c.row {
                     Row::Renamed | Row::SourceSetting => format!("{}{}", c.to, &l[s + c.key.len()..e]),
                     Row::Cardinality | Row::Sensitivity | Row::SensitivityUnread => format!("{}: {}", c.key, c.to),
+                    Row::Approvals if c.to != c.from => format!("approvals: [{{ by: {} }}]", c.to),
                     Row::Approvals => format!("approvals: [{{ by: {} }}]", flow_safe(&value)),
                     Row::CardinalityKept => format!("extra: {{ cardinality: {} }}", flow_safe(&value)),
-                    Row::Format | Row::Anchor => return Err("not a row of the table".into()),
+                    Row::Format | Row::Anchor | Row::Unread => return Err("not a row of the table".into()),
                 };
                 lines[line] = format!("{}{}{}", &l[..s], new, &l[e..]);
                 Ok(())
@@ -944,10 +1081,16 @@ pub struct Plan {
     pub unmatched: usize,
     /// Proposals waiting for a person: written in the old spelling.
     pub waiting: Vec<String>,
+    /// People's drafts (`drafts/<name>` branches), each as "drafts/vinay (Vinay via page)": written
+    /// in the old spelling, a draft can't be published after the move (spec E6).
+    pub drafts: Vec<String>,
     /// Checks that may answer differently after the move (spec E4), in words.
     pub may_change: Vec<String>,
     /// The space has no history: the files it changes are copied to a backup folder first.
     pub no_history: bool,
+    /// Files the move changes that hold edits never committed: the move's one commit would carry
+    /// them, and History's Undo would take them back with the move (0.4.0 review, N3).
+    pub uncommitted: Vec<String>,
 }
 
 impl Plan {
@@ -960,8 +1103,52 @@ impl Plan {
     pub fn wants_you(&self) -> Vec<String> {
         let mut out: Vec<String> = self.changes().filter(|c| c.row.wants_you()).map(|c| format!("{}: {}", c.file, c.words())).collect();
         out.extend(self.changes().filter(|c| c.row == Row::Approvals && reads_as_sentence(&c.from)).map(|c| format!("W160  {}: `by` reads as a sentence. Split it into entries with `when:` so the check can name the one that applies.", c.at)));
+        out.extend(self.changes().filter(|c| c.row == Row::Approvals && crate::approvals::no_one_word(&c.from)).map(|c| format!("W160  {}: `by` says `{}`, which reads as someone's name. Write `nobody` if no one approves.", c.at, c.from.trim())));
         out.extend(self.files.iter().filter(|(_, _, m)| m.rewritten).map(|(f, _, _)| format!("{}: written again in full (a line could not be moved as text); its comments and layout were not kept", f)));
         out
+    }
+
+    /// What a person reads after the move as well as before it (0.4.0 review, E4): the lines that
+    /// want them, and the checks that may answer differently, as the dry run lists them.
+    fn after_words(&self, o: &mut String) {
+        let wants = self.wants_you();
+        if !wants.is_empty() {
+            o.push_str(&format!("{:<64}{}\n", "Wants you afterwards", count(wants.len(), "line", "lines")));
+            for w in &wants {
+                o.push_str(&format!("  {}\n", w));
+            }
+            o.push('\n');
+        }
+        if !self.may_change.is_empty() {
+            o.push_str(&format!("{:<64}{}\n", "Checks that may answer differently", self.may_change.len()));
+            for w in &self.may_change {
+                o.push_str(&format!("  {}\n", w));
+            }
+            o.push('\n');
+        }
+    }
+
+    /// The space's name as the words say it.
+    fn label(&self) -> String {
+        if self.name.is_empty() {
+            self.root.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// "1 file", "3 files".
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", n, if n == 1 { one } else { many })
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {}", rest.join(", "), last),
     }
 }
 
@@ -990,18 +1177,73 @@ fn space_files(root: &std::path::Path) -> Vec<String> {
     out
 }
 
+/// The refusal for a space that says format 5 while some of its files still spell format 4 (E039):
+/// what a move stopped half way by 0.4.0 left, before it wrote `ontology.yaml` last (0.4.0 review,
+/// E3). Running the move again from format 4 finishes it.
+fn half_moved(label: &str, files: &[String]) -> String {
+    let shown: Vec<String> = files.iter().take(3).cloned().collect();
+    let more = if files.len() > 3 { format!(" and {} more", files.len() - 3) } else { String::new() };
+    format!(
+        "{} says format {}, but {} still {} format 4's spelling (E039: {}{}). A move that stopped half way leaves a space like this: write `format: 4` back in ontology.yaml and run `lorefile migrate` again, or take the move back with History's Undo (or the copies in .lorefile/migrate-backup/).",
+        label,
+        TO,
+        count(files.len(), "file", "files"),
+        if files.len() == 1 { "uses" } else { "use" },
+        shown.join(", "),
+        more
+    )
+}
+
+/// The drafts people keep on the space's own history (`drafts/<name>`), each as "drafts/vinay
+/// (Vinay via page)". None when the space has no repository, or git did not answer.
+fn drafts(root: &std::path::Path) -> Vec<String> {
+    let Ok(Some(top)) = crate::edit::git_root(root) else { return Vec::new() };
+    let Ok(Some(repo)) = crate::branch::Repo::of(root, &top) else { return Vec::new() };
+    repo.list()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|b| b.kind == crate::branch::Kind::Draft)
+        .map(|b| if b.author.is_empty() { b.name } else { format!("{} ({})", b.name, b.author) })
+        .collect()
+}
+
+/// The files the move changes that hold edits never committed, when the space's history is its own
+/// (its repository is the space, or the folder of spaces it sits in): the move would commit them.
+fn uncommitted(root: &std::path::Path, plan: &Plan) -> Vec<String> {
+    let own = match crate::edit::git_root(root) {
+        Ok(Some(top)) => top == *root || root.parent().map(|p| crate::edit::canon(p) == top).unwrap_or(false),
+        _ => false,
+    };
+    if !own {
+        return Vec::new();
+    }
+    let Some(st) = crate::edit::git_status(root) else { return Vec::new() };
+    let dirty: Vec<String> = st["uncommitted"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.replace('\\', "/")).collect()).unwrap_or_default();
+    let mut out: Vec<String> = plan.files.iter().map(|(r, _, _)| r.clone()).filter(|r| dirty.contains(r)).collect();
+    if plan.trust.is_some() && dirty.iter().any(|d| d == crate::trust::FILE) {
+        out.push(crate::trust::FILE.to_string());
+    }
+    out
+}
+
 /// Work out the move of one space to format 5, writing nothing.
 pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
     let root = root.canonicalize().map_err(|e| format!("{}: {}", root.display(), e))?;
     let raw = crate::loader::load(&root).map_err(|e| format!("{:#}", e))?;
     let name = raw.manifest.as_ref().map(|m| m.name.clone()).unwrap_or_default();
     let older = raw.older_format;
+    let mut spelled_4: Vec<String> = raw.coded.iter().filter(|(c, _, _)| *c == "E039").map(|(_, f, _)| f.clone()).collect();
+    spelled_4.dedup();
     let before = crate::ontology::Ontology::from_raw(raw);
     if let Some(sentence) = before.newer_refusal() {
         return Err(sentence);
     }
     let Some(from) = older else {
-        return Ok(Plan { root, name, from: TO, ..Default::default() });
+        let plan = Plan { root, name, from: TO, ..Default::default() };
+        if !spelled_4.is_empty() {
+            return Err(half_moved(&plan.label(), &spelled_4));
+        }
+        return Ok(plan);
     };
     let report_before = crate::validate::validate(&before);
     let manifest = crate::loader::manifest_rel(&root, &Default::default());
@@ -1071,8 +1313,10 @@ pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
         }
     }
     plan.waiting = crate::proposals::list(&root).into_iter().filter(|p| p.status == "pending").map(|p| p.id).collect();
+    plan.drafts = drafts(&root);
     plan.may_change = crate::changes::dry_run_lines(&after);
     plan.no_history = !matches!(crate::edit::git_root(&root), Ok(Some(_)));
+    plan.uncommitted = if plan.no_history { Vec::new() } else { uncommitted(&root, &plan) };
     Ok(plan)
 }
 
@@ -1085,7 +1329,7 @@ fn text_of_file(rel: &str, t: &str, manifest: bool) -> Result<Moved, String> {
 /// `all`.
 pub fn dry_run_words(plan: &Plan, all: bool) -> String {
     let mut o = String::new();
-    let label = if plan.name.is_empty() { plan.root.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default() } else { plan.name.clone() };
+    let label = plan.label();
     if plan.from >= TO {
         return format!("Space {}: already format {}. Nothing to do.\n", label, TO);
     }
@@ -1096,15 +1340,20 @@ pub fn dry_run_words(plan: &Plan, all: bool) -> String {
         if files.is_empty() {
             return;
         }
-        o.push_str(&format!("{:<64}{} {}\n", title, files.len(), if files.len() == 1 { "file" } else { "files" }));
+        o.push_str(&format!("{:<64}{}\n", title, count(files.len(), "file", "files")));
         for (f, _, m) in files.iter().take(shown) {
             let picked: Vec<&Change> = m.changes.iter().filter(|c| rows.contains(&c.row)).collect();
             if rows == [Row::Approvals] {
-                // the old line and the new entry, as the person will read them
+                // the old line and the new entry, as the person will read them, each on one line
                 o.push_str(&format!("  {}\n", f));
                 for c in picked {
-                    let cut = |t: &str| if t.chars().count() > 60 { format!("{}…", t.chars().take(60).collect::<String>()) } else { t.to_string() };
-                    o.push_str(&format!("      requires_approval_from: {}\n   -> approvals:\n        - by: {}\n", cut(&c.from), c.to));
+                    let from = flat(&c.from);
+                    let cut = if from.chars().count() > 60 { format!("{}…", from.chars().take(60).collect::<String>()) } else { from };
+                    if c.to.trim().is_empty() {
+                        o.push_str(&format!("      requires_approval_from: {}\n   -> taken out: it named no one, and format 5 writes no `approvals:` then\n", if cut.is_empty() { "''".to_string() } else { cut }));
+                    } else {
+                        o.push_str(&format!("      requires_approval_from: {}\n   -> approvals:\n        - by: {}\n", cut, flat(&c.to)));
+                    }
                 }
                 continue;
             }
@@ -1134,32 +1383,52 @@ pub fn dry_run_words(plan: &Plan, all: bool) -> String {
     group(&mut o, "Approvals", &[Row::Approvals]);
     group(&mut o, "Closed words", &[Row::Cardinality, Row::CardinalityKept, Row::Sensitivity, Row::SensitivityUnread]);
     group(&mut o, "Source settings", &[Row::SourceSetting]);
+    group(&mut o, "Keys Lorefile never read, taken out (W165)", &[Row::Unread]);
     if plan.regraded > 0 || plan.unmatched > 0 {
-        o.push_str(&format!("{:<64}trust.yaml\n  {} fingerprints written again, same grades.{}\n\n", "Grades", plan.regraded, if plan.unmatched > 0 { format!(" {} already did not match (W113).", plan.unmatched) } else { String::new() }));
+        o.push_str(&format!("{:<64}trust.yaml\n  {} written again, same grades.{}\n\n", "Grades", count(plan.regraded, "fingerprint", "fingerprints"), if plan.unmatched > 0 { format!(" {} already did not match (W113).", plan.unmatched) } else { String::new() }));
     }
-    let wants = plan.wants_you();
-    if !wants.is_empty() {
-        o.push_str(&format!("{:<64}{} {}\n", "Wants you afterwards", wants.len(), if wants.len() == 1 { "line" } else { "lines" }));
-        for w in &wants {
-            o.push_str(&format!("  {}\n", w));
+    plan.after_words(&mut o);
+    let waits = !plan.waiting.is_empty() || !plan.drafts.is_empty();
+    if waits {
+        let mut what: Vec<String> = Vec::new();
+        if !plan.waiting.is_empty() {
+            what.push(count(plan.waiting.len(), "proposal", "proposals"));
+        }
+        if !plan.drafts.is_empty() {
+            what.push(count(plan.drafts.len(), "draft", "drafts"));
+        }
+        o.push_str(&format!("{:<64}{}\n", "Waiting", what.join(", ")));
+        if !plan.waiting.is_empty() {
+            o.push_str(&format!("  {} first, or pass --leave-waiting.\n", if plan.drafts.is_empty() { "Accept them or set them aside" } else { "Accept the proposals or set them aside" }));
+        }
+        for d in &plan.drafts {
+            o.push_str(&format!("  {}\n", d));
+        }
+        if !plan.drafts.is_empty() {
+            let one = plan.drafts.len() == 1;
+            o.push_str(&format!(
+                "  Publish or discard {} first: written in format {}'s spelling, a draft can't be published after the move. --leave-waiting moves anyway and leaves {} as {}.\n",
+                if one { "it" } else { "each" },
+                plan.from,
+                if one { "it" } else { "them" },
+                if one { "it is" } else { "they are" }
+            ));
         }
         o.push('\n');
     }
-    if !plan.may_change.is_empty() {
-        o.push_str(&format!("{:<64}{}\n", "Checks that may answer differently", plan.may_change.len()));
-        for w in &plan.may_change {
-            o.push_str(&format!("  {}\n", w));
+    if !plan.uncommitted.is_empty() {
+        o.push_str(&format!("{:<64}{}\n", "Edits never committed", count(plan.uncommitted.len(), "file", "files")));
+        for f in &plan.uncommitted {
+            o.push_str(&format!("  {}\n", f));
         }
-        o.push('\n');
-    }
-    if !plan.waiting.is_empty() {
-        o.push_str(&format!("{:<64}{} {}\n  Accept them or set them aside first, or pass --leave-waiting.\n\n", "Waiting", plan.waiting.len(), if plan.waiting.len() == 1 { "proposal" } else { "proposals" }));
+        o.push_str("  Commit them or take them back first: the move is one commit, which would carry them, and History's Undo would take them back with the move.\n\n");
     }
     let n = plan.files.len() + usize::from(plan.trust.is_some());
+    let files = if n == 1 { "file" } else { "files" };
     if plan.new_errors.is_empty() {
-        o.push_str(&format!("{} {} would change. The result compiles: {} errors, {} warnings.\n", n, if n == 1 { "file" } else { "files" }, plan.errors_after, plan.warnings_after));
+        o.push_str(&format!("{} {} would change. The result compiles: {}, {}.\n", n, files, count(plan.errors_after, "error", "errors"), count(plan.warnings_after, "warning", "warnings")));
     } else {
-        o.push_str(&format!("{} {} would change, and the result would not compile. Nothing will be written:\n", n, if n == 1 { "file" } else { "files" }));
+        o.push_str(&format!("{} {} would change, and the result would not compile. Nothing will be written:\n", n, files));
         for e in &plan.new_errors {
             o.push_str(&format!("  {}\n", e));
         }
@@ -1167,16 +1436,28 @@ pub fn dry_run_words(plan: &Plan, all: bool) -> String {
     if plan.no_history {
         o.push_str("This space has no history: the files it changes are copied to .lorefile/migrate-backup/ first.\n");
     }
-    o.push_str(&format!("Run without --dry-run to write it as one commit, \"Migrate to format {}\".\n", TO));
+    if !plan.new_errors.is_empty() {
+        // the move would be refused: no "Run without --dry-run" (0.4.0 review, O3)
+        o.push_str("Put each of these right by hand, then run the dry run again.\n");
+        return o;
+    }
+    if waits || !plan.uncommitted.is_empty() {
+        o.push_str(&format!("Run without --dry-run once the lines above are dealt with, to write it as one commit, \"Migrate to format {}\".\n", TO));
+    } else {
+        o.push_str(&format!("Run without --dry-run to write it as one commit, \"Migrate to format {}\".\n", TO));
+    }
     o.push_str("Lorefile 0.3.x will not read this space afterwards (E019).\n");
     o
 }
 
-/// Write a planned move: refused when the result would not compile, or proposals wait (unless
-/// `leave_waiting`). One commit when the space's history is its own (the repository is the space,
-/// or `spaces_root`, the folder of spaces: the rule every save follows); written and left for the
+/// Write a planned move: refused when the result would not compile, when proposals or drafts wait
+/// (unless `leave_waiting`), or when a file it changes holds edits never committed and the move
+/// would commit. One commit when the space's history is its own (the repository is the space, or
+/// `spaces_root`, the folder of spaces: the rule every save follows); written and left for the
 /// repository's owner to commit when it lies inside another; a backup folder first when it has no
-/// history at all. Returns what was done, in words.
+/// history at all. `ontology.yaml` is written last, and a file that can't be written puts back
+/// every one written before it. Returns what was done, in words, followed by what the dry run
+/// says a person should look at afterwards.
 pub fn write(plan: &Plan, leave_waiting: bool, via: &str, spaces_root: &std::path::Path) -> Result<String, String> {
     if plan.from >= TO {
         return Ok(format!("Already format {}. Nothing to do.", TO));
@@ -1184,14 +1465,38 @@ pub fn write(plan: &Plan, leave_waiting: bool, via: &str, spaces_root: &std::pat
     if !plan.new_errors.is_empty() {
         return Err(format!("The moved space would not compile, so nothing was written:\n  {}", plan.new_errors.join("\n  ")));
     }
-    if !plan.waiting.is_empty() && !leave_waiting {
-        return Err(format!("{} {} for a person, written in format {}'s spelling: accept {} or set {} aside first, or pass --leave-waiting.", plan.waiting.len(), if plan.waiting.len() == 1 { "proposal waits" } else { "proposals wait" }, plan.from, if plan.waiting.len() == 1 { "it" } else { "them" }, if plan.waiting.len() == 1 { "it" } else { "them" }));
+    let (p, d) = (plan.waiting.len(), plan.drafts.len());
+    if p + d > 0 && !leave_waiting {
+        let mut what: Vec<String> = Vec::new();
+        if p > 0 {
+            what.push(count(p, "proposal", "proposals"));
+        }
+        if d > 0 {
+            what.push(format!("{} ({})", count(d, "draft", "drafts"), plan.drafts.join(", ")));
+        }
+        let todo = match (p, d) {
+            (1, 0) => "accept it or set it aside first",
+            (_, 0) => "accept them or set them aside first",
+            (0, 1) => "publish or discard it first",
+            (0, _) => "publish or discard them first",
+            _ => "accept or set aside the proposals, and publish or discard the drafts, first",
+        };
+        return Err(format!("{} {} for a person, written in format {}'s spelling: {}, or pass --leave-waiting.", what.join(" and "), if p + d == 1 { "waits" } else { "wait" }, plan.from, todo));
     }
     let root = &plan.root;
-    let mut written: Vec<String> = Vec::new();
+    let commits = !plan.no_history && crate::edit::owns_history(root, spaces_root) == Some(true);
+    if commits && !plan.uncommitted.is_empty() {
+        let n = plan.uncommitted.len();
+        return Err(format!(
+            "{} {} edits that were never committed, and the move is one commit that would carry them (History's Undo would then take them back with the move): commit them or take them back first, then move the space.",
+            and_list(&plan.uncommitted),
+            if n == 1 { "has" } else { "have" }
+        ));
+    }
+    // the backup folder is named by the day where the person is (0.4.0 review, N4)
+    let backup = format!(".lorefile/migrate-backup/format-{}-{}", plan.from, chrono::Local::now().format("%Y-%m-%d"));
     if plan.no_history {
-        let day = chrono::Utc::now().format("%Y-%m-%d");
-        let dir = root.join(".lorefile").join("migrate-backup").join(format!("format-{}-{}", plan.from, day));
+        let dir = root.join(&backup);
         for (rel, before, _) in &plan.files {
             if before.is_empty() {
                 continue;
@@ -1202,34 +1507,63 @@ pub fn write(plan: &Plan, leave_waiting: bool, via: &str, spaces_root: &std::pat
             }
             std::fs::write(&p, before).map_err(|e| format!("backing up {}: {}", rel, e))?;
         }
-        if let Some(t) = &plan.trust {
-            let _ = t;
+        if plan.trust.is_some() {
             if let Ok(b) = std::fs::read_to_string(root.join(crate::trust::FILE)) {
                 let _ = std::fs::write(dir.join(crate::trust::FILE), b);
             }
         }
     }
-    for (rel, before, m) in &plan.files {
-        let p = root.join(rel);
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
+    // what is written, in order: every other file, then trust.yaml, then the manifest last. Until
+    // the manifest says format 5 the space reads as it did, so a move stopped half way can be run
+    // again (0.4.0 review, E3)
+    let is_manifest = |m: &Moved| m.changes.iter().any(|c| c.row == Row::Format);
+    let mut order: Vec<(String, String)> = Vec::new();
+    for (rel, before, m) in plan.files.iter().filter(|(_, _, m)| !is_manifest(m)) {
         // a file keeps its line ends (CRLF stays CRLF), as every save does since 0.3.6
-        let text = crate::edit::keep_line_ends(Some(before.as_str()), &m.text);
-        std::fs::write(&p, text).map_err(|e| format!("writing {}: {}", rel, e))?;
-        written.push(rel.clone());
+        order.push((rel.clone(), crate::edit::keep_line_ends(Some(before.as_str()), &m.text)));
     }
     if let Some(t) = &plan.trust {
         let was = std::fs::read_to_string(root.join(crate::trust::FILE)).ok();
-        std::fs::write(root.join(crate::trust::FILE), crate::edit::keep_line_ends(was.as_deref(), t)).map_err(|e| format!("writing trust.yaml: {}", e))?;
-        written.push(crate::trust::FILE.to_string());
+        order.push((crate::trust::FILE.to_string(), crate::edit::keep_line_ends(was.as_deref(), t)));
     }
+    for (rel, before, m) in plan.files.iter().filter(|(_, _, m)| is_manifest(m)) {
+        order.push((rel.clone(), crate::edit::keep_line_ends(Some(before.as_str()), &m.text)));
+    }
+    let mut done: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+    for (rel, text) in &order {
+        let p = root.join(rel);
+        let was = std::fs::read(&p).ok();
+        let wrote = p.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&p, text));
+        if let Err(e) = wrote {
+            // what this write may have left, and every file written before it, as they were
+            done.push((rel.clone(), was));
+            let stuck = put_back(root, &done);
+            let back = done.len() - 1;
+            let mut words = format!("writing {}: {}. Nothing was moved", rel, e);
+            if !stuck.is_empty() {
+                words.push_str(&format!(
+                    ", but {} could not be put back as {}. ontology.yaml still says format {}, so the space reads as before: run `lorefile migrate` again once {} can be written.",
+                    and_list(&stuck),
+                    if stuck.len() == 1 { "it was" } else { "they were" },
+                    plan.from,
+                    rel
+                ));
+            } else if back > 0 {
+                words.push_str(&format!(": the {} already written {} put back as {}.", count(back, "file", "files"), if back == 1 { "was" } else { "were" }, if back == 1 { "it was" } else { "they were" }));
+            } else {
+                words.push('.');
+            }
+            return Err(words);
+        }
+        done.push((rel.clone(), was));
+    }
+    let written: Vec<String> = order.iter().map(|(r, _)| r.clone()).collect();
     for id in &plan.waiting {
         let _ = crate::proposals::set_aside(root, id, via, &format!("written for format {}; propose it again", plan.from));
     }
-    let mut words = format!("Moved {} to format {}: {} {} written.", if plan.name.is_empty() { "the space".to_string() } else { plan.name.clone() }, TO, written.len(), if written.len() == 1 { "file" } else { "files" });
+    let mut words = format!("Moved {} to format {}: {} written.", if plan.name.is_empty() { "the space".to_string() } else { plan.name.clone() }, TO, count(written.len(), "file", "files"));
     if plan.no_history {
-        words.push_str(&format!(" The files as they were are in .lorefile/migrate-backup/format-{}-{}/.", plan.from, chrono::Utc::now().format("%Y-%m-%d")));
+        words.push_str(&format!(" The files as they were are in {}/.", backup));
     } else if crate::edit::owns_history(root, spaces_root) != Some(true) {
         words.push_str(" Not committed: the space lies inside a repository that isn't its own, so its owner commits it.");
     } else {
@@ -1239,44 +1573,240 @@ pub fn write(plan: &Plan, leave_waiting: bool, via: &str, spaces_root: &std::pat
             Err(e) => words.push_str(&format!(" Not committed: {}", e)),
         }
     }
-    if !plan.waiting.is_empty() {
-        words.push_str(&format!(" {} waiting {} set aside: written for format {}; propose {} again.", plan.waiting.len(), if plan.waiting.len() == 1 { "proposal" } else { "proposals" }, plan.from, if plan.waiting.len() == 1 { "it" } else { "them" }));
+    if p > 0 {
+        words.push_str(&format!(" {} waiting {} set aside: written for format {}; propose {} again.", p, if p == 1 { "proposal" } else { "proposals" }, plan.from, if p == 1 { "it" } else { "them" }));
+    }
+    if d > 0 {
+        words.push_str(&format!(
+            " {} left as {} ({}): written in format {}'s spelling, {} can't be published now; discard {} and make the change again.",
+            count(d, "draft", "drafts"),
+            if d == 1 { "it was" } else { "they were" },
+            plan.drafts.join(", "),
+            plan.from,
+            if d == 1 { "it" } else { "they" },
+            if d == 1 { "it" } else { "them" }
+        ));
+    }
+    // what the dry run would have said a person should look at, said again (0.4.0 review, E4)
+    let mut after = String::new();
+    plan.after_words(&mut after);
+    if !after.is_empty() {
+        words.push_str("\n\n");
+        words.push_str(after.trim_end());
     }
     Ok(words)
 }
 
-/// `lorefile migrate --to <older>`: never a write, only what the older format can't hold.
+/// Put files back as they were before a move that stopped: each (path in the space, its bytes, or
+/// `None` when it was not there). The ones that could not be put back come back.
+fn put_back(root: &std::path::Path, done: &[(String, Option<Vec<u8>>)]) -> Vec<String> {
+    let mut stuck = Vec::new();
+    for (rel, was) in done.iter().rev() {
+        let p = root.join(rel);
+        let ok = match was {
+            Some(b) => std::fs::read(&p).map(|now| now == *b).unwrap_or(false) || std::fs::write(&p, b).is_ok(),
+            None => !p.exists() || std::fs::remove_file(&p).is_ok(),
+        };
+        if !ok {
+            stuck.push(rel.clone());
+        }
+    }
+    stuck
+}
+
+/// `lorefile migrate --to <older>`: never a write, only what the older format can't hold. Every key
+/// format 5 added that the space's own files use is listed (0.4.0 review, E8): approvals that pick
+/// by their inputs and `may_be_called_by` on an action, `private`, `retired:` and `extra:` wherever
+/// they are written, `preview:`, `iri:` on the six kinds that took it in format 5, grades for the
+/// five kinds format 5 grades, the `basis` words `planned` and `calculated`, `filled()` and
+/// `round()` in a rule, and the `private/` folder. What a base or a pack brings is its own.
 pub fn down_words(root: &std::path::Path, to: u32) -> Result<String, String> {
     let raw = crate::loader::load(root).map_err(|e| format!("{:#}", e))?;
+    let cant = format_5_keys(&raw);
     let ont = crate::ontology::Ontology::from_raw(raw);
     if let Some(s) = ont.newer_refusal() {
         return Err(s);
-    }
-    let mut cant: Vec<String> = Vec::new();
-    for a in ont.actions.values() {
-        let conditional = a.approvals.len() > 1 || a.approvals.iter().any(|e| e.when.is_some() || matches!(e.by, crate::schema::OneOrMany::Many(_)));
-        if conditional {
-            cant.push(format!("  {:<26}{}   ({} {})", "approvals with `when`", a.file, a.approvals.len(), if a.approvals.len() == 1 { "entry" } else { "entries" }));
-        }
-        if !a.may_be_called_by.is_empty() {
-            cant.push(format!("  {:<26}{}", "may_be_called_by", a.file));
-        }
-    }
-    for l in &ont.relationships {
-        let _ = l;
     }
     let mut o = String::new();
     if cant.is_empty() {
         o.push_str(&format!("Format {} could hold what this space says, written in its own spelling.\n", to));
     } else {
         o.push_str(&format!("Format {} can't hold what this space uses:\n", to));
-        for c in cant {
-            o.push_str(&c);
-            o.push('\n');
+        for (what, file) in cant {
+            o.push_str(&format!("  {:<34}{}\n", what, file));
         }
     }
     o.push_str("Lorefile never writes an older format. Use History to go back to before the move.\n");
     Ok(o)
+}
+
+/// What a space's own files write that format 5 added: (the key, as the report names it; where).
+/// Each said once per file.
+fn format_5_keys(raw: &crate::loader::Raw) -> Vec<(String, String)> {
+    use crate::schema::{Basis, PropertySpec};
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut say = |what: String, file: &str| {
+        if file.starts_with("uses/") {
+            return;
+        }
+        let row = (what, file.to_string());
+        if !out.contains(&row) {
+            out.push(row);
+        }
+    };
+    // `private`, `retired:` and `extra:`, on any definition that holds them
+    let marks = |private: bool, retired: bool, extra: bool| -> Vec<String> {
+        let mut v = Vec::new();
+        if private {
+            v.push("private: true".to_string());
+        }
+        if retired {
+            v.push("retired:".to_string());
+        }
+        if extra {
+            v.push("extra:".to_string());
+        }
+        v
+    };
+    let decided_private = |d: &[crate::schema::Decision]| d.iter().any(|x| x.private);
+    for t in &raw.types {
+        for w in marks(t.private || decided_private(&t.decided), t.retired.is_some(), !t.extra.is_empty()) {
+            say(w, &t.file);
+        }
+        for p in t.properties.values() {
+            if let PropertySpec::Full(p) = p {
+                for w in marks(p.private, p.retired.is_some(), !p.extra.is_empty()) {
+                    say(w, &t.file);
+                }
+            }
+        }
+        for r in t.relationships.values() {
+            for w in marks(r.private, r.retired.is_some(), !r.extra.is_empty()) {
+                say(w, &t.file);
+            }
+        }
+    }
+    for r in &raw.relationships {
+        for w in marks(r.private, r.retired.is_some(), !r.extra.is_empty()) {
+            say(w, &r.file);
+        }
+    }
+    for c in &raw.constraints {
+        for w in marks(c.private || decided_private(&c.decided), false, !c.extra.is_empty()) {
+            say(w, &c.file);
+        }
+        if rule_uses_new_function(&c.rule) {
+            say("filled() or round() in a rule".into(), &c.file);
+        }
+    }
+    for a in &raw.actions {
+        let conditional = a.approvals.len() > 1 || a.approvals.iter().any(|e| e.when.as_deref().is_some_and(|w| !w.trim().is_empty()) || matches!(e.by, crate::schema::OneOrMany::Many(_)));
+        if conditional {
+            say(format!("approvals with `when` ({})", count(a.approvals.len(), "entry", "entries")), &a.file);
+        }
+        if !a.may_be_called_by.is_empty() {
+            say("may_be_called_by".into(), &a.file);
+        }
+        for w in marks(a.private || decided_private(&a.decided), a.retired.is_some(), !a.extra.is_empty()) {
+            say(w, &a.file);
+        }
+        if a.approvals.iter().filter_map(|e| e.when.as_deref()).any(rule_uses_new_function) {
+            say("filled() or round() in a rule".into(), &a.file);
+        }
+    }
+    for s in &raw.sources {
+        for w in marks(s.private || decided_private(&s.decided), s.retired.is_some(), !s.extra.is_empty()) {
+            say(w, &s.file);
+        }
+        if s.iri.is_some() {
+            say("iri: on a source".into(), &s.file);
+        }
+    }
+    for g in &raw.glossary {
+        for w in marks(g.private, g.retired.is_some(), !g.extra.is_empty()) {
+            say(w, &g.file);
+        }
+    }
+    for m in &raw.metrics {
+        let new_basis = |b: &Option<Basis>| matches!(b, Some(Basis::Planned | Basis::Calculated));
+        for w in marks(m.private || decided_private(&m.decided), m.retired.is_some(), !m.extra.is_empty() || m.variants.iter().any(|v| !v.extra.is_empty())) {
+            say(w, &m.file);
+        }
+        if m.iri.is_some() {
+            say("iri: on a metric".into(), &m.file);
+        }
+        if new_basis(&m.basis) || m.variants.iter().any(|v| new_basis(&v.basis)) {
+            say("basis: planned or calculated".into(), &m.file);
+        }
+    }
+    for f in &raw.functions {
+        for w in marks(f.private, f.retired.is_some(), !f.extra.is_empty()) {
+            say(w, &f.file);
+        }
+        if f.iri.is_some() {
+            say("iri: on a function".into(), &f.file);
+        }
+    }
+    for s in &raw.field_sets {
+        for w in marks(s.private, false, !s.extra.is_empty()) {
+            say(w, &s.file);
+        }
+        if s.iri.is_some() {
+            say("iri: on a field set".into(), &s.file);
+        }
+        for p in s.properties.values() {
+            if let PropertySpec::Full(p) = p {
+                for w in marks(p.private, p.retired.is_some(), !p.extra.is_empty()) {
+                    say(w, &s.file);
+                }
+            }
+        }
+    }
+    let manifest = crate::loader::manifest_rel(&raw.root, &Default::default());
+    if let Some(m) = &raw.manifest {
+        if !m.preview.is_empty() {
+            say(format!("preview: [{}]", m.preview.join(", ")), manifest);
+        }
+        if !m.extra.is_empty() {
+            say("extra:".into(), manifest);
+        }
+        if m.uses.iter().any(|u| u.private) {
+            say("private: true on a `uses:` line".into(), manifest);
+        }
+        for a in &m.domains {
+            for w in marks(a.private, false, !a.extra.is_empty()) {
+                say(w, manifest);
+            }
+            if a.iri.is_some() {
+                say("iri: on an area".into(), manifest);
+            }
+            for s in &a.areas {
+                for w in marks(s.private, false, !s.extra.is_empty()) {
+                    say(w, manifest);
+                }
+                if s.iri.is_some() {
+                    say("iri: on a sub-area".into(), manifest);
+                }
+            }
+        }
+    }
+    if let Some(book) = &raw.trust {
+        for k in [crate::trust::Kind::Entity, crate::trust::Kind::Link, crate::trust::Kind::Action, crate::trust::Kind::Function, crate::trust::Kind::Source] {
+            if !crate::trust::entries(book, k).is_empty() {
+                say(format!("grades for {}", k.key()), crate::trust::FILE);
+            }
+        }
+    }
+    if raw.files.iter().any(|f| f.starts_with(crate::private::FOLDER)) {
+        say("the private/ folder".into(), crate::private::FOLDER.trim_end_matches('/'));
+    }
+    out
+}
+
+/// A rule that calls `filled(…)` or `round(…)`, the two functions format 5 added (D2).
+fn rule_uses_new_function(rule: &str) -> bool {
+    static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"\b(filled|round)\s*\(").ok()).as_ref().is_some_and(|re| re.is_match(rule))
 }
 
 #[cfg(test)]
@@ -1444,6 +1974,75 @@ mod tests {
         let v: Yaml = serde_yaml::from_str(&m.text).unwrap();
         assert_eq!(v["entity"], y("Odd"));
         assert_eq!(v["relationships"]["r"]["cardinality"], y("one-to-one"));
+    }
+
+    // --- the PR #27 reviews ------------------------------------------------------------------
+
+    #[test]
+    fn o3_a_key_format_4_never_read_is_taken_out_as_text() {
+        // beside `divide_by`, in a flow map (first or last) and a block map, and on a copy
+        let before = "type: Order\nproperties:\n  a: { type: number }\nsource:\n  connection: shop\n  table: orders\n  convert:\n    a: { roundd: 2, divide_by: 100 }\n    b: { divide_by: 100, roundd: 2 }  # cents\n    c:\n      divide_by: 1000\n      unit: >\n        milli\n        units\n      places: 3\ncopies:\n  - { connection: lake, table: orders, convert: { a: { divide_by: 100, x: 1 } } }\n";
+        let m = moved("types/order.yaml", before);
+        assert!(!m.rewritten, "{}", m.text);
+        assert_eq!(m.text, "entity: Order\nproperties:\n  a: { type: number }\nsource:\n  connection: shop\n  table: orders\n  convert:\n    a: { divide_by: 100 }\n    b: { divide_by: 100 }  # cents\n    c:\n      divide_by: 1000\ncopies:\n  - { connection: lake, table: orders, convert: { a: { divide_by: 100 } } }\n");
+        let unread: Vec<String> = m.changes.iter().filter(|c| c.row == Row::Unread).map(|c| format!("{} {}", c.at, c.from)).collect();
+        assert_eq!(unread, ["Order, the conversion of `a` in its binding roundd", "Order, the conversion of `b` in its binding roundd", "Order, the conversion of `c` in its binding unit", "Order, the conversion of `c` in its binding places", "Order, the conversion of `a` in its copy 1 x"]);
+        assert!(m.changes.iter().filter(|c| c.row == Row::Unread).all(|c| c.row.wants_you()));
+        // a param declaration's key a param doesn't take, in the manifest only
+        let m = moved("ontology.yaml", "name: shop\nformat: 4\nparams:\n  region:\n    description: Which.\n    unit: a code   # kept\n    default: eu\n  tier: { value: gold, colour: red }\n  plain: eu\n");
+        assert!(!m.rewritten, "{}", m.text);
+        assert_eq!(m.text, "name: shop\nformat: 5\nparams:\n  region:\n    description: Which.\n    default: eu\n  tier: { value: gold }\n  plain: eu\n");
+        // the in-memory read keeps them, so a format 4 space still says W165
+        let mut v = y("name: shop\nparams:\n  region: { description: Which., unit: a code }\n");
+        up("ontology.yaml", &mut v);
+        assert_eq!(v["params"]["region"]["unit"], y("a code"));
+    }
+
+    #[test]
+    fn e7_nobody_in_other_capitals_is_written_as_the_kept_word() {
+        let m = moved("actions/tag.yaml", "action: tag_order\nrequires_approval_from: Nobody   # no one\n");
+        assert!(!m.rewritten, "{}", m.text);
+        assert_eq!(m.text, "action: tag_order\napprovals:   # no one\n  - by: nobody\n");
+        assert_eq!(m.changes[0].words(), "requires_approval_from: Nobody -> approvals: [{ by: nobody }]");
+        let m = moved("actions/all.yaml", "actions:\n  - { action: a, requires_approval_from: \"NOBODY\" }\n  - action: b\n    requires_approval_from: >\n      nobody\n  - action: c\n    requires_approval_from: nobody\n");
+        assert!(!m.rewritten, "{}", m.text);
+        assert_eq!(m.text, "actions:\n  - { action: a, approvals: [{ by: nobody }] }\n  - action: b\n    approvals:\n      - by: nobody\n  - action: c\n    approvals:\n      - by: nobody\n");
+        // a format 4 space read in memory keeps the text as written, for its answer
+        let mut v = y("action: tag_order\nrequires_approval_from: Nobody\n");
+        up("actions/tag.yaml", &mut v);
+        assert_eq!(v["approvals"][0]["by"], y("Nobody"));
+    }
+
+    #[test]
+    fn n4_an_approver_that_named_no_one_is_taken_out_as_text_and_said_so() {
+        let m = moved("actions/all.yaml", "actions:\n  - action: a\n    requires_approval_from: ''\n    side_effects: none\n  - { action: b, requires_approval_from: '', side_effects: none }\n  - { action: c, side_effects: none, requires_approval_from: }\n");
+        assert!(!m.rewritten, "{}", m.text);
+        assert_eq!(m.text, "actions:\n  - action: a\n    side_effects: none\n  - { action: b, side_effects: none }\n  - { action: c, side_effects: none }\n");
+        assert_eq!(m.changes[0].words(), "requires_approval_from: '' -> taken out (it named no one)");
+    }
+
+    #[test]
+    fn o3_a_dry_run_that_would_not_compile_never_says_run_without_it() {
+        let plan = Plan { name: "shop".into(), from: 4, new_errors: vec!["E001 types/x.yaml: unknown field `y`".into()], ..Default::default() };
+        let words = dry_run_words(&plan, false);
+        assert!(words.contains("would not compile. Nothing will be written:\n  E001 types/x.yaml: unknown field `y`\n"), "{}", words);
+        assert!(!words.contains("Run without --dry-run") && !words.contains("E019"), "{}", words);
+        assert!(words.ends_with("Put each of these right by hand, then run the dry run again.\n"), "{}", words);
+        // one that compiles says so in words, and offers the move
+        let plan = Plan { name: "shop".into(), from: 4, warnings_after: 1, ..Default::default() };
+        let words = dry_run_words(&plan, false);
+        assert!(words.contains("The result compiles: 0 errors, 1 warning.\n") && words.contains("Run without --dry-run to write it as one commit"), "{}", words);
+    }
+
+    #[test]
+    fn e4_the_move_repeats_what_wants_you_after_it() {
+        let changes = vec![Change { file: "actions/a.yaml".into(), row: Row::Approvals, path: vec![], key: "requires_approval_from".into(), at: "a".into(), from: "Owner above $500; Clerk otherwise".into(), to: "Owner above $500; Clerk otherwise".into() }];
+        let plan = Plan { name: "shop".into(), from: 4, files: vec![("actions/a.yaml".into(), String::new(), Moved { text: String::new(), changes, rewritten: false })], may_change: vec!["stricter  send_report does send_email, which is limited to [reporting-agent].".into()], ..Default::default() };
+        let mut after = String::new();
+        plan.after_words(&mut after);
+        let dry = dry_run_words(&plan, false);
+        assert!(after.contains("Wants you afterwards") && after.contains("W160  a: `by` reads as a sentence") && after.contains("Checks that may answer differently") && after.contains("stricter  send_report"), "{}", after);
+        assert!(dry.contains(&after), "the dry run says the same:\n{}\n---\n{}", dry, after);
     }
 
     #[test]
