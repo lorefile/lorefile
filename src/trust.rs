@@ -31,7 +31,9 @@ pub const FILE: &str = "trust.yaml";
 /// What an agent or the page's raw editor is told when it tries to write the file.
 pub const REFUSED: &str = "trust.yaml is written by Lorefile when a person accepts or checks something";
 
-/// The kinds that carry a grade in the first version.
+/// The kinds that carry a grade: four since the first version, and five more in format 5 (an
+/// entity, its fields with it; a link; an action; a function; a source, a website's pages and
+/// notes with it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -39,10 +41,42 @@ pub enum Kind {
     Binding,
     Term,
     Guardrail,
+    Entity,
+    Link,
+    Action,
+    Function,
+    Source,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Metric, Kind::Binding, Kind::Term, Kind::Guardrail];
+    /// Every kind `trust.yaml` holds, in the file's order: what is read, kept, written back,
+    /// stamped by a save and checked for W113 and W114.
+    pub const ALL: [Kind; 9] = [Kind::Metric, Kind::Binding, Kind::Term, Kind::Guardrail, Kind::Entity, Kind::Link, Kind::Action, Kind::Function, Kind::Source];
+
+    /// The four kinds graded since the first version: what the summary's Trust line, an area's
+    /// review (Accept this area, the board, In use not reviewed) and Vouch for all count. The five
+    /// format 5 added are graded one at a time (Looks right, Mark as checked) until those take them.
+    pub const FIRST: [Kind; 4] = [Kind::Metric, Kind::Binding, Kind::Term, Kind::Guardrail];
+
+    /// One of the four first kinds.
+    pub fn is_first(&self) -> bool {
+        Kind::FIRST.contains(self)
+    }
+
+    /// The kind as JSON says it (`"metric"`, `"binding"`, `"action"`), which `parse` reads back.
+    pub fn id(&self) -> &'static str {
+        match self {
+            Kind::Metric => "metric",
+            Kind::Binding => "binding",
+            Kind::Term => "term",
+            Kind::Guardrail => "guardrail",
+            Kind::Entity => "entity",
+            Kind::Link => "link",
+            Kind::Action => "action",
+            Kind::Function => "function",
+            Kind::Source => "source",
+        }
+    }
 
     /// The mapping's key in `trust.yaml`.
     pub fn key(&self) -> &'static str {
@@ -51,6 +85,11 @@ impl Kind {
             Kind::Binding => "bindings",
             Kind::Term => "terms",
             Kind::Guardrail => "guardrails",
+            Kind::Entity => "entities",
+            Kind::Link => "links",
+            Kind::Action => "actions",
+            Kind::Function => "functions",
+            Kind::Source => "sources",
         }
     }
 
@@ -61,6 +100,11 @@ impl Kind {
             Kind::Binding => "data binding",
             Kind::Term => "word",
             Kind::Guardrail => "guardrail",
+            Kind::Entity => "entity",
+            Kind::Link => "link",
+            Kind::Action => "action",
+            Kind::Function => "function",
+            Kind::Source => "source",
         }
     }
 
@@ -71,26 +115,40 @@ impl Kind {
             Kind::Binding => "choice of source",
             Kind::Term => "also-called word",
             Kind::Guardrail => "guardrail",
+            Kind::Entity => "entity",
+            Kind::Link => "link",
+            Kind::Action => "action",
+            Kind::Function => "function",
+            Kind::Source => "source",
         }
     }
 
     /// The kind and the name in the page's words: "metric promo_sale_revenue", "source of
-    /// PromoSale", "also-called word \"promo line\"", "guardrail RET-001".
+    /// PromoSale", "also-called word \"promo line\"", "guardrail RET-001", "entity Supplier",
+    /// "link Supplier.supplies", "action refund_order", "function email_supplier", "source shop".
     pub fn name_words(&self, name: &str) -> String {
         match self {
             Kind::Metric => format!("metric {}", name),
             Kind::Binding => format!("source of {}", name),
             Kind::Term => format!("also-called word \"{}\"", name),
             Kind::Guardrail => format!("guardrail {}", name),
+            Kind::Entity | Kind::Link | Kind::Action | Kind::Function | Kind::Source => format!("{} {}", self.word(), name),
         }
     }
 
+    /// A kind from what a person or the page typed. `source` is the source itself (format 5);
+    /// an entity's binding is `binding` (or `bindings`, `data binding`).
     pub fn parse(s: &str) -> Option<Kind> {
         match s.trim().to_ascii_lowercase().as_str() {
             "metric" | "metrics" => Some(Kind::Metric),
-            "binding" | "bindings" | "data binding" | "source" => Some(Kind::Binding),
+            "binding" | "bindings" | "data binding" | "data bindings" => Some(Kind::Binding),
             "term" | "terms" | "word" | "words" | "glossary" => Some(Kind::Term),
             "guardrail" | "guardrails" | "rule" | "rules" | "constraint" | "constraints" => Some(Kind::Guardrail),
+            "entity" | "entities" => Some(Kind::Entity),
+            "link" | "links" | "relationship" | "relationships" => Some(Kind::Link),
+            "action" | "actions" => Some(Kind::Action),
+            "function" | "functions" => Some(Kind::Function),
+            "source" | "sources" => Some(Kind::Source),
             _ => None,
         }
     }
@@ -98,6 +156,21 @@ impl Kind {
     /// A word has no rows to be checked against.
     pub fn can_be_checked(&self) -> bool {
         *self != Kind::Term
+    }
+
+    /// What a line of `trust.yaml` is about, as a diagnostic names it: a binding's subject is its
+    /// entity, and a link's (`From.name`) the entity it starts at, as every other link line says.
+    pub fn subject<'a>(&self, name: &'a str) -> (&'static str, &'a str) {
+        match self {
+            Kind::Metric => ("metric", name),
+            Kind::Binding | Kind::Entity => ("entity", name),
+            Kind::Term => ("term", name),
+            Kind::Guardrail => ("guardrail", name),
+            Kind::Link => ("entity", name.split_once('.').map(|(from, _)| from).unwrap_or(name)),
+            Kind::Action => ("action", name),
+            Kind::Function => ("function", name),
+            Kind::Source => ("source", name),
+        }
     }
 }
 
@@ -107,6 +180,11 @@ pub fn entries(book: &TrustBook, k: Kind) -> &IndexMap<String, TrustRecord> {
         Kind::Binding => &book.bindings,
         Kind::Term => &book.terms,
         Kind::Guardrail => &book.guardrails,
+        Kind::Entity => &book.entities,
+        Kind::Link => &book.links,
+        Kind::Action => &book.actions,
+        Kind::Function => &book.functions,
+        Kind::Source => &book.sources,
     }
 }
 
@@ -116,6 +194,11 @@ pub fn entries_mut(book: &mut TrustBook, k: Kind) -> &mut IndexMap<String, Trust
         Kind::Binding => &mut book.bindings,
         Kind::Term => &mut book.terms,
         Kind::Guardrail => &mut book.guardrails,
+        Kind::Entity => &mut book.entities,
+        Kind::Link => &mut book.links,
+        Kind::Action => &mut book.actions,
+        Kind::Function => &mut book.functions,
+        Kind::Source => &mut book.sources,
     }
 }
 
@@ -272,13 +355,60 @@ pub fn things(ont: &Ontology, k: Kind) -> IndexMap<String, Json> {
                 out.insert(c.id.clone(), without(serde_json::to_value(c).unwrap_or(Json::Null), &["file"]));
             }
         }
+        // The five kinds format 5 grades. Each is the definition as compiled, with `file` and
+        // `extra:` left out: `extra:` is read by no check (a copy that ignores it answers every
+        // check the same), so changing an icon is no change to what a person stood behind. A
+        // format 5 key that is absent (`private`, `retired`, `iri`) is absent from the value too.
+        Kind::Entity => {
+            // its name, words, fields (its own and those its field sets bring; a parent's are
+            // graded with the parent), `extends`/`where`, inline rows, waivers and the rest. Left
+            // out: its binding (`source:`, graded as the binding), its links (graded each on
+            // their own) and its area (where it is filed, like its file)
+            for t in ont.types.values() {
+                let mut v = without(serde_json::to_value(t).unwrap_or(Json::Null), &["file", "extra", "source", "relationships", "area"]);
+                let fields: Map<String, Json> = t.local_properties().map(|(n, p)| (n.clone(), without(serde_json::to_value(p.normalize()).unwrap_or(Json::Null), &["extra"]))).collect();
+                v["properties"] = Json::Object(fields);
+                out.insert(t.name.clone(), v);
+            }
+        }
+        Kind::Link => {
+            // a link is named `From.name`; one with its own rows (`source:`) reads its source, as
+            // a binding does
+            for r in &ont.relationships {
+                let mut v = without(serde_json::to_value(r).unwrap_or(Json::Null), &["file", "extra"]);
+                if let Some(s) = &r.source {
+                    v[READS] = reads(vec![s.connection.as_str()]);
+                }
+                out.insert(r.qualified(), v);
+            }
+        }
+        Kind::Action => {
+            for a in ont.actions.values() {
+                out.insert(a.name.clone(), without(serde_json::to_value(a).unwrap_or(Json::Null), &["file", "extra"]));
+            }
+        }
+        Kind::Function => {
+            for f in ont.functions.values() {
+                out.insert(f.name.clone(), without(serde_json::to_value(f).unwrap_or(Json::Null), &["file", "extra"]));
+            }
+        }
+        Kind::Source => {
+            // every setting, a website's pages and notes with them
+            for (name, s) in &ont.sources {
+                out.insert(name.clone(), without(serde_json::to_value(s).unwrap_or(Json::Null), &["file", "extra"]));
+            }
+        }
     }
     out
 }
 
+/// The words of a definition: what a person may change and keep a check (`recipe`).
+const WORDS: [&str; 6] = ["description", "rationale", "caveats", "owner", "tags", "decided"];
+
 /// The part of a thing a check depends on: its words (description,
-/// rationale, caveats, owner, tags) left out. A person changing only these
-/// keeps a checked grade; changing the rest makes it accepted.
+/// rationale, caveats, owner, tags, decided) left out. A person changing only these
+/// keeps a checked grade; changing the rest makes it accepted. The four first kinds' recipes are
+/// as they were before format 5.
 fn recipe(k: Kind, v: &Json) -> Json {
     match k {
         // who decided it, when and where (`decided:`) are words too: recording a decision changes no number
@@ -297,6 +427,39 @@ fn recipe(k: Kind, v: &Json) -> Json {
         Kind::Guardrail => without(v.clone(), &["name", "description", "rationale", "owner", "tags", "decided"]),
         Kind::Term => without(v.clone(), &["description", "decided"]),
         Kind::Binding => v.clone(),
+        // an entity's words, and each field's
+        Kind::Entity => {
+            let mut r = without(v.clone(), &WORDS);
+            if let Some(fs) = r.get_mut("properties").and_then(|x| x.as_object_mut()) {
+                for f in fs.values_mut() {
+                    if let Some(m) = f.as_object_mut() {
+                        m.remove("description");
+                        m.remove("decided");
+                    }
+                }
+            }
+            r
+        }
+        Kind::Link | Kind::Function => without(v.clone(), &WORDS),
+        // what it does to the world, said in words, is words too
+        Kind::Action => {
+            let mut r = without(v.clone(), &WORDS);
+            if let Some(m) = r.as_object_mut() {
+                m.remove("side_effects");
+            }
+            r
+        }
+        // what a metric or binding reading the source is graded on (`reads`): who answers for it,
+        // how far its rows are the truth, who may see them and how long they are kept change no row
+        Kind::Source => {
+            let mut r = without(v.clone(), &WORDS);
+            if let Some(m) = r.as_object_mut() {
+                for k in ["authority", "sensitivity", "retention"] {
+                    m.remove(k);
+                }
+            }
+            r
+        }
     }
 }
 
@@ -426,6 +589,13 @@ impl Status {
                 if let Some(n) = &r.note {
                     j["note"] = json!(n);
                 }
+                // who first accepted it, kept when a check replaced the record (format 5)
+                if let Some(a) = &r.accepted_by {
+                    j["accepted_by"] = json!(a);
+                }
+                if let Some(a) = &r.accepted_at {
+                    j["accepted_at"] = json!(a);
+                }
             }
         }
         if let Some(s) = self.say(k) {
@@ -452,9 +622,14 @@ pub struct Graded {
     /// The space has a `trust.yaml`.
     pub has_file: bool,
     map: HashMap<(Kind, String), Status>,
-    /// Every thing that can carry a grade, in order, so counts and lists cover the ungraded too.
+    /// Every thing of the four first kinds (`Kind::FIRST`) that can carry a grade, in order, so
+    /// counts and lists cover the ungraded too: what the summary's Trust line, an area's review
+    /// and Vouch for all count.
     pub all: Vec<(Kind, String)>,
-    /// Entries naming something that does not exist (W114).
+    /// Every thing of the five kinds format 5 grades too (an entity, a link, an action, a function,
+    /// a source), in order. `every()` is both lists.
+    pub more: Vec<(Kind, String)>,
+    /// Entries naming something that does not exist (W114), of every kind.
     pub orphans: Vec<(Kind, String, TrustRecord)>,
 }
 
@@ -481,9 +656,31 @@ impl Graded {
         self.map.get(&(k, name.to_string())).cloned().unwrap_or_default()
     }
 
+    /// Every thing that can carry a grade, of every kind: the four first kinds, then the five.
+    pub fn every(&self) -> impl Iterator<Item = &(Kind, String)> {
+        self.all.iter().chain(self.more.iter())
+    }
+
+    /// The counts over the four first kinds, as the summary's Trust line says them.
     pub fn counts(&self) -> Counts {
+        self.counts_of(self.all.iter())
+    }
+
+    /// The counts of each kind, every kind with something to grade: `{ "metric": {…}, "action": {…} }`.
+    pub fn counts_by_kind(&self) -> Map<String, Json> {
+        let mut m = Map::new();
+        for k in Kind::ALL {
+            let of: Vec<&(Kind, String)> = self.every().filter(|(x, _)| *x == k).collect();
+            if !of.is_empty() {
+                m.insert(k.id().to_string(), json!(self.counts_of(of.into_iter())));
+            }
+        }
+        m
+    }
+
+    fn counts_of<'a>(&self, items: impl Iterator<Item = &'a (Kind, String)>) -> Counts {
         let mut c = Counts::default();
-        for (k, n) in &self.all {
+        for (k, n) in items {
             let s = self.get(*k, n);
             match s.grade {
                 Some(Grade::Checked) => c.checked += 1,
@@ -505,18 +702,22 @@ impl Graded {
         c
     }
 
-    /// One row per thing that can carry a grade, for the page and `GET /api/trust`.
+    /// One row per thing of the four first kinds, for the page's lists by area (In use, not
+    /// reviewed), which count what Accept this area takes.
     pub fn list(&self) -> Vec<Json> {
-        self.all
-            .iter()
-            .map(|(k, n)| {
-                let s = self.get(*k, n);
-                let mut j = s.to_json(*k);
-                j["kind"] = json!(k);
-                j["name"] = json!(n);
-                j
-            })
-            .collect()
+        self.all.iter().map(|(k, n)| self.row(*k, n)).collect()
+    }
+
+    /// One row per thing that can carry a grade, of every kind: `GET /api/trust` and `lorefile trust`.
+    pub fn list_every(&self) -> Vec<Json> {
+        self.every().map(|(k, n)| self.row(*k, n)).collect()
+    }
+
+    fn row(&self, k: Kind, n: &str) -> Json {
+        let mut j = self.get(k, n).to_json(k);
+        j["kind"] = json!(k);
+        j["name"] = json!(n);
+        j
     }
 
     /// Who wrote the definitions graded proposed among these.
@@ -564,7 +765,11 @@ pub fn resolve(ont: &Ontology) -> Graded {
     for k in Kind::ALL {
         let things = things(ont, k);
         for (name, v) in &things {
-            g.all.push((k, name.clone()));
+            if k.is_first() {
+                g.all.push((k, name.clone()));
+            } else {
+                g.more.push((k, name.clone()));
+            }
             if let Some(r) = entries(book, k).get(name) {
                 let changed = r.of.trim() != fingerprint(v);
                 g.map.insert((k, name.clone()), Status { grade: if changed { None } else { Some(r.grade) }, record: Some(r.clone()), changed });
@@ -653,6 +858,18 @@ pub fn restamp(before: &Ontology, after: &Ontology, who: Who, by: &str) -> Vec<E
         }
     }
     out
+}
+
+/// Who first accepted a thing, and when, for a check that replaces its record (format 5): the
+/// accepted record's own `by` and `at`, or what a checked record already kept (checked again).
+/// Nothing for a record that says neither.
+pub fn first_accepted(old: Option<&TrustRecord>) -> (Option<String>, Option<String>) {
+    let some = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+    match old {
+        Some(r) if r.grade == Grade::Accepted => (some(&r.by), some(&r.at)),
+        Some(r) if r.grade == Grade::Checked => (r.accepted_by.as_deref().and_then(some), r.accepted_at.as_deref().and_then(some)),
+        _ => (None, None),
+    }
 }
 
 /// Two versions of a thing differ in their `owner` and nothing else.
@@ -798,10 +1015,14 @@ pub fn area_class(st: &Status) -> AreaClass {
 /// The kind as the big review names a thing of it, for its area (`review::big::areas_of_thing`).
 pub fn review_kind(k: Kind) -> &'static str {
     match k {
-        Kind::Binding => "entity",
+        Kind::Binding | Kind::Entity => "entity",
         Kind::Guardrail => "rule",
         Kind::Metric => "metric",
         Kind::Term => "word",
+        Kind::Link => "link",
+        Kind::Action => "action",
+        Kind::Function => "function",
+        Kind::Source => "source",
     }
 }
 
@@ -812,6 +1033,11 @@ fn area_count_words(k: Kind, n: usize) -> String {
         Kind::Guardrail => ("guardrail", "guardrails"),
         Kind::Metric => ("metric", "metrics"),
         Kind::Term => ("word", "words"),
+        Kind::Entity => ("entity", "entities"),
+        Kind::Link => ("link", "links"),
+        Kind::Action => ("action", "actions"),
+        Kind::Function => ("function", "functions"),
+        Kind::Source => ("source", "sources"),
     };
     format!("{} {}", crate::ontology::grouped(n), if n == 1 { one } else { many })
 }
@@ -828,8 +1054,10 @@ pub fn definitions(n: usize) -> String {
 ///
 /// An area holds what the big review's area group holds (`review::big::areas_of_thing`): an
 /// entity's source, guardrails on it (by entity, link or action), metrics counting it first,
-/// words meaning it; a top area holds its sub-areas. Links, actions, functions, sources and field
-/// sets carry no grade, so nothing of theirs is written.
+/// words meaning it; a top area holds its sub-areas. It takes the four first kinds
+/// (`Kind::FIRST`, through `Graded::all`): an entity, a link, an action, a function and a source
+/// (format 5) are graded one at a time, and field sets carry no grade, so nothing of theirs is
+/// written.
 #[derive(Debug, Clone, Default)]
 pub struct AreaPlan {
     /// The area as the space writes it: "Baggage", "Baggage / Screening".
@@ -1123,6 +1351,12 @@ pub fn render(book: &TrustBook) -> String {
             }
             if let Some(n) = &r.note {
                 parts.push(format!("note: {}", serde_json::to_string(n).unwrap_or_default()));
+            }
+            if let Some(a) = &r.accepted_by {
+                parts.push(format!("accepted_by: {}", serde_json::to_string(a).unwrap_or_default()));
+            }
+            if let Some(a) = &r.accepted_at {
+                parts.push(format!("accepted_at: {}", serde_json::to_string(a).unwrap_or_default()));
             }
             s.push_str(&format!("    {}: {{ {} }}\n", yaml_key(name), parts.join(", ")));
         }
@@ -1507,6 +1741,146 @@ mod tests {
         assert_eq!(merged.distinct.len(), 1, "a pair the draft said differs comes along");
         // nothing anywhere: no file
         assert_eq!(merge_draft(None, None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn every_kind_reads_back_as_json_says_it_and_source_is_the_source() {
+        let mut keys = std::collections::HashSet::new();
+        for k in Kind::ALL {
+            assert_eq!(Kind::parse(k.id()), Some(k), "{:?}", k);
+            assert_eq!(serde_json::to_value(k).unwrap(), json!(k.id()), "the page sends back what the list says");
+            assert_eq!(Kind::parse(k.key()), Some(k), "the section's name is a spelling too: {}", k.key());
+            assert!(keys.insert(k.key()));
+        }
+        assert_eq!(Kind::FIRST.iter().filter(|k| k.is_first()).count(), 4);
+        assert_eq!(Kind::ALL.iter().filter(|k| !k.is_first()).count(), 5);
+        // format 5: `source` is the source itself; the binding keeps every other spelling
+        assert_eq!(Kind::parse("source"), Some(Kind::Source));
+        assert_eq!(Kind::parse("Sources"), Some(Kind::Source));
+        for s in ["binding", "bindings", "data binding", "Data Bindings"] {
+            assert_eq!(Kind::parse(s), Some(Kind::Binding), "{}", s);
+        }
+        assert_eq!(Kind::parse("relationship"), Some(Kind::Link));
+        assert_eq!(Kind::parse("type"), None, "format 4's word for an entity is not taken back");
+        assert_eq!(Kind::Link.name_words("Supplier.supplies"), "link Supplier.supplies");
+        assert_eq!(Kind::Link.subject("Supplier.supplies"), ("entity", "Supplier"), "a link's line is about the entity it starts at");
+        assert_eq!(Kind::Source.subject("shop"), ("source", "shop"));
+        assert!(Kind::Action.can_be_checked() && !Kind::Term.can_be_checked());
+    }
+
+    #[test]
+    fn a_check_keeps_who_first_accepted_and_the_file_keeps_every_section() {
+        let rec = |g: Grade, by: &str, at: &str| TrustRecord { accepted_by: None, accepted_at: None, grade: g, by: by.into(), at: at.into(), of: "aaaaaaaaaaaa".into(), against: None, note: None };
+        assert_eq!(first_accepted(Some(&rec(Grade::Accepted, "Sam via page", "2026-11-20"))), (Some("Sam via page".into()), Some("2026-11-20".into())));
+        let checked = TrustRecord { accepted_by: Some("Sam via page".into()), accepted_at: Some("2026-11-20".into()), ..rec(Grade::Checked, "Priya via page", "2026-12-01") };
+        assert_eq!(first_accepted(Some(&checked)), (Some("Sam via page".into()), Some("2026-11-20".into())), "checked again: the first acceptance stays");
+        assert_eq!(first_accepted(Some(&rec(Grade::Checked, "Priya via page", "2026-12-01"))), (None, None), "a check from before format 5 says no acceptance");
+        assert_eq!(first_accepted(Some(&rec(Grade::Accepted, " ", ""))), (None, None));
+        assert_eq!(first_accepted(None), (None, None));
+
+        let mut book = TrustBook::default();
+        book.metrics.insert("revenue".into(), rec(Grade::Accepted, "Sam via page", "2026-11-20"));
+        book.entities.insert("Supplier".into(), rec(Grade::Accepted, "Sam via page", "2026-12-03"));
+        book.links.insert("Supplier.supplies".into(), rec(Grade::Proposed, "agent via MCP", "2026-12-03"));
+        book.actions.insert("refund_order".into(), TrustRecord { against: Some("shop".into()), note: Some("Ran it on o1.".into()), ..checked.clone() });
+        book.functions.insert("email_supplier".into(), rec(Grade::Accepted, "Finance via page", "2026-12-03"));
+        book.sources.insert("finance".into(), rec(Grade::Accepted, "Finance via page", "2026-12-03"));
+        let text = render(&book);
+        assert!(text.contains("\n  actions:\n    refund_order: { grade: checked, by: \"Priya via page\", at: \"2026-12-01\", of: \"aaaaaaaaaaaa\", against: \"shop\", note: \"Ran it on o1.\", accepted_by: \"Sam via page\", accepted_at: \"2026-11-20\" }\n"), "{}", text);
+        assert!(text.contains("\n  links:\n    Supplier.supplies: { grade: proposed"), "a link's name is plain YAML: {}", text);
+        assert_eq!(parse(&text).unwrap(), book, "{}", text);
+        // Undo and a draft meeting main go entry by entry for every kind
+        let mut was = book.clone();
+        was.actions.shift_remove("refund_order");
+        let merged = parse(&merge_undo(Some(&text), Some(&text), Some(&render(&was))).unwrap()).unwrap();
+        assert!(!merged.actions.contains_key("refund_order") && merged.sources.contains_key("finance"), "{:?}", merged);
+        let mut draft = book.clone();
+        draft.functions.insert("email_supplier".into(), rec(Grade::Accepted, "Lee via page", "2026-12-04"));
+        let met = parse(&merge_draft(Some(&text), Some(&text), Some(&render(&draft))).unwrap().unwrap()).unwrap();
+        assert_eq!(met.functions["email_supplier"].by, "Lee via page");
+        let mut notes = Vec::new();
+        let claimed = claims_from_json(&serde_json::to_value(&book).unwrap(), &mut notes);
+        assert!(notes.is_empty() && claimed == book, "{:?}", notes);
+    }
+
+    /// A space in a temp folder, loaded.
+    fn space(tag: &str, files: &[(&str, &str)]) -> (std::path::PathBuf, Ontology) {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!("lorefile-trust-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&d);
+        for (rel, text) in files {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let ont = Ontology::from_raw(crate::loader::load(&d).unwrap());
+        (d, ont)
+    }
+
+    const SHOP: [(&str, &str); 6] = [
+        ("ontology.yaml", "name: shop\nformat: 5\nareas:\n  - name: Orders\n    entities: [Order]\n"),
+        ("sources/shop.yaml", "connection: shop\nkind: csv\npath: data\ndescription: The exports.\nowner: Sam\nsensitivity: internal\n"),
+        ("types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  total: number\nrelationships:\n  lines: { to: Line, cardinality: one-to-many, description: Its lines. }\nsource: { connection: shop, table: orders }\n"),
+        ("types/line.yaml", "entity: Line\ndescription: One line.\nproperties:\n  line_id: { type: string, key: true }\n"),
+        ("actions/refund.yaml", "action: refund_order\ndescription: Give money back.\ninputs: { order: Order }\napprovals: [{ by: Owner }]\nside_effects: Sends money.\n"),
+        ("functions/send.yaml", "function: send_refund\ndescription: Sends it.\ninputs: { order: Order }\nruns: { kind: manual }\nowner: Sam\n"),
+    ];
+
+    /// The fingerprint of one thing in a space with `file` written as `text` instead.
+    fn print_with(tag: &str, file: &str, text: &str, k: Kind, name: &str) -> (String, String) {
+        let files: Vec<(&str, &str)> = SHOP.iter().map(|(f, t)| if *f == file { (*f, text) } else { (*f, *t) }).collect();
+        let (d, ont) = space(tag, &files);
+        let v = things(&ont, k).get(name).cloned().unwrap_or_else(|| panic!("no {:?} {} in {:?}", k, name, things(&ont, k).keys().collect::<Vec<_>>()));
+        let _ = std::fs::remove_dir_all(&d);
+        (fingerprint(&v), fingerprint(&recipe(k, &v)))
+    }
+
+    #[test]
+    fn what_each_new_kind_is_graded_on() {
+        let (d, ont) = space("five", &SHOP);
+        let _ = std::fs::remove_dir_all(&d);
+        let e = &things(&ont, Kind::Entity)["Order"];
+        for gone in ["file", "source", "relationships", "extra", "area"] {
+            assert!(e.get(gone).is_none(), "an entity's {} is no part of its grade: {}", gone, e);
+        }
+        assert_eq!(e["properties"]["total"]["type"], "number", "a field written short is read long: {}", e);
+        assert_eq!(things(&ont, Kind::Link).keys().collect::<Vec<_>>(), ["Order.lines"]);
+        assert!(things(&ont, Kind::Action)["refund_order"].get("file").is_none());
+        assert!(things(&ont, Kind::Source)["shop"]["path"] == "data");
+        let order = |t: &str| print_with("entity", "types/order.yaml", t, Kind::Entity, "Order");
+        let base = order(SHOP[2].1);
+        // `extra:` is read by no check, so it is no change; neither is the long form of a field
+        assert_eq!(order(&SHOP[2].1.replace("description: One order.\n", "description: One order.\nextra: { icon: cart }\n")), base);
+        assert_eq!(order(&SHOP[2].1.replace("  total: number\n", "  total: { type: number }\n")), base);
+        // its binding and its links are graded on their own
+        assert_eq!(order(&SHOP[2].1.replace("table: orders", "table: orders_v2")), base);
+        assert_eq!(order(&SHOP[2].1.replace("one-to-many", "many-to-many")), base);
+        // a field is graded with its entity; a word is a change a check survives
+        let field = order(&SHOP[2].1.replace("  total: number\n", "  total: number\n  note: string\n"));
+        assert!(field.0 != base.0 && field.1 != base.1);
+        let words = order(&SHOP[2].1.replace("description: The id.", "description: The order's id."));
+        assert!(words.0 != base.0 && words.1 == base.1, "a field's description is words");
+        // an action: its words (and what it does, said in words) are words; who approves is not
+        let action = |t: &str| print_with("action", "actions/refund.yaml", t, Kind::Action, "refund_order");
+        let base = action(SHOP[4].1);
+        for t in [SHOP[4].1.replace("Give money back.", "Pay it back."), SHOP[4].1.replace("Sends money.", "Moves money.")] {
+            let p = action(&t);
+            assert!(p.0 != base.0 && p.1 == base.1, "{}", t);
+        }
+        let p = action(&SHOP[4].1.replace("by: Owner", "by: Store manager"));
+        assert!(p.0 != base.0 && p.1 != base.1);
+        // a source: who answers for it and who may see its rows change no row
+        let source = |t: &str| print_with("source", "sources/shop.yaml", t, Kind::Source, "shop");
+        let base = source(SHOP[1].1);
+        let p = source(&SHOP[1].1.replace("sensitivity: internal", "sensitivity: restricted"));
+        assert!(p.0 != base.0 && p.1 == base.1);
+        let p = source(&SHOP[1].1.replace("path: data", "path: data2"));
+        assert!(p.0 != base.0 && p.1 != base.1);
+        // a function's owner is words
+        let function = |t: &str| print_with("function", "functions/send.yaml", t, Kind::Function, "send_refund");
+        let base = function(SHOP[5].1);
+        let p = function(&SHOP[5].1.replace("owner: Sam", "owner: Lee"));
+        assert!(p.0 != base.0 && p.1 == base.1);
     }
 
     #[test]
