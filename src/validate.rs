@@ -163,6 +163,41 @@ impl FieldsOf {
     }
 }
 
+/// E042: in a format 5 space a link's `cardinality` is one of four words (or nothing) and a field's
+/// `sensitivity` one of four, exactly as written: a typo is an error, never a silent "no mask".
+fn closed_words(ont: &Ontology, r: &mut Report) {
+    let cards = crate::migrate::CARDINALITY;
+    for l in &ont.relationships {
+        let c = l.cardinality.trim();
+        if !c.is_empty() && !cards.contains(&c) {
+            r.err_on("E042", &l.file, ("entity", &l.from), format!("`cardinality: {}` on {} is not one of {}.", c, l.qualified(), cards.join(", ")));
+        }
+    }
+    let words = crate::migrate::SENSITIVITY;
+    let mut field = |file: &str, owner: (&'static str, &str), at: String, p: &crate::schema::Property| {
+        if let Some(sv) = p.sensitivity.as_deref().filter(|s| !s.trim().is_empty()) {
+            if !words.contains(&sv) {
+                r.err_on("E042", file, owner, format!("`sensitivity: {}` on {} is not one of {}.", sv, at, words.join(", ")));
+            }
+        }
+    };
+    for t in ont.types.values() {
+        for (n, p) in t.own_properties() {
+            field(&t.file, ("entity", &t.name), format!("{}.{}", t.name, n), &p.normalize());
+        }
+    }
+    for l in &ont.relationships {
+        for (n, p) in &l.properties {
+            field(&l.file, ("entity", &l.from), format!("{}.{}", l.qualified(), n), p);
+        }
+    }
+    for s in ont.field_sets.values() {
+        for (n, p) in &s.properties {
+            field(&s.file, ("entity", &s.name), format!("field set {}'s {}", s.name, n), &p.normalize());
+        }
+    }
+}
+
 pub fn validate(ont: &Ontology) -> Report {
     let mut r = Report::default();
 
@@ -171,6 +206,18 @@ pub fn validate(ont: &Ontology) -> Report {
     }
     for p in &ont.load_problems {
         r.err("E001", "", p.clone());
+    }
+    // E039: a format 4 spelling in a format 5 file, in one sentence naming the new word
+    for (code, file, msg) in &ont.coded {
+        r.err(code, file, msg.clone());
+    }
+    // W157: an older format, read as it would be in format 5 and never saved to until migrated
+    if let Some(sentence) = ont.older_refusal() {
+        r.warn("W157", "ontology.yaml", sentence);
+    }
+    // E042: a word outside a closed list (format 5): a link's `cardinality`, a field's `sensitivity`
+    if ont.older_format.is_none() && ont.newer_refusal().is_none() {
+        closed_words(ont, &mut r);
     }
     for k in &ont.kind_problems {
         r.err_on(k.code, &k.file, ("entity", &k.entity), k.message.clone());
@@ -206,9 +253,10 @@ pub fn validate(ont: &Ontology) -> Report {
             r.warn("W142", "ontology.yaml", format!("`time_zone: {}` is not a time zone name like America/New_York or Europe/London; today() reads UTC until it is", z));
         }
     }
-    // W118: the space uses what a newer format brought and says an older one (one answer: `format_needed`)
+    // W118: the space uses what a newer format brought and says an older one (one answer:
+    // `format_needed`). In 1.x an older space gets W157 instead, which says to migrate.
     let (need, why) = ont.format_needed();
-    if need > ont.format && ont.newer_refusal().is_none() {
+    if need > ont.format && ont.newer_refusal().is_none() && ont.older_format.is_none() {
         let older = match need {
             4 => "Lorefile 0.3.3 and earlier",
             3 => "Lorefile 0.2.0",
@@ -323,9 +371,11 @@ pub fn validate(ont: &Ontology) -> Report {
             if p.kind == "enum" && p.values.is_empty() {
                 r.warn_on("W105", &t.file, ("entity", &t.name), format!("`{}.{}` is an enum with no `values`", t.name, pn));
             }
-            // W129: a field's sensitivity is one of the four words (format 4, item 10)
+            // W129: a field's sensitivity is one of the four words (format 4, item 10); format 5
+            // closes the list (E042, `closed_words`), and an older space read in memory has had an
+            // unknown word written as `restricted`
             if let Some(sv) = p.sensitivity.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
-                if crate::sources::sensitivity_of(sv).is_none() {
+                if crate::sources::sensitivity_of(sv).is_none() && ont.older_format.is_some() {
                     r.warn_on("W129", &t.file, ("entity", &t.name), format!("`{}.{}`: sensitivity `{}` is not one of public, internal, restricted, personal", t.name, pn, sv));
                 }
             }
@@ -1547,7 +1597,12 @@ fn param_checks(ont: &Ontology, r: &mut Report) {
             for x in extra {
                 let near = crate::ontology::nearest(x, read, 1);
                 let hint = near.first().map(|n| format!(" (did you mean `{}`?)", n)).unwrap_or_default();
-                r.warn("W165", "ontology.yaml", format!("{} param `{}` says `{}:`, which Lorefile doesn't read{}: a param takes `description`, `values`, `default` or `value`, and this key does nothing", whose, k, x, hint));
+                if ont.older_format.is_some() {
+                    r.warn("W165", "ontology.yaml", format!("{} param `{}` says `{}:`, which Lorefile doesn't read{}: a param takes `description`, `values`, `default` or `value`, and this key does nothing", whose, k, x, hint));
+                } else {
+                    // format 5 refuses it as any unknown key
+                    r.err("E001", "ontology.yaml", format!("{} param `{}`: unknown field `{}`{}: a param takes `description`, `values`, `default` or `value`", whose, k, x, hint));
+                }
             }
         }
     }

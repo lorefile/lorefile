@@ -16,6 +16,7 @@ mod iri;
 mod learn;
 mod review;
 mod loader;
+mod migrate;
 mod mcp;
 mod oauth;
 mod ontology;

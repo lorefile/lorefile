@@ -1241,15 +1241,16 @@ fn key_of(rec: &Record, t: &TypeDef) -> String {
 
 /// A row's composite key: its key fields' values, as text, joined with `|`.
 pub fn composite_key_of(rec: &Record, t: &TypeDef) -> String {
-    t.key_properties()
+    let parts: Vec<String> = t
+        .key_properties()
         .iter()
         .map(|k| match rec.iter().find(|(f, _)| f.eq_ignore_ascii_case(k)).map(|(_, v)| v) {
             Some(Json::String(s)) => s.clone(),
             Some(Json::Null) | None => String::new(),
             Some(other) => other.to_string(),
         })
-        .collect::<Vec<_>>()
-        .join("|")
+        .collect();
+    crate::schema::row_key(&parts, t.escaped_keys)
 }
 
 fn label_of(rec: &Record, t: &TypeDef) -> String {

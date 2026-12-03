@@ -268,7 +268,7 @@ mod tests {
 }
 
 /// The kinds of item a file holds, as (list, id key): what `keep` looks through.
-const ITEMS: [(&str, &str); 8] = [("metrics", "metric"), ("constraints", "id"), ("actions", "action"), ("types", "type"), ("terms", "term"), ("functions", "function"), ("sources", "connection"), ("relationships", "relationship")];
+const ITEMS: [(&str, &str); 8] = [("metrics", "metric"), ("constraints", "id"), ("actions", "action"), ("entities", "entity"), ("terms", "term"), ("functions", "function"), ("sources", "connection"), ("relationships", "relationship")];
 
 /// Copies `decided:` from `old` onto `new` wherever `new` left one out, inside an item: its
 /// variants (by `when`), fields, links, binding and sample. Returns how many lists it copied.

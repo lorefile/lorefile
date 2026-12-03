@@ -830,7 +830,8 @@ pub(crate) fn stats_json(ont: &Ontology, report: &Report) -> Json {
 fn write_blank(dir: &Path, id: &str, title: &str) -> Result<()> {
     std::fs::create_dir_all(dir.join("types"))?;
     let text = format!(
-        "name: {id}\nversion: 0.1.0\ndescription: >\n  {title}. Say in one or two sentences what this business does and what the\n  agents reading this should know first.\ndomains:\n  - name: Core\n    description: The main things this business works with.\n    types: []\n",
+        "name: {id}\nversion: 0.1.0\ndescription: >\n  {title}. Say in one or two sentences what this business does and what the\n  agents reading this should know first.\nformat: {format}\nareas:\n  - name: Core\n    description: The main things this business works with.\n    entities: []\n",
+        format = crate::schema::FORMAT,
     );
     std::fs::write(dir.join("ontology.yaml"), text)?;
     std::fs::write(dir.join("glossary.yaml"), "# Business words and what they mean here, e.g. `basket` means Order.\nterms: []\n")?;
