@@ -642,11 +642,17 @@ impl<'c> Builder<'c> {
     fn without_hidden(&self, ont: &Ontology, t: &TypeDef, select: String) -> Result<String> {
         let Some(hidden) = ont.hidden_columns.get(&t.name).filter(|h| !h.is_empty()) else { return Ok(select) };
         let cols = self.query_columns(&select)?;
-        let gone: Vec<&String> = cols.iter().filter(|c| hidden.iter().any(|h| h.eq_ignore_ascii_case(c))).collect();
-        if gone.is_empty() {
+        let gone = |c: &String| hidden.iter().any(|h| h.eq_ignore_ascii_case(c));
+        if !cols.iter().any(gone) {
             return Ok(select);
         }
-        Ok(format!("SELECT * EXCLUDE ({}) FROM ({})", gone.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", "), select))
+        // the columns kept, by name: the view's text (which DuckDB's catalogue hands back) never
+        // names a hidden one, as `EXCLUDE (<field>)` would (S2)
+        let kept: Vec<String> = cols.iter().filter(|c| !gone(c)).map(|c| ident(c)).collect();
+        if kept.is_empty() {
+            return Ok(format!("SELECT NULL AS {} FROM ({}) WHERE false", ident("_"), select));
+        }
+        Ok(format!("SELECT {} FROM ({})", kept.join(", "), select))
     }
 
     fn type_view(&mut self, ont: &Ontology, t: &TypeDef) -> Result<()> {
