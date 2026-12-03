@@ -133,6 +133,35 @@ fn boolean(b: bool) -> Obj {
 fn json_lit(j: &Json) -> Obj {
     Obj::Lit(serde_json::to_string(j).unwrap_or_default(), Some(v(RDF, "JSON")), None)
 }
+/// What a format 5 definition says that the standards have no words for, as Lorefile's own
+/// triples: `extra:` (one JSON literal, which no other tool is asked to read meaning into),
+/// `retired:` (JSON) and `private:`.
+fn fmt5_props(extra: &IndexMap<String, serde_yaml::Value>, retired: Option<&crate::schema::Retired>, private: bool) -> Vec<(String, Obj)> {
+    let mut out = Vec::new();
+    if !extra.is_empty() {
+        out.push((v(LF, "extra"), json_lit(&to_json(extra))));
+    }
+    if let Some(r) = retired {
+        out.push((v(LF, "retired"), json_lit(&to_json(r))));
+    }
+    if private {
+        out.push((v(LF, "private"), boolean(true)));
+    }
+    out
+}
+
+/// `fmt5_props` read back onto a definition's JSON.
+fn fmt5_back(g: &G, s: &Id, j: &mut Json) {
+    for k in ["extra", "retired"] {
+        if let Some(x) = g.json(s, &v(LF, k)) {
+            j[k] = x;
+        }
+    }
+    if g.flag(s, &v(LF, "private")) {
+        j["private"] = json!(true);
+    }
+}
+
 fn any_uri(s: &str) -> Obj {
     Obj::Lit(s.to_string(), Some(v(XSD, "anyURI")), None)
 }
@@ -654,6 +683,9 @@ pub fn export(ont: &Ontology) -> Graph {
             if !t.forbidden.is_empty() {
                 b.add(v(LF, "forbidden"), json_lit(&to_json(&t.forbidden)));
             }
+            for (p, o) in fmt5_props(&t.extra, t.retired.as_ref(), t.private) {
+                b.add(p, o);
+            }
             // its copies elsewhere, and `rows: kinds` (format 4)
             if !t.copies.is_empty() {
                 b.add(v(LF, "copies"), json_lit(&to_json(&t.copies)));
@@ -710,6 +742,7 @@ pub fn export(ont: &Ontology) -> Graph {
                 if !p.decided.is_empty() {
                     ps_props.push((v(LF, "decided"), json_lit(&to_json(&p.decided))));
                 }
+                ps_props.extend(fmt5_props(&p.extra, p.retired.as_ref(), p.private));
                 if let Some(set) = t.from_set.get(pn) {
                     ps_props.push((v(LF, "fieldSet"), lit(set)));
                 }
@@ -765,6 +798,7 @@ pub fn export(ont: &Ontology) -> Graph {
             if !r.decided.is_empty() {
                 ps_props.push((v(LF, "decided"), json_lit(&to_json(&r.decided))));
             }
+            ps_props.extend(fmt5_props(&r.extra, r.retired.as_ref(), r.private));
             if is_standalone(ont, r) {
                 ps_props.push((v(LF, "file"), lit(&r.file)));
                 ps_props.push((v(LF, "order"), int(gi as i64)));
@@ -817,6 +851,15 @@ pub fn export(ont: &Ontology) -> Graph {
             alt.entry(t.clone()).or_default().push(g.term.clone());
         }
         b.add(v(LF, "meansName"), lit(&g.means));
+        if let Some(scope) = &g.scope {
+            b.add(v(LF, "in"), lit(scope));
+        }
+        if !g.decided.is_empty() {
+            b.add(v(LF, "decided"), json_lit(&to_json(&g.decided)));
+        }
+        for (p, o) in fmt5_props(&g.extra, g.retired.as_ref(), g.private) {
+            b.add(p, o);
+        }
         b.add(v(LF, "order"), int(i as i64));
         blocks.push(b);
     }
@@ -873,6 +916,12 @@ pub fn export(ont: &Ontology) -> Graph {
         }
         for tag in &c.tags {
             b.add(v(DCTERMS, "subject"), lit(tag));
+        }
+        if !c.decided.is_empty() {
+            b.add(v(LF, "decided"), json_lit(&to_json(&c.decided)));
+        }
+        for (p, o) in fmt5_props(&c.extra, None, c.private) {
+            b.add(p, o);
         }
         b.add(v(LF, "file"), lit(&c.file));
         b.add(v(LF, "order"), int(ci as i64));
@@ -2217,6 +2266,7 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
                     j[k] = x;
                 }
             }
+            fmt5_back(&g, &id, &mut j);
             if let Some(x) = g.text(&id, &v(LF, "rows")) {
                 j["rows"] = json!(x);
             }
@@ -2304,6 +2354,7 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
                 if let Some(x) = g.json(&ps, &v(LF, "decided")) {
                     l["decided"] = x;
                 }
+                fmt5_back(&g, &ps, &mut l);
                 if path != iri::derive(&ns, &Key::Link(ename.clone(), fname.clone()), &[]) {
                     l["iri"] = json!(path);
                 }
@@ -2313,7 +2364,7 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
                 match file {
                     Some(f) if Some(&f) != ent_file.as_ref() || !owned => {
                         let mut s = json!({ "relationship": fname, "iri": l["iri"].clone(), "from": ename, "to": l["to"].clone(), "cardinality": l["cardinality"].clone(), "description": l["description"].clone(), "properties": l["properties"].clone() });
-                        for k in ["source", "via", "resolved", "decided"] {
+                        for k in ["source", "via", "resolved", "decided", "extra", "retired", "private"] {
                             if let Some(x) = l.get(k) {
                                 s[k] = x.clone();
                             }
@@ -2337,6 +2388,7 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
                 if let Some(d) = g.json(&ps, &v(LF, "decided")) {
                     f["decided"] = d;
                 }
+                fmt5_back(&g, &ps, &mut f);
                 if path != iri::derive(&ns, &Key::Field(ename.clone(), fname.clone()), &[]) {
                     f["iri"] = json!(path);
                 }
@@ -2482,6 +2534,10 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             j["rationale"] = json!(g.text(s, &v(LF, "rationale")).unwrap_or_default());
             j["owner"] = json!(g.text(s, &v(LF, "owner")).unwrap_or_default());
             j["tags"] = json!(g.texts(s, &v(DCTERMS, "subject")));
+            if let Some(d) = g.json(s, &v(LF, "decided")) {
+                j["decided"] = d;
+            }
+            fmt5_back(&g, s, &mut j);
             if !sid.is_empty() && sid != iri::derive(&ns, &Key::Guardrail(id.clone()), &[]) {
                 j["iri"] = json!(sid);
             }
@@ -2672,6 +2728,13 @@ pub fn import(path: &Path, target: &Target, opts: &ImportOptions) -> Result<Impo
             continue;
         }
         let mut j = json!({ "term": word, "iri": null, "means": means, "description": g.text(&s, &v(SKOS, "definition")).unwrap_or_default() });
+        if let Some(scope) = g.text(&s, &v(LF, "in")) {
+            j["in"] = json!(scope);
+        }
+        if let Some(d) = g.json(&s, &v(LF, "decided")) {
+            j["decided"] = d;
+        }
+        fmt5_back(&g, &s, &mut j);
         if let Id::N(i) = &s {
             if *i != iri::derive(&ns, &Key::Term(0), std::slice::from_ref(&word)) {
                 j["iri"] = json!(i);

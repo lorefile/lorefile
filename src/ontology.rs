@@ -2111,8 +2111,50 @@ impl Ontology {
 
     pub fn describe(&self, name: &str) -> Option<Json> {
         let mut j = self.describe_as_written(name)?;
+        self.with_extra(&mut j);
         self.retired_first(name, &mut j);
         Some(j)
+    }
+
+    /// `extra:` in a `describe` answer (format 5): what a definition says that no check reads,
+    /// returned as `extra` on the answer and on each field and link an entity's answer lists.
+    /// Answers built from the whole definition carry it already.
+    fn with_extra(&self, j: &mut Json) {
+        let owned = crate::extra::every_extra(self);
+        if owned.is_empty() {
+            return;
+        }
+        let find = |kind: &str, name: &str| owned.iter().find(|o| o.kind == kind && o.name == name).and_then(|o| serde_json::to_value(o.extra).ok());
+        let kind: String = match j["kind"].as_str() {
+            Some("type") => "entity".into(),
+            Some("relationship") => "link".into(),
+            Some("constraint") | Some("guardrail") => "guardrail".into(),
+            Some("field_set") => "field set".into(),
+            Some("term") | Some("word") => "word".into(),
+            Some(k) => k.to_string(),
+            None => return,
+        };
+        let kind = kind.as_str();
+        let name = j["qualified"].as_str().or_else(|| j["name"].as_str()).or_else(|| j["id"].as_str()).or_else(|| j["connection"].as_str()).unwrap_or("").to_string();
+        if j.get("extra").map(|x| x.is_null()).unwrap_or(true) {
+            if let Some(x) = find(kind, &name) {
+                j["extra"] = x;
+            }
+        }
+        if kind == "entity" || kind == "field set" {
+            for list in ["properties", "relationships"] {
+                let item_kind = if list == "properties" { "field" } else { "link" };
+                if let Some(items) = j.get_mut(list).and_then(|x| x.as_array_mut()) {
+                    for it in items.iter_mut() {
+                        let owner = it["from"].as_str().unwrap_or(&name).to_string();
+                        let n = format!("{}.{}", owner, it["name"].as_str().unwrap_or(""));
+                        if let Some(x) = find(item_kind, &n) {
+                            it["extra"] = x;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The retired definition a name (or `Entity.field`, `Entity.link`) is, if it is one.

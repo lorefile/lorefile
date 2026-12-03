@@ -7,8 +7,6 @@
 //! rows, documents or secrets. The danger is a person writing a rule into it and believing it holds,
 //! which is what W155 is for.
 
-#![allow(dead_code)] // wired by build step 7
-
 use crate::ontology::Ontology;
 use crate::preview::words;
 use crate::schema::*;
@@ -184,8 +182,6 @@ impl Owned<'_> {
 /// entities with their own fields and inline links, field sets and their fields, guardrails,
 /// actions, metrics and their variants, functions, sources, words, and every decision on them.
 ///
-/// Not reached: a link written in its own file. `ontology::Relationship` doesn't keep the link's
-/// `extra:` (its fields' and decisions' are listed); the wiring (step 7) adds it there.
 pub fn every_extra(ont: &Ontology) -> Vec<Owned<'_>> {
     let mut out: Vec<Owned<'_>> = Vec::new();
     fn add<'a>(out: &mut Vec<Owned<'a>>, kind: &'static str, name: String, file: &str, subject: &Option<(&'static str, String)>, extra: &'a IndexMap<String, Yaml>) {
@@ -236,10 +232,11 @@ pub fn every_extra(ont: &Ontology) -> Vec<Owned<'_>> {
             decided(&mut out, &format!("{}'s {which}", words("entity", &t.name)), &b.decided, &t.file, &on);
         }
     }
-    // a link in its own file: its fields and decisions (the link's own `extra:` isn't kept)
+    // a link in its own file: its own `extra:`, its fields' and its decisions'
     for r in ont.relationships.iter().filter(|r| ont.types.get(&r.from).is_none_or(|t| !t.relationships.contains_key(&r.name))) {
         let link = r.qualified();
         let on = Some(("entity", r.from.clone()));
+        add(&mut out, "link", link.clone(), &r.file, &on, &r.extra);
         for (f, p) in &r.properties {
             field(&mut out, format!("{link}.{f}"), p, &r.file, &on);
         }

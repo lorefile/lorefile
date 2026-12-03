@@ -338,6 +338,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "set_retired" => (&["kind", "name", "?since"], &["field", "link", "use", "why"]),
         // format 5 (phase 1, 3a): a person turns a preview on; an agent's always waits
         "set_preview" => (&["name", "on"], &[]),
+        // format 5 (phase 1, 3b): a plain value no check reads; an empty value takes the key out
+        "set_extra" => (&["kind", "name", "key", "?value"], &["field", "link"]),
         _ => return None,
     })
 }
@@ -1760,6 +1762,263 @@ fn edit_target(text: &str, file: &str, target: &Target, f: &mut dyn FnMut(&mut M
     }
 }
 
+/// `set_extra {kind, name, key, value, field | link}` (format 5, phase 1 3b): one key of a
+/// definition's `extra:` set to a plain value (text, a number, true or false, or a list of them),
+/// or taken out when the value is empty; the map goes when its last key does. On the space, an
+/// area, an entity (or its own field or link), a guardrail, an action, a metric, a function, a
+/// source, a word, or a decision named by its `id`, whose values are our words, never the thread's.
+fn plan_extra(ws: &Workspace, body: &Json) -> Result<Patch, String> {
+    let ont = ws.ont;
+    let kind = field(body, "kind").to_ascii_lowercase();
+    let name = field(body, "name").to_string();
+    let xkey = field(body, "key").to_string();
+    if xkey.is_empty() || xkey.chars().any(|c| c.is_control() || c == ':' || c == '#') {
+        return Err("set_extra's `key` is one word or name, without `:` or `#` (`icon`, `erp_table`)".into());
+    }
+    let value = body.get("value").cloned().unwrap_or(Json::Null);
+    let empty = value.is_null() || value.as_str().is_some_and(|t| t.trim().is_empty()) || value.as_array().is_some_and(|a| a.is_empty());
+    let new: Option<Yaml> = if empty { None } else { Some(serde_yaml::to_value(&value).map_err(|e| e.to_string())?) };
+    if kind == "decision" {
+        // a decision's extra is our words, as its statement is: no mail header, quote or address
+        let texts: Vec<&str> = match &value {
+            Json::String(t) => vec![t.as_str()],
+            Json::Array(a) => a.iter().filter_map(|x| x.as_str()).collect(),
+            _ => vec![],
+        };
+        for t in texts.iter().filter(|t| !t.trim().is_empty()) {
+            crate::decisions::statement_ok(t).map_err(|e| e.replace("a decision's statement", "a decision's extra"))?;
+        }
+    }
+    let set = |m: &mut Mapping| -> Result<(), String> {
+        let mut ex: Mapping = m.get(key("extra")).and_then(|x| x.as_mapping()).cloned().unwrap_or_default();
+        match &new {
+            Some(v) => {
+                ex.insert(Yaml::String(xkey.clone()), v.clone());
+            }
+            None => {
+                ex.remove(Yaml::String(xkey.clone()));
+            }
+        }
+        let shown: indexmap::IndexMap<String, Yaml> = ex.iter().filter_map(|(k, v)| k.as_str().map(|k| (k.to_string(), v.clone()))).collect();
+        if let Some(why) = crate::extra::e038(&format!("{} {}", kind, name), &shown).into_iter().next() {
+            return Err(why);
+        }
+        if ex.is_empty() {
+            m.remove(key("extra"));
+        } else {
+            m.insert(key("extra"), Yaml::Mapping(ex));
+        }
+        Ok(())
+    };
+    let what = if new.is_some() { format!("set extra.{} on {} {}", xkey, kind, name) } else { format!("took extra.{} off {} {}", xkey, kind, name) };
+    let sub = |k: &str| {
+        let v = field(body, k);
+        if v.is_empty() { None } else { Some(v.to_string()) }
+    };
+    let manifest = crate::loader::manifest_rel(&ont.root, &Default::default()).to_string();
+    let (file, out, pk, item) = match kind.as_str() {
+        "space" => {
+            let text = ws.read(&manifest)?;
+            let mut doc: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{} does not parse: {}", manifest, e))?;
+            let m = doc.as_mapping_mut().ok_or("ontology.yaml is not a mapping")?;
+            set(m)?;
+            (manifest.clone(), with_top_key(&text, "extra", m.get(key("extra"))), "space", ont.manifest.name.clone())
+        }
+        "area" => {
+            if name.contains('/') {
+                return Err("set_extra takes a top area here; a sub-area's `extra:` is written in ontology.yaml by hand".into());
+            }
+            let area = ont.find_area(&name)?;
+            let text = ws.read(&manifest)?;
+            (manifest.clone(), edit_item(&text, &manifest, "areas", "name", &area, set)?, "area", area)
+        }
+        "decision" => {
+            let target = decision_owner(ont, &name).ok_or_else(|| format!("no decision has the id `{}`; give it an `id` with add_decision first", name))?;
+            let file = target_file(ws, &target)?;
+            let text = ws.read(&file)?;
+            let id = name.clone();
+            let out = edit_target(&text, &file, &target, &mut |m| {
+                let list = m.get_mut(key("decided")).and_then(|d| d.as_sequence_mut()).ok_or_else(|| format!("decision `{}` is not in a list of decisions", id))?;
+                let d = list.iter_mut().filter_map(|d| d.as_mapping_mut()).find(|d| d.get(key("id")).and_then(|x| x.as_str()) == Some(id.as_str())).ok_or_else(|| format!("no decision with the id `{}` there", id))?;
+                set(d)
+            })?;
+            let (pk, item) = target_kind_name(&target);
+            (file, out, pk, item)
+        }
+        _ => {
+            let target = match kind.as_str() {
+                "metric" => Target::Metric(name.clone(), None),
+                "guardrail" | "constraint" | "rule" => Target::Guardrail(name.clone()),
+                "word" | "term" => Target::Word(name.clone()),
+                "action" => Target::Action(name.clone()),
+                "function" => Target::Function(name.clone()),
+                "source" => Target::Source(name.clone()),
+                "entity" | "type" | "field" | "link" => match (sub("field"), sub("link")) {
+                    (Some(f), _) => Target::Field(name.clone(), f),
+                    (_, Some(l)) => Target::Link(name.clone(), l),
+                    _ => Target::Entity(name.clone()),
+                },
+                other => return Err(format!("set_extra writes on the space, an area, an entity (or its `field` or `link`), a guardrail, an action, a metric, a function, a source, a word or a decision; not `{}`", other)),
+            };
+            let target = target_canon(ws, target);
+            let file = target_file(ws, &target)?;
+            let text = ws.read(&file)?;
+            // its one `extra:` line where it is written on one line, else the item written again
+            let one_line = match item_keys(&target) {
+                Some((list, id_key, id)) => {
+                    let mut doc: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{} does not parse: {}", file, e))?;
+                    match find_item(&mut doc, list, id_key, &id) {
+                        Some(m) => {
+                            let mut m = m.clone();
+                            set(&mut m)?;
+                            set_item_key(&text, &target, "extra", m.get(key("extra")))
+                        }
+                        None => None,
+                    }
+                }
+                None => None,
+            };
+            let out = match one_line {
+                Some(out) => out,
+                None => edit_target(&text, &file, &target, &mut |m| set(m))?,
+            };
+            let (pk, item) = target_kind_name(&target);
+            (file, out, pk, item)
+        }
+    };
+    Ok(Patch { file, text: out, kind: pk.into(), name: item, summary: what })
+}
+
+/// A target's list key, id key and id, for a definition that is one item of its file (not a
+/// field, link, variant, binding or row).
+fn item_keys(t: &Target) -> Option<(&'static str, &'static str, String)> {
+    Some(match t {
+        Target::Metric(n, None) => ("metrics", "metric", n.clone()),
+        Target::Guardrail(n) => ("constraints", "id", n.clone()),
+        Target::Word(n) => ("terms", "term", n.clone()),
+        Target::Action(n) => ("actions", "action", n.clone()),
+        Target::Function(n) => ("functions", "function", n.clone()),
+        Target::Source(n) => ("sources", "connection", n.clone()),
+        Target::Entity(n) => ("entities", "entity", n.clone()),
+        _ => return None,
+    })
+}
+
+/// A YAML value written on one line, in flow style.
+fn flow_yaml(v: &Yaml) -> String {
+    match v {
+        Yaml::String(s) => flow_scalar(s),
+        Yaml::Number(n) => n.to_string(),
+        Yaml::Bool(b) => b.to_string(),
+        Yaml::Null => "null".into(),
+        Yaml::Sequence(xs) => format!("[{}]", xs.iter().map(flow_yaml).collect::<Vec<_>>().join(", ")),
+        Yaml::Mapping(m) => format!("{{ {} }}", m.iter().map(|(k, v)| format!("{}: {}", flow_yaml(k), flow_yaml(v))).collect::<Vec<_>>().join(", ")),
+        Yaml::Tagged(t) => flow_yaml(&t.value),
+    }
+}
+
+/// One key of a definition set to `value`, written on one line in flow style, or taken out
+/// (`None`): that line changed, added or removed, every other line of the file as written. `None`
+/// when the key is written over several lines or the edit doesn't read back as meant; the caller
+/// then rewrites the item (its values kept, its layout written again).
+fn set_item_key(text: &str, t: &Target, fld: &str, value: Option<&Yaml>) -> Option<String> {
+    let (list, id_key, id) = item_keys(t)?;
+    let (first, end, ind) = item_block(text, list, id_key, &id)?;
+    let head = format!("{}:", fld);
+    let lines: Vec<&str> = text.lines().collect();
+    if let Some(l) = lines[first..end].iter().find(|l| l.len() - l.trim_start().len() == ind && l.trim_start().starts_with(&head)) {
+        let rest = l.trim_start()[head.len()..].trim();
+        if rest.is_empty() || rest.starts_with('#') {
+            return None;
+        }
+    }
+    let raw = value.map(flow_yaml).unwrap_or_default();
+    let out = set_line_raw(text, list, id_key, &id, fld, &raw, false)?;
+    let mut doc: Yaml = serde_yaml::from_str(&out).ok()?;
+    let item = find_item(&mut doc, list, id_key, &id)?;
+    (item.get(key(fld)) == value).then_some(out)
+}
+
+/// The kind word and the item a patch on a target names.
+fn target_kind_name(t: &Target) -> (&'static str, String) {
+    match t {
+        Target::Metric(n, _) => ("metric", n.clone()),
+        Target::Guardrail(n) => ("constraint", n.clone()),
+        Target::Word(n) => ("term", n.clone()),
+        Target::Action(n) => ("action", n.clone()),
+        Target::Function(n) => ("function", n.clone()),
+        Target::Source(n) => ("source", n.clone()),
+        Target::Entity(e) | Target::Field(e, _) | Target::Link(e, _) | Target::Binding(e) | Target::Row(e, _) => ("type", e.clone()),
+    }
+}
+
+/// The definition a decision with this `id` is recorded on, as a target.
+fn decision_owner(ont: &Ontology, id: &str) -> Option<Target> {
+    let has = |ds: &[Decision]| ds.iter().any(|d| d.id.as_deref() == Some(id));
+    if let Some(m) = ont.metrics.values().find(|m| has(&m.decided)) {
+        return Some(Target::Metric(m.name.clone(), None));
+    }
+    if let Some(c) = ont.constraints.values().find(|c| has(&c.decided)) {
+        return Some(Target::Guardrail(c.id.clone()));
+    }
+    if let Some(a) = ont.actions.values().find(|a| has(&a.decided)) {
+        return Some(Target::Action(a.name.clone()));
+    }
+    if let Some(f) = ont.functions.values().find(|f| has(&f.decided)) {
+        return Some(Target::Function(f.name.clone()));
+    }
+    if let Some(s) = ont.sources.values().find(|s| has(&s.decided)) {
+        return Some(Target::Source(s.connection.clone()));
+    }
+    if let Some(g) = ont.glossary.iter().find(|g| has(&g.decided)) {
+        return Some(Target::Word(g.term.clone()));
+    }
+    for t in ont.types.values() {
+        if has(&t.decided) {
+            return Some(Target::Entity(t.name.clone()));
+        }
+        for (n, p) in t.own_properties() {
+            if let crate::schema::PropertySpec::Full(p) = p {
+                if has(&p.decided) {
+                    return Some(Target::Field(t.name.clone(), n.clone()));
+                }
+            }
+        }
+        if let Some((n, _)) = t.relationships.iter().find(|(_, l)| has(&l.decided)) {
+            return Some(Target::Link(t.name.clone(), n.clone()));
+        }
+    }
+    None
+}
+
+/// `text` with one top-level key of a file set to `value` written as block YAML under it (its old
+/// lines replaced in place, or the key added at the end), or taken out when `value` is `None`.
+/// Every other line stays as written.
+fn with_top_key(text: &str, k: &str, value: Option<&Yaml>) -> String {
+    let top = |l: &str| l.strip_prefix(k).map(|r| r.starts_with(':')).unwrap_or(false);
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let at = lines.iter().position(|l| top(l));
+    if let Some(i) = at {
+        let mut end = i + 1;
+        while end < lines.len() && (lines[end].starts_with(' ') || lines[end].starts_with('-')) {
+            end += 1;
+        }
+        lines.drain(i..end);
+    }
+    if let Some(v) = value {
+        let mut m = Mapping::new();
+        m.insert(key(k), v.clone());
+        let block: Vec<String> = serde_yaml::to_string(&Yaml::Mapping(m)).unwrap_or_default().lines().map(str::to_string).collect();
+        let i = at.unwrap_or(lines.len());
+        for (n, l) in block.into_iter().enumerate() {
+            lines.insert(i + n, l);
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
 /// The file a target is written in, from the space as it is (with what a batch wrote before).
 fn target_file(ws: &Workspace, t: &Target) -> Result<String, String> {
     let ont = ws.ont;
@@ -2810,6 +3069,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let item = match &target { Target::Metric(m, _) => m.clone(), Target::Field(e, _) | Target::Link(e, _) | Target::Binding(e) | Target::Row(e, _) => e.clone(), _ => n.clone() };
             Ok(Patch { file, text: out, kind: k.into(), name: item, summary: format!("recorded a decision on {} ({})", n, decided_words(decided)) })
         }
+        "set_extra" => plan_extra(ws, body),
         "set_preview" => {
             // `preview:` in ontology.yaml, with this preview's current revision added or taken out
             let name = field(body, "name").to_string();
@@ -2866,22 +3126,32 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let target = target_canon(ws, target);
             let file = target_file(ws, &target)?;
             let text = ws.read(&file)?;
-            let out = edit_target(&text, &file, &target, &mut |m| {
-                if since.is_empty() {
-                    m.remove(key("retired"));
-                } else {
-                    let mut r = Mapping::new();
-                    r.insert(key("since"), Yaml::String(since.clone()));
-                    if let Some(s) = &successor {
-                        r.insert(key("use"), Yaml::String(s.clone()));
-                    }
-                    if let Some(w) = &reason {
-                        r.insert(key("reason"), Yaml::String(w.clone()));
-                    }
-                    m.insert(key("retired"), Yaml::Mapping(r));
+            let retired: Option<Yaml> = (!since.is_empty()).then(|| {
+                let mut r = Mapping::new();
+                r.insert(key("since"), Yaml::String(since.clone()));
+                if let Some(s) = &successor {
+                    r.insert(key("use"), Yaml::String(s.clone()));
                 }
-                Ok(())
-            })?;
+                if let Some(w) = &reason {
+                    r.insert(key("reason"), Yaml::String(w.clone()));
+                }
+                Yaml::Mapping(r)
+            });
+            // one line where it can be (every other line of the file as written), else the item
+            let out = match set_item_key(&text, &target, "retired", retired.as_ref()) {
+                Some(out) => out,
+                None => edit_target(&text, &file, &target, &mut |m| {
+                    match &retired {
+                        Some(r) => {
+                            m.insert(key("retired"), r.clone());
+                        }
+                        None => {
+                            m.remove(key("retired"));
+                        }
+                    }
+                    Ok(())
+                })?,
+            };
             let (k, n, item) = match &target {
                 Target::Metric(n, _) => ("metric", format!("metric {}", n), n.clone()),
                 Target::Word(n) => ("term", format!("word {}", n), n.clone()),
