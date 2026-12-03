@@ -11,7 +11,10 @@ and what will be promised from 1.0.
   in `stability/format-4.txt`, generated from the code: every key, every
   closed set of words the code checks a value against, every kind of file,
   and the rule functions and shorthands. A test fails if the code and the
-  list differ, and CI fails if a released list is edited or removed. Three
+  list differ, and CI fails if a frozen list is edited or removed: it is
+  compared with its first frozen copy, a commit on `main` the guard names,
+  and with the last release's, and a release tag on a commit `main` doesn't
+  have fails the guard instead of being trusted. Three
   values are read as written rather than against a list, and no 0.x release
   changes how any of them is read: a field's `type` (with aliases such as
   `int`), a link's `cardinality`, and a source's `kind`. The kinds of source
@@ -41,7 +44,9 @@ and what will be promised from 1.0.
   each time it runs. Every announced change is listed in
   `stability/verdict-changes.toml`, and the checks pinned in
   `tests/fixtures/verdicts/` keep their checks and give the same answers in
-  every release unless a change there names them.
+  every release unless a change there names them. Each pin file keeps a hash
+  of its space's files and of the bases it uses, so a space under a pin
+  can't change without the pin file changing too.
 - **Guardrail ids never change.** Names can.
 - **A pack is part of the release that ships it.** A space that says
   `uses: [{ pack: stripe }]` reads the pack inside whichever Lorefile opens
