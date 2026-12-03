@@ -1,0 +1,272 @@
+//! `lorefile migrate` on disk (format 5 spec, build step 2): the same table as the in-memory read,
+//! applied to text so comments and layout stay; a dry run that writes nothing; one commit; grades
+//! kept; refused when the result would not compile or proposals wait; a backup folder for a space
+//! with no history; bases first on a folder of spaces; going down a format is a report only.
+//! Every space here is made up.
+
+use serde_json::Value as Json;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Dir(PathBuf);
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!("lorefile-mig-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+    fn write(&self, rel: &str, text: &str) {
+        let p = self.0.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    fn read(&self, rel: &str) -> String {
+        fs::read_to_string(self.0.join(rel)).unwrap_or_default()
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for e in fs::read_dir(src).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &dst.join(&name));
+        } else {
+            fs::copy(e.path(), dst.join(&name)).unwrap();
+        }
+    }
+}
+
+/// `lorefile migrate …` in `dir`: (exit code, stdout, stderr).
+fn migrate(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).arg("migrate").args(args).args(["--no-examples", "--dir"]).arg(dir).output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+}
+
+fn migrate_json(dir: &Path, args: &[&str]) -> Json {
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).arg("migrate").args(args).args(["--json", "--no-examples", "--dir"]).arg(dir).output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+fn validate(dir: &Path) -> Vec<Json> {
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["validate", "--json", "--no-examples", "--dir"]).arg(dir).output().unwrap();
+    let j: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+    j["diagnostics"].as_array().cloned().unwrap_or_default()
+}
+
+fn count(ds: &[Json], code: &str) -> usize {
+    ds.iter().filter(|d| d["code"] == code).count()
+}
+
+fn errors(ds: &[Json]) -> Vec<String> {
+    ds.iter().filter(|d| d["level"] == "error").map(|d| format!("{} {}", d["code"].as_str().unwrap_or(""), d["message"].as_str().unwrap_or(""))).collect()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn has_git() -> bool {
+    Command::new("git").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// Every file's text under a folder, by path: what "nothing written" compares.
+fn snapshot(dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    fn walk(base: &Path, d: &Path, out: &mut Vec<(String, String)>) {
+        for e in fs::read_dir(d).unwrap().flatten() {
+            if e.path().is_dir() {
+                walk(base, &e.path(), out);
+            } else {
+                out.push((e.path().strip_prefix(base).unwrap().to_string_lossy().to_string(), fs::read_to_string(e.path()).unwrap_or_default()));
+            }
+        }
+    }
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// Every shipped space and fixture, as a copy.
+fn shipped() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = ["tests/fixtures/format2", "tests/fixtures/format3", "tests/fixtures/format4-everything"].iter().map(|d| root().join(d)).collect();
+    for group in ["examples", "packs"] {
+        for e in fs::read_dir(root().join(group)).unwrap().flatten() {
+            if e.path().join("ontology.yaml").exists() {
+                out.push(e.path());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_shipped_space_moves_as_text_and_compiles() {
+    for src in shipped() {
+        let d = Dir::new("shipped");
+        copy_dir(&src, &d.0);
+        let before = validate(&d.0);
+        let plan = migrate_json(&d.0, &["--dry-run"]);
+        let files = plan["files"].as_array().cloned().unwrap_or_default();
+        let rewritten: Vec<&Json> = files.iter().filter(|f| f["rewritten"] == true).collect();
+        assert!(rewritten.is_empty(), "{}: every line moves as text (the text result, parsed, equals the in-memory one): {:?}", src.display(), rewritten);
+        if src.ends_with("format4-everything") {
+            // it keeps a key a param doesn't read on purpose (W165 in format 4), which format 5
+            // refuses: the move is refused, naming it, and nothing is written
+            assert!(plan["new_errors"].to_string().contains("unknown field `unit`"), "{}", plan);
+            let before = snapshot(&d.0);
+            let (code, _, err) = migrate(&d.0, &[]);
+            assert_eq!(code, 1, "{}", err);
+            assert_eq!(snapshot(&d.0), before);
+            continue;
+        }
+        assert!(plan["new_errors"].as_array().map(|a| a.is_empty()).unwrap_or(true), "{}: {}", src.display(), plan);
+        let (code, out, err) = migrate(&d.0, &[]);
+        assert_eq!(code, 0, "{}: {}{}", src.display(), out, err);
+        let after = validate(&d.0);
+        assert!(errors(&after).is_empty(), "{}: {:?}", src.display(), errors(&after));
+        assert_eq!(count(&after, "W157"), 0, "{}", src.display());
+        assert_eq!(count(&after, "W113"), count(&before, "W113"), "{}: grades that matched still match, and one that didn't still says W113", src.display());
+        // the same comment lines, in the same order
+        for (rel, text) in snapshot(&src).into_iter().filter(|(r, _)| r.ends_with(".yaml")) {
+            let now = d.read(&rel);
+            let comments = |t: &str| t.lines().filter(|l| l.trim_start().starts_with('#')).map(|l| l.trim().to_string()).collect::<Vec<_>>();
+            assert_eq!(comments(&now), comments(&text), "{}/{}: comments kept", src.display(), rel);
+        }
+        let (_, again, _) = migrate(&d.0, &[]);
+        assert!(again.contains("Already format 5"), "{}", again);
+    }
+}
+
+#[test]
+fn a_dry_run_writes_nothing() {
+    let d = Dir::new("dry");
+    copy_dir(&root().join("examples/ecommerce"), &d.0);
+    let before = snapshot(&d.0);
+    let (code, out, _) = migrate(&d.0, &["--dry-run"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("format 1 -> 5  (dry run, nothing written)"), "{}", out);
+    assert!(out.contains("Approvals") && out.contains("-> approvals:") && out.contains("W160"), "{}", out);
+    assert!(out.contains("The result compiles: 0 errors"), "{}", out);
+    assert!(out.contains("Lorefile 0.3.x will not read this space afterwards (E019)."), "{}", out);
+    assert_eq!(snapshot(&d.0), before, "nothing written");
+    let (_, all, _) = migrate(&d.0, &["--dry-run", "--all"]);
+    assert!(!all.contains("use --all") && all.len() > out.len(), "--all lists every file");
+}
+
+#[test]
+fn a_move_is_one_commit_and_undo_brings_format_4_back() {
+    if !has_git() {
+        return;
+    }
+    let d = Dir::new("commit");
+    copy_dir(&root().join("examples/b2b-sales"), &d.0);
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "add", "-A"]);
+    git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "start"]);
+    let before = snapshot(&d.0);
+    let (code, out, err) = migrate(&d.0, &[]);
+    assert_eq!(code, 0, "{}{}", out, err);
+    assert!(out.contains("Committed as"), "{}", out);
+    assert_eq!(git(&d.0, &["log", "--format=%s", "-1"]), "Migrate to format 5");
+    assert_eq!(git(&d.0, &["rev-list", "--count", "HEAD"]), "2", "one commit");
+    assert!(git(&d.0, &["status", "--porcelain"]).is_empty(), "everything it wrote is in the commit");
+    assert!(!d.0.join(".lorefile/migrate-backup").exists(), "a space with history needs no backup");
+    git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "revert", "--no-edit", "HEAD"]);
+    assert_eq!(snapshot(&d.0).into_iter().filter(|(r, _)| !r.starts_with(".git")).collect::<Vec<_>>(), before.into_iter().filter(|(r, _)| !r.starts_with(".git")).collect::<Vec<_>>(), "taking the commit back gives format 4's files");
+}
+
+#[test]
+fn a_space_with_no_history_gets_a_backup() {
+    let d = Dir::new("backup");
+    copy_dir(&root().join("examples/saas-pricing"), &d.0);
+    let before = d.read("ontology.yaml");
+    let (code, out, _) = migrate(&d.0, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(out.contains(".lorefile/migrate-backup/format-1-"), "{}", out);
+    let backups: Vec<PathBuf> = fs::read_dir(d.0.join(".lorefile/migrate-backup")).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read_to_string(backups[0].join("ontology.yaml")).unwrap(), before);
+}
+
+#[test]
+fn a_result_that_would_not_compile_is_refused_with_nothing_written() {
+    // format 4 keeps a key it doesn't read beside `divide_by` (W165); format 5 refuses it
+    let d = Dir::new("refuse");
+    d.write("ontology.yaml", "name: shop\nformat: 4\n");
+    d.write("sources/shop.yaml", "connection: shop\nkind: csv\npath: data\n");
+    d.write("types/order.yaml", "type: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n  amount: { type: number }\nsource:\n  connection: shop\n  table: orders\n  convert: { amount: { divide_by: 100, roundd: 2 } }\n");
+    let before = snapshot(&d.0);
+    let (code, _, err) = migrate(&d.0, &[]);
+    assert_eq!(code, 1);
+    assert!(err.contains("would not compile") && err.contains("roundd"), "{}", err);
+    assert_eq!(snapshot(&d.0), before, "nothing written");
+}
+
+#[test]
+fn waiting_proposals_stop_the_move_unless_left() {
+    let d = Dir::new("waiting");
+    copy_dir(&root().join("examples/saas-pricing"), &d.0);
+    d.write(".lorefile/proposals/p-1.json", r#"{"id":"p-1","file":"glossary.yaml","content":"terms: []\n","created_at":"2026-12-01T10:00:00Z","status":"pending","ok":true}"#);
+    let before = snapshot(&d.0);
+    let (code, _, err) = migrate(&d.0, &[]);
+    assert_eq!(code, 1);
+    assert!(err.contains("1 proposal waits") && err.contains("--leave-waiting"), "{}", err);
+    assert_eq!(snapshot(&d.0), before);
+    let (code, out, err) = migrate(&d.0, &["--leave-waiting"]);
+    assert_eq!(code, 0, "{}{}", out, err);
+    let p = d.read(".lorefile/proposals/p-1.json");
+    assert!(p.contains("written for format 1; propose it again"), "{}", p);
+}
+
+#[test]
+fn a_folder_moves_a_base_before_the_space_built_on_it() {
+    let d = Dir::new("folder");
+    // `zz-base` sorts after `aa-shop`, which uses it
+    d.write("aa-shop/ontology.yaml", "name: aa-shop\nformat: 4\nuses:\n  - { space: zz-base }\n");
+    d.write("aa-shop/types/order.yaml", "type: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n  customer: { type: string }\n");
+    d.write("zz-base/ontology.yaml", "name: zz-base\nformat: 4\n");
+    d.write("zz-base/types/customer.yaml", "type: Customer\ndescription: Someone who buys.\nproperties:\n  customer_id: { type: string, key: true }\n");
+    let (code, out, err) = migrate(&d.0, &[]);
+    assert_eq!(code, 0, "{}{}", out, err);
+    let base = out.find("zz-base").unwrap_or(usize::MAX);
+    let shop = out.find("aa-shop").unwrap_or(0);
+    assert!(base < shop, "the base first: {}", out);
+    assert!(d.read("zz-base/types/customer.yaml").starts_with("entity: Customer"));
+    assert!(d.read("aa-shop/types/order.yaml").starts_with("entity: Order"));
+}
+
+#[test]
+fn going_down_is_a_report_only() {
+    let d = Dir::new("down");
+    d.write("ontology.yaml", "name: shop\nformat: 5\n");
+    d.write("types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n  amount: { type: number }\n");
+    d.write("actions/refund.yaml", "action: refund_order\ndescription: Money back.\ninputs: { order: Order, amount: number }\nmay_be_called_by: [support-agent]\napprovals:\n  - { when: amount < 50, by: nobody }\n  - { when: amount <= 500, by: Store manager }\n  - by: Owner\n");
+    let before = snapshot(&d.0);
+    let (code, out, _) = migrate(&d.0, &["--to", "4", "--dry-run"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(out.contains("Format 4 can't hold what this space uses:") && out.contains("approvals with `when`") && out.contains("actions/refund.yaml"), "{}", out);
+    assert!(out.contains("Lorefile never writes an older format."), "{}", out);
+    let (code, _, err) = migrate(&d.0, &["--to", "4"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("never writes an older format"), "{}", err);
+    assert_eq!(snapshot(&d.0), before, "nothing written either way");
+}
