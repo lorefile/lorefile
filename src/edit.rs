@@ -2388,6 +2388,13 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
     git(&repo, &["rev-parse", "--short", "HEAD"]).map(Some)
 }
 
+/// Commit these files (paths inside the space) as one commit by `via`: what `lorefile migrate`
+/// writes. `Ok(None)` when nothing changed.
+pub fn commit_files(root: &Path, rels: &[String], message: &str, via: &str) -> Result<Option<String>, String> {
+    let files: Vec<PathBuf> = rels.iter().map(|r| root.join(r)).collect();
+    commit_many(root, &files, message, &Note { via, summary: message, ..Default::default() })
+}
+
 /// Start history in a new space: `git init -b main`, Lorefile's identity kept
 /// in the repository, and a first commit "Start the space" by `via`. Skipped,
 /// never failed, when git is missing or the folder already lies inside a
