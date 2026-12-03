@@ -184,6 +184,13 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     // the packs and spaces this one is built on (format 4), and the variants its params rule out
     crate::compose::apply(&mut raw, &root);
     crate::compose::drop_variants(&mut raw);
+    // an older space answers who approves as 0.3.x did: its one approver as written, `Nobody` too
+    // (0.4.0 review, E7)
+    if raw.older_format.is_some() {
+        for a in raw.actions.iter_mut() {
+            a.requires_approval_from = Approval::words_as_written(&a.approvals);
+        }
+    }
     raw.spelled_4.sort();
     raw.spelled_4.dedup();
     if let Some(f) = raw.format.filter(|f| *f > FORMAT) {

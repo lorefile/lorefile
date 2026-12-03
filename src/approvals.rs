@@ -173,11 +173,23 @@ impl Pick {
     /// Why the verdict is unknown, when the pick is: "refund_order's approver could not be worked
     /// out: entry 2 of 3 (`order.total <= 500`) reads `order.total`, which was not given. Fetch it
     /// with your own connector and pass it inline. No later entry is used in its place."
+    #[cfg_attr(not(test), allow(dead_code))] // the check asks `unknown_reason_given`; read by the tests
     pub fn unknown_reason(&self, action: &str) -> Option<String> {
+        self.unknown_reason_given(action, &[])
+    }
+
+    /// `unknown_reason`, knowing which of the action's inputs may be left out (`optional`): when
+    /// every name the `when` wanted is one of them, the reason says so, and says that a guardrail
+    /// reads it as null while an approver's `when` never does (0.4.0 review, N6), so the two lines
+    /// of the answer agree.
+    pub fn unknown_reason_given(&self, action: &str, optional: &[String]) -> Option<String> {
         let Pick::Unknown { entry, of, when, fields } = self else { return None };
         let quoted: Vec<String> = fields.iter().map(|f| format!("`{}`", f)).collect();
+        let left_out = !fields.is_empty() && fields.iter().all(|f| optional.iter().any(|o| o == f));
         let (why, fetch) = match quoted.len() {
             0 => ("could not be evaluated with what was given".to_string(), "Pass the fields it reads inline".to_string()),
+            1 if left_out => (format!("reads {}, an optional input that was not given", quoted[0]), "A guardrail reads a missing optional input as null, but an approver's `when` never does, so a lesser approver is never named: pass it inline".to_string()),
+            _ if left_out => (format!("reads {}, optional inputs that were not given", and_list(&quoted)), "A guardrail reads a missing optional input as null, but an approver's `when` never does, so a lesser approver is never named: pass them inline".to_string()),
             1 => (format!("reads {}, which was not given", quoted[0]), "Fetch it with your own connector and pass it inline".to_string()),
             _ => (format!("reads {}, which were not given", and_list(&quoted)), "Fetch them with your own connector and pass them inline".to_string()),
         };
@@ -219,11 +231,11 @@ pub struct CallerAnswer {
 }
 
 impl CallerAnswer {
-    /// The check's caller line: "support-agent may call this action (as said; no key names this
-    /// caller)", "ChatGPT may not call this action (the connection's own name)".
+    /// The check's caller line: "support-agent may call this action (as said)", "ChatGPT may not
+    /// call this action (the connection's own name)".
     pub fn words(&self) -> String {
         let how = match self.known_by {
-            KnownBy::Said => "as said; no key names this caller",
+            KnownBy::Said => "as said",
             KnownBy::Connection => "the connection's own name",
         };
         format!("{} {} this action ({})", self.name, if self.allowed { "may call" } else { "may not call" }, how)
@@ -386,6 +398,9 @@ pub struct Asker {
 pub struct Gate {
     pub pick: Pick,
     pub caller: CallerCheck,
+    /// The action's inputs that may be left out (`Client?`): what the unknown reason says of one a
+    /// `when` wanted.
+    pub optional: Vec<String>,
 }
 
 impl Gate {
@@ -402,7 +417,7 @@ impl Gate {
         if self.caller.verdict == Verdict::Unknown {
             out.extend(self.caller.reason.clone());
         }
-        out.extend(self.pick.unknown_reason(action));
+        out.extend(self.pick.unknown_reason_given(action, &self.optional));
         out
     }
 }
@@ -442,17 +457,48 @@ where
 }
 
 /// Who approves and who may ask, for one check. `eval` works out a `when` against the inputs (an
-/// approval's, and a `does:` step's). `honour_functions` is true only for a space that is format 5
-/// on disk: there a function's own `may_be_called_by` limits the caller too (spec A5, E4); a format
-/// 4 space read in memory keeps its old verdict.
-pub fn gate<F>(functions: &indexmap::IndexMap<String, FunctionDef>, action: &ActionDef, who: &Asker, honour_functions: bool, mut eval: F) -> Gate
+/// approval's, and a `does:` step's). `format_5_on_disk` is true only for a space that is format 5
+/// on disk: there a function's own `may_be_called_by` limits the caller too (spec A5, E4). A format
+/// 4 space read in memory keeps its old verdict, and its old answer: its one approver is its text as
+/// written, the word `Nobody` too, as 0.3.x answered it (0.4.0 review, E7).
+pub fn gate<F>(functions: &indexmap::IndexMap<String, FunctionDef>, action: &ActionDef, who: &Asker, format_5_on_disk: bool, mut eval: F) -> Gate
 where
     F: FnMut(&str) -> Result<bool, Vec<String>>,
 {
-    let pick = pick(&action.approvals, &mut eval);
-    let picked = if honour_functions { picked_functions(functions, action, &mut eval) } else { Vec::new() };
+    let mut pick = pick(&action.approvals, &mut eval);
+    if !format_5_on_disk {
+        if let Pick::Applies(e) = &mut pick {
+            if e.of == 1 && e.when.is_none() {
+                e.text = Approval::words_as_written(&action.approvals);
+            }
+        }
+    }
+    let picked = if format_5_on_disk { picked_functions(functions, action, &mut eval) } else { Vec::new() };
     let caller = check_caller(action, &picked, who.said.as_deref(), who.connection.as_deref());
-    Gate { pick, caller }
+    let optional = action.inputs.iter().filter(|(_, w)| crate::schema::InputSpec::parse(w).optional).map(|(n, _)| n.clone()).collect();
+    Gate { pick, caller, optional }
+}
+
+/// The check's approver line as the CLI prints it, from the answer's two fields: "approval: Store
+/// manager" for one entry with no `when`; "approval: Store manager (entry 2 of 3: amount <= 500)";
+/// "approval: nobody (none of 3 entries applies)", and "approval: nobody (its one entry does not
+/// apply)" when a list of one entry with a `when` doesn't hold (spec A3: the answer says so; 0.4.0
+/// review, N7). `None` when there is nothing to say: no approvals, or one entry that names no one.
+#[cfg_attr(not(test), allow(dead_code))] // for `main.rs`'s check (the lead wires it); read by the tests
+pub fn approval_line(requires_approval_from: &str, approval: Option<&ApprovalAnswer>) -> Option<String> {
+    let who = if requires_approval_from.is_empty() { NOBODY.to_string() } else { requires_approval_from.to_string() };
+    match approval {
+        Some(a) if a.of > 1 || a.when.is_some() || a.entry.is_none() => {
+            let at = match (a.entry, a.of) {
+                (Some(n), of) => format!("entry {} of {}: {}", n, of, a.when.as_deref().unwrap_or("otherwise")),
+                (None, 1) => "its one entry does not apply".to_string(),
+                (None, of) => format!("none of {} entries applies", of),
+            };
+            Some(format!("approval: {} ({})", who, at))
+        }
+        _ if !requires_approval_from.is_empty() => Some(format!("approval: {}", requires_approval_from)),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -494,13 +540,15 @@ fn when_fields(list: &[Approval]) -> Vec<String> {
 /// (approval by amount)"); nothing when nobody ever approves.
 pub fn summary_words(action: &ActionDef) -> String {
     let list = &action.approvals;
-    if list.iter().all(|a| a.names().is_empty()) {
-        return String::new();
-    }
     if let [one] = list.as_slice() {
         if when_of(one).is_none() {
-            return Approval::words(list);
+            // as the loader worked it out: a format 4 space read in memory says `Nobody` as 0.3.x
+            // did (`Approval::words_as_written`, 0.4.0 review E7)
+            return if action.requires_approval_from.is_empty() { Approval::words(list) } else { action.requires_approval_from.clone() };
         }
+    }
+    if list.iter().all(|a| a.names().is_empty()) {
+        return String::new();
     }
     let mut who: Vec<String> = Vec::new();
     for a in list {
@@ -749,16 +797,25 @@ pub fn w159(action: &ActionDef) -> Vec<(&'static str, String)> {
     out
 }
 
-/// W160: a `by` name that is an address, an agent's name, or reads as a sentence
-/// (`migrate::reads_as_sentence`, the test `migrate` lists it with); a `may_be_called_by` name that
-/// is an address.
+/// A word people write for "no one approves" that is not the kept word, so it reads as someone's
+/// name: `none`, `n/a`, `no one` (and `no-one`, `noone`), in any capitals. W160 says to write
+/// `nobody` (0.4.0 review, E7).
+pub fn no_one_word(name: &str) -> bool {
+    matches!(name.trim().to_ascii_lowercase().as_str(), "none" | "n/a" | "no one" | "no-one" | "noone")
+}
+
+/// W160: a `by` name that is a word for no one other than `nobody`, an address, an agent's name, or
+/// reads as a sentence (`migrate::reads_as_sentence`, the test `migrate` lists it with); a
+/// `may_be_called_by` name that is an address.
 pub fn w160(action: &ActionDef) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     let one = action.approvals.len() == 1;
     for (i, a) in action.approvals.iter().enumerate() {
         let at = if one { format!("`by` on {}", action.name) } else { format!("`by` in entry {} on {}", i + 1, action.name) };
         for n in a.by.all().iter().map(|n| n.trim()).filter(|n| !n.is_empty() && !is_nobody(n)) {
-            if n.contains('@') {
+            if no_one_word(n) {
+                out.push(("W160", format!("{} says `{}`, which reads as someone's name, so the check would name `{}` as the approver. Write `nobody` if no one approves.", at, n, n)));
+            } else if n.contains('@') {
                 out.push(("W160", format!("{} is an address ({}), not a name. Write the person or team who approves, as owners are written (\"Finance team\").", at, n)));
             } else if names_an_agent(n) {
                 out.push(("W160", format!("{} names an agent ({}). An agent never approves: write the person or team who does.", at, n)));
@@ -997,7 +1054,7 @@ mod tests {
         let a = refund("may_be_called_by: [support-agent]\n");
         let c = check_caller(&a, &[], Some("support-agent"), None);
         assert_eq!((c.verdict, c.reason.as_deref()), (Verdict::Pass, None));
-        assert_eq!(c.caller.as_ref().unwrap().words(), "support-agent may call this action (as said; no key names this caller)");
+        assert_eq!(c.caller.as_ref().unwrap().words(), "support-agent may call this action (as said)");
 
         let c = check_caller(&a, &[], Some("marketing-agent"), None);
         assert_eq!(c.verdict, Verdict::Fail);
@@ -1313,5 +1370,80 @@ mod tests {
         assert!(caller_name_ok("ops@shop.example").unwrap_err().contains("is an address"));
         assert!(caller_name_ok("bad<name>").is_err());
         assert!(caller_name_ok(&"a".repeat(61)).is_err());
+    }
+
+    // --- the PR #27 reviews --------------------------------------------------------------------
+
+    #[test]
+    fn e7_a_format_4_space_answers_its_one_approver_as_written_nobody_too() {
+        let a = refund("approvals:\n  - by: Nobody\n");
+        let functions = IndexMap::new();
+        // format 4 read in memory: the text as 0.3.x answered it
+        let g = gate(&functions, &a, &Asker::default(), false, given(json!({"amount": 30})));
+        assert_eq!(g.pick.requires_approval_from(), "Nobody");
+        // format 5 on disk: the kept word, so no one approves
+        let g = gate(&functions, &a, &Asker::default(), true, given(json!({"amount": 30})));
+        assert_eq!(g.pick.requires_approval_from(), "");
+        assert_eq!(g.pick.answer().unwrap().by, Vec::<String>::new());
+        // a list that picks by its inputs answers the same either way
+        let tiers = refund("approvals:\n  - when: amount < 50\n    by: nobody\n  - by: Owner\n");
+        assert_eq!(gate(&functions, &tiers, &Asker::default(), false, given(json!({"amount": 30}))).pick.requires_approval_from(), "");
+        // summary: as the loader worked it out
+        let mut four = refund("approvals:\n  - by: Nobody\n");
+        four.requires_approval_from = Approval::words_as_written(&four.approvals);
+        assert_eq!(summary_words(&four), "Nobody");
+        assert_eq!(summary_words(&refund("approvals:\n  - by: Nobody\n")), "");
+    }
+
+    #[test]
+    fn e7_none_n_a_and_no_one_are_w160_and_say_write_nobody() {
+        for word in ["none", "None", "N/A", "n/a", "no one", "No-one", "noone"] {
+            assert!(no_one_word(word), "{}", word);
+            let a = refund(&format!("approvals:\n  - by: \"{}\"\n", word));
+            let w = w160(&a);
+            assert_eq!(w, vec![("W160", format!("`by` on refund_order says `{}`, which reads as someone's name, so the check would name `{}` as the approver. Write `nobody` if no one approves.", word, word))], "{}", word);
+        }
+        for word in ["nobody", "Nobody", "Nobody.", "Noel", "nonesuch"] {
+            assert!(!no_one_word(word), "{}", word);
+        }
+        assert!(w160(&refund("approvals:\n  - by: nobody\n")).is_empty());
+    }
+
+    #[test]
+    fn n6_an_optional_input_a_when_reads_is_said_to_be_optional() {
+        let a = action("action: goodwill\ninputs:\n  amount: number\n  reason: string?\napprovals:\n  - when: 'reason == \"goodwill\"'\n    by: nobody\n  - by: Owner\n");
+        let g = gate(&IndexMap::new(), &a, &Asker::default(), true, given(json!({"amount": 5})));
+        assert_eq!(g.optional, vec!["reason".to_string()]);
+        assert_eq!(
+            g.unknowns("goodwill"),
+            vec!["goodwill's approver could not be worked out: entry 1 of 2 (`reason == \"goodwill\"`) reads `reason`, an optional input that was not given. A guardrail reads a missing optional input as null, but an approver's `when` never does, so a lesser approver is never named: pass it inline. No later entry is used in its place.".to_string()]
+        );
+        // a field of a row that was given, as before
+        let p = pick(&list("- when: order.total <= 500\n  by: Store manager\n- by: Owner\n"), given(json!({"order": {"id": 1}})));
+        assert!(p.unknown_reason_given("refund_order", &["reason".to_string()]).unwrap().contains("which was not given. Fetch it with your own connector"));
+    }
+
+    #[test]
+    fn n7_the_approval_line_says_when_no_entry_applies() {
+        let line = |r: &str, a: Option<ApprovalAnswer>| approval_line(r, a.as_ref());
+        assert_eq!(line("", Some(ApprovalAnswer { by: vec![], entry: None, of: 1, when: None })).as_deref(), Some("approval: nobody (its one entry does not apply)"));
+        assert_eq!(line("", Some(ApprovalAnswer { by: vec![], entry: None, of: 3, when: None })).as_deref(), Some("approval: nobody (none of 3 entries applies)"));
+        assert_eq!(line("Store manager", Some(ApprovalAnswer { by: vec!["Store manager".into()], entry: Some(2), of: 3, when: Some("amount <= 500".into()) })).as_deref(), Some("approval: Store manager (entry 2 of 3: amount <= 500)"));
+        assert_eq!(line("Owner", Some(ApprovalAnswer { by: vec!["Owner".into()], entry: Some(3), of: 3, when: None })).as_deref(), Some("approval: Owner (entry 3 of 3: otherwise)"));
+        assert_eq!(line("Store manager", Some(ApprovalAnswer { by: vec!["Store manager".into()], entry: Some(1), of: 1, when: None })).as_deref(), Some("approval: Store manager"));
+        assert_eq!(line("Nobody", Some(ApprovalAnswer { by: vec![], entry: Some(1), of: 1, when: None })).as_deref(), Some("approval: Nobody"));
+        assert_eq!(line("", Some(ApprovalAnswer { by: vec![], entry: Some(1), of: 1, when: None })), None);
+        assert_eq!(line("", None), None);
+        // the action the engineer found printing nothing: one entry with a `when` that doesn't hold
+        let p = pick(&list("- when: amount > 10\n  by: Owner\n"), given(json!({"amount": 5})));
+        assert_eq!(approval_line(&p.requires_approval_from(), p.answer().as_ref()).as_deref(), Some("approval: nobody (its one entry does not apply)"));
+    }
+
+    #[test]
+    fn n8_the_caller_line_says_as_said_and_nothing_about_keys() {
+        let c = CallerAnswer { name: "support-agent".into(), known_by: KnownBy::Said, allowed: true };
+        assert_eq!(c.words(), "support-agent may call this action (as said)");
+        let c = CallerAnswer { name: "ChatGPT".into(), known_by: KnownBy::Connection, allowed: false };
+        assert_eq!(c.words(), "ChatGPT may not call this action (the connection's own name)");
     }
 }
