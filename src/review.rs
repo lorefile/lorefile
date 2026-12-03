@@ -1223,8 +1223,9 @@ fn by_person(op: &Json, by: &str, at: &str, run_day: &str) -> Json {
 
 /// The review screen's run block: the run, who it was for, and each claim with its cited steps
 /// (the step text lives only in the proposal's record), whether the user said yes in the chat, and
-/// the reviewer's note; `leave_out` when claims can still be left out before Accept.
-pub fn run_json(run: &crate::proposals::RunRecord, open: bool) -> Json {
+/// the reviewer's note; `leave_out` when claims can still be left out before Accept. `known`: the
+/// claims already in the space (`run_known`), each with what of its wording differs.
+pub fn run_json(run: &crate::proposals::RunRecord, open: bool, known: &[(usize, Option<String>)]) -> Json {
     let claims: Vec<Json> = run
         .claims
         .iter()
@@ -1236,6 +1237,11 @@ pub fn run_json(run: &crate::proposals::RunRecord, open: bool) -> Json {
             });
             if let Some(n) = &c.note {
                 cj["note"] = json!(n);
+            }
+            // another run's Accept put it in the space since (polish after the 0.3.6 re-check): never a copy
+            if let Some((_, note)) = known.iter().find(|(n, _)| *n == c.n) {
+                let said = if open { "This is already in the space now, so Accept leaves it out." } else { "This was already in the space when it was accepted, so it was not saved again." };
+                cj["known"] = json!(match note { Some(w) => format!("{} {}", said, w), None => said.to_string() });
             }
             // the agent's word, said as the agent's (0.3.6 review, S5): Lorefile can't know what was said in a chat
             if c.confirmed {
@@ -1253,33 +1259,62 @@ pub fn run_json(run: &crate::proposals::RunRecord, open: bool) -> Json {
     })
 }
 
+/// A run's claims already true of today's space, each with what of its wording differs: another
+/// run's Accept put them there since this one was proposed (polish after the 0.3.6 re-check). The
+/// screen marks them and Accept leaves them out, so two runs with the same guardrail add it once.
+pub fn run_known(ont: &Ontology, run: &crate::proposals::RunRecord) -> Vec<(usize, Option<String>)> {
+    run.claims.iter().filter_map(|c| crate::run::already_known(ont, &c.op).map(|k| (c.n, k.note))).collect()
+}
+
+/// Why a run with every claim already in the space can't be accepted.
+fn all_known_words(run: &crate::proposals::RunRecord) -> String {
+    format!("Everything this run teaches is already in the space (another run's Accept put it there), so there is nothing left to accept: set it aside. Claim{} {}.", if run.claims.len() == 1 { "" } else { "s" }, run.claims.iter().map(|c| format!("{}: {}", c.n, c.saves)).collect::<Vec<_>>().join("; "))
+}
+
+/// What Accept writes for a run: the files, a line per file, and the claims left out because they
+/// are already in the space.
+pub struct Kept {
+    pub files: Vec<(String, String)>,
+    pub summaries: HashMap<String, String>,
+    pub known: Vec<usize>,
+}
+
 /// A run's proposal with some claims left out (0.3.6, #11, "Leave out"): the kept claims' ops planned
-/// again on today's files, in their order. A kept claim that needs a left-out one (a guardrail on an
-/// action the left-out claim adds) is refused in words, naming both, and nothing is written.
-pub fn kept_files(ont: &Ontology, p: &Proposal, left_out: &[usize], accepted_by: Option<&str>) -> Result<Vec<(String, String)>, String> {
+/// again on today's files, in their order, without the ones already in the space (`run_known`). A
+/// kept claim that needs a left-out one (a guardrail on an action the left-out claim adds) is
+/// refused in words, naming both, and nothing is written.
+pub fn kept_files(ont: &Ontology, p: &Proposal, left_out: &[usize], accepted_by: Option<&str>) -> Result<Kept, String> {
     let Some(run) = &p.run else {
         return Err(format!("{} is not a run's proposal, so no claim can be left out of it: accept it or set it aside", p.id));
     };
     if let Some(n) = left_out.iter().find(|n| !run.claims.iter().any(|c| c.n == **n)) {
         return Err(format!("{} has no claim {}", p.id, n));
     }
-    let kept: Vec<&crate::proposals::RunClaim> = run.claims.iter().filter(|c| !left_out.contains(&c.n)).collect();
-    if kept.is_empty() {
+    if run.claims.iter().all(|c| left_out.contains(&c.n)) {
         return Err("Every claim is left out, so nothing would be saved: set the proposal aside instead".into());
+    }
+    let known: Vec<usize> = run_known(ont, run).into_iter().map(|(n, _)| n).collect();
+    let skip = |n: usize| left_out.contains(&n) || known.contains(&n);
+    let kept: Vec<&crate::proposals::RunClaim> = run.claims.iter().filter(|c| !skip(c.n)).collect();
+    if kept.is_empty() {
+        return Err(if left_out.is_empty() { all_known_words(run) } else { "What is kept is already in the space (another run's Accept put it there), so nothing would be saved: keep another claim, or set the proposal aside".into() });
     }
     // the decision names the person who accepts it; what the agent reported stays in its statement
     // (0.3.6 review, S5): the run was for someone, by the agent's word, and a person here decided
-    // `at` is the day of Accept, the day the person decided; the run's own day stays in the statement
-    // (0.3.6 re-check, R2)
-    let today = crate::rules::clock_now().with_timezone(&chrono::Local).date_naive().to_string();
+    // `at` is the day of Accept, the day the person decided, as the UTC day every date Lorefile writes
+    // itself is (polish after the 0.3.6 re-check); the run's own day stays in the statement (re-check, R2)
+    let today = crate::trust::today();
     let signed = |op: &Json| -> Json { accepted_by.map(|by| by_person(op, by, &today, &run.at)).unwrap_or_else(|| op.clone()) };
     let ops: Vec<Json> = kept.iter().map(|c| signed(&c.op)).collect();
     match patch::plan_many(ont, &ops) {
-        Ok(plan) => Ok(plan.files),
+        Ok(plan) => {
+            let summaries = plan.files.iter().map(|(f, _)| (f.clone(), plan.summary_for(f))).collect();
+            Ok(Kept { files: plan.files, summaries, known })
+        }
         Err(e) => {
             // which left-out claim would make it plan again: that is the one a kept claim needs
             for out in run.claims.iter().filter(|c| left_out.contains(&c.n)) {
-                let with: Vec<Json> = run.claims.iter().filter(|c| !left_out.contains(&c.n) || c.n == out.n).map(|c| signed(&c.op)).collect();
+                let with: Vec<Json> = run.claims.iter().filter(|c| !skip(c.n) || c.n == out.n).map(|c| signed(&c.op)).collect();
                 if patch::plan_many(ont, &with).is_ok() {
                     let needs = kept.iter().map(|c| c.n.to_string()).collect::<Vec<_>>().join(", ");
                     return Err(format!("A kept claim ({}) needs claim {} ({}), which is left out. Keep claim {} too, or leave out what needs it.", needs, out.n, out.saves, out.n));
@@ -1364,6 +1399,24 @@ pub fn prepare(ont: &Ontology, p: &Proposal) -> Prepared {
     }
     let changed: Vec<String> = parts.iter().filter(|(f, _, before)| today(f) != *before).map(|(f, _, _)| f.clone()).collect();
     let own: HashMap<String, String> = if p.files.is_empty() { [(p.file.clone(), p.summary.clone())].into_iter().collect() } else { p.files.iter().map(|f| (f.file.clone(), f.summary.clone())).collect() };
+    // a run's claim another run's Accept put in the space since (polish after the 0.3.6 re-check): planned
+    // without it, so the screen shows no copy and Accept writes none; nothing left to add is refused
+    if let Some(run) = p.run.as_ref().filter(|_| p.status == "pending") {
+        let known = run_known(ont, run);
+        if !known.is_empty() {
+            let ops: Vec<Json> = run.claims.iter().filter(|c| !known.iter().any(|(n, _)| *n == c.n)).map(|c| c.op.clone()).collect();
+            if ops.is_empty() {
+                return Prepared::Stale { why: all_known_words(run) };
+            }
+            return match patch::plan_many(ont, &ops) {
+                Ok(plan) => {
+                    let summaries = plan.files.iter().map(|(f, _)| (f.clone(), plan.summary_for(f))).collect();
+                    Prepared::Replayed { files: plan.files, summaries, changed }
+                }
+                Err(e) => Prepared::Stale { why: format!("The space changed since this was proposed, and what is left of it no longer applies to today's files: {}", e) },
+            };
+        }
+    }
     if changed.is_empty() {
         return Prepared::Fresh { files: parts.into_iter().map(|(f, t, _)| (f, t)).collect(), summaries: own };
     }
@@ -1424,6 +1477,13 @@ const KIND_NOUN: [(&str, &str); 9] = [("area", "the area"), ("entity", "the enti
 
 /// The whole answer of `GET /api/proposals/<id>/review`.
 pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
+    review_leaving(ont, report, p, ctx, &[])
+}
+
+/// The review answer with some of a run's claims left out (`?leave_out=2`): its list of changes,
+/// counts, questions and files are what Accept would write (polish after the 0.3.6 review); what
+/// the person saw (`fingerprint`) stays the whole proposal's, as Accept checks it.
+pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, leave_out: &[usize]) -> Json {
     let who = agent_name(&p.via);
     let mut j = json!({
         "id": p.id, "status": p.status, "space": ctx.space,
@@ -1439,19 +1499,36 @@ pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json 
     }
     // a run's proposal (0.3.6, #11): each claim beside the step that showed it; "Leave out" takes one out
     if let Some(run) = &p.run {
-        j["run"] = run_json(run, p.status == "pending" && ctx.editable);
+        let known: Vec<(usize, Option<String>)> = if p.status == "pending" { run_known(ont, run) } else { run.known.iter().map(|n| (*n, None)).collect() };
+        j["run"] = run_json(run, p.status == "pending" && ctx.editable, &known);
     }
     let mut notes: Vec<Json> = Vec::new();
     let mut can_accept = ctx.editable && p.status == "pending" && p.ok;
     let mut why_not: Option<String> = if !ctx.editable { Some(READ_ONLY.into()) } else { None };
     let changes: Vec<Json>;
     let after_files: Vec<(String, String)>;
+    // what the person saw: the whole proposal's files, whatever is left out of the list
+    let mut seen_files: Vec<(String, String)> = Vec::new();
     let summaries: HashMap<String, String>;
     let after_pair: Option<(Ontology, Report)>;
     if p.status == "pending" {
         let prepared = prepare(ont, p);
         match &prepared {
-            Prepared::Fresh { files, summaries: s } | Prepared::Replayed { files, summaries: s, .. } => {
+            Prepared::Fresh { files: whole, summaries: whole_s } | Prepared::Replayed { files: whole, summaries: whole_s, .. } => {
+                seen_files = whole.clone();
+                // Leave out: the list is what Accept would write, the kept claims planned again
+                let (files, s) = match (&p.run, leave_out.is_empty()) {
+                    (Some(_), false) => match kept_files(ont, p, leave_out, None) {
+                        Ok(k) => (k.files, k.summaries),
+                        Err(e) => {
+                            can_accept = false;
+                            why_not = why_not.or(Some(e));
+                            (whole.clone(), whole_s.clone())
+                        }
+                    },
+                    _ => (whole.clone(), whole_s.clone()),
+                };
+                let (files, s) = (&files, &s);
                 let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
                 match overlay(&ont.root, &ov) {
                     Some((a, r)) => {
@@ -1467,20 +1544,24 @@ pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json 
                 }
                 after_files = files.clone();
                 summaries = s.clone();
-                if let Prepared::Replayed { changed, .. } = &prepared {
-                    // what moved on since, and whether the replay gives what the agent meant
-                    let since = own_texts(ont, p).map(|(then, _)| compare(&then, ont)).unwrap_or_default();
-                    let said: Vec<String> = since.iter().map(|c| format!("{} {}", match c["op"].as_str().unwrap_or("") { "add" => "added", "remove" => "removed", "rename" => "renamed", _ => "changed" }, c["name"].as_str().unwrap_or(""))).collect();
-                    let original = own_texts(ont, p).map(|(b, a)| compare(&b, &a)).unwrap_or_default();
-                    let same_result = original == changes;
-                    let by = last_who(&ont.root, changed);
-                    notes.push(json!({ "kind": "replayed", "text": format!(
-                        "The space changed since {} proposed this: {} changed{}{}. {}",
-                        who, changed.join(" and "),
-                        if said.is_empty() { String::new() } else { format!(" ({})", said.join(", ")) },
-                        by.map(|b| format!(", by {}", b)).unwrap_or_default(),
-                        if same_result { "Nothing in this proposal touches that, so here it is applied to today's files: same result." } else { "Here it is applied to today's files; what it adds now is shown below, and it differs from what was first proposed." }
-                    ) }));
+                // what moved on since, and whether the replay gives what the agent meant (a run's claim
+                // already in the space may replay it with no file of its own changed: no note then)
+                match &prepared {
+                    Prepared::Replayed { changed, .. } if !changed.is_empty() => {
+                        let since = own_texts(ont, p).map(|(then, _)| compare(&then, ont)).unwrap_or_default();
+                        let said: Vec<String> = since.iter().map(|c| format!("{} {}", match c["op"].as_str().unwrap_or("") { "add" => "added", "remove" => "removed", "rename" => "renamed", _ => "changed" }, c["name"].as_str().unwrap_or(""))).collect();
+                        let original = own_texts(ont, p).map(|(b, a)| compare(&b, &a)).unwrap_or_default();
+                        let same_result = original == changes;
+                        let by = last_who(&ont.root, changed);
+                        notes.push(json!({ "kind": "replayed", "text": format!(
+                            "The space changed since {} proposed this: {} changed{}{}. {}",
+                            who, changed.join(" and "),
+                            if said.is_empty() { String::new() } else { format!(" ({})", said.join(", ")) },
+                            by.map(|b| format!(", by {}", b)).unwrap_or_default(),
+                            if same_result { "Nothing in this proposal touches that, so here it is applied to today's files: same result." } else { "Here it is applied to today's files; what it adds now is shown below, and it differs from what was first proposed." }
+                        ) }));
+                    }
+                    _ => {}
                 }
             }
             Prepared::Stale { why, .. } => {
@@ -1490,8 +1571,14 @@ pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json 
                 summaries = HashMap::new();
                 after_pair = None;
                 can_accept = false;
-                notes.push(json!({ "kind": "stale", "text": why, "copy": format!("The Lorefile files changed since your proposal {}; propose it again from the current files.", p.id) }));
-                why_not = why_not.or(Some("This can't be accepted as it is.".into()));
+                // a run whose every claim is in the space already: nothing to propose again, only to set aside
+                if p.run.as_ref().is_some_and(|r| run_known(ont, r).len() == r.claims.len()) {
+                    notes.push(json!({ "kind": "known", "text": why }));
+                    why_not = why_not.or(Some(why.clone()));
+                } else {
+                    notes.push(json!({ "kind": "stale", "text": why, "copy": format!("The Lorefile files changed since your proposal {}; propose it again from the current files.", p.id) }));
+                    why_not = why_not.or(Some("This can't be accepted as it is.".into()));
+                }
             }
         }
     } else {
@@ -1501,6 +1588,12 @@ pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json 
         summaries = if p.files.is_empty() { [(p.file.clone(), p.summary.clone())].into_iter().collect() } else { p.files.iter().map(|f| (f.file.clone(), f.summary.clone())).collect() };
         after_pair = None;
         can_accept = false;
+        // a run accepted without some of its claims: the list is the proposal as sent, so say what wasn't written
+        if let Some(run) = p.run.as_ref().filter(|r| p.status == "accepted" && !(r.left_out.is_empty() && r.known.is_empty())) {
+            let mut not: Vec<usize> = run.left_out.iter().chain(run.known.iter()).copied().collect();
+            not.sort_unstable();
+            notes.push(json!({ "kind": "left_out", "text": format!("The changes below are the whole proposal as the agent sent it. Claim{} {} {} not written: see each claim above, and History for what was.", if not.len() == 1 { "" } else { "s" }, not.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "), if not.len() == 1 { "was" } else { "were" }) }));
+        }
     }
     j["headline"] = json!(headline(p, &changes));
     j["counts"] = counts(&changes);
@@ -1630,8 +1723,8 @@ pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json 
         files_out.push(json!({ "file": f, "summaries": summaries.get(f).map(|s| s.split("; ").map(|x| x.to_string()).collect::<Vec<_>>()).unwrap_or_default(), "before": crate::sources::mask_text(&base), "after": crate::sources::mask_text(t), "comments_lost": lost }));
     }
     j["files"] = json!(files_out);
-    if p.status == "pending" && !after_files.is_empty() {
-        j["fingerprint"] = json!(if p.run.is_some() { run_fingerprint(&ont.root, &after_files) } else { fingerprint(&after_files) });
+    if p.status == "pending" && !seen_files.is_empty() {
+        j["fingerprint"] = json!(if p.run.is_some() { run_fingerprint(&ont.root, &seen_files) } else { fingerprint(&seen_files) });
     }
     // replaced: what this one does differently from the version it replaced (while it waits: after, today's files say it)
     if let Some(old) = ctx.all.iter().find(|o| o.replaced_by.as_deref() == Some(p.id.as_str())).filter(|_| p.status == "pending") {

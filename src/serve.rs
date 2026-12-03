@@ -165,6 +165,9 @@ fn one_token(root: &Path, flag: Option<String>, env: &str, flag_name: &str, key:
     Ok(None)
 }
 
+/// The shortest agent token `serve` takes; a login token this short only gets a warning.
+const MIN_AGENT_TOKEN: usize = 16;
+
 /// The two tokens (0.3.6): the login token (`--token`, `LOREFILE_TOKEN`, `auth.toml`'s `token`) and
 /// the agent token (`--agent-token`, `LOREFILE_AGENT_TOKEN`, `auth.toml`'s `agent_token`), each made
 /// and saved there when there is none yet. The two must differ. `--no-auth` turns the login off.
@@ -175,6 +178,18 @@ pub fn resolve_login(root: &Path, flag: Option<String>, agent_flag: Option<Strin
     let login = one_token(root, flag, TOKEN_ENV, "--token", "token")?;
     let agent = one_token(root, agent_flag, AGENT_TOKEN_ENV, "--agent-token", "agent_token")?;
     let path = auth_file(root);
+    // an agent token is new in 0.3.6, so no setup has a short one: refused, never repeated (polish after
+    // the 0.3.6 re-check). A short login token only warns at start: setups made before may use one
+    if let Some((t, from)) = &agent {
+        if t.chars().count() < MIN_AGENT_TOKEN {
+            let what = match from {
+                TokenFrom::Flag => "--agent-token".to_string(),
+                TokenFrom::Env => AGENT_TOKEN_ENV.to_string(),
+                _ => format!("agent_token in {}", path.display()),
+            };
+            anyhow::bail!("{}: the agent token is {} characters, and it must be at least {} so nobody can guess it (`openssl rand -base64 32` makes a good one)", what, t.chars().count(), MIN_AGENT_TOKEN);
+        }
+    }
     let (token, from, made_login) = match login {
         Some((t, f)) => (t, f, false),
         None => (new_token()?, TokenFrom::New(path.clone()), true),
@@ -208,8 +223,33 @@ pub fn resolve_login(root: &Path, flag: Option<String>, agent_flag: Option<Strin
 
 /// The page's cookie value: a key derived from the login token (HMAC), never the token itself and
 /// never the agent token, so neither works as the cookie and the cookie works as no bearer (0.3.6).
-pub(crate) fn page_cookie(login: &str) -> String {
-    base64url(&crate::oauth::hmac(login.as_bytes(), b"lorefile page sign-in, version 1"))
+/// `sign_out` is what the last Sign out changed it to (`.lorefile/sign-out`, empty before the first),
+/// so a copy of a cookie from before a Sign out stops working (polish after the 0.3.6 re-check).
+pub(crate) fn page_cookie(login: &str, sign_out: &str) -> String {
+    let mut msg = b"lorefile page sign-in, version 1".to_vec();
+    if !sign_out.is_empty() {
+        msg.push(b'\n');
+        msg.extend_from_slice(sign_out.as_bytes());
+    }
+    base64url(&crate::oauth::hmac(login.as_bytes(), &msg))
+}
+
+/// `<root>/.lorefile/sign-out`: the random value the last Sign out keyed the page's cookie with.
+/// Not a secret (the cookie needs the login token too); kept so a restart keeps the new cookie.
+fn sign_out_file(root: &Path) -> PathBuf {
+    root.join(".lorefile").join("sign-out")
+}
+
+/// The value the last Sign out saved, or empty: its last line that isn't a comment, if it is a
+/// value a token could be.
+fn read_sign_out(root: &Path) -> String {
+    std::fs::read_to_string(sign_out_file(root)).ok().and_then(|t| t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).next_back().map(str::to_string)).filter(|v| token_ok(v).is_ok()).unwrap_or_default()
+}
+
+/// Sign out: a new value for the page's cookie, saved for the next start.
+fn write_sign_out(root: &Path, value: &str) -> std::io::Result<()> {
+    let dir = crate::spaces::lorefile_dir(root);
+    std::fs::write(dir.join("sign-out"), format!("# Lorefile: what the last Sign out changed the page's cookie to. Not a token; delete this file and\n# cookies from before the first Sign out work again.\n{}\n", value))
 }
 
 /// `--allow-host`'s value as a `Host` is compared: the name alone, lower case (`Lore.Example:8080`
@@ -279,8 +319,8 @@ fn signed_in(req: &Request, ctx: &Ctx, cookie_ok: bool) -> bool {
 
 /// Whether a browser signed in on the page: its cookie holds the value derived from the login token.
 fn page_signed_in(req: &Request, ctx: &Ctx) -> bool {
-    let Some(want) = &ctx.page_key else { return ctx.token.is_none() };
-    cookie_values(req, &ctx.cookie).iter().any(|t| same_token(t, want))
+    let Some(want) = ctx.page_key() else { return ctx.token.is_none() };
+    cookie_values(req, &ctx.cookie).iter().any(|t| same_token(t, &want))
 }
 
 /// The address a request came from, for the OAuth registration limit. A tunnel agent or
@@ -1175,6 +1215,12 @@ fn decide(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, path: &str, 
     }
     let by = page_by(body);
     let name = edit::sentence(&crate::trust::who_said(&by));
+    // a decision names the person who makes it (polish after the 0.3.6 re-check): the page's typed name
+    // gets the check `learn_run` gives whose run it was, so "Claude", "admin" or "the user" decides nothing
+    let typed = crate::trust::who_said(&by);
+    if typed != "a person" && crate::run::person_ok(&typed).is_err() {
+        return json_response_private(400, &json!({ "error": format!("\"{}\" reads as an agent's name or a stand-in, and a decision on the page names the person who makes it. Type your own name in Your name and try again; nothing was decided.", typed), "name_needed": true }));
+    }
     let id = str_field(body, "id").to_string();
     // 1. one decision at a time per space, across processes; held until the log line is written
     let _lock = match edit::SpaceLock::take(&st.dir, edit::DECIDE_LOCK) {
@@ -1337,10 +1383,15 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
             _ => {}
         }
     }
-    // 3. fresh, or changed since: replayed on today's files, or refused in words
+    // 3. fresh, or changed since: replayed on today's files, or refused in words. A run's claim another
+    // run's Accept put in the space since is left out, never written twice (polish after the 0.3.6 re-check)
+    let mut known: Vec<usize> = Vec::new();
     let files = if replanned {
         match review::kept_files(&st.ont, p, &left_out, signer) {
-            Ok(files) => files,
+            Ok(k) => {
+                known = k.known;
+                k.files
+            }
             Err(e) => return json_response_private(409, &json!({ "error": e })),
         }
     } else { match review::prepare(&st.ont, p) {
@@ -1459,12 +1510,19 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
             None
         };
         let _ = proposals::mark_accepted(&st.dir, &p.id, by, fix_words.clone(), snapshot, out.commit.clone(), errors_before);
-        // which of a run's claims stayed out, so the record says "1 of 2" after Accept too
-        if let (Some(run), false) = (&p.run, left_out.is_empty()) {
+        // which of a run's claims stayed out, so the record says "1 of 2" after Accept too, and which
+        // were already in the space
+        if let (Some(run), false) = (&p.run, left_out.is_empty() && known.is_empty()) {
             let mut run = run.clone();
             run.left_out = left_out.clone();
+            run.known = known.clone();
             let _ = proposals::set_run(&st.dir, &p.id, &run);
-            j["left_out"] = json!(left_out);
+            if !left_out.is_empty() {
+                j["left_out"] = json!(left_out);
+            }
+            if !known.is_empty() {
+                j["already_known"] = json!(known);
+            }
         }
         // 7. the log, in words
         let fixes = if fix_words.is_empty() { String::new() } else { format!(" ({})", fix_words.join("; ")) };
@@ -1843,8 +1901,8 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
             };
             eprintln!("Agents  {}   Authorization: Bearer {}   {}", mcp_url, agent, agent_note);
             eprintln!("        claude mcp add --transport http lorefile {} --header \"Authorization: Bearer {}\"", mcp_url, agent);
-            if matches!(from, TokenFrom::Env | TokenFrom::Flag) && t.len() < 16 {
-                eprintln!("Warning: a token shorter than 16 characters is easy to guess; `openssl rand -base64 32` makes a good one");
+            if t.chars().count() < MIN_AGENT_TOKEN {
+                eprintln!("Warning: the login token is shorter than {} characters, so it is easy to guess; `openssl rand -base64 32` makes a good one (an agent token that short is refused)", MIN_AGENT_TOKEN);
             }
         }
         _ => {
@@ -1911,8 +1969,9 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
     if !matches!(host, "0.0.0.0" | "::" | "[::]") {
         hosts.extend(allowed_host(host).ok());
     }
-    let page_key = login.token.as_deref().map(page_cookie);
-    let ctx = Arc::new(Ctx { edit, root_s, single, token: login.token, agent: login.agent, page_key, hosts, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
+    let sign_out = read_sign_out(&reg.root);
+    let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &sign_out)));
+    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token, agent: login.agent, page_key, hosts, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     for req in server.incoming_requests() {
         let (reg, ctx) = (Arc::clone(&reg), Arc::clone(&ctx));
@@ -1925,14 +1984,16 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
 /// What every request handler needs besides the registry.
 struct Ctx {
     edit: EditConfig,
+    /// The folder served, where `.lorefile/` is.
+    root: PathBuf,
     root_s: String,
     single: bool,
     /// The login token; `None` with `--no-auth`.
     token: Option<String>,
     /// The agent token (0.3.6): `/mcp` takes it, the page never does.
     agent: Option<String>,
-    /// The page cookie's value, derived from the login token (`page_cookie`).
-    page_key: Option<String>,
+    /// The page cookie's value, derived from the login token (`page_cookie`); Sign out changes it.
+    page_key: Mutex<Option<String>>,
     /// With no login, the `Host` names besides this machine's own that may reach it (`host_allowed`).
     hosts: Vec<String>,
     /// The page's cookie name, `lorefile-<port>`.
@@ -1951,6 +2012,28 @@ struct Ctx {
     /// Each space's whole plane, kept with the version it was worked out for: a large space's
     /// first plane, its areas and entities by name, and the List's pages are all cut from it.
     planes: Mutex<HashMap<String, (String, Arc<Json>)>>,
+}
+
+impl Ctx {
+    /// The page cookie's value now; `None` with `--no-auth`.
+    fn page_key(&self) -> Option<String> {
+        self.page_key.lock().map(|k| k.clone()).unwrap_or_else(|e| e.into_inner().clone())
+    }
+
+    /// Sign out (polish after the 0.3.6 re-check): the cookie every browser holds stops working, a copy
+    /// of it too, and the new one lasts through a restart. A failed save keeps it until the server stops.
+    fn sign_out(&self) {
+        let Some(login) = &self.token else { return };
+        let Ok(value) = new_token() else { return };
+        if let Err(e) = write_sign_out(&self.root, &value) {
+            eprintln!("warn  signed out, but {} could not be saved ({}): after a restart, cookies from before work again", sign_out_file(&self.root).display(), e);
+        }
+        let key = page_cookie(login, &value);
+        match self.page_key.lock() {
+            Ok(mut k) => *k = Some(key),
+            Err(e) => *e.into_inner() = Some(key),
+        }
+    }
 }
 
 /// Who is calling `/mcp`: the owner (the agent token, Claude Code's header), or a
@@ -2112,7 +2195,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     if is_page && ctx.token.is_some() {
         if let Some(t) = params.get("token") {
             let resp = if ctx.token.as_deref().map(|want| same_token(t.trim(), want)).unwrap_or(false) {
-                redirect(&full_path).with_header(cookie_header(&req, ctx, ctx.page_key.as_deref()))
+                redirect(&full_path).with_header(cookie_header(&req, ctx, ctx.page_key().as_deref()))
             } else if ctx.agent.as_deref().is_some_and(|a| same_token(t.trim(), a)) {
                 login_page(&full_path, Some(AGENT_TOKEN_ON_PAGE))
             } else {
@@ -2191,7 +2274,13 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         let fields = if form { query_params(&format!("?{}", body_text)).1 } else { HashMap::new() };
         let next = fields.get("next").map(|n| local_path(n)).unwrap_or_else(|| "/".to_string());
         let resp = if is_logout {
-            let r = if form { redirect("/") } else { json_response_private(200, &json!({ "ok": true, "signed_in": false })) };
+            // a browser signed in changes the cookie for everyone (they share one login token), so a copy
+            // stops working; anyone else, another site included, only clears their own
+            let ended = ctx.token.is_some() && page_signed_in(&req, ctx);
+            if ended {
+                ctx.sign_out();
+            }
+            let r = if form { redirect("/") } else { json_response_private(200, &json!({ "ok": true, "signed_in": false, "every_browser_signed_out": ended })) };
             r.with_header(cookie_header(&req, ctx, None))
         } else {
             let given = if form { fields.get("token").cloned().unwrap_or_default() } else { str_field(&body, "token").to_string() };
@@ -2199,7 +2288,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 None => if form { redirect(&next) } else { json_response_private(200, &json!({ "ok": true, "required": false })) },
                 Some(want) if same_token(given.trim(), want) => {
                     let r = if form { redirect(&next) } else { json_response_private(200, &json!({ "ok": true, "signed_in": true })) };
-                    r.with_header(cookie_header(&req, ctx, ctx.page_key.as_deref()))
+                    r.with_header(cookie_header(&req, ctx, ctx.page_key().as_deref()))
                 }
                 Some(_) if ctx.agent.as_deref().is_some_and(|a| same_token(given.trim(), a)) => if form { login_page(&next, Some(AGENT_TOKEN_ON_PAGE)) } else { json_response_private(401, &json!({ "error": AGENT_TOKEN_ON_PAGE })) },
                 Some(_) => if form { login_page(&next, Some(WRONG_TOKEN)) } else { json_response_private(401, &json!({ "error": WRONG_TOKEN })) },
@@ -2821,7 +2910,9 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     // a bundle, an import, or anything over about 50 changes opens on a summary,
                     // checked once per version of the proposal and the space (readiness WP 10)
                     let large = review::big::large_by_shape(&prop);
-                    let mut j = if large { Json::Null } else { review::review(ont, &st.report, &prop, &ctx) };
+                    // a run's claims left out on the screen (`?leave_out=2,3`): the list is what Accept would write
+                    let leave_out: Vec<usize> = params.get("leave_out").map(|v| v.split(',').filter_map(|n| n.trim().parse::<usize>().ok()).collect()).unwrap_or_default();
+                    let mut j = if large { Json::Null } else { review::review_leaving(ont, &st.report, &prop, &ctx, &leave_out) };
                     if large || j["changes"].as_array().map(|c| c.len() >= review::big::LARGE_CHANGES).unwrap_or(false) {
                         let b = review::big::get(ont, &st.report, &format!("{:?}", st.fp), &prop);
                         j = review::big::summary(&b, &prop, &ctx);
