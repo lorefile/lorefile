@@ -30,3 +30,11 @@ direction = "stricter"
 warning   = "E035"
 changelog = "A rule that names a field whose conversion divides by a number that is no finite number above 0 answers unknown."
 pins      = ["divisor/refund_payment/unknown", "divisor/charge_fee/unknown", "divisor/approve_refund/unknown"]
+
+[[change]]
+id        = "1.0-key-escape"
+since     = "1.0.0"
+direction = "neither"
+warning   = "W156"
+changelog = "A `|` or a backslash inside a part of a composite key is escaped with a backslash, wherever a row key is written."
+pins      = ["keys/staff_shift/pass"]

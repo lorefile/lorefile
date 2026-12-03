@@ -1,5 +1,89 @@
 # Changelog
 
+## 1.0.0 (unreleased)
+
+The file format is 5, once, and stays 5 in every 1.x release. [STABILITY.md](STABILITY.md) now says what is stable until 2.0, what is experimental and what is internal, and every MCP tool says its level. `lorefile migrate` moves a space from format 4 (or older) to format 5 as one commit; until a person runs it, 1.0 reads an older space as it would be in format 5, checks it exactly as 0.3.x did, and saves nothing to it (W157). Lorefile 0.3.x refuses a format 5 space in one sentence (E019). The plan and its reasons are in `specs/2026-12-02-format-5.md` and `specs/2026-12-02-format-freeze.md`.
+
+### Upgrading from 0.3
+
+1. Run the dry run in the space. It writes nothing:
+
+   ```
+   $ lorefile migrate --dry-run
+   Space lumen-ecommerce: format 1 -> 5  (dry run, nothing written)
+
+   Renamed                                                         9 files
+     ontology.yaml           format: none -> format: 5   ·   domains: -> areas:   ·   types: -> entities:  (4 times)
+     types/catalogue.yaml    types: -> entities:   ·   type: -> entity:  (4 times)
+     types/customer.yaml     type: -> entity:
+     … 6 more (use --all)
+
+   Approvals                                                       5 files
+     actions/cancel_order.yaml
+         requires_approval_from: Nobody below $1,000; Support Lead above
+      -> approvals:
+           - by: Nobody below $1,000; Support Lead above
+     … 4 more (use --all)
+
+   14 files would change. The result compiles: 0 errors, 0 warnings.
+   This space has no history: the files it changes are copied to .lorefile/migrate-backup/ first.
+   Run without --dry-run to write it as one commit, "Migrate to format 5".
+   Lorefile 0.3.x will not read this space afterwards (E019).
+   ```
+
+2. Read "Checks that may answer differently", when the dry run has it: each line is a place where a check may now answer otherwise (below).
+3. Accept or set aside what is waiting for review first, or pass `--leave-waiting` (those proposals then say they were written for format 4).
+4. Run `lorefile migrate`. It is one commit, "Migrate to format 5", and it writes `checked_with:` with the version that ran it, so the changes it showed you are not warned about again. `--all` moves every space of a folder, a base before the spaces built on it.
+5. Upgrade every copy of Lorefile that reads the space: 0.3.x refuses it afterwards (E019).
+
+What the move changes in the files, and nothing else:
+
+- `type:` becomes `entity:` and `domain:` becomes `area:` on an entity; `types:` becomes `entities:` in a list file and in an area; `domains:` becomes `areas:` in `ontology.yaml`.
+- `requires_approval_from: X` becomes `approvals: [{ by: X }]`.
+- A link's `cardinality` and a field's `sensitivity` take only their listed words in format 5 (E042): a word the move can't read is kept as `extra.cardinality`, or written as `restricted`, and the dry run says so.
+- A `|` or a backslash inside a part of a composite key is written `\|` and `\\`.
+- A source setting named `private`, `retired`, `iri` or `extra` is renamed `x_<name>`.
+- Grades in `trust.yaml` that matched before still match: their fingerprints are written again where a renamed key changed them.
+
+### Checks whose answer changes
+
+- A `|` or a backslash inside a part of a composite key is escaped with a backslash, wherever a row key is written.
+
+It applies only once a space is format 5 on disk; a format 4 space read by 1.0 keeps its verdicts. `lorefile validate` names each place it touches (W156) until you say you have seen it: `lorefile validate --seen`, the page's "Seen" button, or `checked_with:` in `ontology.yaml`, which `migrate` sets.
+
+### What format 5 adds
+
+- **`retired:`** on an entity, field, link, metric, word, action, function or source: `{ since, use, reason }`. The definition stays, so nothing built on it breaks. `describe` says so first ("RETIRED on 3 Nov 2026. Use net_revenue."), `summary` counts it without showing it, `search` and `list` put it last and mark it, a check of a retired action answers as before with a note, and W163 names what still points at it or a `use:` that names nothing. `propose_patch` op `set_retired`. Never on a guardrail: a rule runs or it doesn't.
+- **`extra:`**: plain values about a definition that no check reads (an icon, an ERP table name), up to 20 keys and 2,000 characters. Kept by every edit, returned by `describe`, carried by both exports, never searched or summarised. E038 for what it can't hold; W155 for a key spelled like a real key of its definition. `propose_patch` op `set_extra`.
+- **Previews** (`preview:` in `ontology.yaml`): how 1.x tries out a new key without changing the format. A space turns one on by name; a copy that lacks it refuses the space (E036); a preview key with the preview off is E037; W153 says one is on, W154 that nothing uses it. `lorefile preview list|on|off`, `propose_patch` op `set_preview` (always waits for a person). 1.0 ships none.
+- **`checked_with:`** and **W156** (above).
+- **`iri:`** on metrics, functions, sources, areas, sub-areas and field sets, used by both exports, so a renamed area keeps its identity.
+- **Grades for entities, links, actions, functions and sources** in `trust.yaml`, with `accepted_by` and `accepted_at` kept through a check. A check's `unverified` names an action nobody has accepted.
+- **Two basis words**, `planned` and `calculated`, and **`run`** as a decision source kind (no more W139 for a run's decision).
+- **`filled(x)`** (false for null, blank text, an empty list or map) and **`round(x, places)`** in the rule language, and **W164** for a rule that compares a field with `""` where a missing value passes.
+- **A key Lorefile doesn't read beside `divide_by`, or in a param, is refused** (E001); W165 stays for format 4.
+- A format 4 spelling in a format 5 file is one sentence naming the new word (E039).
+
+### Agents
+
+- Every tool says its level (`_meta: {"lorefile/level": "stable"}`); an experimental tool's description starts "[experimental]". The stable tools are `spaces`, `summary`, `search`, `list`, `describe`, `constraints_for`, `validate`, `where_is`, `match_file`, `learn_file` and `propose_patch`.
+- `propose_patch`'s ops and their fields are one table, listed with their levels in `stability/mcp.txt`; a test holds the stable ones to 1.0 from the 1.0.0 commit on.
+- New ops: `set_retired`, `set_extra`, `set_preview`. A check answer lists the previews whose keys it read (`previews`, absent when none).
+
+### Smaller changes
+
+- YAML is read by `serde_norway` 0.9.42, a maintained fork of `serde_yaml` with the same scalars (`tests/fixtures/plain-yaml/scalars.yaml` holds the table); nothing a file says reads differently.
+- `lorefile --version` names the previews this copy has, when it has any.
+
+### The page and sheets
+
+- An older space shows a "Move to format 5" card under Needs you, with the dry run behind [See every change] and the move behind [Move to format 5] (one commit, as `lorefile migrate`); every other screen of it has a banner pointing there. Proposals waiting for review must be set aside first, with a tick box to do it.
+- Settings › Previews lists the previews this copy has (none in 1.0), each with an On/Off switch.
+- A definition's About tab shows "Extra · not read by any check".
+- A retired definition starts with "RETIRED on … Use X." (X a link), and is greyed with its tag in every list.
+- W156's lines have a [Seen, stop asking] button under Needs you and above the diagnostics.
+- A sheets column named `extra.<key>` reads into that row's `extra:` (every sheet whose rows are definitions); a key YAML can't hold plainly, or a 21st key, is refused with nothing written.
+
 ## 0.3.6 (unreleased)
 
 The file format is still 4: nothing here adds a key, a kind of file or a rule function, or a word to any closed list the format names, and `stability/format-4.txt` is unchanged. One kind of source joins the ones Lorefile knows by name, `website`: that list was never part of the format, and [STABILITY.md](STABILITY.md) now says so (a source's `kind` is read as written, a copy that doesn't know one keeps the source with W138, and `stability/source-kinds.txt` lists the known ones). Four things for agents, each experimental until the stability promise lists it (every new MCP tool, argument and op starts its description with "[experimental]"): `summary` within a word budget and scoped to a task (#12), websites as a source kind (#10), `learn_run` to save what an agent learned in a run of its own (#11), and a personal pack (#9). The plan and its reasons are in `specs/2026-12-02-format-4-agent-features.md`.
