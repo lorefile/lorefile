@@ -1,0 +1,18 @@
+metric: utilisation
+description: Hours billed over hours worked.
+owner: Operations
+basis: modelled
+combines: [transactional, modelled]
+grain: { per: [day, location], table: [day, location] }
+must_fix: [location]
+unit: { currency_from: currency }
+events: { include: [hours.*], exclude: [hours.test] }
+cohort: { field: starts_on, outcome_within: 30d, outcome_field: ends_on }
+as_of: Project.kind
+settles_after: 7d
+refreshed: 15m
+window: { param: horizon_days, values: [30, 90], default: 30 }
+caveats: A modelled number; never add it to revenue.
+tags: [ops]
+sql: select sum(billed) / sum(worked) from hours
+decided: [{ by: Operations, at: 2026-11-01, statement: Utilisation combines the two on purpose. }]

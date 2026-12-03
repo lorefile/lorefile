@@ -1,0 +1,9 @@
+people:
+  - name: Studio lead
+    also: [Lead, studio-lead]
+  - name: Finance
+    team: true
+  - name: Priya
+    left: 2026-11-27
+not_same:
+  - [Delivery lead, Studio lead]

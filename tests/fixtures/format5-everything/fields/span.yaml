@@ -1,0 +1,5 @@
+field_set: span
+description: When something runs.
+properties:
+  starts_on: { type: date, description: The first day. }
+  ends_on: { type: date, description: The last day; empty while it runs. }

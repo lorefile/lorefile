@@ -1,0 +1,21 @@
+metrics:
+  - metric: budget
+    description: What the studio planned to bill this month.
+    iri: studio:Budget
+    basis: planned
+    owner: Finance
+    unit: GBP
+    source: { connection: studio, table: budgets }
+    private: true
+    extra: { chart: bars }
+    variants:
+      - when: region == "eu"
+        description: The EU budget, from the finance sheet.
+        basis: calculated
+        source: { connection: studio, table: budgets_eu }
+        extra: { owner_sheet: EU }
+  - metric: gross_billing
+    description: Billing before credit notes.
+    retired: { since: 2026-11-03, use: revenue, reason: Gross counted credited invoices. }
+    owner: Finance
+    source: { connection: studio, table: invoices }

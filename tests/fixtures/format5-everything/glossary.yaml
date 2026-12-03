@@ -1,0 +1,18 @@
+terms:
+  - term: job
+    means: Project
+    in: Work
+    description: What the studio floor calls a project.
+    iri: studio:job
+    decided: [{ by: Studio lead, at: 2026-11-01, statement: Job and project mean the same here., status: conflict, source: [{ kind: url, link: https://wiki.example/job }, { kind: meeting, ref: floor-2026-11-01 }] }]
+  - term: takings
+    means: revenue
+  - term: school run
+    means: Supplier
+    description: Why Monday mornings are blocked.
+    private: true
+    extra: { since: 2026 }
+  - term: seller
+    means: Supplier
+    description: The old word for a supplier.
+    retired: { since: 2026-11-03, use: supplier }

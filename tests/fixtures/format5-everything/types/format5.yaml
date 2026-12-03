@@ -1,0 +1,37 @@
+# What format 5 adds on entities, fields and links: private, retired, extra.
+entities:
+  - entity: Supplier
+    description: A firm the studio buys from.
+    area: Money
+    private: true
+    extra: { icon: truck, erp_table: LFA1, sort: 3, tags_seen: [print, paper] }
+    properties:
+      supplier_id: { type: string, key: true, description: The supplier's id. }
+      terms:
+        type: string
+        description: Payment terms agreed with the supplier.
+        private: true
+        extra: { note: shown on the About tab }
+      fax:
+        type: string
+        description: The fax number nobody uses.
+        retired: { since: 2026-11-03, use: email, reason: Nobody sends faxes. }
+      email: { type: string, description: Where orders go., sensitivity: personal }
+    relationships:
+      supplies:
+        to: Asset
+        cardinality: one-to-many
+        description: The assets it supplied.
+        private: true
+        extra: { board: assets }
+      old_supplies:
+        to: Asset
+        cardinality: many-to-many
+        description: What it supplied before the catalogue moved.
+        retired: { since: 2026-10-01, use: supplies }
+  - entity: Vendor
+    description: The old word for a supplier, kept for reading old reports.
+    area: Money
+    retired: { since: 2026-11-03, use: Supplier, reason: One word for one thing. }
+    properties:
+      vendor_id: { type: string, key: true, description: The vendor's id. }

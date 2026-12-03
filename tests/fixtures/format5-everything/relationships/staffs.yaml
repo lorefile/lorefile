@@ -1,0 +1,10 @@
+relationship: staffs
+from: Person
+to: Project
+cardinality: many-to-many
+description: Who works on a project.
+iri: studio:staffs
+properties:
+  role: { type: string, description: What they do on it. }
+source: { connection: studio, table: staffing, from_key: person_id, to_key: project_id }
+decided: [{ by: Studio lead, at: 2026-10-01, statement: Anyone may staff any project. }]

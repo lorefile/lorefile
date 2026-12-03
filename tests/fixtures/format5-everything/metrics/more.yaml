@@ -1,0 +1,19 @@
+metrics:
+  - metric: revenue_parts
+    description: The parts revenue is booked from, read from the tracker.
+    owner: Finance
+    basis: transactional
+    unit: GBP
+    source: { connection: tracker, tool: revenue_parts, params: { period: month } }
+  - metric: fees
+    description: Payment fees, read from the tracker.
+    owner: Finance
+    basis: transactional
+    unit: GBP
+    source: { connection: tracker, tool: fees, params: { period: month } }
+  - metric: margin
+    description: Revenue less cost, from revenue's collected variant.
+    owner: Finance
+    basis: transactional
+    unit: GBP
+    derived: { from: ["revenue[collected]", revenue_parts], op: subtract }
