@@ -1066,20 +1066,14 @@ mod tests {
     }
 
     /// Format 5's keys that nothing reads yet (build step 4): parsed and kept, no check, answer or
-    /// screen uses them. Each build step that wires a key takes it off; the list is empty at the
-    /// release candidate (step 15), when `every_key_has_a_reader` is switched on.
+    /// screen uses them. Each build step that wires a key takes it off; what is left waits for steps
+    /// 8 and 9 (callers, approvals by input, private), and the list is empty at the release
+    /// candidate (step 15), when `every_key_has_a_reader` is switched on.
     const NOT_READ_YET: &[&str] = &[
-        "action.may_be_called_by", "action.private", "action.extra", "approval.when",
-        "area.extra", "area.private", "constraint.extra", "constraint.private", "decision.extra", "decision.private",
-        "entity.extra", "entity.private", "field_set.extra", "field_set.private",
-        "function.extra", "function.private", "glossary_term.extra", "glossary_term.private",
-        "metric.extra", "metric.private", "metric_variant.extra",
-        "ontology.extra", "ontology.preview",
-        "property.extra", "property.private",
-        "relationship_inline.extra", "relationship_inline.private",
-        "relationship_standalone.extra", "relationship_standalone.private",
-        "source.extra", "source.private",
-        "sub_area.extra", "sub_area.private", "use_spec.private",
+        "action.may_be_called_by", "action.private", "approval.when", "area.private", "constraint.private",
+        "decision.private", "entity.private", "field_set.private", "function.private",
+        "glossary_term.private", "metric.private", "property.private", "relationship_inline.private",
+        "relationship_standalone.private", "source.private", "sub_area.private", "use_spec.private",
     ];
 
     /// Every key `NOT_READ_YET` names is a line of the format (a key wired and renamed can't stay on
