@@ -1477,13 +1477,13 @@ const KIND_NOUN: [(&str, &str); 9] = [("area", "the area"), ("entity", "the enti
 
 /// The whole answer of `GET /api/proposals/<id>/review`.
 pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json {
-    review_leaving(ont, report, p, ctx, &[])
+    review_leaving(ont, report, p, ctx, &[], None)
 }
 
 /// The review answer with some of a run's claims left out (`?leave_out=2`): its list of changes,
 /// counts, questions and files are what Accept would write (polish after the 0.3.6 review); what
 /// the person saw (`fingerprint`) stays the whole proposal's, as Accept checks it.
-pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, leave_out: &[usize]) -> Json {
+pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, leave_out: &[usize], signer: Option<&str>) -> Json {
     let who = agent_name(&p.via);
     let mut j = json!({
         "id": p.id, "status": p.status, "space": ctx.space,
@@ -1516,9 +1516,10 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
         match &prepared {
             Prepared::Fresh { files: whole, summaries: whole_s } | Prepared::Replayed { files: whole, summaries: whole_s, .. } => {
                 seen_files = whole.clone();
-                // Leave out: the list is what Accept would write, the kept claims planned again
+                // a run's list is what Accept would write: the kept claims planned again, signed by the
+                // person looking when the page says who (0.3.6 review of #23, T8)
                 let (files, s) = match (&p.run, leave_out.is_empty()) {
-                    (Some(_), false) => match kept_files(ont, p, leave_out, None) {
+                    (Some(_), false) => match kept_files(ont, p, leave_out, signer) {
                         Ok(k) => (k.files, k.summaries),
                         Err(e) => {
                             can_accept = false;
@@ -1526,6 +1527,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                             (whole.clone(), whole_s.clone())
                         }
                     },
+                    (Some(_), true) if signer.is_some() => kept_files(ont, p, &[], signer).map(|k| (k.files, k.summaries)).unwrap_or_else(|_| (whole.clone(), whole_s.clone())),
                     _ => (whole.clone(), whole_s.clone()),
                 };
                 let (files, s) = (&files, &s);

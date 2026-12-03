@@ -1731,7 +1731,7 @@ impl<'a> Server<'a> {
         let mut kept: Vec<crate::run::Planned> = Vec::new();
         let mut known: Vec<Json> = Vec::new();
         for p in ready {
-            if let Some(k) = crate::run::already_known(self.ont, &p.op) {
+            if let Some(k) = crate::run::already_known(self.ont, &p.op).or_else(|| crate::run::same_as_kept(&p.op, kept.iter().map(|k| (k.n, &k.op)))) {
                 let mut entry = json!({ "n": p.n, "saves": p.saves });
                 if let Some(note) = k.note {
                     entry["note"] = json!(note);

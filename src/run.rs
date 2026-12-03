@@ -844,12 +844,37 @@ pub fn already_known(ont: &Ontology, op: &Json) -> Option<Known> {
     match op["op"].as_str() {
         // the same guardrail is the same action, rule and severity (polish after the 0.3.6 re-check):
         // an agent never words a rationale the same way twice, so another name or rationale is the
-        // same rule worded differently, never a second one
+        // same rule worded differently, never a second one. Three limits (0.3.6 review of #23):
+        // - the place is the same name exactly: the entity `Draft` and the action `draft` are two places (T2);
+        // - a rule that is just `true` says nothing of what is checked (a reminder, or a `sql:` guardrail
+        //   whose query is the check): those match only when every field the claim gives is the same (T1);
+        // - a rationale, description or owner the space's guardrail lacks is something new, not
+        //   wording: the claim goes to a person (T3)
         Some("add_constraint") => {
             let severity = if f("severity").is_empty() { "warn".to_string() } else { f("severity").to_ascii_lowercase() };
-            if let Some(c) = ont.constraints.values().find(|c| c.applies_to.eq_ignore_ascii_case(&f("applies_to")) && words(&c.rule) == words(&f("rule")) && c.severity.to_string() == severity) {
-                let differs: Vec<&str> = [("name", c.name.as_str()), ("rationale", c.rationale.as_str()), ("description", c.description.as_str()), ("owner", c.owner.as_str()), ("id", c.id.as_str())].into_iter().filter(|(k, have)| !same_text(k, have)).map(|(k, _)| k).collect();
-                let note = (!differs.is_empty()).then(|| format!("The space has this guardrail as {} (the same action, rule and severity). Its wording differs here ({}); the space keeps its own wording. To change it, propose a change to {}.", c.id, differs.join(", "), c.id));
+            let rule = words(&f("rule"));
+            let mut same: Vec<&crate::schema::Constraint> = ont.constraints.values().filter(|c| c.applies_to == f("applies_to") && words(&c.rule) == rule && c.severity.to_string() == severity).collect();
+            same.sort_by(|a, b| a.id.cmp(&b.id));
+            for c in same {
+                let fields = [("name", c.name.as_str()), ("rationale", c.rationale.as_str()), ("description", c.description.as_str()), ("owner", c.owner.as_str()), ("id", c.id.as_str())];
+                let says_little = rule.eq_ignore_ascii_case("true") || c.sql.as_deref().is_some_and(|q| !q.trim().is_empty());
+                if says_little {
+                    if fields.iter().all(|(k, have)| same_text(k, have)) {
+                        return Some(Known { note: None });
+                    }
+                    continue;
+                }
+                if fields.iter().any(|(k, have)| given(k) && have.trim().is_empty()) {
+                    continue;
+                }
+                let wording: Vec<&str> = fields.iter().filter(|(k, have)| *k != "owner" && !same_text(k, have)).map(|(k, _)| *k).collect();
+                let owner = !same_text("owner", &c.owner);
+                let note = match (wording.is_empty(), owner) {
+                    (true, false) => None,
+                    (false, false) => Some(format!("The space has this guardrail as {} (the same action, rule and severity). Its wording differs here ({}); the space keeps its own wording. To change it, propose a change to {}.", c.id, wording.join(", "), c.id)),
+                    (true, true) => Some(format!("The space has this guardrail as {} (the same action, rule and severity). It names another owner (the space says {}); the space keeps what it has. To change it, propose a change to {}.", c.id, c.owner.trim(), c.id)),
+                    (false, true) => Some(format!("The space has this guardrail as {} (the same action, rule and severity). Its wording differs here ({}), and it names another owner (the space says {}); the space keeps what it has. To change it, propose a change to {}.", c.id, wording.join(", "), c.owner.trim(), c.id)),
+                };
                 return Some(Known { note });
             }
         }
@@ -878,6 +903,32 @@ pub fn already_known(ont: &Ontology, op: &Json) -> Option<Known> {
         Err(e) => matches!(bare["op"].as_str(), Some("set_approval" | "add_site_page" | "add_site_note")) && e.contains(" already "),
     };
     known.then_some(Known { note: None })
+}
+
+/// A claim the run's own earlier kept claims already teach (0.3.6 review of #23, E1): the same
+/// guardrail (the same place, rule and severity, or every field the same for a rule that is just
+/// `true`), or the same word with the same meaning. Only the first is saved.
+pub fn same_as_kept<'a>(op: &Json, kept: impl IntoIterator<Item = (usize, &'a Json)>) -> Option<Known> {
+    let f = |o: &Json, k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    let severity = |o: &Json| if f(o, "severity").is_empty() { "warn".to_string() } else { f(o, "severity").to_ascii_lowercase() };
+    for (n, k) in kept {
+        if k["op"] != op["op"] {
+            continue;
+        }
+        let same = match op["op"].as_str() {
+            Some("add_constraint") => {
+                f(k, "applies_to") == f(op, "applies_to") && f(k, "rule") == f(op, "rule") && severity(k) == severity(op)
+                    && (!f(op, "rule").eq_ignore_ascii_case("true") || ["name", "rationale", "description", "owner"].iter().all(|x| f(k, x) == f(op, x)))
+            }
+            Some("add_term") => f(k, "term").eq_ignore_ascii_case(&f(op, "term")) && f(k, "means").eq_ignore_ascii_case(&f(op, "means")),
+            _ => false,
+        };
+        if same {
+            let what = if op["op"] == "add_constraint" { "the same guardrail (the same action, rule and severity)" } else { "the same word with the same meaning" };
+            return Some(Known { note: Some(format!("Claim {} of this run teaches {}, so only claim {} is saved.", n, what, n)) });
+        }
+    }
+    None
 }
 
 /// The cited steps only, in the run's order, each cut to its limits (80 characters of action,

@@ -1860,7 +1860,9 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let explicit = field(body, "file");
             let sibling = ont.constraints.values().find(|c| c.applies_to == applies_to).map(|c| c.file.clone());
             let file = if !explicit.is_empty() { explicit.to_string() } else { sibling.unwrap_or_else(|| format!("constraints/{}.yaml", snake(&applies_to))) };
-            let (rel, text) = edit::plan_create(&ont.root, "constraint", &id, &content, Some(&file))?;
+            // on top of the batch's own texts (0.3.6 review of #23, E1): a second guardrail for the same
+            // file goes after the first, never over it
+            let (rel, text) = edit::plan_create_over(&ont.root, ws.pending, "constraint", &id, &content, Some(&file))?;
             Ok(Patch { file: rel, text, kind: "constraint".into(), name: id.clone(), summary: format!("added guardrail {}: {}", id, name) })
         }
         "add_action" => {
@@ -2102,7 +2104,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 }
             }
             let content = serde_yaml::to_string(&Yaml::Mapping(m)).map_err(|e| e.to_string())?;
-            let (rel, text) = edit::plan_create(&ont.root, "source", &connection, &content, None)?;
+            let (rel, text) = edit::plan_create_over(&ont.root, ws.pending, "source", &connection, &content, None)?;
             Ok(Patch { file: rel, text, kind: "source".into(), name: connection.clone(), summary: format!("added the {} source {}", kind, connection) })
         }
         "add_term" => {
@@ -2262,7 +2264,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             m.insert(key("description"), Yaml::String(field(body, "description").to_string()));
             m.insert(key("properties"), Yaml::Mapping(props));
             let content = serde_yaml::to_string(&Yaml::Mapping(m)).map_err(|e| e.to_string())?;
-            let (rel, text) = edit::plan_create(&ont.root, "field_set", &name, &content, None)?;
+            let (rel, text) = edit::plan_create_over(&ont.root, ws.pending, "field_set", &name, &content, None)?;
             Ok(Patch { file: rel, text, kind: "field_set".into(), name: name.clone(), summary: format!("created the field set {}", name) })
         }
         "include_field_set" => {
@@ -2355,7 +2357,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             }
             m.insert(key("properties"), Yaml::Mapping(props));
             let content = serde_yaml::to_string(&Yaml::Mapping(m)).map_err(|e| e.to_string())?;
-            let (rel, text) = edit::plan_create(&ont.root, "type", &name, &content, None)?;
+            let (rel, text) = edit::plan_create_over(&ont.root, ws.pending, "type", &name, &content, None)?;
             Ok(Patch { file: rel, text, kind: "type".into(), name: name.clone(), summary: if extends.is_empty() { format!("created {}", name) } else { format!("created {}, a kind of {}", name, extends) } })
         }
         "set_kind_of" => {
