@@ -90,7 +90,8 @@ MCP tools
 CLI
   validate, check, summary, describe, search, where, rules, new, init,
   export, import, migrate, mcp, serve
-  Exit codes: 0 clean, 1 an error was found, 2 the command was wrong.
+  Exit codes: `validate` 0 clean, 1 an error was found; `check` 0 pass or
+  warn, 2 fail, 3 unknown; a command written wrong exits 2 before it runs.
   `--json` on validate and check answers with the fields above.
   `stability/cli.txt` lists every command and flag.
 

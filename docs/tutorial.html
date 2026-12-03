@@ -483,14 +483,14 @@ Next: lorefile import --from-sheets sheets --into &lt;space&gt; --report</code><
 <p><strong>3. Import it.</strong></p>
 <pre><code>$ lorefile import --from-sheets sheets --into spaces/airport --report
 wrote 11 files into spaces/airport
-✓ imported into spaces/airport: 1 types · 1 relationships · 2 rules · 1 actions · 1 sources · 0 errors · 2 warnings
+✓ imported into spaces/airport: 1 types · 1 relationships · 2 rules · 1 actions · 1 sources · 0 errors · 1 warnings
 10 definitions are graded &quot;proposed&quot;: a person accepts them in the page (or `lorefile trust accept`).
 guessed (1):
   · guardrails.csv:3: the guardrail &quot;Only an open gate can be closed&quot; had no id; it is OPS-002
 Next: lorefile validate --dir spaces/airport --layout</code></pre>
 <p>What it did:</p>
 <ul>
-<li><strong>Nothing is written unless the result compiles.</strong> The two warnings are the template's own: its field set <code>audit</code> has no description (W101), and its guardrail OPS-001 compares <code>gate_code</code> with <code>""</code>, which a missing value passes (W164: write <code>filled(gate_code)</code>).</li>
+<li><strong>Nothing is written unless the result compiles.</strong> The warning is the template's own: its field set <code>audit</code> has no description (W101).</li>
 <li><strong>It writes the layout above</strong>: <code>types/operations/gates/gate.yaml</code>, <code>fields/audit.yaml</code>, <code>constraints/operations/gates.yaml</code>, <code>actions/operations/close_gate.yaml</code>, and <code>format: 5</code> in <code>ontology.yaml</code>. <code>validate --layout</code> gives no W124 on it.</li>
 <li><strong>Guardrail ids.</strong> An empty id gets the prefix the other guardrails on the same thing use (else the one most used in its area, else one made from the area's name), and the next number. <code>--report</code> lists each one. Imported again onto the space, a row with an empty id keeps the id of the guardrail the space already has on the same thing with the same rule (spaces and line breaks aside), else with the same name; <code>--report</code> says which it matched. The same sheets imported twice propose no guardrail again.</li>
 <li><strong>Everything is graded "proposed"</strong> (its metric, binding, word and guardrails, and, in format 5, its entity, link, action, function and source), as an agent's draft is, but in the name of <code>--by</code> (default "person via CLI"): the page stamps it IMPORTED · NOT REVIEWED and <code>summary</code> says "5 imported by a person and not reviewed" ("by Priya" with <code>--by Priya</code>), never "proposed by an agent". An agent that runs the import may name itself (<code>--by "assets drafting agent"</code>), and the grades and <code>check</code> say "imported by assets drafting agent". The name is kept as given into a new folder and onto a space with content alike; one that isn't a short plain name (letters, digits, spaces and <code>. - ' _</code>, at most 60, without "via") is set aside for "a person", and the import says so. A person accepts it on the page.</li>
