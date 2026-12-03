@@ -79,6 +79,11 @@ struct Cli {
     /// (repeatable). Without it, a source reads only files inside its space's folder.
     #[arg(long = "data-dir", value_name = "FOLDER", global = true)]
     data_dir: Vec<PathBuf>,
+    /// Show the definitions the space keeps private too (format 5): in summary, describe, search,
+    /// check and the other answers, and in an export, each marked private so an import keeps it
+    /// private. Without it they are left out, and a check holds back a private rule's words.
+    #[arg(long = "include-private", global = true)]
+    include_private: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -939,7 +944,24 @@ fn main() -> Result<()> {
         eprintln!("{}", said);
     }
     let loaded = reg.get(&space_id)?;
-    let (ont, report) = (&loaded.ont, &loaded.report);
+    // private definitions (format 5 spec, B5): the answers read the space without them unless
+    // --include-private; `validate` (the space's own errors) names them, since its reader is the owner
+    let reads = matches!(cli.cmd, Cmd::Summary { .. } | Cmd::Describe { .. } | Cmd::Search { .. } | Cmd::Neighbors { .. } | Cmd::Path { .. } | Cmd::Rules { .. } | Cmd::Where { .. } | Cmd::Instances { .. } | Cmd::Query { .. } | Cmd::Tables);
+    let public = if reads && !cli.include_private { loaded.public() } else { None };
+    if public.is_some() {
+        let asked: Vec<&String> = match &cli.cmd {
+            Cmd::Describe { name } | Cmd::Rules { name } | Cmd::Where { name } | Cmd::Instances { name, .. } | Cmd::Neighbors { name, .. } => vec![name],
+            Cmd::Path { from, to } => vec![from, to],
+            _ => vec![],
+        };
+        for n in asked {
+            if let Some(p) = private::names_private(&loaded.ont, loaded.private_set(), n) {
+                bail!("{} is private here. Ask with --include-private.", p);
+            }
+        }
+    }
+    let (ont, report) = (public.map(|p| &p.ont).unwrap_or(&loaded.ont), &loaded.report);
+    let not_shown = public.map(|_| private::not_shown_footer(loaded.private_set())).unwrap_or_default();
 
     match cli.cmd {
         Cmd::Validate { all, layout, rows, area, path, .. } => {
@@ -963,8 +985,8 @@ fn main() -> Result<()> {
             }
         }
         // with neither flag, exactly as before; with one, the words MCP `summary` answers (0.3.6, #12)
-        Cmd::Summary { task, max_words } => match crate::task::summary(ont, &crate::task::Ask { area: None, task: task.as_deref(), max_words }, crate::mcp::CEILING) {
-            None => print!("{}", ont.summary_markdown()),
+        Cmd::Summary { task, max_words } => match crate::task::summary(ont, &crate::task::Ask { area: None, task: task.as_deref(), max_words, left_out: &private::left_out(public.map(|_| loaded.private_set())) }, crate::mcp::CEILING) {
+            None => print!("{}{}", ont.summary_markdown(), not_shown),
             Some(Ok(text)) => print!("{}", text),
             Some(Err(why)) => bail!(why),
         },
@@ -975,6 +997,10 @@ fn main() -> Result<()> {
                 sources::describe_more(ont, &DataLayer::new(ont), &proposals::list(&ont.root), &mut j);
                 if let Some(o) = j.as_object_mut() {
                     o.remove("loaded");
+                }
+                // with --include-private, a private definition says so (format 5 spec, B5)
+                if cli.include_private {
+                    private::tag_described(&mut j, ont, loaded.private_set());
                 }
                 if j["kind"] == "source" {
                     md = format!("```json\n{}\n```\n", serde_json::to_string_pretty(&j).unwrap_or_default());
@@ -1087,10 +1113,23 @@ fn main() -> Result<()> {
             // `--metric managed_starts=7`: a number when it reads as one
             let metric_values = parse_inputs(&metrics)?;
             let who = approvals::Asker { said: caller, connection: None };
-            let rep = rules::check_action_full(ont, &data, &action, &raw, &said, &metric_values, &who)?;
-            if cli.json {
+            // a check runs everything, private guardrails too; without --include-private a private
+            // rule's line holds back its name and words, never its result (format 5 spec, B4)
+            let hold = !cli.include_private && !loaded.private_set().is_empty();
+            if hold && loaded.private_set().is_private(private::Kind::Action, action.trim()) {
+                bail!("{} is private here. Ask with --include-private.", action.trim());
+            }
+            let mut rep = rules::check_action_full(ont, &data, &action, &raw, &said, &metric_values, &who)?;
+            if cli.json && hold {
+                let mut j = json!(rep);
+                private::hold_back_check(&mut j, ont, loaded.private_set(), loaded.scrub());
+                print_json(&j);
+            } else if cli.json {
                 print_json(&rep);
             } else {
+                if hold {
+                    private::hold_back_report(&mut rep, ont, loaded.private_set());
+                }
                 let mark = match rep.verdict.as_str() { "pass" => "✓", "warn" => "⚠", "unknown" => "?", _ => "✗" };
                 println!("{} {}", mark, rep.summary);
                 for r in &rep.results {
@@ -1169,8 +1208,8 @@ fn main() -> Result<()> {
             let data = DataLayer::new(ont);
             print_json(&data.sql_catalog()?);
         }
-        Cmd::Export { ossie: false, rdf: true, format, out } => export_rdf(ont, report, format.as_deref(), out)?,
-        Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json)?,
+        Cmd::Export { ossie: false, rdf: true, format, out } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
+        Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
         Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Examples { .. } | Cmd::Migrate { .. } => unreachable!(),
     }
     Ok(())
@@ -1362,11 +1401,16 @@ fn print_area_plan(plan: &trust::AreaPlan, by: Option<&str>) {
 }
 
 /// `lorefile export --ossie`: three documents, printed or written.
-fn export_ossie(ont: &Ontology, report: &validate::Report, ossie: bool, out: Option<PathBuf>, as_json: bool) -> Result<()> {
+fn export_ossie(ont: &Ontology, report: &validate::Report, ossie: bool, out: Option<PathBuf>, as_json: bool, include_private: bool) -> Result<()> {
     if !ossie {
         bail!("say which format: --ossie (Apache Ossie) or --rdf (OWL, SKOS and SHACL)");
     }
-    let ex = ossie::export(ont)?;
+    // private definitions are left out and counted, or written marked (format 5 spec, B5)
+    let shown = private::for_export(ont, include_private);
+    let mut ex = ossie::export(shown.as_ref().map(|(o, _)| o).unwrap_or(ont))?;
+    if let Some((_, notes)) = shown {
+        ex.notes.splice(0..0, notes);
+    }
     if !report.ok() {
         eprintln!("note: this space has {} compile errors; the export shows it as it is", report.errors().len());
     }
@@ -1402,7 +1446,7 @@ fn export_ossie(ont: &Ontology, report: &validate::Report, ossie: bool, out: Opt
 
 /// `lorefile export --rdf`: one graph, printed or written.
 #[cfg(feature = "rdf")]
-fn export_rdf(ont: &Ontology, report: &validate::Report, format: Option<&str>, out: Option<PathBuf>) -> Result<()> {
+fn export_rdf(ont: &Ontology, report: &validate::Report, format: Option<&str>, out: Option<PathBuf>, include_private: bool) -> Result<()> {
     let fmt = match (format, out.as_deref().and_then(rdf::Format::from_path)) {
         (Some(f), _) => rdf::Format::parse(f)?,
         (None, Some(f)) => f,
@@ -1411,7 +1455,12 @@ fn export_rdf(ont: &Ontology, report: &validate::Report, format: Option<&str>, o
     if !report.ok() {
         eprintln!("note: this space has {} compile errors; the export shows it as it is", report.errors().len());
     }
-    let graph = rdf::export(ont);
+    // private definitions are left out and counted, or written marked (format 5 spec, B5)
+    let shown = private::for_export(ont, include_private);
+    let mut graph = rdf::export(shown.as_ref().map(|(o, _)| o).unwrap_or(ont));
+    if let Some((_, notes)) = shown {
+        graph.notes.splice(0..0, notes);
+    }
     let text = graph.write(fmt)?;
     match out {
         None => print!("{}", text),
@@ -1430,7 +1479,7 @@ fn export_rdf(ont: &Ontology, report: &validate::Report, format: Option<&str>, o
 }
 
 #[cfg(not(feature = "rdf"))]
-fn export_rdf(_: &Ontology, _: &validate::Report, _: Option<&str>, _: Option<PathBuf>) -> Result<()> {
+fn export_rdf(_: &Ontology, _: &validate::Report, _: Option<&str>, _: Option<PathBuf>, _: bool) -> Result<()> {
     bail!("this lorefile was built without RDF support (the `rdf` feature); use a full or slim release build, or `cargo build --features rdf`")
 }
 

@@ -3,6 +3,7 @@
 lorefile                                     command
 lorefile --data-dir                          a value, repeatable, on every command
 lorefile --dir                               a value, on every command
+lorefile --include-private                   flag, on every command
 lorefile --json                              flag, on every command
 lorefile --no-examples                       flag, on every command
 lorefile --space                             a value, on every command

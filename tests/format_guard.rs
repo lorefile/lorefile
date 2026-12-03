@@ -55,7 +55,7 @@ fn ossie_format(space: &Path) -> u64 {
 /// Exports `space` to Ossie in `work` and imports the three files back into `work/imp`.
 fn ossie_round_trip(space: &Path, work: &Path) -> PathBuf {
     let out = work.join("exp");
-    ok(bin().args(["export", "--ossie", "--no-examples", "--dir"]).arg(space).arg("--out").arg(&out).output().unwrap(), "export --ossie");
+    ok(bin().args(["export", "--ossie", "--include-private", "--no-examples", "--dir"]).arg(space).arg("--out").arg(&out).output().unwrap(), "export --ossie");
     let found: Vec<PathBuf> = fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).collect();
     let pick = |suffix: &str| found.iter().find(|p| p.to_string_lossy().ends_with(suffix)).cloned().unwrap_or_else(|| panic!("no {} in {:?}", suffix, found));
     let imp = work.join("imp");
@@ -66,7 +66,7 @@ fn ossie_round_trip(space: &Path, work: &Path) -> PathBuf {
 /// Exports `space` to Turtle in `work` and imports it back into `work/imp-ttl`.
 fn turtle_round_trip(space: &Path, work: &Path) -> PathBuf {
     let ttl = work.join("space.ttl");
-    ok(bin().args(["export", "--rdf", "--no-examples", "--dir"]).arg(space).arg("--out").arg(&ttl).output().unwrap(), "export --rdf");
+    ok(bin().args(["export", "--rdf", "--include-private", "--no-examples", "--dir"]).arg(space).arg("--out").arg(&ttl).output().unwrap(), "export --rdf");
     let imp = work.join("imp-ttl");
     ok(bin().arg("import").arg("--from-rdf").arg(&ttl).arg("--into").arg(&imp).output().unwrap(), "import --from-rdf");
     imp
@@ -385,9 +385,10 @@ fn everything() -> PathBuf {
     root().join("tests/fixtures/format5-everything")
 }
 
-/// Every definition a space has, by kind and name, read from its Ossie export (which lists them all).
+/// Every definition a space has, by kind and name, read from its Ossie export (which lists them all,
+/// its private ones too with `--include-private`).
 fn definitions(space: &Path) -> Vec<String> {
-    let b = json(&["export", "--ossie"], space);
+    let b = json(&["export", "--ossie", "--include-private"], space);
     let mut out: Vec<String> = b["ontology"]["ontology"].as_array().unwrap().iter().map(|c| format!("concept {}", c["concept"].as_str().unwrap())).collect();
     let ext = b["semantic_model"]["nonportable_extensions"].as_array().unwrap().iter().find(|e| e["vendor_name"] == "lorefile").cloned().unwrap();
     for (list, key) in [("constraints", "id"), ("actions", "action"), ("functions", "function"), ("sources", "connection"), ("field_sets", "field_set"), ("glossary", "term")] {

@@ -447,6 +447,11 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
                     if let Some(t) = retired_tag(name) {
                         r["retired"] = json!(t);
                     }
+                    // the page shows everything, a private definition tagged (format 5 spec, B5)
+                    let bare = name.split_once('=').map(|(w, _)| w).unwrap_or(name);
+                    if let Some(w) = crate::private::of_listed(k).and_then(|pk| crate::private::tag_words(st.private_set(), pk, bare)) {
+                        r["private"] = json!(w);
+                    }
                     Some(r)
                 })
                 .collect();

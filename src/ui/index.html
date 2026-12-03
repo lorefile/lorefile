@@ -4389,6 +4389,12 @@ async function saySave(){
 // a field, a link or the description as one row: the stamp in the margin, the name and kind, the sentence under it
 // ---------- format 5 on a definition's page: retired and extra (format 5 spec D6; format freeze 3b) ----------
 // describe puts `retired` first: "RETIRED on 3 Nov 2026. Use net_revenue.", the successor a link to its page, then "Why: …"
+// a private definition's page says so first (format 5 spec, B5): hidden from agents and exports unless they ask
+function privateHtml(p){
+  if (!p) return '';
+  const why = typeof p === 'string' ? p : 'private';
+  return `<div class="banner retired" role="note"><b>Private here</b><span>${esc(why.charAt(0).toUpperCase() + why.slice(1))}.</span><span class="hint">Agents and exports leave it out unless they ask with include_private, and a check still runs its rules: private changes what is shown, never what a check answers.</span></div>`;
+}
 function retiredHtml(r){
   if (!r || typeof r !== 'object') return '';
   const words = (r.words || []).filter(Boolean), first = words[0] || 'RETIRED.', use = String(r.use || '').trim(), tail = ` Use ${use}.`;
@@ -4398,6 +4404,17 @@ function retiredHtml(r){
 // the short tag beside a retired row: the list's own words ("retired, use net_revenue"), or describe's object said the same way
 const retiredWords = (r) => !r ? '' : typeof r === 'string' ? r : (String(r.use || '').trim() ? 'retired, use ' + String(r.use).trim() : 'retired');
 const retiredTag = (r) => r ? tag(retiredWords(r), 'plain', 'small') : '';
+// format 5 (B5): the page shows everything; a private definition carries this tag, its words saying why
+const privateTag = (p) => p ? `<span class="tag plain small" title="${esc(typeof p === 'string' ? p : 'private')}">private</span>` : '';
+// the card under Settings › Share this space (B5): what a push carries, what stays here, and the
+// private definitions that travel with their files
+function privateShare(g){
+  const p = g.private; if (!p || (!(p.stay || []).length && !(p.travel || []).length)) return '';
+  const stay = (p.stay || []).length ? `<div>${plural(p.pushed_files || 0, 'file')} will be pushed · ${plural(p.stay.length, 'file')} stay on this computer (<code>private/</code>)</div>` : `<div>${plural(p.pushed_files || 0, 'file')} will be pushed</div>`;
+  const travel = (p.travel || []).length ? `<div class="need-line"><b>${plural(p.travel.length, 'private definition')} ${p.travel.length === 1 ? 'is' : 'are'} in files that will be pushed:</b>${p.travel.map(t => `<div class="row"><span class="mono">${esc(t.words)}</span><span class="hint mono">${esc(t.file)}</span></div>`).join('')}<div class="hint">They stay hidden from agents and exports. Anyone who can read the repository can read them. To keep a whole file on this computer, move it into <code>private/</code>.</div></div>` : '';
+  const late = g.remote ? `<div class="hint">Something already pushed can't be unshared. Marking it private later hides it from agents and exports from now on.</div>` : '';
+  return `<div class="label mt-1">Private definitions</div>${stay}${travel}${late}`;
+}
 // a name whose kind the page doesn't know (a retired definition's successor): describe says what it is, and it opens there
 async function goNamed(name){
   const d = await describe(name), k = d && !d.error ? d.kind : '';
@@ -4424,7 +4441,7 @@ function extraHtml(d){
 }
 function fieldRow(p, d){
   const id = 'f-' + p.name;
-  return `<div class="lg f-row${p.retired ? ' is-retired' : ''}" id="fr-${skey(p.name)}"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}${retiredTag(p.retired)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, p.description, { op: { op: 'set_property_description', type: d.name, property: p.name }, label: `the sentence for ${p.name}`, empty: `Not described yet. What does ${p.name} mean?` })}</div></div>`;
+  return `<div class="lg f-row${p.retired ? ' is-retired' : ''}" id="fr-${skey(p.name)}"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}${retiredTag(p.retired)}${privateTag(p.private)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, p.description, { op: { op: 'set_property_description', type: d.name, property: p.name }, label: `the sentence for ${p.name}`, empty: `Not described yet. What does ${p.name} mean?` })}</div></div>`;
 }
 function inheritedRow(p){
   return `<div class="lg f-row from"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}<button type="button" class="lnk quiet" onclick="go('entities',${jq(p.from)})">Change on ${esc(p.from)} ›</button></div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : `<p class="say-ro none">Not described on ${esc(p.from)} yet.</p>`}</div></div>`;
@@ -4446,9 +4463,9 @@ async function setSections(d){
   }
   return h;
 }
-function linkLine(here, from, name, to, card, desc, editable, attr, retired){
+function linkLine(here, from, name, to, card, desc, editable, attr, retired, priv){
   const id = 'l-' + from + '.' + name, ent = (n) => n === here ? `<b>${esc(n)}</b>` : `<button type="button" class="lnk" onclick="go('entities',${jq(n)})">${esc(n)}</button>`;
-  return `<div class="lg l-row${retired ? ' is-retired' : ''}"${attr ? ' ' + attr : ''}><span class="lg-stamp">${stamp(desc ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line">${ent(from)} <span class="f-name">${esc(name)}</span> ${ent(to)}<span class="f-kind">${esc(card)}</span>${retiredTag(retired)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, desc, { op: editable ? { op: 'set_relationship_description', type: from, relationship: name } : null, label: `the sentence for ${from} ${name} ${to}`, empty: 'No sentence yet. What does this link mean?' })}</div></div>`;
+  return `<div class="lg l-row${retired ? ' is-retired' : ''}"${attr ? ' ' + attr : ''}><span class="lg-stamp">${stamp(desc ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line">${ent(from)} <span class="f-name">${esc(name)}</span> ${ent(to)}<span class="f-kind">${esc(card)}</span>${retiredTag(retired)}${privateTag(priv)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, desc, { op: editable ? { op: 'set_relationship_description', type: from, relationship: name } : null, label: `the sentence for ${from} ${name} ${to}`, empty: 'No sentence yet. What does this link mean?' })}</div></div>`;
 }
 // Notes about one entity (the right panel; on a phone, the fold-out under the title)
 function entityNotes(d, ft, own, undesc){
@@ -4523,7 +4540,7 @@ async function thingsBody(d, own, inh){
       + (inh.length ? `<h4 class="lg-h">From ${esc(d.extends)} <span class="hint">· the parent's fields, read-only here</span></h4><div class="lg-rows">${inh.map(inheritedRow).join('')}</div>` : '');
   } else if (ui.typeTab === 'links') {
     const can = !ro();
-    const out = d.relationships.filter(r => !r.from).map(r => linkLine(d.name, d.name, r.name, r.to, r.cardinality, r.description, can, '', r.retired)), inc = d.incoming.filter(r => !r.ends_at).map(r => linkLine(d.name, r.from, r.name, d.name, r.cardinality, r.description, can));
+    const out = d.relationships.filter(r => !r.from).map(r => linkLine(d.name, d.name, r.name, r.to, r.cardinality, r.description, can, '', r.retired, r.private)), inc = d.incoming.filter(r => !r.ends_at).map(r => linkLine(d.name, r.from, r.name, d.name, r.cardinality, r.description, can, '', null, r.private));
     const fromL = d.relationships.filter(r => r.from).map(r => linkLine(d.name, r.from, r.name, r.to, r.cardinality, r.description, can, '', r.retired)).concat(d.incoming.filter(r => r.ends_at).map(r => linkLine(d.name, r.from, r.name, r.ends_at, r.cardinality, r.description, can)));
     body = `<p class="hint lg-intro">How ${esc(d.name)} connects to other entities. Each link's sentence is what an agent reads when it follows it.</p>` + (out.concat(inc).length ? `<div class="lg-rows">${out.concat(inc).join('')}</div>` : (fromL.length ? '' : `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p></div>`))
       + (fromL.length ? `<h4 class="lg-h">From ${esc(d.extends)}</h4><div class="lg-rows">${fromL.join('')}</div>` : '')
@@ -4543,7 +4560,7 @@ async function renderThings(v){
   // the Index: one page of entities at a time from the server, by area and under their parents
   const EL = await lstOpen('ents', listUrl('entity', { q: LQ.ents }), 400);
   let list = `<button class="small add-btn" ${ro() ? 'disabled' : ''} onclick="newTypeForm()">${icon('plus', 'sm')} New entity</button>` + lstBox('ents', 'Filter entities', EL) + lstHead(EL);
-  const item = (t, i) => { const gap = (t.fields || 0) - (t.described || 0); const depth = t.depth || 0; return `<button class="item ${route.arg === t.name ? 'active' : ''}${t.retired ? ' is-retired' : ''}" ${route.arg === t.name ? 'aria-current="page"' : ''} ${lstAt(EL, i)} data-depth="${depth}" title="${esc([t.extends ? 'a kind of ' + t.extends : '', retiredWords(t.retired)].filter(Boolean).join(' · '))}" onclick="go('entities',${jq(t.name)})"><span>${depth ? '↳ ' : ''}${esc(t.name)}</span>${retiredTag(t.retired)}${gap ? `<span class="gap" title="${esc(plural(gap, 'field') + ' with no plain words')}">${gap}</span>` : ''}</button>`; };
+  const item = (t, i) => { const gap = (t.fields || 0) - (t.described || 0); const depth = t.depth || 0; return `<button class="item ${route.arg === t.name ? 'active' : ''}${t.retired ? ' is-retired' : ''}" ${route.arg === t.name ? 'aria-current="page"' : ''} ${lstAt(EL, i)} data-depth="${depth}" title="${esc([t.extends ? 'a kind of ' + t.extends : '', retiredWords(t.retired)].filter(Boolean).join(' · '))}" onclick="go('entities',${jq(t.name)})"><span>${depth ? '↳ ' : ''}${esc(t.name)}</span>${retiredTag(t.retired)}${privateTag(t.private)}${gap ? `<span class="gap" title="${esc(plural(gap, 'field') + ' with no plain words')}">${gap}</span>` : ''}</button>`; };
   const by = {}; EL.rows.forEach((t, i) => (by[t.group] = by[t.group] || []).push([t, i]));
   if (EL.start === 0 && EL.rows.length === EL.total && !LQ.ents) {
     // the whole list is here: every area in its order, an empty one too
@@ -4570,7 +4587,7 @@ async function renderThings(v){
   const notes = entityNotes(d, ft, own, undesc);
   const phoneNotes = tier() === 'phone';
   const fold = phoneNotes ? `<section class="notes-fold"><button type="button" class="nf-head" aria-expanded="${!!ui.notesOpen}" onclick="ui.notesOpen=!ui.notesOpen;render()"><span class="nf-words"><span class="panel-name">About this entity</span><span class="nf-sum">${esc((d.domain || 'Other') + (d.owner ? ' · ' + owner(d.owner) : ''))}</span></span>${icon('panel', 'nf-ic')}</button>${ui.notesOpen ? `<div class="nf-body">${notes}</div>` : ''}</section>` : '';
-  const inner = phoneBack('Entities', "go('entities')") + roBanner() + retiredHtml(d.retired) + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${head}</div></div>` + desc + fold + `<div class="tabs" id="ent-tabs" role="tablist" aria-label="${esc(d.name)}">${tabs}</div><div id="tab-panel" role="tabpanel">${body}</div>`;
+  const inner = phoneBack('Entities', "go('entities')") + roBanner() + retiredHtml(d.retired) + privateHtml(d.private) + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${head}</div></div>` + desc + fold + `<div class="tabs" id="ent-tabs" role="tablist" aria-label="${esc(d.name)}">${tabs}</div><div id="tab-panel" role="tabpanel">${body}</div>`;
   v.innerHTML = L(main(inner, phoneNotes ? '' : `<div class="aside foldable notes">${asidePanel(notes)}</div>`, 'reading'));
   if (ui.typeTab === 'graph') mountEntityGraph(d.name);
   // arriving from the jump list on a field: bring it into view
@@ -4894,6 +4911,13 @@ const DESKTOP_HTTPS = `ChatGPT's and Claude's connectors (claude.ai, Desktop, mo
 
 // --- OAuth: ChatGPT and Claude sign in to this server ---
 let OAUTH = null;
+// "May read private definitions" (format 5 spec, M2): off until a person switches it on, beside "its suggestions"
+const privateCtl = (c) => `<label class="hint"><input type="checkbox" ${c.private ? 'checked' : ''} onchange="setPrivateRead(${jq(c.id)}, this.checked)"> May read private definitions</label>`;
+async function setPrivateRead(id, on){
+  const r = await post('/api/oauth/connections/' + encodeURIComponent(id) + '/private', { private: on });
+  if (r.error) { toast({ error: r.error }); } else { OAUTH = r; toast({ written: true, summary: on ? 'It may read private definitions when it asks.' : 'It reads no private definition now.' }); }
+  render();
+}
 async function loadOAuth(){ try { OAUTH = await api('/api/oauth/connections'); } catch (e) { OAUTH = null; } return OAUTH; }
 const oauthOn = () => !!(OAUTH && OAUTH.on);
 // the connector URL is this page's own address when it was opened over HTTPS (a tunnel or proxy), or the pinned one
@@ -4914,7 +4938,7 @@ const scopeWords = (scopes) => (scopes || []).includes('lorefile:propose') ? 're
 function connectionsCard(){
   if (!oauthOn()) return `<div class="card"><b>Connections</b><div class="hint">${esc(oauthOffWords())}</div></div>`;
   const list = OAUTH.connections || [];
-  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : 'all spaces'}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${writesCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
+  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : 'all spaces'}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${writesCtl(c)}${privateCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
   const none = '<div class="hint">None yet. When ChatGPT or Claude connects and someone presses Allow, it shows up here.</div>';
   const all = list.length ? `<div class="row center"><button class="small danger" onclick="disconnect('all')">Disconnect all</button><span class="hint">Changing the login token also disconnects every one.</span></div>` : '<div class="hint">Changing the login token disconnects every connection.</div>';
   return `<div class="card"><b>Connections <span class="hint normal">agents that signed in with OAuth</span></b>${list.length ? rows : none}${all}</div>`;
@@ -5013,7 +5037,7 @@ function historyCard(g){
   const share = `<div class="label mt-1">${g.remote ? 'Shared with' : 'Share this space'}</div><div class="row"><input id="share-url" class="mono" placeholder="git@github.com:you/${esc(O.space.id)}.git" value="${esc(g.remote || '')}" class="grow-input" ${ro()?'disabled':''}><button class="${g.remote ? '' : 'primary '}small" ${ro()?'disabled':''} onclick="gitRemote()">${g.remote ? 'Change address' : 'Connect'}</button></div><div class="hint">GitHub, GitLab, Bitbucket, Gitea or a folder on a shared drive: any git address works. Create an empty repository there first. Your own git login is used (your SSH key, or the password helper git already has); Lorefile keeps no token.</div>`;
   const pushPull = g.remote ? `<div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('push')">Push</button><button class="small" ${ro()?'disabled':''} onclick="gitDo('pull')">Pull</button><span class="hint">${counts}</span></div>` : '';
   const bc = g.branches ? `<div>Agents read <b>${esc(g.branch)}</b>. Waiting to join it: ${esc(countOr(g.branches.drafts, 'draft'))} · ${esc(countOr(g.branches.proposals, 'proposal'))} · ${esc(countOr(g.branches.imports, 'import'))}. <a onclick="go('history')">See the branches</a></div>` : '';
-  return `<div class="card" id="vc"><b>History and sharing</b><div>${state}. ${g.last_commit ? 'Last: ' + esc(g.last_commit) + '. ' : ''}<a onclick="go('history')">See every change</a></div>${bc}${uncommittedBox(g, n => `${plural(n, 'file')} changed outside the page and not in history yet:`)}${share}${pushPull}<div class="hint">Push and Pull move ${esc(g.branch)} only: drafts and proposals stay on this computer until they are merged.</div></div>`;
+  return `<div class="card" id="vc"><b>History and sharing</b><div>${state}. ${g.last_commit ? 'Last: ' + esc(g.last_commit) + '. ' : ''}<a onclick="go('history')">See every change</a></div>${bc}${uncommittedBox(g, n => `${plural(n, 'file')} changed outside the page and not in history yet:`)}${share}${privateShare(g)}${pushPull}<div class="hint">Push and Pull move ${esc(g.branch)} only: drafts and proposals stay on this computer until they are merged.</div></div>`;
 }
 async function gitDo(what){
   const card = $('vc'); if (card) card.querySelectorAll('button').forEach(b => b.disabled = true);
@@ -5378,7 +5402,7 @@ async function runTry(name){
     else { const row = typedRow(P, ui.tryTyped[id] || {}); if (Object.keys(row).length) inputs[k] = row; }
   }
   const caller = (d.may_be_called_by || []).length && (ui.tryCaller || '').trim() ? { caller: ui.tryCaller.trim() } : {};
-  const r = await post(B + '/api/check', { action: name, inputs, kinds, ...caller });
+  const r = await post(B + '/api/check', { action: name, inputs, kinds, include_private: true, ...caller });
   const text = r.content && r.content[0] ? r.content[0].text : '';
   let rep; try { rep = JSON.parse(text); } catch (e) { rep = { verdict: 'unknown', summary: text, results: [], suggestions: [], notes: [], error: true }; }
   if (r.isError) rep.error = true;

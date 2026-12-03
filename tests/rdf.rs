@@ -49,8 +49,10 @@ fn json(args: &[&str], dir: &Path) -> Json {
     serde_json::from_str(&stdout(&all, dir)).unwrap()
 }
 
+/// The whole space, private definitions too, each marked so an import keeps it private (format 5):
+/// a space with none exports the same either way.
 fn export(space: &Path, out: &Path) {
-    ok(bin().args(["export", "--rdf", "--no-examples", "--dir"]).arg(space).arg("--out").arg(out).output().unwrap(), "export --rdf");
+    ok(bin().args(["export", "--rdf", "--include-private", "--no-examples", "--dir"]).arg(space).arg("--out").arg(out).output().unwrap(), "export --rdf");
 }
 
 fn import(file: &Path, into: &Path, extra: &[&str]) -> Output {
@@ -786,7 +788,7 @@ fn the_format5_fixture_keeps_its_definitions_and_its_own_iris_through_turtle_and
     let from_rdf = work.join("from-rdf");
     ok(import(&ttl, &from_rdf, &["--keep-grades"]), "import --from-rdf of the fixture");
     let out = work.join("ossie");
-    ok(bin().args(["export", "--ossie", "--no-examples", "--dir"]).arg(&space).arg("--out").arg(&out).output().unwrap(), "export --ossie");
+    ok(bin().args(["export", "--ossie", "--include-private", "--no-examples", "--dir"]).arg(&space).arg("--out").arg(&out).output().unwrap(), "export --ossie");
     let from_ossie = work.join("from-ossie");
     let sm = out.join("format5-everything.semantic_model.yaml");
     let onto = out.join("format5-everything.ontology.yaml");

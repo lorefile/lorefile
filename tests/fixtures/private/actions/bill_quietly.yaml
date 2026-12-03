@@ -1,0 +1,5 @@
+action: bill_quietly
+description: Send a bill without a word to anyone.
+private: true
+inputs:
+  engagement: Engagement

@@ -982,6 +982,8 @@ A long list whose rows all carry the same stamp (thirty imported metrics, say) s
 | Here is the Baggage draft, 300 files | `propose_bundle(files, reason)` | One proposal on its own `imports/<id>` branch, checked as one, waiting for a person |
 | Is gross_revenue still the number to use? | `describe("gross_revenue")` | "RETIRED on 3 Nov 2026. Use net_revenue." first, then why, then the old definition for reading old reports; `summary` counts retired definitions without showing them, and `search` and `list` put them last, marked |
 | We replaced gross_revenue with net_revenue on 3 Nov | `propose_patch(set_retired)` | `{kind, name, since, use, why}`; written, or queued for a person. Never on a guardrail |
+| What is private here? | any tool with `include_private: true` | Everything, each private definition tagged; without it, private definitions are left out and counted ([Private definitions](#private-definitions)). stdio and the agent token may ask; an OAuth connection once a person allows it |
+| Keep Client out of what agents read | `propose_patch(set_private)` | `{kind, name, on: true}`; `on: false` always waits for a person |
 | Note that Gate is table ZGATE in the ERP | `propose_patch(set_extra)` | `{kind, name, key, value}`: a plain value no check reads, kept, returned by `describe` as `extra` and carried by both exports |
 | Turn a preview on for this space | `propose_patch(set_preview)` | `{name, on}`; always waits for a person, since older copies stop reading a space with a preview on. 0.4.0 ships no preview |
 
@@ -1097,7 +1099,7 @@ A link's `cardinality` (one-to-one, one-to-many, many-to-one, many-to-many) and 
 | 2 | kinds (`extends`, `where`), `distinct:`, area colours, `people.yaml` | 0.2.0 and later |
 | 3 | sub-areas (`domain: Top / Sub`; `area:` in format 5), field sets (`fields/`, `includes:`), `sample:` beside `source:`, metrics and functions in one logic file, an action's `skips:`, an area's `owner` or `reviewer` | 0.3.0 and later |
 | 4 | `uses:` and `params:` ([Spaces](#spaces-one-server-many-ontologies)), `forbidden:` and a field's `sensitivity` ([An entity](#an-entity)), a word's `in:`, a metric's `time`, structured `grain`, `must_fix`, `window`, `unit`, `events`, `cohort`, `as_of`, `settles_after`, `refreshed`, `derived`, `combines`, a variant's `name` and the new basis words ([A metric](#a-metric)), `time_zone:` ([A rule](#a-rule)), a link's `via:` ([An action](#an-action)), `decided:` and `waivers:` ([Decisions](#decisions-who-decided-when-and-where)), a skip's `by`, `at` and `source`, an action's `does:` and an optional, either-or or value input, or one in its long form (`{ type: Order }`) ([An action](#an-action)), a binding's `filter:` and `convert:`, `copies:`, `rows: kinds`, a link's `resolved:`, a composite key, a binding's `key:` written as a list (of one too) and a path inside JSON in its `columns:` ([An entity](#an-entity)), a rule on a field set, a function's `auth:`, `steps:` or several `writes_back`, `overrides:`, a field's `sensitivity` or `decided` in a field set or on a link; in a guardrail's rule, one of Lorefile's own functions (`today()`, `now()`, `rows()`, `days()`, `overlaps()`, `metric()`, `defined()`, `accepted()`) or a shorthand (`count(xs, x, P)`, `exists(xs, x, P)` and `all(xs, x, P)` written as functions, `duration("7d")`), and a `{{…}}` template in its `sql:` ([A rule](#a-rule)) | 0.3.4 and later |
-| 5 | every space, in every 0.4.x release: `entity:`, `entities:`, `area:` and `areas:` in place of `type:`, `types:`, `domain:` and `domains:` ([An entity](#an-entity)); an action's `approvals:` list in place of `requires_approval_from` ([An action](#an-action)); a link's `cardinality` and a field's `sensitivity` as fixed words; `retired:` ([Retired definitions](#retired-definitions)); `extra:` ([Extra](#extra-values-no-check-reads)); `preview:` ([Previews](#previews)); `checked_with:` ([Announced changes](#announced-changes)); `iri:` on metrics, functions, sources, areas, sub-areas and field sets ([IRIs](#iris)); grades for entities, links, actions, functions and sources in `trust.yaml`; the basis words `planned` and `calculated` ([A metric](#a-metric)); `run` as a decision's source kind ([Decisions](#decisions-who-decided-when-and-where)); `filled()` and `round()` in a rule ([A rule](#a-rule)); a pipe or a backslash inside a part of a composite key written with a backslash before it; plain YAML ([Plain YAML](#plain-yaml)); `may_be_called_by` on an action, honoured with a function's own list ([An action](#an-action)); and a key 0.4.0 reads and keeps but no check honours yet, `private: true` | 0.4.0 and later |
+| 5 | every space, in every 0.4.x release: `entity:`, `entities:`, `area:` and `areas:` in place of `type:`, `types:`, `domain:` and `domains:` ([An entity](#an-entity)); an action's `approvals:` list in place of `requires_approval_from` ([An action](#an-action)); a link's `cardinality` and a field's `sensitivity` as fixed words; `retired:` ([Retired definitions](#retired-definitions)); `extra:` ([Extra](#extra-values-no-check-reads)); `preview:` ([Previews](#previews)); `checked_with:` ([Announced changes](#announced-changes)); `iri:` on metrics, functions, sources, areas, sub-areas and field sets ([IRIs](#iris)); grades for entities, links, actions, functions and sources in `trust.yaml`; the basis words `planned` and `calculated` ([A metric](#a-metric)); `run` as a decision's source kind ([Decisions](#decisions-who-decided-when-and-where)); `filled()` and `round()` in a rule ([A rule](#a-rule)); a pipe or a backslash inside a part of a composite key written with a backslash before it; plain YAML ([Plain YAML](#plain-yaml)); `may_be_called_by` on an action, honoured with a function's own list ([An action](#an-action)); and `private: true` and the `private/` folder ([Private definitions](#private-definitions)) | 0.4.0 and later |
 
 In 0.x Lorefile raised the number by itself, in the save that brought in the first thing that needed it, and W118 named a hand edit that used a newer key without it. In 0.4.x there is one number: a new space (`lorefile init`, `lorefile new`, the page, an import into a new folder) is written as format 5, and an older space moves only when a person runs `lorefile migrate`. Lorefile 0.2.0 refused a format 3 space, and 0.3.3 a format 4 one, the way 0.3.x refuses format 5 (E019).
 
@@ -1661,6 +1663,43 @@ extra:
 - **Kept and shown.** Every edit keeps it; `describe` returns it as `extra`; both exports carry it; `summary`, `search` and `list` never show or search it. The page shows it on a definition's About tab under "Extra · not read by any check", and may read a few names for display (first: `icon`), which are experimental.
 - **Where.** On the space (`ontology.yaml`), an area and a sub-area, an entity, a field (in its long form), a link, a field set, a guardrail, an action, a metric and a variant, a function, a source, a word and a decision.
 - **Agents and sheets.** `propose_patch` op `set_extra {kind, name, key, value}` (an empty value takes the key out); a sheets column named `extra.<key>` reads into that row's `extra:`.
+
+### Private definitions
+
+A field's `sensitivity` masks values. The words a person writes are another matter: a `Client` entity whose description names a client, or a word "school run" that explains why Mondays are blocked. Format 5 keeps a definition private in one of two ways. Both hide it from agents and exports; they differ in whether Share carries the file.
+
+```yaml
+# types/client.yaml: hidden from agents and exports, still in the history
+entity: Client
+private: true
+properties:
+  client_id: { type: string, key: true }
+  name: { type: string, sensitivity: personal }
+```
+
+```yaml
+# private/glossary.yaml: never leaves this computer
+terms:
+  - term: school run
+    means: Preference
+    description: No calls on Mondays before 9:30.
+```
+
+| | `private: true` in a shared file | a file under `private/` |
+|---|---|---|
+| Agents (`summary`, `search`, `list`, `describe` and the rest) | hidden unless they ask | hidden unless they ask |
+| Exports | left out unless asked | left out unless asked |
+| Share and Push | travels: it is in the history (W161 says so when there is a remote) | stays on this computer |
+| History and Undo | yes | no |
+
+- **Where the key goes.** On an area and a sub-area, an entity, a field (long form), a link, a field set, a guardrail, an action, a metric, a function, a source, a word, one entry of `decided:`, and a `uses:` line (`{ pack: personal, private: true }` makes the whole base private). A private area takes its entities; a private entity takes its fields, its links (and links to it), its rows, the words that mean it and the guardrails on it; a private field takes the guardrails whose rule reads it. Nothing else follows: an action that takes a private entity stays, and an agent reads its input as `(private)` (W162 says so, so you can mark the action too).
+- **Private changes what is shown, never what a check answers.** A private guardrail runs and counts. Without `include_private`, its line in a check carries the id and the result and holds back the name and the words (`EN-009 fail (a private rule stops this; ask the owner)`).
+- **Who may ask.** Every tool that shows definitions takes `include_private: true`. stdio, the CLI (`--include-private`) and the agent token may pass it. An OAuth connection (ChatGPT, Claude) may only once a person ticks "May read private definitions" for it in Settings › Connections; until then it gets the answer without them and a note saying `include_private` is not allowed on this connection.
+- **What an agent reads without it.** `summary` leaves private things out and counts them ("Not shown: 1 private entity (4 fields), 1 private word"), and the summary on a budget counts them under `Left out:`, numbers only. `search` and `list` never return one. `describe`, `instances`, `constraints_for`, `where_is`, `neighbors` and `path` answer a private name with "Client is private here. Ask with include_private: true on a local connection." The SQL door (`query`, `tables`) holds no private definition, view or column, and the `ontology://` resources never hold one. `where_is(url)` never names a private source or what it holds.
+- **What an agent may change.** `propose_patch` refuses an op on a private definition in `describe`'s words, and so do `learn_run` (before a claim is compared with anything, so `already_known` is never said about one) and `learn_file`. `propose_change` refuses a file that holds a private definition ("use propose_patch"). The op `set_private {kind, name, field|link, on}` marks one; turning private **off** always waits for a person, even on a server that writes clean changes, and so does a `propose_change` that takes the key out, a file moved out of `private/` or a `uses:` line losing `private: true`.
+- **Exports** (Ossie, Turtle and its SHACL shapes) leave private definitions out, with a count in the export's notes; an action that takes a private entity is left out too and named. `lorefile export --include-private` writes them each marked private, so an import makes them private again (Turtle carries the mark on entities, fields, links, guardrails and words).
+- **`private/`** may hold any file, in the usual folders (`private/types/`, `private/glossary.yaml`). A new history's `.gitignore` lists `/private/`, and the grades of private definitions live in `private/trust.yaml`, never in `trust.yaml`. A shared file may not need a file in `private/` (E041): `validate` compiles the space a second time without that folder, since a teammate opens the shared copy without it.
+- **The page** shows everything, each private definition tagged "private". Settings › Share this space says how many files a push carries, which stay on this computer, and which `private: true` definitions will travel with their files. Something already pushed can't be unshared: marking it private later hides it from now on.
 
 ### Previews
 

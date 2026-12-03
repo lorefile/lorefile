@@ -1,0 +1,5 @@
+entity: Preference
+description: When calls can happen.
+area: Work
+properties:
+  preference_id: { type: string, key: true, description: The id. }

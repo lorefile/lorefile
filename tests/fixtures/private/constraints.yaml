@@ -1,0 +1,16 @@
+constraints:
+  - id: EN-001
+    name: hours are positive
+    applies_to: Engagement
+    rule: engagement.hours > 0
+    severity: block
+  - id: EN-009
+    name: rate stays under the cap
+    applies_to: Engagement
+    rule: engagement.hourly_secret < 500
+    severity: block
+  - id: PT-007
+    name: patrons must be vetted
+    applies_to: Patron
+    rule: patron.vetted == true
+    severity: block

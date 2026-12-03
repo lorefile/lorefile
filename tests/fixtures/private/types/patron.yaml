@@ -1,0 +1,10 @@
+entity: Patron
+description: Someone who pays for the work.
+area: Work
+private: true
+properties:
+  patron_id: { type: string, key: true, description: The id. }
+  vetted: { type: boolean, description: Checked out before work starts. }
+instances:
+  - { patron_id: P-1, vetted: false }
+  - { patron_id: P-2, vetted: true }

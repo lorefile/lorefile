@@ -1,0 +1,14 @@
+metrics:
+  - metric: margin_secret
+    description: What is left after costs, which we never show.
+    sql: sum(hours)
+    private: true
+  - metric: hours_logged
+    description: Hours logged on engagements.
+    sql: sum(hours)
+functions:
+  - function: secret_quote
+    description: Price an engagement for a friend.
+    inputs: { engagement: Engagement }
+    runs: { kind: manual }
+    private: true

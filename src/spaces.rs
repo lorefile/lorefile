@@ -83,6 +83,12 @@ pub struct Loaded {
     /// this state of the space: a save or a change on disk makes a new `Loaded`.
     stats: OnceLock<Json>,
     owners: OnceLock<Vec<String>>,
+    /// What is private in this state of the space, the space as a caller who may not see it reads
+    /// it (with a DuckDB of its own, so the SQL door holds no private view), and the last guard on
+    /// that caller's answers (format 5 spec, B5): worked out the first time an agent asks.
+    private: OnceLock<crate::private::PrivateSet>,
+    public: OnceLock<Option<Box<Loaded>>>,
+    scrub: OnceLock<crate::private::Scrub>,
 }
 
 impl Loaded {
@@ -115,7 +121,35 @@ impl Loaded {
             with_db,
             stats: OnceLock::new(),
             owners: OnceLock::new(),
+            private: OnceLock::new(),
+            public: OnceLock::new(),
+            scrub: OnceLock::new(),
         }
+    }
+
+    /// Every private definition of this state of the space (format 5 spec, part B).
+    pub fn private_set(&self) -> &crate::private::PrivateSet {
+        self.private.get_or_init(|| crate::private::PrivateSet::of(&self.ont))
+    }
+
+    /// The space as a caller who may not see private definitions reads it, with its own data
+    /// layer; `None` when nothing in it is private (then every caller reads the space itself).
+    pub fn public(&self) -> Option<&Loaded> {
+        self.public
+            .get_or_init(|| {
+                let set = self.private_set();
+                if set.is_empty() {
+                    return None;
+                }
+                let ont = crate::private::public_view(&self.ont, set);
+                Some(Box::new(Loaded::of(&self.dir, ont, Report::default(), self.fp, self.with_db)))
+            })
+            .as_deref()
+    }
+
+    /// The last guard on an answer for a caller who may not see private definitions.
+    pub fn scrub(&self) -> &crate::private::Scrub {
+        self.scrub.get_or_init(|| crate::private::Scrub::new(&self.ont, self.private_set()))
     }
 
     /// A person's draft laid over the space (`crate::branch`): what they see until Publish.
