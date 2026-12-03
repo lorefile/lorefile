@@ -82,6 +82,9 @@ pub struct Raw {
     pub overrides: Vec<crate::compose::Override>,
     /// The params the used bases declare: name → `{description, values, default}` or a value.
     pub declared_params: indexmap::IndexMap<String, Yaml>,
+    /// The changes laid over the folder to load it (`load_with`): what `validate`'s second compile
+    /// without `private/` lays over too (E041), so a proposed change is checked as it would be.
+    pub applied: Overrides,
 }
 
 /// Changes laid over the folder without touching the disk: relative path →
@@ -100,6 +103,7 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
         .with_context(|| format!("ontology folder not found: {}", root.display()))?;
     let mut raw = Raw {
         root: root.clone(),
+        applied: overrides.clone(),
         ..Default::default()
     };
     let mut seen: HashSet<String> = HashSet::new();
@@ -468,14 +472,17 @@ fn classify(raw: &mut Raw, rel: &str, value: Yaml) -> Result<()> {
             raw.functions.push(x);
         }
     } else if has(&value, "trust") {
-        if rel != crate::trust::FILE {
-            anyhow::bail!("a `trust:` file is written by Lorefile as trust.yaml at the root of the space, not here (and not under another name: rename a trust.yml to trust.yaml)");
+        // the grades of private definitions live in private/trust.yaml, never in trust.yaml (format 5 spec, B2)
+        let private = rel == crate::trust::PRIVATE_FILE;
+        if rel != crate::trust::FILE && !private {
+            anyhow::bail!("a `trust:` file is written by Lorefile as trust.yaml at the root of the space (or private/trust.yaml for private definitions), not here (and not under another name: rename a trust.yml to trust.yaml)");
         }
-        let t: TrustFile = serde_yaml::from_value(value).context("parsing trust.yaml")?;
-        if raw.trust.is_some() {
-            anyhow::bail!("second trust file found; only one trust.yaml is allowed");
+        let t: TrustFile = serde_yaml::from_value(value).with_context(|| format!("parsing {}", rel))?;
+        match raw.trust.as_mut() {
+            // private/trust.yaml's grade wins for a name both files hold
+            Some(book) => crate::trust::merge(book, t.trust, private),
+            None => raw.trust = Some(t.trust),
         }
-        raw.trust = Some(t.trust);
     } else if has(&value, "people") {
         if rel != crate::people::FILE {
             anyhow::bail!("a `people:` file is written by Lorefile as people.yaml at the root of the space, not here (and not under another name)");

@@ -27,6 +27,60 @@ use std::collections::HashMap;
 
 /// The file's name, at the root of the space.
 pub const FILE: &str = "trust.yaml";
+/// Where the grades of private definitions live (format 5 spec, B2): never in `trust.yaml`, which
+/// Share pushes, so no private name travels through it. It stays on this computer with the rest
+/// of `private/`.
+pub const PRIVATE_FILE: &str = "private/trust.yaml";
+
+/// `other`'s grades laid into `book`: for a name both hold, `other`'s wins when `other_wins` (it is
+/// private/trust.yaml), else `book`'s stays. `distinct:` pairs are joined, each once.
+pub fn merge(book: &mut TrustBook, other: TrustBook, other_wins: bool) {
+    for k in Kind::ALL {
+        let into = entries_mut(book, k);
+        for (n, r) in entries(&other, k) {
+            if other_wins || !into.contains_key(n) {
+                into.insert(n.clone(), r.clone());
+            }
+        }
+    }
+    for d in other.distinct {
+        if !book.distinct.contains(&d) {
+            book.distinct.push(d);
+        }
+    }
+}
+
+/// The grades in `private/trust.yaml`, laid into `book` (they win for a name both hold): what a
+/// grade change reads before it writes. Nothing when the file is not there.
+pub fn merge_private(root: &std::path::Path, book: &mut TrustBook) -> Result<(), String> {
+    let text = std::fs::read_to_string(root.join(PRIVATE_FILE)).unwrap_or_default();
+    let p = parse(&text).map_err(|e| e.replace("trust.yaml", PRIVATE_FILE))?;
+    merge(book, p, true);
+    Ok(())
+}
+
+/// `book` split for writing: the grades of what is private in `ont` (for `private/trust.yaml`),
+/// and the rest (for `trust.yaml`). A `distinct:` pair that names a private definition goes with
+/// them.
+pub fn split_private(ont: &Ontology, book: &TrustBook) -> (TrustBook, TrustBook) {
+    let set = crate::private::PrivateSet::of(ont);
+    if set.is_empty() {
+        return (book.clone(), TrustBook::default());
+    }
+    let mut shared = TrustBook::default();
+    let mut private = TrustBook::default();
+    for k in Kind::ALL {
+        for (n, r) in entries(book, k) {
+            let to = if crate::private::trust_private(&set, k, n) { &mut private } else { &mut shared };
+            entries_mut(to, k).insert(n.clone(), r.clone());
+        }
+    }
+    for d in &book.distinct {
+        let hid = [&d.a, &d.b].iter().any(|x| crate::private::distinct_private(&set, x));
+        if hid { private.distinct.push(d.clone()) } else { shared.distinct.push(d.clone()) }
+    }
+    (shared, private)
+}
 
 /// What an agent or the page's raw editor is told when it tries to write the file.
 pub const REFUSED: &str = "trust.yaml is written by Lorefile when a person accepts or checks something";
@@ -654,6 +708,15 @@ fn is_zero(n: &usize) -> bool {
 impl Graded {
     pub fn get(&self, k: Kind, name: &str) -> Status {
         self.map.get(&(k, name.to_string())).cloned().unwrap_or_default()
+    }
+
+    /// Only the grades `keep` lets through: what a caller who may not see private definitions
+    /// reads (format 5 spec, B5). The grades kept are the ones worked out on the whole space.
+    pub fn retain(&mut self, keep: impl Fn(Kind, &str) -> bool) {
+        self.map.retain(|(k, n), _| keep(*k, n));
+        self.all.retain(|(k, n)| keep(*k, n));
+        self.more.retain(|(k, n)| keep(*k, n));
+        self.orphans.retain(|(k, n, _)| keep(*k, n));
     }
 
     /// Every thing that can carry a grade, of every kind: the four first kinds, then the five.

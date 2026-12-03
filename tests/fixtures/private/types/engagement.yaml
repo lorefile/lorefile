@@ -1,0 +1,12 @@
+entity: Engagement
+description: One piece of paid work.
+area: Work
+properties:
+  engagement_id: { type: string, key: true, description: The id. }
+  hours: { type: number, description: Hours worked. }
+  hourly_secret: { type: number, description: The rate we never quote., private: true }
+relationships:
+  for_payer: { to: Patron, cardinality: many-to-one, description: Who pays. }
+instances:
+  - { engagement_id: E-1, hours: 5, hourly_secret: 600 }
+  - { engagement_id: E-2, hours: 2, hourly_secret: 100 }

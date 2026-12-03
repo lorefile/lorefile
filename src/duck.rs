@@ -636,6 +636,19 @@ impl<'c> Builder<'c> {
         Ok((select, from))
     }
 
+    /// A binding's select without the columns that hold the entity's private fields, for the
+    /// space a caller who may not see them reads (`Ontology::hidden_columns`, set by the public
+    /// view): the same select when there are none.
+    fn without_hidden(&self, ont: &Ontology, t: &TypeDef, select: String) -> Result<String> {
+        let Some(hidden) = ont.hidden_columns.get(&t.name).filter(|h| !h.is_empty()) else { return Ok(select) };
+        let cols = self.query_columns(&select)?;
+        let gone: Vec<&String> = cols.iter().filter(|c| hidden.iter().any(|h| h.eq_ignore_ascii_case(c))).collect();
+        if gone.is_empty() {
+            return Ok(select);
+        }
+        Ok(format!("SELECT * EXCLUDE ({}) FROM ({})", gone.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", "), select))
+    }
+
     fn type_view(&mut self, ont: &Ontology, t: &TypeDef) -> Result<()> {
         // `rows: kinds` (format 4): its kinds' views, one after the other, by column name
         if t.rows_are_kinds() {
@@ -708,6 +721,8 @@ impl<'c> Builder<'c> {
             let b = b.clone();
             let dates: Vec<String> = t.properties.iter().filter(|(_, p)| p.normalize().kind == "date").map(|(n, _)| n.clone()).collect();
             let (select, from) = self.binding_select(&root, src, &b, &dates)?;
+            // a private field's column is not in the door (format 5 spec, B5)
+            let select = self.without_hidden(ont, t, select)?;
             let (shown, raw) = self.masked(t, &select)?;
             self.exec(&format!("CREATE VIEW {} AS {}", ident(&view), shown))?;
             self.raw_view(&view, &select)?;

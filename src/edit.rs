@@ -217,7 +217,7 @@ fn keep(ont: Ontology, report: Report, all_existed: bool, stamp: &Stamp, trust_w
     if !all_existed {
         return None;
     }
-    if let Some((text, book, _)) = stamp {
+    if let Some((text, book, _, _)) = stamp {
         if !trust_was_there || trust::parse(text).ok().as_ref() != Some(book) {
             return None;
         }
@@ -746,7 +746,7 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
         Err(e) => return Outcome::refuse(trust::FILE, e),
     };
     let after = match &stamp {
-        Some((_, book, said)) => {
+        Some((_, book, said, _)) => {
             after_ont.set_trust(Some(book.clone()));
             out.stamped = said.clone();
             validate::validate(&after_ont)
@@ -880,7 +880,7 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
         Err(e) => return Outcome::refuse(trust::FILE, e),
     };
     let after = match &stamp {
-        Some((_, book, said)) => {
+        Some((_, book, said, _)) => {
             after_ont.set_trust(Some(book.clone()));
             out.stamped = said.clone();
             validate::validate(&after_ont)
@@ -903,8 +903,15 @@ pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id:
         (_, n) => format!("Changed {} files: {}", n, rels.join(", ")),
     };
     let mut commit_files: Vec<(String, Option<String>)> = rels.iter().cloned().zip(files.iter().map(|(_, t)| t.clone())).collect();
-    if let Some((text, _, _)) = &stamp {
+    if let Some((text, _, _, private)) = &stamp {
         commit_files.push((trust::FILE.to_string(), Some(text.clone())));
+        // the grades of private definitions have no history: written beside the draft, never in it
+        if let Some(p) = private {
+            if let Ok(full) = resolve_in_root(root, trust::PRIVATE_FILE) {
+                let _ = full.parent().map(std::fs::create_dir_all);
+                let _ = write_atomic(&full, p);
+            }
+        }
     }
     let refname = match repo.refname(crate::branch::Kind::Draft, id) {
         Ok(r) => r,
@@ -1100,7 +1107,7 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
         Err(e) => return Outcome::refuse(trust::FILE, e),
     };
     let after = match &stamp {
-        Some((_, book, said)) => {
+        Some((_, book, said, _)) => {
             after_ont.set_trust(Some(book.clone()));
             out.stamped = said.clone();
             validate::validate(&after_ont)
@@ -1163,7 +1170,7 @@ pub fn apply(root: &Path, cfg: EditConfig, before: &Report, file: &str, change: 
 /// nobody can put a second grades file beside the real one.
 pub fn is_trust_file(rel: &str) -> bool {
     let r = rel.to_ascii_lowercase();
-    r == trust::FILE || r == "trust.yml"
+    r == trust::FILE || r == "trust.yml" || r == trust::PRIVATE_FILE
 }
 
 /// `people.yaml` at the root, however it is spelled: Lorefile's own file, written from the People
@@ -1273,7 +1280,9 @@ pub fn wait_for_writes(root: &Path) {
 /// The new `trust.yaml` a save makes, if any: the grades of everything the
 /// change touched, stamped for whoever saved (see `trust::restamp`), laid over
 /// the file as it is on disk now, so only this save's entries change.
-type Stamp = Option<(String, TrustBook, Vec<String>)>;
+/// The fourth part is `private/trust.yaml`'s new text, when the save grades a private definition
+/// (format 5 spec, B2): those grades never go into `trust.yaml`.
+type Stamp = Option<(String, TrustBook, Vec<String>, Option<String>)>;
 
 fn stamp_for(root: &Path, note: &Note, after: &Ontology) -> Result<Stamp, String> {
     stamp_over(root, note, after, || std::fs::read_to_string(root.join(trust::FILE)).unwrap_or_default())
@@ -1299,6 +1308,7 @@ fn stamp_over(root: &Path, note: &Note, after: &Ontology, trust_text: impl FnOnc
     }
     let text = trust_text();
     let mut book = trust::parse(&text).map_err(|e| format!("{}; fix or remove it by hand, then save again", e))?;
+    trust::merge_private(root, &mut book).map_err(|e| format!("{}; fix or remove it by hand, then save again", e))?;
     if !trust::apply(&mut book, &entries) {
         return Ok(None);
     }
@@ -1309,12 +1319,23 @@ fn stamp_over(root: &Path, note: &Note, after: &Ontology, trust_text: impl FnOnc
             trust::Entry::Remove(k, n) => format!("{}: grade removed", k.name_words(n)),
         })
         .collect();
-    Ok(Some((trust::render(&book), book, said)))
+    // the grades of private definitions go to private/trust.yaml, the rest to trust.yaml
+    let (shared, private) = trust::split_private(after, &book);
+    let private_was = std::fs::read_to_string(root.join(trust::PRIVATE_FILE)).ok();
+    let private_text = (!trust::is_empty(&private) || private_was.is_some()).then(|| trust::render(&private)).filter(|t| private_was.as_deref() != Some(t.as_str()));
+    Ok(Some((trust::render(&shared), book, said, private_text)))
 }
 
 /// Write the stamped `trust.yaml`; its path, for the commit.
 fn write_stamp(root: &Path, stamp: &Stamp) -> Result<Option<PathBuf>, String> {
-    let Some((text, _, _)) = stamp else { return Ok(None) };
+    let Some((text, _, _, private)) = stamp else { return Ok(None) };
+    if let Some(p) = private {
+        let full = resolve_in_root(root, trust::PRIVATE_FILE)?;
+        if let Some(dir) = full.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("could not write {}: {}", trust::PRIVATE_FILE, e))?;
+        }
+        write_atomic(&full, p).map_err(|e| format!("could not write {}: {}", trust::PRIVATE_FILE, e))?;
+    }
     let full = resolve_in_root(root, trust::FILE)?;
     write_atomic(&full, text).map_err(|e| format!("could not write {}: {}", trust::FILE, e))?;
     Ok(Some(full))
@@ -1408,7 +1429,8 @@ pub fn person_only_from(root: &Path, before: &Ontology, files: &[(String, String
             || before.sources.values().any(|s| crate::site::is_website(s) && here(&s.file))
             || t.trim().is_empty()
     });
-    if !touches {
+    // a definition losing `private: true`, a file moving out of private/ (format 5 spec, B7)
+    if !touches && !crate::private::files_may_unhide(before, files) {
         return vec![];
     }
     let ov: Overrides = files.iter().filter_map(|(f, t)| safe_rel_path(f).ok().map(|r| (r, Some(t.clone())))).collect();
@@ -1477,6 +1499,11 @@ pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
             (_, None) => format!("it removes the website source `{}` (a person decides what agents are told about a site)", conn),
             _ => format!("it changes the website source `{}` (a person reads what agents are told about a site first)", conn),
         });
+    }
+    // turning private off: a definition losing `private: true`, a file moving out of private/, a
+    // `uses:` line losing `private: true` (format 5 spec, B7 and M3)
+    for i in crate::private::made_public(before, after) {
+        out.push(format!("it shows {} to agents and exports again (only a person turns private off)", i.words()));
     }
     out
 }
@@ -1615,6 +1642,10 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
         Ok(b) => b,
         Err(e) => return Outcome::refuse(trust::FILE, format!("{}; fix or remove it by hand first", e)),
     };
+    // the grades of private definitions, kept in private/trust.yaml (format 5 spec, B2)
+    if let Err(e) = trust::merge_private(root, &mut book) {
+        return Outcome::refuse(trust::PRIVATE_FILE, format!("{}; fix or remove it by hand first", e));
+    }
     let at = trust::today();
     let by = if by.trim().is_empty() { PAGE } else { by.trim() };
     // every kind's things, compiled once: an area's accept stamps hundreds of them
@@ -1762,9 +1793,16 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
         }
     };
     trust::prune_distinct(&mut book, &ont);
-    let new_text = trust::render(&book);
+    // a private definition's grade goes to private/trust.yaml, never to trust.yaml (format 5 spec, B2)
+    let (shared, private) = trust::split_private(&ont, &book);
+    let new_text = trust::render(&shared);
+    let private_was = std::fs::read_to_string(root.join(trust::PRIVATE_FILE)).ok();
+    let private_text = (!trust::is_empty(&private) || private_was.is_some()).then(|| trust::render(&private));
     // `distinct:` is format 2: ontology.yaml says what the space needs in the same save
     let mut set: Vec<(String, Option<String>)> = vec![(trust::FILE.to_string(), Some(new_text.clone()))];
+    if let Some(p) = &private_text {
+        set.push((trust::PRIVATE_FILE.to_string(), Some(p.clone())));
+    }
     let (_, after) = match compile_save(root, &Overrides::new(), &mut set) {
         Ok(x) => x,
         Err(e) => return Outcome::refuse(trust::FILE, format!("{:#}", e)),
@@ -1779,6 +1817,19 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
         Ok(p) => p,
         Err(e) => return Outcome::refuse(trust::FILE, e),
     };
+    if let Some(p) = &private_text {
+        let written = resolve_in_root(root, trust::PRIVATE_FILE).and_then(|pf| {
+            if let Some(dir) = pf.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            write_atomic(&pf, p).map_err(|e| e.to_string())
+        });
+        if let Err(e) = written {
+            out.ok = false;
+            out.refused = Some(format!("could not write {}: {}", trust::PRIVATE_FILE, e));
+            return out;
+        }
+    }
     if let Err(e) = write_atomic(&full, &new_text) {
         out.ok = false;
         out.refused = Some(format!("could not write {}: {}", trust::FILE, e));
@@ -2452,7 +2503,14 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
     if let Some((branch, tip)) = note.merge {
         return crate::branch::merge_into_head(&repo, files, message, note, branch, tip);
     }
-    let paths: Vec<String> = files.iter().map(|f| f.to_string_lossy().to_string()).collect();
+    // a file under the space's private/ folder has no history: it never leaves this computer
+    // (format 5 spec, B2), and its folder is kept out of the history before anything is added
+    ignore_private(root, false);
+    let private_dir = canon(root).join(crate::private::FOLDER.trim_end_matches('/'));
+    let paths: Vec<String> = files.iter().filter(|f| !canon_or(f).starts_with(&private_dir)).map(|f| f.to_string_lossy().to_string()).collect();
+    if paths.is_empty() {
+        return Ok(None);
+    }
     let mut add: Vec<&str> = vec!["add", "-A", "--"];
     add.extend(paths.iter().map(|p| p.as_str()));
     git(&repo, &add)?;
@@ -2536,6 +2594,49 @@ fn start_repo(dir: &Path, via: &str, first: &str) -> Result<String, String> {
     git(dir, &["rev-parse", "--short", "HEAD"])
 }
 
+/// What a new history's `.gitignore` says about `private/` (format 5 spec, B2).
+pub const PRIVATE_IGNORE: &str = "# Files under private/ never leave this computer: Share pushes the history, and private/\n# is no part of it. Its definitions are hidden from agents and exports unless they ask.\n/private/\n";
+
+/// Keep the space's `private/` folder out of its history, as `data/` is: written into a new
+/// history's `.gitignore`, and added to an older one's before any commit of a space that has the
+/// folder, so a push never carries its files. A `.gitignore` that names `private/` either way, or
+/// can't be read as text, is left alone.
+fn ignore_private(dir: &Path, always: bool) {
+    let gi = dir.join(".gitignore");
+    let cur = match std::fs::read(&gi) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) => return,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return,
+    };
+    let named = cur.lines().map(str::trim).any(|l| {
+        let l = l.trim_start_matches('!').trim_start_matches('/');
+        matches!(l, "private" | "private/" | "private/*" | "private/**")
+    });
+    if named || (!always && !dir.join("private").is_dir()) {
+        return;
+    }
+    let mut text = cur.clone();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(PRIVATE_IGNORE);
+    let _ = std::fs::write(&gi, keep_line_ends(Some(&cur), &text));
+}
+
+/// A path made whole when it exists (or its folder does), else as given.
+fn canon_or(p: &Path) -> PathBuf {
+    if let Ok(c) = p.canonicalize() {
+        return c;
+    }
+    match (p.parent().and_then(|d| d.canonicalize().ok()), p.file_name()) {
+        (Some(d), Some(n)) => d.join(n),
+        _ => p.to_path_buf(),
+    }
+}
+
 /// What a new history's `.gitignore` says about `data/`.
 pub const DATA_IGNORE: &str = "# Rows stay on this machine: data/ holds this space's local files (csv, parquet, duckdb,\n# samples), and a pushed history would carry them to every remote. To share one file on\n# purpose (a small sample, say), run `git add -f data/<path>`; to share them all, remove the\n# line below. A shared file replaces nobody's own copy: Pull refuses until they move theirs.\n/data/\n";
 
@@ -2560,6 +2661,7 @@ fn ignore_data(dir: &Path) {
         matches!(l, "data" | "data/" | "data/*" | "data/**")
     });
     if named {
+        ignore_private(dir, true);
         return;
     }
     let mut text = cur.clone();
@@ -2568,6 +2670,21 @@ fn ignore_data(dir: &Path) {
     }
     text.push_str(DATA_IGNORE);
     let _ = std::fs::write(&gi, keep_line_ends(Some(&cur), &text));
+    ignore_private(dir, true);
+}
+
+/// `ignore_private` for a space, or for each space in a folder of spaces, that has a `private/`
+/// folder: before a commit of everything under `root`.
+fn ignore_private_below(root: &Path) {
+    ignore_private(root, false);
+    if let Ok(rd) = std::fs::read_dir(root) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() && p.join("private").is_dir() && (p.join("ontology.yaml").is_file() || p.join("ontology.yml").is_file()) {
+                ignore_private(&p, false);
+            }
+        }
+    }
 }
 
 /// Commit everything under `root` as `via`.
@@ -2580,6 +2697,7 @@ fn commit_all_as(root: &Path, message: &str, via: &str) -> Result<Option<String>
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let scope = canon(root).to_string_lossy().to_string();
+    ignore_private_below(root);
     git(&repo, &["add", "-A", "--", &scope])?;
     if git_ok(&repo, &["diff", "--cached", "--quiet", "--", &scope]) {
         return Ok(None);
@@ -3085,6 +3203,7 @@ pub fn git_commit_all(root: &Path, message: &str) -> Result<String, String> {
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let scope = root.canonicalize().map_err(|e| e.to_string())?.to_string_lossy().to_string();
+    ignore_private_below(root);
     git(&repo, &["add", "-A", "--", &scope])?;
     let msg = if message.trim().is_empty() { "Update the ontology" } else { message.trim() };
     // A machine with no git identity (a fresh server, the Docker image) commits
@@ -3200,6 +3319,23 @@ pub fn git_set_remote(root: &Path, spaces_root: &Path, url: &str) -> Result<Stri
         git(&repo, &["remote", "add", "origin", url])?;
     }
     Ok(format!("Connected to {}. Push to send the history there.", remote_label(url).1))
+}
+
+/// Whether the space's history has a remote to push to (`origin`): what W161 asks. False with no
+/// git, no history, or no remote.
+///
+/// Only a history Lorefile shares counts: the space's own repository, or a folder of spaces'
+/// whose top is the space's parent. A space that sits deeper inside some other repository (a
+/// project that keeps a space among its files, this repository's test spaces) is shared by that
+/// project's own git, not by Share.
+pub fn has_remote(root: &Path) -> bool {
+    match git_root(root) {
+        Ok(Some(repo)) => {
+            let here = canon(root);
+            (repo == here || here.parent() == Some(repo.as_path())) && git(&repo, &["remote", "get-url", "origin"]).is_ok_and(|u| !u.trim().is_empty())
+        }
+        _ => false,
+    }
 }
 
 /// Push the current branch to `origin`, setting the upstream the first time.
@@ -3468,7 +3604,9 @@ mod tests {
         assert!(files.contains("types/customer.yaml"), "the definitions are committed: {}", files);
         assert!(files.lines().any(|f| f == ".gitignore"), "the ignore file is committed: {}", files);
         assert!(!files.contains("data/"), "no row file is committed: {}", files);
-        assert!(std::fs::read_to_string(dir.join(".gitignore")).unwrap().ends_with("data/\n"));
+        let gi = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        // and private/, whose files never leave this computer (format 5 spec, B2)
+        assert!(gi.contains("\n/data/\n") && gi.ends_with("\n/private/\n"), "{:?}", gi);
         assert_eq!(sh(&dir, &["status", "--porcelain"]), "", "nothing left over: data/ is ignored, not pending");
         let _ = std::fs::remove_dir_all(&dir);
 
@@ -3515,7 +3653,9 @@ mod tests {
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::write(dir.join("data/orders.csv"), "id\n1\n").unwrap();
         assert_eq!(init_space(&dir, &dir, PAGE), "on");
-        assert_eq!(std::fs::read_to_string(dir.join(".gitignore")).unwrap(), "!data/\n");
+        let gi = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(gi.starts_with("!data/\n") && !gi.contains("\n/data/\n"), "their line stays and data/ is not added: {:?}", gi);
+        assert!(gi.ends_with("\n/private/\n"), "private/ still stays out: {:?}", gi);
         assert!(sh(&dir, &["ls-files"]).contains("data/orders.csv"), "their choice holds");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -287,7 +287,7 @@ fn field<'a>(body: &'a Json, k: &str) -> &'a str {
 }
 
 /// Fields any op may carry: who sent it, why, and which space (an MCP call's own arguments).
-const ANY_OP: [&str; 5] = ["op", "reason", "space", "by", "decided"];
+const ANY_OP: [&str; 6] = ["op", "reason", "space", "by", "decided", "include_private"];
 
 /// What each op reads: the fields it needs, then the ones it may take. A needed field marked `?`
 /// must be there but may be empty (an empty owner removes it, an empty area text clears it).
@@ -344,13 +344,15 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "set_preview" => (&["name", "on"], &[]),
         // format 5 (phase 1, 3b): a plain value no check reads; an empty value takes the key out
         "set_extra" => (&["kind", "name", "key", "?value"], &["field", "link"]),
+        // format 5 (B7): hidden from agents and exports unless they ask; "off" always waits for a person
+        "set_private" => (&["kind", "name", "on"], &["field", "link"]),
         _ => return None,
     })
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 42] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra",
+pub const OPS: [&str; 43] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
@@ -1991,6 +1993,165 @@ fn plan_extra(ws: &Workspace, body: &Json) -> Result<Patch, String> {
     Ok(Patch { file, text: out, kind: pk.into(), name: item, summary: what })
 }
 
+/// `set_private {kind, name, field|link, on}` (format 5 spec, B7): `private: true` written on a
+/// definition (an area or a sub-area by its path, an entity, its field or link, a field set, a
+/// guardrail, an action, a metric, a function, a source, a word, or a decision by its id), or
+/// taken off. Taking it off always waits for a person (`edit::person_only`); putting it on follows
+/// the server's usual mode. What `private/` or a `uses:` line makes private, or what is private
+/// because another definition is, is refused in words saying what to change instead.
+fn plan_private(ws: &Workspace, body: &Json) -> Result<Patch, String> {
+    use crate::private::{Kind as PKind, Why};
+    let ont = ws.ont;
+    let kind = field(body, "kind").to_ascii_lowercase();
+    let name = field(body, "name").trim().to_string();
+    let on = match body.get("on") {
+        Some(Json::Bool(b)) => *b,
+        Some(Json::String(s)) if s.trim().eq_ignore_ascii_case("true") => true,
+        Some(Json::String(s)) if s.trim().eq_ignore_ascii_case("false") => false,
+        _ => return Err("set_private's `on` is true (hide it from agents and exports) or false (show it again, which a person accepts)".into()),
+    };
+    let sub = |k: &str| {
+        let v = field(body, k).trim().to_string();
+        if v.is_empty() { None } else { Some(v) }
+    };
+    let set = |m: &mut Mapping| -> Result<(), String> {
+        if on {
+            m.insert(key("private"), Yaml::Bool(true));
+        } else {
+            m.remove(key("private"));
+        }
+        Ok(())
+    };
+    let manifest = crate::loader::manifest_rel(&ont.root, &Default::default()).to_string();
+    // which definition it is, for the private set, and where it is written
+    enum Where {
+        Area(String, Option<String>),
+        FieldSet(String),
+        Decision(String),
+        Item(Target),
+    }
+    let (pk, pname, place) = match PKind::parse(&kind) {
+        Some(PKind::Area) => {
+            let (top, rest) = match name.split_once('/') {
+                Some((t, s)) => (t.trim().to_string(), Some(s.trim().to_string())),
+                None => (name.clone(), None),
+            };
+            let area = ont.find_area(&top)?;
+            let d = ont.manifest.domains.iter().find(|d| d.name == area).ok_or_else(|| format!("no area `{}`", top))?;
+            let subname = match rest {
+                Some(s) => Some(d.areas.iter().find(|x| x.name.eq_ignore_ascii_case(&s)).map(|x| x.name.clone()).ok_or_else(|| format!("{} has no sub-area `{}`", area, s))?),
+                None => None,
+            };
+            let path = match &subname {
+                Some(s) => format!("{}{}{}", area, crate::schema::AREA_SEP, s),
+                None => area.clone(),
+            };
+            (PKind::Area, path, Where::Area(area, subname))
+        }
+        Some(PKind::FieldSet) => {
+            let fs = ont.field_set(&name).ok_or_else(|| format!("no field set named `{}`", name))?;
+            (PKind::FieldSet, fs.name.clone(), Where::FieldSet(fs.name.clone()))
+        }
+        Some(PKind::Decision) => {
+            // a decision is named in the private set by its place on what it is on
+            let owner = crate::private::decision_of_id(ont, &name).ok_or_else(|| format!("no decision has the id `{}`; give it an `id` with add_decision first", name))?;
+            (PKind::Decision, owner, Where::Decision(name.clone()))
+        }
+        Some(k) => {
+            let target = match k {
+                PKind::Metric => Target::Metric(name.clone(), None),
+                PKind::Guardrail => Target::Guardrail(name.clone()),
+                PKind::Word => Target::Word(name.clone()),
+                PKind::Action => Target::Action(name.clone()),
+                PKind::Function => Target::Function(name.clone()),
+                PKind::Source => Target::Source(name.clone()),
+                _ => match (sub("field"), sub("link")) {
+                    (Some(f), _) => Target::Field(name.clone(), f),
+                    (_, Some(l)) => Target::Link(name.clone(), l),
+                    _ => Target::Entity(name.clone()),
+                },
+            };
+            let target = target_canon(ws, target);
+            target_file(ws, &target)?;
+            let (pk, pname) = match &target {
+                Target::Metric(n, _) => (PKind::Metric, n.clone()),
+                Target::Guardrail(n) => (PKind::Guardrail, n.clone()),
+                Target::Word(n) => (PKind::Word, n.clone()),
+                Target::Action(n) => (PKind::Action, n.clone()),
+                Target::Function(n) => (PKind::Function, n.clone()),
+                Target::Source(n) => (PKind::Source, n.clone()),
+                Target::Field(e, f) => (PKind::Field, format!("{}.{}", e, f)),
+                Target::Link(e, l) => (PKind::Link, format!("{}.{}", e, l)),
+                Target::Entity(e) | Target::Binding(e) | Target::Row(e, _) => (PKind::Entity, e.clone()),
+            };
+            (pk, pname, Where::Item(target))
+        }
+        None => return Err(format!("set_private marks an area (or a sub-area, `Clients / Billing`), an entity (or its `field` or `link`), a field set, a guardrail, an action, a metric, a function, a source, a word or a decision by its id; not `{}`", kind)),
+    };
+    let words = crate::private::Item::new(pk, pname.clone()).words();
+    let pset = crate::private::PrivateSet::of(ont);
+    match pset.entry(pk, &pname).map(|e| e.why.clone()) {
+        Some(Why::Folder) => {
+            return Err(if on { format!("{} is private already: its file is under private/", words) } else { format!("{} is in a file under private/, which stays on this computer. To share it, a person moves the file out of private/", words) });
+        }
+        Some(Why::Base(b)) => {
+            return Err(if on { format!("{} is private already: it comes from {}, which `uses:` marks private", words, b) } else { format!("{} comes from {}, which `uses:` marks private. A person changes that line in ontology.yaml", words, b) });
+        }
+        Some(Why::With(i)) if !on => return Err(format!("{} is private because {} is. Use set_private on that instead", words, i.words())),
+        Some(Why::With(i)) => return Err(format!("{} is private already, because {} is", words, i.words())),
+        Some(Why::Key) if on => return Err(format!("{} is private already", words)),
+        None if !on && !pset.is_private(pk, &pname) => return Err(format!("{} is not private", words)),
+        None if !on => return Err(format!("{} is private because the definition it is part of is. Use set_private on that instead", words)),
+        _ => {}
+    }
+    let (file, out, patch_kind, item) = match place {
+        Where::Area(area, None) => {
+            let text = ws.read(&manifest)?;
+            (manifest.clone(), edit_item(&text, &manifest, "areas", "name", &area, set)?, "area", area)
+        }
+        Where::Area(area, Some(s)) => {
+            let text = ws.read(&manifest)?;
+            let out = edit_item(&text, &manifest, "areas", "name", &area, |m| {
+                let list = m.get_mut(key("areas")).and_then(|l| l.as_sequence_mut()).ok_or("the area has no sub-areas")?;
+                let item = list.iter_mut().filter_map(|x| x.as_mapping_mut()).find(|x| x.get(key("name")).and_then(|n| n.as_str()) == Some(s.as_str())).ok_or("no such sub-area")?;
+                set(item)
+            })?;
+            (manifest.clone(), out, "area", area)
+        }
+        Where::FieldSet(n) => {
+            let file = ont.field_set(&n).map(|f| f.file.clone()).unwrap_or_default();
+            let text = ws.read(&file)?;
+            let out = edit_item(&text, &file, "field_sets", "field_set", &n, set).or_else(|_| edit_item(&text, &file, "field_sets", "name", &n, set))?;
+            (file, out, "field_set", n)
+        }
+        Where::Decision(id) => {
+            let target = decision_owner(ont, &id).ok_or_else(|| format!("no decision has the id `{}`", id))?;
+            let file = target_file(ws, &target)?;
+            let text = ws.read(&file)?;
+            let out = edit_target(&text, &file, &target, &mut |m| {
+                let list = m.get_mut(key("decided")).and_then(|d| d.as_sequence_mut()).ok_or_else(|| format!("decision `{}` is not in a list of decisions", id))?;
+                let d = list.iter_mut().filter_map(|d| d.as_mapping_mut()).find(|d| d.get(key("id")).and_then(|x| x.as_str()) == Some(id.as_str())).ok_or_else(|| format!("no decision with the id `{}` there", id))?;
+                set(d)
+            })?;
+            let (k, item) = target_kind_name(&target);
+            (file, out, k, item)
+        }
+        Where::Item(target) => {
+            let file = target_file(ws, &target)?;
+            let text = ws.read(&file)?;
+            let value = on.then_some(Yaml::Bool(true));
+            let out = match set_item_key(&text, &target, "private", value.as_ref()) {
+                Some(out) => out,
+                None => edit_target(&text, &file, &target, &mut |m| set(m))?,
+            };
+            let (k, item) = target_kind_name(&target);
+            (file, out, k, item)
+        }
+    };
+    let summary = if on { format!("made {} private: hidden from agents and exports unless they ask", words) } else { format!("made {} shown to agents and exports again", words) };
+    Ok(Patch { file, text: out, kind: patch_kind.into(), name: item, summary })
+}
+
 /// A target's list key, id key and id, for a definition that is one item of its file (not a
 /// field, link, variant, binding or row).
 fn item_keys(t: &Target) -> Option<(&'static str, &'static str, String)> {
@@ -3187,6 +3348,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             Ok(Patch { file, text: out, kind: k.into(), name: item, summary: format!("recorded a decision on {} ({})", n, decided_words(decided)) })
         }
         "set_extra" => plan_extra(ws, body),
+        "set_private" => plan_private(ws, body),
         "set_preview" => {
             // `preview:` in ontology.yaml, with this preview's current revision added or taken out
             let name = field(body, "name").to_string();

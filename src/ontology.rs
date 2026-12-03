@@ -263,6 +263,12 @@ pub struct Ontology {
     pub overrides: Vec<crate::compose::Override>,
     /// The params the used bases declare, and this space's own (`params:`).
     pub declared_params: IndexMap<String, Yaml>,
+    /// The changes laid over the folder to compile this (a proposal's files): `validate` compiles
+    /// the space a second time without `private/` on top of them (E041).
+    pub applied: crate::loader::Overrides,
+    /// Set by `private::public_view`: per entity, the keys its rows carry that hold a private
+    /// field's values (the field and its column), which the SQL door leaves out.
+    pub hidden_columns: HashMap<String, Vec<String>>,
     /// Lookups `from_raw` builds once, so no question walks every link, area or entity.
     idx: Index,
     /// Everyone who owns, reviews or approves something (`people::answering`), worked out the
@@ -539,6 +545,7 @@ impl Ontology {
             used: raw.used,
             overrides: raw.overrides,
             declared_params: raw.declared_params,
+            applied: raw.applied,
             ..Default::default()
         };
         for fs in raw.field_sets {
@@ -684,6 +691,99 @@ impl Ontology {
         ont.iris = ont.resolve_iris();
         ont.graded = trust::resolve(&ont);
         ont
+    }
+
+    /// A copy of the compiled space with `edit` applied to its parts, its lookups built again and
+    /// its IRIs worked out again; the grades are copied as they were (the caller may narrow them).
+    /// What `private::public_view` builds the space a caller who may not see private definitions
+    /// reads from (format 5 spec, B5).
+    pub fn copy_with(&self, edit: impl FnOnce(&mut Ontology)) -> Ontology {
+        let mut o = Ontology {
+            root: self.root.clone(),
+            manifest: self.manifest.clone(),
+            types: self.types.clone(),
+            relationships: self.relationships.clone(),
+            constraints: self.constraints.clone(),
+            actions: self.actions.clone(),
+            sources: self.sources.clone(),
+            glossary: self.glossary.clone(),
+            metrics: self.metrics.clone(),
+            functions: self.functions.clone(),
+            field_sets: self.field_sets.clone(),
+            logic_files: self.logic_files.clone(),
+            files: self.files.clone(),
+            load_problems: self.load_problems.clone(),
+            duplicates: self.duplicates.clone(),
+            iris: Iris::default(),
+            trust: self.trust.clone(),
+            people: self.people.clone(),
+            graded: self.graded.clone(),
+            kind_problems: self.kind_problems.clone(),
+            set_problems: self.set_problems.clone(),
+            newer_format: self.newer_format,
+            newer_bases: self.newer_bases.clone(),
+            odd_formats: self.odd_formats.clone(),
+            spelled_4: self.spelled_4.clone(),
+            unread: self.unread.clone(),
+            format: self.format,
+            older_format: self.older_format,
+            migrated: self.migrated.clone(),
+            coded: self.coded.clone(),
+            previews_on: self.previews_on.clone(),
+            preview_uses: self.preview_uses.clone(),
+            preview_diags: self.preview_diags.clone(),
+            failed_files: self.failed_files.clone(),
+            used: self.used.clone(),
+            overrides: self.overrides.clone(),
+            declared_params: self.declared_params.clone(),
+            applied: self.applied.clone(),
+            hidden_columns: self.hidden_columns.clone(),
+            idx: Index::default(),
+            answering: std::sync::OnceLock::new(),
+        };
+        edit(&mut o);
+        o.reindex();
+        o.iris = o.resolve_iris();
+        o
+    }
+
+    /// Every lookup `from_raw` builds, built again from the parts as they are now.
+    fn reindex(&mut self) {
+        let mut idx = Index::default();
+        for d in &self.manifest.domains {
+            for t in &d.types {
+                idx.listed.entry(t.clone()).or_insert_with(|| d.name.clone());
+            }
+        }
+        for (i, r) in self.relationships.iter().enumerate() {
+            idx.from.entry(r.from.clone()).or_default().push(i);
+            idx.to.entry(r.to.clone()).or_default().push(i);
+            idx.named.entry(r.name.to_ascii_lowercase()).or_default().push(i);
+        }
+        for t in self.types.values() {
+            if let Some(p) = &t.parent {
+                idx.kinds.entry(p.clone()).or_default().push(t.name.clone());
+            }
+            idx.lower.entry(t.name.to_lowercase()).or_insert_with(|| t.name.clone());
+            if let Some(s) = &t.source {
+                if !s.table.is_empty() {
+                    idx.by_table.entry((s.connection.clone(), s.table.clone())).or_default().push(t.name.clone());
+                }
+                if !s.tool.is_empty() {
+                    idx.by_tool.entry((s.connection.clone(), s.tool.clone())).or_default().push(t.name.clone());
+                }
+            }
+        }
+        for g in &self.glossary {
+            idx.words.entry(g.term.to_lowercase()).or_insert_with(|| g.means.clone());
+        }
+        self.idx = idx;
+        let mut rules_on: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, c) in self.constraints.values().enumerate() {
+            let on = self.type_(&c.applies_to).map(|t| t.name.to_ascii_lowercase()).unwrap_or_else(|| c.applies_to.to_ascii_lowercase());
+            rules_on.entry(on).or_default().push(i);
+        }
+        self.idx.rules_on = rules_on;
     }
 
     // ---------- field sets (`includes`, format 3) ----------

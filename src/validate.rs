@@ -198,6 +198,23 @@ fn closed_words(ont: &Ontology, r: &mut Report) {
     }
 }
 
+/// E041, W161 and W162 (format 5 spec, B2 and B3). The second compile without `private/` runs
+/// only for a space with files there, and asks git for a remote only when a `private: true`
+/// definition sits in a file Share pushes.
+fn private_checks(ont: &Ontology, r: &mut Report) {
+    if let Ok(d) = crate::private::needs_from_private(ont, &ont.applied, &r.diags) {
+        r.diags.extend(d);
+    }
+    let set = crate::private::PrivateSet::of(ont);
+    if set.is_empty() {
+        return;
+    }
+    if set.iter().any(|(_, e)| e.why == crate::private::Why::Key && crate::private::pushed(&e.file)) {
+        r.diags.extend(crate::private::pushed_private(&set, crate::edit::has_remote(&ont.root)));
+    }
+    r.diags.extend(crate::private::leaning_on_private(ont, &set));
+}
+
 pub fn validate(ont: &Ontology) -> Report {
     let mut r = Report::default();
 
@@ -1086,6 +1103,12 @@ pub fn validate(ont: &Ontology) -> Report {
 
     said_twice(ont, &mut r);
     near_twins(ont, &mut r);
+    // private definitions (format 5 spec, part B): E041 when a shared file needs one kept in
+    // private/ (the space compiled a second time without it), W161 when a `private: true`
+    // definition sits in a file Share pushes to a remote, W162 when something shown leans on one
+    if ont.older_format.is_none() && ont.newer_refusal().is_none() {
+        private_checks(ont, &mut r);
+    }
 
     // what only names a types/*.yaml file is about its entity, when the file defines exactly one
     // (a `types:` list file holds several, and then it is about none of them in particular)

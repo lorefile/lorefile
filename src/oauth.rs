@@ -548,6 +548,11 @@ struct Connection {
     /// Only the page changes it; the OAuth endpoints never do after approval.
     #[serde(default = "wait")]
     writes: String,
+    /// "May read private definitions" (format 5 spec, M2): whether its calls may pass
+    /// `include_private`. Off until a person switches it on in Settings › Connections, beside
+    /// `writes`; never a key in the space, and the OAuth endpoints never change it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    private: bool,
 }
 
 pub const WAIT: &str = "wait";
@@ -649,6 +654,8 @@ pub struct Grant {
     pub approved: i64,
     /// The person who approved it chose "go in straight away, marked unverified".
     pub direct: bool,
+    /// A person switched on "May read private definitions" for it (format 5 spec, M2).
+    pub private: bool,
 }
 
 impl Grant {
@@ -1014,7 +1021,7 @@ impl Server {
         }
         let stale = c.last_used.map(|t| now - t >= USE_SAVE_EVERY).unwrap_or(true);
         c.last_used = Some(now);
-        let grant = Grant { name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT };
+        let grant = Grant { name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private };
         if stale {
             let _ = self.save(&st);
         }
@@ -1038,7 +1045,7 @@ impl Server {
                 json!({
                     "id": c.id, "name": c.name, "address": issuer, "resource": c.resource, "space": space,
                     "scopes": c.scopes, "approved": stamp(c.approved), "approved_with": c.approved_with,
-                    "last_used": c.last_used.map(stamp), "writes": c.writes,
+                    "last_used": c.last_used.map(stamp), "writes": c.writes, "private": c.private,
                 })
             })
             .collect();
@@ -1056,6 +1063,14 @@ impl Server {
             return Err("this connection may only read, so it suggests nothing".into());
         }
         c.writes = writes.to_string();
+        self.save(&st)
+    }
+
+    /// Settings › Connections: "May read private definitions", on or off (format 5 spec, M2).
+    pub fn set_private(&self, id: &str, on: bool) -> Result<(), String> {
+        let mut st = self.lock();
+        let c = st.store.connections.iter_mut().find(|c| c.id == id).ok_or_else(|| format!("no connection {}", id))?;
+        c.private = on;
         self.save(&st)
     }
 
@@ -1475,6 +1490,7 @@ impl Server {
                     access: vec![Access { hash: hash(&access), expires: now + ACCESS_LIFE }],
                     last_used: None,
                     writes: code.writes.clone(),
+                    private: false,
                 };
                 if let Some(c) = st.codes.get_mut(&h) {
                     c.used_by = Some(conn.id.clone());

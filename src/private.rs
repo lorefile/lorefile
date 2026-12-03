@@ -4,7 +4,6 @@
 //!
 //! Private changes what is shown, never what a check answers: nothing here runs a rule or changes
 //! a verdict. It says which definitions are private, why, and whether a reader may see one.
-#![allow(dead_code)] // wired by build step 9
 
 use crate::loader::{self, Overrides};
 use crate::ontology::{snake, Kind as OKind, Ontology, Relationship};
@@ -52,8 +51,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 12] = [Kind::Area, Kind::Entity, Kind::Field, Kind::Link, Kind::FieldSet, Kind::Guardrail, Kind::Action, Kind::Metric, Kind::Function, Kind::Source, Kind::Word, Kind::Decision];
-
     /// The kind in the words a person reads: area, entity, field, link, field set, …
     pub fn word(self) -> &'static str {
         match self {
@@ -99,20 +96,22 @@ impl Kind {
     }
 
     /// The private kind of a search hit's kind; an owner is never private (it is a person).
-    pub fn of_hit(k: OKind) -> Option<Kind> {
-        match k {
-            OKind::Type => Some(Kind::Entity),
-            OKind::Relationship => Some(Kind::Link),
-            OKind::Constraint => Some(Kind::Guardrail),
-            OKind::Action => Some(Kind::Action),
-            OKind::Source => Some(Kind::Source),
-            OKind::Term => Some(Kind::Word),
-            OKind::Metric => Some(Kind::Metric),
-            OKind::Function => Some(Kind::Function),
-            OKind::Area => Some(Kind::Area),
-            OKind::FieldSet => Some(Kind::FieldSet),
-            OKind::Owner => None,
-        }
+    /// The private kind of a search hit's `kind` as an answer writes it (`type`, `relationship`,
+    /// `constraint`, `term`, `field_set`, …); an owner is never private.
+    pub fn of_hit_word(k: &str) -> Option<Kind> {
+        Some(match k {
+            "type" => Kind::Entity,
+            "relationship" => Kind::Link,
+            "constraint" => Kind::Guardrail,
+            "action" => Kind::Action,
+            "source" => Kind::Source,
+            "term" => Kind::Word,
+            "metric" => Kind::Metric,
+            "function" => Kind::Function,
+            "area" => Kind::Area,
+            "field_set" => Kind::FieldSet,
+            _ => return None,
+        })
     }
 }
 
@@ -182,18 +181,16 @@ pub struct PrivateSet {
 }
 
 impl PrivateSet {
-    /// The private set of a compiled space.
-    ///
-    /// Until `ontology::Relationship` carries its link's `private:` (build step 9), a link's key is
-    /// read from its entity's inline link, or from its own file on disk (`link_key_written`).
+    /// The private set of a compiled space: each link's key is the compiled link's `private`.
     pub fn of(ont: &Ontology) -> PrivateSet {
-        Self::build(ont, None)
+        Self::build(ont, &|r: &Relationship| r.private)
     }
 
-    /// The private set, with each link's `private:` key given by `link_key`
-    /// (`|r| r.private` once the compiled link carries it).
+    /// The private set, with each link's `private:` key given by `link_key` (a test reads it some
+    /// other way).
+    #[cfg(test)]
     pub fn with_link_keys(ont: &Ontology, link_key: &dyn Fn(&Relationship) -> bool) -> PrivateSet {
-        Self::build(ont, Some(link_key))
+        Self::build(ont, link_key)
     }
 
     /// Whether this definition is private: in the set, or a part (a field, a sub-area) of one that
@@ -239,10 +236,6 @@ impl PrivateSet {
         self.items.keys().filter(|i| i.kind == kind).map(|i| i.name.as_str()).collect()
     }
 
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -267,13 +260,8 @@ impl PrivateSet {
         true
     }
 
-    fn build(ont: &Ontology, link_key: Option<&dyn Fn(&Relationship) -> bool>) -> PrivateSet {
+    fn build(ont: &Ontology, link_key: &dyn Fn(&Relationship) -> bool) -> PrivateSet {
         let bases = bases_of(ont);
-        let written = |r: &Relationship| link_key_written(ont, &bases, r);
-        let link_key: &dyn Fn(&Relationship) -> bool = match link_key {
-            Some(k) => k,
-            None => &written,
-        };
         let mark = |file: &str, key: bool| marked(&bases, file, key);
         let mut s = PrivateSet::default();
 
@@ -392,6 +380,11 @@ impl PrivateSet {
             }
         }
 
+        // nothing marked: nothing follows (validate asks this of every space, so it stops here)
+        if s.items.is_empty() && !decided_lists(ont).iter().any(|(_, _, list)| list.iter().any(|d| d.private)) {
+            return s;
+        }
+
         // 4. a private entity: its fields, its links and links to it, words that mean it, and the
         // guardrails on it (its decisions come in step 8, its links' guardrails in step 6)
         let entities: Vec<String> = s.names(Kind::Entity).into_iter().map(str::to_string).collect();
@@ -492,8 +485,12 @@ impl PrivateSet {
 /// What `describe` and `instances` answer for a private definition to a caller who may not see it
 /// (B5), and what `propose_patch`, `learn_run` and `learn_file` refuse with (M9).
 pub fn not_shown(name: &str) -> String {
-    format!("{} is private here. Ask with include_private: true on a local connection.", name)
+    format!("{}{}", name, NOT_SHOWN_TAIL)
 }
+
+/// The end of `not_shown`'s sentence: an answer that is this refusal names what the caller asked
+/// for, and is left as it is.
+pub const NOT_SHOWN_TAIL: &str = " is private here. Ask with include_private: true on a local connection.";
 
 /// `Clients/Billing`, ` Clients /  Billing ` → `Clients / Billing`.
 fn area_path(name: &str) -> String {
@@ -703,7 +700,6 @@ struct Base {
     label: String,
     at: String,
     private: bool,
-    origin: Origin,
     areas: Vec<String>,
 }
 
@@ -739,7 +735,7 @@ fn walk_bases(uses: &[UseSpec], root: &Path, above_private: bool, depth: usize, 
             None => n.to_string(),
         }).collect();
         let at = format!("uses/{}/", label.replace(' ', "-"));
-        out.push(Base { label, at, private, origin, areas });
+        out.push(Base { label, at, private, areas });
         let nested: Vec<UseSpec> = manifest.get("uses").cloned().and_then(|v| serde_yaml::from_value(v).ok()).unwrap_or_default();
         walk_bases(&nested, &base_root, private, depth + 1, out);
     }
@@ -765,35 +761,924 @@ fn own_area_names(ont: &Ontology) -> Option<HashSet<String>> {
     Some(v.get("areas").or_else(|| v.get("domains")).and_then(|l| l.as_sequence()).into_iter().flatten().filter_map(|d| d.get("name").and_then(|n| n.as_str())).map(str::to_string).collect())
 }
 
-/// A file's text, from this space's folder or the base it came from.
-fn file_text(ont: &Ontology, bases: &[Base], file: &str) -> Option<String> {
-    let f = norm(file);
-    if let Some(b) = bases.iter().find(|b| f.starts_with(&b.at)) {
-        let rel = &f[b.at.len()..];
-        return match &b.origin {
-            Origin::Pack(p) => crate::spaces::pack_files(p).into_iter().find(|(r, _)| r == rel).map(|(_, t)| t),
-            Origin::Space(dir) => std::fs::read_to_string(dir.join(rel)).ok(),
-        };
+// ---------- what a caller who may not see private definitions reads (step 9) ----------
+
+/// Whether `name` (as written, any case, `Client?`) is an entity that is private.
+fn entity_private(ont: &Ontology, set: &PrivateSet, name: &str) -> bool {
+    let n = name.trim().trim_end_matches('?').trim();
+    match ont.type_(n) {
+        Some(t) => set.is_private(Kind::Entity, &t.name),
+        None => set.is_private(Kind::Entity, n),
     }
-    std::fs::read_to_string(ont.root.join(file)).ok()
 }
 
-/// Whether a link says `private: true`, until the compiled link carries the key (build step 9): an
-/// inline link from its entity, a link in a file of its own from that file on disk. A link written
-/// only in a proposal not yet saved reads as not marked here.
-fn link_key_written(ont: &Ontology, bases: &[Base], r: &Relationship) -> bool {
-    if let Some(x) = ont.types.get(&r.from).filter(|t| t.file == r.file).and_then(|t| t.relationships.get(&r.name)) {
-        return x.private;
+/// A list of decisions with the private ones taken out, each judged by its place as written
+/// (`decision_name` counts from 1).
+fn public_decisions(set: &PrivateSet, kind: Kind, owner: &str, list: &mut Vec<Decision>) {
+    if list.is_empty() {
+        return;
     }
-    let Some(text) = file_text(ont, bases, &r.file) else { return false };
-    let Ok(v) = serde_yaml::from_str::<Yaml>(&text) else { return false };
-    let entries: Vec<&Yaml> = if v.get("relationship").is_some() { vec![&v] } else { v.get("relationships").and_then(|l| l.as_sequence()).map(|l| l.iter().collect()).unwrap_or_default() };
-    let word = |e: &Yaml, k: &str| e.get(k).and_then(|x| x.as_str()).map(str::trim).unwrap_or("").to_string();
-    entries.into_iter().filter(|e| word(e, "relationship") == r.name).filter(|e| {
-        let from = word(e, "from");
-        // a base's prefix renames the entity: `Campaign` is `MetaCampaign` here
-        !from.is_empty() && (from == r.from || r.from.ends_with(&from))
-    }).any(|e| e.get("private").and_then(|p| p.as_bool()).unwrap_or(false))
+    let mut n = 0;
+    list.retain(|_| {
+        n += 1;
+        !set.is_private(Kind::Decision, &decision_name(kind, owner, n))
+    });
+}
+
+/// An input's type with each private entity read as `(private)`: `Client?` → `(private)?`.
+fn public_input(ont: &Ontology, set: &PrivateSet, spec: &str) -> String {
+    let mut s = crate::schema::InputSpec::parse(spec);
+    if !s.entities.iter().any(|e| entity_private(ont, set, e)) {
+        return spec.to_string();
+    }
+    for e in s.entities.iter_mut() {
+        if entity_private(ont, set, e) {
+            *e = PLACEHOLDER.to_string();
+        }
+    }
+    s.entities.dedup();
+    s.text()
+}
+
+/// A `does:` with each private function's name read as `(private)`.
+fn public_does(set: &PrivateSet, v: &mut Yaml) {
+    match v {
+        Yaml::String(s) if set.is_private(Kind::Function, s.trim()) => *s = PLACEHOLDER.to_string(),
+        Yaml::Sequence(l) => l.iter_mut().for_each(|x| public_does(set, x)),
+        Yaml::Mapping(m) => {
+            for (k, x) in m.iter_mut() {
+                if k.as_str() == Some("function") || matches!(x, Yaml::Sequence(_) | Yaml::Mapping(_)) {
+                    public_does(set, x);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A field's own decisions, the private ones out.
+fn public_field_decisions(set: &PrivateSet, owner: &str, spec: &mut PropertySpec) {
+    if let PropertySpec::Full(p) = spec {
+        public_decisions(set, Kind::Field, owner, &mut p.decided);
+    }
+}
+
+/// The space as a caller who may not see private definitions reads it (format 5 spec, B5): every
+/// private definition taken out, and what is shown and leans on one reads `(private)` in its place
+/// (an action's input, a `does:`, a function's input or output). The grades are the whole space's,
+/// narrowed to what is shown. Private changes what is shown, never what a check answers: checks
+/// run on the whole space, never on this.
+pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
+    let hid = |k: Kind, n: &str| set.is_private(k, n);
+    let ent = |n: &str| entity_private(ont, set, n);
+    ont.copy_with(|o| {
+        // areas, and the entities they list
+        o.manifest.domains.retain(|d| !hid(Kind::Area, &d.name));
+        for d in o.manifest.domains.iter_mut() {
+            let top = d.name.clone();
+            d.areas.retain(|s| !hid(Kind::Area, &format!("{}/{}", top, s.name)));
+            d.types.retain(|e| !ent(e));
+        }
+        // entities: their private fields, links, rows' private values, decisions, waivers
+        o.types.retain(|n, _| !hid(Kind::Entity, n));
+        let sets_hidden: HashSet<String> = ont.field_sets.keys().filter(|n| hid(Kind::FieldSet, n)).map(|n| n.to_lowercase()).collect();
+        for t in o.types.values_mut() {
+            let name = t.name.clone();
+            let field_hid = |f: &str| hid(Kind::Field, &format!("{}.{}", name, f));
+            let gone: Vec<String> = t.properties.keys().filter(|f| field_hid(f)).cloned().collect();
+            t.properties.retain(|f, _| !field_hid(f));
+            t.inherited.retain(|f, _| !field_hid(f));
+            t.from_set.retain(|f, _| !field_hid(f));
+            for (f, spec) in t.properties.iter_mut() {
+                public_field_decisions(set, &format!("{}.{}", name, f), spec);
+            }
+            t.relationships.retain(|r, _| !hid(Kind::Link, &format!("{}.{}", name, r)));
+            if t.parent.as_ref().is_some_and(|p| ent(p)) || t.extends_name().is_some_and(|p| ent(&p)) {
+                t.parent = None;
+                t.extends = None;
+                t.where_ = None;
+                t.where_all.clear();
+                t.rows_of = None;
+            }
+            t.includes.retain(|i| !sets_hidden.contains(&i.set().trim().to_lowercase()));
+            let source_hid = |s: &crate::schema::TypeSource| hid(Kind::Source, s.connection.trim());
+            if t.source.as_ref().is_some_and(source_hid) {
+                t.source = None;
+            }
+            if t.sample.as_ref().is_some_and(source_hid) {
+                t.sample = None;
+            }
+            t.copies.retain(|c| !hid(Kind::Source, c.connection.trim()));
+            for b in t.source.iter_mut().chain(t.sample.iter_mut()) {
+                b.columns.retain(|f, _| !gone.contains(f));
+                b.convert.retain(|f, _| !gone.contains(f));
+            }
+            for row in t.instances.iter_mut() {
+                row.retain(|f, _| !gone.contains(f));
+            }
+            t.waivers.retain(|w| !hid(Kind::Guardrail, w.rule.trim()));
+            public_decisions(set, Kind::Entity, &name, &mut t.decided);
+        }
+        // links
+        o.relationships.retain(|r| !hid(Kind::Link, &r.qualified()));
+        for r in o.relationships.iter_mut() {
+            let q = r.qualified();
+            r.properties.retain(|f, _| !hid(Kind::Field, &format!("{}.{}", q, f)));
+            for (f, p) in r.properties.iter_mut() {
+                public_decisions(set, Kind::Field, &format!("{}.{}", q, f), &mut p.decided);
+            }
+            if r.source.as_ref().is_some_and(|s| hid(Kind::Source, s.connection.trim())) {
+                r.source = None;
+            }
+            public_decisions(set, Kind::Link, &q, &mut r.decided);
+        }
+        // field sets
+        o.field_sets.retain(|n, _| !hid(Kind::FieldSet, n));
+        for fs in o.field_sets.values_mut() {
+            let name = fs.name.clone();
+            fs.properties.retain(|f, _| !hid(Kind::Field, &format!("{}.{}", name, f)));
+            for (f, spec) in fs.properties.iter_mut() {
+                public_field_decisions(set, &format!("{}.{}", name, f), spec);
+            }
+        }
+        // guardrails
+        o.constraints.retain(|id, _| !hid(Kind::Guardrail, id));
+        for c in o.constraints.values_mut() {
+            let id = c.id.clone();
+            public_decisions(set, Kind::Guardrail, &id, &mut c.decided);
+        }
+        // actions: an input that takes a private entity reads `(private)`; checks, skips and
+        // waivers of private guardrails, and effects on private links, are not shown
+        o.actions.retain(|n, _| !hid(Kind::Action, n));
+        for a in o.actions.values_mut() {
+            let name = a.name.clone();
+            let entity_of = |input: &str| ont.action(&name).and_then(|x| x.input(input)).map(|i| i.entities).unwrap_or_default();
+            let link_hid = |x: &crate::schema::EdgeRef| {
+                let froms = entity_of(&x.from);
+                froms.iter().chain(entity_of(&x.to).iter()).any(|t| ent(t)) || ont.relationships.iter().any(|r| r.name == x.relationship && froms.iter().any(|f| ont.type_(f).is_some_and(|t| t.name == r.from)) && hid(Kind::Link, &r.qualified()))
+            };
+            a.effects.retain(|e| !e.create.iter().chain(e.remove.iter()).any(link_hid));
+            a.inputs = a.inputs.iter().map(|(k, v)| (k.clone(), public_input(ont, set, v))).collect();
+            a.checks.retain(|id| !hid(Kind::Guardrail, id.trim()));
+            a.skips.retain(|k| !hid(Kind::Guardrail, k.id.trim()));
+            a.waivers.retain(|w| !hid(Kind::Guardrail, w.rule.trim()));
+            if let Some(d) = a.does.as_mut() {
+                public_does(set, d);
+            }
+            public_decisions(set, Kind::Action, &name, &mut a.decided);
+        }
+        // metrics: a recipe that reads a private source names no source
+        o.metrics.retain(|n, _| !hid(Kind::Metric, n));
+        for m in o.metrics.values_mut() {
+            let name = m.name.clone();
+            for s in m.source.iter_mut().chain(m.variants.iter_mut().map(|v| &mut v.source)) {
+                if hid(Kind::Source, s.connection.trim()) {
+                    s.connection = PLACEHOLDER.to_string();
+                }
+            }
+            public_decisions(set, Kind::Metric, &name, &mut m.decided);
+        }
+        // functions: an input or output of a private entity reads `(private)`
+        o.functions.retain(|n, _| !hid(Kind::Function, n));
+        for f in o.functions.values_mut() {
+            let name = f.name.clone();
+            for v in f.inputs.values_mut().chain(f.outputs.values_mut()) {
+                if ent(v) {
+                    *v = PLACEHOLDER.to_string();
+                }
+            }
+            if let Some(w) = f.writes_back.take() {
+                let kept: Vec<crate::schema::WritesBack> = match w {
+                    crate::schema::OneOrMany::One(x) => vec![x],
+                    crate::schema::OneOrMany::Many(l) => l,
+                }
+                .into_iter()
+                .filter(|x| !ent(&x.entity))
+                .collect();
+                f.writes_back = match kept.len() {
+                    0 => None,
+                    1 => kept.into_iter().next().map(crate::schema::OneOrMany::One),
+                    _ => Some(crate::schema::OneOrMany::Many(kept)),
+                };
+            }
+            public_decisions(set, Kind::Function, &name, &mut f.decided);
+        }
+        // sources and words
+        o.sources.retain(|n, _| !hid(Kind::Source, n));
+        for s in o.sources.values_mut() {
+            let name = s.connection.clone();
+            public_decisions(set, Kind::Source, &name, &mut s.decided);
+        }
+        o.glossary.retain(|g| !hid(Kind::Word, &g.term));
+        for g in o.glossary.iter_mut() {
+            let term = g.term.clone();
+            public_decisions(set, Kind::Word, &term, &mut g.decided);
+        }
+        // grades: what is shown keeps the grade the whole space gives it
+        let shown = |k: crate::trust::Kind, n: &str| !trust_private(set, k, n);
+        o.graded.retain(shown);
+        if let Some(book) = o.trust.as_mut() {
+            for k in crate::trust::Kind::ALL {
+                crate::trust::entries_mut(book, k).retain(|n, _| shown(k, n));
+            }
+            book.distinct.retain(|d| ![&d.a, &d.b].iter().any(|x| distinct_private(set, x)));
+        }
+        // the columns that hold a shown entity's private fields: the SQL door leaves them out
+        o.hidden_columns = ont.types.keys().filter(|n| !hid(Kind::Entity, n)).map(|n| (n.clone(), hidden_columns(ont, set, n))).filter(|(_, c)| !c.is_empty()).collect();
+        // the files under private/ are not named
+        o.files.retain(|f| !under_private(f));
+        o.logic_files.retain(|f| !under_private(f));
+        o.failed_files.retain(|(f, _)| !under_private(f));
+    })
+}
+
+/// Whether the thing a `trust.yaml` entry grades is private: a binding is its entity's.
+pub fn trust_private(set: &PrivateSet, k: crate::trust::Kind, n: &str) -> bool {
+    use crate::trust::Kind as T;
+    match k {
+        T::Metric => set.is_private(Kind::Metric, n),
+        T::Binding | T::Entity => set.is_private(Kind::Entity, n),
+        T::Term => set.is_private(Kind::Word, n),
+        T::Guardrail => set.is_private(Kind::Guardrail, n),
+        T::Link => set.is_private(Kind::Link, n),
+        T::Action => set.is_private(Kind::Action, n),
+        T::Function => set.is_private(Kind::Function, n),
+        T::Source => set.is_private(Kind::Source, n),
+    }
+}
+
+/// Whether one side of a `distinct:` pair (`metric:name`, `entity:Name`, `term:word`) is private.
+pub fn distinct_private(set: &PrivateSet, side: &str) -> bool {
+    match side.split_once(':') {
+        Some(("metric", n)) => set.is_private(Kind::Metric, n),
+        Some(("entity", n)) => set.is_private(Kind::Entity, n),
+        Some(("term", n)) => set.is_private(Kind::Word, n),
+        _ => false,
+    }
+}
+
+/// Words that are never taken out of an answer, though a private definition is named so: they
+/// are the answers' own keys and plain words, and taking them out would break every answer.
+const NEVER_SCRUBBED: &[&str] = &[
+    "action", "actions", "applies_to", "area", "areas", "by", "checks", "description", "entity", "entities", "error", "field", "fields", "file", "files", "function", "functions",
+    "grade", "guardrail", "guardrails", "id", "inputs", "key", "kind", "link", "links", "message", "metric", "metrics", "name", "names", "note", "notes", "owner", "private",
+    "properties", "query", "reason", "results", "rule", "rules", "source", "sources", "summary", "table", "tables", "text", "type", "types", "value", "values", "verdict", "word", "words",
+];
+
+/// The last guard on an answer for a caller who may not see private definitions: every name of a
+/// private definition (an entity, a field or link by its full name, a field set, a guardrail by
+/// its name (its id stays: a check's line carries it, B4), an action, a metric, a function, a source, a word in any case, an area,
+/// a file under `private/`) reads `(private)` wherever it is written, in a sentence, a list or a
+/// key. What the public view left out is not there to begin with; this catches a name in words
+/// (a message, an error, a description that names one). A name that is also a shown definition's,
+/// or one of the answers' own words, is left alone.
+#[derive(Debug, Clone, Default)]
+pub struct Scrub {
+    exact: Option<regex::Regex>,
+    any_case: Option<regex::Regex>,
+}
+
+impl Scrub {
+    pub fn new(ont: &Ontology, set: &PrivateSet) -> Scrub {
+        if set.is_empty() {
+            return Scrub::default();
+        }
+        // what is shown is never taken out
+        let mut shown: HashSet<String> = HashSet::new();
+        for t in ont.types.values().filter(|t| !set.is_private(Kind::Entity, &t.name)) {
+            shown.insert(t.name.to_lowercase());
+        }
+        let named: [(Kind, Vec<&String>); 6] = [
+            (Kind::Action, ont.actions.keys().collect()),
+            (Kind::Metric, ont.metrics.keys().collect()),
+            (Kind::Function, ont.functions.keys().collect()),
+            (Kind::Source, ont.sources.keys().collect()),
+            (Kind::Guardrail, ont.constraints.keys().collect()),
+            (Kind::FieldSet, ont.field_sets.keys().collect()),
+        ];
+        for (k, names) in named {
+            for n in names.into_iter().filter(|n| !set.is_private(k, n)) {
+                shown.insert(n.to_lowercase());
+            }
+        }
+        for g in ont.glossary.iter().filter(|g| !set.is_private(Kind::Word, &g.term)) {
+            shown.insert(g.term.to_lowercase());
+        }
+        for d in ont.manifest.domains.iter().filter(|d| !set.is_private(Kind::Area, &d.name)) {
+            shown.insert(d.name.to_lowercase());
+        }
+        let keep = |n: &str| {
+            let l = n.trim().to_lowercase();
+            l.chars().count() >= 3 && !shown.contains(&l) && !NEVER_SCRUBBED.contains(&l.as_str())
+        };
+        let mut exact: Vec<String> = Vec::new();
+        let mut any_case: Vec<String> = Vec::new();
+        for (item, _) in set.iter() {
+            match item.kind {
+                Kind::Decision => {}
+                Kind::Word => any_case.push(item.name.clone()),
+                Kind::Area => {
+                    exact.push(item.name.clone());
+                    if let Some((_, sub)) = item.name.split_once(AREA_SEP) {
+                        exact.push(sub.to_string());
+                    }
+                }
+                // a check's line carries a private guardrail's id and result (B4): its name goes
+                Kind::Guardrail => {
+                    if let Some(c) = ont.constraints.get(&item.name) {
+                        exact.push(c.name.clone());
+                    }
+                }
+                _ => exact.push(item.name.clone()),
+            }
+        }
+        exact.extend(ont.files.iter().filter(|f| under_private(f)).cloned());
+        let build = |mut names: Vec<String>, case: bool| -> Option<regex::Regex> {
+            names.retain(|n| keep(n));
+            names.iter_mut().for_each(|n| *n = n.trim().to_string());
+            names.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+            names.dedup();
+            if names.is_empty() {
+                return None;
+            }
+            let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            let alts: Vec<String> = names.iter().map(|n| format!("{}{}{}", if word(n.chars().next()) { r"\b" } else { "" }, regex::escape(n), if word(n.chars().last()) { r"\b" } else { "" })).collect();
+            regex::Regex::new(&format!("{}(?:{})", if case { "" } else { "(?i)" }, alts.join("|"))).ok()
+        };
+        Scrub { exact: build(exact, true), any_case: build(any_case, false) }
+    }
+
+    /// Nothing to take out: the space has no private definition.
+    pub fn is_empty(&self) -> bool {
+        self.exact.is_none() && self.any_case.is_none()
+    }
+
+    pub fn text(&self, s: &str) -> String {
+        let mut out = s.to_string();
+        for re in self.exact.iter().chain(self.any_case.iter()) {
+            if re.is_match(&out) {
+                out = re.replace_all(&out, PLACEHOLDER).into_owned();
+            }
+        }
+        out
+    }
+
+    pub fn json(&self, j: serde_json::Value) -> serde_json::Value {
+        use serde_json::Value as J;
+        if self.is_empty() {
+            return j;
+        }
+        match j {
+            J::String(s) => J::String(self.text(&s)),
+            J::Array(a) => J::Array(a.into_iter().map(|x| self.json(x)).collect()),
+            J::Object(o) => J::Object(o.into_iter().map(|(k, x)| (self.text(&k), self.json(x))).collect()),
+            other => other,
+        }
+    }
+}
+
+/// What a check line says in place of a private guardrail's message (B4): the id and the result
+/// stay, the name and the words are held back.
+pub fn held_back(passed: bool, error: bool) -> &'static str {
+    if error {
+        "(a private rule could not be worked out; ask the owner)"
+    } else if passed {
+        "(a private rule holds)"
+    } else {
+        "(a private rule stops this; ask the owner)"
+    }
+}
+
+/// A check's answer for a caller who may not see private definitions (B4): the verdict, every
+/// id and every result as they are; a private guardrail's line holds back its name, rule and
+/// message and says `private: true`; an input that takes a private entity reads `(private)` and
+/// shows no row; a private field's value is not shown. Then every private name left reads
+/// `(private)` (`Scrub`). The verdict never changes.
+pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateSet, scrub: &Scrub) {
+    use serde_json::json;
+    if set.is_empty() {
+        return;
+    }
+    if let Some(results) = j.get_mut("results").and_then(|r| r.as_array_mut()) {
+        for r in results.iter_mut() {
+            let id = r["id"].as_str().unwrap_or("").to_string();
+            if !set.is_private(Kind::Guardrail, &id) {
+                continue;
+            }
+            let passed = r["passed"].as_bool().unwrap_or(false);
+            let error = !r["error"].is_null();
+            if let Some(o) = r.as_object_mut() {
+                o.insert("name".into(), json!(""));
+                o.insert("message".into(), json!(held_back(passed, error)));
+                for k in ["rule", "rationale", "because", "upgrade", "note"] {
+                    o.remove(k);
+                }
+                if error {
+                    o.insert("error".into(), json!("could not be worked out"));
+                }
+                if o.contains_key("waived") {
+                    o.insert("waived".into(), json!("waived for this row"));
+                }
+                if o.get("applies_to").and_then(|a| a.as_str()).is_some_and(|a| !a.is_empty()) {
+                    o.insert("applies_to".into(), json!(PLACEHOLDER));
+                }
+                o.insert("private".into(), json!(true));
+            }
+        }
+    }
+    if let Some(skipped) = j.get_mut("skipped").and_then(|r| r.as_array_mut()) {
+        for r in skipped.iter_mut() {
+            let id = r["id"].as_str().unwrap_or("").to_string();
+            if set.is_private(Kind::Guardrail, &id) {
+                if let Some(o) = r.as_object_mut() {
+                    o.insert("name".into(), json!(""));
+                    o.insert("private".into(), json!(true));
+                }
+            }
+        }
+    }
+    if let Some(inputs) = j.get_mut("inputs").and_then(|r| r.as_array_mut()) {
+        for i in inputs.iter_mut() {
+            let ty = i["type"].as_str().unwrap_or("").to_string();
+            if entity_private(ont, set, &ty) {
+                i["type"] = json!(PLACEHOLDER);
+                i["record"] = json!({});
+                if let Some(o) = i.as_object_mut() {
+                    o.remove("checked_as");
+                }
+                continue;
+            }
+            let entity = ont.type_(&ty).map(|t| t.name.clone()).unwrap_or(ty);
+            if let Some(rec) = i.get_mut("record").and_then(|r| r.as_object_mut()) {
+                rec.retain(|f, _| !set.is_private(Kind::Field, &format!("{}.{}", entity, f)));
+            }
+            if let Some(kinds) = i.get_mut("checked_as").and_then(|k| k.as_array_mut()) {
+                kinds.retain(|k| !k.as_str().is_some_and(|k| entity_private(ont, set, k)));
+            }
+        }
+    }
+    let whole = std::mem::take(j);
+    *j = scrub.json(whole);
+}
+
+/// Keys of an op whose values are words a person reads, never names: not looked at.
+const OP_WORDS: &[&str] = &["description", "text", "reason", "rationale", "statement", "note", "caveats", "side_effects", "rule", "sql", "filter", "measure", "why", "label", "evidence_step", "notes", "when"];
+
+/// The private definition a value names, as `describe` would name it: an entity, a field set, an
+/// action, a metric, a function, a source, a guardrail, a word, a link or field by its full name,
+/// an area, or an entity inside an input's type (`Client?`, `A | Client`).
+pub fn names_private(ont: &Ontology, set: &PrivateSet, v: &str) -> Option<String> {
+    let v = v.trim();
+    if v.is_empty() || v.len() > 200 {
+        return None;
+    }
+    if entity_private(ont, set, v) {
+        return Some(ont.type_(v.trim_end_matches('?').trim()).map(|t| t.name.clone()).unwrap_or_else(|| v.to_string()));
+    }
+    for k in [Kind::FieldSet, Kind::Action, Kind::Metric, Kind::Function, Kind::Source, Kind::Guardrail, Kind::Word, Kind::Link, Kind::Field] {
+        if set.is_private(k, v) {
+            return Some(v.to_string());
+        }
+    }
+    if v.contains('/') || ont.manifest.domains.iter().any(|d| d.name.eq_ignore_ascii_case(v)) {
+        let path = area_path(v);
+        if set.items.keys().any(|i| i.kind == Kind::Area && i.name.eq_ignore_ascii_case(&path)) {
+            return Some(path);
+        }
+    }
+    if v.contains('|') {
+        for e in crate::schema::InputSpec::parse(v).entities {
+            if entity_private(ont, set, &e) {
+                return Some(ont.type_(&e).map(|t| t.name.clone()).unwrap_or(e));
+            }
+        }
+    }
+    None
+}
+
+/// The first private definition a `propose_patch` op (or a `learn_run` claim, or a file
+/// `learn_file` would save) names: any value, or key of a map of names, that is a private
+/// definition's name, and a field or link named by its entity and its own name (`type` with
+/// `property`, `relationship`, `field` or `link`). Words a person reads (a description, a reason,
+/// a rule) are not names and are not looked at.
+pub fn touched_by_op(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value) -> Option<String> {
+    use serde_json::Value as J;
+    fn walk(ont: &Ontology, set: &PrivateSet, v: &J, depth: usize) -> Option<String> {
+        if depth > 8 {
+            return None;
+        }
+        match v {
+            J::String(s) => names_private(ont, set, s),
+            J::Array(a) => a.iter().find_map(|x| walk(ont, set, x, depth + 1)),
+            J::Object(o) => {
+                let entity = ["type", "entity", "from", "applies_to", "name", "means", "kind_of"].iter().filter_map(|k| o.get(*k).and_then(|x| x.as_str())).find_map(|e| ont.type_(e.trim()).map(|t| t.name.clone()));
+                if let Some(e) = &entity {
+                    for k in ["property", "field", "relationship", "link"] {
+                        if let Some(part) = o.get(k).and_then(|x| x.as_str()) {
+                            let q = format!("{}.{}", e, part.trim());
+                            if set.is_private(Kind::Field, &q) || set.is_private(Kind::Link, &q) {
+                                return Some(q);
+                            }
+                        }
+                    }
+                }
+                for (k, x) in o {
+                    if OP_WORDS.contains(&k.as_str()) {
+                        continue;
+                    }
+                    // a map of names (properties, inputs, columns, set): its keys are names too
+                    if depth > 0 {
+                        if let Some(n) = names_private(ont, set, k) {
+                            return Some(n);
+                        }
+                    }
+                    if let Some(n) = walk(ont, set, x, depth + 1) {
+                        return Some(n);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+    if set.is_empty() {
+        return None;
+    }
+    walk(ont, set, op, 0)
+}
+
+/// The private definitions written in one file of the space (`types/client.yaml`): what
+/// `propose_change` refuses for a caller who may not see them. A file under `private/` holds
+/// only private ones.
+pub fn in_file<'s>(set: &'s PrivateSet, file: &str) -> Vec<&'s Item> {
+    let f = norm(file);
+    let f = f.trim_start_matches("./");
+    set.iter().filter(|(_, e)| norm(&e.file) == f).map(|(i, _)| i).collect()
+}
+
+/// The private-set name of the decision with this `id` (`decision_name`): what `set_private`
+/// looks up.
+pub fn decision_of_id(ont: &Ontology, id: &str) -> Option<String> {
+    for (owner, _, list) in decided_lists(ont) {
+        if let Some(i) = list.iter().position(|d| d.id.as_deref() == Some(id)) {
+            return Some(decision_name(owner.kind, &owner.name, i + 1));
+        }
+    }
+    None
+}
+
+/// Whether a definition is in the compiled space (any case for a word or an area).
+fn present(ont: &Ontology, item: &Item) -> bool {
+    let n = item.name.as_str();
+    match item.kind {
+        Kind::Area => {
+            let p = area_path(n);
+            let (top, sub) = match p.split_once(AREA_SEP) {
+                Some((t, s)) => (t.to_string(), Some(s.to_string())),
+                None => (p.clone(), None),
+            };
+            ont.manifest.domains.iter().any(|d| d.name.eq_ignore_ascii_case(&top) && sub.as_ref().is_none_or(|s| d.areas.iter().any(|x| x.name.eq_ignore_ascii_case(s))))
+        }
+        Kind::Entity => ont.types.contains_key(n),
+        Kind::Field => match n.rsplit_once('.') {
+            Some((owner, f)) => ont.types.get(owner).is_some_and(|t| t.properties.contains_key(f)) || ont.field_sets.get(owner).is_some_and(|s| s.properties.contains_key(f)) || ont.relationships.iter().any(|r| r.qualified() == owner && r.properties.contains_key(f)),
+            None => false,
+        },
+        Kind::Link => ont.relationships.iter().any(|r| r.qualified() == n),
+        Kind::FieldSet => ont.field_sets.contains_key(n),
+        Kind::Guardrail => ont.constraints.contains_key(n),
+        Kind::Action => ont.actions.contains_key(n),
+        Kind::Metric => ont.metrics.contains_key(n),
+        Kind::Function => ont.functions.contains_key(n),
+        Kind::Source => ont.sources.contains_key(n),
+        Kind::Word => ont.glossary.iter().any(|g| g.term.eq_ignore_ascii_case(n)),
+        Kind::Decision => decided_lists(ont).iter().any(|(o, _, list)| (1..=list.len()).any(|i| decision_name(o.kind, &o.name, i) == n)),
+    }
+}
+
+/// Whether these files could make a private definition shown: one says `private`, lies under
+/// `private/`, or holds a private definition now. `edit::person_only_from` asks this before it
+/// compiles the change.
+pub fn files_may_unhide(before: &Ontology, files: &[(String, String)]) -> bool {
+    let set = PrivateSet::of(before);
+    files.iter().any(|(f, t)| t.contains("private") || under_private(f) || set.iter().any(|(_, e)| norm(&e.file) == norm(f).trim_start_matches("./")))
+}
+
+/// The private definitions of `before` that are still in `after` and shown there: what turning
+/// private off is (format 5 spec, B7 and M3), which only a person does. A definition that is
+/// private because another is, and is shown now because that one is too, is said with it, not
+/// again; one shown because it was moved away from it (a guardrail onto another entity) is said.
+pub fn made_public(before: &Ontology, after: &Ontology) -> Vec<Item> {
+    let was = PrivateSet::of(before);
+    if was.is_empty() {
+        return Vec::new();
+    }
+    let now = PrivateSet::of(after);
+    let mut out: Vec<Item> = Vec::new();
+    for (item, e) in was.iter() {
+        if now.is_private(item.kind, &item.name) || !present(after, item) {
+            continue;
+        }
+        let said = match &e.why {
+            Why::With(from) => now.is_private(from.kind, &from.name) || !present(after, from),
+            _ => true,
+        };
+        if said {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+/// What an export writes (format 5 spec, B5), with the notes to add to the export's own. Without
+/// `include_private`: the space as a caller who may not see private definitions reads it, with
+/// every action that takes a private entity left out too; the notes count what was left out
+/// (numbers only) and name those actions. With it: the whole space with every private definition
+/// marked `private: true`, so an import makes each private again. `None` when nothing is private:
+/// the export writes the space itself.
+pub fn for_export(ont: &Ontology, include_private: bool) -> Option<(Ontology, Vec<String>)> {
+    let set = PrivateSet::of(ont);
+    let counted = counted(&set)?;
+    if include_private {
+        return Some((marked_view(ont, &set), vec![format!("Written with the private definitions, each marked private so an import keeps it private: {}.", counted)]));
+    }
+    let mut view = public_view(ont, &set);
+    let leaning: Vec<String> = ont.actions.values().filter(|a| !set.is_private(Kind::Action, &a.name) && a.input_entities().iter().any(|(_, e)| entity_private(ont, &set, e))).map(|a| a.name.clone()).collect();
+    view.actions.retain(|n, _| !leaning.contains(n));
+    let mut notes = vec![format!("Left out, private: {}. Write them with --include-private (each marked private).", counted)];
+    if !leaning.is_empty() {
+        notes.push(format!("Left out with them, since each takes a private entity: {}.", leaning.iter().map(|a| format!("action {}", a)).collect::<Vec<_>>().join(", ")));
+    }
+    Some((view, notes))
+}
+
+/// The whole space with every private definition marked `private: true` (what an export with
+/// `include_private` writes): a definition private by its folder, a base or another definition
+/// says so itself, since the export carries no folder and no `uses:` line.
+pub fn marked_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
+    let p = |k: Kind, n: &str| set.is_private(k, n);
+    fn mark_field(spec: &mut PropertySpec) {
+        let mut prop = spec.normalize();
+        prop.private = true;
+        *spec = PropertySpec::Full(prop);
+    }
+    ont.copy_with(|o| {
+        for d in o.manifest.domains.iter_mut() {
+            d.private = d.private || p(Kind::Area, &d.name);
+            let top = d.name.clone();
+            for s in d.areas.iter_mut() {
+                s.private = s.private || p(Kind::Area, &format!("{}/{}", top, s.name));
+            }
+        }
+        for t in o.types.values_mut() {
+            let name = t.name.clone();
+            t.private = t.private || p(Kind::Entity, &name);
+            for (f, spec) in t.properties.iter_mut() {
+                if !t.inherited.contains_key(f) && !t.from_set.contains_key(f) && p(Kind::Field, &format!("{}.{}", name, f)) {
+                    mark_field(spec);
+                }
+            }
+            for (l, r) in t.relationships.iter_mut() {
+                r.private = r.private || p(Kind::Link, &format!("{}.{}", name, l));
+            }
+        }
+        for r in o.relationships.iter_mut() {
+            let q = r.qualified();
+            r.private = r.private || p(Kind::Link, &q);
+            for (f, prop) in r.properties.iter_mut() {
+                prop.private = prop.private || p(Kind::Field, &format!("{}.{}", q, f));
+            }
+        }
+        for fs in o.field_sets.values_mut() {
+            let name = fs.name.clone();
+            fs.private = fs.private || p(Kind::FieldSet, &name);
+            for (f, spec) in fs.properties.iter_mut() {
+                if p(Kind::Field, &format!("{}.{}", name, f)) {
+                    mark_field(spec);
+                }
+            }
+        }
+        for c in o.constraints.values_mut() {
+            c.private = c.private || p(Kind::Guardrail, &c.id);
+        }
+        for a in o.actions.values_mut() {
+            a.private = a.private || p(Kind::Action, &a.name);
+        }
+        for m in o.metrics.values_mut() {
+            m.private = m.private || p(Kind::Metric, &m.name);
+        }
+        for f in o.functions.values_mut() {
+            f.private = f.private || p(Kind::Function, &f.name);
+        }
+        for s in o.sources.values_mut() {
+            s.private = s.private || p(Kind::Source, &s.connection);
+        }
+        for g in o.glossary.iter_mut() {
+            g.private = g.private || p(Kind::Word, &g.term);
+        }
+    })
+}
+
+/// Why a definition is private, in the words its tag says: "private: under private/, stays on
+/// this computer", "private", "private: from pack personal", "private, because Patron is".
+/// `None` when it is shown to everyone.
+pub fn tag_words(set: &PrivateSet, kind: Kind, name: &str) -> Option<String> {
+    if !set.is_private(kind, name) {
+        return None;
+    }
+    Some(match set.entry(kind, name).map(|e| &e.why) {
+        Some(Why::Folder) => "private: under private/, it stays on this computer".to_string(),
+        Some(Why::Base(b)) => format!("private: from {}, which uses: marks private", b),
+        Some(Why::With(i)) => format!("private, because {} is", i.words()),
+        Some(Why::Key) => "private".to_string(),
+        None => match name.rsplit_once('.') {
+            Some((owner, _)) => format!("private, because {} is", owner),
+            None => "private".to_string(),
+        },
+    })
+}
+
+/// `describe`'s answer tagged for a reader who sees private definitions (the page, and an agent
+/// that asked with `include_private`): `private` with its words on the definition, and on each
+/// field and link an entity's answer lists.
+pub fn tag_described(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateSet) {
+    use serde_json::json;
+    if set.is_empty() {
+        return;
+    }
+    let name = j["name"].as_str().unwrap_or("").to_string();
+    let kind = match j["kind"].as_str().unwrap_or("") {
+        "type" => Some(Kind::Entity),
+        "relationship" => Some(Kind::Link),
+        "constraint" | "guardrail" => Some(Kind::Guardrail),
+        "action" => Some(Kind::Action),
+        "metric" => Some(Kind::Metric),
+        "function" => Some(Kind::Function),
+        "source" => Some(Kind::Source),
+        "field_set" => Some(Kind::FieldSet),
+        "term" | "word" => Some(Kind::Word),
+        "area" => Some(Kind::Area),
+        _ => None,
+    };
+    let id = j["id"].as_str().map(str::to_string);
+    if let Some(k) = kind {
+        let n = if k == Kind::Guardrail { id.unwrap_or(name.clone()) } else { name.clone() };
+        if let Some(w) = tag_words(set, k, &n) {
+            j["private"] = json!(w);
+        }
+    }
+    if kind == Some(Kind::Entity) {
+        let entity = ont.type_(&name).map(|t| t.name.clone()).unwrap_or(name);
+        if let Some(props) = j.get_mut("properties").and_then(|p| p.as_array_mut()) {
+            for p in props.iter_mut() {
+                let f = p["name"].as_str().unwrap_or("").to_string();
+                if let Some(w) = tag_words(set, Kind::Field, &format!("{}.{}", entity, f)) {
+                    p["private"] = json!(w);
+                }
+            }
+        }
+        for list in ["relationships", "incoming"] {
+            if let Some(links) = j.get_mut(list).and_then(|p| p.as_array_mut()) {
+                for l in links.iter_mut() {
+                    let from = l["from"].as_str().map(str::to_string).unwrap_or_else(|| entity.clone());
+                    let q = format!("{}.{}", from, l["name"].as_str().unwrap_or(""));
+                    if let Some(w) = tag_words(set, Kind::Link, &q) {
+                        l["private"] = json!(w);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The kind a `list` (or the page's list) lists, as the private set names it.
+pub fn of_listed(kind: crate::ontology::Listed) -> Option<Kind> {
+    use crate::ontology::Listed as L;
+    Some(match kind {
+        L::Entity => Kind::Entity,
+        L::Link => Kind::Link,
+        L::Guardrail => Kind::Guardrail,
+        L::Action => Kind::Action,
+        L::Metric => Kind::Metric,
+        L::Function => Kind::Function,
+        L::Source => Kind::Source,
+        L::Word => Kind::Word,
+        L::Area => Kind::Area,
+    })
+}
+
+/// What the Share screen says about private definitions (format 5 spec, B5): how many of the
+/// space's files a push carries, the files that stay on this computer (`private/`), and the
+/// `private: true` definitions in files that will be pushed, each with its file (hidden from
+/// agents and exports, readable by anyone who can read the repository). A part whose definition
+/// is listed is not listed again.
+pub fn share_json(ont: &Ontology, set: &PrivateSet) -> serde_json::Value {
+    use serde_json::json;
+    let pushed_files = ont.files.iter().filter(|f| pushed(f)).count();
+    let stay: Vec<&String> = ont.files.iter().filter(|f| under_private(f)).collect();
+    let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && pushed(&e.file)).collect();
+    let listed: HashSet<&Item> = keyed.iter().map(|(i, _)| *i).collect();
+    let travel: Vec<serde_json::Value> = keyed.iter().filter(|(_, e)| !e.on.as_ref().is_some_and(|o| listed.contains(o))).map(|(i, e)| json!({ "words": i.words(), "kind": i.kind.word(), "name": i.name, "file": e.file })).collect();
+    json!({ "pushed_files": pushed_files, "stay": stay, "travel": travel })
+}
+
+/// The keys an entity's rows carry that hold a private field's values: the field's name and the
+/// column its binding reads it from. `instances` leaves them out for a caller who may not see them.
+pub fn hidden_columns(ont: &Ontology, set: &PrivateSet, entity: &str) -> Vec<String> {
+    let Some(t) = ont.type_(entity) else { return Vec::new() };
+    let mut out = Vec::new();
+    for f in t.properties.keys().filter(|f| set.is_private(Kind::Field, &format!("{}.{}", t.name, f))) {
+        out.push(f.clone());
+        for b in t.source.iter().chain(t.sample.iter()) {
+            if let Some(c) = b.columns.get(f) {
+                out.push(crate::schema::TypeSource::path_of(c).map(|(head, _)| head.to_string()).unwrap_or_else(|| c.clone()));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What is private, as numbers only, never a name: "1 private entity (4 fields), 1 private word".
+/// `None` when nothing is private. A part of a private entity (its fields, its links, its words
+/// and guardrails) is counted with the entity, not again.
+pub fn counted(set: &PrivateSet) -> Option<String> {
+    if set.is_empty() {
+        return None;
+    }
+    let entities: HashSet<&str> = set.items.keys().filter(|i| i.kind == Kind::Entity).map(|i| i.name.as_str()).collect();
+    let on_entity = |i: &Item, e: &Entry| matches!(&e.why, Why::With(w) if w.kind == Kind::Entity) || i.name.split('.').next().is_some_and(|x| entities.contains(x)) && matches!(i.kind, Kind::Field | Kind::Link);
+    let fields_of_entities = set.items.keys().filter(|i| i.kind == Kind::Field && i.name.split('.').next().is_some_and(|x| entities.contains(x))).count();
+    let mut parts: Vec<String> = Vec::new();
+    let n = |k: Kind| set.items.iter().filter(|(i, e)| i.kind == k && (k == Kind::Entity || k == Kind::Area || !on_entity(i, e))).count();
+    let plural = |n: usize, one: &str, many: &str| format!("{} private {}", n, if n == 1 { one } else { many });
+    for (k, one, many) in [(Kind::Area, "area", "areas"), (Kind::Entity, "entity", "entities"), (Kind::Field, "field", "fields"), (Kind::Link, "link", "links"), (Kind::FieldSet, "field set", "field sets"), (Kind::Guardrail, "guardrail", "guardrails"), (Kind::Action, "action", "actions"), (Kind::Metric, "metric", "metrics"), (Kind::Function, "function", "functions"), (Kind::Source, "source", "sources"), (Kind::Word, "word", "words")] {
+        let c = n(k);
+        if c == 0 {
+            continue;
+        }
+        let mut p = plural(c, one, many);
+        if k == Kind::Entity && fields_of_entities > 0 {
+            p.push_str(&format!(" ({} field{})", fields_of_entities, if fields_of_entities == 1 { "" } else { "s" }));
+        }
+        parts.push(p);
+    }
+    if parts.is_empty() {
+        let d = set.items.keys().filter(|i| i.kind == Kind::Decision).count();
+        parts.push(format!("{} private decision{}", d, if d == 1 { "" } else { "s" }));
+    }
+    Some(parts.join(", "))
+}
+
+/// What a task summary's `Left out:` counts for a caller who may not see private definitions
+/// (M7): "1 private entity", "1 private word", numbers only. Empty for `None` (the caller sees
+/// them) or a space with nothing private.
+pub fn left_out(set: Option<&PrivateSet>) -> Vec<String> {
+    match set.and_then(counted) {
+        Some(c) => c.split(", ").map(|p| p.split(" (").next().unwrap_or(p).to_string()).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// `hold_back_check` on the report itself, for the CLI's text: a private guardrail's line keeps
+/// its id and result and holds back its name, rule and words; an input that takes a private entity
+/// reads `(private)` and shows no row.
+pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set: &PrivateSet) {
+    for r in rep.results.iter_mut().filter(|r| set.is_private(Kind::Guardrail, &r.id)) {
+        r.name = String::new();
+        r.message = held_back(r.passed, r.error.is_some()).to_string();
+        r.rule = String::new();
+        r.rationale = String::new();
+        r.because = String::new();
+        r.upgrade = None;
+        r.note = None;
+        if r.error.is_some() {
+            r.error = Some("could not be worked out".into());
+        }
+        if !r.applies_to.is_empty() {
+            r.applies_to = PLACEHOLDER.to_string();
+        }
+    }
+    for k in rep.skipped.iter_mut().filter(|k| set.is_private(Kind::Guardrail, &k.id)) {
+        k.name = String::new();
+    }
+    for i in rep.inputs.iter_mut() {
+        if entity_private(ont, set, &i.type_name) {
+            i.type_name = PLACEHOLDER.to_string();
+            i.record = Default::default();
+            i.checked_as.clear();
+        }
+    }
+}
+
+/// The summary's last lines for a caller who may not see private definitions (B5): what was left
+/// out, as numbers, and how to ask.
+pub fn not_shown_footer(set: &PrivateSet) -> String {
+    match counted(set) {
+        Some(c) => format!("\nNot shown: {}.\nAsk with include_private: true on a local connection.\n", c),
+        None => String::new(),
+    }
 }
 
 // ---------- E041, W161, W162 ----------
@@ -1198,7 +2083,10 @@ mod tests {
             ("private/types/client.yaml", "entity: Client\ndescription: Someone who pays for work.\nproperties:\n  client_id: { type: string, key: true, description: id }\n"),
         ]);
         let ont = compile(&d);
-        let first = crate::validate::validate(&ont).diags;
+        // validate says it itself (step 9); the finder is asked with what the first compile gave
+        let said = crate::validate::validate(&ont).diags;
+        assert_eq!(said.iter().filter(|x| x.code == "E041").count(), 1, "{:?}", said);
+        let first: Vec<Diag> = said.into_iter().filter(|x| x.code != "E041").collect();
         assert!(first.iter().all(|x| x.level != Level::Error), "{:?}", first);
         let e041 = needs_from_private(&ont, &Overrides::new(), &first).unwrap();
         assert_eq!(e041.len(), 1, "{:?}", e041);

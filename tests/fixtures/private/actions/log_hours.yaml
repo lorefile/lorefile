@@ -1,0 +1,5 @@
+action: log_hours
+description: Log hours on an engagement.
+inputs:
+  engagement: Engagement
+  payer: Patron

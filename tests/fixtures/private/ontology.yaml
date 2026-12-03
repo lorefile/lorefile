@@ -1,0 +1,12 @@
+# A consultant's space with private definitions (format 5 spec, part B), for tests/private.rs.
+# Everything here is made up. Private by key: Patron (and what follows it: its fields, the link
+# Engagement.for_payer, guardrail PT-007), the field Engagement.hourly_secret (and guardrail EN-009
+# that reads it), the action bill_quietly, the metric margin_secret and the function secret_quote.
+# Private by folder: the word "school run" (private/glossary.yaml).
+name: consultant
+version: 0.1.0
+format: 5
+description: A consultant's space.
+areas:
+  - name: Work
+    description: Paid work.

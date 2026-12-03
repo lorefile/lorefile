@@ -8,6 +8,7 @@
 use crate::ontology::{grouped, in_area, snake, Ontology};
 use crate::schema::{ActionDef, Constraint, FunctionDef, Grade, MetricDef, Severity, SourceDef, TypeDef};
 use crate::trust::Kind as TKind;
+use indexmap::IndexMap;
 use serde_json::json;
 use std::cell::RefCell;
 use std::cmp::Reverse;
@@ -20,6 +21,9 @@ pub struct Ask<'a> {
     pub area: Option<&'a str>,
     pub task: Option<&'a str>,
     pub max_words: Option<usize>,
+    /// What the space keeps private, as numbers only ("1 private entity"), for `Left out:` (format
+    /// 5 spec, M7): the summary is then asked of the space without them, so none can appear.
+    pub left_out: &'a [String],
 }
 
 /// The budget of a task asked with no `max_words` (decision 4).
@@ -68,7 +72,11 @@ pub fn summary(ont: &Ontology, ask: &Ask, ceiling: usize) -> Option<Result<Strin
         None => None,
     };
     let max = ask.max_words.unwrap_or(DEFAULT_WORDS);
-    let sc = Scope::new(ont, area);
+    let mut sc = Scope::new(ont, area);
+    // what is left out and only counted (M7): the private definitions the caller may not see, and
+    // the retired ones (D6), never by name
+    sc.counted = ask.left_out.to_vec();
+    sc.counted.extend(retired_counts(&sc));
     Some(Ok(match task {
         Some(t) => task_summary(&sc, t, max, ceiling),
         None => short_summary(&sc, None, max, ceiling),
@@ -247,6 +255,29 @@ struct Scope<'a> {
     areas: Vec<(String, Vec<&'a TypeDef>)>,
     has: HashSet<Item>,
     memo: Memo<'a>,
+    /// What `Left out:` counts and never names: "1 private entity", "1 retired word" (M7).
+    counted: Vec<String>,
+}
+
+/// The retired definitions in scope, counted by kind: "1 retired word", "2 retired metrics". A
+/// retired field or link is part of its entity's line and not counted on its own.
+fn retired_counts(sc: &Scope) -> Vec<String> {
+    use crate::retired::What;
+    let ont = sc.ont;
+    let inside = |r: &crate::retired::Retiree| -> bool {
+        sc.area.is_none()
+            || match r.what {
+                What::Entity => ont.domain_of(&r.name).is_some_and(|a| sc.area.as_deref().is_some_and(|w| in_area(&a, w))),
+                What::Action => ont.action(&r.name).is_some_and(|a| a.input_entities().iter().any(|(_, t)| sc.types.iter().any(|x| x.name == *t))),
+                What::Word => ont.glossary.iter().find(|g| g.term == r.name).is_some_and(|g| sc.types.iter().any(|t| ont.type_(&g.means).is_some_and(|m| m.name == t.name))),
+                _ => true,
+            }
+    };
+    let mut by: IndexMap<&'static str, usize> = IndexMap::new();
+    for r in crate::retired::all(ont).iter().filter(|r| !matches!(r.what, What::Field | What::Link)).filter(|r| inside(r)) {
+        *by.entry(r.what.word()).or_default() += 1;
+    }
+    by.into_iter().map(|(w, n)| plural(n, &format!("retired {}", w))).collect()
 }
 
 /// What an answer asks of the space again and again, worked out once: the rules a name's check
@@ -303,23 +334,24 @@ impl<'o> Memo<'o> {
 impl<'a> Scope<'a> {
     fn new(ont: &'a Ontology, area: Option<String>) -> Scope<'a> {
         let whole = area.is_none();
-        let areas: Vec<(String, Vec<&TypeDef>)> = ont.area_groups().into_iter().filter(|(a, _)| area.as_deref().is_none_or(|w| in_area(a, w))).collect();
+        let areas: Vec<(String, Vec<&TypeDef>)> = ont.area_groups().into_iter().filter(|(a, _)| area.as_deref().is_none_or(|w| in_area(a, w))).map(|(a, v)| (a, v.into_iter().filter(|t| t.retired.is_none()).collect())).collect();
         let inside: HashSet<&str> = areas.iter().flat_map(|(_, v)| v.iter().map(|t| t.name.as_str())).collect();
-        let types: Vec<&TypeDef> = ont.types.values().filter(|t| inside.contains(t.name.as_str())).collect();
+        // a retired definition is counted, never shown (format 5 spec, D6 and M7)
+        let types: Vec<&TypeDef> = ont.types.values().filter(|t| inside.contains(t.name.as_str()) && t.retired.is_none()).collect();
         let guards: Vec<&Constraint> = ont.constraints.values().filter(|c| whole || ont.guard_entities(c).iter().any(|e| inside.contains(e.as_str()))).collect();
-        let actions: Vec<&ActionDef> = ont.actions.values().filter(|a| whole || a.input_entities().iter().any(|(_, t)| inside.contains(t.as_str()))).collect();
-        let metrics: Vec<&MetricDef> = ont.metrics.values().filter(|m| whole || crate::plane::metric_entities(m, ont).iter().any(|e| inside.contains(e.as_str()))).collect();
+        let actions: Vec<&ActionDef> = ont.actions.values().filter(|a| a.retired.is_none() && (whole || a.input_entities().iter().any(|(_, t)| inside.contains(t.as_str())))).collect();
+        let metrics: Vec<&MetricDef> = ont.metrics.values().filter(|m| m.retired.is_none() && (whole || crate::plane::metric_entities(m, ont).iter().any(|e| inside.contains(e.as_str())))).collect();
         let functions: Vec<&FunctionDef> = ont
             .functions
             .values()
-            .filter(|f| whole || f.inputs.values().chain(f.outputs.values()).any(|t| inside.contains(t.as_str())) || f.writes_back_all().iter().any(|w| inside.contains(w.entity.as_str())))
+            .filter(|f| f.retired.is_none() && (whole || f.inputs.values().chain(f.outputs.values()).any(|t| inside.contains(t.as_str())) || f.writes_back_all().iter().any(|w| inside.contains(w.entity.as_str()))))
             .collect();
         let action_names: HashSet<&str> = actions.iter().map(|a| a.name.as_str()).collect();
         let words: Vec<usize> = ont
             .glossary
             .iter()
             .enumerate()
-            .filter(|(_, g)| whole || ont.type_(&g.means).is_some_and(|t| inside.contains(t.name.as_str())) || ont.action(&g.means).is_some_and(|a| action_names.contains(a.name.as_str())))
+            .filter(|(_, g)| g.retired.is_none() && (whole || ont.type_(&g.means).is_some_and(|t| inside.contains(t.name.as_str())) || ont.action(&g.means).is_some_and(|a| action_names.contains(a.name.as_str()))))
             .map(|(i, _)| i)
             .collect();
         // a source is in an area when it feeds something there, as the area summary says
@@ -328,7 +360,7 @@ impl<'a> Scope<'a> {
                 || metrics.iter().any(|m| m.source.as_ref().is_some_and(|x| x.connection == s.connection) || m.variants.iter().any(|v| v.source.connection == s.connection))
                 || functions.iter().any(|f| f.runs.as_ref().is_some_and(|r| r.kind == "mcp" && (r.server == s.connection || Some(r.server.as_str()) == s.server.as_deref())))
         };
-        let sources: Vec<&SourceDef> = ont.sources.values().filter(|s| whole || feeds(s)).collect();
+        let sources: Vec<&SourceDef> = ont.sources.values().filter(|s| s.retired.is_none() && (whole || feeds(s))).collect();
         let mut has: HashSet<Item> = HashSet::new();
         has.extend(types.iter().map(|t| Item::Entity(t.name.clone())));
         has.extend(actions.iter().map(|a| Item::Action(a.name.clone())));
@@ -338,7 +370,7 @@ impl<'a> Scope<'a> {
         has.extend(words.iter().map(|i| Item::Word(*i)));
         has.extend(sources.iter().map(|s| Item::Source(s.connection.clone())));
         has.extend(areas.iter().map(|(a, _)| Item::Area(a.clone())));
-        Scope { ont, area, types, actions, guards, metrics, functions, words, sources, areas, has, memo: Memo::new(ont) }
+        Scope { ont, area, types, actions, guards, metrics, functions, words, sources, areas, has, memo: Memo::new(ont), counted: Vec::new() }
     }
 
     /// How much of each kind is in scope: what `Left out` counts against.
@@ -412,6 +444,8 @@ struct Frame {
     more: Vec<String>,
     fields: bool,
     totals: Tally,
+    /// Counted and never named (M7): private and retired definitions.
+    counted: Vec<String>,
 }
 
 impl Frame {
@@ -419,7 +453,7 @@ impl Frame {
         let head_w = word_count(&format!("{}0{}", pre, post));
         let head_b = pre.len() + max.to_string().len() + post.len();
         let fields = sc.types.iter().any(|t| !t.properties.is_empty());
-        Frame { pre, post, head_w, head_b, more, fields, totals: sc.totals() }
+        Frame { pre, post, head_w, head_b, more, fields, totals: sc.totals(), counted: sc.counted.clone() }
     }
 
     /// `Left out: …` and `More: …`, for what is shown so far.
@@ -442,6 +476,7 @@ impl Frame {
                 parts.push(plural(left, word));
             }
         }
+        parts.extend(self.counted.iter().cloned());
         if self.fields {
             parts.push("every field".to_string());
         }
@@ -1567,7 +1602,7 @@ mod tests {
     }
 
     fn answer(ont: &Ontology, area: Option<&str>, task: Option<&str>, max_words: Option<usize>) -> String {
-        match summary(ont, &Ask { area, task, max_words }, CEIL) {
+        match summary(ont, &Ask { area, task, max_words, ..Default::default() }, CEIL) {
             Some(Ok(text)) => text,
             other => panic!("expected an answer for area {:?}, task {:?}, max {:?}: {:?}", area, task, max_words, other),
         }

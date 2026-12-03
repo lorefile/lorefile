@@ -824,7 +824,7 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
     if as_tool {
         let args = body.get("arguments").cloned().unwrap_or(json!({}));
         let (reply, reload, saved) = {
-            let srv = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via("agent via API");
+            let srv = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via("agent via API").with_private(st);
             let r = srv.call_tool(str_field(body, "name"), &args);
             (r, srv.reload_needed.get(), srv.saved.take())
         };
@@ -2174,6 +2174,27 @@ fn oauth_api(req: &Request, ctx: &Ctx, method: &Method, path: &str, body: &Json)
                 Err(e) => json_response_private(400, &json!({ "error": e })),
             }
         }
+        // "May read private definitions" (format 5 spec, M2): only a person on the page switches it
+        Method::Post if path.ends_with("/private") && !list => {
+            if !write_allowed(req) {
+                return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+            }
+            let id = path.strip_prefix("/api/oauth/connections/").and_then(|r| r.strip_suffix("/private")).map(percent_decode).unwrap_or_default();
+            if id.is_empty() || id.contains('/') {
+                return json_response_private(400, &json!({ "error": "say which connection: POST /api/oauth/connections/<id>/private" }));
+            }
+            let Some(on) = body.get("private").and_then(|v| v.as_bool()) else {
+                return json_response_private(400, &json!({ "error": "send {\"private\": true} or {\"private\": false}" }));
+            };
+            match o.set_private(&id, on) {
+                Ok(()) => {
+                    let mut j = o.connections_json();
+                    j["ok"] = json!(true);
+                    json_response_private(200, &j)
+                }
+                Err(e) => json_response_private(400, &json!({ "error": e })),
+            }
+        }
         Method::Post if path.ends_with("/revoke") && !list => {
             if !write_allowed(req) {
                 return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
@@ -2731,7 +2752,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     };
 
     let ont = &st.ont;
-    let mcp = McpServer::with_data(ont, st.data()).with_history(if space.builtin { None } else { Some(spaces_root.clone()) });
+    let mcp = McpServer::with_data(ont, st.data()).with_history(if space.builtin { None } else { Some(spaces_root.clone()) }).with_private(&st);
     // the whole plane of this version of the space: kept per space, worked out once (WP 2, 5)
     let plane_conns = || -> Vec<Json> { ctx.oauth.as_ref().map(|o| o.connections_json()["connections"].as_array().cloned().unwrap_or_default()).unwrap_or_default() };
     let plane_version = || crate::plane::version(&st.dir, &st.fp, &plane_conns());
@@ -2822,6 +2843,8 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 Some(mut j) => {
                     // what only the rows and the proposals know, as MCP `describe` adds it (screen-gaps batch 3)
                     crate::sources::describe_more(ont, &st.data(), &crate::proposals::list(&st.dir), &mut j);
+                    // the page shows everything, a private definition tagged (format 5 spec, B5)
+                    crate::private::tag_described(&mut j, ont, st.private_set());
                     json_response(200, &j)
                 }
                 // an area by its name, when nothing else has it, as MCP describe answers
@@ -2913,9 +2936,19 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             }
         }
         (Method::Get, "/api/templates") => json_response(200, &edit::templates()),
-        (Method::Get, "/api/export") => match params.get("format").map(|f| f.as_str()).unwrap_or("ossie") {
+        (Method::Get, "/api/export") => {
+            // private definitions are left out unless asked, then written marked (format 5 spec, B5)
+            let include_private = params.get("include_private").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let shown = crate::private::for_export(ont, include_private);
+            let ont = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
+            match params.get("format").map(|f| f.as_str()).unwrap_or("ossie") {
             "ossie" => match crate::ossie::export(ont) {
-                Ok(ex) => json_response(200, &ex.bundle()).with_header(header("Content-Disposition", &format!("attachment; filename=\"{}.ossie.json\"", ex.base))),
+                Ok(mut ex) => {
+                    if let Some((_, notes)) = &shown {
+                        ex.notes.splice(0..0, notes.iter().cloned());
+                    }
+                    json_response(200, &ex.bundle()).with_header(header("Content-Disposition", &format!("attachment; filename=\"{}.ossie.json\"", ex.base)))
+                }
                 Err(e) => json_response(500, &json!({ "error": e.to_string() })),
             },
             #[cfg(feature = "rdf")]
@@ -2928,9 +2961,15 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 }
             }
             other => json_response(400, &json!({ "error": format!("unknown export format `{}`: ossie (Apache Ossie), or turtle, jsonld, ntriples, rdfxml (OWL, SKOS and SHACL)", other) })),
-        },
+            }
+        }
         (Method::Get, "/api/git") if space.builtin => json_response(200, &json!({ "repo": false, "builtin": true, "history": SHIPPED_HISTORY, "commits": 0 })),
-        (Method::Get, "/api/git") => json_response(200, &edit::git_info(&st.dir, &spaces_root)),
+        (Method::Get, "/api/git") => {
+            let mut j = edit::git_info(&st.dir, &spaces_root);
+            // Share: what stays on this computer, and which private definitions travel (format 5 spec, B5)
+            j["private"] = crate::private::share_json(ont, st.private_set());
+            json_response(200, &j)
+        }
         (Method::Get, "/api/git/log") | (Method::Get, "/api/git/show") if space.builtin => json_response(403, &json!({ "error": SHIPPED_READ_ONLY, "builtin": true, "history": SHIPPED_HISTORY })),
         (Method::Get, "/api/git/log") => {
             let home = edit::home(&st.dir, &spaces_root);
@@ -3230,7 +3269,12 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Connection(g) => Some(g.name.clone()),
         Caller::Owner => None,
     };
-    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base, client: known, connection };
+    // who may read private definitions (format 5 spec, M2): the agent token, and a connection a person allowed
+    let may_private = match who {
+        Caller::Owner => true,
+        Caller::Connection(g) => g.private,
+    };
+    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base, client: known, connection, may_private };
     let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
     match hub.handle_body(&msg) {
         // a new session for an agent that said its name: proposals and history carry it

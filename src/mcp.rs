@@ -187,6 +187,9 @@ pub fn tool_definitions() -> Json {
     let mut tools = tool_list();
     if let Some(arr) = tools.as_array_mut() {
         for t in arr.iter_mut() {
+            if PRIVATE_TOOLS.contains(&t["name"].as_str().unwrap_or("")) {
+                t["inputSchema"]["properties"]["include_private"] = include_private_arg();
+            }
             with_level(t);
         }
     }
@@ -345,7 +348,7 @@ fn tool_list() -> Json {
         },
         {
             "name": "propose_patch",
-            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description} · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from (one name) or approvals (the list, as set_approvals takes it), side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · set_approval {action, requires_approval_from}: who approves an existing action (empty: nobody), its one line changed and the file's comments kept; over an action whose approvals pick by its inputs it is refused, send set_approvals · set_approvals {action, approvals: [{when (a rule over the action's inputs; none means otherwise), by (a name, a list of names who each approve, or \"nobody\")}]}: who approves an existing action by its inputs, the first entry whose `when` holds applies (format 5) · set_callers {action or function, may_be_called_by: [caller names, as the agents say them]}: who may ask for an action or call a function; [\"nobody\"] is no agent, [] any (format 5; either always waits for a person) · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental|planned|calculated (or another basis word), variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention; for kind website: url, account (the name the site shows when signed in, never a login), and [experimental] pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts)} · [experimental] add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · [experimental] add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\")}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept; an empty one removes it · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. · set_retired {kind entity|metric|word|action|function|source, name, field or link (part of an entity), since (the day, 2026-11-03), use (what replaces it), why (written as its `reason:`)}: a definition that was replaced, kept so nothing built on it breaks (format 5); it is listed last and describe says what to use; an empty since brings it back; never a guardrail. · set_preview {name, on (true or false)}: turn a preview (a feature being tried out) on or off for the space; older copies of Lorefile stop reading a space with one on, so it always waits for a person. · set_extra {kind space|area|entity|guardrail|action|metric|function|source|word|decision, name (a decision's `id`), field or link (part of an entity), key, value (text, a number, true or false, or a list of them; empty takes the key out)}: a plain value about a definition that no check reads (an icon, an ERP table name), kept, shown and exported; never a rule (format 5). **Every op takes `decided`**: {by (a name or a role, as owners are), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url, ref (that place's id), link}, statement (what was decided, one line in your own words: never a quote from the thread), status decided|open|conflict (a conflict names both sources: `source: [{…}, {…}]`), id, supersedes (an earlier decision's id)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists.",
+            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description} · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from (one name) or approvals (the list, as set_approvals takes it), side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · set_approval {action, requires_approval_from}: who approves an existing action (empty: nobody), its one line changed and the file's comments kept; over an action whose approvals pick by its inputs it is refused, send set_approvals · set_approvals {action, approvals: [{when (a rule over the action's inputs; none means otherwise), by (a name, a list of names who each approve, or \"nobody\")}]}: who approves an existing action by its inputs, the first entry whose `when` holds applies (format 5) · set_callers {action or function, may_be_called_by: [caller names, as the agents say them]}: who may ask for an action or call a function; [\"nobody\"] is no agent, [] any (format 5; either always waits for a person) · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental|planned|calculated (or another basis word), variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention; for kind website: url, account (the name the site shows when signed in, never a login), and [experimental] pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts)} · [experimental] add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · [experimental] add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\")}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept; an empty one removes it · record_check {kind metric|binding|guardrail, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. · set_retired {kind entity|metric|word|action|function|source, name, field or link (part of an entity), since (the day, 2026-11-03), use (what replaces it), why (written as its `reason:`)}: a definition that was replaced, kept so nothing built on it breaks (format 5); it is listed last and describe says what to use; an empty since brings it back; never a guardrail. · set_preview {name, on (true or false)}: turn a preview (a feature being tried out) on or off for the space; older copies of Lorefile stop reading a space with one on, so it always waits for a person. · set_extra {kind space|area|entity|guardrail|action|metric|function|source|word|decision, name (a decision's `id`), field or link (part of an entity), key, value (text, a number, true or false, or a list of them; empty takes the key out)}: a plain value about a definition that no check reads (an icon, an ERP table name), kept, shown and exported; never a rule (format 5). · set_private {kind area|entity|field_set|guardrail|action|metric|function|source|word|decision, name (a sub-area by its path, a decision by its `id`), field or link (part of an entity), on (true or false)}: hide a definition from agents and exports unless they ask with include_private (true), or show it again (false: that always waits for a person); a check's verdict never changes either way (format 5). **Every op takes `decided`**: {by (a name or a role, as owners are), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url, ref (that place's id), link}, statement (what was decided, one line in your own words: never a quote from the thread), status decided|open|conflict (a conflict names both sources: `source: [{…}, {…}]`), id, supersedes (an earlier decision's id)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists.",
             "inputSchema": { "type": "object", "properties": {
                 "op": { "type": "string", "enum": crate::patch::OPS.as_slice() },
                 "decided": { "description": "Who decided this, when and where: {by, at, source: {kind, ref, link}, statement, status} or a list; goes on what the op makes or changes", "oneOf": [{ "type": "object" }, { "type": "array", "items": { "type": "object" } }] },
@@ -400,12 +403,62 @@ pub struct Server<'a> {
     pub link: Option<String>,
     /// The space the caller named, so every "Next:" call names it too.
     pub asked: Option<String>,
+    /// Whether this caller may pass `include_private` (format 5 spec, M2): stdio, the CLI, the
+    /// agent token and the page may; an OAuth connection only once a person switched on "May read
+    /// private definitions" for it in Settings › Connections.
+    pub may_private: bool,
+    /// What the space keeps private, when it keeps anything (`with_private`).
+    pub private: Option<Private<'a>>,
+    /// What the summary on a budget counts under `Left out:` and never names: the private
+    /// definitions a caller who may not see them is answered without (M7).
+    pub left_out: Vec<String>,
+    /// Set while a caller who sees private definitions is answered: `list` tags each one.
+    tagging: Cell<bool>,
 }
+
+/// What a space keeps private, for answering a caller who may not see it (format 5 spec, B5):
+/// the space as that caller reads it (with its own data layer, so the SQL door holds no private
+/// view), the private set, and the last guard on every answer.
+pub struct Private<'a> {
+    pub public: &'a crate::spaces::Loaded,
+    pub set: &'a crate::private::PrivateSet,
+    pub scrub: &'a crate::private::Scrub,
+}
+
+/// The note on an answer to a caller who asked with `include_private` and may not (M2).
+pub const PRIVATE_REFUSED: &str = "include_private is not allowed on this connection: this is the answer without private definitions. A person can allow it in Settings › Connections (\"May read private definitions\").";
+
+/// The `include_private` argument, as each tool that takes it describes it.
+fn include_private_arg() -> Json {
+    json!({ "type": "boolean", "default": false, "description": "Also show definitions the space keeps private (format 5). Allowed on stdio, the CLI and the agent token; an OAuth connection only once a person allows it in Settings › Connections. Without it, private definitions are left out and a check holds back a private rule's name and words, never its result" })
+}
+
+/// The tools that take `include_private` (format 5 spec, B5). `query` and `tables` don't: the SQL
+/// door never holds a private definition in 0.4.0.
+pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", "constraints_for", "where_is", "neighbors", "path", "instances", "validate", "match_file", "propose_patch", "propose_change", "learn_file", "learn_run"];
 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, link: None, asked: None }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, link: None, asked: None, may_private: true, private: None, left_out: Vec::new(), tagging: Cell::new(false) }
+    }
+
+    /// Answer a caller who does not ask with `include_private` from the space as such a caller
+    /// reads it (`l` is the state this server's space came from). Nothing changes for a space
+    /// that keeps nothing private.
+    pub fn with_private(mut self, l: &'a crate::spaces::Loaded) -> Self {
+        self.private = l.public().map(|public| Private { public, set: l.private_set(), scrub: l.scrub() });
+        self
+    }
+
+    pub fn with_may_private(mut self, may: bool) -> Self {
+        self.may_private = may;
+        self
+    }
+
+    /// The same server on another state of the space: the public view's.
+    fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private: None, left_out: Vec::new(), tagging: Cell::new(false) }
     }
 
     pub fn with_asked(mut self, asked: Option<String>) -> Self {
@@ -877,7 +930,16 @@ impl<'a> Server<'a> {
         if page.is_empty() {
             return Self::text(format!("{}: {} in all; offset {} is past the last one.", what, names.len(), offset), false);
         }
-        let lines = ont.list_lines(kind, &page);
+        let mut lines = ont.list_lines(kind, &page);
+        // a caller who asked with include_private: each private one tagged (B5)
+        if let (true, Some(p), Some(k)) = (self.tagging.get(), &self.private, crate::private::of_listed(kind)) {
+            for (l, n) in lines.iter_mut().zip(&page) {
+                let n = n.split_once('=').map(|(w, _)| w).unwrap_or(n);
+                if let Some(w) = crate::private::tag_words(p.set, k, n) {
+                    l.push_str(&format!(" ({})", w));
+                }
+            }
+        }
         let head = format!("{}: {} in all, {}–{} shown\n\n", what, grouped(names.len()), offset + 1, offset + page.len());
         // whole lines up to the ceiling, then the call for the rest
         let mut out = head;
@@ -1169,9 +1231,241 @@ impl<'a> Server<'a> {
                 return Self::text(format!("`{}` is not available to a connection: this server's settings and catalogue stay on the machine. `tables` lists what you can read.", what), true);
             }
         }
-        let out = self.call_tool_inner(name, args);
+        // private definitions (format 5 spec, B5): shown only to a caller who asks and may
+        let asked = args.get("include_private").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true")));
+        let sees = asked && self.may_private;
+        let mut args = args.clone();
+        if let Some(o) = args.as_object_mut() {
+            if !sees || !PRIVATE_TOOLS.contains(&name) || matches!(name, "propose_patch" | "propose_change" | "learn_file" | "learn_run") {
+                o.remove("include_private");
+            }
+        }
+        let args = &args;
+        let out = match &self.private {
+            Some(p) if !sees => self.call_hidden(p, name, args),
+            // a caller who asked and may: everything, each private definition tagged (B5)
+            Some(p) => {
+                self.tagging.set(true);
+                let out = self.call_tool_inner(name, args);
+                self.tagging.set(false);
+                Self::tagged(name, out, self.ont, p.set)
+            }
+            None => self.call_tool_inner(name, args),
+        };
         let out = if self.guest { hide_machine_paths(out, &self.machine_folders()) } else { out };
+        // the last guard: no private name in any answer to a caller who may not see it (but the
+        // refusal of a name the caller asked for, which says that name back)
+        let refusal = out["isError"].as_bool() == Some(true) && out["content"][0]["text"].as_str().is_some_and(|t| t.ends_with(crate::private::NOT_SHOWN_TAIL) && !t.contains('\n'));
+        let mut out = match &self.private {
+            Some(p) if !sees && !refusal => Self::scrubbed(out, p.scrub),
+            _ => out,
+        };
+        if asked && !self.may_private {
+            if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
+                c.push(json!({ "type": "text", "text": PRIVATE_REFUSED }));
+            }
+        }
         self.fit(name, args, out)
+    }
+
+    /// A tool's answer for a caller who sees private definitions, each private one tagged: in
+    /// `describe` (`private` with its words), `search` (a hit's `private`), and `summary` (a last
+    /// line naming them). `list` tags its own lines.
+    fn tagged(name: &str, mut out: Json, ont: &Ontology, set: &crate::private::PrivateSet) -> Json {
+        if out["isError"].as_bool() == Some(true) {
+            return out;
+        }
+        let Some(text) = out["content"][0]["text"].as_str().map(str::to_string) else { return out };
+        match name {
+            "describe" => {
+                if let Ok(mut j) = serde_json::from_str::<Json>(&text) {
+                    crate::private::tag_described(&mut j, ont, set);
+                    out["content"][0]["text"] = json!(Self::pretty(&j));
+                }
+            }
+            "search" => {
+                if let Ok(mut j) = serde_json::from_str::<Json>(&text) {
+                    let hits = if j.is_array() { j.as_array_mut() } else { j.get_mut("hits").and_then(|h| h.as_array_mut()) };
+                    for h in hits.into_iter().flatten() {
+                        let kind = crate::private::Kind::of_hit_word(h["kind"].as_str().unwrap_or(""));
+                        if let Some(w) = kind.and_then(|k| crate::private::tag_words(set, k, h["name"].as_str().unwrap_or(""))) {
+                            h["private"] = json!(w);
+                        }
+                    }
+                    out["content"][0]["text"] = json!(Self::pretty(&j));
+                }
+            }
+            "summary" => {
+                let named: Vec<String> = set.iter().filter(|(i, e)| e.on.is_none() && i.kind != crate::private::Kind::Decision).map(|(i, _)| i.words()).collect();
+                if !named.is_empty() {
+                    out["content"][0]["text"] = json!(format!("{}\n\nPrivate here (shown because you asked with include_private): {}.\n", text.trim_end(), named.join(", ")));
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// A tool's result with every private name in its text read as `(private)`.
+    fn scrubbed(mut out: Json, scrub: &crate::private::Scrub) -> Json {
+        if scrub.is_empty() {
+            return out;
+        }
+        if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
+            for item in c.iter_mut() {
+                if let Some(t) = item.get("text").and_then(|t| t.as_str()) {
+                    let fixed = match serde_json::from_str::<Json>(t) {
+                        Ok(j @ (Json::Object(_) | Json::Array(_))) => Self::pretty(&scrub.json(j)),
+                        _ => scrub.text(t),
+                    };
+                    item["text"] = json!(fixed);
+                }
+            }
+        }
+        out
+    }
+
+    /// A tool's answer to a caller who may not see private definitions (format 5 spec, B5). Reads
+    /// come from the public view; a private name asked for by name is refused in `describe`'s
+    /// words. A check runs on the whole space and holds back a private rule's name and words (B4).
+    /// A change that touches a private definition is refused before anything is compared or
+    /// planned (B5, M9); any other is planned on the whole space.
+    fn call_hidden(&self, p: &Private<'_>, name: &str, args: &Json) -> Json {
+        use crate::private::{names_private, not_shown};
+        let refuse = |n: String| Self::text(not_shown(&n), true);
+        let asked_name = |keys: &[&str]| Self::arg_str(args, keys).and_then(|n| names_private(self.ont, p.set, &n));
+        match name {
+            "validate" | "check" => {
+                let action = Self::arg_str(args, &["action"]).unwrap_or_default();
+                if p.set.is_private(crate::private::Kind::Action, action.trim()) {
+                    return refuse(action.trim().to_string());
+                }
+                let mut out = self.call_tool_inner(name, args);
+                if out["isError"].as_bool() != Some(true) {
+                    if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
+                        crate::private::hold_back_check(&mut j, self.ont, p.set, p.scrub);
+                        out["content"][0]["text"] = json!(Self::pretty(&j));
+                    }
+                }
+                out
+            }
+            "propose_patch" => {
+                let ops: Vec<Json> = match args.get("ops").and_then(|o| o.as_array()) {
+                    Some(list) => list.clone(),
+                    None => vec![args.clone()],
+                };
+                if let Some(n) = ops.iter().find_map(|op| crate::private::touched_by_op(self.ont, p.set, op)) {
+                    return refuse(n);
+                }
+                self.call_tool_inner(name, args)
+            }
+            "propose_change" => {
+                let file = Self::arg_str(args, &["file", "path"]).unwrap_or_default();
+                let content = Self::arg_str(args, &["content", "text"]).unwrap_or_default();
+                match self.file_refusal(p, &file).or_else(|| self.content_refusal(p, &content)) {
+                    Some(r) => r,
+                    None => self.call_tool_inner(name, args),
+                }
+            }
+            "propose_bundle" => {
+                for f in args.get("files").and_then(|f| f.as_array()).into_iter().flatten() {
+                    if let Some(r) = self.file_refusal(p, f["path"].as_str().unwrap_or("")).or_else(|| self.content_refusal(p, f["content"].as_str().unwrap_or(""))) {
+                        return r;
+                    }
+                }
+                self.call_tool_inner(name, args)
+            }
+            "learn_run" => {
+                for c in args.get("claims").and_then(|c| c.as_array()).into_iter().flatten() {
+                    if let Some(n) = crate::private::touched_by_op(self.ont, p.set, c) {
+                        return refuse(n);
+                    }
+                }
+                self.call_tool_inner(name, args)
+            }
+            "learn_file" => {
+                // the names it would write; then it is matched against what is shown only, so a
+                // private entity is never what a file is "the same as"
+                let names = json!({ "entity": args.get("entity"), "kind_of": args.get("answers").and_then(|a| a.get("kind_of")), "metric": args.get("answers").and_then(|a| a.get("metric")), "also_called": args.get("answers").and_then(|a| a.get("also_called")) });
+                if let Some(n) = crate::private::touched_by_op(self.ont, p.set, &names) {
+                    return refuse(n);
+                }
+                self.learn_file_hidden(p, args)
+            }
+            "describe" => match asked_name(&["name", "type"]) {
+                Some(n) => refuse(n),
+                None => self.on(p.public).call_tool_inner(name, args),
+            },
+            "instances" => match asked_name(&["type", "name"]) {
+                Some(n) => refuse(n),
+                None => {
+                    let mut out = self.on(p.public).call_tool_inner(name, args);
+                    let entity = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
+                    if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
+                        let hidden = crate::private::hidden_columns(self.ont, p.set, &entity);
+                        if !hidden.is_empty() {
+                            let strip = |r: &mut Json| {
+                                if let Some(o) = r.as_object_mut() {
+                                    o.retain(|k, _| !hidden.contains(k));
+                                }
+                            };
+                            match j.get_mut("rows").and_then(|r| r.as_array_mut()) {
+                                Some(rows) => rows.iter_mut().for_each(strip),
+                                None => strip(&mut j),
+                            }
+                            out["content"][0]["text"] = json!(Self::pretty(&j));
+                        }
+                    }
+                    out
+                }
+            },
+            "constraints_for" | "neighbors" => match asked_name(&["name", "type", "action"]) {
+                Some(n) => refuse(n),
+                None => self.on(p.public).call_tool_inner(name, args),
+            },
+            "path" => match asked_name(&["from"]).or_else(|| asked_name(&["to"])) {
+                Some(n) => refuse(n),
+                None => self.on(p.public).call_tool_inner(name, args),
+            },
+            "where_is" if args.get("url").is_none_or(|u| u.is_null()) => match asked_name(&["type", "name"]) {
+                Some(n) => refuse(n),
+                None => self.on(p.public).call_tool_inner(name, args),
+            },
+            "summary" => {
+                let mut view = self.on(p.public);
+                view.left_out = crate::private::left_out(Some(p.set));
+                let mut out = view.call_tool_inner(name, args);
+                if out["isError"].as_bool() != Some(true) && !Self::given(args, "task") && !Self::given(args, "max_words") {
+                    if let Some(t) = out["content"][0]["text"].as_str() {
+                        let foot = crate::private::not_shown_footer(p.set);
+                        out["content"][0]["text"] = json!(format!("{}\n{}", t.trim_end(), foot));
+                    }
+                }
+                out
+            }
+            _ => self.on(p.public).call_tool_inner(name, args),
+        }
+    }
+
+    /// A file's new text that names a private definition (a link to a private entity, an action
+    /// that takes one, a word that means one), for a caller who may not see it: refused in
+    /// `describe`'s words before it is compiled with anything.
+    fn content_refusal(&self, p: &Private<'_>, content: &str) -> Option<Json> {
+        let y: serde_yaml::Value = serde_yaml::from_str(content).ok()?;
+        let j: Json = serde_json::to_value(y).ok()?;
+        crate::private::touched_by_op(self.ont, p.set, &j).map(|n| Self::text(crate::private::not_shown(&n), true))
+    }
+
+    /// `propose_change` (and each file of `propose_bundle`) for a caller who may not see private
+    /// definitions: refused for a file under `private/`, or one that holds a private definition
+    /// (B5). `None` lets it through.
+    fn file_refusal(&self, p: &Private<'_>, file: &str) -> Option<Json> {
+        let f = file.trim().trim_start_matches("./");
+        let held = crate::private::in_file(p.set, f);
+        if crate::private::under_private(f) || !held.is_empty() {
+            return Some(Self::text(format!("{} holds a private definition. Change it with propose_patch, or ask with include_private: true on a local connection.", f), true));
+        }
+        None
     }
 
     /// The folders a guest is never told: the space, the folder that holds the spaces, and home.
@@ -1416,7 +1710,7 @@ impl<'a> Server<'a> {
                         None => return Self::text("max_words is a whole number of words, 100 or more", true),
                     },
                 };
-                if let Some(answer) = crate::task::summary(ont, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words }, CEILING) {
+                if let Some(answer) = crate::task::summary(ont, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words, left_out: &self.left_out }, CEILING) {
                     return match answer {
                         Ok(text) => Self::text(text, false),
                         Err(why) => Self::text(why, true),
@@ -1616,14 +1910,27 @@ impl<'a> Server<'a> {
     /// `learn_file`: save what a file means as one change. Without `answers`, a dry run that
     /// returns the questions. A newer learn of a file that is still waiting replaces it.
     fn learn_file(&self, args: &Json) -> Json {
+        self.learn_file_on(self, None, args)
+    }
+
+    /// `learn_file` for a caller who may not see private definitions (M9): the file is matched
+    /// against what is shown only, so a private entity is never what it is "the same as", and a
+    /// plan that would write a private definition is refused in `describe`'s words.
+    fn learn_file_hidden(&self, p: &Private<'_>, args: &Json) -> Json {
+        let view = self.on(p.public);
+        self.learn_file_on(&view, Some(p), args)
+    }
+
+    /// `learn_file`, matching the file against `view`'s space and writing to this one.
+    fn learn_file_on(&self, view: &Server<'_>, hidden: Option<&Private<'_>>, args: &Json) -> Json {
         let input = match learn::parse(args) {
             Ok(i) => i,
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
         };
         let pending = self.pending_learned();
-        let m = learn::match_shape(self.ont, &pending, &input);
+        let m = learn::match_shape(view.ont, &pending, &input);
         if input.answers.is_none() {
-            return match self.file_reply(&input, &m) {
+            return match view.file_reply(&input, &m) {
                 Ok(mut j) => {
                     j["saved"] = json!(false);
                     if matches!(m, learn::Match::New | learn::Match::Changed(_)) {
@@ -1637,18 +1944,23 @@ impl<'a> Server<'a> {
         let planned = match learn::plan(self.ont, &input, &m) {
             Ok(learn::Plan::Ops(p)) => p,
             Ok(learn::Plan::Nothing(why)) => {
-                let mut j = self.file_reply(&input, &m).unwrap_or_else(|_| json!({}));
+                let mut j = view.file_reply(&input, &m).unwrap_or_else(|_| json!({}));
                 j["saved"] = json!(false);
                 j["say"] = json!(why);
                 return Self::text(Self::pretty(&j), false);
             }
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
         };
+        if let Some(p) = hidden {
+            if let Some(n) = planned.ops.iter().find_map(|op| crate::private::touched_by_op(self.ont, p.set, op)) {
+                return Self::text(crate::private::not_shown(&n), true);
+            }
+        }
         // decision 23: no number without the user saying so. The questions go back, with "ask now".
         let saves_number = planned.ops.iter().any(|o| o["op"] == "add_metric");
         let skip = input.skip_because.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(300).collect::<String>());
         if !saves_number && !planned.recipe_kept && skip.is_none() {
-            let mut j = self.file_reply(&input, &m).unwrap_or_else(|_| json!({}));
+            let mut j = view.file_reply(&input, &m).unwrap_or_else(|_| json!({}));
             j["saved"] = json!(false);
             j["next"] = json!("Ask the user these questions now. Save without a number only if they say so, and pass their words as skip_because.");
             return Self::text(Self::pretty(&j), false);
@@ -1899,6 +2211,10 @@ impl<'a> Server<'a> {
     /// Every resource of the space: the summary, the glossary, each entity and each action.
     /// `resources/list` pages through them with MCP's `cursor`.
     pub fn resources(&self) -> Json {
+        // a resource never holds a private definition: there is no way to ask (format 5 spec, B5)
+        if let Some(p) = &self.private {
+            return p.scrub.json(self.on(p.public).resources());
+        }
         let mut list = vec![
             json!({ "uri": "ontology://summary", "name": "Ontology summary", "description": "Compact Markdown of the whole ontology for a system prompt", "mimeType": "text/markdown" }),
             json!({ "uri": "ontology://glossary", "name": "Glossary", "description": "Business words → canonical names", "mimeType": "text/markdown" }),
@@ -1915,6 +2231,17 @@ impl<'a> Server<'a> {
     /// A resource's text, under the same ceiling as a tool's answer: the summary is the map in a
     /// large space, and a long glossary or entity is cut at a whole line with the call for the rest.
     pub fn read_resource(&self, uri: &str) -> Option<(String, String)> {
+        if let Some(p) = &self.private {
+            let view = self.on(p.public);
+            return view.read_resource(uri).map(|(mime, text)| {
+                let text = match (uri, serde_json::from_str::<Json>(&text)) {
+                    (_, Ok(j @ Json::Object(_))) => Self::pretty(&p.scrub.json(j)),
+                    ("ontology://summary", _) => format!("{}\n{}", p.scrub.text(&text).trim_end(), crate::private::not_shown_footer(p.set)),
+                    _ => p.scrub.text(&text),
+                };
+                (mime, text)
+            });
+        }
         if uri == "ontology://summary" {
             return Some(("text/markdown".into(), Self::summary_text(self.ont, CEILING)));
         }
@@ -1966,6 +2293,9 @@ pub struct Hub<'r> {
     pub client: Option<String>,
     /// An OAuth connection's own name (`oauth::Grant.name`): the caller every check names (M1).
     pub connection: Option<String>,
+    /// Whether this caller may pass `include_private` (format 5 spec, M2): stdio and the agent
+    /// token may; an OAuth connection once a person switched it on in Settings › Connections.
+    pub may_private: bool,
 }
 
 /// An agent's own name from `initialize` (`clientInfo.name`), fit to stand in history: letters,
@@ -2108,9 +2438,9 @@ impl Hub<'_> {
             (history, r.slot(id).map_err(|e| format!("{:#}", e))?)
         };
         let link = self.link_base.as_ref().map(|b| format!("{}/s/{}/", b.trim_end_matches('/'), id));
-        #[allow(clippy::too_many_arguments)]
-        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, connection: Option<String>, link: Option<String>, asked: Option<String>) -> Server<'l> {
-            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_link(link).with_asked(asked)
+        #[allow(clippy::too_many_arguments)] // the server's settings, one call per kind of request
+        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, connection: Option<String>, link: Option<String>, asked: Option<String>, may_private: bool) -> Server<'l> {
+            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private)
         }
         if write {
             let mut w = slot.write().map_err(|e| format!("{:#}", e))?;
@@ -2119,7 +2449,7 @@ impl Hub<'_> {
                 return Err(sentence);
             }
             let (out, reload, saved) = {
-                let srv = build(&w, edit, history, &self.via, self.guest, self.connection.clone(), link, asked);
+                let srv = build(&w, edit, history, &self.via, self.guest, self.connection.clone(), link, asked, self.may_private);
                 let out = f(&srv);
                 (out, srv.reload_needed.get(), srv.saved.take())
             };
@@ -2137,7 +2467,7 @@ impl Hub<'_> {
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
-        let srv = build(&l, edit, history, &self.via, self.guest, self.connection.clone(), link, asked);
+        let srv = build(&l, edit, history, &self.via, self.guest, self.connection.clone(), link, asked, self.may_private);
         Ok(f(&srv))
     }
 
@@ -2314,7 +2644,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>) -> Resul
         if edit.allow { ", edit mode on" } else { "" }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, via: VIA.to_string(), guest: false, link_base: None, client: None, connection: None };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, via: VIA.to_string(), guest: false, link_base: None, client: None, connection: None, may_private: true };
     for line in stdin.lock().lines() {
         let line = match line {
             Ok(l) => l,

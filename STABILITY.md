@@ -76,6 +76,12 @@ Three levels:
    pinned, so a change to what one of its checks answers is announced like
    any other. A pack never removes a definition in 0.4.x: it retires it
    (`retired:`, with what to use instead).
+10. **Private changes what is shown, never what a check answers.** A
+   private definition (format 5: `private: true`, a file under `private/`, or
+   a `uses:` line that says so) is left out of what an agent reads and of
+   every export unless the caller asks with `include_private`, and a check
+   still runs its guardrails: a private guardrail's line keeps its id and
+   result and holds back its name and words.
 
 ## Stable
 
@@ -94,11 +100,14 @@ MCP tools
   optional argument required, or adds a required one. Every tool says its level in
   `tools/list` as `_meta: {"lorefile/level": …}`.
 
-  validate arguments   space, action, inputs, kinds, metrics, caller
+  validate arguments   space, action, inputs, kinds, metrics, caller,
+                       include_private (below)
   validate answer      verdict       one of: pass, warn, fail, unknown
                        summary
                        results[]     id, name, severity, passed, message,
                                      because, error
+                                     private (true on a private guardrail's
+                                     line, whose name and words are held back)
                        requires_approval_from
                        approval      by[], entry, of, when
                        caller        name, known_by, allowed
@@ -109,6 +118,21 @@ MCP tools
                        skipped[]     id, name, severity, reason
   Answer fields        every field `stability/answers.txt` lists for a
                        stable tool
+
+  include_private      on summary, search, list, describe, constraints_for,
+                       where_is, validate, match_file, learn_file and
+                       propose_patch (and on the experimental neighbors,
+                       path, instances, propose_change and learn_run):
+                       true shows private definitions, each tagged. stdio,
+                       the CLI (`--include-private`) and the agent token may
+                       pass it; an OAuth connection only once a person
+                       allows it in Settings › Connections, and is otherwise
+                       answered without them, with a note.
+
+Private definitions
+  The `private/` folder's place on disk (any file in the usual folders, and
+  `private/trust.yaml` for the grades of private definitions), and what
+  follows a private definition (format 5 spec, part B, B3).
 
 CLI
   validate, check, summary, describe, search, where, rules, new, init,
