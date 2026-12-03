@@ -21,7 +21,7 @@ params:
   horizon_days: { value: 30 }
   currency: GBP
 overrides:
-  - { kind: guardrail, name: GS-001, base: 4d12fbb27955 }
+  - { kind: guardrail, name: GS-001, base: 6f4a48f8031b }
 areas:
   - name: Work
     description: Projects, the clients they are for and the people on them.

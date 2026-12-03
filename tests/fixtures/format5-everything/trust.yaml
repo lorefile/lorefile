@@ -10,14 +10,14 @@ trust:
   guardrails:
     PR-001: { grade: checked, by: "Finance via CLI", at: "2026-12-03", of: "6ffbdd298c23", against: "studio", note: "Ran it on last month's projects.", accepted_by: "Studio lead via CLI", accepted_at: "2026-12-03" }
   entities:
-    Supplier: { grade: accepted, by: "Studio lead via page", at: "2026-12-03", of: "000000000001" }
+    Supplier: { grade: accepted, by: "Studio lead via page", at: "2026-12-03", of: "b65b37ad90bc" }
   links:
-    Supplier.supplies: { grade: proposed, by: "agent via MCP", at: "2026-12-03", of: "000000000002" }
+    Supplier.supplies: { grade: proposed, by: "agent via MCP", at: "2026-12-03", of: "37bb50dd1060" }
   actions:
-    refund_client: { grade: accepted, by: "Studio lead via page", at: "2026-12-03", of: "000000000003" }
+    refund_client: { grade: accepted, by: "Studio lead via page", at: "2026-12-03", of: "863a9633c7db" }
   functions:
-    email_supplier: { grade: accepted, by: "Finance via page", at: "2026-12-03", of: "000000000004" }
+    email_supplier: { grade: accepted, by: "Finance via page", at: "2026-12-03", of: "1d6932a8c469" }
   sources:
-    finance: { grade: checked, by: "Finance via page", at: "2026-12-03", of: "000000000005", against: "finance", note: "Compared the supplier list.", accepted_by: "Studio lead via page", accepted_at: "2026-12-02" }
+    finance: { grade: checked, by: "Finance via page", at: "2026-12-03", of: "b147c6ebb833", against: "finance", note: "Compared the supplier list.", accepted_by: "Studio lead via page", accepted_at: "2026-12-02" }
   distinct:
     - { a: "entity:Supplier", b: "entity:Vendor", by: "Studio lead via page", at: "2026-12-03", of_a: "000000000006", of_b: "000000000007", why: "A vendor is the retired word." }

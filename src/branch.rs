@@ -771,7 +771,8 @@ mod tests {
         assert!(sh(&dir, &["branch", "--merged", "main"]).contains("imports/airside-2"));
         let log = edit::git_log(&dir, 10, None).unwrap();
         assert_eq!(log["commits"][0]["merged"], "imports/airside-2", "{}", log);
-        assert_eq!(log["commits"][0]["files"], json!(["types/gate.yaml", "types/stand.yaml"]), "the merge lists what it brought in");
+        // trust.yaml too: an import grades the entities it brings in (format 5, D5)
+        assert_eq!(log["commits"][0]["files"], json!(["trust.yaml", "types/gate.yaml", "types/stand.yaml"]), "the merge lists what it brought in");
         assert_eq!(log["commits"].as_array().unwrap().len(), 2, "main's own line: the merge and the start, not the branch's commit");
         let _ = std::fs::remove_dir_all(&dir);
     }

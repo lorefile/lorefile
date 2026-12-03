@@ -205,7 +205,8 @@ fn a_persons_import_is_worded_as_theirs_and_the_same_sheets_again_propose_no_gua
     assert!(!out.contains("by an agent") && !out.contains("an agent proposed"), "{}", out);
     let (ok, out, _) = lorefile(&["trust", "--dir", dir]);
     assert!(ok);
-    assert!(out.contains("imported, not reviewed (5)") && !out.contains("proposed by an agent"), "{}", out);
+    // the four first kinds and, in format 5, the entity, link, action, function and source it brought (D5)
+    assert!(out.contains("imported, not reviewed (10)") && !out.contains("proposed by an agent"), "{}", out);
     assert!(out.contains("Unverified: Priya imported this guardrail on"), "{}", out);
     let (ok, out, _) = lorefile(&["describe", "OPS-001", "--dir", dir, "--json"]);
     assert!(ok);
