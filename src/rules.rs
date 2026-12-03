@@ -1187,7 +1187,6 @@ fn half_away(n: u64, pow: i32, at: i32) -> (u64, i32) {
 /// text inside quotes. A comparison inside `?:`'s condition, `filter`, `exists_one` or another
 /// function's arguments can go either way and is named. A rule that does not parse names nothing
 /// (E009 says why).
-#[cfg_attr(not(test), allow(dead_code))] // `validate` calls it for W164 once it is wired (after step 5e)
 pub fn empty_text_compares(id: &str, rule: &str, required: impl Fn(&str) -> bool) -> Vec<(String, String)> {
     use cel::common::ast::{EntryExpr, Expr, LiteralValue};
 

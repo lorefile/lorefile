@@ -393,6 +393,7 @@ impl Iris {
 
 /// Every IRI of a compiled space with the six format 5 kinds' own `iri:` in (D4): `ont.iris` once
 /// the compiler has put them there, else a copy with them added. Both exports read this.
+#[cfg_attr(not(feature = "rdf"), allow(dead_code))] // the Turtle export reads it; a slim build has none
 pub fn of(ont: &Ontology) -> Cow<'_, Iris> {
     if ont.iris.the_rest {
         Cow::Borrowed(&ont.iris)
