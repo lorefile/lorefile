@@ -635,6 +635,360 @@ fn s11_an_invoice_from_another_projects_account_is_blocked_and_person_fields_are
     assert!(readme.contains("Keep the two saying the same thing"), "the README says the Site row's account matches the source's");
 }
 
+// ---------------- Polish after the review (the re-check's leftovers, before the tag) ----------------
+//
+// Ports 7700–7706 belong to these tests, one each. Each test fails on 8620a49, before this polish.
+
+/// A newsletter space with history on: a Draft and the action that sends it.
+fn newsletter_space(tag: &str) -> PathBuf {
+    let d = scratch(tag);
+    write_files(&d, &[
+        ("ontology.yaml", "name: newsletter\nversion: 0.1.0\nformat: 4\ndescription: A weekly newsletter.\n"),
+        ("types/draft.yaml", "type: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\n"),
+        ("actions/send.yaml", "action: send_newsletter\ndescription: Send it.\ninputs:\n  draft: Draft\nrequires_approval_from: Editor\n"),
+    ]);
+    d
+}
+
+/// One `learn_run` over HTTP `/mcp` with no login: the queued proposal's id.
+fn queue_run(port: u16, run: &str, claims: Json, confirmed: Json) -> String {
+    let call = json!({
+        "run_name": run, "run_at": "2026-12-01",
+        "steps": [{ "n": 1, "action": "observe", "result": "Seen in the run" }],
+        "claims": claims,
+        "answers": { "by": "Sam", "confirmed": confirmed }
+    });
+    let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "learn_run", "arguments": call } });
+    let (status, r) = http(port, "POST", "/mcp", &[("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+    assert_eq!(status, 200, "{}", r);
+    let text = r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
+    json_of(&text)["queued"].as_str().unwrap_or_else(|| panic!("not queued: {}", text)).to_string()
+}
+
+/// The review screen's answer for a proposal, with `query` after `?` when given.
+fn review_of(port: u16, id: &str, query: &str) -> Json {
+    let (status, rv) = http(port, "GET", &format!("/api/proposals/{}/review{}", id, query), &[], "");
+    assert_eq!(status, 200, "{}", rv);
+    rv
+}
+
+/// The newsletter guardrail as a `learn_run` claim, with its own name and rationale.
+fn big_list_rule(name: &str, rationale: &str) -> Json {
+    json!({ "op": "add_constraint", "applies_to": "send_newsletter", "name": name, "rule": "draft.list_size <= 500", "severity": "block", "rationale": rationale, "evidence_step": 1 })
+}
+
+/// How many guardrails in the space say `draft.list_size <= 500`.
+fn copies_of_the_rule(d: &Path) -> usize {
+    let mut n = 0;
+    if let Ok(rd) = fs::read_dir(d.join("constraints")) {
+        for e in rd.flatten() {
+            n += fs::read_to_string(e.path()).unwrap_or_default().matches("draft.list_size <= 500").count();
+        }
+    }
+    n
+}
+
+/// Item 1: the same guardrail with other words is the same guardrail. Before, a reworded rationale
+/// or another name was saved as a second rule with the same rule text, so a weekly run piled up
+/// copies. The answer says the wording differs; another severity is still a new rule, and a new
+/// column map is still a change (re-check R5).
+#[test]
+fn polish_1_a_reworded_guardrail_is_already_known_and_says_its_wording_differs() {
+    let d = newsletter_space("p1-words");
+    write_files(&d, &[("constraints/send.yaml", "constraints:\n  - id: SN-001\n    name: Large lists need approval\n    applies_to: send_newsletter\n    rule: draft.list_size <= 500\n    severity: block\n    rationale: Big sends go to the manager.\n")]);
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let call = json!({
+        "run_name": "weekly", "run_at": "2026-12-01",
+        "steps": [{ "n": 1, "action": "observe", "result": "Seen in the run" }],
+        "claims": [
+            big_list_rule("Large lists need approval", "Big sends go to the manager"),
+            big_list_rule("Large lists need approval", "The manager signs off on large sends."),
+            big_list_rule("Big lists wait for the manager", "Big sends go to the manager."),
+            { "op": "add_constraint", "applies_to": "send_newsletter", "name": "Large lists warn", "rule": "draft.list_size <= 500", "severity": "warn", "evidence_step": 1 }
+        ],
+        "answers": { "by": "Sam", "confirmed": [1, 2, 3] }
+    });
+    let j = json_of(&a.tool("learn_run", call));
+    let known = j["already_known"].as_array().cloned().unwrap_or_default();
+    assert_eq!(known.iter().map(|k| k["n"].as_u64().unwrap_or(0)).collect::<Vec<_>>(), vec![1, 2, 3], "{}", j);
+    for (k, field) in known.iter().zip(["rationale", "rationale", "name"]) {
+        let note = k["note"].as_str().unwrap_or("");
+        assert!(note.contains("SN-001") && note.contains("wording differs") && note.contains(field), "claim {}: {}", k["n"], note);
+    }
+    // another severity is another guardrail: saved for review
+    assert_eq!(j["claims"].as_array().map(|c| c.iter().map(|c| c["n"].as_u64().unwrap_or(0)).collect::<Vec<_>>()), Some(vec![4]), "{}", j);
+    assert_eq!(j["saved"], true, "{}", j);
+    // the same rule word for word says nothing about wording
+    let same = json!({
+        "run_name": "again", "run_at": "2026-12-01",
+        "steps": [{ "n": 1, "action": "observe", "result": "Seen in the run" }],
+        "claims": [big_list_rule("Large lists need approval", "Big sends go to the manager.")],
+        "answers": { "by": "Sam", "confirmed": [1] }
+    });
+    let j = json_of(&a.tool("learn_run", same));
+    assert_eq!(j["already_known"][0]["n"], 1, "{}", j);
+    assert!(j["already_known"][0].get("note").is_none(), "{}", j);
+    assert_eq!(j["saved"], false, "{}", j);
+}
+
+/// Item 1, second half: two runs waiting with the same guardrail, both accepted. The second
+/// Accept finds it already there: the review screen marks the claim, its list doesn't add the
+/// rule, and Accept writes the other claims only. A run that only carries it can't be accepted.
+#[test]
+fn polish_1_two_waiting_runs_with_the_same_guardrail_add_one_rule_when_both_are_accepted() {
+    let d = newsletter_space("p1-twice");
+    let _srv = serve(&d, 7700, &["--no-auth", "--allow-edit"]);
+    let a = queue_run(7700, "monday run", json!([big_list_rule("Large lists need approval", "Big sends go to the manager.")]), json!([1]));
+    let b = queue_run(7700, "tuesday run", json!([big_list_rule("Large lists need approval", "The manager signs off on large sends."), { "op": "add_term", "term": "issue", "means": "Draft", "evidence_step": 1 }]), json!([1]));
+    let c = queue_run(7700, "wednesday run", json!([big_list_rule("Big lists wait", "Big sends go to the manager.")]), json!([1]));
+    let seen = |id: &str| review_of(7700, id, "")["fingerprint"].as_str().unwrap_or("").to_string();
+    let (status, r) = accept(7700, json!({ "id": a, "by": "Priya", "seen": seen(&a) }));
+    assert_eq!(status, 200, "{}", r);
+    assert_eq!(copies_of_the_rule(&d), 1);
+    // the second run: its guardrail is marked already there, and the list adds only the word
+    let rv = review_of(7700, &b, "");
+    let marked = rv["run"]["claims"][0]["known"].as_str().unwrap_or("");
+    assert!(marked.contains("already in the space"), "{}", rv["run"]);
+    assert!(rv["run"]["claims"][1].get("known").is_none(), "{}", rv["run"]);
+    assert!(!rv["changes"].to_string().contains("list_size <= 500"), "the list still adds the rule: {}", rv["changes"]);
+    assert_eq!(rv["can"]["accept"], true, "{}", rv["can"]);
+    let (status, r) = accept(7700, json!({ "id": b, "by": "Priya", "seen": rv["fingerprint"] }));
+    assert_eq!(status, 200, "{}", r);
+    assert_eq!(copies_of_the_rule(&d), 1, "the second Accept added a copy");
+    assert!(fs::read_to_string(d.join("glossary.yaml")).unwrap_or_default().contains("issue"), "the other claim is saved");
+    // its record says which claim was already there
+    assert_eq!(review_of(7700, &b, "")["run"]["claims"][0]["known"].as_str().map(|k| k.contains("already in the space")), Some(true));
+    // a run that only carries it: nothing left to accept, and Accept says so
+    let rv = review_of(7700, &c, "");
+    assert_eq!(rv["can"]["accept"], false, "{}", rv["can"]);
+    assert!(rv["can"]["why_not"].as_str().unwrap_or("").contains("already in the space"), "{}", rv["can"]);
+    let (status, r) = accept(7700, json!({ "id": c, "by": "Priya", "seen": rv["fingerprint"] }));
+    assert_eq!(status, 409, "{}", r);
+    assert!(r["error"].as_str().unwrap_or("").contains("already in the space"), "{}", r);
+    assert_eq!(copies_of_the_rule(&d), 1);
+}
+
+/// Items 2 and 3: the README says where the two tokens stop (an agent with a shell in the server's
+/// folder), and how a script writes now. Before, it said scripts that send `X-Lorefile: write`
+/// "keep working as before", which stopped being true when a write began to refuse a bearer token.
+/// The flow it gives is run here: sign in at `/api/login`, then write with the cookie.
+#[test]
+fn polish_2_3_the_readme_says_where_the_tokens_stop_and_how_a_script_writes() {
+    let readme = fs::read_to_string(root().join("README.md")).unwrap();
+    let production = fs::read_to_string(root().join("PRODUCTION.md")).unwrap();
+    for doc in [&readme, &production] {
+        assert!(doc.contains("a shell in the") && doc.contains("`.lorefile/auth.toml`") && doc.contains("`lorefile trust … accept`"), "where the tokens stop is not said");
+    }
+    assert!(!readme.contains("keep working as before"), "the README still says scripts keep working as before");
+    assert!(readme.contains("curl -s -c cookies.txt") && readme.contains("/api/login") && readme.contains("-b cookies.txt -H 'X-Lorefile: write'"), "the README doesn't show how a script signs in");
+    // the documented flow: a bearer token can't write; the cookie from /api/login can
+    let d = newsletter_space("p23-script");
+    let _srv = serve(&d, 7706, &["--token", TOKEN, "--allow-edit"]);
+    let bearer = format!("Bearer {}", AGENT);
+    let run = json!({
+        "run_name": "script run", "run_at": "2026-12-01",
+        "steps": [{ "n": 1, "action": "observe", "result": "Seen in the run" }],
+        "claims": [{ "op": "set_type_description", "type": "Draft", "text": "A draft of the week's newsletter.", "evidence_step": 1 }],
+        "answers": { "by": "Sam", "confirmed": [] }
+    });
+    let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "learn_run", "arguments": run } });
+    let (status, r) = http(7706, "POST", "/mcp", &[("Authorization", &bearer), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+    assert_eq!(status, 200, "{}", r);
+    let id = json_of(r["result"]["content"][0]["text"].as_str().unwrap_or(""))["queued"].as_str().unwrap_or_default().to_string();
+    assert!(!id.is_empty(), "{}", r);
+    let login = format!("Bearer {}", TOKEN);
+    let (status, _) = http(7706, "POST", "/api/proposals/accept", &[("Content-Type", "application/json"), ("X-Lorefile", "write"), ("X-Lorefile-Me", "Priya"), ("Authorization", &login)], &json!({ "id": id }).to_string());
+    assert_eq!(status, 403, "a write took the login token as a bearer");
+    let (_, cookie) = sign_in(7706, TOKEN);
+    let cookie = cookie.expect("a cookie");
+    let (status, r) = http(7706, "POST", "/api/proposals/accept", &[("Content-Type", "application/json"), ("X-Lorefile", "write"), ("X-Lorefile-Me", "Priya"), ("Cookie", &cookie)], &json!({ "id": id }).to_string());
+    assert_eq!(status, 200, "{}", r);
+    assert!(fs::read_to_string(d.join("types/draft.yaml")).unwrap().contains("week's newsletter"));
+}
+
+/// Item 4: the name the page sends gets the check `learn_run` gives `by`. Before, any typed name
+/// accepted, so `X-Lorefile-Me: Claude` gave `decided.by: Claude`.
+#[test]
+fn polish_4_the_page_refuses_an_agents_name_or_a_stand_in_as_who_decides() {
+    let (d, _srv, id) = newsletter_run("p4-names", 7701);
+    for name in ["Claude", "Claude Opus 5", "admin", "the user"] {
+        let (status, r) = http(7701, "POST", "/api/proposals/accept", &[("Content-Type", "application/json"), ("X-Lorefile", "write"), ("X-Lorefile-Me", name)], &json!({ "id": id }).to_string());
+        assert_eq!(status, 400, "{}: {}", name, r);
+        let e = r["error"].as_str().unwrap_or("");
+        assert!(e.contains("names the person") && e.contains("nothing was decided"), "{}: {}", name, e);
+        // and as the body's `by`
+        let (status, _) = accept(7701, json!({ "id": id, "by": name }));
+        assert_eq!(status, 400, "{} as by", name);
+    }
+    assert!(!fs::read_to_string(d.join("types/draft.yaml")).unwrap().contains("autosaves"), "nothing was written");
+    // Not now too: every decision names a person
+    let (status, _) = http(7701, "POST", "/api/proposals/dismiss", &[("Content-Type", "application/json"), ("X-Lorefile", "write"), ("X-Lorefile-Me", "Claude")], &json!({ "id": id }).to_string());
+    assert_eq!(status, 400);
+    // a person's name, even one that starts like a model's, is a person
+    let seen = review_of(7701, &id, "")["fingerprint"].as_str().unwrap_or("").to_string();
+    let (status, r) = http(7701, "POST", "/api/proposals/accept", &[("Content-Type", "application/json"), ("X-Lorefile", "write"), ("X-Lorefile-Me", "Claude Martin")], &json!({ "id": id, "seen": seen }).to_string());
+    assert_eq!(status, 200, "{}", r);
+    assert!(fs::read_to_string(d.join("types/draft.yaml")).unwrap().contains("by: Claude Martin"));
+}
+
+/// Item 5: one rule for the days Lorefile writes itself, the UTC day. Before, a decision accepted
+/// from a run said the server's local day while `trust.yaml` in the same save said the UTC day.
+/// Here the server runs 14 hours ahead of UTC, at 12:00 UTC on 2 December (2 a.m. on the 3rd there).
+#[test]
+fn polish_5_a_decisions_day_and_its_grades_day_are_both_the_utc_day() {
+    let d = newsletter_space("p5-dates");
+    let child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
+        .args(["serve", "--dir", d.to_str().unwrap(), "--port", "7702", "--no-examples", "--no-auth", "--allow-edit"])
+        .env_remove("LOREFILE_TOKEN")
+        .env_remove("LOREFILE_AGENT_TOKEN")
+        .env("TZ", "Pacific/Kiritimati")
+        .env("LOREFILE_NOW", "2026-12-02T12:00:00Z")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _srv = Server(child);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", 7702)).is_err() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let id = queue_run(7702, "dates run", json!([big_list_rule("Large lists need approval", "Big sends go to the manager.")]), json!([1]));
+    let seen = review_of(7702, &id, "")["fingerprint"].as_str().unwrap_or("").to_string();
+    let (status, r) = accept(7702, json!({ "id": id, "by": "Priya", "seen": seen }));
+    assert_eq!(status, 200, "{}", r);
+    let rules: String = fs::read_dir(d.join("constraints")).unwrap().flatten().map(|e| fs::read_to_string(e.path()).unwrap()).collect();
+    assert!(rules.contains("at: 2026-12-02") || rules.contains("at: '2026-12-02'"), "the decision's day: {}", rules);
+    assert!(!rules.contains("2026-12-03"), "the server's local day: {}", rules);
+    let trust = fs::read_to_string(d.join("trust.yaml")).unwrap();
+    assert!(trust.contains("2026-12-02") && !trust.contains("2026-12-03"), "trust.yaml's day: {}", trust);
+}
+
+/// Item 6: Sign out changes the page's cookie, so a copy of the old one stops working too. Only a
+/// browser signed in can do it, and the new cookie lasts through a restart.
+#[test]
+fn polish_6_sign_out_ends_every_copy_of_the_cookie_and_survives_a_restart() {
+    let d = newsletter_space("p6-signout");
+    let signed_in = |cookie: &str| http(7703, "GET", "/api/auth", &[("Cookie", cookie)], "").1["signed_in"] == true;
+    let (old, new) = {
+        let _srv = serve(&d, 7703, &["--token", TOKEN]);
+        let (_, c1) = sign_in(7703, TOKEN);
+        let c1 = c1.expect("a cookie");
+        assert!(signed_in(&c1));
+        // a sign-out with no cookie, or with a bearer token, changes nothing
+        let _ = http(7703, "POST", "/api/logout", &[("Content-Type", "application/json")], "{}");
+        let bearer = format!("Bearer {}", TOKEN);
+        let _ = http(7703, "POST", "/api/logout", &[("Content-Type", "application/json"), ("Authorization", &bearer)], "{}");
+        assert!(signed_in(&c1), "a stranger's sign-out signed the browser out");
+        // the browser signs out; a copy of its cookie made before is refused from now on
+        let (status, r) = http(7703, "POST", "/api/logout", &[("Content-Type", "application/json"), ("Cookie", &c1)], "{}");
+        assert_eq!(status, 200, "{}", r);
+        assert!(!signed_in(&c1), "the copied cookie still signs in");
+        let (status, _) = http(7703, "POST", "/api/proposals/accept", &[("Content-Type", "application/json"), ("X-Lorefile", "write"), ("X-Lorefile-Me", "Priya"), ("Cookie", &c1)], &json!({ "id": "p-1" }).to_string());
+        assert_eq!(status, 401, "the copied cookie still writes");
+        // signing in again gives a new cookie, which works
+        let (_, c2) = sign_in(7703, TOKEN);
+        let c2 = c2.expect("a cookie");
+        assert_ne!(c1, c2);
+        assert!(signed_in(&c2));
+        (c1, c2)
+    };
+    // the file holds neither token
+    let saved = fs::read_to_string(d.join(".lorefile/sign-out")).unwrap();
+    assert!(!saved.contains(TOKEN) && !saved.contains(AGENT), "{}", saved);
+    // a restart keeps the new cookie and keeps refusing the old one
+    let _srv = serve(&d, 7703, &["--token", TOKEN]);
+    assert!(signed_in(&new), "a restart signed the browser out");
+    assert!(!signed_in(&old), "a restart brought the old cookie back");
+}
+
+/// `serve` that is expected to stop or to start: (whether it was still running after the wait,
+/// its exit success when it stopped, everything it printed on stderr).
+fn serve_briefly(dir: &Path, port: u16, args: &[&str], env: &[(&str, &str)]) -> (bool, bool, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lorefile"));
+    cmd.args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--no-examples"]).args(args).env_remove("LOREFILE_TOKEN").env_remove("LOREFILE_AGENT_TOKEN").stdout(Stdio::null()).stderr(Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut running = true;
+    let mut ok = false;
+    while Instant::now() < deadline {
+        if let Ok(Some(st)) = child.try_wait() {
+            running = false;
+            ok = st.success();
+            break;
+        }
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            std::thread::sleep(Duration::from_millis(300));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if running {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    let mut err = String::new();
+    let _ = child.stderr.take().unwrap().read_to_string(&mut err);
+    (running, ok, err)
+}
+
+/// Item 7: an agent token under 16 characters is refused, from the flag, the environment or
+/// `auth.toml` (it is new in 0.3.6, so no setup has one). A short login token still starts, with
+/// a warning, since setups made before 0.3.6 may use one.
+#[test]
+fn polish_7_a_short_agent_token_is_refused_and_a_short_login_token_warns() {
+    let d = newsletter_space("p7-tokens");
+    let short = "abc123";
+    let (running, ok, err) = serve_briefly(&d, 7704, &["--token", TOKEN, "--agent-token", short], &[]);
+    assert!(!running && !ok, "a short --agent-token started the server: {}", err);
+    assert!(err.contains("--agent-token") && err.contains("at least 16"), "{}", err);
+    assert!(!err.contains(short), "the error repeats the token: {}", err);
+    let (running, ok, err) = serve_briefly(&d, 7704, &["--token", TOKEN], &[("LOREFILE_AGENT_TOKEN", short)]);
+    assert!(!running && !ok && err.contains("LOREFILE_AGENT_TOKEN") && err.contains("at least 16"), "{}", err);
+    write_files(&d, &[(".lorefile/auth.toml", &format!("token = \"{}\"\nagent_token = \"{}\"\n", TOKEN, short))]);
+    let (running, ok, err) = serve_briefly(&d, 7704, &[], &[]);
+    assert!(!running && !ok && err.contains("auth.toml") && err.contains("at least 16"), "{}", err);
+    fs::remove_file(d.join(".lorefile/auth.toml")).unwrap();
+    // a short login token starts, and says it is easy to guess
+    let (running, _, err) = serve_briefly(&d, 7704, &["--token", "short-login", "--agent-token", AGENT], &[]);
+    assert!(running, "a short login token stopped the server: {}", err);
+    assert!(err.contains("login token is shorter than 16"), "{}", err);
+    // 16 characters is enough for an agent token
+    let (running, _, err) = serve_briefly(&d, 7704, &["--token", TOKEN, "--agent-token", "0123456789abcdef"], &[]);
+    assert!(running, "{}", err);
+}
+
+/// Item 8: Leave out updates the list of changes too. The review answer takes the claims left
+/// out and lists what Accept would write; what the person saw (the fingerprint) stays the whole
+/// proposal's, so Accept with Leave out takes it.
+#[test]
+fn polish_8_the_review_list_leaves_out_what_leave_out_takes_out() {
+    let (d, _srv, id) = newsletter_run("p8-list", 7705);
+    let whole = review_of(7705, &id, "");
+    assert!(whole["files"].to_string().contains("LEFTOUTMARK"), "{}", whole["files"]);
+    let kept = review_of(7705, &id, "?leave_out=2");
+    assert!(!kept["files"].to_string().contains("LEFTOUTMARK"), "the list still shows the left-out claim: {}", kept["files"]);
+    assert!(!kept["changes"].to_string().contains("LEFTOUTMARK"), "{}", kept["changes"]);
+    assert!(kept["changes"].to_string().contains("autosaves"), "{}", kept["changes"]);
+    assert_eq!(kept["fingerprint"], whole["fingerprint"]);
+    // a kept claim that can't stand alone, or every claim left out: Accept is off, in words
+    let none = review_of(7705, &id, "?leave_out=1,2");
+    assert_eq!(none["can"]["accept"], false, "{}", none["can"]);
+    assert!(none["can"]["why_not"].as_str().unwrap_or("").contains("Every claim is left out"), "{}", none["can"]);
+    let (status, r) = accept(7705, json!({ "id": id, "by": "Priya", "seen": kept["fingerprint"], "leave_out": [2] }));
+    assert_eq!(status, 200, "{}", r);
+    assert!(!fs::read_to_string(d.join("types/draft.yaml")).unwrap().contains("LEFTOUTMARK"));
+    // after Accept the list is the proposal as sent, and a note says what wasn't written
+    let decided = review_of(7705, &id, "");
+    let note = decided["notes"].as_array().and_then(|ns| ns.iter().find(|n| n["kind"] == "left_out").cloned()).unwrap_or(Json::Null);
+    assert!(note["text"].as_str().unwrap_or("").contains("Claim 2 was not written"), "{}", decided["notes"]);
+    // the page asks for that list when a claim is left out or kept again
+    let page = include_str!("../src/ui/index.html");
+    assert!(page.contains("'/review' + runQuery("), "the page doesn't ask for the kept list");
+}
+
 #[allow(dead_code)]
 fn unused(_: &Path) {
     let _ = fixture;

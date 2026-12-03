@@ -608,9 +608,11 @@ pub enum Entry {
     Remove(Kind, String),
 }
 
-/// Today's UTC date, the `at` of a new grade.
+/// Today's UTC date: the `at` of a new grade, and of every date Lorefile writes by itself (a
+/// decision's `at` when a person accepts a run, the day a person left), one rule for all of them
+/// (polish after the 0.3.6 re-check). `LOREFILE_NOW` sets the clock (`crate::rules::clock_now`).
 pub fn today() -> String {
-    chrono::Utc::now().format("%Y-%m-%d").to_string()
+    crate::rules::clock_now().format("%Y-%m-%d").to_string()
 }
 
 /// The entries a change makes: compare every graded kind before and after.

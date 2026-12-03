@@ -116,6 +116,10 @@ pub struct RunRecord {
     /// The claims the person left out when they accepted it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<usize>,
+    /// The claims already in the space when it was accepted (another run's Accept put them there),
+    /// so not written again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known: Vec<usize>,
 }
 
 /// One claim of a run: what it saves, its op (with its `decided`, never the step text), the steps
