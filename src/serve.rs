@@ -2926,6 +2926,15 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             Err(e) => json_response(404, &json!({ "error": e })),
         },
         (Method::Get, "/api/trust") => json_response(200, &trust_json(ont)),
+        // Settings › Previews: what this copy has, which the space turns on and where each is used
+        (Method::Get, "/api/previews") => {
+            let rows: Vec<Json> = crate::preview::table()
+                .iter()
+                .filter(|p| p.state == crate::preview::State::Current)
+                .map(|p| json!({ "preview": format!("{}@{}", p.name, p.revision), "name": p.name, "about": p.about, "since": p.since, "on": ont.previews_on.iter().any(|n| n.name == p.name), "used": ont.preview_uses.iter().filter(|u| u.preview == p.name).map(|u| u.words()).collect::<Vec<_>>() }))
+                .collect();
+            json_response(200, &json!({ "previews": rows, "on": crate::preview::render(&ont.previews_on), "version": env!("CARGO_PKG_VERSION") }))
+        }
         // the review board: every area's counts by grade, who accepted it and when, what is left,
         // its owner and reviewer (screen-gaps batch 4); the same rows MCP list(kind="area") says
         (Method::Get, "/api/areas") => json_response(200, &crate::areas::board_json(ont, &proposals::activity(&st.dir, 2000))),

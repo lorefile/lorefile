@@ -211,6 +211,11 @@ pub fn validate(ont: &Ontology) -> Report {
     for (code, file, msg) in &ont.coded {
         r.err(code, file, msg.clone());
     }
+    // E036 and E037 (a preview this copy lacks; a preview key while the preview is off), then W153
+    // and W154 (a preview is on; on and unused)
+    r.diags.extend(ont.preview_diags.iter().cloned());
+    r.diags.extend(crate::preview::w153(&ont.previews_on));
+    r.diags.extend(crate::preview::w154(&ont.previews_on, &ont.preview_uses));
     // W157: an older format, read as it would be in format 5 and never saved to until migrated
     if let Some(sentence) = ont.older_refusal() {
         r.warn("W157", "ontology.yaml", sentence);

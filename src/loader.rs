@@ -66,6 +66,13 @@ pub struct Raw {
     /// Load problems with a code of their own (not E001): `(code, file, sentence)`. E039, a format 4
     /// spelling in a format 5 file.
     pub coded: Vec<(&'static str, String, String)>,
+    /// `preview:` as the manifest writes it, and the entries that read (format freeze spec, 3a).
+    pub previews_listed: Vec<String>,
+    pub previews_on: Vec<crate::preview::Named>,
+    /// Every place a file (this space's or a base's) writes a key a preview adds.
+    pub preview_uses: Vec<crate::preview::Use>,
+    /// E036 and E037, judged on the YAML before the strict parse.
+    pub preview_diags: Vec<crate::validate::Diag>,
     /// The space says this binary's format on disk (`format: 5`): its files are read as written,
     /// and a format 4 spelling in one is E039.
     pub current: bool,
@@ -118,6 +125,10 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
         }
         v
     }).and_then(|v| serde_yaml::from_value(v).ok());
+    // previews (format freeze spec, 3a): the space's own list, read before any file is parsed, so
+    // the gate can judge each file's preview keys
+    raw.previews_listed = manifest.as_ref().map(|m| m.preview.clone()).unwrap_or_default();
+    raw.previews_on = crate::preview::read(&raw.previews_listed).0;
     // a value that could change what the files define, not just a value in them, fills nothing
     // and is a load error (E001) that names the param
     for p in manifest.as_ref().map(crate::compose::param_problems).unwrap_or_default() {
@@ -175,6 +186,12 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
         raw.newer_format = Some(f);
         // what a newer format adds (new keys, new kinds of file) is folded into E019's one sentence
         raw.problems.retain(|p| !p.contains("unknown field") && !p.contains("unknown variant") && !p.contains("unrecognised file"));
+    }
+    // a preview this copy doesn't have (E036): its keys are folded into that sentence, as E019's are
+    let e036 = crate::preview::e036(&raw.previews_listed, &raw.preview_uses);
+    if !e036.is_empty() {
+        raw.problems.retain(|p| !p.contains("unknown field"));
+        raw.preview_diags.extend(e036);
     }
     Ok(raw)
 }
@@ -274,6 +291,10 @@ fn ingest(raw: &mut Raw, rel: &str, text: &str) {
             raw.problems.push(format!("{}: unknown field: {}", rel, words));
         }
     }
+    // a key a preview adds, judged before the strict parse (E037), and counted for E036 and W154
+    raw.preview_uses.extend(crate::preview::uses_in(rel, &value));
+    let gated = crate::preview::gate(&raw.previews_on, rel, &value);
+    raw.preview_diags.extend(gated);
     if let Err(e) = classify(raw, rel, value) {
         // keep the cause: "parsing constraints: unknown field `severty`, expected one of …"
         raw.problems.push(format!("{}: {:#}", rel, e));

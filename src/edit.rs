@@ -1395,7 +1395,7 @@ pub fn person_only_from(root: &Path, before: &Ontology, files: &[(String, String
     let touches = files.iter().any(|(f, t)| {
         let rel = safe_rel_path(f).ok();
         let here = |file: &str| rel.as_deref().map(|r| r == file).unwrap_or(true);
-        t.contains("requires_approval_from") || t.to_ascii_lowercase().contains("website") || before.actions.values().any(|a| here(&a.file)) || before.sources.values().any(|s| crate::site::is_website(s) && here(&s.file)) || t.trim().is_empty()
+        t.contains("requires_approval_from") || t.contains("preview") || t.to_ascii_lowercase().contains("website") || before.actions.values().any(|a| here(&a.file)) || before.sources.values().any(|s| crate::site::is_website(s) && here(&s.file)) || t.trim().is_empty()
     });
     if !touches {
         return vec![];
@@ -1411,6 +1411,10 @@ pub fn person_only_from(root: &Path, before: &Ontology, files: &[(String, String
 /// `person_only_from` on two compiled spaces.
 pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     let mut out = Vec::new();
+    // turning a preview on means older copies stop reading the space: a person's decision (3a)
+    if before.previews_on != after.previews_on {
+        out.push("it changes which previews the space turns on (only a person turns one on or off)".into());
+    }
     for (name, was) in &before.actions {
         let approver = was.requires_approval_from.trim();
         match after.actions.get(name).map(|a| a.requires_approval_from.trim().to_string()) {

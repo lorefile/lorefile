@@ -998,6 +998,11 @@ pub struct ActionDef {
     /// any caller.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_be_called_by: Vec<String>,
+    /// The key of `test-flag@1`, the preview that exists only in test builds (format freeze spec
+    /// F2): a real, strict key, gated before parsing by `preview::gate`. No preview ships in 1.0.
+    #[cfg(test)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_flag: Option<bool>,
     #[serde(default)]
     pub side_effects: String,
     #[serde(default)]
