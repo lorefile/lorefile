@@ -47,3 +47,11 @@ direction = "neither"
 warning   = "W156"
 changelog = "A `|` or a backslash inside a part of a composite key is escaped with a backslash, wherever a row key is written."
 pins      = ["keys/staff_shift/pass"]
+
+[[change]]
+id        = "0.4-function-callers"
+since     = "0.4.0"
+direction = "stricter"
+warning   = "W156"
+changelog = "A function's `may_be_called_by` is honoured when an action's `does:` picks it: the caller must be in both lists."
+pins      = ["callers/send_report/unknown", "callers/send_report/fail"]

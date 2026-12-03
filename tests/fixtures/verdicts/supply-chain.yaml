@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: examples/supply-chain
 now: "2026-12-02T12:00:00Z"
-space_sha256: 098ad9276c62b81f61ba0b5c47c16f3cf41bf62ab78f4dd541bee91804797b00
+space_sha256: fbe6995ae72cb51105062a6bbfe6a70049a6d407dd0efc7e8b95067f42a1db40
 checks:
   - pin: supply-chain/qualify_supplier/pass
     action: qualify_supplier

@@ -7,6 +7,8 @@ inputs:
   code: DiscountCode
 checks: []
 approvals:
-  - by: Marketing lead; Finance for fixed_amount above the usual promo budget
+  - when: 'code.value_type == "fixed_amount"'
+    by: [Marketing lead, Finance]
+  - by: Marketing lead
 side_effects: Calls discountCodeBasicCreate or discountCodeFreeShippingCreate on the shopify MCP server; the code works at checkout as soon as starts_at passes.
 tags: [write, promotions]

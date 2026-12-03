@@ -11,6 +11,8 @@ effects:
   - create: { relationship: ships_via, from: shipment, to: to }
 checks: [SH-001, SH-002, SH-003]
 approvals:
-  - by: Fulfilment Lead if the new carrier costs more than 25% extra
+  - when: to.base_rate_usd > from.base_rate_usd * 1.25
+    by: Fulfilment Lead
+  - by: nobody
 side_effects: Voids the old label, buys a new one, updates the tracking link sent to the customer.
 tags: [fulfilment]

@@ -1,0 +1,6 @@
+function: send_report_email
+description: Mail a report to the client from the reporting tool.
+inputs: { report: Report }
+runs: { kind: manual }
+# format 5 honours a function's own list when an action's `does:` picks it (A5)
+may_be_called_by: [reporting-agent]

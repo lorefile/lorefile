@@ -4,7 +4,10 @@ description: >
   rows live in Snowflake, so an agent passes the row it fetched as an inline record.
 inputs:
   order: PurchaseOrder
+  premium: number
 checks: []
 approvals:
-  - by: Plant manager if premium > $5k
+  - when: premium > 5000
+    by: Plant manager
+  - by: nobody
 side_effects: Sends an expedite request to the supplier portal.

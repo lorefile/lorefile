@@ -8,6 +8,10 @@ inputs:
   refund: Refund
 checks: [SH-001, SH-002]
 approvals:
-  - by: Store manager up to the order value; Finance above it or for refund_discrepancy adjustments
+  - when: 'has(refund.order_adjustments) && refund.order_adjustments.exists(a, a.kind == "refund_discrepancy")'
+    by: Finance
+  - when: double(refund.amount) > double(order.current_total_price)
+    by: Finance
+  - by: Store manager
 side_effects: Calls refundCreate on the shopify MCP server; money returns through the original gateway in 5 to 10 days; the refund counts as a return at its own processed_at; inventory changes if restock is true.
 tags: [write, money]

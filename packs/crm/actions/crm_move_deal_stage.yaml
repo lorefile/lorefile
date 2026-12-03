@@ -12,7 +12,11 @@ does:
   - function: crm_update_deal_stage
     with: { deal_id: "{{deal.deal_id}}", to_stage: "{{to_stage.stage_id}}", lost_reason: "{{change.lost_reason}}" }
 approvals:
-  - by: The deal's owner; Sales lead to reopen a closed deal or to mark one won
+  - when: to_stage.is_won == true
+    by: Sales lead
+  - when: deal.is_closed == true && to_stage.is_closed == false
+    by: Sales lead
+  - by: Deal owner
 side_effects: >
   Updates the deal's stage on the crm MCP server. The CRM writes its own
   history entry (when history is on), may set or clear close dates, and runs

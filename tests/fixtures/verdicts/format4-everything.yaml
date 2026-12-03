@@ -7,7 +7,7 @@
 # of an either-or input; log_hours runs a rule `checks:` names.
 space: tests/fixtures/format4-everything
 now: "2026-12-02T12:00:00Z"
-space_sha256: fe0f997dacb4e37ef71b39ddedd44e9a78e004183027cd95218cdac84d6ecfea
+space_sha256: c6b35b2af683dbfeb1e5316b9cae8ca57af1a10a56ea5560a724e52c06b001be
 checks:
   - pin: format4-everything/start_project/pass
     action: start_project

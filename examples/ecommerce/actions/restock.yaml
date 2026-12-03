@@ -7,6 +7,6 @@ inputs:
   warehouse: Warehouse
 checks: [INV-001, INV-002]
 approvals:
-  - by: Nobody; Planning is notified when a record crosses its reorder point
-side_effects: Increments on_hand, closes the receiving task, re-plans the reorder point.
+  - by: nobody
+side_effects: Increments on_hand, closes the receiving task, re-plans the reorder point. Planning is notified when a record crosses its reorder point.
 tags: [stock]

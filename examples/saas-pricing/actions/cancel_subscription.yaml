@@ -8,6 +8,8 @@ inputs:
   contract: Contract
 checks: [SP-007]
 approvals:
-  - by: CSM save desk above $5,000 MRR
+  - when: subscription.mrr_usd > 5000
+    by: CSM save desk
+  - by: nobody
 side_effects: Sets auto_renew=false, schedules the end-of-access job for period_end, notifies the account owner.
 tags: [billing, support]

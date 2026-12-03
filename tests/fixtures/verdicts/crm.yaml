@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/crm
 now: "2026-12-02T12:00:00Z"
-space_sha256: 231feea899ccc98dc2aed8b4454b0ab878186585c864f6171d94fe63c873f9a1
+space_sha256: 9dc419910aea0d7127b4683107d539f04c45ea3cb43ef4af0a0404b1926fa87c
 checks:
   - pin: crm/crm_move_deal_stage/pass
     action: crm_move_deal_stage

@@ -11,6 +11,8 @@ effects:
   - create: { relationship: on_plan, from: subscription, to: to }
 checks: [SP-001, SP-007]
 approvals:
-  - by: Nobody for self-serve plans; Deal Desk for Enterprise
+  - when: 'to.tier == "enterprise"'
+    by: Deal Desk
+  - by: nobody
 side_effects: Changes the plan in billing, prorates the current invoice (upgrades) or schedules the change for period_end (downgrades), re-issues entitlements.
 tags: [billing, sales]

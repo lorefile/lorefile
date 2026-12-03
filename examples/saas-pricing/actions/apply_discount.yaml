@@ -7,6 +7,8 @@ effects:
   - create: { relationship: discounted_by, from: subscription, to: discount }
 checks: [DS-001, DS-002, DS-003, DS-005, SP-007]
 approvals:
-  - by: CFO above 30% off; nobody below
+  - when: discount.percent_off > 30
+    by: CFO
+  - by: nobody
 side_effects: Recalculates mrr_usd, records the discount on the next invoice, notifies Finance when the CFO threshold is crossed.
 tags: [billing, sales]

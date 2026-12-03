@@ -48,7 +48,7 @@ Owners: Quality (6 guardrails, 1 entity), Planning (3 guardrails), Legal (1 guar
 ## Actions (what agents may do)
 
 - **approve_contract**(contract: Contract, supplier: Supplier): Approve a draft contract with a supplier. Approval: Legal and the budget owner.
-- **expedite_order**(order: PurchaseOrder): Ask the supplier to ship a purchase order early at a premium. PurchaseOrder rows live in Snowflake, so an agent passes the row it fetched a… Approval: Plant manager if premium > $5k.
+- **expedite_order**(order: PurchaseOrder, premium: number): Ask the supplier to ship a purchase order early at a premium. PurchaseOrder rows live in Snowflake, so an agent passes the row it fetched a… Approval: Plant manager or nobody, by premium.
 - **qualify_supplier**(supplier: Supplier): Promote a supplier to approved status for new awards after an audit. Approval: Quality Lead.
 - **switch_supplier**(part: Part, from: Supplier, to: Supplier): Move a Part from one approved Supplier to another. The most common change an agent is asked to make, and the one with the most rules attach… Approval: Procurement Lead (policy PR-007).
 

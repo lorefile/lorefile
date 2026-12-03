@@ -4,12 +4,16 @@ description: >
   been received. PaymentMethod rows live in the payments warehouse, so the agent
   passes the method it fetched as an inline record. (The return input is called
   `rma` because `return` is a reserved word in CEL.)
+  Risk approves too when the customer is fraud-flagged (Customer.fraud_flag); the
+  customer is not one of the inputs, so look it up before you act.
 inputs:
   order: Order
   rma: Return
   payment_method: PaymentMethod
 checks: []
 approvals:
-  - by: Support Lead above $500; Risk if the customer is fraud-flagged
+  - when: rma.refund_amount_usd > 500
+    by: Support Lead
+  - by: nobody
 side_effects: Creates a refund in the payments gateway, sets payment_status=refunded, closes the RMA.
 tags: [support]
