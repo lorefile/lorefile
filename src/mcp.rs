@@ -2680,7 +2680,9 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>) -> Resul
     Ok(())
 }
 
-static GUEST_BLOCKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(current_setting|duckdb_settings|duckdb_secrets|duckdb_extensions|duckdb_databases|duckdb_views|getenv|pragma_[a-z_]+)\b").unwrap());
+// the catalogue's own copies of each view's text (`sqlite_master`, `pg_views`, the views of
+// `information_schema`) are DuckDB's views by other names (0.4.0 review, S2)
+static GUEST_BLOCKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(current_setting|duckdb_settings|duckdb_secrets|duckdb_extensions|duckdb_databases|duckdb_views|getenv|pragma_[a-z_]+|sqlite_master|sqlite_schema|sqlite_temp_master|sqlite_temp_schema|pg_views|pg_matviews|information_schema\s*\.\s*views)\b").unwrap());
 
 /// The DuckDB function a guest's SQL reaches for that would describe this machine, if any.
 fn guest_blocked_sql(sql: &str) -> Option<String> {
@@ -2738,4 +2740,19 @@ fn longest_list(j: &Json, at: &mut Vec<String>) -> Option<Vec<String>> {
     }
     walk(j, at, &mut best);
     best.map(|(_, p)| p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::guest_blocked_sql;
+
+    #[test]
+    fn s2_a_connection_reads_no_catalogue_copy_of_a_views_text() {
+        for sql in ["select sql from sqlite_master", "SELECT * FROM sqlite_schema", "select * from pg_catalog.pg_views", "select definition from PG_VIEWS", "select view_definition from information_schema.views", "select * from information_schema . views", "select sql from duckdb_views()"] {
+            assert!(guest_blocked_sql(sql).is_some(), "{}", sql);
+        }
+        for sql in ["select * from Engagement", "select * from information_schema.columns", "select view_name from nodes"] {
+            assert!(guest_blocked_sql(sql).is_none(), "{}", sql);
+        }
+    }
 }

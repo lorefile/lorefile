@@ -1,0 +1,140 @@
+//! The 0.4.0 review's private-definition findings (PR #27: B1, B2, B3, E1/S6, S1–S5, and N1, N9,
+//! engineer N2 and N10), one test each, on a made-up space whose rows come from CSV files.
+//!
+//! Private in the space: the entity Narwhalpatron (by key, with its fields, the link
+//! Engagement.for_payer and the guardrail PT-007), the field Engagement.quokkarate (values 600 and
+//! 100 in data/engagements.csv, and the guardrail EN-009 that reads it), the guardrail EN-020 (by
+//! key), the area Zebracave (with the entity Ocelotden), the metric margin_okapi, the word
+//! "whale" (it means Narwhalpatron), the word "dingoword" (by key) and "school run" (in private/).
+//! No test here starts a server.
+
+use serde_json::{json, Value as Json};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The private names a caller who may not see them must never read.
+const NAMES: [&str; 10] = ["Narwhalpatron", "quokkarate", "vetted", "patron_id", "patrons must be vetted", "rate stays under the cap", "the tapirclause holds", "margin_okapi", "for_payer", "Ocelotden"];
+
+fn not_shown(name: &str) -> String {
+    format!("{} is private here. Ask with include_private: true on a local connection.", name)
+}
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_lorefile"))
+}
+
+const SPACE: &[(&str, &str)] = &[
+    ("ontology.yaml", "name: vault\nversion: 0.1.0\nformat: 5\ndescription: A made-up space.\nareas:\n  - name: Work\n    description: Paid work.\n  - name: Zebracave\n    description: The hidden area.\n    private: true\n"),
+    ("glossary.yaml", "terms:\n  - { term: gig, means: Engagement, description: What we call a job. }\n  - { term: whale, means: Narwhalpatron, description: A big payer. }\n  - { term: dingoword, means: Preference, description: A secret word., private: true }\n"),
+    ("private/glossary.yaml", "terms:\n  - { term: school run, means: Preference, description: No calls on Mondays before 9:30. }\n"),
+    ("logic.yaml", "metrics:\n  - metric: margin_okapi\n    description: What is left after costs.\n    sql: sum(hours)\n    private: true\n  - metric: hours_logged\n    description: Hours logged on engagements.\n    sql: sum(hours)\n"),
+    (
+        "constraints.yaml",
+        "constraints:\n  - { id: EN-001, name: hours are positive, applies_to: Engagement, rule: engagement.hours > 0, severity: block, rationale: r }\n  - { id: EN-009, name: rate stays under the cap, applies_to: Engagement, rule: engagement.quokkarate < 500, severity: block, rationale: r }\n  - { id: PT-007, name: patrons must be vetted, applies_to: Narwhalpatron, rule: narwhalpatron.vetted == true, severity: block, rationale: r }\n  - { id: EN-020, name: the tapirclause holds, applies_to: Engagement, rule: engagement.amount < 100000, severity: block, rationale: r, private: true }\n",
+    ),
+    ("types/engagement.yaml", "entity: Engagement\ndescription: One piece of paid work.\narea: Work\nsource: { connection: books, table: engagements }\nproperties:\n  engagement_id: { type: string, key: true, description: The id. }\n  hours: { type: number, description: Hours worked. }\n  amount: { type: number, description: Money billed. }\n  quokkarate: { type: number, description: The rate we never quote., private: true }\n  markup: { type: number, description: A public field. }\nrelationships:\n  for_payer: { to: Narwhalpatron, cardinality: many-to-one, description: Who pays. }\n  pref: { to: Preference, cardinality: many-to-one, description: Preferred slot. }\n"),
+    ("types/patron.yaml", "entity: Narwhalpatron\ndescription: Someone who pays for the work.\narea: Work\nprivate: true\nsource: { connection: books, table: patrons }\nproperties:\n  patron_id: { type: string, key: true, description: The id. }\n  vetted: { type: boolean, description: Checked before work starts. }\n"),
+    ("types/preference.yaml", "entity: Preference\ndescription: When calls can happen.\narea: Work\nproperties:\n  preference_id: { type: string, key: true, description: The id. }\ninstances:\n  - { preference_id: PR-1 }\n"),
+    ("types/den.yaml", "entity: Ocelotden\ndescription: A thing in the hidden area.\narea: Zebracave\nproperties:\n  den_id: { type: string, key: true, description: The id. }\ninstances:\n  - { den_id: D-1 }\n"),
+    ("actions/log_hours.yaml", "action: log_hours\ndescription: Log hours on an engagement.\ninputs:\n  engagement: Engagement\n  payer: Narwhalpatron\n"),
+    ("actions/close_engagement.yaml", "action: close_engagement\ndescription: Close an engagement.\ninputs:\n  engagement: Engagement\n"),
+    ("sources/books.yaml", "connection: books\nkind: csv\npath: data\ndescription: The books.\n"),
+    ("data/engagements.csv", "engagement_id,hours,amount,quokkarate,markup,for_payer,pref\nE-1,5,300,600,2,P-1,PR-1\nE-2,2,40,100,3,P-2,PR-1\n"),
+    ("data/patrons.csv", "patron_id,vetted\nP-1,false\nP-2,true\n"),
+];
+
+/// The space in a fresh folder, removed when dropped.
+struct Space(PathBuf);
+impl Space {
+    fn new(tag: &str) -> Space {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!("lorefile-r27p-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&root);
+        let s = Space(root);
+        s.write(SPACE);
+        s
+    }
+    fn dir(&self) -> PathBuf {
+        self.0.join("vault")
+    }
+    fn write(&self, files: &[(&str, &str)]) {
+        for (rel, text) in files {
+            let p = self.dir().join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+    }
+    fn read(&self, rel: &str) -> String {
+        fs::read_to_string(self.dir().join(rel)).unwrap_or_default()
+    }
+}
+impl Drop for Space {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    bin().args(args).args(["--no-examples", "--dir"]).arg(dir).output().unwrap()
+}
+
+fn text(o: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+fn leaks(t: &str) -> Vec<&'static str> {
+    let lower = t.to_lowercase();
+    let mut out: Vec<&'static str> = NAMES.iter().copied().filter(|n| t.contains(n)).collect();
+    for w in ["school run", "dingoword", "zebracave"] {
+        if lower.contains(w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// One stdio session: each call's reply, in order. `--allow-edit` when asked.
+fn tools(dir: &Path, edit: bool, calls: &[(&str, Json)]) -> Vec<Json> {
+    let mut args = vec!["mcp", "--dir", dir.to_str().unwrap(), "--no-examples"];
+    if edit {
+        args.extend(["--allow-edit", "--no-history"]);
+    }
+    let mut child = bin().args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for (i, (tool, a)) in calls.iter().enumerate() {
+            writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": { "name": tool, "arguments": a } })).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str::<Json>(l).unwrap()).collect()
+}
+
+fn answer(reply: &Json) -> String {
+    reply["result"]["content"][0]["text"].as_str().unwrap_or("").to_string()
+}
+
+fn answer_json(reply: &Json) -> Json {
+    serde_json::from_str(&answer(reply)).unwrap_or_else(|_| panic!("not JSON: {}", reply))
+}
+
+#[test]
+fn s2_the_sql_catalogue_names_no_private_field() {
+    if !cfg!(feature = "duckdb") {
+        return;
+    }
+    let s = Space::new("s2");
+    let dir = s.dir();
+    let r = tools(&dir, false, &[("query", json!({ "sql": "select sql from duckdb_views()" })), ("query", json!({ "sql": "select sql from sqlite_master" }))]);
+    for x in &r {
+        let t = x.to_string();
+        assert!(!t.contains("quokkarate") && !t.contains("for_payer") && !t.contains("EXCLUDE ("), "{}", answer(x));
+    }
+    assert!(answer(&r[0]).contains("Engagement"), "the view is there: {}", answer(&r[0]));
+    // the rows are as before
+    let r = tools(&dir, false, &[("query", json!({ "sql": "select engagement_id, hours, markup from Engagement order by engagement_id" }))]);
+    assert!(answer(&r[0]).contains("E-1") && answer(&r[0]).contains("E-2"), "{}", answer(&r[0]));
+}
