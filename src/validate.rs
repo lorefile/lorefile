@@ -254,6 +254,20 @@ pub fn validate(ont: &Ontology) -> Report {
             r.diags.push(Diag { level: Level::Warning, code: "W155", message: m, file: o.file.clone(), subject: subject.clone(), pair: None });
         }
     }
+    // W164: a rule that compares a field with "" where a missing value (null) passes; format 5's
+    // `filled()` says what was meant. Not for an older space, which can't use `filled()` until moved
+    if ont.older_format.is_none() {
+        for c in ont.constraints.values() {
+            let t = ont.type_(&c.applies_to);
+            let required = |path: &str| {
+                let field = path.rsplit('.').next().unwrap_or(path);
+                t.and_then(|t| t.properties.get(field)).map(|p| p.normalize().required).unwrap_or(false)
+            };
+            for (_, words) in crate::rules::empty_text_compares(&c.id, &c.rule, required) {
+                r.warn_on("W164", &c.file, ("guardrail", &c.id), words);
+            }
+        }
+    }
     // W163: `retired:` that doesn't add up, or something not retired pointing at a retired definition
     for w in crate::retired::w163(ont) {
         r.warn_on("W163", &w.file, (w.kind, &w.name), w.message);
