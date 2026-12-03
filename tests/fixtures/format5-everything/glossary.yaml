@@ -15,4 +15,4 @@ terms:
   - term: seller
     means: Supplier
     description: The old word for a supplier.
-    retired: { since: 2026-11-03, use: supplier }
+    retired: { since: 2026-11-03, reason: Nobody on the floor says it any more. }

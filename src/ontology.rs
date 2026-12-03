@@ -35,6 +35,15 @@ pub struct Relationship {
     /// Who decided the link, when and where (format 4).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
+    /// Hidden from agents and exports unless they ask (format 5).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Replaced, with a successor (format 5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retired: Option<crate::schema::Retired>,
+    /// Plain values no check reads (format 5).
+    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    pub extra: IndexMap<String, serde_yaml::Value>,
     pub file: String,
 }
 
@@ -564,6 +573,9 @@ impl Ontology {
                     via: r.via.clone(),
                     resolved: r.resolved.clone(),
                     decided: r.decided.clone(),
+                    private: r.private,
+                    retired: r.retired.clone(),
+                    extra: r.extra.clone(),
                     file: t.file.clone(),
                 });
             }
@@ -582,6 +594,9 @@ impl Ontology {
                 via: r.via,
                 resolved: r.resolved,
                 decided: r.decided,
+                private: r.private,
+                retired: r.retired,
+                extra: r.extra,
                 file: r.file,
             };
             if !link_names.insert((rel.from.clone(), rel.name.clone())) {
@@ -2093,6 +2108,33 @@ impl Ontology {
     }
 
     pub fn describe(&self, name: &str) -> Option<Json> {
+        let mut j = self.describe_as_written(name)?;
+        self.retired_first(name, &mut j);
+        Some(j)
+    }
+
+    /// The retired definition a name (or `Entity.field`, `Entity.link`) is, if it is one.
+    pub fn retired_of(&self, name: &str) -> Option<crate::retired::Retiree<'_>> {
+        crate::retired::all(self).into_iter().find(|r| r.name == name || r.name.eq_ignore_ascii_case(name))
+    }
+
+    /// `describe`'s answer for a retired definition says so first (format 5 spec, D6): `retired`
+    /// with its day, successor, reason and the words, ahead of the old definition kept for reading
+    /// old reports.
+    fn retired_first(&self, name: &str, j: &mut Json) {
+        let Some(r) = self.retired_of(name) else { return };
+        let Some(o) = j.as_object_mut() else { return };
+        let mut out = serde_json::Map::new();
+        out.insert("retired".into(), retired_json(r.retired));
+        for (k, v) in std::mem::take(o) {
+            if k != "retired" {
+                out.insert(k, v);
+            }
+        }
+        *o = out;
+    }
+
+    fn describe_as_written(&self, name: &str) -> Option<Json> {
         if let Some(f) = self.functions.get(name) {
             let mut j = serde_json::to_value(f).unwrap_or(json!({}));
             j["kind"] = json!("function");
@@ -2148,6 +2190,7 @@ impl Ontology {
                     if let Some(u) = &p.unit { j["unit"] = json!(u); }
                     if let Some(sv) = &p.sensitivity { j["sensitivity"] = json!(sv); }
                     if !p.decided.is_empty() { j["decided"] = json!(p.decided); }
+                    if let Some(r) = &p.retired { j["retired"] = retired_json(r); }
                     j
                 })
                 .collect();
@@ -2157,6 +2200,7 @@ impl Ontology {
                 .map(|r| {
                     let mut j = json!({ "name": r.name, "to": r.to, "cardinality": r.cardinality, "description": r.description, "iri": self.iri_link(r) });
                     if r.from != t.name { j["from"] = json!(r.from); }
+                    if let Some(g) = &r.retired { j["retired"] = retired_json(g); }
                     j
                 })
                 .collect();
@@ -2492,6 +2536,15 @@ impl Ontology {
     }
 
     pub fn describe_markdown(&self, name: &str) -> Option<String> {
+        let md = self.describe_markdown_as_written(name)?;
+        // a retired definition says so first, then the old definition, for reading old reports
+        Some(match self.retired_of(name) {
+            Some(r) => format!("{}\n(the old definition follows, for reading old reports)\n\n{}", crate::retired::describe_lines(r.retired).join("\n"), md),
+            None => md,
+        })
+    }
+
+    fn describe_markdown_as_written(&self, name: &str) -> Option<String> {
         if let Some(f) = self.functions.get(name) {
             let io = |m: &IndexMap<String, String>| m.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ");
             let mut md = format!("# {} (function)\n\n{}\n\nInputs: {}\nOutputs: {}\nHow: {}\n", f.name, f.description.trim(), io(&f.inputs), io(&f.outputs), function_runs_brief(f));
@@ -2642,27 +2695,29 @@ impl Ontology {
         let mut parts: Parts = [(0, 0); 8];
         let mut md = String::new();
         let inside = |t: &str| scope.map(|s| s.entities.contains(t)).unwrap_or(true);
-        // what is in scope: everything, or what touches one of the area's entities
-        let types: Vec<&TypeDef> = self.types.values().filter(|t| inside(&t.name)).collect();
+        // what is in scope: everything, or what touches one of the area's entities; a retired
+        // definition is left out and counted at the end (format 5 spec, D6)
+        let retired_count = crate::retired::all(self).iter().filter(|r| !matches!(r.what, crate::retired::What::Field | crate::retired::What::Link)).filter(|r| scope.is_none() || inside(&r.subject)).count();
+        let types: Vec<&TypeDef> = self.types.values().filter(|t| inside(&t.name) && t.retired.is_none()).collect();
         let guards: Vec<&Constraint> = match scope {
             None => self.constraints.values().collect(),
             Some(s) => self.constraints.values().filter(|c| self.guard_entities(c).iter().any(|e| s.entities.contains(e))).collect(),
         };
         let actions: Vec<&ActionDef> = match scope {
-            None => self.actions.values().collect(),
-            Some(_) => self.actions.values().filter(|a| a.input_entities().iter().any(|(_, t)| inside(t))).collect(),
+            None => self.actions.values().filter(|a| a.retired.is_none()).collect(),
+            Some(_) => self.actions.values().filter(|a| a.retired.is_none() && a.input_entities().iter().any(|(_, t)| inside(t))).collect(),
         };
         let metrics: Vec<&MetricDef> = match scope {
-            None => self.metrics.values().collect(),
-            Some(_) => self.metrics.values().filter(|m| crate::plane::metric_entities(m, self).iter().any(|e| inside(e))).collect(),
+            None => self.metrics.values().filter(|m| m.retired.is_none()).collect(),
+            Some(_) => self.metrics.values().filter(|m| m.retired.is_none() && crate::plane::metric_entities(m, self).iter().any(|e| inside(e))).collect(),
         };
         let functions: Vec<&FunctionDef> = match scope {
-            None => self.functions.values().collect(),
-            Some(_) => self.functions.values().filter(|f| f.inputs.values().chain(f.outputs.values()).any(|t| inside(t)) || f.writes_back_all().iter().any(|w| inside(&w.entity))).collect(),
+            None => self.functions.values().filter(|f| f.retired.is_none()).collect(),
+            Some(_) => self.functions.values().filter(|f| f.retired.is_none() && (f.inputs.values().chain(f.outputs.values()).any(|t| inside(t)) || f.writes_back_all().iter().any(|w| inside(&w.entity)))).collect(),
         };
         let words: Vec<&GlossaryTerm> = match scope {
-            None => self.glossary.iter().collect(),
-            Some(_) => self.glossary.iter().filter(|g| self.type_(&g.means).map(|t| inside(&t.name)).unwrap_or(false)).collect(),
+            None => self.glossary.iter().filter(|g| g.retired.is_none()).collect(),
+            Some(_) => self.glossary.iter().filter(|g| g.retired.is_none() && self.type_(&g.means).map(|t| inside(&t.name)).unwrap_or(false)).collect(),
         };
         let fed_by = |s: &SourceDef| -> Vec<String> {
             let mut used: Vec<String> = types.iter().filter(|t| t.source.as_ref().map(|x| x.connection == s.connection).unwrap_or(false)).map(|t| t.name.clone()).collect();
@@ -2671,8 +2726,8 @@ impl Ontology {
             used
         };
         let sources: Vec<&SourceDef> = match scope {
-            None => self.sources.values().collect(),
-            Some(_) => self.sources.values().filter(|s| !fed_by(s).is_empty()).collect(),
+            None => self.sources.values().filter(|s| s.retired.is_none()).collect(),
+            Some(_) => self.sources.values().filter(|s| s.retired.is_none() && !fed_by(s).is_empty()).collect(),
         };
         // in an area's summary, where the rest of a part is: the whole summary says what it always said
         let rest = |kind: &str, extra: &str, offset: usize| -> String {
@@ -2892,6 +2947,9 @@ impl Ontology {
                 md.push_str(&format!("- … {} more words: {}\n", words.len() - caps[WORDS], rest("word", "", caps[WORDS])));
             }
             md.push('\n');
+        }
+        if retired_count > 0 {
+            md.push_str(&format!("{} retired, not shown: `describe` says what replaced each.\n", retired_count));
         }
         (md, parts)
     }
@@ -3333,7 +3391,13 @@ impl Ontology {
         };
         // a coverage list: the entities no rule is on, the actions that check nothing, the rules no action runs
         let covered: Option<HashSet<String>> = m.coverage.map(|c| self.coverage(c).into_iter().collect());
-        Ok(self.names_of(kind).into_iter().filter(|n| near.as_ref().map(|s| s.contains(n)).unwrap_or(true) && covered.as_ref().map(|s| s.contains(n)).unwrap_or(true) && self.passes(&m, kind, n)).collect())
+        let mut names: Vec<String> = self.names_of(kind).into_iter().filter(|n| near.as_ref().map(|s| s.contains(n)).unwrap_or(true) && covered.as_ref().map(|s| s.contains(n)).unwrap_or(true) && self.passes(&m, kind, n)).collect();
+        // a retired definition comes last (format 5 spec, D6); `list_lines` marks it
+        let tags = self.retired_tags();
+        if !tags.is_empty() {
+            names.sort_by_key(|n| retired_tag(&tags, n).is_some());
+        }
+        Ok(names)
     }
 
     /// Every name of one kind, in the order of the files (links as `From.name`, areas as `area_groups`).
@@ -3594,8 +3658,25 @@ impl Ontology {
         true
     }
 
-    /// One line per name for `list`: what it is, in a few words.
+    /// Each retired definition's name, lowercased, with the tag `list` and `search` show beside it
+    /// ("retired, use net_revenue"). Worked out once per answer.
+    pub fn retired_tags(&self) -> HashMap<String, String> {
+        crate::retired::all(self).into_iter().map(|r| (r.name.to_lowercase(), crate::retired::tag(r.retired))).collect()
+    }
+
+    /// One line per name for `list`: what it is, in a few words, and a retired one marked.
     pub fn list_lines(&self, kind: Listed, names: &[String]) -> Vec<String> {
+        let mut lines = self.list_lines_as_written(kind, names);
+        let tags = self.retired_tags();
+        for (l, n) in lines.iter_mut().zip(names) {
+            if let Some(t) = retired_tag(&tags, n) {
+                l.push_str(&format!(" ({})", t));
+            }
+        }
+        lines
+    }
+
+    fn list_lines_as_written(&self, kind: Listed, names: &[String]) -> Vec<String> {
         let counts = if kind == Listed::Area { self.area_counts() } else { HashMap::new() };
         // each area's review, once for all of them, when the space keeps grades (screen-gaps batch 4)
         let review: HashMap<String, String> = if kind == Listed::Area && self.graded.has_file { crate::areas::board(self, &[]).into_iter().map(|r| (r.area.clone(), r.words())).collect() } else { HashMap::new() };
@@ -3723,6 +3804,16 @@ impl Ontology {
         let mut hits = self.search_hits(query);
         let weight = |h: &Hit| if by_importance && h.kind == Kind::Type { self.link_count(&h.name) } else { 0 };
         hits.sort_by(|a, b| b.score.cmp(&a.score).then(weight(b).cmp(&weight(a))).then(a.name.cmp(&b.name)));
+        // a retired definition comes last, marked with what replaced it (format 5 spec, D6)
+        let tags = self.retired_tags();
+        if !tags.is_empty() {
+            for h in hits.iter_mut() {
+                if let Some(t) = retired_tag(&tags, &h.name) {
+                    h.snippet = format!("({}) {}", t, h.snippet);
+                }
+            }
+            hits.sort_by_key(|h| retired_tag(&tags, &h.name).is_some());
+        }
         hits
     }
 
@@ -3866,6 +3957,21 @@ pub fn split_area(area: &str) -> (&str, Option<&str>) {
 /// The top area of an area: itself, or the part before ` / `.
 pub fn area_top(area: &str) -> &str {
     split_area(area).0
+}
+
+/// `retired:` in an answer: the day, the successor, the reason, and the words `describe` says.
+pub fn retired_json(r: &crate::schema::Retired) -> Json {
+    json!({ "since": r.since, "use": r.successor, "reason": r.reason, "words": crate::retired::describe_lines(r) })
+}
+
+/// The tag of a name `list` or `search` shows, from `Ontology::retired_tags`: a word with two
+/// meanings is listed as `word=Meaning`.
+pub fn retired_tag(tags: &HashMap<String, String>, name: &str) -> Option<String> {
+    if tags.is_empty() {
+        return None;
+    }
+    let l = name.to_lowercase();
+    tags.get(&l).or_else(|| l.split_once('=').and_then(|(w, _)| tags.get(w))).cloned()
 }
 
 /// An entity's area is the wanted one, or a sub-area of it (`Airside / Stands` is in `Airside`).

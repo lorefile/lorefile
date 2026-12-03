@@ -423,6 +423,12 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
                 names.retain(|n| areas.word(n) != out);
             }
             sort(ont, k, &areas, &mut names, param(p, "sort"));
+            // a retired definition comes last, marked with what replaced it (format 5 spec, D6)
+            let retired = ont.retired_tags();
+            let retired_tag = |n: &str| crate::ontology::retired_tag(&retired, n);
+            if !retired.is_empty() {
+                names.sort_by_key(|n| retired_tag(n).is_some());
+            }
             if let Some(want) = param(p, "at") {
                 // a word with two meanings is listed as `word=Meaning`: a search hit names the word
                 at = Some(names.iter().position(|n| n == want).or_else(|| if k == Listed::Word { names.iter().position(|n| n.rsplit_once('=').map(|(t, _)| t == want).unwrap_or(false)) } else { None }));
@@ -432,7 +438,18 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
             }
             let n = names.len();
             let area_counts = if k == Listed::Area { ont.area_counts() } else { HashMap::new() };
-            let rows = names.iter().skip(offset).take(limit).filter_map(|name| row(ont, k, &areas, &area_counts, name, detail)).collect();
+            let rows = names
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .filter_map(|name| {
+                    let mut r = row(ont, k, &areas, &area_counts, name, detail)?;
+                    if let Some(t) = retired_tag(name) {
+                        r["retired"] = json!(t);
+                    }
+                    Some(r)
+                })
+                .collect();
             (k.word().to_string(), n, rows)
         }
     };

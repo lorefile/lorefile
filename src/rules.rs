@@ -2684,6 +2684,10 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
         anyhow!("unknown action `{}`. Known actions: {}", action_name, ont.actions.keys().cloned().collect::<Vec<_>>().join(", "))
     })?;
     let mut notes = Vec::new();
+    // a retired action still checks, with the same verdict; the note says what replaced it (format 5, D6)
+    if let Some(r) = action.retired.as_ref() {
+        notes.push(crate::retired::check_note(r));
+    }
     let mut read = Vec::new();
     // `today()` reads the space's own time zone (format 4)
     set_zone(ont.manifest.time_zone.as_deref().and_then(|z| z.trim().parse::<chrono_tz::Tz>().ok()));
