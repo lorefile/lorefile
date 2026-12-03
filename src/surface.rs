@@ -679,19 +679,44 @@ pub fn mcp_lines() -> Vec<String> {
     let mut tools: Vec<Json> = crate::mcp::tool_definitions().as_array().cloned().unwrap_or_default();
     tools.push(crate::mcp::spaces_tool());
     let mut kv: Vec<(String, String)> = Vec::new();
+    let tag = |experimental: bool, w: String| if experimental { format!("{} {}", EXPERIMENTAL, w) } else { w };
     for t in &tools {
         let name = t["name"].as_str().unwrap_or("?").to_string();
         let read = t["annotations"]["readOnlyHint"].as_bool() == Some(true);
-        kv.push((name.clone(), if read { "reads only".into() } else { "may change the space (a person accepts)".into() }));
+        let lvl = t["_meta"]["lorefile/level"].as_str().unwrap_or("experimental");
+        kv.push((name.clone(), format!("{}, {}", lvl, if read { "reads only" } else { "may change the space (a person accepts)" })));
         let required: Vec<&str> = t["inputSchema"]["required"].as_array().map(|r| r.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
         for (arg, s) in t["inputSchema"]["properties"].as_object().cloned().unwrap_or_default() {
+            // an argument whose description starts "[experimental]" may change in 1.x
+            let exp = s["description"].as_str().is_some_and(|d| d.starts_with("[experimental]"));
+            let from = kv.len();
             line(format!("{} {}", name, arg), &s, required.contains(&arg.as_str()), &mut kv);
+            for (_, w) in kv[from..].iter_mut() {
+                *w = tag(exp, std::mem::take(w));
+            }
+        }
+    }
+    // the op table: each op, and each field it needs or takes
+    for (op, needs, takes, lvl) in crate::patch::op_table() {
+        let exp = lvl == "experimental";
+        kv.push((format!("propose_patch op {}", op), tag(exp, "an op".into())));
+        for f in needs {
+            kv.push((format!("propose_patch op {}.{}", op, f.trim_start_matches('?')), tag(exp, "a value, required".into())));
+        }
+        for f in takes {
+            kv.push((format!("propose_patch op {}.{}", op, f), tag(exp, "a value".into())));
         }
     }
     kv.push(("* space".into(), "text: with several spaces, every tool takes it, and `spaces` lists them".into()));
     kv.sort();
-    kv.into_iter().map(|(k, v)| format!("{:<44} {}", k, v).trim_end().to_string()).collect()
+    kv.into_iter().map(|(k, v)| format!("{:<width$} {}", k, v, width = MCP_KEY).trim_end().to_string()).collect()
 }
+
+/// How wide the name column of `stability/mcp.txt` is: room for the longest op field.
+const MCP_KEY: usize = 64;
+
+/// What marks a line of `stability/mcp.txt` that may change in 1.x (an experimental argument or op).
+const EXPERIMENTAL: &str = "[experimental]";
 
 /// Every preview in the table but the test-only ones: `name@revision  since  state  keys`.
 pub fn preview_lines() -> Vec<String> {
@@ -773,12 +798,15 @@ pub fn code_lines() -> Vec<String> {
 pub fn lost(baseline: &[String], now: &[String]) -> Vec<String> {
     let parse = |ls: &[String]| -> BTreeMap<String, String> {
         ls.iter().filter(|l| !l.starts_with('#')).filter_map(|l| {
-            let (k, v) = l.split_at(l.len().min(44));
+            let (k, v) = l.split_at(l.len().min(MCP_KEY));
             let k = k.trim();
             (!k.is_empty()).then(|| (k.to_string(), v.trim().to_string()))
         }).collect()
     };
-    let (was, is) = (parse(baseline), parse(now));
+    let (mut was, is) = (parse(baseline), parse(now));
+    // what may change in 1.x: an experimental tool and everything under it, and a line marked so
+    let experimental: BTreeSet<String> = was.iter().filter(|(k, v)| !k.contains(' ') && v.starts_with("experimental")).map(|(k, _)| k.clone()).collect();
+    was.retain(|k, v| !v.starts_with(EXPERIMENTAL) && !experimental.contains(k.split(' ').next().unwrap_or("")));
     let words_of = |w: &str| -> Option<BTreeSet<String>> { w.split(", required").next().unwrap().strip_prefix("one of: ").map(|x| x.split(", ").map(|s| s.to_string()).collect()) };
     let mut out = Vec::new();
     for (k, w) in &was {
@@ -801,8 +829,13 @@ pub fn lost(baseline: &[String], now: &[String]) -> Vec<String> {
         }
     }
     for (k, n) in &is {
+        // an op's field belongs to its op (a new op may need fields); an argument to its tool
+        let owner = match k.strip_prefix("propose_patch op ").and_then(|r| r.split_once('.')) {
+            Some((op, _)) => format!("propose_patch op {}", op),
+            None => k.split(' ').next().unwrap_or("").to_string(),
+        };
         let tool = k.split(' ').next().unwrap_or("");
-        if !was.contains_key(k) && n.ends_with(", required") && was.contains_key(tool) {
+        if !was.contains_key(k) && n.ends_with(", required") && was.contains_key(&owner) {
             out.push(format!("{} is a new required argument of {}", k, tool));
         }
     }
@@ -1123,16 +1156,59 @@ mod tests {
     /// Written now, switched on in 1.0: with no `stability/mcp-1.0.txt` there is no baseline yet.
     #[test]
     fn nothing_stable_is_lost() {
-        let fmt = |l: &str, w: &str| format!("{:<44} {}", l, w);
+        let fmt = |l: &str, w: &str| format!("{:<width$} {}", l, w, width = MCP_KEY);
         let base = vec![fmt("validate", "reads only"), fmt("validate action", "text, required"), fmt("list kind", "one of: entity, link")];
         assert!(lost(&base, &base).is_empty());
         assert_eq!(lost(&base, &[fmt("validate", "reads only"), fmt("list kind", "one of: entity, link")]), ["validate action is gone"]);
         assert_eq!(lost(&base, &[fmt("validate", "reads only"), fmt("validate action", "text, required"), fmt("list kind", "one of: entity")]), ["list kind lost [\"link\"]"]);
         assert_eq!(lost(&base, &[fmt("validate", "reads only"), fmt("validate action", "text, required"), fmt("validate space", "text, required"), fmt("list kind", "one of: entity, link")]), ["validate space is a new required argument of validate"]);
+        // what may change in 1.x: an experimental tool, an argument or op marked so
+        let base = vec![fmt("validate", "stable, reads only"), fmt("query", "experimental, reads only"), fmt("query sql", "text, required"), fmt("summary task", "[experimental] text"), fmt("propose_patch op set_extra", "an op"), fmt("propose_patch op set_extra.key", "a value, required"), fmt("propose_patch op add_site_note", "[experimental] an op")];
+        assert!(lost(&base, &[fmt("validate", "stable, reads only"), fmt("propose_patch op set_extra", "an op"), fmt("propose_patch op set_extra.key", "a value, required")]).is_empty(), "the experimental lines may go");
+        assert_eq!(lost(&base, &[fmt("validate", "stable, reads only"), fmt("propose_patch op set_extra", "an op")]), ["propose_patch op set_extra.key is gone"]);
+        assert_eq!(lost(&base, &[fmt("validate", "stable, reads only"), fmt("propose_patch op set_extra", "an op"), fmt("propose_patch op set_extra.key", "a value, required"), fmt("propose_patch op set_extra.scope", "a value, required")]), ["propose_patch op set_extra.scope is a new required argument of propose_patch"]);
+        assert!(lost(&base, &[fmt("validate", "stable, reads only"), fmt("propose_patch op set_extra", "an op"), fmt("propose_patch op set_extra.key", "a value, required"), fmt("propose_patch op set_more", "an op"), fmt("propose_patch op set_more.what", "a value, required")]).is_empty(), "a new op may need fields");
         let Ok(baseline) = std::fs::read_to_string(stability("mcp-1.0.txt")) else { return };
         let baseline: Vec<String> = baseline.lines().map(String::from).collect();
         let gone = lost(&baseline, &mcp_lines());
         assert!(gone.is_empty(), "a stable MCP tool lost something since 1.0:\n{}", gone.join("\n"));
+    }
+
+    /// The tools STABILITY.md calls stable are exactly the stable tools in the level table.
+    #[test]
+    fn stability_md_names_the_stable_tools() {
+        let text = include_str!("../STABILITY.md");
+        let stable = &text[text.find("## Stable").expect("a Stable section")..];
+        let block = &stable[stable.find("MCP tools").expect("an MCP tools list")..];
+        let names: BTreeSet<String> = block.lines().skip(1).take_while(|l| !l.trim().is_empty()).flat_map(|l| l.split(',')).map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+        let table: BTreeSet<String> = crate::mcp::STABLE_TOOLS.iter().map(|t| t.to_string()).collect();
+        assert_eq!(names, table, "STABILITY.md's stable MCP tools and mcp::STABLE_TOOLS differ");
+    }
+
+    /// Every tool has a level, the stable ones exist, every experimental tool says so first in its
+    /// description, and the op table names exactly the ops `propose_patch` takes.
+    #[test]
+    fn every_tool_has_a_level_and_every_op_is_in_the_table() {
+        let mut tools: Vec<Json> = crate::mcp::tool_definitions().as_array().cloned().unwrap_or_default();
+        tools.push(crate::mcp::spaces_tool());
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        for s in crate::mcp::STABLE_TOOLS {
+            assert!(names.contains(&s), "STABLE_TOOLS names {}, which is no tool", s);
+        }
+        for t in &tools {
+            let lvl = t["_meta"]["lorefile/level"].as_str().unwrap_or("");
+            assert!(lvl == "stable" || lvl == "experimental", "{}: {:?}", t["name"], lvl);
+            let experimental_first = t["description"].as_str().unwrap_or("").starts_with("[experimental]");
+            assert_eq!(lvl == "experimental", experimental_first, "{}", t["name"]);
+        }
+        let patch = tools.iter().find(|t| t["name"] == "propose_patch").unwrap();
+        let listed: Vec<&str> = patch["inputSchema"]["properties"]["op"]["enum"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
+        let table: Vec<&str> = crate::patch::op_table().iter().map(|o| o.0).collect();
+        assert_eq!(listed, table);
+        let words = patch["description"].as_str().unwrap();
+        for (op, _, _, _) in crate::patch::op_table() {
+            assert!(words.contains(&format!("{} {{", op)), "propose_patch's description doesn't explain {}", op);
+        }
     }
 
     #[test]
