@@ -71,6 +71,11 @@ pub fn coded(rel: &str, text: &str) -> Vec<(&'static str, String, String)> {
 
 /// What `text` holds that format 5 doesn't read: (line from 1, what).
 pub fn find(text: &str) -> Vec<(usize, Construct)> {
+    scan(text).out
+}
+
+/// The whole text scanned, line by line.
+fn scan(text: &str) -> Scan {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut scan = Scan::default();
     // a line ends at `\n`, `\r\n` or a lone `\r`, as YAML counts them
@@ -78,7 +83,30 @@ pub fn find(text: &str) -> Vec<(usize, Construct)> {
     for (i, line) in lines.enumerate() {
         scan.line(i + 1, line.as_bytes());
     }
-    scan.out
+    scan
+}
+
+/// How deep a file's lists and maps written in brackets (`[ ]`, `{ }`) may sit inside each other
+/// (0.4.0 review, S7). The parser spends time that grows with the square of the depth before it
+/// gives up, so a few kilobytes of `[` held a server for half a minute. No Lorefile file comes near
+/// it: the deepest shipped one is a few levels.
+pub const MAX_NESTING: usize = 64;
+
+/// The deepest `[ ]` and `{ }` nest in `text`, read as the finder reads it (never inside a quoted
+/// string, a comment or a block scalar). One pass, so it costs no more than reading the text.
+pub fn nesting(text: &str) -> usize {
+    scan(text).deepest
+}
+
+/// The one sentence a file is refused in, before any parser reads it, when its brackets nest past
+/// `MAX_NESTING`: `None` when they don't. Every place Lorefile parses YAML text it was handed (a
+/// file, a proposal, a draft, an import) asks this first.
+pub fn too_deep(rel: &str, text: &str) -> Option<String> {
+    let deep = nesting(text);
+    (deep > MAX_NESTING).then(|| {
+        let at = if rel.is_empty() { "This YAML".to_string() } else { rel.to_string() };
+        format!("{} nests lists or maps in brackets ([ ], {{ }}) more than {} deep, so Lorefile did not read it: write it flatter.", at, MAX_NESTING)
+    })
 }
 
 /// Where the scan is in a line.
@@ -113,6 +141,8 @@ struct Scan {
     doc: Doc,
     /// How deep inside `[ ]` and `{ }` the scan is: 0 is block context.
     flow: usize,
+    /// The deepest `flow` has been (`nesting`).
+    deepest: usize,
     /// A quoted string that goes on to the next line: its quote mark.
     quote: Option<u8>,
     /// A block scalar's parent's indent: blank lines and lines indented more are its text.
@@ -307,6 +337,7 @@ impl Scan {
             b'[' | b'{' => {
                 self.node_at(i);
                 self.flow += 1;
+                self.deepest = self.deepest.max(self.flow);
                 i + 1
             }
             b']' | b'}' if in_flow => {
@@ -774,6 +805,57 @@ n: ok!!str
         }
         assert!(files > 100, "only {} files", files);
         assert!(hits.is_empty(), "{}", hits.join("\n"));
+    }
+
+    // ---- nesting (0.4.0 review, S7) ----
+
+    #[test]
+    fn s7_nesting_counts_the_brackets_a_parser_would_open() {
+        assert_eq!(nesting("a: 1\n"), 0);
+        assert_eq!(nesting("a: [1, [2, {b: [3]}]]\n"), 4);
+        assert_eq!(nesting("- { a: { b: 1 } }\n- [x]\n"), 2);
+        // a flow collection over several lines goes on counting
+        assert_eq!(nesting("a: [1,\n  [2,\n   [3]]]\n"), 3);
+        // never in a quoted string, a comment, a block scalar, or the middle of a plain value
+        assert_eq!(nesting("a: \"[[[[\"\nb: '{{{'\nc: x # [[[[\nd: see [1] and [[2\ne: |\n  [[[[[[\nf: [ok]\n"), 1);
+        // the brackets of an unclosed list add up, as the parser's do
+        assert_eq!(nesting(&format!("a: {}\n", "[".repeat(500))), 500);
+    }
+
+    #[test]
+    fn s7_too_deep_refuses_past_64_in_one_sentence_and_fast() {
+        let at = |n: usize| format!("k: {}1{}\n", "[".repeat(n), "]".repeat(n));
+        assert_eq!(too_deep("types/x.yaml", &at(MAX_NESTING)), None);
+        assert_eq!(
+            too_deep("types/x.yaml", &at(MAX_NESTING + 1)).unwrap(),
+            "types/x.yaml nests lists or maps in brackets ([ ], { }) more than 64 deep, so Lorefile did not read it: write it flatter."
+        );
+        assert!(too_deep("", &at(100)).unwrap().starts_with("This YAML nests"));
+        // a megabyte of `[` is read once, in a straight line: no square
+        let big = format!("k: {}\n", "[".repeat(1_000_000));
+        let started = std::time::Instant::now();
+        assert!(too_deep("x.yaml", &big).is_some());
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    /// Every file Lorefile ships nests far less deep than the limit.
+    #[test]
+    fn s7_the_examples_and_packs_nest_far_below_the_limit() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut deepest = (0, String::new());
+        for dir in ["examples", "packs", "tests/fixtures"] {
+            for e in walkdir::WalkDir::new(root.join(dir)).into_iter().filter_map(Result::ok) {
+                let p = e.path();
+                if !matches!(p.extension().and_then(|x| x.to_str()), Some("yaml" | "yml")) {
+                    continue;
+                }
+                let n = nesting(&std::fs::read_to_string(p).unwrap_or_default());
+                if n > deepest.0 {
+                    deepest = (n, p.display().to_string());
+                }
+            }
+        }
+        assert!(deepest.0 <= MAX_NESTING / 4, "{:?}", deepest);
     }
 
     // ---- the scalar table (spec D7) ----

@@ -543,6 +543,10 @@ pub fn text(rel: &str, text: &str, manifest: bool) -> Result<Moved, String> {
         return Err(format!("{} Take it out by hand, then move the space.", p.sentence()));
     }
     let anchors = !found.is_empty();
+    // a file nested past what the parser reads in fair time is refused before it is parsed (S7)
+    if let Some(s) = crate::plainyaml::too_deep(rel, text) {
+        return Err(s);
+    }
     let parsed: Yaml = serde_yaml::from_str(text).map_err(|e| format!("{}: invalid YAML: {}", rel, e))?;
     let mut want = parsed.clone();
     let mut changes = up(rel, &mut want);
@@ -1440,5 +1444,14 @@ mod tests {
         let v: Yaml = serde_yaml::from_str(&m.text).unwrap();
         assert_eq!(v["entity"], y("Odd"));
         assert_eq!(v["relationships"]["r"]["cardinality"], y("one-to-one"));
+    }
+
+    #[test]
+    fn s7_a_file_nested_too_deep_is_refused_before_it_is_parsed() {
+        let t = format!("type: Odd\nextra: {}\n", "[".repeat(100_000));
+        let started = std::time::Instant::now();
+        let e = text("types/odd.yaml", &t, false).unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(e.starts_with("types/odd.yaml nests lists or maps in brackets"), "{}", e);
     }
 }

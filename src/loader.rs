@@ -116,7 +116,7 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     };
     // the space's own number, read first: an older space's files go through the migrate steps in
     // memory, and its manifest too before its params are read
-    let manifest_value: Option<Yaml> = manifest_text.as_deref().and_then(|t| serde_yaml::from_str(t).ok());
+    let manifest_value: Option<Yaml> = manifest_text.as_deref().filter(|t| crate::plainyaml::too_deep(manifest_rel, t).is_none()).and_then(|t| serde_yaml::from_str(t).ok());
     let disk = manifest_value.as_ref().map(format_of).unwrap_or(Ok(None));
     raw.older_format = match disk {
         Ok(f) if f.unwrap_or(1) < FORMAT => Some(f.unwrap_or(1)),
@@ -247,6 +247,13 @@ fn ingest(raw: &mut Raw, rel: &str, text: &str) {
         return;
     }
     raw.files.push(rel.to_string());
+    // brackets nested past what the parser reads in fair time: refused in one sentence before it
+    // is parsed, whoever wrote the file (0.4.0 review, S7)
+    if let Some(s) = crate::plainyaml::too_deep(rel, text) {
+        raw.problems.push(s);
+        raw.failed.push((rel.to_string(), names_in(text)));
+        return;
+    }
     let value: Yaml = match serde_yaml::from_str(text) {
         Ok(v) => v,
         Err(e) => {
