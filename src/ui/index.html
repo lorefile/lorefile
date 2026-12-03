@@ -365,6 +365,12 @@ button.card{min-height:0;font-weight:var(--fw-normal)}button.card:hover:not(:dis
 .verdict{padding:var(--sp-3) var(--sp-4);border-radius:var(--r-card);font-weight:var(--fw-strong)}.verdict.pass{background:var(--tint);color:var(--ok)}.verdict.warn{background:var(--warn-soft);color:var(--warn)}.verdict.fail{background:var(--stop-soft);color:var(--stop)}.verdict.unknown{background:var(--tint);color:var(--ink-2)}
 .res{display:flex;gap:var(--sp-3);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule);align-items:flex-start}
 .banner{background:var(--warn-soft);color:var(--warn);border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4)}.banner.bad{background:var(--stop-soft);color:var(--stop)}
+/* format 5 (format 5 spec D6, E8; format freeze 3a, 3b): a retired definition, extra values no check reads, previews, the move */
+.banner.retired{background:var(--tint);color:var(--ink);display:flex;flex-direction:column;gap:var(--sp-1)}
+.is-retired,.is-retired .title-s,.is-retired .f-name,.is-retired .say-ro,.is-retired .say-text{color:var(--ink-2)}
+.xtra{display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:var(--sp-5);row-gap:var(--sp-1);margin:0}.xtra dt{color:var(--ink-2);font-family:var(--mono);font-size:var(--fs-small)}.xtra dd{margin:0;overflow-wrap:anywhere}
+.pv{display:flex;flex-direction:column;gap:var(--sp-1);margin-top:var(--sp-2)}.pv-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-3)}
+.mig-pre{white-space:pre;word-break:normal;font-size:var(--fs-small)}
 .toast{position:fixed;right:var(--sp-5);bottom:calc(var(--h-footer) + var(--sp-4));max-width:460px;background:var(--card);border:var(--hair) solid var(--rule);border-left:4px solid var(--ok);border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4);box-shadow:var(--shadow-pop);z-index:var(--z-toast)}.toast.bad{border-left-color:var(--stop)}
 .d{font-family:var(--mono);font-size:var(--fs-small);padding:var(--sp-1) 0}.d.error{color:var(--stop)}.d.warning{color:var(--warn)}
 .empty{color:var(--ink-2);padding:var(--sp-7);text-align:center}
@@ -1264,9 +1270,13 @@ const historyWords = (h) => h === 'on' ? 'history on: every change is saved and 
 const shipped = () => !!(O.space && O.space.builtin);
 // a large example someone added with `lorefile examples add` is read-only too, but did not ship inside the binary
 const shippedWords = () => O.space && O.space.downloaded ? 'was downloaded on request' : 'ships with Lorefile';
-const roBanner = () => !ro() ? '' : shipped()
+// a space in an older format (W157): read as this copy's format would read it, never saved to until a person moves it
+// (format 5 spec, E8). The move itself is on Needs you.
+const older = () => !!(O && O.older_format);
+const olderBanner = () => !older() || route.screen === 'needs' ? '' : `<div class="banner">This space is format ${esc(O.older_format)}. Lorefile ${esc(O.version || '')} reads it and will not save to it until it is moved. <button type="button" class="lnk" onclick="go('needs')">Move it to format ${esc(O.format || 5)}</button></div>`;
+const roBanner = () => olderBanner() + (!ro() ? '' : shipped()
   ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and stays read-only: browse it to see how things are done. ${SPACES && SPACES.editable && !SPACES.single ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
-  : `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to change things from this page. Everything is still editable as YAML files in <code>${esc(O.dir)}</code>.</div>`;
+  : `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to change things from this page. Everything is still editable as YAML files in <code>${esc(O.dir)}</code>.</div>`);
 const canCopySpace = () => !!(SPACES && SPACES.editable && !SPACES.single);
 // read-only never hides a file: where Edit YAML would be greyed out, View YAML opens the same file to read and copy
 const yamlBtn = (file, name, kind, editLabel, viewLabel) => `<button class="small" onclick="openEditor(${jq(file)},${jq(name)},'${kind}')">${esc(ro() ? (viewLabel || 'View YAML') : (editLabel || 'Edit YAML'))}</button>`;
@@ -4186,7 +4196,7 @@ async function renderSources(v){
     // (the server's words: "feeds 55 entities and 1 link · sample rows for 99 entities")
     const parts = String(s.used || '').split(' · '), feedsWords = used.length ? parts[0] : '', sampleWords = used.length ? parts[1] : parts[0];
     const uses = samples.length ? `${used.length ? `<div class="hint"><b>${esc(cap(feedsWords || ''))}</b>: ${esc(used.join(', '))}</div>` : ''}<div class="hint"><b>${esc(cap(sampleWords || ''))}</b>: ${esc(samples.join(', '))}. Rows to try a rule on, not the real system's.</div>` : `<div class="hint">${used.length ? 'Used by ' + esc(used.join(', ')) : 'Not used by anything yet'}</div>`;
-    return `<div class="src-row" ${lstAt(SL, i)}><div class="f-line"><span class="f-name">${esc(s.connection)}</span>${tag(s.kind)}<span class="f-kind">${esc(where)}</span><span class="push">${yamlBtn(s.file, s.connection, 'source')}</span></div>${s.description ? `<p class="say-ro">${esc(s.description)}</p>` : `<p class="say-ro none">No description yet.</p>`}${srcFacts(s)}${s.kind === 'from_user' ? '<div class="hint">Rows come from a file a person gives the agent. Lorefile keeps the meaning, not the rows.</div>' : ''}${srcDetail(s)}${uses}</div>`;
+    return `<div class="src-row${s.retired ? ' is-retired' : ''}" ${lstAt(SL, i)}><div class="f-line"><span class="f-name">${esc(s.connection)}</span>${tag(s.kind)}${retiredTag(s.retired)}<span class="f-kind">${esc(where)}</span><span class="push">${yamlBtn(s.file, s.connection, 'source')}</span></div>${s.description ? `<p class="say-ro">${esc(s.description)}</p>` : `<p class="say-ro none">No description yet.</p>`}${srcFacts(s)}${s.kind === 'from_user' ? '<div class="hint">Rows come from a file a person gives the agent. Lorefile keeps the meaning, not the rows.</div>' : ''}${srcDetail(s)}${uses}</div>`;
   }).join('');
   const named = f.unbound.filter(Boolean), ubWords = named.length < f.unbound.length ? plural(f.unbound.length, 'entity', 'entities') : f.unbound.map(t => t.name).join(' and ');
   const unbound = f.unbound.length ? `<div class="card need"><b>${esc(ubWords)} ${f.unbound.length === 1 ? 'has' : 'have'} no data behind ${f.unbound.length === 1 ? 'it' : 'them'}</b><div class="muted">Described, but no table is bound, so agents can read the rules and not the rows.</div><div class="row">${named.map(t => `<button class="small" onclick="ui.typeTab='data';go('entities',${jq(t.name)})">Bind ${esc(t.name)}</button>`).join('')}</div></div>` : '';
@@ -4376,9 +4386,44 @@ async function saySave(){
   setTimeout(() => { if (ui.saved && ui.saved.id === id && ui.saved.at === at) { ui.saved = null; const n = $('say-note-' + skey(id)); if (n) n.remove(); } }, 3000);
 }
 // a field, a link or the description as one row: the stamp in the margin, the name and kind, the sentence under it
+// ---------- format 5 on a definition's page: retired and extra (format 5 spec D6; format freeze 3b) ----------
+// describe puts `retired` first: "RETIRED on 3 Nov 2026. Use net_revenue.", the successor a link to its page, then "Why: …"
+function retiredHtml(r){
+  if (!r || typeof r !== 'object') return '';
+  const words = (r.words || []).filter(Boolean), first = words[0] || 'RETIRED.', use = String(r.use || '').trim(), tail = ` Use ${use}.`;
+  const lead = use && first.endsWith(tail) ? `${esc(first.slice(0, -tail.length))} Use <button type="button" class="lnk" onclick="goNamed(${jq(use)})">${esc(use)}</button>.` : esc(first);
+  return `<div class="banner retired" role="note"><b>${lead}</b>${words.slice(1).map(w => `<span>${esc(w)}</span>`).join('')}<span class="hint">Kept so old reports still read. Agents that ask about it are told this first.</span></div>`;
+}
+// the short tag beside a retired row: the list's own words ("retired, use net_revenue"), or describe's object said the same way
+const retiredWords = (r) => !r ? '' : typeof r === 'string' ? r : (String(r.use || '').trim() ? 'retired, use ' + String(r.use).trim() : 'retired');
+const retiredTag = (r) => r ? tag(retiredWords(r), 'plain', 'small') : '';
+// a name whose kind the page doesn't know (a retired definition's successor): describe says what it is, and it opens there
+async function goNamed(name){
+  const d = await describe(name), k = d && !d.error ? d.kind : '';
+  if (k === 'type') go('entities', d.name || name);
+  else if (k === 'metric') go('logic', d.name || name);
+  else if (k === 'action') go('actions', d.name || name);
+  else if (k === 'constraint') go('rules', d.id || name);
+  else if (k === 'field_set') go('fieldset', d.name || name);
+  else if (k === 'function' || k === 'relationship' || k === 'source') openHit(k, d.name || d.connection || name);
+  else if (String(name).includes('.')) openHit('field', name);
+  else note(`There is nothing called ${name} in this space.`, true);
+}
+// `extra:`: what a definition says that no check, verdict or grade reads, as key and value (an icon, an ERP table)
+const extraOf = (x) => x && typeof x === 'object' && !Array.isArray(x) && Object.keys(x).length ? x : null;
+const extraDl = (x) => `<dl class="xtra">${Object.entries(x).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(Array.isArray(v) ? v.join(', ') : String(v))}</dd>`).join('')}</dl>`;
+// "Extra · not read by any check" on a definition's page: its own, then each field's and link's (an entity), or nothing
+function extraHtml(d){
+  if (!d) return '';
+  const own = extraOf(d.extra);
+  const parts = [...(d.properties || []).filter(p => extraOf(p.extra)).map(p => ['field', p.name, p.extra]), ...(d.relationships || []).filter(r => extraOf(r.extra)).map(r => ['link', r.name, r.extra])];
+  if (!own && !parts.length) return '';
+  const body = (own ? extraDl(own) : '') + parts.map(([k, n, x]) => `<div class="hint lg-sub">On the ${k} <span class="mono">${esc(n)}</span></div>${extraDl(x)}`).join('');
+  return `<section class="hub-sec"><h3 class="hub-h"><span>Extra · not read by any check</span></h3>${body}<div class="hint">Written under <span class="mono">extra:</span> in the YAML. Lorefile keeps it and shows it; no check, verdict or grade reads it.</div></section>`;
+}
 function fieldRow(p, d){
   const id = 'f-' + p.name;
-  return `<div class="lg f-row" id="fr-${skey(p.name)}"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, p.description, { op: { op: 'set_property_description', type: d.name, property: p.name }, label: `the sentence for ${p.name}`, empty: `Not described yet. What does ${p.name} mean?` })}</div></div>`;
+  return `<div class="lg f-row${p.retired ? ' is-retired' : ''}" id="fr-${skey(p.name)}"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}${retiredTag(p.retired)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, p.description, { op: { op: 'set_property_description', type: d.name, property: p.name }, label: `the sentence for ${p.name}`, empty: `Not described yet. What does ${p.name} mean?` })}</div></div>`;
 }
 function inheritedRow(p){
   return `<div class="lg f-row from"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}<button type="button" class="lnk quiet" onclick="go('entities',${jq(p.from)})">Change on ${esc(p.from)} ›</button></div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : `<p class="say-ro none">Not described on ${esc(p.from)} yet.</p>`}</div></div>`;
@@ -4400,9 +4445,9 @@ async function setSections(d){
   }
   return h;
 }
-function linkLine(here, from, name, to, card, desc, editable, attr){
+function linkLine(here, from, name, to, card, desc, editable, attr, retired){
   const id = 'l-' + from + '.' + name, ent = (n) => n === here ? `<b>${esc(n)}</b>` : `<button type="button" class="lnk" onclick="go('entities',${jq(n)})">${esc(n)}</button>`;
-  return `<div class="lg l-row"${attr ? ' ' + attr : ''}><span class="lg-stamp">${stamp(desc ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line">${ent(from)} <span class="f-name">${esc(name)}</span> ${ent(to)}<span class="f-kind">${esc(card)}</span></div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, desc, { op: editable ? { op: 'set_relationship_description', type: from, relationship: name } : null, label: `the sentence for ${from} ${name} ${to}`, empty: 'No sentence yet. What does this link mean?' })}</div></div>`;
+  return `<div class="lg l-row${retired ? ' is-retired' : ''}"${attr ? ' ' + attr : ''}><span class="lg-stamp">${stamp(desc ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line">${ent(from)} <span class="f-name">${esc(name)}</span> ${ent(to)}<span class="f-kind">${esc(card)}</span>${retiredTag(retired)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, desc, { op: editable ? { op: 'set_relationship_description', type: from, relationship: name } : null, label: `the sentence for ${from} ${name} ${to}`, empty: 'No sentence yet. What does this link mean?' })}</div></div>`;
 }
 // Notes about one entity (the right panel; on a phone, the fold-out under the title)
 function entityNotes(d, ft, own, undesc){
@@ -4477,8 +4522,8 @@ async function thingsBody(d, own, inh){
       + (inh.length ? `<h4 class="lg-h">From ${esc(d.extends)} <span class="hint">· the parent's fields, read-only here</span></h4><div class="lg-rows">${inh.map(inheritedRow).join('')}</div>` : '');
   } else if (ui.typeTab === 'links') {
     const can = !ro();
-    const out = d.relationships.filter(r => !r.from).map(r => linkLine(d.name, d.name, r.name, r.to, r.cardinality, r.description, can)), inc = d.incoming.filter(r => !r.ends_at).map(r => linkLine(d.name, r.from, r.name, d.name, r.cardinality, r.description, can));
-    const fromL = d.relationships.filter(r => r.from).map(r => linkLine(d.name, r.from, r.name, r.to, r.cardinality, r.description, can)).concat(d.incoming.filter(r => r.ends_at).map(r => linkLine(d.name, r.from, r.name, r.ends_at, r.cardinality, r.description, can)));
+    const out = d.relationships.filter(r => !r.from).map(r => linkLine(d.name, d.name, r.name, r.to, r.cardinality, r.description, can, '', r.retired)), inc = d.incoming.filter(r => !r.ends_at).map(r => linkLine(d.name, r.from, r.name, d.name, r.cardinality, r.description, can));
+    const fromL = d.relationships.filter(r => r.from).map(r => linkLine(d.name, r.from, r.name, r.to, r.cardinality, r.description, can, '', r.retired)).concat(d.incoming.filter(r => r.ends_at).map(r => linkLine(d.name, r.from, r.name, r.ends_at, r.cardinality, r.description, can)));
     body = `<p class="hint lg-intro">How ${esc(d.name)} connects to other entities. Each link's sentence is what an agent reads when it follows it.</p>` + (out.concat(inc).length ? `<div class="lg-rows">${out.concat(inc).join('')}</div>` : (fromL.length ? '' : `<div class="empty-st"><p>No links yet. A link says how two entities meet, like <span class="serif">an Order is placed by one Customer</span>.</p></div>`))
       + (fromL.length ? `<h4 class="lg-h">From ${esc(d.extends)}</h4><div class="lg-rows">${fromL.join('')}</div>` : '')
       + (ro() ? '' : `<div class="lg-after"><button class="small" onclick="ui.lf.from=${jq(d.name)};ui.lfOpen=true;go('links')">${icon('plus', 'sm')} Add a link from ${esc(d.name)}</button></div>`);
@@ -4497,7 +4542,7 @@ async function renderThings(v){
   // the Index: one page of entities at a time from the server, by area and under their parents
   const EL = await lstOpen('ents', listUrl('entity', { q: LQ.ents }), 400);
   let list = `<button class="small add-btn" ${ro() ? 'disabled' : ''} onclick="newTypeForm()">${icon('plus', 'sm')} New entity</button>` + lstBox('ents', 'Filter entities', EL) + lstHead(EL);
-  const item = (t, i) => { const gap = (t.fields || 0) - (t.described || 0); const depth = t.depth || 0; return `<button class="item ${route.arg === t.name ? 'active' : ''}" ${route.arg === t.name ? 'aria-current="page"' : ''} ${lstAt(EL, i)} data-depth="${depth}" title="${t.extends ? esc('a kind of ' + t.extends) : ''}" onclick="go('entities',${jq(t.name)})"><span>${depth ? '↳ ' : ''}${esc(t.name)}</span>${gap ? `<span class="gap" title="${esc(plural(gap, 'field') + ' with no plain words')}">${gap}</span>` : ''}</button>`; };
+  const item = (t, i) => { const gap = (t.fields || 0) - (t.described || 0); const depth = t.depth || 0; return `<button class="item ${route.arg === t.name ? 'active' : ''}${t.retired ? ' is-retired' : ''}" ${route.arg === t.name ? 'aria-current="page"' : ''} ${lstAt(EL, i)} data-depth="${depth}" title="${esc([t.extends ? 'a kind of ' + t.extends : '', retiredWords(t.retired)].filter(Boolean).join(' · '))}" onclick="go('entities',${jq(t.name)})"><span>${depth ? '↳ ' : ''}${esc(t.name)}</span>${retiredTag(t.retired)}${gap ? `<span class="gap" title="${esc(plural(gap, 'field') + ' with no plain words')}">${gap}</span>` : ''}</button>`; };
   const by = {}; EL.rows.forEach((t, i) => (by[t.group] = by[t.group] || []).push([t, i]));
   if (EL.start === 0 && EL.rows.length === EL.total && !LQ.ents) {
     // the whole list is here: every area in its order, an empty one too
@@ -4524,7 +4569,7 @@ async function renderThings(v){
   const notes = entityNotes(d, ft, own, undesc);
   const phoneNotes = tier() === 'phone';
   const fold = phoneNotes ? `<section class="notes-fold"><button type="button" class="nf-head" aria-expanded="${!!ui.notesOpen}" onclick="ui.notesOpen=!ui.notesOpen;render()"><span class="nf-words"><span class="panel-name">About this entity</span><span class="nf-sum">${esc((d.domain || 'Other') + (d.owner ? ' · ' + owner(d.owner) : ''))}</span></span>${icon('panel', 'nf-ic')}</button>${ui.notesOpen ? `<div class="nf-body">${notes}</div>` : ''}</section>` : '';
-  const inner = phoneBack('Entities', "go('entities')") + roBanner() + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${head}</div></div>` + desc + fold + `<div class="tabs" id="ent-tabs" role="tablist" aria-label="${esc(d.name)}">${tabs}</div><div id="tab-panel" role="tabpanel">${body}</div>`;
+  const inner = phoneBack('Entities', "go('entities')") + roBanner() + retiredHtml(d.retired) + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${head}</div></div>` + desc + fold + `<div class="tabs" id="ent-tabs" role="tablist" aria-label="${esc(d.name)}">${tabs}</div><div id="tab-panel" role="tabpanel">${body}</div>`;
   v.innerHTML = L(main(inner, phoneNotes ? '' : `<div class="aside foldable notes">${asidePanel(notes)}</div>`, 'reading'));
   if (ui.typeTab === 'graph') mountEntityGraph(d.name);
   // arriving from the jump list on a field: bring it into view
@@ -4595,7 +4640,7 @@ async function renderLinks(v){
   const can = !ro();
   // the links one page at a time, under the entity each starts at
   let groups = '', g = null;
-  LL.rows.forEach((r, i) => { if (r.from !== g) { if (g !== null) groups += '</div>'; g = r.from; groups += `<h4 class="lg-h">${esc(g)}</h4><div class="lg-rows">`; } groups += linkLine('', r.from, r.name, r.to, r.cardinality, r.description, can, lstAt(LL, i)); });
+  LL.rows.forEach((r, i) => { if (r.from !== g) { if (g !== null) groups += '</div>'; g = r.from; groups += `<h4 class="lg-h">${esc(g)}</h4><div class="lg-rows">`; } groups += linkLine('', r.from, r.name, r.to, r.cardinality, r.description, can, lstAt(LL, i), r.retired); });
   if (g !== null) groups += '</div>';
   const desc = f.rels.length ? `${plural(f.rels.length, 'link')}. ${f.relsNoDesc.length ? `${plural(f.relsNoDesc.length, 'link')} ${f.relsNoDesc.length === 1 ? 'has' : 'have'} no sentence yet: click it to write one.` : 'Every link has a sentence.'}` : 'How entities meet: an Order is placed by one Customer.';
   const tools = (can ? `<button class="small" onclick="ui.lfOpen=true;render();setTimeout(()=>{const i=$('lf-name');if(i)i.focus()},50)">${icon('plus', 'sm')} New link</button>` : '') + lstBox('links', 'Filter links', LL, 'ph-find');
@@ -4671,12 +4716,12 @@ async function renderLogic(v){
     const formula = m.sql ? `<pre>${esc(m.sql)}</pre>` : (m.source ? `<span class="mono">${esc(formulaOf(m.source))}</span>` : (m.variants || []).map(x => `<span class="mono">when ${esc(x.when)}: ${esc(formulaOf(x.source))}</span>`).join('<br>'));
     const t = TR('metric', m.name), checkable = !ro() && t.grade === 'checked' && !t.changed_since;
     const details = det('m:' + m.name, (from ? drow('From', from) : '') + drow('Formula', formula || '<span class="hint">none written</span>') + (m.basis ? drow('Kind', `${esc(m.basis)}: ${esc(BASIS_WORDS[m.basis] || '')}`) : '') + (m.grain ? drow('Per', esc(m.grain)) : '') + drow('Name', `<span class="mono">${esc(m.name)}</span> · <span class="mono hint">${esc(m.file)}</span> ${yamlBtn(m.file, m.name, 'metric')}`) + (checkable ? `<div><button class="small" onclick="openCheck('metric',${jq(m.name)})">Check again…</button></div>` : ''));
-    return `<div class="lg m-row" id="mr-${skey(m.name)}" ${lstAt(ML, i)}><span class="lg-stamp">${stamp(t)}</span><div class="lg-line f-line"><button type="button" class="lnk title-s" onclick="go('logic',${jq(m.name)})">${esc(m.label || labelOf(m.name))}</button><span class="f-kind mono">${esc(m.name)}</span>${m.basis ? tag(m.basis) : ''}</div><div class="lg-say col"><p class="say-ro">${lead}</p>${more ? `<div class="say-ro">${more}</div>` : ''}${m.description ? `<div class="muted">${esc(m.description)}</div>` : ''}${m.caveats ? `<div class="small">Caveat: ${esc(m.caveats)}</div>` : ''}${gradeActs('metric', m.name) ? `<div class="gr-act">${gradeActs('metric', m.name)}</div>` : ''}${ownerLine(m)}${details}</div></div>`;
+    return `<div class="lg m-row${m.retired ? ' is-retired' : ''}" id="mr-${skey(m.name)}" ${lstAt(ML, i)}><span class="lg-stamp">${stamp(t)}</span><div class="lg-line f-line"><button type="button" class="lnk title-s" onclick="go('logic',${jq(m.name)})">${esc(m.label || labelOf(m.name))}</button><span class="f-kind mono">${esc(m.name)}</span>${m.basis ? tag(m.basis) : ''}${retiredTag(m.retired)}</div><div class="lg-say col"><p class="say-ro">${lead}</p>${more ? `<div class="say-ro">${more}</div>` : ''}${m.description ? `<div class="muted">${esc(m.description)}</div>` : ''}${m.caveats ? `<div class="small">Caveat: ${esc(m.caveats)}</div>` : ''}${gradeActs('metric', m.name) ? `<div class="gr-act">${gradeActs('metric', m.name)}</div>` : ''}${ownerLine(m)}${details}</div></div>`;
   }).join('');
   const fcards = FL.rows.map((fn, i) => {
     const takes = `Takes ${esc(ioText(fn.inputs))}, gives ${esc(ioText(fn.outputs))}`;
     const details = det('f:' + fn.name, drow('In', `<span class="mono">${esc(ioText(fn.inputs))}</span>`) + drow('Out', `<span class="mono">${esc(ioText(fn.outputs))}</span>`) + drow('Runs', esc(runsText(fn.runs))) + ((fn.may_be_called_by||[]).length ? drow('Called by', esc(fn.may_be_called_by.join(', '))) : '') + drow('Name', `<span class="mono">${esc(fn.name)}</span> · <span class="mono hint">${esc(fn.file)}</span> ${yamlBtn(fn.file, fn.name, 'function')}`));
-    return `<div class="lg m-row" ${lstAt(FL, i)}><span class="lg-stamp">${tag((fn.runs||{}).kind ? 'runs: ' + fn.runs.kind : 'runs where?', fn.runs ? 'plain' : 'warn', 'caps')}</span><div class="lg-line f-line"><span class="title-s">${esc(labelOf(fn.name))}</span><span class="f-kind mono">${esc(fn.name)}</span></div><div class="lg-say col">${fn.description ? `<p class="say-ro">${esc(fn.description)}</p>` : '<p class="say-ro none">No description yet.</p>'}<div class="muted">${takes}</div><div class="hint">Runs: ${esc(runsText(fn.runs))}</div>${fn.caveats ? `<div class="small">Caveat: ${esc(fn.caveats)}</div>` : ''}<div class="gline">${ownerPicker('function', fn.name, fn.owner || '')}${fn.owner ? '' : '<span class="hint">Nobody owns it yet.</span>'}</div>${details}</div></div>`;
+    return `<div class="lg m-row${fn.retired ? ' is-retired' : ''}" ${lstAt(FL, i)}><span class="lg-stamp">${tag((fn.runs||{}).kind ? 'runs: ' + fn.runs.kind : 'runs where?', fn.runs ? 'plain' : 'warn', 'caps')}</span><div class="lg-line f-line"><span class="title-s">${esc(labelOf(fn.name))}</span><span class="f-kind mono">${esc(fn.name)}</span>${retiredTag(fn.retired)}</div><div class="lg-say col">${fn.description ? `<p class="say-ro">${esc(fn.description)}</p>` : '<p class="say-ro none">No description yet.</p>'}<div class="muted">${takes}</div><div class="hint">Runs: ${esc(runsText(fn.runs))}</div>${fn.caveats ? `<div class="small">Caveat: ${esc(fn.caveats)}</div>` : ''}<div class="gline">${ownerPicker('function', fn.name, fn.owner || '')}${fn.owner ? '' : '<span class="hint">Nobody owns it yet.</span>'}</div>${details}</div></div>`;
   }).join('');
   const emptyM = f.metrics.length ? '' : `<div class="card need"><b>No metrics yet</b><div class="muted">Start with <span class="mono">success</span>: the one number this business is run on, and where it comes from. The first time an agent does the reporting it can save this for you with <span class="mono">propose_patch</span>; you accept it under Agents.</div></div>`;
   const emptyF = f.fns.length ? '' : `<div class="card need"><b>No functions yet</b><div class="muted">A function is a contract plus a pointer: inputs, outputs, and the MCP tool or endpoint that does the work. Forecasting, cancelling an order, moving a budget. Agents read it to know what to call.</div></div>`;
@@ -4722,9 +4767,10 @@ async function renderMetric(v, name){
     <div class="details">${drow('Counts', countsLine)}${drow('Area', areaLine)}${drow('Basis', bases.length ? bases.map(b => `${esc(b)}: ${esc(BASIS_WORDS[b] || '')}`).join('<br>') : '<span class="hint">not said</span>')}${drow('Per', m.grain ? esc(m.grain) : '<span class="hint">not said</span>')}${d.kinds_note ? drow('Kinds', esc(d.kinds_note)) : ''}</div>
     <h4 class="lg-h">How it is counted</h4>
     <div class="details">${from ? drow('From', from) : ''}${drow('Formula', formula || '<span class="hint">none written</span>')}${drow('Name', `<span class="mono">${esc(m.name)}</span> · <span class="mono hint">${esc(m.file)}</span>`)}${checkable ? `<div><button class="small" onclick="openCheck('metric',${jq(m.name)})">Check again…</button></div>` : ''}</div>
+    ${extraHtml(d)}
     <div class="hint">Agents read the same with <span class="mono">describe("${esc(m.name)}")</span>; the Logic list narrows like <span class="mono">${esc(mcpList('metric', { basis: bases[0] || '', area: areas[0] || '' }))}</span>.</div>
   </div>`;
-  v.innerHTML = main(roBanner() + head + nameBar() + body, '', 'reading');
+  v.innerHTML = main(roBanner() + retiredHtml(d.retired) + head + nameBar() + body, '', 'reading');
 }
 
 // --- words (screen-gaps batch 5, Logic #1): every also-called word, the entity it means, its description and grade,
@@ -4750,7 +4796,7 @@ async function renderWords(v){
     const means = g.entity ? `<button type="button" class="lnk" onclick="go('entities',${jq(g.entity)})">${esc(g.entity)}</button>` : `<span class="warnc">${esc(g.means)}: no entity is called that</span>`;
     // a word with two meanings is one row per meaning, each flagged as W117 says it (0.3.0 review, O4)
     const two = g.two_meanings ? `<span class="warnc w-two" role="note">${icon('warn', 'sm')} Two meanings: “${esc(g.term)}” also means ${(g.also_means || []).map(m => esc(m)).join(', ')}, so agents pick one at random (W117)</span>` : '';
-    return `<div class="lg w-row" ${lstAt(L, i)}><span class="lg-stamp">${stamp(t)}</span><div class="lg-line w-line"><span class="title-s serif">“${esc(g.term)}”</span><span class="hint">means</span>${means}${g.area ? `<span class="hint">· ${esc(g.area)}</span>` : ''}${two}</div><div class="lg-say col">${g.description ? `<p class="say-ro">${esc(g.description)}</p>` : '<p class="say-ro none">No description yet.</p>'}${acts ? `<div class="gr-act">${acts}</div>` : ''}</div></div>`;
+    return `<div class="lg w-row${g.retired ? ' is-retired' : ''}" ${lstAt(L, i)}><span class="lg-stamp">${stamp(t)}</span><div class="lg-line w-line"><span class="title-s serif">“${esc(g.term)}”</span><span class="hint">means</span>${means}${g.area ? `<span class="hint">· ${esc(g.area)}</span>` : ''}${retiredTag(g.retired)}${two}</div><div class="lg-say col">${g.description ? `<p class="say-ro">${esc(g.description)}</p>` : '<p class="say-ro none">No description yet.</p>'}${acts ? `<div class="gr-act">${acts}</div>` : ''}</div></div>`;
   }).join('');
   const empty = !f.words ? `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under People also say, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>` : (L.failed ? '' : '<div class="hint">No words match.</div>');
   v.innerHTML = main(roBanner() + head + nameBar() + hintLine(['word', 'entity']) + (f.words ? gradeMeaning() : '') + filters + lstBox('words', 'Find a word', L, 'idx-q') + count + lstHead(L) + (rows ? stampedRows(L.rows.map(g => TR('term', g.term)), rows, 'word') : empty) + lstFoot(L), '', 'reading');
@@ -4767,7 +4813,7 @@ async function renderFieldSet(v){
   const fields = (d.properties || []).map(p => `<div class="lg f-row"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}</div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : '<p class="say-ro none">Not described yet.</p>'}</div></div>`).join('');
   const users = d.included_by || [];
   const head = pageHead({ eyebrow: `<span class="caps">Field set</span> · <span class="mono">${esc(d.file || '')}</span>`, title: esc(d.name), desc: esc(d.description || 'Shared fields, written once.'), tools: d.file ? yamlBtn(d.file, d.name, 'file', 'Edit YAML', 'View YAML') : '' });
-  v.innerHTML = main(head + `<div class="hint">${esc(d.how || '')} Agents read it with <span class="mono">describe("${esc(d.name)}")</span>.</div><h4 class="lg-h">Its fields · ${(d.properties || []).length}</h4><div class="lg-rows">${fields}</div><h4 class="lg-h">Included by ${esc(plural(users.length, 'entity', 'entities'))}</h4><div class="chiplist">${users.slice(0, 300).map(u => `<button type="button" class="lnk" onclick="go('entities',${jq(u)})">${esc(u)}</button>`).join('')}${users.length > 300 ? `<span class="hint">+${users.length - 300} more</span>` : ''}</div>`, '', 'reading');
+  v.innerHTML = main(head + `<div class="hint">${esc(d.how || '')} Agents read it with <span class="mono">describe("${esc(d.name)}")</span>.</div><h4 class="lg-h">Its fields · ${(d.properties || []).length}</h4><div class="lg-rows">${fields}</div><h4 class="lg-h">Included by ${esc(plural(users.length, 'entity', 'entities'))}</h4><div class="chiplist">${users.slice(0, 300).map(u => `<button type="button" class="lnk" onclick="go('entities',${jq(u)})">${esc(u)}</button>`).join('')}${users.length > 300 ? `<span class="hint">+${users.length - 300} more</span>` : ''}</div>` + extraHtml(d), '', 'reading');
 }
 
 // --- how to use it ---
@@ -4906,6 +4952,25 @@ function connectorRecipes(){
     + `<div class="hint">A window opens on this server asking to allow it: press Allow in a browser signed in to Lorefile (sign in on this page first if it isn't). ${O.single ? '' : `For one space only, use <code>${esc(connectorUrl(true))}</code>. `}A tunnel that changes its address on every start means adding the connector again; a fixed name saves that.</div>`;
 }
 
+// --- Settings › Previews (format freeze 3a): features being tried out, each turned on or off by a person and saved as a
+// change to ontology.yaml (the set_preview op). Lorefile never turns one on by itself; an agent can only propose it.
+async function previewsCard(){
+  let P = null; try { P = await api(B + '/api/previews'); } catch (e) { P = null; }
+  const head = `<b>Previews</b><div class="muted">Previews are features being tried out. They may change or be withdrawn before Lorefile 2.0. Copies of Lorefile that don't have a preview will not read this space while it is on.</div>`;
+  if (!P || P.error) return `<div class="card">${head}<div class="hint">Couldn't read the previews: ${esc((P && P.error) || 'the server did not answer')}</div></div>`;
+  const list = P.previews || [];
+  if (!list.length) return `<div class="card">${head}<div class="hint">Lorefile ${esc(P.version || O.version || '')} has no previews, so there is nothing to turn on. When a later version brings one, it is listed here with an On/Off switch.</div></div>`;
+  const why = shipped() ? 'a shipped example stays as it ships' : ro() ? 'start the server with --allow-edit to change one' : older() ? 'move the space to the newer format first, on Needs you' : '';
+  const rows = list.map(p => {
+    const used = p.used || [], label = p.on ? 'On' : 'Off';
+    const sw = `<button type="button" role="switch" aria-checked="${p.on ? 'true' : 'false'}" aria-label="${esc(p.preview)}" class="chip pick${p.on ? ' on' : ''}" data-needs-name data-label="${label}" ${why ? 'data-off' : ''} ${why || !nameReady() ? 'disabled' : ''} onclick="setPreview(${jq(p.name)},${p.on ? 'false' : 'true'})">${label}</button>`;
+    const where = used.slice(0, 3).map(u => `<div class="hint">${ticks(u)}</div>`).join('') + (used.length > 3 ? `<div class="hint">and ${grouped(used.length - 3)} more</div>` : '');
+    return `<div class="pv"><div class="pv-row"><span class="mono strong">${esc(p.preview)}</span><span class="hint">since ${esc(p.since)}</span>${sw}<span class="hint">${used.length ? 'used in ' + plural(used.length, 'place') : 'nothing uses it yet'}</span></div><div class="muted">${esc(p.about)}</div>${where}</div>`;
+  }).join('');
+  return `<div class="card">${head}${rows}<div class="hint">Turning one on is saved as a change to ontology.yaml.${why ? ' ' + esc(cap(why)) + '.' : ''}</div>${why ? '' : `<button type="button" class="lnk quiet self-start" data-name-hint ${nameReady() ? 'hidden' : ''} onclick="focusName()">Add your name to change one</button>`}</div>`;
+}
+async function setPreview(name, on){ if (!decideName()) return; await patch({ op: 'set_preview', name, on }); }
+
 // --- settings ---
 function saveMe(){ const v = $('me-name').value.trim(); if (!v) { note('Type your name: every change you make here records it.', true); return; } if (!nameOk(v)) { note('That name cannot be used. ' + NAME_RULE, true); return; } const changed = v !== ME(); setMe(v); renderMe(); note(`Saved: every change you make here says ${v}`); if (changed) loadSummary().then(() => render()); }
 async function renderSettings(v){
@@ -4913,6 +4978,7 @@ async function renderSettings(v){
   const g = await api(B + '/api/git');
   if (g.own) { try { const br = await api(B + '/api/git/branches'); if (br && br.on) g.branches = br.counts; } catch (e) {} }
   await loadOAuth();
+  const previews = await previewsCard();
   const vc = historyCard(g);
   const row = (k, val) => `<tr><th class="w-short">${k}</th><td>${val}</td></tr>`;
   const editRow = O.editable ? 'on' + (historyUnknown(O.history) ? ', history unknown right now' : O.commit_edits ? ', each change is saved to history' : (nested() ? ', changes stay uncommitted until you commit above' : ', history is off')) : 'off · start with <code>--allow-edit</code>';
@@ -4920,7 +4986,7 @@ async function renderSettings(v){
   const me = `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login can type any name. Per-person logins come with the hosted service.</div></div>`;
   const words = `<div class="card"><b>Words Lorefile uses</b><table>${Object.values(HINTS).map(([w, h]) => `<tr><td class="strong nowrap">${esc(w)}</td><td>${esc(h)}</td></tr>`).join('')}</table><div class="hint">The sidebar, the review screen, the YAML keys and what agents say use these same words.</div></div>`;
   const who = `<div class="card"><b>Who writes the YAML</b><div>Agents and the builders on these pages, not people. An agent saves what it settles with <span class="mono">propose_patch</span>; the page turns a form into a file; the compiler checks both before anything is written. The YAML editor stays for the rare hand fix, and Files lets you read what the agent reads.</div></div>`;
-  v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Settings', desc: `Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + words + server + connectionsCard() + who);
+  v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Settings', desc: `Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + words + server + previews + connectionsCard() + who);
 }
 const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || word + 's')}`;
 // a count where none reads as words: "no links", "1 link", "3 links"
@@ -5111,8 +5177,10 @@ async function renderRules(v){
   const why = `<div class="lg no-line"><span class="lg-stamp">${stamp(TR('guardrail', c.id))}</span><div class="lg-say">${c.rationale ? `<p class="say-ro">${esc(c.rationale)}</p>` : `<p class="say-ro none">No reason written down yet. Why does this guardrail exist?</p>`}${gradeActs('guardrail', c.id) ? `<div class="gr-act mt-1">${gradeActs('guardrail', c.id)}</div>` : ''}</div></div>`;
   // the actions whose check runs it, or none; those that skip it, with their reason
   const by = c.checked_by ? c : await describe(c.id);
+  // its `extra:` is on describe's answer (format 5), not on the list's row
+  const dx = by === c ? await describe(c.id) : by;
   const facts2 = `<dl class="notes-dl rule-dl"><dt>Signs off</dt><dd>${ownerPicker('guardrail', c.id, c.owner || '')}${c.owner ? '' : '<span class="warnc small">Nobody signs off on it yet.</span>'}</dd><dt>Checked</dt><dd>${esc(cap(c.when || whenOf(c)))}</dd><dt>Checked by</dt><dd>${checkedByHtml(by.checked_by || [])}</dd><dt>How it is written</dt><dd><code class="block">${esc(c.rule)}</code></dd>${c.rationale ? '' : ''}</dl>` + decidedHtml(by.decided || c.decided);
-  v.innerHTML = listCol(list, at, 'Guardrails') + main(back + roBanner() + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${head}</div></div>` + why + facts2 + nameBar(), '', 'reading');
+  v.innerHTML = listCol(list, at, 'Guardrails') + main(back + roBanner() + `<div class="lg no-line lg-head"><span class="lg-stamp"></span><div class="lg-say">${head}</div></div>` + why + facts2 + extraHtml(dx) + nameBar(), '', 'reading');
 }
 // the server's words mark names with backticks (for agents); the page sets them in mono
 const ticks = (s) => esc(s).replace(/`([^`]+)`/g, '<span class="tk">$1</span>');
@@ -5186,7 +5254,7 @@ async function renderActions(v){
   const acts = AL.rows, first = (AL.start === 0 && acts[0]) || (SAMPLE('actions') || O.actions || [])[0]; const name = route.arg || (first && first.action);
   // narrowed to what one person or team approves (People #3), as MCP list(kind="action", approver=…)
   const appr = ui.actApprover ? `<div class="row"><span class="chip">Approved by ${esc(ui.actApprover)} · ${esc(plural(AL.total, 'action'))}</span><button type="button" class="lnk quiet small" onclick="ui.actApprover='';render()" aria-label="Show every action">Show all</button></div>` : '';
-  const list = `<button class="small add-btn" ${ro()?'disabled':''} onclick="startNew('action')">${icon('plus', 'sm')} New action</button>${lstBox('acts', 'Filter actions', AL)}${appr}<h4>What agents may do</h4>` + lstHead(AL) + acts.map((a, i) => `<button class="item ${name===a.action?'active':''}" ${name===a.action?'aria-current="page"':''} ${lstAt(AL, i)} onclick="go('actions',${jq(a.action)})"><span>${esc(human(a.action))}</span></button>`).join('') + (acts.length || !LQ.acts ? '' : '<div class="hint idx-foot">No actions match.</div>') + lstFoot(AL);
+  const list = `<button class="small add-btn" ${ro()?'disabled':''} onclick="startNew('action')">${icon('plus', 'sm')} New action</button>${lstBox('acts', 'Filter actions', AL)}${appr}<h4>What agents may do</h4>` + lstHead(AL) + acts.map((a, i) => `<button class="item ${name===a.action?'active':''}${a.retired ? ' is-retired' : ''}" ${name===a.action?'aria-current="page"':''} ${lstAt(AL, i)} ${a.retired ? `title="${esc(retiredWords(a.retired))}"` : ''} onclick="go('actions',${jq(a.action)})"><span>${esc(human(a.action))}</span>${retiredTag(a.retired)}</button>`).join('') + (acts.length || !LQ.acts ? '' : '<div class="hint idx-foot">No actions match.</div>') + lstFoot(AL);
   if (!name) { v.innerHTML = listCol(list, '', 'Actions') + main(stepHead(7, 'Actions', 'What agents may do, and what is checked first.') + `<div class="empty-st"><p>No actions yet. An action is something an agent may do, like <span class="serif">refund an order</span>, with the guardrails checked first.</p></div>`, '', 'reading'); return; }
   const d = await describe(name);
   if (ui.editor && ui.editor.file === d.file) { v.innerHTML = listCol(list, '', 'Actions') + main(editorHtml()); wireEditor(); return; }
@@ -5207,7 +5275,7 @@ async function renderActions(v){
   const doneBy = (d.does || []).map(x => `<div><span class="mono">${esc(x.function)}</span>${x.when ? ` <span class="hint">when <span class="mono">${esc(x.when)}</span></span>` : ''}${x.contract && x.contract.how ? ` <span class="hint">· ${esc(x.contract.how)}</span>` : ''}</div>`).join('');
   const facts2 = `<dl class="notes-dl rule-dl"><dt>Sign-off</dt><dd>${esc(d.requires_approval_from || 'nobody named')}</dd>${doneBy ? `<dt>Done by</dt><dd>${doneBy}</dd>` : ''}<dt>Then</dt><dd>${esc(d.side_effects || 'nothing written down')}</dd>${effects ? `<dt>Links it changes</dt><dd>${effects}</dd>` : ''}</dl>`;
   const tryCard = `<div class="card try-card"><b class="title-s">Try it, exactly as an agent would</b><div class="hint">Nothing runs: Lorefile checks the guardrails against the row you pick or type and says what would happen, as validate does for an agent.</div><div class="stack-form wide">${form || '<div class="hint">It takes no inputs.</div>'}<div class="row"><button class="primary" onclick="runTry(${jq(name)})">Run the checks</button></div></div>${result}</div>`;
-  v.innerHTML = listCol(list, '', 'Actions') + main(phoneBack('Actions', "go('actions')") + roBanner() + head + (d.description ? `<p class="say-ro">${esc(d.description)}</p>` : '') + `<h4 class="lg-h">Checks before it happens</h4>` + (checks || '<div class="hint">None: nothing is on what it takes, and it lists nothing in checks.</div>') + facts2 + tryCard, '', 'reading');
+  v.innerHTML = listCol(list, '', 'Actions') + main(phoneBack('Actions', "go('actions')") + roBanner() + retiredHtml(d.retired) + head + (d.description ? `<p class="say-ro">${esc(d.description)}</p>` : '') + `<h4 class="lg-h">Checks before it happens</h4>` + (checks || '<div class="hint">None: nothing is on what it takes, and it lists nothing in checks.</div>') + facts2 + extraHtml(d) + tryCard, '', 'reading');
 }
 // every guardrail an action's check runs: from its inputs (their entities, parents and links), when a row is of a
 // kind, listed in checks; then what it skips, with the reason, and the rules on its inputs' links it leaves out
@@ -5377,6 +5445,7 @@ async function hubBody(d, own, inh){
   h += sec('Words people use', WL.total || 0, wrows.length ? stampedRows((WL.rows || []).map(g => TR('term', g.term)), wrows.join(''), 'word') : none(`No other word for ${aAn(name)} yet. When people say one thing and mean this, write it down.`), `<button type="button" class="lnk" onclick="ui.wf={area:'',grade:'',about:${jq(name)},sort:''};delete LISTS.words;go('words')">Words</button>`);
   // the proposals waiting that touch it (describe's `waiting`, as MCP gives it)
   if ((d.waiting || []).length) h += sec('Waiting for review', d.waiting.length, d.waiting.map(x => `<div class="nt-look"><span>${esc(x.words)}${Array.isArray(x.what) && x.what.length ? `: <span class="mono">${esc(x.what.slice(0, 4).join(', '))}${x.what.length > 4 ? ', …' : ''}</span>` : ''}</span><button class="small" onclick="go('review',${jq(x.id)})">Review</button></div>`).join(''));
+  h += extraHtml(d);
   h += `<div class="hint mt-1">Agents read the same with <span class="mono">describe("${esc(name)}")</span> (its fields, links and rules, the actions that take it, the metrics that count it) and <span class="mono">list(kind="word", about="${esc(name)}")</span> for its words; what waits for review is the page's own.</div>`;
   return h;
 }
@@ -5386,29 +5455,34 @@ async function hubBody(d, own, inh){
 async function loadNeeds(){
   if (!O || O.error) { NEEDS = null; renderNeedsPill(); return; }
   const f = facts(), diag = (c) => (O.diagnostics || []).filter(d => d.code === c).length;
-  const g = { proposals: f.pending || 0, metrics: f.metricsNoOwner.length, rules: f.noOwner.length, two: diag('W117'), nocol: diag('W133'), inUse: 0, unreached: 0 };
+  // move: a space in an older format, which nothing saves to until a person moves it (format 5 spec, E8);
+  // seen: W156, checks that answer differently since a person last said they had read the changes (format freeze 2b)
+  const g = { move: older() ? 1 : 0, seen: 0, proposals: f.pending || 0, metrics: f.metricsNoOwner.length, rules: f.noOwner.length, two: diag('W117'), nocol: diag('W133'), inUse: 0, unreached: 0 };
   const items = (O.trust && O.trust.items) || null;
-  const [iu, un] = await Promise.all([
+  const [iu, un, sn] = await Promise.all([
     !PAGED() && items ? Promise.resolve({ total: items.filter(x => x.grade === 'proposed' || x.changed_since).length }) : api(listUrl('graded', { review: 1, limit: 1 })).catch(() => ({})),
     f.rules.length ? api(listUrl('guardrail', { coverage: 'unreached', limit: 1 })).catch(() => ({})) : Promise.resolve({}),
+    PAGED() ? api(listUrl('diagnostic', { code: 'W156', limit: 1 })).catch(() => ({})) : Promise.resolve({ total: diag('W156') }),
   ]);
-  g.inUse = (iu && iu.total) || 0; g.unreached = (un && un.total) || 0;
-  g.total = g.proposals + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol;
+  g.inUse = (iu && iu.total) || 0; g.unreached = (un && un.total) || 0; g.seen = (sn && sn.total) || 0;
+  g.total = g.move + g.seen + g.proposals + g.inUse + g.metrics + g.rules + g.unreached + g.two + g.nocol;
   NEEDS = g; renderNeedsPill(); if (route.screen !== 'needs') renderNav();
 }
 function renderNeedsPill(){
   const b = $('h-needs'); if (!b) return; const n = NEEDS && NEEDS.total;
   b.hidden = !n;
-  if (n) { b.innerHTML = `<span class="long">Needs you</span>${tag(grouped(n), 'warn')}`; b.title = 'What waits for a person: proposals, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds'; b.setAttribute('aria-label', `Needs you: ${n} to look at`); }
+  if (n) { b.innerHTML = `<span class="long">Needs you</span>${tag(grouped(n), 'warn')}`; b.title = 'What waits for a person: moving the space to the format this Lorefile writes, checks that answer differently since you last looked, proposals, what is in use and not reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks, words with two meanings, fields no column feeds'; b.setAttribute('aria-label', `Needs you: ${n} to look at`); }
 }
 async function renderNeeds(v){
   v.innerHTML = main(loadingHtml('Counting what waits…'), '', 'reading');
   await loadNeeds(); if (route.screen !== 'needs') return;
+  renderNav();
   const g = NEEDS || { total: 0 }, f = facts();
   const sec = (title, n, body, more) => n ? `<section class="hub-sec"><h3 class="hub-h"><span>${esc(title)} · ${grouped(n)}</span>${more || ''}</h3>${body}</section>` : '';
   const link = (screen, arg, label) => `<button type="button" class="lnk" onclick="go(${jq(screen)}${arg ? ',' + jq(arg) : ''})">${esc(label)}</button>`;
   const pending = ((PR && PR.proposals) || []).filter(p => p.status === 'pending');
-  let h = sec('Proposals waiting', g.proposals, pending.slice(0, 10).map(p => `<div class="nt-look"><span>${esc(cap(p.summary || p.file))} <span class="hint">· ${esc(senderOf(p.via))} · ${esc(localWhen(p.created_at))}</span></span><button class="small" onclick="go('review',${jq(p.id)})">Review</button></div>`).join('') + (pending.length > 10 ? `<div class="hint">${grouped(pending.length - 10)} more on Agents.</div>` : ''), link('agents', '', 'Agents'));
+  let h = (g.move ? await migrateSec() : '') + (g.seen ? await seenSec(g.seen) : '');
+  h += sec('Proposals waiting', g.proposals, pending.slice(0, 10).map(p => `<div class="nt-look"><span>${esc(cap(p.summary || p.file))} <span class="hint">· ${esc(senderOf(p.via))} · ${esc(localWhen(p.created_at))}</span></span><button class="small" onclick="go('review',${jq(p.id)})">Review</button></div>`).join('') + (pending.length > 10 ? `<div class="hint">${grouped(pending.length - 10)} more on Agents.</div>` : ''), link('agents', '', 'Agents'));
   if (g.inUse) {
     let iu = await inUseHtml();
     if (iu === null) { let rows = []; if (PAGED()) { try { rows = ((await api(listUrl('graded', { review: 1, limit: 10 }))).rows) || []; } catch (e) { rows = []; } } else rows = ((O.trust && O.trust.items) || []).filter(x => x.grade === 'proposed' || x.changed_since).slice(0, 10); iu = rows.map(iuRow).join('') + (g.inUse > rows.length ? `<div class="hint">${grouped(g.inUse - rows.length)} more on Agents.</div>` : ''); }
@@ -5422,9 +5496,72 @@ async function renderNeeds(v){
   const typeRow = (d) => { const m = /^type `([^`]+)`: ?/.exec(d.message || ''); return `<div class="nt-look"><span>${m ? `<button type="button" class="lnk" onclick="ui.typeTab='data';go('entities',${jq(m[1])})">${esc(m[1])}</button>: ${esc(d.message.slice(m[0].length))}` : esc(d.message)}</span></div>`; };
   h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(wordRow).join(''), link('words', '', 'Words'));
   h += sec('Rules that never see a value: a field no column feeds', g.nocol, (O.diagnostics || []).filter(d => d.code === 'W133').slice(0, 10).map(typeRow).join('') + (g.nocol > 10 ? `<div class="hint">${grouped(g.nocol - 10)} more under Every warning.</div>` : ''), link('diagnostics', '', 'Every warning'));
-  const body = h || `<div class="card"><b>Nothing waits for you</b><div class="hint">Proposals, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.</div></div>`;
+  const body = h || `<div class="card"><b>Nothing waits for you</b><div class="hint">A move to a newer format, checks that answer differently since you last looked, proposals, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.</div></div>`;
   v.innerHTML = main(pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Needs you', desc: 'Everything that waits for a person, in one list. Each row opens the thing it is about.' }) + (g.total ? nameBar() : '') + body, '', 'reading');
 }
+
+// --- Needs you › Move to format 5 (format 5 spec, E8): the dry run's counts from GET /api/migrate, every change on
+// request, and the move itself (POST /api/migrate) as one change by the person who pressed it. Agents never move a space.
+let MIG = null;
+async function migrateSec(){
+  let m = null; try { m = await api(B + '/api/migrate'); } catch (e) { m = null; }
+  if (!m || m.error) return `<section class="hub-sec"><h3 class="hub-h"><span>Move to format ${esc(O.format || 5)}</span></h3><div class="failed">Couldn't work out the move: ${esc((m && m.error) || 'the server did not answer')} <button class="small" onclick="render()">Try again</button></div></section>`;
+  if (!m.older) return '';
+  // what the person ticked stays while the card is worked out again; every change is read again when asked
+  MIG = Object.assign(m, { leave: !!(MIG && MIG.leave), open: false, allWords: null, busy: false });
+  return `<section class="hub-sec" id="mig-sec">${migrateCard()}</section>`;
+}
+function migrateCard(){
+  const m = MIG; if (!m) return '';
+  const wants = m.wants_you || [], bad = (m.new_errors || []).length, waiting = m.waiting || 0, them = waiting === 1 ? 'it' : 'them';
+  const counts = [`${plural(m.files, 'file')} would change`, bad ? 'the result would not compile' : `${plural(m.errors_after, 'error')} after`, wants.length ? `${plural(wants.length, 'line')} ${wants.length === 1 ? 'wants' : 'want'} you after` : 'nothing wants you after'].join(' · ');
+  let h = `<h3 class="hub-h"><span>Move to format ${esc(m.to)}</span></h3><div class="card need">`;
+  h += `<b>This space is format ${esc(m.from)}. Lorefile ${esc(O.version || '')} reads it and will not save to it.</b><div>${esc(counts)}</div>`;
+  if (wants.length) h += `<div class="hint">To look at after the move:</div>` + wants.slice(0, 5).map(w => `<div class="hint mono">${esc(w)}</div>`).join('') + (wants.length > 5 ? `<div class="hint">and ${grouped(wants.length - 5)} more under See every change.</div>` : '');
+  if (bad) h += `<div class="d error">✗ The moved space would not compile, so it can't be moved yet:</div>` + m.new_errors.map(e => `<div class="d error">${esc(e)}</div>`).join('');
+  if (waiting) h += `<div>${plural(waiting, 'proposal')} ${waiting === 1 ? 'is' : 'are'} waiting, written in format ${esc(m.from)}'s spelling. <button type="button" class="lnk" onclick="go('agents')">Review ${them} on Agents</button></div><label class="row" for="mig-leave"><input type="checkbox" id="mig-leave" ${m.leave ? 'checked' : ''} onchange="MIG.leave=this.checked;migrateRedraw('mig-leave')"> Set ${them} aside and move anyway: ${waiting === 1 ? 'it then reads' : 'each then reads'} “written for format ${esc(m.from)}; propose it again”.</label>`;
+  const keep = O.history === 'on' ? `It is saved to history as one change, “Migrate to format ${esc(m.to)}”, which History can undo.` : nested() ? 'The repository around this space keeps its history: the move is written and left for you to commit.' : 'This space has no history: the files the move changes are copied to .lorefile/migrate-backup/ first.';
+  h += `<div class="hint">${keep} Lorefile 0.x will not read it afterwards.</div>`;
+  const why = !m.editable ? (m.refused || 'edit mode is off') : bad ? 'fix the errors above first' : waiting && !m.leave ? `tick the box, or accept or set aside the waiting ${waiting === 1 ? 'proposal' : 'proposals'} first` : '';
+  h += `<div class="row"><button type="button" class="small" id="mig-see" aria-expanded="${!!m.open}" aria-controls="mig-pre" onclick="migrateSee()">${m.open ? 'Hide the changes' : 'See every change'}</button><span class="push"></span>${m.busy ? `<button type="button" class="primary" disabled>Moving…</button>` : nameBtn(`Move to format ${m.to}`, 'Add your name to move it', 'migrateGo()', 'primary', !!why)}${why && !m.busy ? `<span class="hint">${esc(cap(why))}</span>` : ''}</div>`;
+  if (m.open) h += `<pre id="mig-pre" class="mig-pre">${esc(m.allWords || 'Reading every change…')}</pre><div class="hint">The same report <span class="mono">lorefile migrate --dry-run --all</span> prints. Nothing has been written.</div>`;
+  return h + '</div>';
+}
+function migrateRedraw(focus){ const el = $('mig-sec'); if (!el) return; el.innerHTML = migrateCard(); const f = focus && $(focus); if (f) f.focus(); }
+async function migrateSee(){
+  if (!MIG) return;
+  MIG.open = !MIG.open; migrateRedraw('mig-see');
+  if (!MIG.open || MIG.allWords) return;
+  let r = null; try { r = await api(B + '/api/migrate?all=1'); } catch (e) { r = null; }
+  if (!MIG) return;
+  MIG.allWords = r && !r.error ? r.words : `Couldn't read the changes: ${(r && r.error) || 'the server did not answer'}`;
+  if (MIG.open) migrateRedraw();
+}
+async function migrateGo(){
+  if (!MIG || MIG.busy || !decideName()) return;
+  MIG.busy = true; migrateRedraw();
+  const r = await post(B + '/api/migrate', { leave_waiting: !!MIG.leave });
+  if (MIG) MIG.busy = false;
+  if (r && r.nothing) { note(r.summary); await loadSummary(); render(); return; }
+  if (r && r.written) { MIG = null; await afterWrite(r); return; }
+  // refused: a proposal came in meanwhile, or the space changed; the card is worked out again
+  toast(r || { error: 'the server did not answer' });
+  if (route.screen === 'needs') render();
+}
+// W156 (format freeze 2b): the checks that answer differently since a person last said they had read the announced
+// changes, and the button that says so (POST /api/seen writes `checked_with:` in ontology.yaml). Never a verdict change.
+function seenBtn(){
+  const why = older() ? 'move the space first: the move says it' : ro() ? 'start the server with --allow-edit to say so' : '';
+  return nameBtn('Seen, stop asking', 'Add your name to say so', 'seenGo()', 'small', !!why) + (why ? `<span class="hint">${esc(cap(why))}</span>` : '');
+}
+async function seenSec(n){
+  let rows = [];
+  if (PAGED()) { try { rows = ((await api(listUrl('diagnostic', { code: 'W156', limit: 10 }))).rows) || []; } catch (e) { rows = []; } }
+  else rows = (O.diagnostics || []).filter(d => d.code === 'W156').slice(0, 10);
+  const more = n > rows.length ? `<div class="hint">${grouped(n - rows.length)} more under <button type="button" class="lnk" onclick="LQ.diags='W156';delete LISTS.diags;go('diagnostics')">Diagnostics</button>.</div>` : '';
+  return `<section class="hub-sec"><h3 class="hub-h"><span>Checks that answer differently · ${grouped(n)}</span></h3><div class="card need"><b>${n === 1 ? '1 check answers' : grouped(n) + ' checks answer'} differently since you last looked (Lorefile ${esc(O.version || '')})</b>${rows.map(d => `<div class="nt-look"><span>${ticks(d.message)}</span></div>`).join('')}${more}<div class="hint">Each line names the change and where the CHANGELOG says more. Saying you have seen them stops these lines until a later Lorefile announces another.</div><div class="row"><span class="push"></span>${seenBtn()}</div></div></section>`;
+}
+async function seenGo(){ if (!decideName()) return; const r = await post(B + '/api/seen', {}); await afterWrite(r); }
 
 // --- agents ---
 // a time in this browser's own time zone: "today 1:37 pm", "yesterday 9:02 am", "27 Nov, 1:37 pm"
@@ -5843,7 +5980,10 @@ async function runSql(){ const t = $('sql-in'); if (t) ui.sql = t.value; ui.sqlO
 // --- diagnostics ---
 async function renderDiagnostics(v){
   const L = await lstOpen('diags', listUrl('diagnostic', { q: LQ.diags }), 300);
-  v.innerHTML = main(useHead('Diagnostics', 'What the compiler said about these files. Errors mean agents may get wrong answers.', lstBox('diags', 'Filter by code or words', L, 'ph-find')) + lstHead(L) + (L.rows.map((d, i) => `<div class="d ${d.level}" ${lstAt(L, i)}>${d.level==='error'?'✗':'⚠'} ${esc(d.code)} ${esc(d.message)} <span class="muted">${esc(d.file)}</span></div>`).join('') || (L.failed ? '' : LQ.diags ? '<div class="empty-st"><p>Nothing matches.</p></div>' : '<div class="empty-st"><p>Clean: no errors and no warnings.</p></div>')) + lstFoot(L));
+  // W156: checks that answer differently since a person last looked; one button says they have read them
+  const w156 = L.rows.filter(d => d.code === 'W156').length;
+  const seen = w156 ? `<div class="card need"><div class="row"><span>${w156 === 1 ? 'The W156 line below is a check that answers' : 'The W156 lines below are checks that answer'} differently since you last looked. Read ${w156 === 1 ? 'it' : 'them'}, then say so.</span><span class="push"></span>${seenBtn()}</div></div>` : '';
+  v.innerHTML = main(useHead('Diagnostics', 'What the compiler said about these files. Errors mean agents may get wrong answers.', lstBox('diags', 'Filter by code or words', L, 'ph-find')) + seen + lstHead(L) + (L.rows.map((d, i) => `<div class="d ${d.level}" ${lstAt(L, i)}>${d.level==='error'?'✗':'⚠'} ${esc(d.code)} ${esc(d.message)} <span class="muted">${esc(d.file)}</span></div>`).join('') || (L.failed ? '' : LQ.diags ? '<div class="empty-st"><p>Nothing matches.</p></div>' : '<div class="empty-st"><p>Clean: no errors and no warnings.</p></div>')) + lstFoot(L));
 }
 
 // --- YAML editor (whole file) and template-based creation ---
