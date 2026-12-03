@@ -1,12 +1,12 @@
 # Changelog
 
-## 0.3.6 (unreleased)
+## 0.3.6 (2026-12-03)
 
-The file format is still 4: nothing here adds a key, a kind of file or a rule function, or a word to any closed list the format names, and `stability/format-4.txt` is unchanged. One kind of source joins the ones Lorefile knows by name, `website`: that list was never part of the format, and [STABILITY.md](STABILITY.md) now says so (a source's `kind` is read as written, a copy that doesn't know one keeps the source with W138, and `stability/source-kinds.txt` lists the known ones). Four things for agents, each experimental until the stability promise lists it (every new MCP tool, argument and op starts its description with "[experimental]"): `summary` within a word budget and scoped to a task (#12), websites as a source kind (#10), `learn_run` to save what an agent learned in a run of its own (#11), and a personal pack (#9). The plan and its reasons are in `specs/2026-12-02-format-4-agent-features.md`.
+The file format is still 4: nothing here adds a key, a kind of file or a rule function, or a word to any closed list the format names, and `stability/format-4.txt` is unchanged. One kind of source joins the ones Lorefile knows by name, `website`: that list was never part of the format, and [STABILITY.md](STABILITY.md) now says so (a source's `kind` is read as written, a copy that doesn't know one keeps the source with W138, and `stability/source-kinds.txt` lists the known ones). Four things for agents, each experimental until the stability promise lists it (every new MCP tool, argument and op starts its description with "[experimental]"): `summary` within a word budget and scoped to a task (#12), websites as a source kind (#10), `learn_run` to save what an agent learned in a run of its own (#11), and a personal pack (#9). The plan and its reasons are in `specs/2026-12-02-format-4-agent-features.md`. 0.3.5 was not published on its own: everything in its section below ships in 0.3.6 too, so coming from 0.3.4, read both.
 
 Experimental in this release: `summary`'s `task` and `max_words`; `lorefile summary --task` and `--max-words`; `where_is`'s `url`; the `propose_patch` ops `add_site_page`, `add_site_note` and `set_approval`, and `pages` and `notes` on `add_source`; the `learn_run` tool.
 
-### Upgrading from 0.3.5
+### Upgrading from 0.3.5 and earlier
 
 - **A `kind: website` source no longer gets W138**: Lorefile knows the kind. Its `url`, `account`, `pages` and `notes` are its own settings, as before, so a 0.3.5 copy still loads the space and says W138 once. A website source that is not shaped right now gets W158 (below); one with a setting named like a session (`cookie`, `session_id`, `otp` …), or a note that looks like a secret, gets W130, and that value is never shown, not even in the SQL `sources` table.
 - **A space that already said `kind: website`** (allowed, and only declared, before 0.3.6) is now read as a website: where its settings don't fit the shape (`url` as an address, `pages` as a map of name to pattern, `notes` as a list) it gets W158, and nothing is refused. `where_is` keeps every other setting, and any of the four in another shape, in its `config` block as before, with secrets hidden; with no `url` it gives no address to open rather than an empty one.
@@ -98,7 +98,7 @@ Each of these needs a new key or value word, so none is built: a `page:` key on 
 - The agent-name and secret checks on a run are lists and patterns: they catch every case the review tried, and can't be complete.
 - 0.3.5's known issues stand.
 
-## 0.3.5 (unreleased)
+## 0.3.5 (2026-12-02, merged to `main`, not published: it ships inside 0.3.6)
 
 The file format is frozen at format 4 for every 0.3.x release, and now exactly defined: [STABILITY.md](STABILITY.md) says what every 0.3.x release promises and what may still change. The format moves only with the first non-zero part of the version: every 0.3.x release reads and writes format 4 and adds no key, no value word, no kind of file and no rule function; format 5 comes once, in 0.4.0. This release fixes the places format 4 wasn't marked (0.3.4's two format known issues), refuses a space in a newer format everywhere instead of reading what it can of it, and adds the tests and lists that keep the format from moving. No key is added. One check answers differently: a rule that reads a field whose conversion divides by 0, a number below 0 or no number at all (below). The plan and its reasons are in `specs/2026-12-02-format-freeze.md`.
 
