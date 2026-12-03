@@ -55,3 +55,11 @@ direction = "stricter"
 warning   = "W156"
 changelog = "A function's `may_be_called_by` is honoured when an action's `does:` picks it: the caller must be in both lists."
 pins      = ["callers/send_report/unknown", "callers/send_report/fail"]
+
+[[change]]
+id        = "0.4-approval-inputs"
+since     = "0.4.0"
+direction = "stricter"
+warning   = "the refusal, which names the missing input (exit 1)"
+changelog = "Three shipped actions take an input their approver reads, and a call without it is refused: `premium` on `expedite_order` (both supply-chain examples), `invoice_reported` on stripe `stripe_refund_charge`, and `customer` on ecommerce `refund_order`."
+pins      = ["stripe/stripe_refund_charge/pass", "stripe/stripe_refund_charge/fail", "stripe/stripe_refund_charge/unknown"]

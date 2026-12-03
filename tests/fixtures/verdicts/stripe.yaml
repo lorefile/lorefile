@@ -1,15 +1,18 @@
 # Pinned verdicts for packs/stripe (format freeze spec, step 4e): each check, its answer and the
 # rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+# The three released pins pass invoice_reported=false, the input the approver reads since 0.4.0
+# (change 0.4-approval-inputs).
 space: packs/stripe
 now: "2026-12-02T12:00:00Z"
-space_sha256: 3ce82cfdf1a6777c36cc5db37b4291ed9bf6d32e7d4baee085511692f0d8b7e2
+space_sha256: 946512cb05d2d577b071b0e398e9f925a9d5745f1f0e743f44146c2a0c639802
 checks:
   - pin: stripe/stripe_refund_charge/pass
     action: stripe_refund_charge
     inputs:
       - 'charge={"charge_id":"ch_1","amount_captured":5000,"amount_refunded":0,"status":"succeeded","captured":true}'
       - 'refund={"refund_id":"re_1","charge_id":"ch_1","amount":1000,"reason":"requested_by_customer"}'
+      - 'invoice_reported=false'
     verdict: pass
     ran: [ST-060, ST-061, ST-062, ST-063]
     failed: []
@@ -21,6 +24,7 @@ checks:
     inputs:
       - 'charge={"charge_id":"ch_1","amount_captured":5000,"amount_refunded":0,"status":"succeeded","captured":true}'
       - 'refund={"refund_id":"re_1","charge_id":"ch_1","amount":9000,"reason":"requested_by_customer"}'
+      - 'invoice_reported=false'
     verdict: fail
     ran: [ST-060, ST-061, ST-062, ST-063]
     failed: [ST-061]
@@ -32,6 +36,7 @@ checks:
     inputs:
       - 'charge={"charge_id":"ch_1","amount_captured":5000,"amount_refunded":0,"status":"succeeded","captured":true}'
       - 'refund={"refund_id":"re_1","charge_id":"ch_1","amount":"some","reason":"requested_by_customer"}'
+      - 'invoice_reported=false'
     verdict: unknown
     ran: [ST-060, ST-061, ST-062, ST-063]
     failed: []

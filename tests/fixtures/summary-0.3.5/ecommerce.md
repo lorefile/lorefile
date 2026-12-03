@@ -62,7 +62,7 @@ Owners: Support (4 guardrails, 4 entities, 1 function), Fulfilment (5 guardrails
 
 - **apply_promotion**(order: Order, promotion: Promotion): Apply a discount code to an open order. The most common thing Support is asked to do, and the one Finance watches most closely.
 - **cancel_order**(order: Order): Cancel an order before it ships and release its reserved stock. No refund is needed if payment is still pending. Approval: nobody or Support Lead, by order.total_usd.
-- **refund_order**(order: Order, rma: Return, payment_method: PaymentMethod): Refund a delivered order to the original payment method after its return has been received. PaymentMethod rows live in the payments warehou… Approval: Support Lead or nobody, by rma.refund_amount_usd.
+- **refund_order**(order: Order, rma: Return, payment_method: PaymentMethod, customer: Customer): Refund a delivered order to the original payment method after its return has been received. PaymentMethod rows live in the payments warehou… Approval: Support Lead and Risk, Risk, Support Lead or nobody, by customer.fraud_flag and rma.refund_amount_usd.
 - **reroute_shipment**(shipment: Shipment, from: Carrier, to: Carrier): Move a parcel that has not been picked up yet to a different carrier, for example after a carrier outage or a service downgrade request. Approval: Fulfilment Lead or nobody, by from.base_rate_usd and to.base_rate_usd.
 - **restock**(inventory: Inventory, warehouse: Warehouse): Book received units into an inventory record at a warehouse, from a supplier delivery or an inspected return.
 

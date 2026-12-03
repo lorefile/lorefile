@@ -99,29 +99,29 @@ Exit code 0.
 
 ### 4. A record the binary cannot read
 
-Refunding ORD-1007 needs the card it was paid with. PaymentMethod lives in the payments warehouse, so the first attempt tells the agent what to fetch:
+Refunding ORD-1007 needs the card it was paid with, and the customer who placed it (CUS-0107), whose `fraud_flag` says whether Risk approves too. PaymentMethod lives in the payments warehouse, so the first attempt tells the agent what to fetch:
 
 ```bash
-./target/debug/lorefile check --dir examples/ecommerce refund_order order=ORD-1007 rma=RET-501 payment_method=PM-88213
+./target/debug/lorefile check --dir examples/ecommerce refund_order order=ORD-1007 rma=RET-501 payment_method=PM-88213 customer=CUS-0107
 ```
 
 ```
-✗ refund_order is blocked by PM-002 (block).
- FAIL  PM-002   Payment method must be active — could not evaluate for order=ORD-1007, rma=RET-501, payment_method=PM-88213
+? refund_order could not be checked: `payment_method` = PM-88213 was not found in PaymentMethod data; PM-002 could not be evaluated (No such key: status). Fetch the missing rows or fields with your own connector and pass them inline.
+ FAIL  PM-002   Payment method must be active — could not evaluate for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
          error: No such key: status
          why: Refunds to expired or removed cards bounce; Support issues store credit or asks for a new card.
-  ok   EC-004   Refunds need a paid order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   PM-001   Refund to the original payment method — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   RT-001   30-day return window — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   RT-002   Return must be received before refunding — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   RT-004   Return must belong to the order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
+  ok   EC-004   Refunds need a paid order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+  ok   PM-001   Refund to the original payment method — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+  ok   RT-001   30-day return window — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+  ok   RT-002   Return must be received before refunding — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+  ok   RT-004   Return must belong to the order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
   ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007
-  ok   RT-003   Opened changed-mind returns get store credit — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-approval: Support Lead above $500; Risk if the customer is fraud-flagged
+  ok   RT-003   Opened changed-mind returns get store credit — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+approval: nobody (entry 4 of 4: otherwise)
 note: `payment_method` = PM-88213 could not be loaded (PaymentMethod data is not readable here); fetch the row with your own connector and pass it inline, e.g. {"kind": "card", "status": "active"}
 ```
 
-Exit code 2.
+Exit code 3.
 
 `where_is` says where that row is:
 
@@ -159,21 +159,21 @@ Exit code 2.
 The agent fetches the row with its own BigQuery connector and passes it inline:
 
 ```bash
-./target/debug/lorefile check --dir examples/ecommerce refund_order order=ORD-1007 rma=RET-501 \
+./target/debug/lorefile check --dir examples/ecommerce refund_order order=ORD-1007 rma=RET-501 customer=CUS-0107 \
   payment_method='{"payment_method_id":"PM-88213","customer_id":"CUS-0107","kind":"card","brand":"visa","last4":"4242","expires":"2028-09","status":"active"}'
 ```
 
 ```
 ✓ refund_order may proceed: all 8 rules hold.
-  ok   EC-004   Refunds need a paid order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   PM-001   Refund to the original payment method — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   PM-002   Payment method must be active — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   RT-001   30-day return window — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   RT-002   Return must be received before refunding — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-  ok   RT-004   Return must belong to the order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
+  ok   EC-004   Refunds need a paid order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+  ok   PM-001   Refund to the original payment method — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+  ok   PM-002   Payment method must be active — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+  ok   RT-001   30-day return window — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+  ok   RT-002   Return must be received before refunding — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+  ok   RT-004   Return must belong to the order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
   ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007
-  ok   RT-003   Opened changed-mind returns get store credit — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213
-approval: Support Lead above $500; Risk if the customer is fraud-flagged
+  ok   RT-003   Opened changed-mind returns get store credit — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+approval: nobody (entry 4 of 4: otherwise)
 ```
 
 Exit code 0.
