@@ -1155,11 +1155,15 @@ Moved lumen-ecommerce to format 5: 14 files written. Committed as d6b2c3c ("Migr
 - **What it writes.** The renames and the approvals above, word for word: `type:` becomes `entity:` and `domain:` becomes `area:` on an entity, `types:` becomes `entities:` in a list file and in an area, `domains:` becomes `areas:`, and `requires_approval_from: X` becomes `approvals: [{ by: X }]`. A `cardinality` or a field's `sensitivity` it can read is written as the format's word. A `cardinality` it can't read is kept as `extra.cardinality`, a `sensitivity` it can't read is written `restricted` (which masks more, never less), and a source setting named `private`, `retired`, `iri` or `extra` is renamed `x_<name>`; each of those is listed under "Wants you afterwards". Comments and blank lines stay where they were, and no file moves.
 - **Grades survive.** A grade in `trust.yaml` that matched its definition before the move still matches after it: its fingerprint is written again where a renamed key changed it. One that already did not match is left as it is, and W113 still says so.
 - **`checked_with:`** is set to the version that ran the move, so the changes the dry run showed you are not warned about again ([Announced changes](#announced-changes)).
-- **A result that doesn't compile is refused**, with nothing written.
-- **Proposals waiting for review** hold text in the old spelling, so `migrate` refuses while any wait. Accept them or set them aside first, or pass `--leave-waiting`, which sets them aside ("written for format 4; propose it again").
+- **It says what the dry run said.** After the move it prints what wants you afterwards and every check that may answer differently, so `checked_with:` never marks as seen something you were not shown.
+- **A result that doesn't compile is refused**, with nothing written, and the dry run then doesn't offer to write it. A move that stops half way puts back what it already wrote (`ontology.yaml` is written last), so the space stays as it was and the move can run again.
+- **A key format 4 kept but never read** (W165, beside `divide_by` or in a param) is taken out and listed under "Wants you afterwards": it did nothing, so the space means the same.
+- **`requires_approval_from: Nobody`** becomes the kept word, `approvals: [{ by: nobody }]`: afterwards its check answers that no one approves, where format 4 answered `Nobody`.
+- **Proposals waiting for review and people's drafts** hold text in the old spelling, so `migrate` refuses while any wait. Accept or set aside each proposal and publish or discard each draft first, or pass `--leave-waiting`, which sets them aside ("written for format 4; propose it again"; a draft left so can't be published after the move).
+- **Uncommitted hand edits** to a file the move changes would go into its commit, so the dry run lists them and the move refuses until they are committed.
 - **A space with no history** gets the files it changes copied to `.lorefile/migrate-backup/format-<N>-<date>/` first, and the answer says where.
 - **A folder of spaces** moves each space, a base before the spaces built on it, one commit each; `--space <id>` picks one. `--all` lists every file in a dry run instead of the first few of each kind. A space already in format 5 answers "Already format 5. Nothing to do."
-- **Going down is a report only.** `--to 4 --dry-run` on a format 5 space says what format 4 can't hold. Lorefile never writes an older format.
+- **Going down is a report only.** `--to 4 --dry-run` on a format 5 space lists every key format 5 added that the space uses, which format 4 can't hold. Lorefile never writes an older format.
 
 ```
 $ lorefile migrate --to 4 --dry-run
