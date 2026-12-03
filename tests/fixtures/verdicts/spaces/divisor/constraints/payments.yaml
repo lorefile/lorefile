@@ -36,3 +36,12 @@ constraints:
     sql: "select claim_id from Claim where claim_id = {{claim.claim_id}} and columns('^claim_i') = 'no such claim'"
     severity: block
     rationale: A claim is ours before we settle it.
+  # the rule itself reads the refused field over a link to the parent (`rows: kinds`), whose rows
+  # are BankPayout's: 0.3.5 passed (the payout read null, and null is let through), since 0.3.6 it
+  # answers unknown, as the same rule over a link to BankPayout already did
+  - id: DI-001
+    name: No dispute on a negative payout
+    applies_to: Dispute
+    rule: "all(rows(dispute, 'Dispute.about'), p, p.amount == null || p.amount >= 0.0)"
+    severity: block
+    rationale: Something upstream is wrong.

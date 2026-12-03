@@ -6,7 +6,8 @@
 # a rule that lets null through (`amount == null || …`) never passes on it, and neither does a
 # guardrail's `sql:` that reads the field, or its entity's view, from another entity's check.
 # Since 0.3.6 also a `sql:` that picks the field by a column pattern (`columns('am.*')`) or reads it
-# through a parent's or a kind's view (a claim's check reads Payout, whose rows are BankPayout's).
+# through a parent's or a kind's view (a claim's check reads Payout, whose rows are BankPayout's),
+# and a rule that reads it over a link to the parent (a dispute's `rows(dispute, 'Dispute.about')`).
 name: divisor
 version: 0.1.0
 format: 4

@@ -1,0 +1,8 @@
+type: Dispute
+description: A seller disputing a payout with the provider.
+source: { connection: payments, table: disputes, key: dispute_id }
+properties:
+  dispute_id: { type: string, key: true, description: Our id. }
+  payout_id: { type: string, description: The payout it is about. }
+relationships:
+  about: { to: Payout, cardinality: many-to-one, via: payout_id, description: The payout it is about; its rows are its kinds'. }

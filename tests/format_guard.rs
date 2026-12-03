@@ -1037,7 +1037,17 @@ impl GuardRepo {
 
     /// The guard with the tags and `main` already here; `frozen` is FROZEN's "N:commit" pairs.
     fn guard(&self, frozen: &str) -> (bool, String) {
-        let o = Command::new("sh").arg(root().join("scripts/format-guard.sh")).current_dir(&self.dir).env("FORMAT_GUARD_NO_FETCH", "1").env("FORMAT_GUARD_MAIN", "main").env("FORMAT_GUARD_FROZEN", frozen).output().unwrap();
+        self.guard_with(frozen, Some("refs/heads/main"))
+    }
+
+    /// The guard with `main` named as `main`, or as the script names it (`None`).
+    fn guard_with(&self, frozen: &str, main: Option<&str>) -> (bool, String) {
+        let mut c = Command::new("sh");
+        c.arg(root().join("scripts/format-guard.sh")).current_dir(&self.dir).env("FORMAT_GUARD_NO_FETCH", "1").env("FORMAT_GUARD_FROZEN", frozen).env_remove("FORMAT_GUARD_MAIN");
+        if let Some(m) = main {
+            c.env("FORMAT_GUARD_MAIN", m);
+        }
+        let o = c.output().unwrap();
         (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     }
 }
@@ -1147,8 +1157,60 @@ fn n4_the_guard_trusts_no_tag_off_main_and_holds_a_frozen_list_to_its_first_copy
     // no main at all: refused in words, never passed
     let r = GuardRepo::new("n4-no-main");
     r.commit(&[(LIST, "action.name  text\n")], "one");
-    let o = Command::new("sh").arg(root().join("scripts/format-guard.sh")).current_dir(&r.dir).env("FORMAT_GUARD_NO_FETCH", "1").env("FORMAT_GUARD_MAIN", "origin/main").output().unwrap();
-    assert!(!o.status.success() && String::from_utf8_lossy(&o.stdout).contains("There is no origin/main here"), "{:?}", o);
+    let (passed, said) = r.guard_with("", None);
+    assert!(!passed && said.contains("There is no refs/remotes/origin/main here"), "{}", said);
+}
+
+#[test]
+fn n4_a_tag_named_origin_main_does_not_stand_in_for_main() {
+    if !has_git() {
+        return;
+    }
+    // main where CI has it (refs/remotes/origin/main), and a release tagged on a side commit
+    let r = GuardRepo::new("n4-origin-main-tag");
+    let first = r.commit(&[(LIST, "action.name  text\n")], "the first frozen copy");
+    let frozen = format!("4:{}", first);
+    r.git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    assert!(r.guard_with(&frozen, None).0, "on main: {}", r.guard_with(&frozen, None).1);
+    r.git(&["checkout", "-q", "-b", "side"]);
+    r.commit(&[("README.md", "a side commit\n")], "on a side branch");
+    r.git(&["tag", "-a", "v0.3.7", "-m", "0.3.7"]);
+    let (passed, said) = r.guard_with(&frozen, None);
+    assert!(!passed && said.contains("v0.3.7 is on this commit") && said.contains("not on main"), "a release tagged off main: {}", said);
+    // a tag called origin/main on that commit: git reads a bare `origin/main` as this tag before
+    // the remote branch, so the old default took the side commit for main and passed
+    r.git(&["tag", "origin/main"]);
+    let (passed, said) = r.guard_with(&frozen, Some("origin/main"));
+    assert!(passed, "the hole this closes: a bare origin/main is the tag: {}", said);
+    // the script names main in full, and the tag stands in for nothing
+    let (passed, said) = r.guard_with(&frozen, None);
+    assert!(!passed && said.contains("v0.3.7 is on this commit") && said.contains("not on main"), "a tag named origin/main: {}", said);
+}
+
+#[test]
+fn n4_the_guard_names_format_4s_first_frozen_copy_and_main_in_full_and_no_workflow_overrides_them() {
+    // A guard kept in the repository it guards can be edited with what it guards: emptying FROZEN in
+    // the commit that edits format-4.txt would pass the job. This test makes that a change to two
+    // files, and to a line a reviewer reads (RELEASING.md asks about both).
+    let script = fs::read_to_string(root().join("scripts/format-guard.sh")).unwrap();
+    let frozen = script.lines().find(|l| l.starts_with("FROZEN=")).expect("format-guard.sh sets FROZEN");
+    let pairs = frozen.strip_prefix("FROZEN=${FORMAT_GUARD_FROZEN-\"").and_then(|r| r.strip_suffix("\"}")).unwrap_or_else(|| panic!("FROZEN's default is a quoted list of pairs: {}", frozen));
+    // format 4's first frozen copy is the commit main released 0.3.5 from, for good; 0.4.0 adds
+    // format 5's pair beside it, never in its place
+    let pairs: Vec<&str> = pairs.split_whitespace().collect();
+    assert!(pairs.contains(&"4:d52dbf4c24c6eaf737f077254886d35480395c05"), "format 4's first frozen copy is d52dbf4: {}", frozen);
+    let pair = regex::Regex::new(r"^([0-9]+):[0-9a-f]{40}$").unwrap();
+    for p in &pairs {
+        let n = &pair.captures(p).unwrap_or_else(|| panic!("a pair is N:<full commit id>: {}", p))[1];
+        assert!(root().join(format!("stability/format-{}.txt", n)).exists(), "FROZEN names format {}, which has no list", n);
+    }
+    assert!(script.lines().any(|l| l == "main=${FORMAT_GUARD_MAIN:-refs/remotes/origin/main}"), "the guard names main in full");
+    // the variables are for tests/format_guard.rs only
+    for wf in [".github/workflows/ci.yml", ".github/workflows/release.yml"] {
+        let text = fs::read_to_string(root().join(wf)).unwrap();
+        assert!(text.contains("scripts/format-guard.sh"), "{} runs the guard", wf);
+        assert!(!text.contains("FORMAT_GUARD_"), "{} sets one of the guard's test-only variables", wf);
+    }
 }
 
 #[test]
