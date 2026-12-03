@@ -1,0 +1,3 @@
+action: open_dispute
+description: Open a dispute with the provider about a payout.
+inputs: { dispute: Dispute }

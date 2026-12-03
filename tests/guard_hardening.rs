@@ -241,3 +241,59 @@ fn a_sql_reading_a_refused_field_through_a_kinds_view_answers_unknown() {
     assert!(results.iter().all(|r| !r.1 && r.2.is_empty()), "{:?}", results);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Payouts are their kinds' rows: BankPayout's binding divides `amount` by `by`, CardPayout's by
+/// 100. A Claim's rules read a payout over a link to the parent, to each kind, or (a control) to
+/// the kind whose divisor Lorefile reads.
+fn link_space(dir: &Path, by: &str) {
+    write(
+        dir,
+        &[
+            ("ontology.yaml", "name: links\nversion: 0.1.0\nformat: 4\n"),
+            ("sources/pay.yaml", "connection: pay\nkind: csv\npath: data\ndescription: The export.\n"),
+            ("types/payout.yaml", "type: Payout\ndescription: Money paid out.\nrows: kinds\nproperties:\n  payout_id: { type: string, key: true, description: The id. }\n  amount: { type: number, description: Pounds. }\n"),
+            ("types/bank.yaml", &format!("type: BankPayout\ndescription: To a bank.\nextends: Payout\nsource: {{ connection: pay, table: payouts, key: payout_id, convert: {{ amount: {{ divide_by: {} }} }} }}\n", by)),
+            ("types/card.yaml", "type: CardPayout\ndescription: To a card.\nextends: Payout\nsource: { connection: pay, table: card_payouts, key: payout_id, convert: { amount: { divide_by: 100 } } }\n"),
+            (
+                "types/claim.yaml",
+                "type: Claim\ndescription: A claim against a payout.\nsource: { connection: pay, table: claims, key: claim_id }\nproperties:\n  claim_id: { type: string, key: true, description: The id. }\n  payout_id: { type: string, description: Its payout. }\nrelationships:\n  about: { to: Payout, cardinality: many-to-one, via: payout_id, description: Its payout of any kind. }\n  about_bank: { to: BankPayout, cardinality: many-to-one, via: payout_id, description: Its payout to a bank. }\n  about_card: { to: CardPayout, cardinality: many-to-one, via: payout_id, description: Its payout to a card. }\n",
+            ),
+            ("data/payouts.csv", "payout_id,amount\nPO-1,500000\n"),
+            ("data/card_payouts.csv", "payout_id,amount\nPO-2,70000\n"),
+            ("data/claims.csv", "claim_id,payout_id\nC-1,PO-1\nC-2,PO-2\n"),
+            ("actions/settle.yaml", "action: settle_claim\ndescription: Settle.\ninputs: { claim: Claim }\n"),
+            (
+                "constraints/claims.yaml",
+                "constraints:\n  - { id: LK-001, name: Over the parent link, applies_to: Claim, rule: \"all(rows(claim, 'Claim.about'), p, p.amount == null || p.amount >= 0.0)\", severity: block, rationale: Finance. }\n  - { id: LK-002, name: Over the kind link, applies_to: Claim, rule: \"all(rows(claim, 'Claim.about_bank'), p, p.amount == null || p.amount >= 0.0)\", severity: block, rationale: Finance. }\n  - { id: LK-003, name: Over the other kind's link, applies_to: Claim, rule: \"all(rows(claim, 'Claim.about_card'), p, p.amount < 1000.0)\", severity: block, rationale: Finance. }\n",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_rule_reading_a_refused_field_over_a_link_to_the_parent_answers_unknown() {
+    let dir = scratch("link");
+    link_space(&dir, "-1");
+    // the parent's rows are the bank payouts' too: over that link, as over the kind's, the rule
+    // can't say (0.3.5 passed LK-001: the payout read null, and the rule lets null through)
+    let (verdict, results) = check(&dir, "settle_claim", "claim=C-1");
+    assert_eq!(verdict, "unknown", "{:?}", results);
+    for id in ["LK-001", "LK-002"] {
+        let (_, passed, err) = results.iter().find(|r| r.0 == id).unwrap();
+        assert!(!passed && err.contains("`amount` can't be read: BankPayout's binding divides it by -1"), "{}: {:?}", id, results);
+    }
+    // the other kind's link reads only its own rows, whose divisor Lorefile reads: 700 is below 1000
+    let (verdict, results) = check(&dir, "settle_claim", "claim=C-2");
+    let lk3 = results.iter().find(|r| r.0 == "LK-003").unwrap();
+    assert!(lk3.1 && lk3.2.is_empty(), "LK-003 answers from the card payout's row: {:?}", results);
+    assert_eq!(verdict, "unknown", "LK-001 still can't say over the parent: {:?}", results);
+    let _ = fs::remove_dir_all(&dir);
+
+    // a divisor Lorefile reads: every rule answers from the rows (5000 is not below 0)
+    let dir = scratch("link-ok");
+    link_space(&dir, "100");
+    let (verdict, results) = check(&dir, "settle_claim", "claim=C-1");
+    assert!(results.iter().all(|r| r.1 && r.2.is_empty()), "{:?}", results);
+    assert_eq!(verdict, "pass", "{:?}", results);
+    let _ = fs::remove_dir_all(&dir);
+}

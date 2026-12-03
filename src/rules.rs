@@ -1798,13 +1798,14 @@ fn with_rows(ont: &Ontology, data: &DataLayer, e: &cel::IdedExpr, vars: &mut Ind
 /// can't be evaluated, when it reads one: it answers unknown whatever it says, since a null could
 /// let it pass (0.3.5).
 ///
-/// The rule reads one when its text names the field (as a word) on an entity the evaluation binds
-/// or one that entity inherits from. Its `sql:` reads one when the query names any entity's
-/// refused field or picks it with a column pattern (`columns('am.*')`, see `wildcard_covers`), or
-/// names a view that carries one: the view of the entity whose binding refuses it, of an entity it
-/// inherits from (a parent whose rows are its kinds') or of a kind of it (a `where` kind shows its
-/// parent's rows). SQL can read every entity's rows, and a query can reach a column without
-/// spelling it (by position, `t(a, b)`). Both err towards unknown.
+/// An entity's rows can sit under three names: its own, an entity it inherits from (a parent whose
+/// rows are its kinds') and a kind of it (a `where` kind shows its parent's rows). The rule reads
+/// one when its text names the field (as a word) and the evaluation binds the refusing entity under
+/// any of them: an input, `self`, or the rows of a link (`rows(claim, 'Claim.about')` over a link to
+/// the parent). Its `sql:` reads one when the query names any entity's refused field or picks it
+/// with a column pattern (`columns('am.*')`, see `wildcard_covers`), or names a view under which
+/// the refusing entity's rows sit. SQL can read every entity's rows, and a query can reach a column
+/// without spelling it (by position, `t(a, b)`). Both err towards unknown.
 fn refused_read(ont: &Ontology, rule: &str, sql: Option<&str>, types: &HashMap<String, String>) -> Option<String> {
     let names = |text: &str, word: &str| -> bool {
         let w = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -1825,17 +1826,18 @@ fn refused_read(ont: &Ontology, rule: &str, sql: Option<&str>, types: &HashMap<S
         return None;
     }
     let why = |t: &TypeDef, f: &str, by: f64| format!("`{}` can't be read: {}'s binding divides it by {}, which Lorefile refuses (E035; a divisor is a finite number above 0), so this rule can't say whether it holds", f, t.name, by);
-    let bound: Vec<String> = types.values().flat_map(|t| ont.self_and_ancestors(t)).collect();
-    if let Some((t, f, by)) = refused.iter().find(|(t, f, _)| bound.iter().any(|b| b == &t.name) && names(rule, f)) {
+    // the names an entity's rows sit under: its own, its ancestors' and its kinds'
+    let under = |name: &str| -> Vec<String> {
+        let mut views = ont.self_and_ancestors(name);
+        views.extend(ont.types.values().filter(|k| k.name != name && ont.is_a(&k.name, name)).map(|k| k.name.clone()));
+        views
+    };
+    let bound: Vec<&String> = types.values().collect();
+    if let Some((t, f, by)) = refused.iter().find(|(t, f, _)| under(&t.name).iter().any(|v| bound.contains(&v)) && names(rule, f)) {
         return Some(why(t, f, *by));
     }
     let q = sql?;
-    // the views that carry an entity's rows: its own, its ancestors' and its kinds'
-    let carries = |t: &TypeDef| -> bool {
-        let mut views = ont.self_and_ancestors(&t.name);
-        views.extend(ont.types.values().filter(|k| k.name != t.name && ont.is_a(&k.name, &t.name)).map(|k| k.name.clone()));
-        views.iter().any(|v| names(q, v))
-    };
+    let carries = |t: &TypeDef| -> bool { under(&t.name).iter().any(|v| names(q, v)) };
     let picks = |f: &str| names(q, f) || wildcard_covers(q, f);
     // a view that carries it, the field picked there first (then not), then the field picked on its own
     let hit = refused

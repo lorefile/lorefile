@@ -3,8 +3,9 @@
 # needs a line here naming it, and each line's sentence must be in the CHANGELOG under its version
 # (from 0.3.5 on, under "### Checks whose answer changes"). `tests/format_guard.rs` checks both.
 #
-# direction: stricter (a pass may become a fail or unknown) or looser (a fail or unknown may become a
-# pass; it needs the owner's yes in the release review). warning: what tells a space it is affected.
+# direction: stricter (a pass may become a fail or unknown, and a fail may become unknown) or looser
+# (a fail or unknown may become a pass; it needs the owner's yes in the release review). warning: what
+# tells a space it is affected.
 
 [[change]]
 id        = "0.3.4-links"
@@ -35,5 +36,5 @@ id        = "0.3.6-divisor-patterns"
 since     = "0.3.6"
 direction = "stricter"
 warning   = "E035"
-changelog = "A `sql:` that reads a refused field through a column pattern, or through a parent's or a kind's view, answers unknown."
-pins      = ["divisor/settle_claim/unknown"]
+changelog = "A `sql:` that reads a refused field through a column pattern or a parent's or kind's view answers unknown, and so does a rule that reads it over a link to a parent."
+pins      = ["divisor/settle_claim/unknown", "divisor/open_dispute/unknown"]

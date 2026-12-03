@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: tests/fixtures/verdicts/spaces/divisor
 now: "2026-12-02T12:00:00Z"
-space_sha256: 4bf32b3d26ebc2a1d24415ddb917b4e5771edb9a610cad14230fea5e165c9267
+space_sha256: 6105464977158384854c4e53f8b7f3d76105a0037633060d53f5edba333e47c0
 checks:
   - pin: divisor/refund_payment/unknown
     action: refund_payment
@@ -43,5 +43,15 @@ checks:
     ran: [CL-001, CL-002]
     failed: []
     unknown: [CL-001]
+    skipped: []
+    waived: []
+  - pin: divisor/open_dispute/unknown
+    action: open_dispute
+    inputs:
+      - 'dispute=D-1'
+    verdict: unknown
+    ran: [DI-001]
+    failed: []
+    unknown: [DI-001]
     skipped: []
     waived: []

@@ -12,16 +12,19 @@
 #   - a tag is trusted only when it names a commit on main: a tag moved off main, made on another
 #     branch or pointing at a commit main never had fails the guard instead of becoming the
 #     baseline, and so does a release tag on this commit when this commit is not on main;
-#   - a list for a format that hasn't shipped yet (format-5.txt while 1.0 is built) may change.
+#   - a list for a format that hasn't shipped yet (format-5.txt until 0.4.0 ships it) may change.
 #
 # Run by CI (ci.yml, job format-guard) and by release.yml's plan job, before anything publishes.
 # Both check out the whole history (fetch-depth: 0): whether a commit is on main needs it.
 set -eu
 
-# Each frozen format's first copy, as "N:commit" pairs; 1.0 adds format 5's once it is released.
+# Each frozen format's first copy, as "N:commit" pairs; 0.4.0 adds format 5's once it is released.
+# tests/format_guard.rs pins this line: changing it means changing that test too.
 FROZEN=${FORMAT_GUARD_FROZEN-"4:d52dbf4c24c6eaf737f077254886d35480395c05"}
-# The branch releases are made from. FORMAT_GUARD_MAIN names another ref (tests/format_guard.rs).
-main=${FORMAT_GUARD_MAIN:-origin/main}
+# The branch releases are made from, named in full: git reads a bare `origin/main` as a tag of that
+# name first, and such a tag would stand in for main. FORMAT_GUARD_MAIN names another ref
+# (tests/format_guard.rs).
+main=${FORMAT_GUARD_MAIN:-refs/remotes/origin/main}
 
 # --force: actions/checkout leaves a pushed tag as a plain tag on its commit, and fetching the
 # annotated tag over it is refused without it ("would clobber existing tag"). Never --depth: on a
