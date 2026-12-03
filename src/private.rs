@@ -1110,6 +1110,15 @@ impl Scrub {
                         exact.push(c.name.clone());
                     }
                 }
+                // a field or link by its full name, and by its own name, as a message or a CEL
+                // error writes it (`quokkarate is not in the row`, `No such key: vetted`): one a
+                // shown definition also has is left alone (`shown`)
+                Kind::Field | Kind::Link => {
+                    exact.push(item.name.clone());
+                    if let Some((_, own)) = item.name.rsplit_once('.') {
+                        exact.push(own.to_string());
+                    }
+                }
                 _ => exact.push(item.name.clone()),
             }
         }
@@ -1144,19 +1153,72 @@ impl Scrub {
         out
     }
 
+    /// `text`, with each of `keep` (the caller's own words said back, as a task summary echoes its
+    /// task) left as written wherever it stands: saying a guess back changed would confirm it.
+    pub fn text_keeping(&self, s: &str, keep: &[String]) -> String {
+        let keep: Vec<&str> = keep.iter().map(|k| k.as_str()).filter(|k| !k.trim().is_empty()).collect();
+        // a phrase kept only where it stands whole: never the middle of a longer name
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let whole_at = |hay: &str, k: &str| -> Option<usize> {
+            let mut from = 0;
+            while let Some(i) = hay[from..].find(k) {
+                let at = from + i;
+                let before = !word(k.chars().next()) || !word(hay[..at].chars().next_back());
+                let after = !word(k.chars().last()) || !word(hay[at + k.len()..].chars().next());
+                if before && after {
+                    return Some(at);
+                }
+                from = at + k.chars().next().map(char::len_utf8).unwrap_or(1);
+            }
+            None
+        };
+        let mut out = String::with_capacity(s.len());
+        let mut rest = s;
+        while !rest.is_empty() {
+            match keep.iter().filter_map(|k| whole_at(rest, k).map(|i| (i, *k))).min_by_key(|(i, k)| (*i, std::cmp::Reverse(k.len()))) {
+                Some((i, k)) => {
+                    out.push_str(&self.text(&rest[..i]));
+                    out.push_str(k);
+                    rest = &rest[i + k.len()..];
+                }
+                None => {
+                    out.push_str(&self.text(rest));
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Every name in an answer read as `(private)`, but a row's values and the caller's own words
+    /// (`DATA_KEYS`): ordinary data that happens to read like a private name stays as it is (S5).
     pub fn json(&self, j: serde_json::Value) -> serde_json::Value {
+        self.json_with(j, true, &[])
+    }
+
+    /// `json`, with the rows too when `data` is false (the rows of the ontology's own tables,
+    /// `nodes`, `constraints` and the rest, are definitions, not data), and each of `keep` (the
+    /// caller's own words: a file's column names it sent) left as written.
+    pub fn json_with(&self, j: serde_json::Value, data: bool, keep: &[String]) -> serde_json::Value {
         use serde_json::Value as J;
         if self.is_empty() {
             return j;
         }
+        let text = |s: &str| if keep.is_empty() { self.text(s) } else { self.text_keeping(s, keep) };
         match j {
-            J::String(s) => J::String(self.text(&s)),
-            J::Array(a) => J::Array(a.into_iter().map(|x| self.json(x)).collect()),
-            J::Object(o) => J::Object(o.into_iter().map(|(k, x)| (self.text(&k), self.json(x))).collect()),
+            J::String(s) => J::String(text(&s)),
+            J::Array(a) => J::Array(a.into_iter().map(|x| self.json_with(x, data, keep)).collect()),
+            J::Object(o) => J::Object(o.into_iter().map(|(k, x)| if data && DATA_KEYS.contains(&k.as_str()) { (k, x) } else { (text(&k), self.json_with(x, data, keep)) }).collect()),
             other => other,
         }
     }
 }
+
+/// The keys of an answer whose values are data, never a definition's name: a row's values (an
+/// `instances` or `query` row, a check's `record`, a row's `key`, the rows a check suggests instead)
+/// and the caller's own words (its name, the task it said). The last guard leaves them as they are
+/// (S5): a private word is an ordinary word, and "the whale song" in a row is a row's value.
+pub const DATA_KEYS: &[&str] = &["rows", "record", "key", "suggestions", "caller", "task"];
 
 /// What a check line says in place of a private guardrail's message (B4): the id and the result
 /// stay, the name and the words are held back.
@@ -1179,6 +1241,25 @@ pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateS
     use serde_json::json;
     if set.is_empty() {
         return;
+    }
+    // the words a private rule left in the summary and the notes, before its line is held back
+    let mut held: Vec<(String, Option<String>)> = Vec::new();
+    for list in ["results", "skipped"] {
+        for r in j.get(list).and_then(|r| r.as_array()).into_iter().flatten() {
+            let id = r["id"].as_str().unwrap_or("").to_string();
+            if set.is_private(Kind::Guardrail, &id) && !held.iter().any(|(h, _)| *h == id) {
+                held.push((id, r["error"].as_str().map(str::to_string)));
+            }
+        }
+    }
+    if !held.is_empty() {
+        if let Some(s) = j["summary"].as_str().map(str::to_string) {
+            j["summary"] = json!(held_back_summary(&s, &held));
+        }
+        if let Some(notes) = j.get_mut("notes").and_then(|n| n.as_array_mut()) {
+            let kept: Vec<serde_json::Value> = notes.iter().filter_map(|n| n.as_str()).filter_map(|n| held_back_note(n, &held)).map(|n| json!(n)).collect();
+            *notes = kept;
+        }
     }
     if let Some(results) = j.get_mut("results").and_then(|r| r.as_array_mut()) {
         for r in results.iter_mut() {
@@ -1239,8 +1320,152 @@ pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateS
             }
         }
     }
+    // the caller's own name is said back as it was sent (S5), in `caller` and in the sentences
+    let keep: Vec<String> = j["caller"]["name"].as_str().map(|c| vec![c.to_string()]).unwrap_or_default();
     let whole = std::mem::take(j);
-    *j = scrub.json(whole);
+    *j = scrub.json_with(whole, true, &keep);
+}
+
+/// What a diagnostic about a private definition says in place of its words, to a caller who may
+/// not see it (B2): its code and level stay.
+pub fn held_back_diag(error: bool) -> &'static str {
+    if error {
+        "A private definition has an error with this change; ask the owner."
+    } else {
+        "A private definition has a warning with this change; ask the owner."
+    }
+}
+
+/// A write's answer (`propose_patch`, `propose_change`, `propose_bundle`, `learn_*`) for a caller
+/// who may not see private definitions (B2): its diagnostics as that caller reads the space. A
+/// diagnostic about a private definition keeps its code and level and holds back its words; any
+/// other names only what is shown: a private name reads `(private)` and leaves a list (`fields:
+/// a, b`) or a "did you mean" it was in. Whether the change was written never changes.
+pub fn hold_back_diags(j: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
+    use serde_json::Value as J;
+    if set.is_empty() {
+        return;
+    }
+    match j {
+        J::Object(o) => {
+            for (k, v) in o.iter_mut() {
+                match (k.as_str(), v) {
+                    ("diagnostics", J::Array(list)) => {
+                        for d in list.iter_mut() {
+                            hold_back_diag(d, set, scrub);
+                        }
+                    }
+                    (_, v) => hold_back_diags(v, set, scrub),
+                }
+            }
+        }
+        J::Array(a) => a.iter_mut().for_each(|x| hold_back_diags(x, set, scrub)),
+        _ => {}
+    }
+}
+
+/// One diagnostic, as `hold_back_diags` says it.
+fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
+    use serde_json::json;
+    let kind = match d["subject"]["kind"].as_str().unwrap_or("") {
+        "entity" | "type" => Some(Kind::Entity),
+        "guardrail" | "constraint" => Some(Kind::Guardrail),
+        "action" => Some(Kind::Action),
+        "metric" => Some(Kind::Metric),
+        "function" => Some(Kind::Function),
+        "source" => Some(Kind::Source),
+        "term" | "word" => Some(Kind::Word),
+        _ => None,
+    };
+    let name = d["subject"]["name"].as_str().unwrap_or("").to_string();
+    let private = kind.is_some_and(|k| set.is_private(k, &name)) || d["file"].as_str().is_some_and(under_private);
+    let Some(o) = d.as_object_mut() else { return };
+    if private {
+        let error = o.get("level").and_then(|l| l.as_str()) == Some("error");
+        o.insert("message".into(), json!(held_back_diag(error)));
+        o.remove("subject");
+        o.remove("pair");
+        if o.get("file").and_then(|f| f.as_str()).is_some_and(under_private) {
+            o.insert("file".into(), json!(PLACEHOLDER));
+        }
+        return;
+    }
+    if let Some(m) = o.get("message").and_then(|m| m.as_str()).map(str::to_string) {
+        o.insert("message".into(), json!(shown_only(&scrub.text(&m))));
+    }
+}
+
+/// A message with each `(private)` the last guard left taken out of the list or the "did you
+/// mean" it stands in: "fields: amount, (private), hours" → "fields: amount, hours".
+pub fn shown_only(message: &str) -> String {
+    static GUESS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\s*\(did you mean [^?]*\(private\)[^?]*\?\)|;?\s*did you mean [^?]*\(private\)[^?]*\?").unwrap());
+    if !message.contains(PLACEHOLDER) {
+        return message.to_string();
+    }
+    let mut out = message.to_string();
+    for (from, to) in [(", (private)", ""), ("(private), ", ""), ("`(private)`, ", ""), (", `(private)`", "")] {
+        while out.contains(from) {
+            out = out.replace(from, to);
+        }
+    }
+    GUESS.replace_all(&out, "").into_owned()
+}
+
+/// Whether `text` names `id` as a whole word (`EN-009`, not `EN-0091`).
+fn names_id(text: &str, id: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
+    let mut from = 0;
+    while let Some(i) = text[from..].find(id) {
+        let at = from + i;
+        if !word(text[..at].chars().next_back()) && !word(text[at + id.len()..].chars().next()) {
+            return true;
+        }
+        from = at + id.len();
+    }
+    false
+}
+
+/// A check's summary with each private rule's words held back (B1): "EN-009 could not be
+/// evaluated (found no matching overload …)" reads "EN-009 could not be worked out". The ids and
+/// the verdict stay (B4).
+pub fn held_back_summary(summary: &str, held: &[(String, Option<String>)]) -> String {
+    let mut out = summary.to_string();
+    for (id, error) in held {
+        if let Some(e) = error {
+            out = out.replace(&format!("{} could not be evaluated ({})", id, e), &format!("{} could not be worked out", id));
+        }
+    }
+    out
+}
+
+/// A check's note with its private rules held back (B1), or `None` when nothing is left of it. A
+/// note that ends by naming the rules that read a field ("… (EN-001, EN-009 read it)") keeps the
+/// shown rules and drops the private ones, and goes when only private ones read it (the field is
+/// then one only a private rule reads, often a private field); any other note about a private
+/// rule goes whole.
+pub fn held_back_note(note: &str, held: &[(String, Option<String>)]) -> Option<String> {
+    let named: Vec<&String> = held.iter().map(|(id, _)| id).filter(|id| names_id(note, id)).collect();
+    if named.is_empty() {
+        return Some(note.to_string());
+    }
+    for tail in [" reads it)", " read it)"] {
+        let Some(body) = note.strip_suffix(tail) else { continue };
+        let Some(open) = body.rfind(" (") else { continue };
+        let ids: Vec<&str> = body[open + 2..].split(", ").map(str::trim).collect();
+        if ids.iter().any(|x| x.is_empty() || x.contains(' ')) {
+            continue;
+        }
+        let kept: Vec<&str> = ids.iter().copied().filter(|x| !named.iter().any(|n| n.as_str() == *x)).collect();
+        if kept.is_empty() {
+            return None;
+        }
+        let words = &body[..open];
+        if held.iter().any(|(id, _)| names_id(words, id)) {
+            return None;
+        }
+        return Some(format!("{} ({} {} it)", words, kept.join(", "), if kept.len() == 1 { "reads" } else { "read" }));
+    }
+    None
 }
 
 /// Keys of an op whose values are words a person reads, never names: not looked at.
@@ -1254,8 +1479,9 @@ pub fn names_private(ont: &Ontology, set: &PrivateSet, v: &str) -> Option<String
     if v.is_empty() || v.len() > 200 {
         return None;
     }
+    // said back as it was asked: a word that means a private entity never names the entity (S3)
     if entity_private(ont, set, v) {
-        return Some(ont.type_(v.trim_end_matches('?').trim()).map(|t| t.name.clone()).unwrap_or_else(|| v.to_string()));
+        return Some(v.trim_end_matches('?').trim().to_string());
     }
     for k in [Kind::FieldSet, Kind::Action, Kind::Metric, Kind::Function, Kind::Source, Kind::Guardrail, Kind::Word, Kind::Link, Kind::Field] {
         if set.is_private(k, v) {
@@ -1271,40 +1497,169 @@ pub fn names_private(ont: &Ontology, set: &PrivateSet, v: &str) -> Option<String
     if v.contains('|') {
         for e in crate::schema::InputSpec::parse(v).entities {
             if entity_private(ont, set, &e) {
-                return Some(ont.type_(&e).map(|t| t.name.clone()).unwrap_or(e));
+                return Some(e.trim_end_matches('?').trim().to_string());
             }
         }
     }
     None
 }
 
+/// The keys of an op whose text a check, a recipe or a binding reads: a guardrail's `rule`, an
+/// approval's or a `does:` step's `when`, a metric's `sql`, `filter` and `measure`, a kind's
+/// `where`, and the column a field is read from (`column`, a binding's `columns`). What it reads is
+/// looked at (B3): a rule an agent writes over a private field gives the field's value back in its
+/// result, and a shown field read from a private one's column gives its values.
+const OP_READS: &[&str] = &["rule", "when", "sql", "filter", "measure", "where", "column", "columns"];
+
+/// What a rule's or a recipe's text may read off: the words that stand for a row (`self`, an
+/// entity's snake_case name, an action's input, a link's `from`, `to` and `edge`), each with the
+/// entity or link it is a row of, from the op (or the file's definition) it is written in.
+#[derive(Clone, Default)]
+struct Heads(Vec<(String, String)>);
+
+impl Heads {
+    fn within(&self, ont: &Ontology, o: &serde_json::Map<String, serde_json::Value>) -> Heads {
+        let mut h = self.clone();
+        let mut add = |word: &str, owner: &str| h.0.push((word.to_lowercase(), owner.to_string()));
+        if let Some(a) = o.get("applies_to").and_then(|x| x.as_str()).map(str::trim) {
+            if let Some(t) = ont.type_(a) {
+                add("self", &t.name);
+                add(&snake(&t.name), &t.name);
+            }
+            if let Some(act) = ont.action(a) {
+                for (input, e) in act.input_entities() {
+                    if let Some(t) = ont.type_(&e) {
+                        add(&input, &t.name);
+                    }
+                }
+            }
+            for r in ont.relationship(a) {
+                for (w, end) in [("from", &r.from), ("to", &r.to)] {
+                    if let Some(t) = ont.type_(end) {
+                        add(w, &t.name);
+                        add(&snake(&t.name), &t.name);
+                    }
+                }
+                add("edge", &r.qualified());
+            }
+        }
+        // an action an op names (`set_approvals`, `set_does`), or the action a file defines
+        for k in ["action", "name"] {
+            if let Some(act) = o.get(k).and_then(|x| x.as_str()).and_then(|a| ont.action(a.trim())) {
+                for (input, e) in act.input_entities() {
+                    if let Some(t) = ont.type_(&e) {
+                        add(&input, &t.name);
+                    }
+                }
+            }
+        }
+        // the inputs an op or a file writes (`add_action`, a new action's file)
+        if let Some(inputs) = o.get("inputs").and_then(|x| x.as_object()) {
+            for (input, spec) in inputs {
+                for e in spec.as_str().map(|s| crate::schema::InputSpec::parse(s).entities).unwrap_or_default() {
+                    if let Some(t) = ont.type_(&e) {
+                        add(input, &t.name);
+                    }
+                }
+            }
+        }
+        h
+    }
+}
+
+/// The first private name a rule's or a recipe's text reads (B3), as the text writes it: a field
+/// read off a row (`engagement.quokkarate`, a bare `quokkarate` on the entity the rule is on), a
+/// private entity's row (`narwhalpatron.vetted`), or any word that is a private definition's name
+/// and no shown one's (what the last guard takes out of an answer).
+fn reads_private(ont: &Ontology, set: &PrivateSet, scrub: &Scrub, heads: &Heads, text: &str) -> Option<String> {
+    static CHAIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*").unwrap());
+    let snakes: Vec<(String, String)> = ont.types.values().map(|t| (snake(&t.name), t.name.clone())).collect();
+    let entity_of = |w: &str| ont.type_(w).map(|t| t.name.clone()).or_else(|| snakes.iter().find(|(s, _)| s == w).map(|(_, n)| n.clone()));
+    for m in CHAIN.find_iter(text) {
+        let written = m.as_str();
+        let parts: Vec<&str> = written.split('.').map(str::trim).collect();
+        // a word that is a private name and no shown one's
+        if parts.iter().any(|p| scrub.text(p) != *p) {
+            return Some(written.to_string());
+        }
+        let head = parts[0].to_lowercase();
+        if parts.len() == 1 {
+            // a bare field, on the row the rule is on
+            if heads.0.iter().any(|(w, o)| w == "self" && set.is_private(Kind::Field, &format!("{}.{}", o, parts[0]))) {
+                return Some(written.to_string());
+            }
+            continue;
+        }
+        let mut owners: Vec<String> = heads.0.iter().filter(|(w, _)| *w == head).map(|(_, o)| o.clone()).collect();
+        if owners.is_empty() {
+            owners.extend(entity_of(parts[0]));
+        }
+        if owners.iter().any(|o| set.is_private(Kind::Entity, o) || set.is_private(Kind::Field, &format!("{}.{}", o, parts[1]))) {
+            return Some(written.to_string());
+        }
+    }
+    None
+}
+
 /// The first private definition a `propose_patch` op (or a `learn_run` claim, or a file
-/// `learn_file` would save) names: any value, or key of a map of names, that is a private
-/// definition's name, and a field or link named by its entity and its own name (`type` with
-/// `property`, `relationship`, `field` or `link`). Words a person reads (a description, a reason,
-/// a rule) are not names and are not looked at.
+/// `learn_file` would save, or a whole file `propose_change` would write) names: any value, or
+/// key of a map of names, that is a private definition's name, a field or link named by its
+/// entity and its own name (`type` with `property`, `relationship`, `field` or `link`), and a
+/// private name a rule, a `when`, a metric's `sql` or `filter` reads (B3). Other words a person
+/// reads (a description, a reason) are not names and are not looked at.
 pub fn touched_by_op(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value) -> Option<String> {
-    use serde_json::Value as J;
-    fn walk(ont: &Ontology, set: &PrivateSet, v: &J, depth: usize) -> Option<String> {
+    if set.is_empty() {
+        return None;
+    }
+    OpWalk { ont, set, scrub: Scrub::new(ont, set) }.walk(op, &Heads::default(), 0)
+}
+
+/// `touched_by_op`'s walk over an op, a claim or a file's definitions.
+struct OpWalk<'a> {
+    ont: &'a Ontology,
+    set: &'a PrivateSet,
+    scrub: Scrub,
+}
+
+impl OpWalk<'_> {
+    fn walk(&self, v: &serde_json::Value, heads: &Heads, depth: usize) -> Option<String> {
+        use serde_json::Value as J;
+        let (ont, set) = (self.ont, self.set);
         if depth > 8 {
             return None;
         }
         match v {
             J::String(s) => names_private(ont, set, s),
-            J::Array(a) => a.iter().find_map(|x| walk(ont, set, x, depth + 1)),
+            J::Array(a) => a.iter().find_map(|x| self.walk(x, heads, depth + 1)),
             J::Object(o) => {
-                let entity = ["type", "entity", "from", "applies_to", "name", "means", "kind_of"].iter().filter_map(|k| o.get(*k).and_then(|x| x.as_str())).find_map(|e| ont.type_(e.trim()).map(|t| t.name.clone()));
-                if let Some(e) = &entity {
+                let heads = heads.within(ont, o);
+                // (the entity as the op writes it, and its own name)
+                let entity = ["type", "entity", "from", "applies_to", "name", "means", "kind_of"].iter().filter_map(|k| o.get(*k).and_then(|x| x.as_str())).find_map(|e| ont.type_(e.trim()).map(|t| (e.trim().to_string(), t.name.clone())));
+                if let Some((written, e)) = &entity {
                     for k in ["property", "field", "relationship", "link"] {
                         if let Some(part) = o.get(k).and_then(|x| x.as_str()) {
                             let q = format!("{}.{}", e, part.trim());
                             if set.is_private(Kind::Field, &q) || set.is_private(Kind::Link, &q) {
-                                return Some(q);
+                                // said back as the op wrote it (S3)
+                                return Some(format!("{}.{}", written, part.trim()));
                             }
                         }
                     }
                 }
+                // a binding that reads a private entity's own table reads its rows
+                if let (Some(conn), Some(table)) = (o.get("connection").and_then(|x| x.as_str()), o.get("table").and_then(|x| x.as_str())) {
+                    let theirs = |b: &crate::schema::TypeSource| b.connection.trim().eq_ignore_ascii_case(conn.trim()) && b.table.trim().eq_ignore_ascii_case(table.trim());
+                    if ont.types.values().any(|t| set.is_private(Kind::Entity, &t.name) && t.source.iter().chain(t.sample.iter()).any(theirs)) {
+                        return Some(table.trim().to_string());
+                    }
+                }
                 for (k, x) in o {
+                    if OP_READS.contains(&k.as_str()) {
+                        if let Some(n) = self.reads(x, &heads, depth + 1) {
+                            return Some(n);
+                        }
+                        continue;
+                    }
                     if OP_WORDS.contains(&k.as_str()) {
                         continue;
                     }
@@ -1314,7 +1669,7 @@ pub fn touched_by_op(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value) -
                             return Some(n);
                         }
                     }
-                    if let Some(n) = walk(ont, set, x, depth + 1) {
+                    if let Some(n) = self.walk(x, &heads, depth + 1) {
                         return Some(n);
                     }
                 }
@@ -1323,10 +1678,21 @@ pub fn touched_by_op(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value) -
             _ => None,
         }
     }
-    if set.is_empty() {
-        return None;
+
+    /// What a rule's, a `when`'s or a recipe's text reads: a text, or a filter written as a map
+    /// (`{status: paid}`: its keys are what it reads) or a list of them.
+    fn reads(&self, v: &serde_json::Value, heads: &Heads, depth: usize) -> Option<String> {
+        use serde_json::Value as J;
+        if depth > 8 {
+            return None;
+        }
+        match v {
+            J::String(s) => reads_private(self.ont, self.set, &self.scrub, heads, s),
+            J::Array(a) => a.iter().find_map(|x| self.reads(x, heads, depth + 1)),
+            J::Object(o) => o.iter().find_map(|(k, x)| reads_private(self.ont, self.set, &self.scrub, heads, k).or_else(|| self.reads(x, heads, depth + 1))),
+            _ => None,
+        }
     }
-    walk(ont, set, op, 0)
 }
 
 /// The private definitions written in one file of the space (`types/client.yaml`): what
@@ -1728,9 +2094,20 @@ pub fn left_out(set: Option<&PrivateSet>) -> Vec<String> {
 }
 
 /// `hold_back_check` on the report itself, for the CLI's text: a private guardrail's line keeps
-/// its id and result and holds back its name, rule and words; an input that takes a private entity
-/// reads `(private)` and shows no row.
-pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set: &PrivateSet) {
+/// its id and result and holds back its name, rule and words, in the summary and the notes too
+/// (B1); an input that takes a private entity reads `(private)` and shows no row, and a row shows
+/// no private column; then every private name left in the words reads `(private)`.
+pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set: &PrivateSet, scrub: &Scrub) {
+    let mut held: Vec<(String, Option<String>)> = Vec::new();
+    for (id, error) in rep.results.iter().map(|r| (&r.id, r.error.clone())).chain(rep.skipped.iter().map(|k| (&k.id, None))) {
+        if set.is_private(Kind::Guardrail, id) && !held.iter().any(|(h, _)| h == id) {
+            held.push((id.clone(), error));
+        }
+    }
+    if !held.is_empty() {
+        rep.summary = held_back_summary(&rep.summary, &held);
+        rep.notes = rep.notes.iter().filter_map(|n| held_back_note(n, &held)).collect();
+    }
     for r in rep.results.iter_mut().filter(|r| set.is_private(Kind::Guardrail, &r.id)) {
         r.name = String::new();
         r.message = held_back(r.passed, r.error.is_some()).to_string();
@@ -1754,8 +2131,19 @@ pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set
             i.type_name = PLACEHOLDER.to_string();
             i.record = Default::default();
             i.checked_as.clear();
+            continue;
         }
+        let entity = ont.type_(&i.type_name).map(|t| t.name.clone()).unwrap_or_else(|| i.type_name.clone());
+        let hidden = hidden_columns(ont, set, &entity);
+        i.record.retain(|f, _| !set.is_private(Kind::Field, &format!("{}.{}", entity, f)) && !hidden.iter().any(|h| h.eq_ignore_ascii_case(f)));
     }
+    // then every private name left in the words reads `(private)`, as the JSON answer's do
+    // (the caller's own name is said back as it was sent, S5)
+    let keep: Vec<String> = rep.caller.as_ref().map(|c| vec![c.name.clone()]).unwrap_or_default();
+    rep.summary = scrub.text_keeping(&rep.summary, &keep);
+    rep.notes = rep.notes.iter().map(|n| scrub.text_keeping(n, &keep)).collect();
+    rep.unverified = rep.unverified.iter().map(|n| scrub.text(n)).collect();
+    rep.requires_approval_from = scrub.text(&rep.requires_approval_from);
 }
 
 /// The summary's last lines for a caller who may not see private definitions (B5): what was left
@@ -2268,6 +2656,55 @@ mod tests {
         assert_eq!(Kind::parse("Entities"), Some(Kind::Entity));
         assert_eq!(Kind::parse("sources"), Some(Kind::Source));
         assert_eq!(Kind::parse("sub-area"), Some(Kind::Area));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn b1_a_private_rules_note_and_summary_part_are_held_back() {
+        let held = vec![("EN-009".to_string(), Some("found no matching overload for '_<_' applied to '(null_type, int)'".to_string())), ("EN-020".to_string(), None)];
+        assert_eq!(held_back_note("`quokkarate` is not in the row passed as `engagement`; read as null (EN-009 reads it)", &held), None);
+        assert_eq!(held_back_note("`amount` is not in the row passed as `engagement`; read as null (EN-001, EN-020 read it)", &held).as_deref(), Some("`amount` is not in the row passed as `engagement`; read as null (EN-001 reads it)"));
+        assert_eq!(held_back_note("EN-009 is a rule on Engagement rows, and x, so it does not apply here", &held), None);
+        assert_eq!(held_back_note("skipped EN-020: a reason", &held), None);
+        assert_eq!(held_back_note("`hours` is not in the row; read as null (EN-0091 reads it)", &held).as_deref(), Some("`hours` is not in the row; read as null (EN-0091 reads it)"), "a longer id is another rule");
+        let s = "log_hours could not be checked: EN-009 could not be evaluated (found no matching overload for '_<_' applied to '(null_type, int)'); EN-001 could not be evaluated (x). Fetch them.";
+        assert_eq!(held_back_summary(s, &held), "log_hours could not be checked: EN-009 could not be worked out; EN-001 could not be evaluated (x). Fetch them.");
+    }
+
+    #[test]
+    fn b2_a_diagnostics_list_keeps_only_what_is_shown() {
+        assert_eq!(shown_only("rule X references `e.f`, which is not a field of `E` (fields: amount, (private), hours)"), "rule X references `e.f`, which is not a field of `E` (fields: amount, hours)");
+        assert_eq!(shown_only("rule X references `e.f`, which is not a field of `E` (did you mean `e.(private)`?)"), "rule X references `e.f`, which is not a field of `E`");
+        assert_eq!(shown_only("no private here"), "no private here");
+    }
+
+    #[test]
+    fn b3_s3_s5_reads_names_and_data_for_a_caller_who_may_not_see_private() {
+        let d = space(&[
+            ("ontology.yaml", MANIFEST),
+            ("types/engagement.yaml", "entity: Engagement\ndescription: e\nproperties:\n  engagement_id: { type: string, key: true, description: id }\n  hours: { type: number, description: h }\n  quokkarate: { type: number, description: q, private: true }\nrelationships:\n  for_payer: { to: Patron, cardinality: many-to-one, description: p }\n"),
+            ("types/patron.yaml", "entity: Patron\ndescription: p\nprivate: true\nproperties:\n  patron_id: { type: string, key: true, description: id }\n  vetted: { type: boolean, description: v }\n"),
+            ("glossary.yaml", "terms:\n  - { term: whale, means: Patron, description: w }\n"),
+        ]);
+        let ont = compile(&d);
+        let s = PrivateSet::of(&ont);
+        let op = |v: serde_json::Value| touched_by_op(&ont, &s, &v);
+        assert_eq!(op(serde_json::json!({ "op": "add_constraint", "applies_to": "Engagement", "rule": "engagement.quokkarate == 600" })).as_deref(), Some("engagement.quokkarate"));
+        assert_eq!(op(serde_json::json!({ "op": "add_constraint", "applies_to": "Engagement", "rule": "quokkarate == 600" })).as_deref(), Some("quokkarate"));
+        assert_eq!(op(serde_json::json!({ "op": "add_constraint", "applies_to": "Engagement", "rule": "patron.vetted" })).as_deref(), Some("patron.vetted"));
+        assert_eq!(op(serde_json::json!({ "op": "add_action", "inputs": { "e": "Engagement" }, "approvals": [{ "when": "e.quokkarate > 1", "by": "A" }] })).as_deref(), Some("e.quokkarate"));
+        assert_eq!(op(serde_json::json!({ "op": "add_constraint", "applies_to": "Engagement", "rule": "engagement.hours > 0 && self.hours < 9" })), None);
+        // S3: a word that means a private entity is said back as the word
+        assert_eq!(names_private(&ont, &s, "whale").as_deref(), Some("whale"));
+        assert_eq!(op(serde_json::json!({ "op": "add_property", "type": "Whale", "property": "x" })).as_deref(), Some("Whale.x"));
+        // S1: the link's column, and the other end's key, are hidden columns of the shown entity
+        assert_eq!(hidden_columns(&ont, &s, "Engagement"), vec!["for_payer".to_string(), "for_payer_id".to_string(), "patron_id".to_string(), "quokkarate".to_string()]);
+        // S5 and B1: a private field's own name is a name in words, never in a row's values
+        let scrub = Scrub::new(&ont, &s);
+        assert_eq!(scrub.text("No such key: vetted"), "No such key: (private)");
+        let j = scrub.json(serde_json::json!({ "message": "whale and quokkarate", "rows": [["the whale song"]], "record": { "engagement_id": "whale" }, "caller": { "name": "whale" } }));
+        assert_eq!(j, serde_json::json!({ "message": "(private) and (private)", "rows": [["the whale song"]], "record": { "engagement_id": "whale" }, "caller": { "name": "whale" } }));
+        assert_eq!(scrub.text_keeping("for: \"what is a whale\" and whale", &["what is a whale".to_string()]), "for: \"what is a whale\" and (private)");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

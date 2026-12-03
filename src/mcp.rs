@@ -1259,7 +1259,7 @@ impl<'a> Server<'a> {
         // refusal of a name the caller asked for, which says that name back)
         let refusal = out["isError"].as_bool() == Some(true) && out["content"][0]["text"].as_str().is_some_and(|t| t.ends_with(crate::private::NOT_SHOWN_TAIL) && !t.contains('\n'));
         let mut out = match &self.private {
-            Some(p) if !sees && !refusal => Self::scrubbed(out, p.scrub),
+            Some(p) if !sees && !refusal => Self::scrubbed(name, args, out, p.scrub),
             _ => out,
         };
         if asked && !self.may_private {
@@ -1308,23 +1308,59 @@ impl<'a> Server<'a> {
         out
     }
 
-    /// A tool's result with every private name in its text read as `(private)`.
-    fn scrubbed(mut out: Json, scrub: &crate::private::Scrub) -> Json {
-        if scrub.is_empty() {
+    /// A tool's result with every private name in its text read as `(private)`, but what is data
+    /// or the caller's own words (S5, N1): the rows `instances` answers (read from the space as
+    /// the caller reads it, with no private column), a row's values anywhere (`DATA_KEYS`), and
+    /// the task a task summary says back, as the CLI says it.
+    fn scrubbed(name: &str, args: &Json, mut out: Json, scrub: &crate::private::Scrub) -> Json {
+        if scrub.is_empty() || (name == "instances" && out["isError"].as_bool() != Some(true)) {
             return out;
         }
+        let keep = match (name, args.get("task").and_then(|t| t.as_str())) {
+            ("summary", Some(task)) => Self::task_words(task, out["content"][0]["text"].as_str().unwrap_or("")),
+            // a file the caller describes is matched against what is shown only: its name and its
+            // columns are the caller's own words, said back as sent
+            ("match_file" | "learn_file", _) => {
+                let mut k: Vec<String> = args.get("columns").and_then(|c| c.as_array()).into_iter().flatten().filter_map(|c| c["name"].as_str().or(c.as_str()).map(str::to_string)).collect();
+                k.extend(["file_name", "entity"].iter().filter_map(|f| args.get(*f).and_then(|v| v.as_str()).map(str::to_string)));
+                k
+            }
+            // the caller's own name, said back in a check's sentence ("whale is not in may_be_called_by")
+            ("validate" | "check", _) => args.get("caller").and_then(|c| c.as_str()).map(|c| vec![c.trim().to_string()]).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        // a statement that reads the ontology's own tables gets definitions back as rows: those are
+        // names in their places, not data
+        let data = !(matches!(name, "query" | "sql") && ONTOLOGY_TABLES.is_match(&Self::arg_str(args, &["sql", "query"]).unwrap_or_default()));
         if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
             for item in c.iter_mut() {
                 if let Some(t) = item.get("text").and_then(|t| t.as_str()) {
                     let fixed = match serde_json::from_str::<Json>(t) {
-                        Ok(j @ (Json::Object(_) | Json::Array(_))) => Self::pretty(&scrub.json(j)),
-                        _ => scrub.text(t),
+                        Ok(j @ (Json::Object(_) | Json::Array(_))) => Self::pretty(&scrub.json_with(j, data, &keep)),
+                        _ => scrub.text_keeping(t, &keep),
                     };
                     item["text"] = json!(fixed);
                 }
             }
         }
         out
+    }
+
+    /// The caller's own words a task summary says back: the task (as written, and as its first
+    /// line shows it, cut when long), and the task words it found nothing named for.
+    fn task_words(task: &str, text: &str) -> Vec<String> {
+        let mut keep = vec![task.trim().to_string()];
+        for line in text.lines() {
+            if let Some((_, rest)) = line.split_once(" · for: \"") {
+                if let Some(end) = rest.rfind("\"   (") {
+                    keep.push(rest[..end].to_string());
+                }
+            }
+            if let Some(rest) = line.strip_prefix("Nothing here is named for: ") {
+                keep.push(rest.to_string());
+            }
+        }
+        keep
     }
 
     /// A tool's answer to a caller who may not see private definitions (format 5 spec, B5). Reads
@@ -1359,14 +1395,14 @@ impl<'a> Server<'a> {
                 if let Some(n) = ops.iter().find_map(|op| crate::private::touched_by_op(self.ont, p.set, op)) {
                     return refuse(n);
                 }
-                self.call_tool_inner(name, args)
+                Self::diags_held_back(self.call_tool_inner(name, args), p)
             }
             "propose_change" => {
                 let file = Self::arg_str(args, &["file", "path"]).unwrap_or_default();
                 let content = Self::arg_str(args, &["content", "text"]).unwrap_or_default();
                 match self.file_refusal(p, &file).or_else(|| self.content_refusal(p, &content)) {
                     Some(r) => r,
-                    None => self.call_tool_inner(name, args),
+                    None => Self::diags_held_back(self.call_tool_inner(name, args), p),
                 }
             }
             "propose_bundle" => {
@@ -1375,7 +1411,7 @@ impl<'a> Server<'a> {
                         return r;
                     }
                 }
-                self.call_tool_inner(name, args)
+                Self::diags_held_back(self.call_tool_inner(name, args), p)
             }
             "learn_run" => {
                 for c in args.get("claims").and_then(|c| c.as_array()).into_iter().flatten() {
@@ -1383,7 +1419,7 @@ impl<'a> Server<'a> {
                         return refuse(n);
                     }
                 }
-                self.call_tool_inner(name, args)
+                Self::diags_held_back(self.call_tool_inner(name, args), p)
             }
             "learn_file" => {
                 // the names it would write; then it is matched against what is shown only, so a
@@ -1392,7 +1428,7 @@ impl<'a> Server<'a> {
                 if let Some(n) = crate::private::touched_by_op(self.ont, p.set, &names) {
                     return refuse(n);
                 }
-                self.learn_file_hidden(p, args)
+                Self::diags_held_back(self.learn_file_hidden(p, args), p)
             }
             "describe" => match asked_name(&["name", "type"]) {
                 Some(n) => refuse(n),
@@ -1447,6 +1483,16 @@ impl<'a> Server<'a> {
             }
             _ => self.on(p.public).call_tool_inner(name, args),
         }
+    }
+
+    /// A write's answer with its diagnostics as a caller who may not see private definitions reads
+    /// the space (B2): one about a private definition holds back its words, and no other lists a
+    /// private name. On every write path, a server that only queues changes too.
+    fn diags_held_back(mut out: Json, p: &Private<'_>) -> Json {
+        let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) else { return out };
+        crate::private::hold_back_diags(&mut j, p.set, p.scrub);
+        out["content"][0]["text"] = json!(Self::pretty(&j));
+        out
     }
 
     /// A file's new text that names a private definition (a link to a private entity, an action
@@ -2683,6 +2729,9 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>) -> Resul
 // the catalogue's own copies of each view's text (`sqlite_master`, `pg_views`, the views of
 // `information_schema`) are DuckDB's views by other names (0.4.0 review, S2)
 static GUEST_BLOCKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(current_setting|duckdb_settings|duckdb_secrets|duckdb_extensions|duckdb_databases|duckdb_views|getenv|pragma_[a-z_]+|sqlite_master|sqlite_schema|sqlite_temp_master|sqlite_temp_schema|pg_views|pg_matviews|information_schema\s*\.\s*views)\b").unwrap());
+
+/// The ontology's own tables in the SQL door (`duck::ontology_tables`): their rows are definitions.
+static ONTOLOGY_TABLES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(nodes|properties|edges|constraints|actions|sources|decisions|parts)\b").unwrap());
 
 /// The DuckDB function a guest's SQL reaches for that would describe this machine, if any.
 fn guest_blocked_sql(sql: &str) -> Option<String> {

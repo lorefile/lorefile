@@ -595,6 +595,13 @@ pub fn validate(ont: &Ontology) -> Report {
 
     // constraints
     let mut fields_of = FieldsOf::default();
+    // a hint lists what a caller who may not see private definitions reads too: a private field
+    // is never offered as "did you mean" nor listed (B2); the set is worked out once, when needed
+    let private = std::cell::OnceCell::new();
+    let shown = |owner: &str, field: &str| {
+        let set: &crate::private::PrivateSet = private.get_or_init(|| crate::private::PrivateSet::of(ont));
+        set.is_empty() || !set.is_private(crate::private::Kind::Field, &format!("{}.{}", owner, field))
+    };
     for c in ont.constraints.values() {
         let kind = ont.kind_of(&c.applies_to);
         if kind.is_none() {
@@ -649,8 +656,11 @@ pub fn validate(ont: &Ontology) -> Report {
                     }
                 }
                 if !allowed.is_empty() {
+                    let on = ont.type_(&c.applies_to).map(|t| t.name.clone()).unwrap_or_default();
                     for var in rules::variables_of(&program) {
                         if !allowed.iter().any(|a| a == &var) {
+                            let allowed: Vec<&String> = allowed.iter().filter(|a| on.is_empty() || shown(&on, a)).collect();
+                            let allowed: Vec<&str> = allowed.iter().map(|a| a.as_str()).collect();
                             r.warn_on(
                                 "W104",
                                 &c.file,
@@ -694,7 +704,11 @@ pub fn validate(ont: &Ontology) -> Report {
                         continue;
                     }
                     let have = fields_of.get(ont, first);
-                    let mut names: Vec<&str> = have.iter().map(|s| s.as_str()).collect();
+                    let owner = match first {
+                        Owner::Type(t) => t.clone(),
+                        Owner::Link(l) => l.clone(),
+                    };
+                    let mut names: Vec<&str> = have.iter().map(|s| s.as_str()).filter(|f| shown(&owner, f)).collect();
                     names.sort();
                     let close = crate::ontology::nearest(&field, names.iter().copied(), 1).into_iter().find(|n| crate::ontology::edit_distance(&n.to_lowercase(), &field.to_lowercase()) <= 2);
                     let what = match first {
