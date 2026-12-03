@@ -1,0 +1,7 @@
+name: format4-shopify
+format: 4
+description: >
+  A format 4 space, never moved, that uses the shopify pack (review of #27, O1). A pack is the
+  release's, so its approvals, split by their inputs in 0.4.0, reach this space before it moves.
+uses:
+  - pack: shopify

@@ -63,3 +63,11 @@ direction = "stricter"
 warning   = "the refusal, which names the missing input (exit 1)"
 changelog = "Three shipped actions take an input their approver reads, and a call without it is refused: `premium` on `expedite_order` (both supply-chain examples), `invoice_reported` on stripe `stripe_refund_charge`, and `customer` on ecommerce `refund_order`."
 pins      = ["stripe/stripe_refund_charge/pass", "stripe/stripe_refund_charge/fail", "stripe/stripe_refund_charge/unknown"]
+
+[[change]]
+id        = "0.4-pack-approvals"
+since     = "0.4.0"
+direction = "stricter"
+warning   = "W156"
+changelog = "A shipped pack's or example's approver is chosen by its inputs: a check answers unknown when a row leaves out a field the choice reads, also in a format 4 space that uses the pack."
+pins      = ["shopify/cancel_order/approver-field-left-out", "format4-shopify/cancel_order/approver-field-left-out", "stripe/stripe_refund_charge/approver-field-left-out", "crm/crm_move_deal_stage/approver-field-left-out", "google-ads/pause_campaign/approver-field-left-out", "meta-ads/pause_campaign/approver-field-left-out", "b2b-sales/reassign_account/approver-field-left-out", "ecommerce/reroute_shipment/approver-field-left-out", "saas-pricing/upgrade_plan/approver-field-left-out"]

@@ -64,6 +64,11 @@ pub struct Change {
     /// that comes with format 5 (spec E4: a format 4 space read in memory keeps its verdicts), 0
     /// for every space.
     pub from_format: u32,
+    /// The highest format a space may say on disk for W156 to name the change: `u32::MAX` for every
+    /// space; 4 for a change a space meets before it moves (a shipped pack is the release's), which
+    /// the move's dry run shows and the move then marks seen (`checked_with:`). A format 5 space
+    /// was either moved by a copy that carries the change or written for one.
+    pub to_format: u32,
     /// What W156 says after naming the place: what a check does now, and what to do about it.
     pub now: &'static str,
     /// The dry run's first words for a place (`stricter`), and what follows the place there.
@@ -105,6 +110,7 @@ pub const CHANGES: &[Change] = &[
         direction: Direction::Stricter,
         changelog: "A function's `may_be_called_by` is honoured when an action's `does:` picks it: the caller must be in both lists.",
         from_format: 5,
+        to_format: u32::MAX,
         now: "Its check now wants `caller`, and fails for a caller not on that list. A check that passed may now stop. Pass `caller` with each check.",
         dry_lead: "stricter",
         dry_tail: ". Its check will now want `caller`.",
@@ -117,12 +123,113 @@ pub const CHANGES: &[Change] = &[
         // no backslash in the sentence: tests/format_guard.rs reads the toml line without unescaping
         changelog: "A `|` or a backslash inside a part of a composite key is escaped with a backslash, wherever a row key is written.",
         from_format: 5,
+        to_format: u32::MAX,
         now: "A waiver, or a key passed to a check, written the old way may no longer find its row. Write a `|` inside a part as `\\|` and a `\\` as `\\\\`.",
         dry_lead: "a key may read differently",
         dry_tail: "",
         find: key_escape,
     },
+    Change {
+        id: "0.4-pack-approvals",
+        since: "0.4.0",
+        direction: Direction::Stricter,
+        changelog: "A shipped pack's or example's approver is chosen by its inputs: a check answers unknown when a row leaves out a field the choice reads, also in a format 4 space that uses the pack.",
+        // a pack is the release's: a space that uses one meets its approvals before it moves
+        from_format: 0,
+        to_format: 4,
+        now: "A check whose row leaves one of them out now answers unknown and names the field, where 0.3.x answered the pack's sentence. Pass each of them in the row.",
+        dry_lead: "stricter",
+        dry_tail: ". A check whose row leaves one of them out answers unknown.",
+        find: pack_approvals,
+    },
 ];
+
+/// The review of #27, O1: every action read from a shipped pack (through `uses:`) whose
+/// `approvals:` choose an entry by a field of an input row. 0.3.x answered a pack's approver as one
+/// sentence, whatever the row held; 0.4.0's packs pick an entry by its `when`, and a `when` that
+/// reads a field the row leaves out makes the check unknown (no later entry is tried, so a lesser
+/// approver is never named). The action's own file and the fields are named.
+fn pack_approvals(ont: &Ontology) -> Vec<Place> {
+    let mut out = Vec::new();
+    for a in ont.actions.values() {
+        let Some(pack) = a.file.strip_prefix("uses/pack-").and_then(|rest| rest.split('/').next()) else { continue };
+        let fields = approval_fields(a);
+        if fields.is_empty() {
+            continue;
+        }
+        let shown: Vec<String> = fields.iter().map(|f| format!("`{}`", f)).collect();
+        out.push(Place { kind: "action", name: a.name.clone(), file: a.file.clone(), what: format!("{} (from the {} pack) chooses its approver by {}", a.name, pack, and_list(&shown)) });
+    }
+    out
+}
+
+/// The fields of an action's input rows that its `approvals:` `when`s read, once each in the order
+/// written: `order.financial_status`. A field the same `when` asks `has()` of is left out, since
+/// a row may leave it out; so is a name that is no input of the action (E040 says so).
+fn approval_fields(a: &crate::schema::ActionDef) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in a.approvals.iter().filter_map(|x| x.when.as_deref()).map(str::trim).filter(|w| !w.is_empty()) {
+        let Ok(p) = crate::rules::compile(w) else { continue };
+        let guarded = has_guards(w);
+        let mut read: Vec<String> = crate::rules::field_reads(&p).into_iter().filter(|(i, f)| a.inputs.contains_key(i) && !guarded.iter().any(|(gi, gf)| gi == i && gf == f)).map(|(i, f)| format!("{}.{}", i, f)).collect();
+        // in the order the `when` writes them
+        read.sort_by_key(|name| written_at(w, name));
+        for name in read {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// Where a rule first writes `name` (`order.total`) as a whole name, not as the start of a longer
+/// one (`order.total_usd`); the rule's length when it never does.
+fn written_at(rule: &str, name: &str) -> usize {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    let mut from = 0;
+    while let Some(at) = rule[from..].find(name) {
+        let start = from + at;
+        let end = start + name.len();
+        if !rule[..start].chars().next_back().is_some_and(part) && !rule[end..].chars().next().is_some_and(part) {
+            return start;
+        }
+        from = end;
+    }
+    rule.len()
+}
+
+/// Every `has(input.field)` a rule asks, as (input, field).
+fn has_guards(rule: &str) -> Vec<(String, String)> {
+    let ident = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = rule[from..].find("has(") {
+        let start = from + at;
+        from = start + 4;
+        // `has(` itself, not the end of a longer name (`perhaps(`) or a method (`x.has(`)
+        if rule[..start].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+            continue;
+        }
+        let Some(end) = rule[from..].find(')') else { break };
+        if let Some((input, field)) = rule[from..from + end].split_once('.') {
+            let (input, field) = (input.trim(), field.trim());
+            if ident(input) && ident(field) {
+                out.push((input.to_string(), field.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {}", rest.join(", "), last),
+    }
+}
 
 /// Spec A5: every action whose `does:` can pick a function with its own `may_be_called_by`. In
 /// format 5 the caller must be in that list too, so its check wants `caller`. One place for each
@@ -204,7 +311,7 @@ pub fn w156_in(table: &[Change], ont: &Ontology, checked_with: Option<&str>, run
     let mut out = Vec::new();
     for c in table {
         let arrives = c.arrives();
-        if running.as_ref().is_some_and(|r| arrives > *r) || seen.as_ref().is_some_and(|s| arrives <= *s) || disk < c.from_format {
+        if running.as_ref().is_some_and(|r| arrives > *r) || seen.as_ref().is_some_and(|s| arrives <= *s) || disk < c.from_format || disk > c.to_format {
             continue;
         }
         for p in (c.find)(ont) {
@@ -423,6 +530,7 @@ mod tests {
         direction: Direction::Stricter,
         changelog: "A test-only change.",
         from_format: 0,
+        to_format: u32::MAX,
         now: "A check that passed may now stop.",
         dry_lead: "stricter",
         dry_tail: "",
@@ -492,6 +600,53 @@ mod tests {
                 "a key may read differently  Shift's composite key: `\\` and `|` inside a part are written `\\\\` and `\\|` in format 5 (2026-11-01|N|Y)".to_string(),
             ]
         );
+    }
+
+    /// The review of #27, O1: a space that uses the shopify pack, in a format.
+    fn shop_on_the_pack(format: u32) -> Ontology {
+        space("pack", &[("ontology.yaml", &format!("name: shop\nformat: {}\nuses:\n  - pack: shopify\n", format))])
+    }
+
+    #[test]
+    fn o1_pack_approvals_names_each_pack_action_whose_approver_reads_a_field() {
+        let ont = shop_on_the_pack(4);
+        let found = pack_approvals(&ont);
+        assert_eq!(names(&found), vec!["action cancel_order", "action create_discount_code", "action refund_order"]);
+        assert_eq!(found[0].file, "uses/pack-shopify/actions/cancel_order.yaml");
+        assert_eq!(found[0].what, "cancel_order (from the shopify pack) chooses its approver by `order.financial_status`");
+        // `has(refund.order_adjustments) && …` guards that field: a row may leave it out
+        assert_eq!(found[2].what, "refund_order (from the shopify pack) chooses its approver by `refund.amount` and `order.current_total_price`");
+        // the space's own actions are not the pack's: a format 4 action has one entry with no `when`
+        let own = space(
+            "own",
+            &[
+                ("ontology.yaml", "name: shop\nformat: 5\n"),
+                ("types/order.yaml", "entity: Order\ndescription: An order.\nproperties:\n  order_id: { type: string, key: true }\n  total: { type: number }\n"),
+                ("actions/refund.yaml", "action: refund\ndescription: Refund it.\ninputs: { order: Order }\napprovals:\n  - { when: order.total > 500, by: Owner }\n  - { by: nobody }\n"),
+            ],
+        );
+        assert!(pack_approvals(&own).is_empty());
+    }
+
+    #[test]
+    fn o1_w156_tells_a_format_4_space_on_a_pack_and_the_dry_run_tells_the_move() {
+        let four = shop_on_the_pack(4);
+        let w = w156(&four, None, "0.4.0");
+        assert_eq!(w.iter().map(|w| (w.change, w.name.as_str())).collect::<Vec<_>>(), vec![("0.4-pack-approvals", "cancel_order"), ("0.4-pack-approvals", "create_discount_code"), ("0.4-pack-approvals", "refund_order")]);
+        assert!(w[0].message.starts_with("Since Lorefile 0.4.0, cancel_order (from the shopify pack) chooses its approver by `order.financial_status`. A check whose row leaves one of them out now answers unknown"), "{}", w[0].message);
+        // a copy before 0.4.0 doesn't carry it; nothing silences it in format 4 but the move
+        assert!(w156(&four, None, "0.3.9").is_empty());
+        // format 5 on disk: moved by a copy that carries it (and wrote checked_with) or written for one
+        let five = shop_on_the_pack(5);
+        assert!(w156(&five, None, "0.4.0").is_empty());
+        assert_eq!(dry_run_lines(&five)[0], "stricter  cancel_order (from the shopify pack) chooses its approver by `order.financial_status`. A check whose row leaves one of them out answers unknown.");
+    }
+
+    #[test]
+    fn o1_has_guards_reads_each_has_of_an_input_field() {
+        assert_eq!(has_guards("!has(change.scope) || change.scope != \"campaign_budget\""), vec![("change".to_string(), "scope".to_string())]);
+        assert_eq!(has_guards("has( refund.order_adjustments ) && x.has(y.z) && perhaps(a.b)"), vec![("refund".to_string(), "order_adjustments".to_string())]);
+        assert!(has_guards("order.total > 5").is_empty());
     }
 
     #[test]

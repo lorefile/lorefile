@@ -1,6 +1,8 @@
 # Pinned verdicts for packs/google-ads (format freeze spec, step 4e): each check, its answer and the
 # rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
+# google-ads/pause_campaign/approver-field-left-out (change 0.4-pack-approvals): the row leaves out
+# in_active_experiment, which the approver reads. GA-012 reads it too, so the check fails, as in 0.3.6.
 space: packs/google-ads
 now: "2026-12-02T12:00:00Z"
 space_sha256: 59825e479ccacca38f76fb61979481f0f50a3f72fa527fecf9e016da317a64a6
@@ -36,5 +38,15 @@ checks:
     ran: [GA-005, GA-006, GA-007, GA-012, GA-014, GA-015]
     failed: []
     unknown: [GA-015]
+    skipped: []
+    waived: []
+  - pin: google-ads/pause_campaign/approver-field-left-out
+    action: pause_campaign
+    inputs:
+      - 'campaign={"campaign_id":"1","status":"ENABLED","experiment_type":"BASE","bidding_strategy_system_status":"ENABLED","serving_status":"SERVING","positive_geo_target_type":"PRESENCE"}'
+    verdict: fail
+    ran: [GA-005, GA-006, GA-007, GA-012, GA-013]
+    failed: [GA-012]
+    unknown: []
     skipped: []
     waived: []

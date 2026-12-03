@@ -2,7 +2,8 @@
 # rules it ran, on a fixed clock. `cargo test --test format_guard n7` runs them; a different answer
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 # The three released pins pass invoice_reported=false, the input the approver reads since 0.4.0
-# (change 0.4-approval-inputs).
+# (change 0.4-approval-inputs). stripe/stripe_refund_charge/approver-field-left-out (change
+# 0.4-pack-approvals): the refund row leaves out reason, which the approver reads; 0.3.6 passed it.
 space: packs/stripe
 now: "2026-12-02T12:00:00Z"
 space_sha256: 946512cb05d2d577b071b0e398e9f925a9d5745f1f0e743f44146c2a0c639802
@@ -41,5 +42,17 @@ checks:
     ran: [ST-060, ST-061, ST-062, ST-063]
     failed: []
     unknown: [ST-061]
+    skipped: []
+    waived: []
+  - pin: stripe/stripe_refund_charge/approver-field-left-out
+    action: stripe_refund_charge
+    inputs:
+      - 'charge={"charge_id":"ch_1","amount_captured":5000,"amount_refunded":0,"status":"succeeded","captured":true}'
+      - 'refund={"refund_id":"re_1","charge_id":"ch_1","amount":1000}'
+      - 'invoice_reported=false'
+    verdict: unknown
+    ran: [ST-060, ST-061, ST-062, ST-063]
+    failed: []
+    unknown: []
     skipped: []
     waived: []
