@@ -1731,8 +1731,12 @@ impl<'a> Server<'a> {
         let mut kept: Vec<crate::run::Planned> = Vec::new();
         let mut known: Vec<Json> = Vec::new();
         for p in ready {
-            if self.already_known(&p.op) {
-                known.push(json!({ "n": p.n, "saves": p.saves }));
+            if let Some(k) = crate::run::already_known(self.ont, &p.op) {
+                let mut entry = json!({ "n": p.n, "saves": p.saves });
+                if let Some(note) = k.note {
+                    entry["note"] = json!(note);
+                }
+                known.push(entry);
                 continue;
             }
             let mut ops: Vec<Json> = kept.iter().map(|k| k.op.clone()).collect();
@@ -1748,7 +1752,7 @@ impl<'a> Server<'a> {
         if kept.is_empty() {
             return Self::text(Self::pretty(&json!({
                 "saved": false, "run": input.run_name, "claims": [], "refused": refused_j, "already_known": known,
-                "say": if known.is_empty() { "Nothing was saved: no claim could be. Each refusal says why." } else { "Nothing new to save: what the run showed is already in the space." },
+                "say": if known.is_empty() { "Nothing was saved: no claim could be. Each refusal says why." } else if known.iter().any(|k| k.get("note").is_some()) { "Nothing new to save: what the run showed is already in the space, worded differently in places (each `already_known` note says where)." } else { "Nothing new to save: what the run showed is already in the space." },
             })), false);
         }
         let ops: Vec<Json> = kept.iter().map(|p| p.op.clone()).collect();
@@ -1805,6 +1809,7 @@ impl<'a> Server<'a> {
                     })
                     .collect(),
                 left_out: vec![],
+                known: vec![],
             };
             let _ = proposals::set_run(&self.ont.root, &p.id, &record);
         }
@@ -1842,55 +1847,6 @@ impl<'a> Server<'a> {
             j["ask"] = json!(format!("Not saved until the user says yes: claim{} {}. Ask them, then send the numbers in `answers.confirmed`.", if waiting.len() == 1 { "" } else { "s" }, waiting.iter().map(|w| w.n.to_string()).collect::<Vec<_>>().join(", ")));
         }
         Self::text(Self::pretty(&j), false)
-    }
-
-    /// A claim that is already true of the space: its op, with no decision, leaves its file as it
-    /// is, or is refused because exactly what it would write is there already.
-    fn already_known(&self, op: &Json) -> bool {
-        // by meaning first (0.3.6 review, S9): the same guardrail, binding or word, whatever id or
-        // decision the new one would carry
-        let f = |k: &str| op.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-        let ont = self.ont;
-        // every field the claim sets must say what the space already says (0.3.6 re-check, R5): a binding
-        // with a new column map, or a rule with a rationale the space's lacks, is a change, not known
-        let given = |k: &str| op.get(k).is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
-        let same_text = |k: &str, have: &str| !given(k) || words(&f(k)) == words(have);
-        match op["op"].as_str() {
-            Some("add_constraint") => {
-                let severity = if f("severity").is_empty() { "warn".to_string() } else { f("severity").to_ascii_lowercase() };
-                let known = ont.constraints.values().any(|c| {
-                    c.applies_to.eq_ignore_ascii_case(&f("applies_to")) && words(&c.rule) == words(&f("rule")) && c.severity.to_string() == severity
-                        && same_text("name", &c.name) && same_text("rationale", &c.rationale) && same_text("owner", &c.owner) && same_text("description", &c.description) && same_text("id", &c.id)
-                });
-                if known {
-                    return true;
-                }
-            }
-            Some("set_source") => {
-                let map_of = |k: &str| -> Json { op.get(k).filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({})) };
-                let same = ont.type_(&f("type")).and_then(|t| t.source.as_ref()).is_some_and(|b| {
-                    b.connection == f("connection") && b.table.trim() == f("table") && b.tool.trim() == f("tool") && (f("key").is_empty() || b.key.trim() == f("key"))
-                        && (!given("columns") || serde_json::to_value(&b.columns).ok() == Some(map_of("columns")))
-                        && (!given("params") || serde_json::to_value(&b.params).ok() == Some(map_of("params")))
-                });
-                if same {
-                    return true;
-                }
-            }
-            Some("add_term") if ont.glossary.iter().any(|g| g.term.trim().eq_ignore_ascii_case(&f("term")) && g.means.trim().eq_ignore_ascii_case(&f("means")) && same_text("description", &g.description)) => return true,
-            _ => {}
-        }
-        let mut bare = op.clone();
-        if let Some(o) = bare.as_object_mut() {
-            o.remove("decided");
-        }
-        match patch::plan(self.ont, &bare) {
-            // read as YAML: an op may lay the file out again without changing what it says
-            Ok(p) => std::fs::read_to_string(self.ont.root.join(&p.file)).ok().and_then(|now| serde_yaml::from_str::<serde_yaml::Value>(&now).ok()).is_some_and(|now| serde_yaml::from_str::<serde_yaml::Value>(&p.text).is_ok_and(|after| after == now)),
-            // only the ops that refuse writing what is there already; "already exists" is another thing of that name
-            Err(e) => matches!(bare["op"].as_str(), Some("set_approval" | "add_site_page" | "add_site_note")) && e.contains(" already "),
-        }
     }
 
     /// Every resource of the space: the summary, the glossary, each entity and each action.

@@ -822,6 +822,64 @@ pub fn ready(input: &RunInput, planned: Vec<Planned>) -> (Vec<Planned>, Vec<Refu
     (ok, wait)
 }
 
+/// A claim already true of the space: where the space says it, and what of the claim's wording
+/// differs (`note`, `None` when nothing does). The space's own wording stays.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    pub note: Option<String>,
+}
+
+/// A claim that is already true of the space (0.3.6 review, S9): its op, with no decision, leaves
+/// its file as it is, or is refused because exactly what it would write is there already; and by
+/// meaning, the same guardrail, binding or word, whatever id or decision the new one would carry.
+/// `learn_run` saves nothing for it, and Accept leaves it out of a run another run's Accept already
+/// put in the space.
+pub fn already_known(ont: &Ontology, op: &Json) -> Option<Known> {
+    let f = |k: &str| op.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    // a field the claim sets must say what the space says (0.3.6 re-check, R5): a binding with a new
+    // column map is a change, not known
+    let given = |k: &str| op.get(k).is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+    let same_text = |k: &str, have: &str| !given(k) || words(&f(k)) == words(have);
+    match op["op"].as_str() {
+        // the same guardrail is the same action, rule and severity (polish after the 0.3.6 re-check):
+        // an agent never words a rationale the same way twice, so another name or rationale is the
+        // same rule worded differently, never a second one
+        Some("add_constraint") => {
+            let severity = if f("severity").is_empty() { "warn".to_string() } else { f("severity").to_ascii_lowercase() };
+            if let Some(c) = ont.constraints.values().find(|c| c.applies_to.eq_ignore_ascii_case(&f("applies_to")) && words(&c.rule) == words(&f("rule")) && c.severity.to_string() == severity) {
+                let differs: Vec<&str> = [("name", c.name.as_str()), ("rationale", c.rationale.as_str()), ("description", c.description.as_str()), ("owner", c.owner.as_str()), ("id", c.id.as_str())].into_iter().filter(|(k, have)| !same_text(k, have)).map(|(k, _)| k).collect();
+                let note = (!differs.is_empty()).then(|| format!("The space has this guardrail as {} (the same action, rule and severity). Its wording differs here ({}); the space keeps its own wording. To change it, propose a change to {}.", c.id, differs.join(", "), c.id));
+                return Some(Known { note });
+            }
+        }
+        Some("set_source") => {
+            let map_of = |k: &str| -> Json { op.get(k).filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({})) };
+            let same = ont.type_(&f("type")).and_then(|t| t.source.as_ref()).is_some_and(|b| {
+                b.connection == f("connection") && b.table.trim() == f("table") && b.tool.trim() == f("tool") && (f("key").is_empty() || b.key.trim() == f("key"))
+                    && (!given("columns") || serde_json::to_value(&b.columns).ok() == Some(map_of("columns")))
+                    && (!given("params") || serde_json::to_value(&b.params).ok() == Some(map_of("params")))
+            });
+            if same {
+                return Some(Known { note: None });
+            }
+        }
+        Some("add_term") if ont.glossary.iter().any(|g| g.term.trim().eq_ignore_ascii_case(&f("term")) && g.means.trim().eq_ignore_ascii_case(&f("means")) && same_text("description", &g.description)) => return Some(Known { note: None }),
+        _ => {}
+    }
+    let mut bare = op.clone();
+    if let Some(o) = bare.as_object_mut() {
+        o.remove("decided");
+    }
+    let known = match crate::patch::plan(ont, &bare) {
+        // read as YAML: an op may lay the file out again without changing what it says
+        Ok(p) => std::fs::read_to_string(ont.root.join(&p.file)).ok().and_then(|now| serde_yaml::from_str::<serde_yaml::Value>(&now).ok()).is_some_and(|now| serde_yaml::from_str::<serde_yaml::Value>(&p.text).is_ok_and(|after| after == now)),
+        // only the ops that refuse writing what is there already; "already exists" is another thing of that name
+        Err(e) => matches!(bare["op"].as_str(), Some("set_approval" | "add_site_page" | "add_site_note")) && e.contains(" already "),
+    };
+    known.then_some(Known { note: None })
+}
+
 /// The cited steps only, in the run's order, each cut to its limits (80 characters of action,
 /// 300 of result): what the proposal's record keeps. Uncited steps are dropped before anything
 /// is written.
@@ -869,7 +927,7 @@ const PRODUCT_WORDS: [&str; 22] = ["code", "cli", "pro", "max", "mini", "nano", 
 /// product's name in any case or spelling ("Claude Sonnet 4", "C1aude", "ClaudeCode", "o3"), and
 /// "the user", "someone", "admin". A real name beside one ("Claude Martin", "Shop assistant") is
 /// a person.
-fn person_ok(by: &str) -> Result<String, String> {
+pub(crate) fn person_ok(by: &str) -> Result<String, String> {
     let name = crate::people::owner_ok(by)?;
     let low = name.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !matches!(*w, "a" | "an" | "the" | "my" | "our" | "your")).collect();
