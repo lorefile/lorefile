@@ -475,6 +475,770 @@ pub fn spellings(rel: &str, v: &mut Yaml) -> Vec<Change> {
     w.out
 }
 
+// ---------------------------------------------------------------------------
+// The same table, applied to text (`lorefile migrate`)
+// ---------------------------------------------------------------------------
+
+/// One file moved as text: the new text, what changed, and whether it had to be written again in
+/// full (its comments and layout not kept: listed for a person).
+#[derive(Debug, Clone)]
+pub struct Moved {
+    pub text: String,
+    pub changes: Vec<Change>,
+    pub rewritten: bool,
+}
+
+/// The 4 → 5 step on one file's text, keeping every other line, comment and blank line as written.
+/// `manifest` is the space's `ontology.yaml`, which also gets `format: 5`. The result, parsed, is
+/// checked against the same step run on the parsed file (`up`): where a line can't be moved as
+/// text, the file is written again in full from the parsed result, and `rewritten` says so.
+pub fn text(rel: &str, text: &str, manifest: bool) -> Result<Moved, String> {
+    let parsed: Yaml = serde_yaml::from_str(text).map_err(|e| format!("{}: invalid YAML: {}", rel, e))?;
+    let mut want = parsed.clone();
+    let mut changes = up(rel, &mut want);
+    if manifest {
+        let was = parsed.get("format").and_then(text_of).unwrap_or_else(|| "none".into());
+        if let Yaml::Mapping(m) = &mut want {
+            m.insert(key("format"), Yaml::Number(TO.into()));
+        }
+        changes.insert(0, Change { file: rel.to_string(), row: Row::Format, path: vec![], key: "format".into(), at: rel.to_string(), from: was, to: TO.to_string() });
+    }
+    if changes.is_empty() && !manifest {
+        return Ok(Moved { text: text.to_string(), changes, rewritten: false });
+    }
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut ok = true;
+    // last change first: a change never moves the lines of one before it in the file
+    let mut order: Vec<&Change> = changes.iter().collect();
+    order.sort_by_key(|c| std::cmp::Reverse(locate::line_of(&lines, &c.path, &c.key).unwrap_or(0)));
+    for c in order.into_iter().filter(|c| c.row != Row::Format) {
+        if locate::apply(&mut lines, c).is_err() {
+            ok = false;
+            break;
+        }
+    }
+    if ok && manifest && locate::set_format(&mut lines).is_err() {
+        ok = false;
+    }
+    let mut out = lines.join("\n");
+    if text.ends_with('\n') || !out.ends_with('\n') {
+        out.push('\n');
+    }
+    let same = ok && serde_yaml::from_str::<Yaml>(&out).map(|v| v == want).unwrap_or(false);
+    if same {
+        return Ok(Moved { text: out, changes, rewritten: false });
+    }
+    let full = serde_yaml::to_string(&want).map_err(|e| format!("{}: {}", rel, e))?;
+    Ok(Moved { text: full, changes, rewritten: true })
+}
+
+/// Where a key is written in a file's text, for the layouts Lorefile files use: block mappings and
+/// lists, and flow mappings and lists on one line. Anything else is an error, and `text` writes the
+/// file again in full.
+mod locate {
+    use super::{Change, Row, Seg};
+
+    #[derive(Debug, Clone, Copy)]
+    enum Node {
+        /// A block mapping: keys at `indent`, on lines `start..end`; a list item's first key sits on
+        /// its dash line (`dash`).
+        Map { indent: usize, start: usize, end: usize, dash: Option<usize> },
+        /// A block list: items `- ` at `indent`, on lines `start..end`.
+        List { indent: usize, start: usize, end: usize },
+        /// `{ … }` on one line: the bytes between the braces.
+        FlowMap { line: usize, open: usize, close: usize },
+        /// `[ … ]` on one line.
+        FlowList { line: usize, open: usize, close: usize },
+    }
+
+    fn indent(l: &str) -> usize {
+        l.len() - l.trim_start().len()
+    }
+
+    fn is_content(l: &str) -> bool {
+        let t = l.trim();
+        !t.is_empty() && !t.starts_with('#')
+    }
+
+    /// The end of a value's text on its line: before a ` #` comment outside quotes.
+    fn value_end(l: &str, from: usize) -> usize {
+        let b = l.as_bytes();
+        let (mut sq, mut dq) = (false, false);
+        let mut i = from;
+        while i < b.len() {
+            match b[i] {
+                b'\'' if !dq => sq = !sq,
+                b'"' if !sq => dq = !dq,
+                b'\\' if dq => i += 1,
+                b'#' if !sq && !dq && i > 0 && (b[i - 1] == b' ' || b[i - 1] == b'\t') => return l[..i].trim_end().len(),
+                _ => {}
+            }
+            i += 1;
+        }
+        l.trim_end().len()
+    }
+
+    /// The matching close of the bracket at `open` on one line, outside quotes.
+    fn close_of(l: &str, open: usize) -> Option<usize> {
+        let b = l.as_bytes();
+        let (mut depth, mut sq, mut dq) = (0i32, false, false);
+        let mut i = open;
+        while i < b.len() {
+            match b[i] {
+                b'\'' if !dq => sq = !sq,
+                b'"' if !sq => dq = !dq,
+                b'\\' if dq => i += 1,
+                b'{' | b'[' if !sq && !dq => depth += 1,
+                b'}' | b']' if !sq && !dq => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// The entries of a flow collection's inside: byte ranges, split at commas outside quotes and
+    /// brackets, trimmed.
+    fn entries(l: &str, open: usize, close: usize) -> Vec<(usize, usize)> {
+        let b = l.as_bytes();
+        let (mut depth, mut sq, mut dq) = (0i32, false, false);
+        let mut out = Vec::new();
+        let mut start = open + 1;
+        let mut i = open + 1;
+        let mut push = |s: usize, e: usize, out: &mut Vec<(usize, usize)>| {
+            let piece = &l[s..e];
+            let lead = piece.len() - piece.trim_start().len();
+            let tl = piece.trim().len();
+            if tl > 0 {
+                out.push((s + lead, s + lead + tl));
+            }
+        };
+        while i < close {
+            match b[i] {
+                b'\'' if !dq => sq = !sq,
+                b'"' if !sq => dq = !dq,
+                b'\\' if dq => i += 1,
+                b'{' | b'[' if !sq && !dq => depth += 1,
+                b'}' | b']' if !sq && !dq => depth -= 1,
+                b',' if !sq && !dq && depth == 0 => {
+                    push(start, i, &mut out);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        push(start, close, &mut out);
+        out
+    }
+
+    /// In a `key: value` piece of text starting at `at`: where the key ends (the colon) when the key
+    /// is `k`.
+    fn key_at(l: &str, at: usize, k: &str) -> Option<usize> {
+        let rest = &l[at..];
+        let unq = rest.strip_prefix(k).filter(|r| r.starts_with(':'))?;
+        let after = &unq[1..];
+        (after.is_empty() || after.starts_with(' ') || after.starts_with('\t')).then_some(at + k.len())
+    }
+
+    /// The block node that starts after a key line `i` whose value is empty (indent `ki`), within `end`.
+    fn block_child(lines: &[String], i: usize, ki: usize, end: usize) -> Result<Node, String> {
+        let j = (i + 1..end).find(|j| is_content(&lines[*j])).ok_or("an empty value")?;
+        let ci = indent(&lines[j]);
+        let list = lines[j].trim_start().starts_with("- ") || lines[j].trim() == "-";
+        if ci < ki || (ci == ki && !list) {
+            return Err("an empty value".into());
+        }
+        let stop = (j + 1..end)
+            .find(|x| {
+                let l = &lines[*x];
+                is_content(l) && (indent(l) < ci || (indent(l) == ci && list && !(l.trim_start().starts_with("- ") || l.trim() == "-")))
+            })
+            .unwrap_or(end);
+        Ok(if list { Node::List { indent: ci, start: j, end: stop } } else { Node::Map { indent: ci, start: j, end: stop, dash: None } })
+    }
+
+    /// Where `k` is written in a block mapping: its line and the byte where its key starts.
+    fn find_key(lines: &[String], n: Node, k: &str) -> Option<(usize, usize)> {
+        let Node::Map { indent: ki, start, end, dash } = n else { return None };
+        for i in start..end {
+            let l = &lines[i];
+            if !is_content(l) {
+                continue;
+            }
+            if indent(l) == ki && key_at(l, ki, k).is_some() {
+                return Some((i, ki));
+            }
+            if dash == Some(i) {
+                let at = ki;
+                if l.len() > at && key_at(l, at, k).is_some() {
+                    return Some((i, at));
+                }
+            }
+        }
+        None
+    }
+
+    fn child(lines: &[String], n: Node, seg: &Seg) -> Result<Node, String> {
+        match (n, seg) {
+            (Node::Map { end, .. }, Seg::Key(k)) => {
+                let (i, at) = find_key(lines, n, k).ok_or_else(|| format!("no `{}:` line", k))?;
+                let l = &lines[i];
+                let v0 = at + k.len() + 1;
+                let v = l[v0..].trim_start();
+                let vat = l.len() - v.len();
+                if v.is_empty() || v.starts_with('#') {
+                    block_child(lines, i, at, end)
+                } else if v.starts_with('{') {
+                    let c = close_of(l, vat).ok_or("a flow mapping over several lines")?;
+                    Ok(Node::FlowMap { line: i, open: vat, close: c })
+                } else if v.starts_with('[') {
+                    let c = close_of(l, vat).ok_or("a flow list over several lines")?;
+                    Ok(Node::FlowList { line: i, open: vat, close: c })
+                } else {
+                    Err(format!("`{}` holds a value, not a mapping", k))
+                }
+            }
+            (Node::List { indent: di, start, end }, Seg::Index(want)) => {
+                let items: Vec<usize> = (start..end).filter(|x| indent(&lines[*x]) == di && (lines[*x].trim_start().starts_with("- ") || lines[*x].trim() == "-")).collect();
+                let i = *items.get(*want).ok_or("no such item")?;
+                let next = items.get(*want + 1).copied().unwrap_or(end);
+                let l = &lines[i];
+                let after = &l[di + 1..];
+                let at = di + 1 + (after.len() - after.trim_start().len());
+                if l[at..].starts_with('{') {
+                    let c = close_of(l, at).ok_or("a flow mapping over several lines")?;
+                    Ok(Node::FlowMap { line: i, open: at, close: c })
+                } else if at >= l.len() {
+                    // `-` alone, its mapping on the lines below
+                    block_child(lines, i, di, next)
+                } else {
+                    Ok(Node::Map { indent: at, start: i, end: next, dash: Some(i) })
+                }
+            }
+            (Node::FlowMap { line, open, close }, Seg::Key(k)) => {
+                let l = &lines[line];
+                let (s, e) = entries(l, open, close).into_iter().find(|(s, _)| key_at(l, *s, k).is_some()).ok_or_else(|| format!("no `{}:` in a flow mapping", k))?;
+                let v = l[s + k.len() + 1..e].trim_start();
+                let vat = e - v.len();
+                if v.starts_with('{') {
+                    Ok(Node::FlowMap { line, open: vat, close: close_of(l, vat).ok_or("unclosed")? })
+                } else if v.starts_with('[') {
+                    Ok(Node::FlowList { line, open: vat, close: close_of(l, vat).ok_or("unclosed")? })
+                } else {
+                    Err(format!("`{}` holds a value", k))
+                }
+            }
+            (Node::FlowList { line, open, close }, Seg::Index(want)) => {
+                let l = &lines[line];
+                let (s, _) = *entries(l, open, close).get(*want).ok_or("no such item")?;
+                if l[s..].starts_with('{') {
+                    Ok(Node::FlowMap { line, open: s, close: close_of(l, s).ok_or("unclosed")? })
+                } else {
+                    Err("a list item that is not a mapping".into())
+                }
+            }
+            _ => Err("the file's layout does not match its keys".into()),
+        }
+    }
+
+    fn node_at(lines: &[String], path: &[Seg]) -> Result<Node, String> {
+        let mut n = Node::Map { indent: 0, start: 0, end: lines.len(), dash: None };
+        for seg in path {
+            n = child(lines, n, seg)?;
+        }
+        Ok(n)
+    }
+
+    /// The line a change is on, to apply changes from the bottom of the file up.
+    pub fn line_of(lines: &[String], path: &[Seg], k: &str) -> Option<usize> {
+        match node_at(lines, path).ok()? {
+            n @ Node::Map { .. } => find_key(lines, n, k).map(|(i, _)| i),
+            Node::FlowMap { line, .. } | Node::FlowList { line, .. } => Some(line),
+            Node::List { start, .. } => Some(start),
+        }
+    }
+
+    /// The value written after `k:` in a flow mapping: its byte range.
+    fn flow_value(l: &str, open: usize, close: usize, k: &str) -> Option<(usize, usize, usize)> {
+        let (s, e) = entries(l, open, close).into_iter().find(|(s, _)| key_at(l, *s, k).is_some())?;
+        let v0 = s + k.len() + 1;
+        let lead = l[v0..e].len() - l[v0..e].trim_start().len();
+        Some((s, v0 + lead, e))
+    }
+
+    /// The lines that continue a block key's value below it (a block scalar, a plain value over
+    /// several lines): up to the next line of content not more indented than the key.
+    fn continuation(lines: &[String], i: usize, ki: usize, end: usize) -> usize {
+        let mut stop = i + 1;
+        while stop < end && !(is_content(&lines[stop]) && indent(&lines[stop]) <= ki) {
+            stop += 1;
+        }
+        while stop > i + 1 && lines[stop - 1].trim().is_empty() {
+            stop -= 1;
+        }
+        stop
+    }
+
+    /// A value made safe inside a flow collection: as written when it already was in one, or when it
+    /// has no flow character; else a JSON string (a valid YAML double-quoted scalar).
+    fn flow_safe(v: &str) -> String {
+        let t = v.trim();
+        if t.starts_with('"') || t.starts_with('\'') || !t.contains([',', '[', ']', '{', '}', '#']) {
+            t.to_string()
+        } else {
+            serde_json::to_string(t).unwrap_or_else(|_| t.to_string())
+        }
+    }
+
+    pub fn apply(lines: &mut Vec<String>, c: &Change) -> Result<(), String> {
+        let n = node_at(lines, &c.path)?;
+        match n {
+            Node::Map { end, .. } => {
+                let (i, at) = find_key(lines, n, &c.key).ok_or_else(|| format!("no `{}:` line", c.key))?;
+                let l = lines[i].clone();
+                let v0 = at + c.key.len() + 1;
+                let ve = value_end(&l, v0);
+                let value = l[v0..ve].trim().to_string();
+                let tail = l[ve..].to_string();
+                match c.row {
+                    Row::Renamed | Row::SourceSetting => {
+                        lines[i] = format!("{}{}{}", &l[..at], c.to, &l[at + c.key.len()..]);
+                    }
+                    Row::Cardinality | Row::Sensitivity | Row::SensitivityUnread => {
+                        if value.is_empty() || value.starts_with('|') || value.starts_with('>') {
+                            return Err("a value over several lines".into());
+                        }
+                        lines[i] = format!("{}{}: {}{}", &l[..at], c.key, c.to, tail);
+                    }
+                    Row::CardinalityKept | Row::Approvals => {
+                        let stop = continuation(lines, i, at, end);
+                        let more: Vec<String> = lines[i + 1..stop].iter().map(|x| if x.trim().is_empty() { x.clone() } else { format!("    {}", x) }).collect();
+                        let pad = " ".repeat(at);
+                        let (head, inner) = if c.row == Row::Approvals { ("approvals", "  - by:") } else { ("extra", "  cardinality:") };
+                        let mut new = vec![format!("{}{}{}:{}", &l[..at], "", head, tail)];
+                        new.push(format!("{}{} {}", pad, inner, value));
+                        new.extend(more);
+                        lines.splice(i..stop, new);
+                    }
+                    Row::Format | Row::Anchor => return Err("not a row of the table".into()),
+                }
+                Ok(())
+            }
+            Node::FlowMap { line, open, close } => {
+                let l = lines[line].clone();
+                let (s, vs, e) = flow_value(&l, open, close, &c.key).ok_or_else(|| format!("no `{}:` in a flow mapping", c.key))?;
+                let value = l[vs..e].to_string();
+                let new = match c.row {
+                    Row::Renamed | Row::SourceSetting => format!("{}{}", c.to, &l[s + c.key.len()..e]),
+                    Row::Cardinality | Row::Sensitivity | Row::SensitivityUnread => format!("{}: {}", c.key, c.to),
+                    Row::Approvals => format!("approvals: [{{ by: {} }}]", flow_safe(&value)),
+                    Row::CardinalityKept => format!("extra: {{ cardinality: {} }}", flow_safe(&value)),
+                    Row::Format | Row::Anchor => return Err("not a row of the table".into()),
+                };
+                lines[line] = format!("{}{}{}", &l[..s], new, &l[e..]);
+                Ok(())
+            }
+            _ => Err("the change is not in a mapping".into()),
+        }
+    }
+
+    /// `format: 5` in the manifest: its own line changed, or one added after `name:`.
+    pub fn set_format(lines: &mut Vec<String>) -> Result<(), String> {
+        let want = format!("format: {}", super::TO);
+        if let Some(i) = lines.iter().position(|l| key_at(l, 0, "format").is_some()) {
+            let l = lines[i].clone();
+            let ve = value_end(&l, 7);
+            lines[i] = format!("{}{}", want, &l[ve..]);
+            return Ok(());
+        }
+        let at = lines.iter().position(|l| key_at(l, 0, "name").is_some()).map(|i| i + 1).unwrap_or(0);
+        // after the name's own continuation lines, if any
+        let at = (at..lines.len()).find(|j| is_content(&lines[*j]) && indent(&lines[*j]) == 0).unwrap_or(lines.len()).max(at);
+        let at = if at == 0 { 0 } else { at.min(lines.len()) };
+        lines.insert(at, want);
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Moving a space on disk (`lorefile migrate`, format 5 spec part E)
+// ---------------------------------------------------------------------------
+
+/// What `lorefile migrate` would do to one space: every file that changes, what the result compiles
+/// to, and what a person should look at.
+#[derive(Debug, Default)]
+pub struct Plan {
+    pub root: std::path::PathBuf,
+    pub name: String,
+    /// The format the space says now (1 when none).
+    pub from: u32,
+    /// Each file that changes: its path in the space, the text before, and the move.
+    pub files: Vec<(String, String, Moved)>,
+    /// Errors the moved space has that the space read in memory didn't: the move is refused.
+    pub new_errors: Vec<String>,
+    pub errors_after: usize,
+    pub warnings_after: usize,
+    /// `trust.yaml` with every grade that matched before the move given its new fingerprint.
+    pub trust: Option<String>,
+    /// Grades given a new fingerprint, and grades that already did not match (W113, left alone).
+    pub regraded: usize,
+    pub unmatched: usize,
+    /// Proposals waiting for a person: written in the old spelling.
+    pub waiting: Vec<String>,
+    /// Checks that may answer differently after the move (spec E4), in words.
+    pub may_change: Vec<String>,
+    /// The space has no history: the files it changes are copied to a backup folder first.
+    pub no_history: bool,
+}
+
+impl Plan {
+    /// Every change, in every file.
+    pub fn changes(&self) -> impl Iterator<Item = &Change> {
+        self.files.iter().flat_map(|(_, _, m)| m.changes.iter())
+    }
+
+    /// The lines a person should look at after the move (spec E5).
+    pub fn wants_you(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.changes().filter(|c| c.row.wants_you()).map(|c| format!("{}: {}", c.file, c.words())).collect();
+        out.extend(self.changes().filter(|c| c.row == Row::Approvals && reads_as_sentence(&c.from)).map(|c| format!("W160  {}: `by` reads as a sentence. Split it into entries with `when:` so the check can name the one that applies.", c.at)));
+        out.extend(self.files.iter().filter(|(_, _, m)| m.rewritten).map(|(f, _, _)| format!("{}: written again in full (a line could not be moved as text); its comments and layout were not kept", f)));
+        out
+    }
+}
+
+/// An approver that reads as a sentence rather than a name (W160's test, as `migrate` lists it).
+pub fn reads_as_sentence(by: &str) -> bool {
+    let t = by.trim();
+    t.contains(';') || t.contains('$') || t.split_whitespace().count() > 5 || t.contains(" under ") || t.contains(" above ") || t.contains(" up to ")
+}
+
+/// The files of a space a move reads: every YAML file the loader reads, path inside the space.
+fn space_files(root: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in walkdir::WalkDir::new(root).sort_by_file_name().into_iter().filter_entry(|e| {
+        let n = e.file_name().to_string_lossy();
+        e.depth() == 0 || !(n == "data" || n.starts_with('.') || n == "target")
+    }) {
+        let Ok(e) = e else { continue };
+        let p = e.path();
+        let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+        if e.file_type().is_file() && (ext == "yaml" || ext == "yml") {
+            if let Ok(r) = p.strip_prefix(root) {
+                out.push(r.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    out
+}
+
+/// The checks that may answer differently once the space is format 5 on disk (spec E4), in words.
+pub fn may_change(ont: &crate::ontology::Ontology) -> Vec<String> {
+    let mut out = Vec::new();
+    // a function's own `may_be_called_by`, honoured through an action's `does:` (A5)
+    for a in ont.actions.values() {
+        for step in a.does_steps().unwrap_or_default() {
+            if let Some(f) = ont.functions.get(&step.function).filter(|f| !f.may_be_called_by.is_empty()) {
+                out.push(format!("stricter  {} does {}, which is limited to [{}]. Its check will now want `caller`.", a.name, f.name, f.may_be_called_by.join(", ")));
+            }
+        }
+    }
+    // a `\` in a composite key part is an escape (D3)
+    for t in ont.types.values().filter(|t| t.composite_key()) {
+        let mut keys: Vec<String> = t.waivers.iter().map(|w| w.row.clone()).filter(|r| r.contains('\\')).collect();
+        keys.extend(t.instances.iter().filter_map(|row| {
+            let parts: Vec<String> = t.key_properties().iter().map(|k| row.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string()).collect();
+            parts.iter().any(|p| p.contains('\\') || p.contains('|')).then(|| parts.join("|"))
+        }));
+        if !keys.is_empty() {
+            out.push(format!("a key may read differently  {}'s composite key: `\\` and `|` inside a part are written `\\\\` and `\\|` in format 5 ({})", t.name, keys.join(", ")));
+        }
+    }
+    out
+}
+
+/// Work out the move of one space to format 5, writing nothing.
+pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
+    let root = root.canonicalize().map_err(|e| format!("{}: {}", root.display(), e))?;
+    let raw = crate::loader::load(&root).map_err(|e| format!("{:#}", e))?;
+    let name = raw.manifest.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+    let older = raw.older_format;
+    let before = crate::ontology::Ontology::from_raw(raw);
+    if let Some(sentence) = before.newer_refusal() {
+        return Err(sentence);
+    }
+    let Some(from) = older else {
+        return Ok(Plan { root, name, from: TO, ..Default::default() });
+    };
+    let report_before = crate::validate::validate(&before);
+    let manifest = crate::loader::manifest_rel(&root, &Default::default());
+    let mut plan = Plan { root: root.clone(), name, from, ..Default::default() };
+    let mut ov: crate::loader::Overrides = Default::default();
+    for rel in space_files(&root) {
+        let text = std::fs::read_to_string(root.join(&rel)).map_err(|e| format!("reading {}: {}", rel, e))?;
+        if text.trim().is_empty() {
+            continue;
+        }
+        // trust.yaml and people.yaml have no format 4 spelling; trust.yaml is stamped below
+        if rel == crate::trust::FILE || rel == crate::people::FILE {
+            continue;
+        }
+        let m = text_of_file(&rel, &text, rel == manifest)?;
+        if m.text != text {
+            ov.insert(rel.clone(), Some(m.text.clone()));
+            plan.files.push((rel, text, m));
+        }
+    }
+    // a space with no manifest gets one, so it says its format
+    if !root.join(manifest).exists() {
+        let text = format!("name: {}\nformat: {}\n", root.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "space".into()), TO);
+        ov.insert(manifest.to_string(), Some(text.clone()));
+        plan.files.push((manifest.to_string(), String::new(), Moved { text, changes: vec![Change { file: manifest.into(), row: Row::Format, path: vec![], key: "format".into(), at: manifest.into(), from: "none".into(), to: TO.to_string() }], rewritten: false }));
+    }
+    let after = crate::edit::compile_many(&root, &ov).map_err(|e| format!("{:#}", e))?;
+    let report_after = crate::validate::validate(&after);
+    let had: std::collections::HashSet<(String, String)> = report_before.errors().iter().map(|d| (d.code.to_string(), d.message.clone())).collect();
+    plan.new_errors = report_after.errors().iter().filter(|d| !had.contains(&(d.code.to_string(), d.message.clone()))).map(|d| format!("{} {}{}", d.code, if d.file.is_empty() { String::new() } else { format!("{}: ", d.file) }, d.message)).collect();
+    plan.errors_after = report_after.errors().len();
+    plan.warnings_after = report_after.warnings().len();
+    // grades: each one that matched before keeps its record with the fingerprint of the moved
+    // definition; one that already did not match is left alone, so W113 still says so (spec E3)
+    if let Some(book) = before.trust.clone() {
+        let mut book = book;
+        let mut n = 0;
+        for k in crate::trust::Kind::ALL {
+            let was = crate::trust::things(&before, k);
+            let now = crate::trust::things(&after, k);
+            let names: Vec<String> = crate::trust::entries(&book, k).keys().cloned().collect();
+            for name in names {
+                let st = before.graded.get(k, &name);
+                if st.changed || st.grade.is_none() {
+                    plan.unmatched += 1;
+                    continue;
+                }
+                if let (Some(old), Some(new)) = (was.get(&name), now.get(&name)) {
+                    let of = crate::trust::fingerprint(new);
+                    if crate::trust::fingerprint(old) != of {
+                        if let Some(r) = crate::trust::entries_mut(&mut book, k).get_mut(&name) {
+                            r.of = of;
+                            n += 1;
+                        }
+                    }
+                }
+            }
+        }
+        plan.regraded = n;
+        if n > 0 {
+            plan.trust = Some(crate::trust::render(&book));
+        }
+    }
+    plan.waiting = crate::proposals::list(&root).into_iter().filter(|p| p.status == "pending").map(|p| p.id).collect();
+    plan.may_change = may_change(&after);
+    plan.no_history = !matches!(crate::edit::git_root(&root), Ok(Some(_)));
+    Ok(plan)
+}
+
+/// `text`, with the file's own path in the error.
+fn text_of_file(rel: &str, t: &str, manifest: bool) -> Result<Moved, String> {
+    text(rel, t, manifest)
+}
+
+/// The dry run in words (spec E9): the first few files of each kind of change, or every one with
+/// `all`.
+pub fn dry_run_words(plan: &Plan, all: bool) -> String {
+    let mut o = String::new();
+    let label = if plan.name.is_empty() { plan.root.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default() } else { plan.name.clone() };
+    if plan.from >= TO {
+        return format!("Space {}: already format {}. Nothing to do.\n", label, TO);
+    }
+    o.push_str(&format!("Space {}: format {} -> {}  (dry run, nothing written)\n\n", label, plan.from, TO));
+    let shown = if all { usize::MAX } else { 3 };
+    let group = |o: &mut String, title: &str, rows: &[Row]| {
+        let files: Vec<&(String, String, Moved)> = plan.files.iter().filter(|(_, _, m)| m.changes.iter().any(|c| rows.contains(&c.row))).collect();
+        if files.is_empty() {
+            return;
+        }
+        o.push_str(&format!("{:<64}{} {}\n", title, files.len(), if files.len() == 1 { "file" } else { "files" }));
+        for (f, _, m) in files.iter().take(shown) {
+            let picked: Vec<&Change> = m.changes.iter().filter(|c| rows.contains(&c.row)).collect();
+            if rows == [Row::Approvals] {
+                // the old line and the new entry, as the person will read them
+                o.push_str(&format!("  {}\n", f));
+                for c in picked {
+                    let cut = |t: &str| if t.chars().count() > 60 { format!("{}…", t.chars().take(60).collect::<String>()) } else { t.to_string() };
+                    o.push_str(&format!("      requires_approval_from: {}\n   -> approvals:\n        - by: {}\n", cut(&c.from), c.to));
+                }
+                continue;
+            }
+            // the same rename said once per file, with how many times
+            let mut lines: Vec<(String, usize)> = Vec::new();
+            for c in picked {
+                let w = c.words();
+                match lines.iter_mut().find(|(x, _)| *x == w) {
+                    Some(e) => e.1 += 1,
+                    None => lines.push((w, 1)),
+                }
+            }
+            let said: Vec<String> = lines.into_iter().map(|(w, n)| if n > 1 { format!("{}  ({} times)", w, n) } else { w }).collect();
+            let joined = said.join("   ·   ");
+            if f.len() < 24 {
+                o.push_str(&format!("  {:<24}{}\n", f, joined));
+            } else {
+                o.push_str(&format!("  {}\n  {:<24}{}\n", f, "", joined));
+            }
+        }
+        if files.len() > shown {
+            o.push_str(&format!("  … {} more (use --all)\n", files.len() - shown));
+        }
+        o.push('\n');
+    };
+    group(&mut o, "Renamed", &[Row::Format, Row::Renamed]);
+    group(&mut o, "Approvals", &[Row::Approvals]);
+    group(&mut o, "Closed words", &[Row::Cardinality, Row::CardinalityKept, Row::Sensitivity, Row::SensitivityUnread]);
+    group(&mut o, "Source settings", &[Row::SourceSetting]);
+    if plan.regraded > 0 || plan.unmatched > 0 {
+        o.push_str(&format!("{:<64}trust.yaml\n  {} fingerprints written again, same grades.{}\n\n", "Grades", plan.regraded, if plan.unmatched > 0 { format!(" {} already did not match (W113).", plan.unmatched) } else { String::new() }));
+    }
+    let wants = plan.wants_you();
+    if !wants.is_empty() {
+        o.push_str(&format!("{:<64}{} {}\n", "Wants you afterwards", wants.len(), if wants.len() == 1 { "line" } else { "lines" }));
+        for w in &wants {
+            o.push_str(&format!("  {}\n", w));
+        }
+        o.push('\n');
+    }
+    if !plan.may_change.is_empty() {
+        o.push_str(&format!("{:<64}{}\n", "Checks that may answer differently", plan.may_change.len()));
+        for w in &plan.may_change {
+            o.push_str(&format!("  {}\n", w));
+        }
+        o.push('\n');
+    }
+    if !plan.waiting.is_empty() {
+        o.push_str(&format!("{:<64}{} {}\n  Accept them or set them aside first, or pass --leave-waiting.\n\n", "Waiting", plan.waiting.len(), if plan.waiting.len() == 1 { "proposal" } else { "proposals" }));
+    }
+    let n = plan.files.len() + usize::from(plan.trust.is_some());
+    if plan.new_errors.is_empty() {
+        o.push_str(&format!("{} {} would change. The result compiles: {} errors, {} warnings.\n", n, if n == 1 { "file" } else { "files" }, plan.errors_after, plan.warnings_after));
+    } else {
+        o.push_str(&format!("{} {} would change, and the result would not compile. Nothing will be written:\n", n, if n == 1 { "file" } else { "files" }));
+        for e in &plan.new_errors {
+            o.push_str(&format!("  {}\n", e));
+        }
+    }
+    if plan.no_history {
+        o.push_str("This space has no history: the files it changes are copied to .lorefile/migrate-backup/ first.\n");
+    }
+    o.push_str(&format!("Run without --dry-run to write it as one commit, \"Migrate to format {}\".\n", TO));
+    o.push_str("Lorefile 0.3.x will not read this space afterwards (E019).\n");
+    o
+}
+
+/// Write a planned move: refused when the result would not compile, or proposals wait (unless
+/// `leave_waiting`). One commit when the space has history; a backup folder first when it has none.
+/// Returns what was done, in words.
+pub fn write(plan: &Plan, leave_waiting: bool, via: &str) -> Result<String, String> {
+    if plan.from >= TO {
+        return Ok(format!("Already format {}. Nothing to do.", TO));
+    }
+    if !plan.new_errors.is_empty() {
+        return Err(format!("The moved space would not compile, so nothing was written:\n  {}", plan.new_errors.join("\n  ")));
+    }
+    if !plan.waiting.is_empty() && !leave_waiting {
+        return Err(format!("{} {} for a person, written in format {}'s spelling: accept {} or set {} aside first, or pass --leave-waiting.", plan.waiting.len(), if plan.waiting.len() == 1 { "proposal waits" } else { "proposals wait" }, plan.from, if plan.waiting.len() == 1 { "it" } else { "them" }, if plan.waiting.len() == 1 { "it" } else { "them" }));
+    }
+    let root = &plan.root;
+    let mut written: Vec<String> = Vec::new();
+    if plan.no_history {
+        let day = chrono::Utc::now().format("%Y-%m-%d");
+        let dir = root.join(".lorefile").join("migrate-backup").join(format!("format-{}-{}", plan.from, day));
+        for (rel, before, _) in &plan.files {
+            if before.is_empty() {
+                continue;
+            }
+            let p = dir.join(rel);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&p, before).map_err(|e| format!("backing up {}: {}", rel, e))?;
+        }
+        if let Some(t) = &plan.trust {
+            let _ = t;
+            if let Ok(b) = std::fs::read_to_string(root.join(crate::trust::FILE)) {
+                let _ = std::fs::write(dir.join(crate::trust::FILE), b);
+            }
+        }
+    }
+    for (rel, _, m) in &plan.files {
+        let p = root.join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&p, &m.text).map_err(|e| format!("writing {}: {}", rel, e))?;
+        written.push(rel.clone());
+    }
+    if let Some(t) = &plan.trust {
+        std::fs::write(root.join(crate::trust::FILE), t).map_err(|e| format!("writing trust.yaml: {}", e))?;
+        written.push(crate::trust::FILE.to_string());
+    }
+    for id in &plan.waiting {
+        let _ = crate::proposals::set_aside(root, id, via, &format!("written for format {}; propose it again", plan.from));
+    }
+    let mut words = format!("Moved {} to format {}: {} {} written.", if plan.name.is_empty() { "the space".to_string() } else { plan.name.clone() }, TO, written.len(), if written.len() == 1 { "file" } else { "files" });
+    if plan.no_history {
+        words.push_str(&format!(" The files as they were are in .lorefile/migrate-backup/format-{}-{}/.", plan.from, chrono::Utc::now().format("%Y-%m-%d")));
+    } else {
+        match crate::edit::commit_files(root, &written, &format!("Migrate to format {}", TO), via) {
+            Ok(Some(h)) => words.push_str(&format!(" Committed as {} (\"Migrate to format {}\"); History's Undo takes it back.", h, TO)),
+            Ok(None) => {}
+            Err(e) => words.push_str(&format!(" Not committed: {}", e)),
+        }
+    }
+    if !plan.waiting.is_empty() {
+        words.push_str(&format!(" {} waiting {} set aside: written for format {}; propose {} again.", plan.waiting.len(), if plan.waiting.len() == 1 { "proposal" } else { "proposals" }, plan.from, if plan.waiting.len() == 1 { "it" } else { "them" }));
+    }
+    Ok(words)
+}
+
+/// `lorefile migrate --to <older>`: never a write, only what the older format can't hold.
+pub fn down_words(root: &std::path::Path, to: u32) -> Result<String, String> {
+    let raw = crate::loader::load(root).map_err(|e| format!("{:#}", e))?;
+    let ont = crate::ontology::Ontology::from_raw(raw);
+    if let Some(s) = ont.newer_refusal() {
+        return Err(s);
+    }
+    let mut cant: Vec<String> = Vec::new();
+    for a in ont.actions.values() {
+        let conditional = a.approvals.len() > 1 || a.approvals.iter().any(|e| e.when.is_some() || matches!(e.by, crate::schema::OneOrMany::Many(_)));
+        if conditional {
+            cant.push(format!("  {:<26}{}   ({} {})", "approvals with `when`", a.file, a.approvals.len(), if a.approvals.len() == 1 { "entry" } else { "entries" }));
+        }
+        if !a.may_be_called_by.is_empty() {
+            cant.push(format!("  {:<26}{}", "may_be_called_by", a.file));
+        }
+    }
+    for l in &ont.relationships {
+        let _ = l;
+    }
+    let mut o = String::new();
+    if cant.is_empty() {
+        o.push_str(&format!("Format {} could hold what this space says, written in its own spelling.\n", to));
+    } else {
+        o.push_str(&format!("Format {} can't hold what this space uses:\n", to));
+        for c in cant {
+            o.push_str(&c);
+            o.push('\n');
+        }
+    }
+    o.push_str("Lorefile never writes an older format. Use History to go back to before the move.\n");
+    Ok(o)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -576,4 +1340,54 @@ mod tests {
         }
     }
 
+    fn moved(rel: &str, t: &str) -> Moved {
+        text(rel, t, rel == "ontology.yaml").unwrap()
+    }
+
+    #[test]
+    fn text_keeps_comments_and_blank_lines() {
+        let before = "# Orders, as the shop keeps them.\ntype: Order   # the entity\ndescription: One order.\n\ndomain: Orders / Returns\nproperties:\n  order_id: { type: string, key: true }  # never reused\n";
+        let m = moved("types/order.yaml", before);
+        assert!(!m.rewritten);
+        assert_eq!(m.text, "# Orders, as the shop keeps them.\nentity: Order   # the entity\ndescription: One order.\n\narea: Orders / Returns\nproperties:\n  order_id: { type: string, key: true }  # never reused\n");
+    }
+
+    #[test]
+    fn text_moves_a_list_of_entities() {
+        let before = "types:\n  - type: A\n    domain: Core\n    properties: { x: { type: string, sensitivity: Personal } }\n  # B is next\n  - type: B\n    relationships:\n      to_a: { to: A, cardinality: 1:N }\n      odd: { to: A, cardinality: \"usually one\" }\n";
+        let m = moved("types/all.yaml", before);
+        assert!(!m.rewritten, "{}", m.text);
+        assert_eq!(m.text, "entities:\n  - entity: A\n    area: Core\n    properties: { x: { type: string, sensitivity: personal } }\n  # B is next\n  - entity: B\n    relationships:\n      to_a: { to: A, cardinality: one-to-many }\n      odd: { to: A, extra: { cardinality: \"usually one\" } }\n");
+    }
+
+    #[test]
+    fn text_moves_the_manifest() {
+        let before = "name: shop\ndescription: >\n  A shop.\ndomains:\n  - name: Orders\n    types: [Order, Refund]\n  - { name: People, types: [Customer] }\n";
+        let m = moved("ontology.yaml", before);
+        assert!(!m.rewritten, "{}", m.text);
+        assert_eq!(m.text, "name: shop\nformat: 5\ndescription: >\n  A shop.\nareas:\n  - name: Orders\n    entities: [Order, Refund]\n  - { name: People, entities: [Customer] }\n");
+        let m = moved("ontology.yaml", "name: shop\nformat: 4  # since the airport\n");
+        assert_eq!(m.text, "name: shop\nformat: 5  # since the airport\n");
+    }
+
+    #[test]
+    fn text_moves_an_approver_block_or_flow() {
+        let before = "action: refund_order\ninputs: { order: Order }\nrequires_approval_from: >\n  Nobody under $50; Store manager\n  up to $500; Owner above\nside_effects: money back\n";
+        let m = moved("actions/refund.yaml", before);
+        assert!(!m.rewritten, "{}", m.text);
+        assert_eq!(m.text, "action: refund_order\ninputs: { order: Order }\napprovals:\n  - by: >\n      Nobody under $50; Store manager\n      up to $500; Owner above\nside_effects: money back\n");
+        let m = moved("actions/all.yaml", "actions:\n  - { action: a, requires_approval_from: Owner }\n  - action: b\n    requires_approval_from: \"Store manager\"  # since May\n");
+        assert!(!m.rewritten, "{}", m.text);
+        assert_eq!(m.text, "actions:\n  - { action: a, approvals: [{ by: Owner }] }\n  - action: b\n    approvals:  # since May\n      - by: \"Store manager\"\n");
+    }
+
+    #[test]
+    fn text_falls_back_to_writing_the_file_again() {
+        // a flow mapping over two lines can't be moved as text
+        let m = moved("types/odd.yaml", "type: Odd\nrelationships: { r: { to: X,\n  cardinality: 1:1 } }\n");
+        assert!(m.rewritten);
+        let v: Yaml = serde_yaml::from_str(&m.text).unwrap();
+        assert_eq!(v["entity"], y("Odd"));
+        assert_eq!(v["relationships"]["r"]["cardinality"], y("one-to-one"));
+    }
 }

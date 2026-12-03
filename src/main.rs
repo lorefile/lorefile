@@ -236,6 +236,29 @@ enum Cmd {
     },
     /// Write a small starter ontology into a folder.
     Init { path: Option<PathBuf> },
+    /// Move a space to the file format this Lorefile writes (format 5), as one commit. Until then
+    /// a space in an older format is read as it would be in format 5 and never saved to (W157). On
+    /// a folder of spaces it moves each, a base before the spaces built on it.
+    Migrate {
+        /// The format to move to (this Lorefile's, 5). An older number only reports what that format
+        /// can't hold: Lorefile never writes an older format.
+        #[arg(long)]
+        to: Option<u32>,
+        /// List every change, what wants a person afterwards and every check that may answer
+        /// differently, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// With --dry-run: every file, not the first few of each kind of change.
+        #[arg(long)]
+        all: bool,
+        /// Move even while proposals wait for a person; they are set aside, "written for format 4;
+        /// propose it again".
+        #[arg(long)]
+        leave_waiting: bool,
+        /// Move the space from one revision of a preview to the next.
+        #[arg(long, value_name = "NAME")]
+        preview: Option<String>,
+    },
     /// Make a space built on another (format 4): `lorefile new acme --from client-base --param
     /// business_model=d2c --param time_zone=America/New_York`. It is written beside the base (in
     /// the folder `--dir` names) as one ontology.yaml that uses the base and fills its params.
@@ -551,6 +574,88 @@ fn version_line() -> &'static str {
     Box::leak(format!("{} (file format {})", env!("CARGO_PKG_VERSION"), schema::FORMAT).into_boxed_str())
 }
 
+/// The user's spaces in the order a folder is moved: a base (`uses: [{ space: … }]`) before the
+/// spaces that use it.
+fn migrate_order(reg: &Registry) -> Vec<(String, PathBuf)> {
+    let spaces: Vec<(String, PathBuf)> = reg.user_spaces().iter().map(|s| (s.id.clone(), s.dir.clone())).collect();
+    let uses = |dir: &Path| -> Vec<String> {
+        let text = std::fs::read_to_string(dir.join("ontology.yaml")).or_else(|_| std::fs::read_to_string(dir.join("ontology.yml"))).unwrap_or_default();
+        serde_yaml::from_str::<serde_yaml::Value>(&text).ok().and_then(|v| v.get("uses").and_then(|u| u.as_sequence()).cloned()).unwrap_or_default().iter().filter_map(|u| u.get("space").and_then(|s| s.as_str()).map(|s| s.trim().to_string())).collect()
+    };
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    let mut left = spaces;
+    while !left.is_empty() {
+        let names: Vec<String> = left.iter().map(|(_, d)| d.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()).collect();
+        let pos = left.iter().position(|(_, d)| uses(d).iter().all(|b| !names.contains(b))).unwrap_or(0);
+        out.push(left.remove(pos));
+    }
+    out
+}
+
+/// `lorefile migrate`: the dry run, the down report, or the move, for each space in turn. Exits 1
+/// when a move is refused.
+fn migrate_cmd(dirs: &[(String, PathBuf)], to: Option<u32>, dry_run: bool, all: bool, leave_waiting: bool, preview: Option<&str>, json: bool) -> Result<()> {
+    if let Some(p) = preview {
+        bail!("this Lorefile has no preview `{}` to move between revisions (no preview ships in {})", p, env!("CARGO_PKG_VERSION"));
+    }
+    let to = to.unwrap_or(schema::FORMAT);
+    if to > schema::FORMAT {
+        bail!("this Lorefile writes format {}, not {}: upgrade Lorefile first", schema::FORMAT, to);
+    }
+    let mut refused = false;
+    let mut answers = Vec::new();
+    for (id, dir) in dirs {
+        if to < schema::FORMAT {
+            if !dry_run {
+                bail!("Lorefile never writes an older format: `--to {}` is a report only, with --dry-run. Use History to go back to before the move.", to);
+            }
+            let words = migrate::down_words(dir, to).map_err(|e| anyhow::anyhow!(e))?;
+            if json {
+                answers.push(json!({ "space": id, "to": to, "report": words }));
+            } else {
+                print!("{}", words);
+            }
+            continue;
+        }
+        let plan = match migrate::plan(dir) {
+            Ok(p) => p,
+            Err(e) => {
+                refused = true;
+                if json {
+                    answers.push(json!({ "space": id, "refused": e }));
+                } else {
+                    eprintln!("{}: {}", id, e);
+                }
+                continue;
+            }
+        };
+        let result = if dry_run { Ok(migrate::dry_run_words(&plan, all)) } else { migrate::write(&plan, leave_waiting, "person via CLI") };
+        refused |= result.is_err() || (dry_run && !plan.new_errors.is_empty());
+        if json {
+            let files: Vec<Json> = plan.files.iter().map(|(f, _, m)| json!({ "file": f, "rewritten": m.rewritten, "changes": m.changes.iter().map(|c| c.words()).collect::<Vec<_>>() })).collect();
+            answers.push(json!({
+                "space": id, "from": plan.from, "to": schema::FORMAT, "dry_run": dry_run,
+                "files": files, "wants_you": plan.wants_you(), "may_change": plan.may_change, "waiting": plan.waiting.len(),
+                "errors_after": plan.errors_after, "warnings_after": plan.warnings_after, "new_errors": plan.new_errors,
+                "regraded": plan.regraded, "unmatched": plan.unmatched,
+                "done": result.as_ref().ok(), "refused": result.as_ref().err(),
+            }));
+        } else {
+            match result {
+                Ok(w) => println!("{}", w.trim_end()),
+                Err(e) => eprintln!("{}", e),
+            }
+        }
+    }
+    if json {
+        print_json(&if answers.len() == 1 { answers.remove(0) } else { json!(answers) });
+    }
+    if refused {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     // `lorefile` with nothing after it: on a terminal, in a folder with no space, one question and
     // then the page. Anywhere else (an agent, a script, a pipe) clap prints today's help.
@@ -644,6 +749,22 @@ fn main() -> Result<()> {
             return serve::run(reg, &host, port, edit, login, flags, None);
         }
         _ => {}
+    }
+
+    // `migrate`: each space by its own number, a base before the spaces built on it
+    if let Cmd::Migrate { to, dry_run, all, leave_waiting, preview } = &cli.cmd {
+        let dirs: Vec<(String, PathBuf)> = match (&cli.space, reg.single) {
+            (None, false) => migrate_order(&reg),
+            _ => {
+                let id = reg.resolve(cli.space.as_deref()).map_err(|e| anyhow::anyhow!("{}. Pass --space <id>.", e))?;
+                let info = reg.info(&id).ok_or_else(|| anyhow::anyhow!("no space {}", id))?;
+                if info.builtin {
+                    bail!("{} ships inside Lorefile and is already format {}", id, schema::FORMAT);
+                }
+                vec![(id, info.dir.clone())]
+            }
+        };
+        return migrate_cmd(&dirs, *to, *dry_run, *all, *leave_waiting, preview.as_deref(), cli.json);
     }
 
     // `validate` on a folder of spaces checks each of them
@@ -900,7 +1021,7 @@ fn main() -> Result<()> {
         }
         Cmd::Export { ossie: false, rdf: true, format, out } => export_rdf(ont, report, format.as_deref(), out)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Examples { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Examples { .. } | Cmd::Migrate { .. } => unreachable!(),
     }
     Ok(())
 }

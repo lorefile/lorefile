@@ -202,10 +202,14 @@ fn closed_words_are_e042_in_format_5_and_moved_in_format_4() {
     assert_eq!(e.len(), 2, "{:?}", e);
     assert!(e.iter().any(|m| m.contains("`cardinality: one-many` on Order.lines is not one of one-to-one, one-to-many, many-to-one, many-to-many.")), "{:?}", e);
     assert!(e.iter().any(|m| m.contains("`sensitivity: persnal` on Order.note")), "{:?}", e);
-    // the same words in a format 4 space load
+    // the same words in a format 4 space load, and the dry run says where they went
     let sp = Space::new("e042-4", &shop4());
     let ds = diags(&sp.0);
     assert!(errors(&ds).is_empty() && coded(&ds, "E042").is_empty(), "{:?}", ds);
+    let out = bin().args(["migrate", "--dry-run", "--no-examples", "--dir"]).arg(&sp.0).output().unwrap();
+    let words = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(words.contains("cardinality `one-many` is not one of") && words.contains("kept as extra.cardinality"), "{}", words);
+    assert!(words.contains("sensitivity `persnal`") && words.contains("restricted"), "{}", words);
 }
 
 #[test]
@@ -222,4 +226,7 @@ fn a_functions_callers_change_no_verdict_in_a_format_4_space() {
     assert!(errors(&diags(&sp.0)).is_empty(), "{:?}", diags(&sp.0));
     let j = cli(&sp.0, &["check", "send_report", r#"order={"order_id":"o1"}"#]);
     assert_eq!(j["verdict"], "pass", "a function's list is honoured only once the space is format 5 on disk: {}", j);
+    let out = bin().args(["migrate", "--dry-run", "--no-examples", "--dir"]).arg(&sp.0).output().unwrap();
+    let words = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(words.contains("send_report does send_report_email, which is limited to [reporting-agent]"), "{}", words);
 }
