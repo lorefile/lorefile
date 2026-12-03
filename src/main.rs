@@ -1147,7 +1147,7 @@ fn main() -> Result<()> {
                 print_json(&rep);
             } else {
                 if hold {
-                    private::hold_back_report(&mut rep, ont, loaded.private_set());
+                    private::hold_back_report(&mut rep, ont, loaded.private_set(), loaded.scrub());
                 }
                 let mark = match rep.verdict.as_str() { "pass" => "✓", "warn" => "⚠", "unknown" => "?", _ => "✗" };
                 println!("{} {}", mark, rep.summary);

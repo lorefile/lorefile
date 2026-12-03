@@ -122,6 +122,98 @@ fn answer_json(reply: &Json) -> Json {
 }
 
 #[test]
+fn b1_a_checks_notes_and_summary_hold_back_a_private_rules_words() {
+    let s = Space::new("b1");
+    let dir = s.dir();
+    // a row passed inline that leaves out the private field (EN-009 reads it), the public field a
+    // private rule reads (EN-020, amount), and a public field a public rule reads (EN-001, hours)
+    let inline = json!({ "action": "log_hours", "inputs": { "engagement": { "engagement_id": "E-9", "quokkarat": 900 }, "payer": "P-2" } });
+    let missing = json!({ "action": "log_hours", "inputs": { "engagement": "E-1", "payer": "P-404" } });
+    let r = tools(&dir, false, &[("validate", inline.clone()), ("validate", missing.clone())]);
+    for x in &r {
+        assert!(leaks(&x.to_string()).is_empty(), "{:?} in {}", leaks(&x.to_string()), answer(x));
+        let j = answer_json(x);
+        let all = format!("{} {}", j["summary"], j["notes"]);
+        for id in ["EN-009", "EN-020", "PT-007"] {
+            assert!(!all.contains(&format!("{} could not be evaluated (", id)), "{} keeps its words: {}", id, all);
+            assert!(!j["notes"].to_string().contains(&format!("({} reads it)", id)), "a note says what {} reads: {}", id, j["notes"]);
+        }
+        assert!(!all.contains("'(null_type, int)'); EN-020") && !all.contains("No such key"), "a private rule's CEL error: {}", all);
+    }
+    let first = answer_json(&r[0]);
+    assert!(first["notes"].to_string().contains("`hours` is not in the row passed as `engagement`; read as null (EN-001 reads it)"), "a shown rule's note stays: {}", first["notes"]);
+    assert!(first["summary"].as_str().unwrap().contains("EN-009 could not be worked out"), "the id and its result stay (B4): {}", first["summary"]);
+    // with include_private, every word is there, and the verdict is the same
+    let full = tools(&dir, false, &[("validate", json!({ "action": "log_hours", "inputs": inline["inputs"], "include_private": true }))]);
+    let full = answer_json(&full[0]);
+    assert!(full["notes"].to_string().contains("`quokkarate` is not in the row passed as `engagement`; read as null (EN-009 reads it)"), "{}", full["notes"]);
+    assert_eq!(full["verdict"], first["verdict"], "private never changes a verdict");
+    // the CLI, in text and in JSON, holds back the same way
+    let o = run(&dir, &["check", "log_hours", "engagement=E-1", "payer=P-404"]);
+    assert!(leaks(&text(&o)).is_empty(), "{:?}: {}", leaks(&text(&o)), text(&o));
+    let o = bin().args(["--json", "check", "log_hours", "engagement=E-1", "payer=P-404", "--no-examples", "--dir"]).arg(&dir).output().unwrap();
+    assert!(leaks(&text(&o)).is_empty(), "{:?}: {}", leaks(&text(&o)), text(&o));
+}
+
+#[test]
+fn b2_a_proposals_diagnostics_name_only_what_the_caller_reads() {
+    let s = Space::new("b2");
+    let dir = s.dir();
+    let probe = json!({ "op": "add_constraint", "applies_to": "Engagement", "name": "probe", "rule": "engagement.nosuchfield == 1", "severity": "info", "reason": "probe" });
+    let file = json!({ "file": "constraints/probe.yaml", "content": "constraints:\n  - { id: PR-001, name: probe, applies_to: Engagement, rule: engagement.nosuchfield == 1, severity: info }\n", "reason": "probe" });
+    let near = json!({ "op": "add_constraint", "applies_to": "Engagement", "name": "near guess", "rule": "engagement.quokkarat == 1", "severity": "info", "reason": "probe" });
+    // a server that only queues, and one that writes clean changes
+    for edit in [false, true] {
+        let r = tools(&dir, edit, &[("propose_patch", probe.clone()), ("propose_change", file.clone()), ("propose_patch", near.clone())]);
+        for x in &r {
+            assert!(leaks(&x.to_string()).is_empty(), "edit {}: {:?} in {}", edit, leaks(&x.to_string()), answer(x));
+        }
+        let j = answer_json(&r[0]);
+        let w104: Vec<String> = j["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "W104").map(|d| d["message"].as_str().unwrap().to_string()).collect();
+        assert_eq!(w104.len(), 1, "{}", j);
+        assert!(w104[0].ends_with("(fields: amount, engagement_id, hours, markup)"), "the fields the caller reads: {}", w104[0]);
+        // a near guess of a private name is never offered back as "did you mean"
+        let guess = answer_json(&r[2]);
+        assert!(!guess.to_string().contains("did you mean"), "{}", guess);
+    }
+    // a person's own validate lists only what is shown too, and the space's other answers are as before
+    let v: Json = serde_json::from_slice(&run(&dir, &["--json", "validate"]).stdout).unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+}
+
+#[test]
+fn b3_a_rule_a_when_or_a_recipe_that_reads_a_private_name_is_refused_unless_the_caller_sees_private() {
+    let s = Space::new("b3");
+    let dir = s.dir();
+    let before = s.read("constraints.yaml");
+    let calls = vec![
+        ("propose_patch", json!({ "op": "add_constraint", "applies_to": "Engagement", "name": "probe", "rule": "engagement.quokkarate == 600", "severity": "info", "reason": "r" })),
+        ("propose_patch", json!({ "op": "add_constraint", "applies_to": "Engagement", "name": "bare probe", "rule": "quokkarate >= 600", "severity": "info", "reason": "r" })),
+        ("propose_patch", json!({ "op": "add_constraint", "applies_to": "close_engagement", "name": "through an input", "rule": "engagement.quokkarate < 601", "severity": "info", "reason": "r" })),
+        ("propose_patch", json!({ "op": "add_constraint", "applies_to": "Engagement", "name": "a private row", "rule": "narwhalpatron.vetted", "severity": "info", "reason": "r" })),
+        ("propose_patch", json!({ "op": "add_action", "action": "probe_act", "description": "A probe.", "inputs": { "engagement": "Engagement" }, "approvals": [{ "when": "engagement.quokkarate >= 600", "by": "High" }, { "by": "Low" }], "reason": "r" })),
+        ("propose_patch", json!({ "op": "set_approvals", "action": "close_engagement", "approvals": [{ "when": "engagement.quokkarate >= 600", "by": "High" }, { "by": "Low" }], "reason": "r" })),
+        ("propose_patch", json!({ "op": "add_metric", "metric": "rate_sum", "description": "A probe.", "sql": "sum(quokkarate)", "reason": "r" })),
+        ("propose_change", json!({ "file": "constraints/probe.yaml", "content": "constraints:\n  - { id: PR-001, name: probe, applies_to: Engagement, rule: engagement.quokkarate == 600, severity: info }\n", "reason": "r" })),
+        ("propose_bundle", json!({ "files": [{ "path": "constraints/probe.yaml", "content": "constraints:\n  - { id: PR-001, name: probe, applies_to: Engagement, rule: quokkarate == 600, severity: info }\n" }], "reason": "r" })),
+    ];
+    let said = ["engagement.quokkarate", "quokkarate", "engagement.quokkarate", "narwhalpatron.vetted", "engagement.quokkarate", "engagement.quokkarate", "quokkarate", "engagement.quokkarate", "quokkarate"];
+    let r = tools(&dir, true, &calls);
+    for ((x, n), (tool, a)) in r.iter().zip(said).zip(&calls) {
+        assert_eq!(answer(x), not_shown(n), "{} {}: {}", tool, a, x);
+        assert_eq!(x["result"]["isError"], true);
+    }
+    assert_eq!(s.read("constraints.yaml"), before, "nothing was written");
+    assert!(!dir.join("constraints/probe.yaml").exists() && !s.read("actions/probe_act.yaml").contains("probe_act"));
+    // a rule over what is shown is written as before
+    let r = tools(&dir, true, &[("propose_patch", json!({ "op": "add_constraint", "applies_to": "Engagement", "name": "shown probe", "rule": "engagement.hours < 100", "severity": "info", "reason": "r" }))]);
+    assert_eq!(answer_json(&r[0])["written"], true, "{}", r[0]);
+    // a caller who may and does pass include_private writes it
+    let r = tools(&dir, true, &[("propose_patch", json!({ "op": "add_constraint", "applies_to": "Engagement", "name": "seen probe", "rule": "engagement.quokkarate < 10000", "severity": "info", "reason": "r", "include_private": true }))]);
+    assert_eq!(answer_json(&r[0])["written"], true, "{}", r[0]);
+}
+
+#[test]
 fn e1_the_clis_instances_leaves_a_private_fields_column_out_of_rows_read_from_a_csv() {
     let s = Space::new("e1");
     let dir = s.dir();
@@ -208,6 +300,24 @@ fn s2_the_sql_catalogue_names_no_private_field() {
 }
 
 #[test]
+fn s3_describe_of_a_word_for_a_private_entity_says_the_word_back() {
+    let s = Space::new("s3");
+    let dir = s.dir();
+    let r = tools(&dir, false, &[("describe", json!({ "name": "whale" })), ("instances", json!({ "type": "whale" })), ("neighbors", json!({ "name": "Whale" }))]);
+    assert_eq!(answer(&r[0]), not_shown("whale"));
+    assert_eq!(answer(&r[1]), not_shown("whale"));
+    assert_eq!(answer(&r[2]), not_shown("Whale"));
+    for x in &r {
+        assert!(!x.to_string().contains("Narwhalpatron"), "{}", x);
+    }
+    let o = run(&dir, &["describe", "whale"]);
+    assert!(text(&o).contains("whale is private here") && !text(&o).contains("Narwhalpatron"), "{}", text(&o));
+    // an op that names the entity by the word is refused with the word too
+    let r = tools(&dir, true, &[("propose_patch", json!({ "op": "add_property", "type": "whale", "property": "notes", "datatype": "string", "description": "d", "reason": "r" }))]);
+    assert!(answer(&r[0]).starts_with("whale"), "{}", answer(&r[0]));
+}
+
+#[test]
 fn s4_removing_a_private_definition_waits_for_a_person_so_private_cant_go_off_in_two_saves() {
     let s = Space::new("s4");
     let dir = s.dir();
@@ -235,6 +345,48 @@ fn s4_removing_a_private_definition_waits_for_a_person_so_private_cant_go_off_in
     // removing a shown definition is written as before
     let r = tools(&dir, true, &[("propose_change", json!({ "file": "glossary.yaml", "content": glossary.replace("  - { term: gig, means: Engagement, description: What we call a job. }\n", ""), "reason": "r", "include_private": true }))]);
     assert_eq!(answer_json(&r[0])["written"], true, "{}", r[0]);
+}
+
+#[test]
+fn s5_the_last_guard_leaves_row_values_and_the_callers_own_words_as_they_are() {
+    let s = Space::new("s5");
+    let dir = s.dir();
+    let mut calls = vec![
+        ("validate", json!({ "action": "close_engagement", "inputs": { "engagement": { "engagement_id": "whale", "hours": 1, "amount": 1, "markup": 1 } }, "caller": "whale" })),
+        ("summary", json!({ "task": "the whale song and my school run notes", "max_words": 200 })),
+    ];
+    if cfg!(feature = "duckdb") {
+        calls.push(("query", json!({ "sql": "select 'the whale song' as a, 'my school run notes' as d, 'Zebracave Ltd' as g" })));
+    }
+    let r = tools(&dir, false, &calls);
+    let check = answer_json(&r[0]);
+    assert_eq!(check["inputs"][0]["record"]["engagement_id"], "whale", "{}", check);
+    assert_eq!(check["inputs"][0]["key"], "whale", "{}", check);
+    assert_eq!(check["caller"]["name"], "whale", "{}", check);
+    // the task said back as the caller wrote it (N1)
+    assert!(answer(&r[1]).contains("for: \"the whale song and my school run notes\""), "{}", answer(&r[1]));
+    if cfg!(feature = "duckdb") {
+        let q = answer(&r[2]);
+        assert!(q.contains("the whale song") && q.contains("my school run notes") && q.contains("Zebracave Ltd"), "{}", q);
+    }
+    // a name in an answer's words still reads (private): describe of a shown entity names no link to it
+    let r = tools(&dir, false, &[("describe", json!({ "name": "Engagement" }))]);
+    assert!(leaks(&r[0].to_string()).is_empty(), "{}", r[0]);
+}
+
+#[test]
+fn n1_a_task_summary_says_the_task_back_as_written_over_mcp_and_the_cli() {
+    let s = Space::new("n1");
+    let dir = s.dir();
+    let task = "what is a school run";
+    let r = tools(&dir, false, &[("summary", json!({ "task": task }))]);
+    let mcp = answer(&r[0]);
+    let cli = text(&run(&dir, &["summary", "--task", task]));
+    for t in [&mcp, &cli] {
+        assert!(t.contains("for: \"what is a school run\""), "{}", t);
+        assert!(!t.contains("for: \"what is a (private)\""), "{}", t);
+    }
+    assert_eq!(mcp.lines().next(), cli.lines().next(), "the same first line");
 }
 
 #[test]
