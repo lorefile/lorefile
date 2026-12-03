@@ -243,6 +243,17 @@ pub fn validate(ont: &Ontology) -> Report {
             r.warn_on("W151", "ontology.yaml", ("entity", &n.name), format!("ontology.yaml records an override of {} {}, which this space no longer overrides: remove the record", n.kind, n.name));
         }
     }
+    // E038 and W155: what an `extra:` holds that it can't, and a key there spelled like a real key
+    // of its definition (which no check reads)
+    for o in crate::extra::every_extra(ont) {
+        let subject = o.subject.clone().map(|(kind, name)| Subject { kind, name });
+        for m in crate::extra::e038(&o.words(), o.extra) {
+            r.diags.push(Diag { level: Level::Error, code: "E038", message: m, file: o.file.clone(), subject: subject.clone(), pair: None });
+        }
+        for m in crate::extra::w155(o.kind, &o.name, o.extra, &crate::extra::keys_of(o.kind)) {
+            r.diags.push(Diag { level: Level::Warning, code: "W155", message: m, file: o.file.clone(), subject: subject.clone(), pair: None });
+        }
+    }
     // W163: `retired:` that doesn't add up, or something not retired pointing at a retired definition
     for w in crate::retired::w163(ont) {
         r.warn_on("W163", &w.file, (w.kind, &w.name), w.message);
