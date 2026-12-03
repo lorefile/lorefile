@@ -184,8 +184,8 @@ impl Renames {
             }
         };
         for (_, v) in values {
-            for t in each(v, "type", "types") {
-                if let Some(n) = t.get("type").and_then(|x| x.as_str()) {
+            for t in each(v, "entity", "entities") {
+                if let Some(n) = t.get("entity").and_then(|x| x.as_str()) {
                     let new = format!("{}{}", prefix, n);
                     r.snakes.insert(snake(n), snake(&new));
                     if let Some(rels) = t.get("relationships").and_then(|x| x.as_mapping()) {
@@ -223,7 +223,7 @@ impl Renames {
                     r.terms.insert(n.to_string(), format!("{} {}", prefix, n));
                 }
             }
-            for d in v.get("domains").and_then(|l| l.as_sequence()).cloned().unwrap_or_default() {
+            for d in v.get("areas").and_then(|l| l.as_sequence()).cloned().unwrap_or_default() {
                 if let Some(n) = d.get("name").and_then(|x| x.as_str()) {
                     r.areas.insert(n.to_string(), format!("{} {}", prefix, n));
                 }
@@ -381,10 +381,10 @@ fn rename_metric_structure(m: &mut Mapping, r: &Renames) {
 fn rename_value(v: &mut Yaml, r: &Renames, types_fields: &IndexMap<String, Vec<String>>) {
     let Some(root) = v.as_mapping_mut() else { return };
     // a list file or a single item
-    let lists = ["types", "relationships", "constraints", "actions", "metrics", "functions", "terms", "domains"];
+    let lists = ["entities", "relationships", "constraints", "actions", "metrics", "functions", "terms", "areas"];
     let mut items: Vec<&mut Mapping> = Vec::new();
     // one item when the file names one (a type file has `relationships:` of its own, as a map)
-    let single = ["type", "relationship", "action", "metric", "function", "term", "connection"].iter().any(|k| root.contains_key(key(k))) || !lists.iter().any(|l| root.get(key(l)).map(|v| v.is_sequence()).unwrap_or(false));
+    let single = ["entity", "relationship", "action", "metric", "function", "term", "connection"].iter().any(|k| root.contains_key(key(k))) || !lists.iter().any(|l| root.get(key(l)).map(|v| v.is_sequence()).unwrap_or(false));
     if single {
         items.push(root);
     } else {
@@ -397,13 +397,13 @@ fn rename_value(v: &mut Yaml, r: &Renames, types_fields: &IndexMap<String, Vec<S
         }
     }
     for m in items {
-        if let Some(n) = m.get(key("type")).and_then(s) {
-            set(m, "type", r.ty(&n));
+        if let Some(n) = m.get(key("entity")).and_then(s) {
+            set(m, "entity", r.ty(&n));
             if let Some(e) = m.get(key("extends")).and_then(s) {
                 set(m, "extends", r.ty(&e));
             }
-            if let Some(d) = m.get(key("domain")).and_then(s) {
-                set(m, "domain", r.area(&d));
+            if let Some(d) = m.get(key("area")).and_then(s) {
+                set(m, "area", r.area(&d));
             }
             if let Some(Yaml::Mapping(rels)) = m.get_mut(key("relationships")) {
                 for (_, rel) in rels.iter_mut() {
@@ -507,12 +507,12 @@ fn rename_value(v: &mut Yaml, r: &Renames, types_fields: &IndexMap<String, Vec<S
             if let Some(means) = m.get(key("means")).and_then(s) {
                 set(m, "means", r.any(&means));
             }
-        } else if m.contains_key(key("name")) && m.contains_key(key("types")) {
+        } else if m.contains_key(key("name")) && m.contains_key(key("entities")) {
             // an area of the base's ontology.yaml
             if let Some(n) = m.get(key("name")).and_then(s) {
                 set(m, "name", r.area(&n));
             }
-            if let Some(Yaml::Sequence(ts)) = m.get_mut(key("types")) {
+            if let Some(Yaml::Sequence(ts)) = m.get_mut(key("entities")) {
                 for t in ts.iter_mut() {
                     if let Some(x) = s(t) {
                         *t = Yaml::String(r.ty(&x));
@@ -583,8 +583,16 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
             }
             _ => {}
         }
+        // a base is read by its own number: an older one through the migrate steps in memory (a
+        // format 5 space may use a format 4 base; `migrate` moves bases before the spaces using them)
+        let older = matches!(said, Ok(f) if f.unwrap_or(1) < crate::schema::FORMAT);
         // the base's own params are its defaults; this space's values win
-        let base_manifest: Option<Manifest> = manifest_text.and_then(|t| serde_yaml::from_str(t).ok());
+        let base_manifest: Option<Manifest> = manifest_text.and_then(|t| serde_yaml::from_str::<Yaml>(t).ok()).map(|mut v| {
+            if older {
+                crate::migrate::up("ontology.yaml", &mut v);
+            }
+            v
+        }).and_then(|v| serde_yaml::from_value(v).ok());
         // a default the base writes is written into its files too, so it is held to the same check
         for p in base_manifest.as_ref().map(param_problems).unwrap_or_default() {
             raw.problems.push(format!("{} › ontology.yaml: {}", label, p));
@@ -600,7 +608,12 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
         let mut parsed: Vec<(String, Yaml)> = Vec::new();
         for (rel, text) in &files {
             match serde_yaml::from_str::<Yaml>(&fill(text, &vals)) {
-                Ok(v) => parsed.push((rel.clone(), v)),
+                Ok(mut v) => {
+                    if older {
+                        crate::migrate::up(rel, &mut v);
+                    }
+                    parsed.push((rel.clone(), v))
+                }
                 Err(e) => raw.problems.push(format!("{} › {}: invalid YAML: {}", label, rel, e)),
             }
         }
@@ -608,9 +621,9 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
             let renames = Renames::of(&parsed, p);
             let mut fields: IndexMap<String, Vec<String>> = IndexMap::new();
             for (_, v) in &parsed {
-                let all = if v.get("type").is_some() { vec![v.clone()] } else { v.get("types").and_then(|l| l.as_sequence()).cloned().unwrap_or_default() };
+                let all = if v.get("entity").is_some() { vec![v.clone()] } else { v.get("entities").and_then(|l| l.as_sequence()).cloned().unwrap_or_default() };
                 for t in all {
-                    if let (Some(n), Some(ps)) = (t.get("type").and_then(|x| x.as_str()), t.get("properties").and_then(|x| x.as_mapping())) {
+                    if let (Some(n), Some(ps)) = (t.get("entity").and_then(|x| x.as_str()), t.get("properties").and_then(|x| x.as_mapping())) {
                         fields.insert(n.to_string(), ps.keys().filter_map(|k| k.as_str().map(|x| x.to_string())).collect());
                     }
                 }
@@ -831,7 +844,7 @@ pub fn new_space(folder: &Path, name: &str, from: &str, params: &[String]) -> Re
     let missing: Vec<String> = declared.iter().filter(|(k, d)| !filled.contains_key(*k) && d.get("default").is_none()).map(|(k, _)| k.clone()).collect();
     let manifest = Manifest { name: name.to_string(), version: "0.1.0".into(), format: Some(crate::schema::FORMAT), uses: vec![use_spec], params: filled, ..Default::default() };
     // the empty description and areas the manifest's defaults write say nothing: left out
-    let body: String = serde_yaml::to_string(&manifest).map_err(|e| e.to_string())?.lines().filter(|l| !matches!(l.trim(), "description: ''" | "description: \"\"" | "domains: []")).map(|l| format!("{}\n", l)).collect();
+    let body: String = serde_yaml::to_string(&manifest).map_err(|e| e.to_string())?.lines().filter(|l| !matches!(l.trim(), "description: ''" | "description: \"\"" | "areas: []")).map(|l| format!("{}\n", l)).collect();
     let text = format!("# Built on {} (`uses:`): its definitions load here, nothing is copied.\n{}", from, body);
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not make {}: {}", dir.display(), e))?;
     std::fs::write(dir.join("ontology.yaml"), &text).map_err(|e| format!("could not write {}: {}", dir.display(), e))?;
