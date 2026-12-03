@@ -338,6 +338,23 @@ fn without(mut v: Json, keys: &[&str]) -> Json {
     v
 }
 
+/// A format 4 space read in memory has each source setting named like a format 5 key (`private`,
+/// `retired`, `iri`, `extra`) renamed `x_<name>` (`migrate::SOURCE_KEYS`). Its fingerprints are
+/// compared with the definitions as format 4 named them (spec E3), so the setting is given its old
+/// name back here, and a grade 0.3.x gave what reads the source still matches (0.4.0 review, E5).
+/// A space that is format 5 on disk is left as it is.
+fn as_format_4_named(ont: &Ontology, connection: &str, v: &mut Json) {
+    if ont.older_format.is_none() {
+        return;
+    }
+    let Some(m) = v.as_object_mut() else { return };
+    for c in ont.migrated.iter().filter(|c| c.row == crate::migrate::Row::SourceSetting && c.at == connection) {
+        if let Some(x) = m.remove(&c.to) {
+            m.insert(c.from.clone(), x);
+        }
+    }
+}
+
 /// Everything that can carry a grade of one kind, as compiled: name → value.
 /// Loader-set fields (`file`) are left out, so moving a thing to another
 /// file is not a change.
@@ -353,7 +370,9 @@ pub fn things(ont: &Ontology, k: Kind) -> IndexMap<String, Json> {
         let mut m = Map::new();
         for c in conns {
             if let Some(s) = ont.sources.get(c) {
-                m.insert(c.to_string(), without(serde_json::to_value(s).unwrap_or(Json::Null), &["file", "description", "owner", "authority", "sensitivity", "retention"]));
+                let mut v = without(serde_json::to_value(s).unwrap_or(Json::Null), &["file", "description", "owner", "authority", "sensitivity", "retention"]);
+                as_format_4_named(ont, c, &mut v);
+                m.insert(c.to_string(), v);
             }
         }
         Json::Object(m)
