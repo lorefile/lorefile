@@ -1,0 +1,27 @@
+action: close_project
+description: Mark a project done and send its last invoice.
+iri: studio:closeProject
+tags: [delivery]
+inputs:
+  project: Project
+  client: Client?
+  closed_by: Person | Contractor
+  outcome: enum[done, dropped]
+  closed_on: date
+  lead: Person
+  approver: { type: Person, optional: true }
+  reviewer: { one_of: [Person, Contractor] }
+  rating: { type: enum, values: [good, fine, poor] }
+approvals:
+  - by: Studio lead
+side_effects: Sends the client the last invoice.
+skips:
+  - { id: PR-002, reason: "Hours are checked on the timesheet, not at close.", by: Operations, at: 2026-11-15, source: { kind: gmail, ref: thread-77, link: https://mail.example/thread-77 } }
+waivers:
+  - { rule: PR-001, row: P-1, input: project, by: Delivery lead, at: 2026-11-20, reason: The brand refresh runs on into January by agreement. }
+effects:
+  - remove: { relationship: staffs, from: lead, to: project }
+does:
+  - { when: 'outcome == "done"', function: send_invoice, with: { project: "{{project.project_id}}", to: "{{client.email}}" } }
+  - { function: archive_project, with: { project: "{{project}}" } }
+decided: [{ by: Studio lead, at: 2026-11-01, statement: Only a person closes a project. }]

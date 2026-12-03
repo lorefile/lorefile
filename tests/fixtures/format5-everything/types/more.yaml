@@ -1,0 +1,79 @@
+entities:
+  - entity: Client
+    description: Who the studio works for.
+    properties:
+      client_id: { type: string, key: true, description: The client's code. }
+      name: { type: string, description: The client's name. }
+      email: { type: string, description: Where invoices go., sensitivity: personal }
+      tier: { type: enum, values: [gold, silver], description: How much they buy. }
+      status: { type: string, description: active or paused. }
+      region: { type: string, description: Where they are. }
+    source:
+      connection: studio
+      table: clients_{{region}}
+      key: [client_id]
+      columns: { name: client_name }
+      filter: { status: [active, paused], region: eu }
+  - entity: Invoice
+    description: A bill sent to a client.
+    area: Money
+    properties:
+      invoice_id: { type: string, key: true, description: The invoice number. }
+      project_id: { type: string, description: The project billed. }
+      amount: { type: number, unit: GBP, description: What it asks for. }
+      fee: { type: number, unit: GBP, description: The payment fee. }
+      issued_at: { type: datetime, description: When it was sent. }
+      status: { type: string, description: "draft, sent or paid." }
+    source:
+      connection: studio
+      table: invoices
+      key: invoice_id
+      convert: { amount: cents, issued_at: unix_seconds, fee: { divide_by: 100 } }
+  - entity: RetainerProject
+    extends: Project
+    where: { kind: retainer }
+    description: A project billed every month.
+  - entity: Asset
+    description: Something the studio licenses, a font or a photo.
+    rows: kinds
+    properties:
+      asset_id: { type: string, key: true, description: The asset's code. }
+      name: { type: string, description: What it is called. }
+  - entity: Font
+    extends: Asset
+    description: A licensed typeface.
+    properties:
+      licence: { type: string, description: desktop or web. }
+    source: { connection: studio, table: fonts, key: asset_id }
+  - entity: DailyHours
+    description: Hours worked in one place on one day.
+    properties:
+      day: { type: date, key: true, description: The day. }
+      location: { type: string, key: true, description: Where. }
+      hours: { type: number, description: How many. }
+    source: { connection: studio, table: hours, key: [day, location] }
+    waivers:
+      - { rule: DH-001, row: 2026-11-01|NYC, by: Operations, at: 2026-11-02, reason: A launch weekend. }
+  - entity: Person
+    description: Someone on the studio's team.
+    properties:
+      person_id: { type: string, key: true, description: Their code. }
+      name: { type: string, description: Their name. }
+    source: { connection: studio, table: people, key: person_id }
+  - entity: Contractor
+    description: Someone the studio hires for one project.
+    properties:
+      contractor_id: { type: string, key: true, description: Their code. }
+  - entity: Office
+    description: A place the studio works from.
+    properties:
+      office_id: { type: string, key: true, description: The office code. }
+      city: { type: string, description: The city. }
+    instances:
+      - { office_id: LDN, city: London }
+      - { office_id: NYC, city: New York }
+  - entity: Timesheet
+    description: A week's hours, read from the tracker.
+    properties:
+      sheet_id: { type: string, key: true, description: The sheet's id. }
+    source: { connection: tracker, tool: list_timesheets, params: { week: current } }

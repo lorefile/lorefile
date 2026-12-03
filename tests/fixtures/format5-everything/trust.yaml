@@ -1,0 +1,23 @@
+# trust.yaml · who stands behind what in this space.
+# Written by Lorefile when a person accepts or checks something. Not edited by hand; agents cannot change it.
+trust:
+  metrics:
+    revenue: { grade: accepted, by: "Studio lead via CLI", at: "2026-12-03", of: "f0ccc15f75b6" }
+  bindings:
+    Project: { grade: accepted, by: "Studio lead via CLI", at: "2026-12-03", of: "95449442cf5b" }
+  terms:
+    job: { grade: accepted, by: "Studio lead via CLI", at: "2026-12-03", of: "4f4e2b0a2f36" }
+  guardrails:
+    PR-001: { grade: checked, by: "Finance via CLI", at: "2026-12-03", of: "6ffbdd298c23", against: "studio", note: "Ran it on last month's projects.", accepted_by: "Studio lead via CLI", accepted_at: "2026-12-03" }
+  entities:
+    Supplier: { grade: accepted, by: "Studio lead via page", at: "2026-12-03", of: "000000000001" }
+  links:
+    Supplier.supplies: { grade: proposed, by: "agent via MCP", at: "2026-12-03", of: "000000000002" }
+  actions:
+    refund_client: { grade: accepted, by: "Studio lead via page", at: "2026-12-03", of: "000000000003" }
+  functions:
+    email_supplier: { grade: accepted, by: "Finance via page", at: "2026-12-03", of: "000000000004" }
+  sources:
+    finance: { grade: checked, by: "Finance via page", at: "2026-12-03", of: "000000000005", against: "finance", note: "Compared the supplier list.", accepted_by: "Studio lead via page", accepted_at: "2026-12-02" }
+  distinct:
+    - { a: "entity:Supplier", b: "entity:Vendor", by: "Studio lead via page", at: "2026-12-03", of_a: "000000000006", of_b: "000000000007", why: "A vendor is the retired word." }

@@ -1,0 +1,50 @@
+# Every key, value word and spelling of format 5, in one made-up design studio. A test fails when a
+# line of stability/format-5.txt is not used here (src/surface.rs, `the_fixture_uses_every_line`).
+name: format5-everything
+version: 0.1.0
+format: 5
+description: A design studio's projects, clients, invoices and people, written to use every key format 5 has.
+namespace: https://everything.example/ontology#
+prefixes:
+  studio: https://studio.example/terms#
+time_zone: Europe/London
+checked_with: 1.0.0
+extra: { icon: palette, brand: [ink, paper] }
+uses:
+  - { pack: google-sheets, prefix: Studio }
+  - { space: format5-base, prefix: Base, private: true }
+params:
+  region:
+    description: Which region's tables this space reads.
+    values: [eu, us]
+    default: eu
+  horizon_days: { value: 30 }
+  currency: GBP
+overrides:
+  - { kind: guardrail, name: GS-001, base: 4d12fbb27955 }
+areas:
+  - name: Work
+    description: Projects, the clients they are for and the people on them.
+    color: teal
+    owner: Studio lead
+    reviewer: Operations
+    entities: [Client]
+    iri: studio:Work
+    extra: { icon: briefcase }
+    areas:
+      - name: Delivery
+        description: Making the work.
+        owner: Delivery lead
+        reviewer: Studio lead
+        iri: studio:Delivery
+        extra: { icon: hammer }
+      - name: Back office
+        description: What clients never see.
+        private: true
+  - name: Money
+    description: What the studio bills and is paid.
+    private: false
+    entities: [Invoice]
+  - name: Partners
+    description: Firms the studio works with.
+    private: true

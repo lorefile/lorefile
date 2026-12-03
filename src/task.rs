@@ -1795,7 +1795,7 @@ mod tests {
         // a rule nobody has reviewed keeps its mark in the count
         let of = crate::trust::fingerprint(&crate::trust::things(&ont, TKind::Guardrail)["S-3"]);
         let mut book = TrustBook::default();
-        book.guardrails.insert("S-3".into(), TrustRecord { grade: Grade::Proposed, by: "agent via MCP".into(), at: "2026-12-01".into(), of, against: None, note: None });
+        book.guardrails.insert("S-3".into(), TrustRecord { accepted_by: None, accepted_at: None, grade: Grade::Proposed, by: "agent via MCP".into(), at: "2026-12-01".into(), of, against: None, note: None });
         ont.set_trust(Some(book));
         let text = answer(&ont, None, Some("ship a parcel"), Some(100));
         assert!(text.contains("\n    checks: 8 blocking, 1 unverified, not shown: constraints_for(\"ship_parcel\")\n"), "{}", text);
@@ -1904,7 +1904,7 @@ mod tests {
         let mut book = TrustBook::default();
         for (k, name) in [(TKind::Guardrail, "S-1"), (TKind::Binding, "Parcel"), (TKind::Term, "box"), (TKind::Metric, "parcels_shipped")] {
             let of = crate::trust::fingerprint(&crate::trust::things(&ont, k)[name]);
-            let rec = TrustRecord { grade: Grade::Proposed, by: "agent via MCP".into(), at: "2026-12-01".into(), of, against: None, note: None };
+            let rec = TrustRecord { accepted_by: None, accepted_at: None, grade: Grade::Proposed, by: "agent via MCP".into(), at: "2026-12-01".into(), of, against: None, note: None };
             crate::trust::entries_mut(&mut book, k).insert(name.to_string(), rec);
         }
         ont.set_trust(Some(book));

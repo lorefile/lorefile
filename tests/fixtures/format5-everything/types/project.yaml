@@ -1,0 +1,66 @@
+entity: Project
+description: A piece of work for a client, from brief to delivery.
+area: Work / Delivery
+owner: Delivery lead
+iri: studio:Project
+tags: [core]
+includes: [span, { set: planned_actual, prefix: delivery }]
+forbidden: [notes_text_body]
+properties:
+  project_id: { type: string, key: true, required: true, description: The project's code. }
+  client_id: { type: string, description: The client it is for. }
+  kind: { type: enum, values: [retainer, fixed], description: How it is billed. }
+  name: string
+  budget: { type: number, unit: GBP, description: What the client agreed to pay., iri: studio:budget, decided: [{ by: Finance, at: 2026-10-01, statement: Budgets are in pounds., status: decided }] }
+  hours: { type: integer, description: Hours logged so far. }
+relationships:
+  for_client:
+    to: Client
+    cardinality: many-to-one
+    description: The client the project is for.
+    via: client_id
+    iri: studio:forClient
+    decided: [{ by: Studio lead, at: 2026-10-01, statement: A project has one client. }]
+    properties:
+      since: { type: date, description: When the client first asked., sensitivity: internal }
+  billed_elsewhere:
+    to: Invoice
+    cardinality: one-to-many
+    description: Invoices raised in the accounting tool, whose pairs live there.
+    resolved: elsewhere
+  reviewed_by:
+    to: Person
+    cardinality: many-to-many
+    description: Who signed the work off.
+    source: { connection: studio, table: staffing, from_key: project_id, to_key: person_id, columns: { role: role } }
+source:
+  connection: studio
+  table: projects
+  key: project_id
+  columns: { name: name }
+  decided: [{ by: Operations, at: 2026-10-01, statement: Projects come from the export. }]
+sample: { connection: studio, table: projects_sample, key: project_id }
+copies:
+  - connection: warehouse
+    table: projects
+    key: project_id
+    columns: { name: project_name }
+    filter: { deleted: false }
+    convert: { budget: { divide_by: 100 } }
+    lag: 1h
+    authority: copy
+    description: The warehouse copy analysts read.
+  - connection: tracker
+    tool: list_projects
+    params: { include_archived: false }
+waivers:
+  - { rule: PR-001, row: P-2, by: Studio lead, at: 2026-11-20, source: { kind: slack, ref: C123/p456, link: https://slack.example/archives/C123/p456 }, reason: The website has no end date until launch. }
+decided:
+  - id: D-2
+    by: Studio lead
+    at: 2026-10-01
+    statement: A project is the unit we plan and bill by.
+    source:
+      - { kind: document, ref: handbook-3, link: https://docs.example/handbook#3 }
+      - { kind: call, ref: call-2026-10-01 }
+  - { id: D-3, by: Studio lead, at: 2026-11-01, statement: Retainers are projects too., supersedes: D-2, status: open }

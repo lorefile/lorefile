@@ -222,12 +222,9 @@ pub fn problems(d: &Decision) -> Vec<String> {
     for s in &sources {
         let k = s.kind.trim().to_ascii_lowercase();
         if k.is_empty() {
-            out.push("has a `source:` with no `kind` (gmail, slack, call, document, contract, meeting or url)".to_string());
-        } else if k == crate::run::RUN_KIND {
-            // a step of an agent's own run (learn_run, 0.3.6): expected, and nothing to fix. Format 4's list
-            // is frozen, so `run` waits for format 5; the words "kept as written" keep it a warning everywhere
-            out.push(format!("`source.kind: run` points at a step of an agent's run, saved with learn_run. That is expected: format 4's list of kinds ({}) has no `run` yet, so it is kept as written until format 5 adds it, and nothing needs fixing", DECISION_SOURCES.join(", ")));
+            out.push(format!("has a `source:` with no `kind` ({})", DECISION_SOURCES.join(", ")));
         } else if !DECISION_SOURCES.contains(&k.as_str()) {
+            // `run` (a step of an agent's run, learn_run) is a known kind since format 5
             out.push(format!("`source.kind: {}` is not one of {}; it is kept as written", s.kind.trim(), DECISION_SOURCES.join(", ")));
         }
         if let Some(l) = s.link.as_deref().map(str::trim).filter(|l| !l.is_empty()) {

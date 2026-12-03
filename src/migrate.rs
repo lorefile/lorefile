@@ -610,7 +610,7 @@ mod locate {
         let mut out = Vec::new();
         let mut start = open + 1;
         let mut i = open + 1;
-        let mut push = |s: usize, e: usize, out: &mut Vec<(usize, usize)>| {
+        let push = |s: usize, e: usize, out: &mut Vec<(usize, usize)>| {
             let piece = &l[s..e];
             let lead = piece.len() - piece.trim_start().len();
             let tl = piece.trim().len();
@@ -1140,9 +1140,11 @@ pub fn dry_run_words(plan: &Plan, all: bool) -> String {
 }
 
 /// Write a planned move: refused when the result would not compile, or proposals wait (unless
-/// `leave_waiting`). One commit when the space has history; a backup folder first when it has none.
-/// Returns what was done, in words.
-pub fn write(plan: &Plan, leave_waiting: bool, via: &str) -> Result<String, String> {
+/// `leave_waiting`). One commit when the space's history is its own (the repository is the space,
+/// or `spaces_root`, the folder of spaces: the rule every save follows); written and left for the
+/// repository's owner to commit when it lies inside another; a backup folder first when it has no
+/// history at all. Returns what was done, in words.
+pub fn write(plan: &Plan, leave_waiting: bool, via: &str, spaces_root: &std::path::Path) -> Result<String, String> {
     if plan.from >= TO {
         return Ok(format!("Already format {}. Nothing to do.", TO));
     }
@@ -1192,6 +1194,8 @@ pub fn write(plan: &Plan, leave_waiting: bool, via: &str) -> Result<String, Stri
     let mut words = format!("Moved {} to format {}: {} {} written.", if plan.name.is_empty() { "the space".to_string() } else { plan.name.clone() }, TO, written.len(), if written.len() == 1 { "file" } else { "files" });
     if plan.no_history {
         words.push_str(&format!(" The files as they were are in .lorefile/migrate-backup/format-{}-{}/.", plan.from, chrono::Utc::now().format("%Y-%m-%d")));
+    } else if crate::edit::owns_history(root, spaces_root) != Some(true) {
+        words.push_str(" Not committed: the space lies inside a repository that isn't its own, so its owner commits it.");
     } else {
         match crate::edit::commit_files(root, &written, &format!("Migrate to format {}", TO), via) {
             Ok(Some(h)) => words.push_str(&format!(" Committed as {} (\"Migrate to format {}\"); History's Undo takes it back.", h, TO)),

@@ -1,0 +1,7 @@
+field_set: audit_trail
+description: Who last touched a row, and when.
+iri: studio:AuditTrail
+private: true
+extra: { origin: the finance team's sheet }
+properties:
+  touched_by: { type: string, description: Who last changed it. }

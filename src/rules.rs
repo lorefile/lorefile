@@ -2690,7 +2690,7 @@ mod tests {
         assert!(plain.unverified.is_empty() && plain.results.iter().all(|r| r.grade.is_none()), "no trust.yaml, no grades");
         // the same space with EC-001 and the Order binding proposed by an agent
         let mut graded = crate::load_ontology(&src).unwrap().0;
-        let rec = |v: &Json| crate::schema::TrustRecord { grade: crate::schema::Grade::Proposed, by: "agent via MCP".into(), at: "2026-11-24".into(), of: fingerprint(v), against: None, note: None };
+        let rec = |v: &Json| crate::schema::TrustRecord { accepted_by: None, accepted_at: None, grade: crate::schema::Grade::Proposed, by: "agent via MCP".into(), at: "2026-11-24".into(), of: fingerprint(v), against: None, note: None };
         let mut book = crate::schema::TrustBook::default();
         book.guardrails.insert("EC-001".into(), rec(&things(&graded, TK::Guardrail)["EC-001"]));
         book.bindings.insert("Order".into(), rec(&things(&graded, TK::Binding)["Order"]));
@@ -2821,7 +2821,7 @@ mod tests {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/ecommerce");
         let mut graded = crate::load_ontology(&src).unwrap().0;
         // `lorefile import --from-sheets … --by Priya` grades what it writes proposed, by Priya
-        let rec = |v: &Json| crate::schema::TrustRecord { grade: crate::schema::Grade::Proposed, by: "Priya via CLI".into(), at: "2026-11-24".into(), of: fingerprint(v), against: None, note: None };
+        let rec = |v: &Json| crate::schema::TrustRecord { accepted_by: None, accepted_at: None, grade: crate::schema::Grade::Proposed, by: "Priya via CLI".into(), at: "2026-11-24".into(), of: fingerprint(v), against: None, note: None };
         let mut book = crate::schema::TrustBook::default();
         book.guardrails.insert("EC-001".into(), rec(&things(&graded, TK::Guardrail)["EC-001"]));
         book.bindings.insert("Order".into(), rec(&things(&graded, TK::Binding)["Order"]));

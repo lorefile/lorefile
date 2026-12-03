@@ -1,0 +1,22 @@
+action: refund_client
+description: Give a client money back on an invoice.
+inputs:
+  invoice: Invoice
+  amount: number
+may_be_called_by: [support-agent, billing-agent]
+approvals:
+  - when: amount < 50
+    by: nobody
+  - when: amount <= 500 && amount >= 50
+    by: Studio lead
+  - when: amount > 5000
+    by: [Studio lead, Finance]
+  - by: Finance
+extra: { runbook: refunds }
+decided:
+  - by: Studio lead
+    at: 2026-11-20
+    source: { kind: run, ref: "weekly refunds#4" }
+    statement: Refunds over five thousand need two people.
+    private: true
+    extra: { ticket: FIN-12 }

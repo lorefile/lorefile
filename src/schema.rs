@@ -53,6 +53,20 @@ pub struct Manifest {
     /// underneath (W151) instead of warning about the override itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<OverrideNote>,
+    /// The previews this space turns on, by name and revision (`approvals@1`): keys a 1.x release
+    /// is trying out. Only a person turns one on; a copy that lacks one refuses the space (E036).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preview: Vec<String>,
+    /// The Lorefile version whose announced verdict changes a person has read (`1.2.1`): W156 names
+    /// only the changes newer than it. It never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
+    #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
+    pub checked_with: Option<String>,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
 }
 
 /// One override a space records: what it overrides and the base version it read (`base:`, the
@@ -79,6 +93,9 @@ pub struct UseSpec {
     /// word "ROAS" "Meta ROAS", an area "Meta Measurement".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    /// Everything this base brings is private here (format 5).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// The file format this binary reads and writes. Every older format is read through the migrate
@@ -184,6 +201,18 @@ pub struct Domain {
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<String>,
+    /// A standard identity (format 5); derived from the namespace and the name when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iri: Option<String>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
 }
 
 /// An area inside an area. It has a name and words; its colour is its area's, and its entities
@@ -200,6 +229,18 @@ pub struct SubArea {
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<String>,
+    /// A standard identity (format 5); derived from the namespace and the name when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iri: Option<String>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
 }
 
 /// The fourteen area colours, in palette order (people-areas-graph decision 26; the airport
@@ -223,6 +264,7 @@ pub const AREA_COLORS: [(&str, &str); 14] = [
 
 /// `people.yaml`: who is who, for what can't be worked out from the space. Written by Lorefile only.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PeopleFile {
     #[serde(default)]
@@ -234,6 +276,7 @@ pub struct PeopleFile {
 
 /// One person or team: a name and other spellings. No email, login or role.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Person {
     pub name: String,
@@ -298,6 +341,19 @@ pub struct Property {
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Replaced (format 5): since when, what to use instead, why. Kept for reading old reports; it
+    /// never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<Retired>,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
 }
 
 fn default_string() -> String {
@@ -336,6 +392,14 @@ pub struct RelationshipInline {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Plain>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Replaced (format 5): since when, what to use instead, why. Kept for reading old reports; it
+    /// never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<Retired>,
 }
 
 /// A relationship declared in its own file under `relationships/`.
@@ -370,6 +434,14 @@ pub struct RelationshipStandalone {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Plain>"))]
     pub extra: IndexMap<String, Yaml>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Replaced (format 5): since when, what to use instead, why. Kept for reading old reports; it
+    /// never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<Retired>,
     /// Set by the loader: which file this came from.
     #[serde(skip_deserializing)]
     pub file: String,
@@ -410,6 +482,7 @@ pub struct TypeSource {
     /// How a column's value becomes the field's (format 4): `cents` (divided by 100),
     /// `unix_seconds` or `unix_millis` (a time), or `{ divide_by: 1000 }`. Field → conversion.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Conversion>"))]
     pub convert: IndexMap<String, Convert>,
 }
 
@@ -496,6 +569,7 @@ pub struct CopyBinding {
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, OneOrMany<crate::surface::shape::Plain>>"))]
     pub filter: IndexMap<String, OneOrMany<Yaml>>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Conversion>"))]
     pub convert: IndexMap<String, Convert>,
     /// How far behind the record it can be: `1h`, `1d`.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
@@ -594,6 +668,19 @@ pub struct TypeDef {
     /// own and found by its own key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<String>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Replaced (format 5): since when, what to use instead, why. Kept for reading old reports; it
+    /// never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<Retired>,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
     /// Set by the loader: which file this came from.
     #[serde(skip_deserializing)]
     pub file: String,
@@ -749,6 +836,18 @@ pub struct FieldSet {
     pub description: String,
     #[serde(default)]
     pub properties: IndexMap<String, PropertySpec>,
+    /// A standard identity (format 5); derived from the namespace and the name when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iri: Option<String>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -803,6 +902,15 @@ pub struct Constraint {
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -908,6 +1016,19 @@ pub struct ActionDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Does>"))]
     pub does: Option<Yaml>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Replaced (format 5): since when, what to use instead, why. Kept for reading old reports; it
+    /// never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<Retired>,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -956,6 +1077,22 @@ impl Approval {
                 .join("; "),
         }
     }
+}
+
+/// `retired:` on a definition (format 5): replaced, with a successor. `use` and `reason` are optional.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Retired {
+    /// The day it was retired, `2026-11-03`.
+    #[serde(deserialize_with = "scalar")]
+    #[cfg_attr(test, schemars(with = "crate::surface::shape::Plain"))]
+    pub since: String,
+    /// The definition to use instead.
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    pub successor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// One function an action's `does:` names: when (a rule over the action's inputs; empty is
@@ -1236,6 +1373,22 @@ pub struct SourceDef {
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
+    /// A standard identity (format 5); derived from the namespace and the name when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iri: Option<String>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Replaced (format 5): since when, what to use instead, why. Kept for reading old reports; it
+    /// never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<Retired>,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
     /// Everything else (account, database, host…). Secrets stay in env vars.
     #[serde(flatten)]
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Any>"))]
@@ -1287,6 +1440,19 @@ pub struct GlossaryTerm {
     /// Never written to a file.
     #[serde(skip)]
     pub file: String,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Replaced (format 5): since when, what to use instead, why. Kept for reading old reports; it
+    /// never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<Retired>,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
 }
 
 impl GlossaryTerm {
@@ -1365,6 +1531,22 @@ pub struct MetricDef {
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
+    /// A standard identity (format 5); derived from the namespace and the name when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iri: Option<String>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Replaced (format 5): since when, what to use instead, why. Kept for reading old reports; it
+    /// never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<Retired>,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -1394,11 +1576,15 @@ pub enum Basis {
     Allocated,
     /// A price offered and not yet agreed (an open pipeline's value): format 4.
     Quoted,
+    /// A budget, a target, a forecast a person set: format 5.
+    Planned,
+    /// Counted figures multiplied by an assumed factor (emissions from fuel burnt): format 5.
+    Calculated,
 }
 
 impl Basis {
     /// Every basis word, the first four as format 3 had them.
-    pub const ALL: [Basis; 9] = [Basis::Transactional, Basis::Attributed, Basis::Modelled, Basis::Experimental, Basis::SelfReported, Basis::Contracted, Basis::Scheduled, Basis::Allocated, Basis::Quoted];
+    pub const ALL: [Basis; 11] = [Basis::Transactional, Basis::Attributed, Basis::Modelled, Basis::Experimental, Basis::SelfReported, Basis::Contracted, Basis::Scheduled, Basis::Allocated, Basis::Quoted, Basis::Planned, Basis::Calculated];
 
     pub fn word(&self) -> &'static str {
         match self {
@@ -1411,6 +1597,8 @@ impl Basis {
             Basis::Scheduled => "scheduled",
             Basis::Allocated => "allocated",
             Basis::Quoted => "quoted",
+            Basis::Planned => "planned",
+            Basis::Calculated => "calculated",
         }
     }
 
@@ -1626,6 +1814,11 @@ pub struct MetricVariant {
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
 }
 
 /// An operation agents can run: a contract (typed inputs and outputs) and a
@@ -1667,6 +1860,22 @@ pub struct FunctionDef {
     /// Who decided this, when and where (format 4): a list, newest last, each with its source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decision>,
+    /// A standard identity (format 5); derived from the namespace and the name when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iri: Option<String>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Replaced (format 5): since when, what to use instead, why. Kept for reading old reports; it
+    /// never changes a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<Retired>,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
     #[serde(skip_deserializing)]
     pub file: String,
 }
@@ -1742,6 +1951,8 @@ pub struct WritesBack {
 
 /// How well a definition is backed, lowest first. No entry at all is "ungraded".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(inline))]
 #[serde(rename_all = "lowercase")]
 pub enum Grade {
     /// An agent wrote it and no person has looked.
@@ -1765,6 +1976,7 @@ impl Grade {
 /// One line of `trust.yaml`: the grade, who gave it, when, and a fingerprint
 /// of what was graded, so a change behind the grade's back stops it counting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TrustRecord {
     pub grade: Grade,
@@ -1782,10 +1994,17 @@ pub struct TrustRecord {
     /// For `checked`: what was compared with what.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Who first accepted it, and when, kept when a check replaces the record (format 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_at: Option<String>,
 }
 
-/// The four kinds that carry a grade in the first version, one mapping each, keyed by name.
+/// The kinds that carry a grade, one mapping each, keyed by name: four since the first version and
+/// five more in format 5.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TrustBook {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
@@ -1796,6 +2015,18 @@ pub struct TrustBook {
     pub terms: IndexMap<String, TrustRecord>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub guardrails: IndexMap<String, TrustRecord>,
+    /// The five kinds format 5 grades too: an entity (its fields with it), a link, an action, a
+    /// function and a source (a website's pages and notes with it).
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub entities: IndexMap<String, TrustRecord>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub links: IndexMap<String, TrustRecord>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub actions: IndexMap<String, TrustRecord>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub functions: IndexMap<String, TrustRecord>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub sources: IndexMap<String, TrustRecord>,
     /// Pairs a person said are different on purpose, so W115–W117 stay quiet about them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distinct: Vec<Distinct>,
@@ -1804,6 +2035,7 @@ pub struct TrustBook {
 /// "These two are different on purpose": `a` and `b` are `metric:name`, `entity:Name` or
 /// `term:word`, with both fingerprints, so a change in meaning brings the warning back.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Distinct {
     pub a: String,
@@ -1822,6 +2054,7 @@ pub struct Distinct {
 
 /// `trust.yaml` at the root of a space. Written by Lorefile only.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TrustFile {
     #[serde(default)]
@@ -1924,6 +2157,15 @@ pub struct Decision {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "scalar_opt")]
     #[cfg_attr(test, schemars(with = "Option<crate::surface::shape::Plain>"))]
     pub supersedes: Option<String>,
+    /// Hidden from summaries, search, exports and agents unless they ask (format 5). It changes what
+    /// is shown, never what a check answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Plain values no check reads (format 5): text, numbers, true or false, or lists of them, up to
+    /// 20 keys and 2,000 characters (E038). Kept, shown and exported; never read by a check.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
+    pub extra: IndexMap<String, Yaml>,
 }
 
 impl Decision {
@@ -1952,7 +2194,7 @@ pub struct DecisionSource {
 }
 
 /// The kinds of place a decision is pointed at.
-pub const DECISION_SOURCES: [&str; 7] = ["gmail", "slack", "call", "document", "contract", "meeting", "url"];
+pub const DECISION_SOURCES: [&str; 8] = ["gmail", "slack", "call", "document", "contract", "meeting", "url", "run"];
 
 /// An approved exception to one rule, for one row (format 4): on an entity, for that row in every
 /// action; on an action, for that row in this action only (`input` names which input's row).

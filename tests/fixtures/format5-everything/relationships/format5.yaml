@@ -1,0 +1,14 @@
+relationships:
+  - relationship: audits
+    from: Supplier
+    to: Invoice
+    cardinality: one-to-many
+    description: The invoices a supplier's audit read.
+    private: true
+    extra: { cadence: yearly }
+  - relationship: quoted_for
+    from: Vendor
+    to: Asset
+    cardinality: many-to-many
+    description: What a vendor quoted for.
+    retired: { since: 2026-11-03, use: Supplier.old_supplies }

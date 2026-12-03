@@ -1,0 +1,3 @@
+client_id,client_name,email,tier,status,region
+C-1,Acme,ops@acme.example,gold,active,eu
+C-2,Bolt,hi@bolt.example,silver,paused,eu
