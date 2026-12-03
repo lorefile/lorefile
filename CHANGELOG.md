@@ -33,7 +33,7 @@ The file format is 5, once, and stays 5 in every 1.x release. [STABILITY.md](STA
 
 2. Read "Checks that may answer differently", when the dry run has it: each line is a place where a check may now answer otherwise (below).
 3. Accept or set aside what is waiting for review first, or pass `--leave-waiting` (those proposals then say they were written for format 4).
-4. Run `lorefile migrate`. It is one commit, "Migrate to format 5", and it writes `checked_with:` with the version that ran it, so the changes it showed you are not warned about again. `--all` moves every space of a folder, a base before the spaces built on it.
+4. Run `lorefile migrate`. It is one commit, "Migrate to format 5", and it writes `checked_with:` with the version that ran it, so the changes it showed you are not warned about again. On a folder of spaces it moves each one, a base before the spaces built on it; with `--dry-run`, `--all` lists every file instead of the first few of each kind of change.
 5. Upgrade every copy of Lorefile that reads the space: 0.3.x refuses it afterwards (E019).
 
 What the move changes in the files, and nothing else:
@@ -41,7 +41,8 @@ What the move changes in the files, and nothing else:
 - `type:` becomes `entity:` and `domain:` becomes `area:` on an entity; `types:` becomes `entities:` in a list file and in an area; `domains:` becomes `areas:` in `ontology.yaml`.
 - `requires_approval_from: X` becomes `approvals: [{ by: X }]`.
 - A link's `cardinality` and a field's `sensitivity` take only their listed words in format 5 (E042): a word the move can't read is kept as `extra.cardinality`, or written as `restricted`, and the dry run says so.
-- A `|` or a backslash inside a part of a composite key is written `\|` and `\\`.
+- Nothing in a row key: format 5 reads a `|` or a backslash inside a part of a composite key as escaped (`\|`, `\\`), and the dry run names each key written with a backslash for you to look at (below).
+- YAML that format 5 doesn't read: an anchor's value is written out in full; a tag, a merge key or a second document stops the move at its line, for you to take out first.
 - A source setting named `private`, `retired`, `iri` or `extra` is renamed `x_<name>`.
 - Grades in `trust.yaml` that matched before still match: their fingerprints are written again where a renamed key changed them.
 
@@ -63,6 +64,7 @@ It applies only once a space is format 5 on disk; a format 4 space read by 1.0 k
 - **`filled(x)`** (false for null, blank text, an empty list or map) and **`round(x, places)`** in the rule language, and **W164** for a rule that compares a field with `""` where a missing value passes.
 - **A key Lorefile doesn't read beside `divide_by`, or in a param, is refused** (E001); W165 stays for format 4.
 - A format 4 spelling in a format 5 file is one sentence naming the new word (E039).
+- **Plain YAML**: a tag, an anchor or alias, a merge key or a second document in a format 5 file is E043, with its line.
 
 ### Agents
 
