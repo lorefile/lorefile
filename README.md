@@ -740,7 +740,7 @@ and a guardrail on the action `close_gate`, with the id left empty, at the end o
 ```
 $ lorefile import --from-sheets sheets --into spaces/airport --report
 wrote 11 files into spaces/airport
-✓ imported into spaces/airport: 1 types · 1 relationships · 2 rules · 1 actions · 1 sources · 0 errors · 2 warnings
+✓ imported into spaces/airport: 1 types · 1 relationships · 2 rules · 1 actions · 1 sources · 0 errors · 1 warnings
 10 definitions are graded "proposed": a person accepts them in the page (or `lorefile trust accept`).
 guessed (1):
   · guardrails.csv:3: the guardrail "Only an open gate can be closed" had no id; it is OPS-002
@@ -749,7 +749,7 @@ Next: lorefile validate --dir spaces/airport --layout
 
 What it did:
 
-- **Nothing is written unless the result compiles.** The two warnings are the template's own: its field set `audit` has no description (W101), and its guardrail OPS-001 compares `gate_code` with `""`, which a missing value passes (W164: write `filled(gate_code)`).
+- **Nothing is written unless the result compiles.** The warning is the template's own: its field set `audit` has no description (W101).
 - **It writes the layout above**: `types/operations/gates/gate.yaml`, `fields/audit.yaml`, `constraints/operations/gates.yaml`, `actions/operations/close_gate.yaml`, and `format: 5` in `ontology.yaml`. `validate --layout` gives no W124 on it.
 - **Guardrail ids.** An empty id gets the prefix the other guardrails on the same thing use (else the one most used in its area, else one made from the area's name), and the next number. `--report` lists each one. Imported again onto the space, a row with an empty id keeps the id of the guardrail the space already has on the same thing with the same rule (spaces and line breaks aside), else with the same name; `--report` says which it matched. The same sheets imported twice propose no guardrail again.
 - **Everything is graded "proposed"** (its metric, binding, word and guardrails, and, in format 5, its entity, link, action, function and source), as an agent's draft is, but in the name of `--by` (default "person via CLI"): the page stamps it IMPORTED · NOT REVIEWED and `summary` says "5 imported by a person and not reviewed" ("by Priya" with `--by Priya`), never "proposed by an agent". An agent that runs the import may name itself (`--by "assets drafting agent"`), and the grades and `check` say "imported by assets drafting agent". The name is kept as given into a new folder and onto a space with content alike; one that isn't a short plain name (letters, digits, spaces and `. - ' _`, at most 60, without "via") is set aside for "a person", and the import says so. A person accepts it on the page.
