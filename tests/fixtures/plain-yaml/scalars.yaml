@@ -1,0 +1,125 @@
+# How format 5 reads each plain value (format 5 spec, D7).
+#
+# Each row is one value as a file writes it after a key: `yaml` is the text after `key: `, `reads`
+# is what it reads as (string, bool, int, float, null; error when the file is refused) and `value`
+# is the value it reads as (none for null and error). A key is read the same way.
+#
+# The table is what today's parser does (serde_yaml 0.9.34, through serde_yaml::Value as the loader
+# reads every file). A new parser must give the same table: the test
+# `plainyaml::tests::the_scalar_table_is_what_the_parser_reads` parses each row and compares.
+# A float's value is written as Rust prints an f64 with `{:?}`: 1000.0, 0.5, -0.0, inf, NaN.
+# Every cell is quoted, so any YAML parser reads this file the same way.
+
+# true and false, in these spellings only: YAML 1.1's yes, no, on, off, y and n are text
+- { yaml: 'yes', reads: 'string', value: 'yes' }
+- { yaml: 'no', reads: 'string', value: 'no' }
+- { yaml: 'Yes', reads: 'string', value: 'Yes' }
+- { yaml: 'YES', reads: 'string', value: 'YES' }
+- { yaml: 'on', reads: 'string', value: 'on' }
+- { yaml: 'off', reads: 'string', value: 'off' }
+- { yaml: 'On', reads: 'string', value: 'On' }
+- { yaml: 'OFF', reads: 'string', value: 'OFF' }
+- { yaml: 'y', reads: 'string', value: 'y' }
+- { yaml: 'n', reads: 'string', value: 'n' }
+- { yaml: 'Y', reads: 'string', value: 'Y' }
+- { yaml: 'N', reads: 'string', value: 'N' }
+- { yaml: 'true', reads: 'bool', value: 'true' }
+- { yaml: 'True', reads: 'bool', value: 'true' }
+- { yaml: 'TRUE', reads: 'bool', value: 'true' }
+- { yaml: 'false', reads: 'bool', value: 'false' }
+- { yaml: 'False', reads: 'bool', value: 'false' }
+- { yaml: 'FALSE', reads: 'bool', value: 'false' }
+- { yaml: 'tRUE', reads: 'string', value: 'tRUE' }
+
+# null: ~, null in three spellings, and nothing at all
+- { yaml: '~', reads: 'null' }
+- { yaml: 'null', reads: 'null' }
+- { yaml: 'Null', reads: 'null' }
+- { yaml: 'NULL', reads: 'null' }
+- { yaml: 'nUll', reads: 'string', value: 'nUll' }
+- { yaml: '', reads: 'null' }
+
+# whole numbers: a sign may lead, -0 is 0; a leading zero makes text (no octal, no number)
+- { yaml: '0', reads: 'int', value: '0' }
+- { yaml: '1', reads: 'int', value: '1' }
+- { yaml: '+1', reads: 'int', value: '1' }
+- { yaml: '-1', reads: 'int', value: '-1' }
+- { yaml: '-0', reads: 'int', value: '0' }
+- { yaml: '001', reads: 'string', value: '001' }
+- { yaml: '017', reads: 'string', value: '017' }
+- { yaml: '08', reads: 'string', value: '08' }
+
+# hex, octal and binary with a lower-case prefix, signed or not; an underscore or a comma makes text
+- { yaml: '0x1F', reads: 'int', value: '31' }
+- { yaml: '0x1f', reads: 'int', value: '31' }
+- { yaml: '0X1F', reads: 'string', value: '0X1F' }
+- { yaml: '-0x1F', reads: 'int', value: '-31' }
+- { yaml: '+0x1F', reads: 'int', value: '31' }
+- { yaml: '0o17', reads: 'int', value: '15' }
+- { yaml: '0O17', reads: 'string', value: '0O17' }
+- { yaml: '0b101', reads: 'int', value: '5' }
+- { yaml: '1_000', reads: 'string', value: '1_000' }
+- { yaml: '1,000', reads: 'string', value: '1,000' }
+
+# the edges of 64 bits: a whole number beyond them refuses the file
+- { yaml: '9223372036854775807', reads: 'int', value: '9223372036854775807' }
+- { yaml: '9223372036854775808', reads: 'int', value: '9223372036854775808' }
+- { yaml: '18446744073709551615', reads: 'int', value: '18446744073709551615' }
+- { yaml: '18446744073709551616', reads: 'error' }
+- { yaml: '-9223372036854775808', reads: 'int', value: '-9223372036854775808' }
+- { yaml: '-9223372036854775809', reads: 'error' }
+
+# floats: a point or an exponent; .inf and .nan in three spellings; inf, nan and a float too big to hold are text
+- { yaml: '1.0', reads: 'float', value: '1.0' }
+- { yaml: '1.', reads: 'float', value: '1.0' }
+- { yaml: '.5', reads: 'float', value: '0.5' }
+- { yaml: '-.5', reads: 'float', value: '-0.5' }
+- { yaml: '+.5', reads: 'float', value: '0.5' }
+- { yaml: '1e3', reads: 'float', value: '1000.0' }
+- { yaml: '1E3', reads: 'float', value: '1000.0' }
+- { yaml: '1e-3', reads: 'float', value: '0.001' }
+- { yaml: '1.5e+3', reads: 'float', value: '1500.0' }
+- { yaml: '6.02e23', reads: 'float', value: '6.02e23' }
+- { yaml: '-0.0', reads: 'float', value: '-0.0' }
+- { yaml: '0.0', reads: 'float', value: '0.0' }
+- { yaml: '.inf', reads: 'float', value: 'inf' }
+- { yaml: '.Inf', reads: 'float', value: 'inf' }
+- { yaml: '.INF', reads: 'float', value: 'inf' }
+- { yaml: '-.inf', reads: 'float', value: '-inf' }
+- { yaml: '+.inf', reads: 'float', value: 'inf' }
+- { yaml: '.nan', reads: 'float', value: 'NaN' }
+- { yaml: '.NaN', reads: 'float', value: 'NaN' }
+- { yaml: '.NAN', reads: 'float', value: 'NaN' }
+- { yaml: 'inf', reads: 'string', value: 'inf' }
+- { yaml: 'nan', reads: 'string', value: 'nan' }
+- { yaml: 'NaN', reads: 'string', value: 'NaN' }
+- { yaml: 'infinity', reads: 'string', value: 'infinity' }
+- { yaml: '1e400', reads: 'string', value: '1e400' }
+- { yaml: '3.14_15', reads: 'string', value: '3.14_15' }
+
+# times and dates are text: no base-60 numbers, no timestamps
+- { yaml: '12:30', reads: 'string', value: '12:30' }
+- { yaml: '12:30:45', reads: 'string', value: '12:30:45' }
+- { yaml: '1:30', reads: 'string', value: '1:30' }
+- { yaml: '190:20:30', reads: 'string', value: '190:20:30' }
+- { yaml: '2026-12-01', reads: 'string', value: '2026-12-01' }
+- { yaml: '2026-12-01T10:00:00Z', reads: 'string', value: '2026-12-01T10:00:00Z' }
+- { yaml: '2026-12-01 10:00:00', reads: 'string', value: '2026-12-01 10:00:00' }
+- { yaml: '2026-12-1', reads: 'string', value: '2026-12-1' }
+
+# other plain text, `<<` as a value included (as a key it is E043)
+- { yaml: 'a b', reads: 'string', value: 'a b' }
+- { yaml: '=', reads: 'string', value: '=' }
+- { yaml: '<<', reads: 'string', value: '<<' }
+- { yaml: '0.1.2', reads: 'string', value: '0.1.2' }
+- { yaml: '0x', reads: 'string', value: '0x' }
+- { yaml: '1e', reads: 'string', value: '1e' }
+
+# quoted values are always text
+- { yaml: '''yes''', reads: 'string', value: 'yes' }
+- { yaml: '"yes"', reads: 'string', value: 'yes' }
+- { yaml: '"123"', reads: 'string', value: '123' }
+- { yaml: '''~''', reads: 'string', value: '~' }
+- { yaml: '""', reads: 'string', value: '' }
+- { yaml: '"null"', reads: 'string', value: 'null' }
+- { yaml: '"1e3"', reads: 'string', value: '1e3' }
