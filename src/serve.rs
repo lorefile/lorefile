@@ -796,6 +796,16 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
             Ok((rel, text)) => edit::apply(&st.dir, edit, &st.report, &rel, Change::Write(text), &Note { loaded: Some(&st.ont), ..Note::via(&by) }, Some((kind, name))),
             Err(e) => Outcome { file: file.unwrap_or("").to_string(), refused: Some(e), ..Default::default() },
         }
+    } else if path == "/api/seen" {
+        // the page's "Seen" button: a person has read every announced check change up to this
+        // version (F4), written as `checked_with:` straight to main, like a grade
+        let running = env!("CARGO_PKG_VERSION");
+        let rel = crate::loader::manifest_rel(&st.dir, &Default::default());
+        let text = std::fs::read_to_string(st.dir.join(rel)).unwrap_or_default();
+        let summary = format!("{} saw every announced check change up to Lorefile {}", edit::sentence(&crate::trust::who_said(&by)), running);
+        extra["summary"] = json!(summary);
+        extra["checked_with"] = json!(running);
+        edit::apply_many(&st.dir, edit, &st.report, &[(rel.to_string(), crate::changes::seen_text(&text, running))], &Note { via: &by, summary: &summary, loaded: Some(&st.ont), ..Default::default() }, Some(("space", "checked_with")))
     } else if path == "/api/people" {
         let who = edit::sentence(&crate::trust::who_said(&by));
         match str_field(body, "op") {
@@ -2479,7 +2489,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     // a time; requests that only read go on with the space as it was until the write lands.
     let as_tool = method == Method::Post && path == "/api/tool" && matches!(str_field(&body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle");
     let is_write = as_tool
-        || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/accept_group" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people"))
+        || (method == Method::Post && (path == "/api/edit" || path == "/api/create" || path == "/api/patch" || path == "/api/proposals/accept" || path == "/api/proposals/accept_group" || path == "/api/proposals/dismiss" || path == "/api/proposals/reopen" || path == "/api/proposals/take_back" || path == "/api/proposals/sign" || path == "/api/trust" || path == "/api/people" || path == "/api/seen"))
         || (method == Method::Delete && path == "/api/file");
     if is_write {
         // a space in an older format is read, never saved to, until a person migrates it (W157);

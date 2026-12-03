@@ -118,5 +118,6 @@ lorefile validate --area                     a value
 lorefile validate --layout                   flag
 lorefile validate --path                     a value
 lorefile validate --rows                     flag
+lorefile validate --seen                     flag
 lorefile where                               command
 lorefile where <name>                        a value, required

@@ -1,5 +1,3 @@
-#![allow(dead_code)] // wired by build step 11
-
 //! Announced verdict changes (format freeze spec, steps 2a and 2b; format 5 spec, E4): the table of
 //! changes to what a check answers, each with a finder that names the places in a space it touches;
 //! W156 for the ones a person has not said they have seen (`checked_with:` in `ontology.yaml`); and
@@ -208,6 +206,26 @@ pub fn w156_in(table: &[Change], ont: &Ontology, checked_with: Option<&str>, run
             out.push(Warning { change: c.id, kind: p.kind, message: c.sentence(&p), name: p.name, file: p.file });
         }
     }
+    out
+}
+
+/// `ontology.yaml`'s text saying `checked_with: <version>`: its own line changed (a comment after it
+/// kept), or one added after `format:`. Every other line stays as written. Set by `lorefile
+/// migrate`, `lorefile validate --seen` and the page's "Seen" button (F4).
+pub fn seen_text(text: &str, version: &str) -> String {
+    let want = format!("checked_with: {}", version);
+    let top = |l: &str, k: &str| l.strip_prefix(k).map(|r| r.starts_with(':')).unwrap_or(false);
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    if let Some(i) = lines.iter().position(|l| top(l, "checked_with")) {
+        // a comment after the value, with the spaces before it
+        let comment = lines[i].find(" #").map(|c| lines[i][lines[i][..c].trim_end().len()..].to_string()).unwrap_or_default();
+        lines[i] = format!("{}{}", want, comment);
+    } else {
+        let at = lines.iter().position(|l| top(l, "format")).map(|i| i + 1).unwrap_or(lines.len());
+        lines.insert(at, want);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
     out
 }
 

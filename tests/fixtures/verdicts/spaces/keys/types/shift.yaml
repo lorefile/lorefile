@@ -1,0 +1,9 @@
+entity: Shift
+description: One shift on one day.
+properties:
+  day: { type: string, key: true, description: The day. }
+  code: { type: string, key: true, description: The shift's code. N|Y is a night shift that runs into the next day. }
+  staff: { type: integer, description: How many people are on it. }
+waivers:
+  # format 5 writes a bar inside a key part as \| (D3)
+  - { rule: SH-001, row: '2026-11-01|N\|Y', by: Operations, at: 2026-11-02, reason: A short night agreed with the team. }

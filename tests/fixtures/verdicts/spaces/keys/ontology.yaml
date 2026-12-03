@@ -1,0 +1,4 @@
+name: keys
+format: 5
+checked_with: 1.0.0
+description: Shifts keyed by day and code, where a code holds a bar (format 5 spec, D3 and E4).
