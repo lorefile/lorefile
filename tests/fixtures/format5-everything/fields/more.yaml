@@ -1,0 +1,10 @@
+field_sets:
+  - field_set: planned_actual
+    description: A planned time and what happened.
+    properties:
+      scheduled_at: { type: datetime, description: Planned. }
+      actual_at: { type: datetime, description: What happened. }
+  - field_set: contact
+    description: How to reach someone.
+    properties:
+      phone: { type: string, description: A phone number., sensitivity: personal, decided: [{ by: Operations, at: 2026-11-01, statement: Phones are personal. }] }

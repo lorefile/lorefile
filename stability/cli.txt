@@ -54,6 +54,12 @@ lorefile mcp --allow-edit                    flag
 lorefile mcp --commit-edits                  flag
 lorefile mcp --no-commit-edits               flag
 lorefile mcp --no-history                    flag
+lorefile migrate                             command
+lorefile migrate --all                       flag
+lorefile migrate --dry-run                   flag
+lorefile migrate --leave-waiting             flag
+lorefile migrate --preview                   a value
+lorefile migrate --to                        a value
 lorefile neighbors                           command
 lorefile neighbors --depth                   a value
 lorefile neighbors <name>                    a value, required

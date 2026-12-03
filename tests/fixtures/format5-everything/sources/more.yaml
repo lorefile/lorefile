@@ -1,0 +1,11 @@
+sources:
+  - connection: warehouse
+    kind: bigquery
+    description: The warehouse copy of the exports, an hour behind.
+    authority: copy
+    project: studio-analytics
+  - connection: tracker
+    kind: mcp
+    server: studio-tracker
+    description: The time tracker's MCP server.
+    status: planned

@@ -1,0 +1,10 @@
+actions:
+  - action: fax_invoice
+    description: Fax an invoice to a client.
+    inputs: { invoice: Invoice }
+    may_be_called_by: [nobody]
+    retired: { since: 2026-11-03, use: refund_client, reason: Nobody faxes now. }
+  - action: audit_supplier
+    description: Read a supplier's invoices for the yearly audit.
+    inputs: { supplier: Supplier }
+    private: true

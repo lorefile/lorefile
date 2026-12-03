@@ -1545,7 +1545,7 @@ pub fn grade(root: &Path, cfg: EditConfig, before: &Report, op: &GradeOp, by: &s
             Some(m) => m.get(n).cloned()?,
             None => trust::things(&ont, k).get(n).cloned()?,
         };
-        Some(TrustRecord { grade, by: by.to_string(), at: at.clone(), of: trust::fingerprint(&v), against, note })
+        Some(TrustRecord { grade, by: by.to_string(), at: at.clone(), of: trust::fingerprint(&v), against, note, accepted_by: None, accepted_at: None })
     };
     // the commit's body, when the op has more to say than its first line
     let mut area_body = String::new();

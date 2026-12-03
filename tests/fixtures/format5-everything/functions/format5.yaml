@@ -1,0 +1,13 @@
+functions:
+  - function: email_supplier
+    description: Email a supplier about an order.
+    iri: studio:EmailSupplier
+    inputs: { supplier: Supplier }
+    runs: { kind: manual }
+    private: true
+    extra: { template: order-chaser }
+  - function: fax_supplier
+    description: Fax a supplier.
+    inputs: { supplier: Supplier }
+    runs: { kind: manual }
+    retired: { since: 2026-11-03, use: email_supplier }

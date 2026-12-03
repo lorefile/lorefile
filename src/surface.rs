@@ -40,6 +40,37 @@ pub mod shape {
         }
     }
 
+    /// What `extra:` holds under each key (format 5): a plain value, or a list of plain values; never
+    /// a map (E038).
+    pub struct Extra;
+    impl JsonSchema for Extra {
+        fn schema_name() -> Cow<'static, str> {
+            "extra".into()
+        }
+        fn inline_schema() -> bool {
+            true
+        }
+        fn json_schema(_: &mut SchemaGenerator) -> Schema {
+            json_schema!({ "x-words": "a plain value or a list of them, read by no check" })
+        }
+    }
+
+    /// One field's conversion (`schema::Convert`): a word, or `{ divide_by: n }` and no other key
+    /// (format 5 refuses one beside it in the loader; format 4 kept it with W165).
+    #[derive(JsonSchema)]
+    #[serde(untagged)]
+    #[schemars(inline)]
+    pub enum Conversion {
+        Word(String),
+        Divide(DivideBy),
+    }
+
+    #[derive(JsonSchema)]
+    #[serde(deny_unknown_fields, rename = "conversion")]
+    pub struct DivideBy {
+        pub divide_by: f64,
+    }
+
     /// Any value at all: a binding's parameters, a function's arguments, an inline row.
     pub struct Any;
     impl JsonSchema for Any {
@@ -109,28 +140,28 @@ pub mod shape {
         Declared(ParamDeclared),
     }
 
-    /// A base's declaration of a param. `compose` reads these four keys and keeps any other.
+    /// A base's declaration of a param. `compose` reads these four keys; format 5 refuses any other
+    /// (format 4 kept it with W165).
     #[derive(JsonSchema)]
-    #[serde(rename = "param_declaration")]
+    #[serde(deny_unknown_fields, rename = "param_declaration")]
     pub struct ParamDeclared {
         pub description: Option<String>,
         pub values: Option<Vec<Plain>>,
         pub default: Option<Plain>,
         pub value: Option<Plain>,
-        #[serde(flatten)]
-        pub other: IndexMap<String, Any>,
     }
 }
 
-/// Every kind of file the loader parses, each by the struct it parses into. `trust.yaml` and
-/// `people.yaml` are left out: Lorefile writes them itself, and their layout may change before 1.0
-/// (STABILITY.md).
+/// Every kind of file the loader parses, each by the struct it parses into: since format 5 also
+/// `trust.yaml` and `people.yaml`, which Lorefile writes itself (format 5 spec, D5).
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 struct Files {
     ontology: crate::schema::Manifest,
-    r#type: crate::schema::TypeDef,
-    types: crate::schema::TypesFile,
+    entity: crate::schema::TypeDef,
+    entities: crate::schema::TypesFile,
+    trust: crate::schema::TrustFile,
+    people: crate::schema::PeopleFile,
     relationship: crate::schema::RelationshipStandalone,
     relationships: crate::schema::RelationshipsFile,
     constraints: crate::schema::ConstraintsFile,
@@ -148,9 +179,9 @@ struct Files {
     terms: crate::schema::Glossary,
 }
 
-/// Structs that derive `Deserialize` in `src/schema.rs` and are not in the list on purpose:
-/// `trust.yaml` and `people.yaml`, which Lorefile writes itself.
-const INTERNAL: [&str; 7] = ["TrustFile", "TrustBook", "TrustRecord", "Distinct", "Grade", "PeopleFile", "Person"];
+/// Structs that derive `Deserialize` in `src/schema.rs` and are not in the list on purpose. Since
+/// format 5, `trust.yaml` and `people.yaml` are in it: a 1.0 copy has to read what 1.4 writes.
+const INTERNAL: [&str; 0] = [];
 
 /// The derived schema of every kind of file, as JSON.
 pub fn schema() -> Json {
@@ -164,8 +195,13 @@ pub fn defs(schema: &Json) -> BTreeMap<String, Json> {
 }
 
 fn label(def: &str) -> String {
-    if def == "Manifest" {
-        return "ontology".into();
+    // format 5's words for the two kinds it renamed (`entity:`, `areas:`)
+    match def {
+        "Manifest" => return "ontology".into(),
+        "TypeDef" => return "entity".into(),
+        "TypesFile" => return "entities_file".into(),
+        "Domain" => return "area".into(),
+        _ => {}
     }
     let mut out = String::new();
     for (i, c) in def.chars().enumerate() {
@@ -352,7 +388,7 @@ fn def_lines(name: &str, s: &Json, out: &mut Vec<(String, String)>) {
 pub fn file_kinds() -> Vec<String> {
     let src = include_str!("loader.rs");
     let re = regex::Regex::new(r#"has\(&value, "([a-z_]+)"\)"#).unwrap();
-    let mut out: BTreeSet<String> = re.captures_iter(src).map(|c| c[1].to_string()).filter(|k| k != "trust" && k != "people").collect();
+    let mut out: BTreeSet<String> = re.captures_iter(src).map(|c| c[1].to_string()).collect();
     out.insert("ontology.yaml".into());
     out.into_iter().collect()
 }
@@ -376,7 +412,9 @@ pub fn format_lines() -> Vec<String> {
         ("word decision_source.kind", words_of(&crate::schema::DECISION_SOURCES)),
         ("word domain.color", words_of(&firsts(&crate::schema::AREA_COLORS))),
         ("word function.auth", words_of(&crate::schema::FUNCTION_AUTH)),
-        ("word property.sensitivity", words_of(&firsts(&crate::schema::SOURCE_SENSITIVITY))),
+        ("word property.sensitivity", words_of(&crate::migrate::SENSITIVITY)),
+        ("word approval.by", "a name, a list of names, or the kept word nobody".to_string()),
+        ("word action.may_be_called_by[]", "a caller's name, or the kept word nobody".to_string()),
         ("word source.authority", words_of(&firsts(&crate::schema::SOURCE_AUTHORITY))),
         ("word source.sensitivity", words_of(&firsts(&crate::schema::SOURCE_SENSITIVITY))),
         ("word type_source.convert.*", words_of(&crate::schema::CONVERT_WORDS)),
@@ -387,10 +425,11 @@ pub fn format_lines() -> Vec<String> {
         ("word runs.kind", words_of(&crate::schema::RUNS_KINDS)),
         ("word decision.status", words_of(&crate::schema::DECISION_STATUS)),
         ("word source.status", words_of(&crate::sources::SOURCE_STATUS)),
-        // read as written, with no closed list (STABILITY.md): no 0.x release changes how either is read
+        // read as written, with no closed list (STABILITY.md; format 5 spec, amendment M6)
         ("word property.type", "read as written: integer (int), number (float, decimal), boolean (bool), date, datetime, json, enum; any other word, string included, reads as text".to_string()),
-        ("word relationship_inline.cardinality", "read as written (one-to-one, one-to-many, many-to-one, many-to-many)".to_string()),
-        ("word relationship_standalone.cardinality", "read as written (one-to-one, one-to-many, many-to-one, many-to-many)".to_string()),
+        // closed in format 5 (spec C4): another word is E042
+        ("word relationship_inline.cardinality", words_of(&crate::migrate::CARDINALITY)),
+        ("word relationship_standalone.cardinality", words_of(&crate::migrate::CARDINALITY)),
     ] {
         kv.push((path.to_string(), w));
     }
@@ -415,11 +454,11 @@ pub fn format_file(format: u32) -> String {
         "# Lorefile file format {}: every key, closed set of value words, kind of file and rule function a space may use.\n\
          # Generated from the code by `LOREFILE_BLESS=1 cargo test surface`. Don't edit it by hand.\n\
          # A `word` line is a set of words the code checks a value against; `read as written` says a value has none.\n\
-         # Frozen from Lorefile 0.3.5 until 1.0 (STABILITY.md): CI compares it with the last release's.\n\
-         # trust.yaml and people.yaml are left out: Lorefile writes them itself, and their layout may change.\n\
-         # The spellings inside a value (`Client?`, `A | B`, `enum[a, b]`, `{{{{param}}}}`, `Top / Sub`) are\n\
-         # shown by tests/fixtures/format4-everything/, which uses every line below.\n",
-        format
+         # Frozen from Lorefile 1.0.0 for every 1.x release (STABILITY.md): CI compares it with the last release's.\n\
+         # trust.yaml and people.yaml are in it: Lorefile writes them itself, and a 1.0 copy reads what 1.x writes.\n\
+         # The spellings inside a value (`Client?`, `A | B`, `enum[a, b]`, `{{{{param}}}}`, `Top / Sub`, `a\\|b`) are\n\
+         # shown by tests/fixtures/format{}-everything/, which uses every line below.\n",
+        format, format
     );
     for l in format_lines() {
         out.push_str(&l);
@@ -559,10 +598,10 @@ impl Walk<'_> {
 /// The definition a file's top key picks, as the loader classifies it.
 fn root_of(rel: &str, v: &serde_yaml::Value) -> &'static str {
     let has = |k: &str| v.get(k).is_some();
-    if has("type") {
-        "type"
-    } else if has("types") {
-        "types_file"
+    if has("entity") {
+        "entity"
+    } else if has("entities") {
+        "entities_file"
     } else if has("relationship") {
         "relationship_standalone"
     } else if has("relationships") {
@@ -591,9 +630,13 @@ fn root_of(rel: &str, v: &serde_yaml::Value) -> &'static str {
         "function"
     } else if has("functions") {
         "functions_file"
+    } else if has("trust") {
+        "trust_file"
+    } else if has("people") {
+        "people_file"
     } else if has("terms") {
         "glossary"
-    } else if rel.ends_with("ontology.yaml") || has("domains") {
+    } else if rel.ends_with("ontology.yaml") || has("areas") {
         "ontology"
     } else {
         "(unrecognised)"
@@ -822,10 +865,10 @@ mod tests {
             Manifest, OverrideNote, UseSpec, Domain, SubArea, Property, RelationshipInline, RelationshipStandalone, TypeSource, CopyBinding, EdgeSource, TypeDef, PrefixedInclude, FieldSet,
             Constraint, EdgeRef, Effect, Skip, ActionDef, Glossary, GlossaryTerm, MetricDef, GrainSpec, TimeSpec, WindowSpec, UnitFrom, EventsSpec, CohortSpec, DerivedSpec, MetricSource,
             MetricVariant, FunctionDef, Runs, RunStep, WritesBack, FunctionsFile, MetricsFile, LogicFile, FieldSetsFile, TypesFile, RelationshipsFile, ConstraintsFile, ActionsFile,
-            SourcesFile, Decision, DecisionSource, Waiver,
+            SourcesFile, Decision, DecisionSource, Waiver, Approval, Retired, TrustFile, TrustBook, TrustRecord, Distinct, PeopleFile, Person,
         );
         // every strict definition of a serde struct was compared (the shapes are checked below)
-        let strict: BTreeSet<String> = defs.iter().filter(|(_, s)| s["additionalProperties"] == Json::Bool(false)).map(|(n, _)| n.clone()).filter(|n| n != "action_input" && n != "does_step").collect();
+        let strict: BTreeSet<String> = defs.iter().filter(|(_, s)| s["additionalProperties"] == Json::Bool(false)).map(|(n, _)| n.clone()).filter(|n| n != "action_input" && n != "does_step" && n != "param_declaration" && n != "conversion").collect();
         assert_eq!(strict, checked, "a strict struct the comparison above does not list");
         // the one open struct keeps any other key as a setting, as the parser does
         assert_eq!(defs["source"]["additionalProperties"]["x-words"], "any value");
@@ -956,7 +999,7 @@ mod tests {
     /// of file is there. A new key can't arrive without its example.
     #[test]
     fn the_fixture_uses_every_line() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format4-everything");
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/format{}-everything", FORMAT));
         let (used, kinds) = used_by(&dir);
         let mut unused: Vec<String> = Vec::new();
         for l in format_lines() {
@@ -964,14 +1007,54 @@ mod tests {
             if l.starts_with("rule ") || l.starts_with("word ") || path == "file" {
                 continue;
             }
+            // no preview ships in 1.0; the test-only one arrives with previews (build step 6)
+            if path == "ontology.preview" && !crate::preview::HAS_TEST_PREVIEW {
+                continue;
+            }
             if !used.contains(&path) {
                 unused.push(l);
             }
         }
-        assert!(unused.is_empty(), "tests/fixtures/format4-everything uses none of these lines of the format; add an example of each:\n{}", unused.join("\n"));
-        // the kinds of file: `domains` is the manifest under another name, and one space has one manifest
-        let missing: Vec<String> = file_kinds().into_iter().filter(|k| !kinds.contains(k) && k != "domains").collect();
+        assert!(unused.is_empty(), "tests/fixtures/format{}-everything uses none of these lines of the format; add an example of each:\n{}", FORMAT, unused.join("\n"));
+        // the kinds of file: `areas` is the manifest under another name, and one space has one manifest
+        let missing: Vec<String> = file_kinds().into_iter().filter(|k| !kinds.contains(k) && k != "areas").collect();
         assert!(missing.is_empty(), "no file of these kinds in the fixture: {:?}", missing);
+    }
+
+    /// Format 5's keys that nothing reads yet (build step 4): parsed and kept, no check, answer or
+    /// screen uses them. Each build step that wires a key takes it off; the list is empty at the
+    /// release candidate (step 15), when `every_key_has_a_reader` is switched on.
+    const NOT_READ_YET: &[&str] = &[
+        "action.may_be_called_by", "action.private", "action.retired", "action.extra", "approval.when",
+        "area.extra", "area.iri", "area.private", "constraint.extra", "constraint.private", "decision.extra", "decision.private",
+        "entity.extra", "entity.private", "entity.retired", "field_set.extra", "field_set.iri", "field_set.private",
+        "function.extra", "function.iri", "function.private", "function.retired", "glossary_term.extra", "glossary_term.private", "glossary_term.retired",
+        "metric.extra", "metric.iri", "metric.private", "metric.retired", "metric_variant.extra",
+        "ontology.checked_with", "ontology.extra", "ontology.preview",
+        "property.extra", "property.private", "property.retired",
+        "relationship_inline.extra", "relationship_inline.private", "relationship_inline.retired",
+        "relationship_standalone.extra", "relationship_standalone.private", "relationship_standalone.retired",
+        "retired", "retired.reason", "retired.since", "retired.use",
+        "source.extra", "source.iri", "source.private", "source.retired",
+        "sub_area.extra", "sub_area.iri", "sub_area.private",
+        "trust_book.actions", "trust_book.entities", "trust_book.functions", "trust_book.links", "trust_book.sources",
+        "trust_record.accepted_at", "trust_record.accepted_by", "use_spec.private",
+    ];
+
+    /// Every key `NOT_READ_YET` names is a line of the format (a key wired and renamed can't stay on
+    /// the list unseen).
+    #[test]
+    fn no_key_without_a_reader() {
+        let lines: BTreeSet<String> = format_lines().iter().map(|l| l.split_whitespace().next().unwrap_or("").to_string()).collect();
+        let stale: Vec<&&str> = NOT_READ_YET.iter().filter(|k| !lines.contains(**k)).collect();
+        assert!(stale.is_empty(), "NOT_READ_YET names keys the format doesn't have: {:?}", stale);
+    }
+
+    /// At the release candidate every key has a reader (format 5 spec, step 15).
+    #[test]
+    #[ignore = "switched on at the release candidate (build step 15), when NOT_READ_YET is empty"]
+    fn every_key_has_a_reader() {
+        assert!(NOT_READ_YET.is_empty(), "keys nothing reads yet: {:?}", NOT_READ_YET);
     }
 
     #[test]

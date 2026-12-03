@@ -1,0 +1,4 @@
+name: format5-base
+version: 0.1.0
+format: 5
+description: "A small base the format5-everything fixture is built on, as `uses: [{ space: format5-base }]`."

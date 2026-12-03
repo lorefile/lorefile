@@ -625,7 +625,7 @@ pub fn restamp(before: &Ontology, after: &Ontology, who: Who, by: &str) -> Vec<E
         let now = things(after, k);
         for (name, v) in &now {
             let of = fingerprint(v);
-            let fresh = |grade: Grade| TrustRecord { grade, by: by.to_string(), at: at.clone(), of: of.clone(), against: None, note: None };
+            let fresh = |grade: Grade| TrustRecord { grade, by: by.to_string(), at: at.clone(), of: of.clone(), against: None, note: None, accepted_by: None, accepted_at: None };
             match was.get(name) {
                 Some(old) if fingerprint(old) == of => {}
                 Some(old) => {
@@ -718,7 +718,7 @@ pub fn would_overwrite_graded(before: &Ontology, after: &Ontology) -> Vec<String
                 Some(v) => fingerprint(v) != fingerprint(&old),
             };
             if touched {
-                let r = st.record.unwrap_or_else(|| TrustRecord { grade, by: String::new(), at: String::new(), of: String::new(), against: None, note: None });
+                let r = st.record.unwrap_or_else(|| TrustRecord { grade, by: String::new(), at: String::new(), of: String::new(), against: None, note: None, accepted_by: None, accepted_at: None });
                 out.push(format!("{} is {} ({}, {})", k.name_words(&name), grade.word(), who_said(&r.by), short_date(&r.at)));
             }
         }
@@ -1419,7 +1419,7 @@ mod tests {
 
     #[test]
     fn an_areas_words_count_and_say_why() {
-        let rec = |g: Grade, by: &str| TrustRecord { grade: g, by: by.into(), at: "2026-11-28".into(), of: "x".into(), against: None, note: None };
+        let rec = |g: Grade, by: &str| TrustRecord { accepted_by: None, accepted_at: None, grade: g, by: by.into(), at: "2026-11-28".into(), of: "x".into(), against: None, note: None };
         let mut p = AreaPlan { area: "Baggage".into(), ..Default::default() };
         assert_eq!(p.refusal().unwrap(), "Baggage holds nothing that carries a grade: grades go on entities\u{2019} sources, guardrails, metrics and words");
         p.take = vec![(Kind::Binding, "Bag".into()), (Kind::Guardrail, "BAG-001".into()), (Kind::Guardrail, "BAG-002".into()), (Kind::Term, "tag".into())];
@@ -1460,7 +1460,7 @@ mod tests {
 
     #[test]
     fn the_file_round_trips_and_merges_entry_by_entry() {
-        let rec = |g: Grade, of: &str| TrustRecord { grade: g, by: "Priya via page".into(), at: "2026-11-28".into(), of: of.into(), against: None, note: None };
+        let rec = |g: Grade, of: &str| TrustRecord { accepted_by: None, accepted_at: None, grade: g, by: "Priya via page".into(), at: "2026-11-28".into(), of: of.into(), against: None, note: None };
         let mut book = TrustBook::default();
         book.metrics.insert("success".into(), TrustRecord { against: Some("shop_bigquery".into()), note: Some("412 paid orders, \"same\" as Shopify".into()), ..rec(Grade::Checked, "3f9a1c2e70b4") });
         book.terms.insert("true".into(), rec(Grade::Accepted, "0c1d2e3f8a90"));
@@ -1485,7 +1485,7 @@ mod tests {
 
     #[test]
     fn a_draft_meets_main_entry_by_entry_and_mains_newer_word_stands() {
-        let rec = |g: Grade, by: &str, of: &str| TrustRecord { grade: g, by: by.into(), at: "2026-11-28".into(), of: of.into(), against: None, note: None };
+        let rec = |g: Grade, by: &str, of: &str| TrustRecord { accepted_by: None, accepted_at: None, grade: g, by: by.into(), at: "2026-11-28".into(), of: of.into(), against: None, note: None };
         let mut base = TrustBook::default();
         base.metrics.insert("success".into(), rec(Grade::Proposed, "agent via MCP", "aaaaaaaaaaaa"));
         base.terms.insert("client".into(), rec(Grade::Accepted, "Priya via page", "bbbbbbbbbbbb"));
@@ -1524,7 +1524,7 @@ mod tests {
         assert_eq!(import_by_words(Some("Priya")), ("Priya via CLI".to_string(), true));
         assert_eq!(import_by_words(None), ("person via CLI".to_string(), true));
         assert_eq!(import_by_words(Some("x via y")), ("person via CLI".to_string(), false));
-        let rec = |by: &str| TrustRecord { grade: Grade::Proposed, by: by.into(), at: "2026-11-29".into(), of: "x".into(), against: None, note: None };
+        let rec = |by: &str| TrustRecord { accepted_by: None, accepted_at: None, grade: Grade::Proposed, by: by.into(), at: "2026-11-29".into(), of: "x".into(), against: None, note: None };
         assert!(imported_by_person(&rec("assets drafting agent via CLI")));
         assert_eq!(who_said("assets drafting agent via CLI"), "assets drafting agent");
         assert!(!imported_by_person(&rec("agent via MCP")), "an agent's proposal over MCP is worded as before");

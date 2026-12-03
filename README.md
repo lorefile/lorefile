@@ -1723,9 +1723,26 @@ lorefile import --from-schema <columns.csv> --into <folder> [--connection C] [--
 | W151 | A used definition this space overrides changed in its base since the override was recorded, or a recorded override the space no longer makes |
 | W152 | An entity's inline rows hold values of a field marked personal or restricted |
 | W141 | A function's argument names a `{{placeholder}}` that is not one of its inputs (or a field that input's entity has), or its `auth:` is not session_only, api_key, oauth or none |
-| E036–E038 | Kept for format 5 (Lorefile 1.0): a preview this copy doesn't have, a preview's key while the preview is off, `extra:` holding what it can't. No 0.x release gives them |
-| W153–W157 | Kept for format 5 (Lorefile 1.0): a preview is on, a preview is on and unused, an `extra:` key spelled like a real one, a check answers differently since a version, an older format read and not saved. No 0.x release gives them |
+| E036 | The space turns on a preview this copy doesn't have: an unknown name, a newer revision, or one this copy has replaced or withdrawn. Said in place of the unknown-key errors that would follow |
+| E037 | A file uses a preview's key and the space doesn't name the preview in `preview:` (or a base it uses needs one this space doesn't name) |
+| E038 | `extra:` holds what it can't: a map, more than 20 keys, or more than 2,000 characters |
+| E039 | A format 5 file uses a format 4 spelling: `type:` (an entity's name; format 5 writes `entity:`), `types:`, `domain:`, `domains:`, an area's `types:`, `requires_approval_from:`. One sentence naming the new word; the file still loads, so nothing else is said about it |
+| E040 | An action's `approvals:` or `may_be_called_by:` can't work: a `when` that doesn't parse or reads something other than the action's inputs, an entry with no `by`, `nobody` beside a name, more than 20 entries |
+| E041 | A shared file needs a definition kept in `private/`, so the shared copy would not compile without that folder |
+| E042 | A word outside a closed list (format 5): a link's `cardinality` is one of one-to-one, one-to-many, many-to-one, many-to-many; a field's `sensitivity` one of public, internal, restricted, personal |
+| E043 | YAML that format 5 doesn't read: a tag, an anchor or alias, a merge key, or a second document in one file |
+| W153 | A preview is on: it may change or be withdrawn before Lorefile 2.0, and copies that lack it will not read this space |
+| W154 | A preview is on and nothing in the space uses it |
+| W155 | A key under `extra:` is spelled like a real key of that definition (`extra.severity` on a guardrail): no check reads it |
+| W156 | A check answers differently since a Lorefile version (a change announced in the CHANGELOG), until a person says they have seen it (`checked_with:`) |
+| W157 | The space is in an older format: Lorefile reads it as it would be in format 5 and will not save to it until `lorefile migrate` moves it |
 | W158 | A website source (`kind: website`) that is not shaped right: no `url` or one that is not an http(s) address, `pages` that is not a map of name to pattern or a pattern with regex characters, a binding whose `table:` names no page, `notes` that is not a list of one-line texts, or an `account` with an `@` in it (an account is the name the site shows, not a login) |
+| W159 | An action's `approvals:` doesn't say what happens otherwise (its last entry has a `when`), or has an entry that can never apply (it follows one with no `when`) |
+| W160 | An approver (`by`) that reads as a sentence, an address or an agent's name, or a caller name that is an address |
+| W161 | A `private: true` definition sits in a file that Share pushes, and the space has a remote: anyone who can read the repository can read it |
+| W162 | Something visible leans on a private definition and shows `(private)` in its place: an action's input, a `does:` |
+| W163 | `retired:` that doesn't add up: `use:` names nothing or something retired, or a definition not retired still points at a retired one |
+| W164 | A rule compares a field that may be empty with `""`, which a missing value passes: write `filled(x)` |
 | W165 | A key Lorefile doesn't read where format 4 keeps it instead of refusing it: beside `divide_by` in a conversion (`{ divide_by: 100, roundd: 2 }`), or in a param (`vlaues:`, which leaves the param with no allowed list). The key does nothing; format 5 refuses it |
 | W138 | Declared only: a source of a kind Lorefile doesn't know, or a placeholder (`TODO`, `TBD`, `FIXME`, `XXX`, `placeholder`) in a source's kind, a binding's table or tool, or a function's tool, server or url |
 

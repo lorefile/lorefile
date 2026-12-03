@@ -1508,7 +1508,7 @@ fn decision_checks(ont: &Ontology, r: &mut Report) {
                 probs.push("says no reason".into());
             }
         } else {
-            let d = crate::schema::Decision { id: row.id.clone(), by: row.by.clone(), at: row.at.clone(), source: if row.sources.is_empty() { None } else { Some(crate::schema::OneOrMany::Many(row.sources.clone())) }, statement: row.statement.clone(), status: Some(row.status.clone()), supersedes: row.supersedes.clone() };
+            let d = crate::schema::Decision { id: row.id.clone(), by: row.by.clone(), at: row.at.clone(), source: if row.sources.is_empty() { None } else { Some(crate::schema::OneOrMany::Many(row.sources.clone())) }, statement: row.statement.clone(), status: Some(row.status.clone()), supersedes: row.supersedes.clone(), ..Default::default() };
             probs.extend(crate::decisions::problems(&d));
             if let Some(id) = &row.id {
                 if ids.get(&(row.open.clone(), id.trim().to_string())).copied().unwrap_or(0) > 1 {

@@ -1,0 +1,6 @@
+entity: Desk
+description: A desk in the studio.
+owner: Office manager
+properties:
+  desk_id: { type: string, key: true, description: The desk's label. }
+  floor: { type: integer, description: Which floor it is on. }

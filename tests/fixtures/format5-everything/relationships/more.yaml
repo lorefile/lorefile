@@ -1,0 +1,13 @@
+relationships:
+  - relationship: pays_for
+    from: Invoice
+    to: Project
+    cardinality: many-to-one
+    description: The project an invoice bills.
+    via: project_id
+  - relationship: hired_for
+    from: Contractor
+    to: Project
+    cardinality: many-to-many
+    description: The projects a contractor is hired for; the contracts live in the HR tool.
+    resolved: elsewhere

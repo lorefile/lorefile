@@ -15,8 +15,15 @@ mod format4;
 mod iri;
 mod learn;
 mod review;
+mod approvals;
+mod changes;
+mod extra;
 mod loader;
 mod migrate;
+mod plainyaml;
+mod preview;
+mod private;
+mod retired;
 mod mcp;
 mod oauth;
 mod ontology;
@@ -594,7 +601,7 @@ fn migrate_order(reg: &Registry) -> Vec<(String, PathBuf)> {
 
 /// `lorefile migrate`: the dry run, the down report, or the move, for each space in turn. Exits 1
 /// when a move is refused.
-fn migrate_cmd(dirs: &[(String, PathBuf)], to: Option<u32>, dry_run: bool, all: bool, leave_waiting: bool, preview: Option<&str>, json: bool) -> Result<()> {
+fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, to: Option<u32>, dry_run: bool, all: bool, leave_waiting: bool, preview: Option<&str>, json: bool) -> Result<()> {
     if let Some(p) = preview {
         bail!("this Lorefile has no preview `{}` to move between revisions (no preview ships in {})", p, env!("CARGO_PKG_VERSION"));
     }
@@ -629,7 +636,7 @@ fn migrate_cmd(dirs: &[(String, PathBuf)], to: Option<u32>, dry_run: bool, all: 
                 continue;
             }
         };
-        let result = if dry_run { Ok(migrate::dry_run_words(&plan, all)) } else { migrate::write(&plan, leave_waiting, "person via CLI") };
+        let result = if dry_run { Ok(migrate::dry_run_words(&plan, all)) } else { migrate::write(&plan, leave_waiting, "person via CLI", spaces_root) };
         refused |= result.is_err() || (dry_run && !plan.new_errors.is_empty());
         if json {
             let files: Vec<Json> = plan.files.iter().map(|(f, _, m)| json!({ "file": f, "rewritten": m.rewritten, "changes": m.changes.iter().map(|c| c.words()).collect::<Vec<_>>() })).collect();
@@ -764,7 +771,8 @@ fn main() -> Result<()> {
                 vec![(id, info.dir.clone())]
             }
         };
-        return migrate_cmd(&dirs, *to, *dry_run, *all, *leave_waiting, preview.as_deref(), cli.json);
+        let spaces_root = reg.root.clone();
+        return migrate_cmd(&dirs, &spaces_root, *to, *dry_run, *all, *leave_waiting, preview.as_deref(), cli.json);
     }
 
     // `validate` on a folder of spaces checks each of them

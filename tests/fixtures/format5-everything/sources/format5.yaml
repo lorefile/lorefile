@@ -1,0 +1,12 @@
+sources:
+  - connection: finance
+    kind: postgres
+    description: The finance team's database.
+    iri: studio:FinanceDb
+    private: true
+    extra: { region: eu-west-2 }
+  - connection: old_finance
+    kind: csv
+    path: data
+    description: The spreadsheet exports finance used before the database.
+    retired: { since: 2026-09-01, use: finance, reason: Moved to the database. }

@@ -1,0 +1,15 @@
+constraints:
+  - id: SU-001
+    name: A supplier's terms are written down
+    applies_to: Supplier
+    rule: filled(supplier.terms)
+    severity: warn
+    rationale: Finance needs the terms before paying.
+    private: true
+    extra: { audit: Q4 }
+  - id: SU-002
+    name: An invoice total is whole pence
+    applies_to: Invoice
+    rule: round(invoice.amount, 2) == invoice.amount
+    severity: info
+    rationale: Totals after arithmetic compare as money.

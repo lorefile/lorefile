@@ -2428,7 +2428,7 @@ fn write_new(book: &Book, into: &Path, opts: &Options, space_name: &str) -> Resu
     let at = crate::trust::today();
     for k in crate::trust::Kind::ALL {
         for (name, v) in crate::trust::things(&ont, k) {
-            entries.push(crate::trust::Entry::Set(k, name, crate::schema::TrustRecord { grade: crate::schema::Grade::Proposed, by: opts.by.clone(), at: at.clone(), of: crate::trust::fingerprint(&v), against: None, note: None }));
+            entries.push(crate::trust::Entry::Set(k, name, crate::schema::TrustRecord { grade: crate::schema::Grade::Proposed, by: opts.by.clone(), at: at.clone(), of: crate::trust::fingerprint(&v), against: None, note: None, accepted_by: None, accepted_at: None }));
         }
     }
     let graded = entries.len();
