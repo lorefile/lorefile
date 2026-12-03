@@ -3,6 +3,7 @@
 # them; a different answer fails unless stability/verdict-changes.toml names the pin.
 space: tests/fixtures/verdicts/spaces/keys
 now: "2026-12-03T12:00:00Z"
+space_sha256: 3e9919aab3d8c9933b55f7990ee22a704a6c57ec63e4f4fa3843f298de7fd0db
 checks:
   - pin: keys/staff_shift/pass
     action: staff_shift

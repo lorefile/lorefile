@@ -643,9 +643,9 @@ fn s11_an_invoice_from_another_projects_account_is_blocked_and_person_fields_are
 fn newsletter_space(tag: &str) -> PathBuf {
     let d = scratch(tag);
     write_files(&d, &[
-        ("ontology.yaml", "name: newsletter\nversion: 0.1.0\nformat: 4\ndescription: A weekly newsletter.\n"),
-        ("types/draft.yaml", "type: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\n"),
-        ("actions/send.yaml", "action: send_newsletter\ndescription: Send it.\ninputs:\n  draft: Draft\nrequires_approval_from: Editor\n"),
+        ("ontology.yaml", "name: newsletter\nversion: 0.1.0\nformat: 5\ndescription: A weekly newsletter.\n"),
+        ("types/draft.yaml", "entity: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\n"),
+        ("actions/send.yaml", "action: send_newsletter\ndescription: Send it.\ninputs:\n  draft: Draft\napprovals: [{ by: Editor }]\n"),
     ]);
     d
 }
@@ -1159,7 +1159,7 @@ fn review23_t4_t7_every_page_write_that_records_a_name_refuses_an_agents_name() 
         ("/api/trust", json!({ "op": "accept", "kind": "guardrail", "name": "SN-001" })),
         ("/api/trust", json!({ "op": "vouch_all" })),
         ("/api/patch", json!({ "op": "set_type_description", "type": "Draft", "text": "Edited by an agent." })),
-        ("/api/edit", json!({ "file": "types/draft.yaml", "content": "type: Draft\ndescription: Edited by an agent.\nproperties:\n  draft_id: { type: string, key: true }\n" })),
+        ("/api/edit", json!({ "file": "types/draft.yaml", "content": "entity: Draft\ndescription: Edited by an agent.\nproperties:\n  draft_id: { type: string, key: true }\n" })),
         ("/api/people", json!({ "op": "rename", "from": "Sam", "to": "Samuel" })),
     ];
     for (path, body) in &writes {

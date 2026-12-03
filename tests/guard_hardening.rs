@@ -1,6 +1,7 @@
 //! The 0.3.5 reviews' follow-ups, fixed before 0.3.6's tag, through the real binary:
-//! - a file whose lines end in CRLF keeps CRLF on every save that writes it again, the manifest a
-//!   save raises to `format: 4` included;
+//! - a file whose lines end in CRLF keeps CRLF on every save that writes it again, and every file
+//!   `lorefile migrate` moves keeps its line ends, the manifest included (0.4.0: a save no longer
+//!   raises `format:`);
 //! - a guardrail's `sql:` that reads a field whose conversion is refused (E035) through a column
 //!   pattern (`columns('am.*')`), or through a kind's or a parent's view, answers unknown.
 //!
@@ -61,12 +62,15 @@ fn all_crlf(dir: &Path, rel: &str) -> String {
     text
 }
 
-/// A format 3 space written on Windows: every file's lines end in CRLF.
-fn crlf_space(dir: &Path) {
+/// A space written on Windows: every file's lines end in CRLF. Format 3 to be moved by `migrate`,
+/// format 5 to be saved to (0.4.0 saves nothing to an older space, W157).
+fn crlf_space(dir: &Path, format: u32) {
+    let (manifest, entity) = if format >= 5 { ("# The shop, written on Windows.\nname: shop\nversion: 0.1.0\nformat: 5\n", "entity") } else { ("# The shop, written on Windows.\nname: shop\nversion: 0.1.0\nformat: 3\n", "type") };
+    let order = format!("# one checkout\n{}: Order\ndescription: One checkout.\nsource: {{ connection: shop, table: orders, key: order_id }}\nproperties:\n  order_id: {{ type: string, key: true, description: The id. }}\n  total: {{ type: number, description: The total. }}\n", entity);
     let files = [
-        ("ontology.yaml", "# The shop, written on Windows.\nname: shop\nversion: 0.1.0\nformat: 3\n"),
+        ("ontology.yaml", manifest),
         ("sources/shop.yaml", "connection: shop\nkind: csv\npath: data\ndescription: The shop's files.\n"),
-        ("types/order.yaml", "# one checkout\ntype: Order\ndescription: One checkout.\nsource: { connection: shop, table: orders, key: order_id }\nproperties:\n  order_id: { type: string, key: true, description: The id. }\n  total: { type: number, description: The total. }\n"),
+        ("types/order.yaml", order.as_str()),
         ("actions/refund.yaml", "action: refund_order\ndescription: Give the money back.\ninputs: { order: Order }\n"),
         ("data/orders.csv", "order_id,total\nO1,10\n"),
     ];
@@ -75,34 +79,38 @@ fn crlf_space(dir: &Path) {
     }
 }
 
+fn migrate(dir: &Path) -> String {
+    let o = bin().args(["migrate", "--no-examples", "--dir"]).arg(dir).output().unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+    said(&o)
+}
+
 #[test]
-fn a_crlf_manifest_keeps_crlf_when_a_save_raises_its_format() {
-    let dir = scratch("crlf-raise");
-    crlf_space(&dir);
-    // a guardrail that calls today() needs format 4: the save writes `format: 4` into ontology.yaml
-    let rule = "constraints:\n  - { id: OR-020, name: By today, applies_to: Order, rule: today() != \"\", severity: warn, rationale: R. }\n";
-    let r = mcp(&dir, &[("propose_change", json!({ "file": "constraints/today.yaml", "content": rule, "reason": "r" }))]);
-    assert!(!r[0].1 && r[0].0.contains("format: 4"), "{:?}", r);
+fn a_crlf_space_keeps_crlf_when_migrate_moves_it() {
+    // 0.3.6 kept CRLF when a save raised `format:`; in 0.4.0 only `lorefile migrate` writes the number
+    let dir = scratch("crlf-migrate");
+    crlf_space(&dir, 3);
+    migrate(&dir);
     let manifest = all_crlf(&dir, "ontology.yaml");
-    assert_eq!(manifest, "# The shop, written on Windows.\r\nname: shop\r\nversion: 0.1.0\r\nformat: 4\r\n");
-    // a new file is written as it was sent
-    assert_eq!(fs::read_to_string(dir.join("constraints/today.yaml")).unwrap(), rule);
+    assert!(manifest.starts_with("# The shop, written on Windows.\r\nname: shop\r\nversion: 0.1.0\r\nformat: 5\r\n"), "{:?}", manifest);
+    let order = all_crlf(&dir, "types/order.yaml");
+    assert!(order.starts_with("# one checkout\r\nentity: Order\r\n"), "{:?}", order);
     let _ = fs::remove_dir_all(&dir);
 
     // a manifest with no `format:` key gets the line added, with CRLF
-    let dir = scratch("crlf-add");
-    crlf_space(&dir);
+    let dir = scratch("crlf-migrate-add");
+    crlf_space(&dir, 3);
     fs::write(dir.join("ontology.yaml"), "name: shop\r\nversion: 0.1.0\r\n").unwrap();
-    let r = mcp(&dir, &[("propose_change", json!({ "file": "constraints/today.yaml", "content": rule, "reason": "r" }))]);
-    assert!(!r[0].1, "{:?}", r);
-    assert_eq!(all_crlf(&dir, "ontology.yaml"), "name: shop\r\nversion: 0.1.0\r\nformat: 4\r\n");
+    migrate(&dir);
+    let manifest = all_crlf(&dir, "ontology.yaml");
+    assert!(manifest.starts_with("name: shop\r\nformat: 5\r\n") && manifest.contains("version: 0.1.0\r\n"), "{:?}", manifest);
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_crlf_file_keeps_crlf_on_every_save_that_writes_it_again() {
     let dir = scratch("crlf-saves");
-    crlf_space(&dir);
+    crlf_space(&dir, 5);
     // an op that edits the file's text
     let r = mcp(&dir, &[("propose_patch", json!({ "op": "set_type_description", "type": "Order", "text": "An order placed.", "reason": "r" }))]);
     assert!(!r[0].1, "{:?}", r);

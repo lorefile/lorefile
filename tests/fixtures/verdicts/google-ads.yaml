@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/google-ads
 now: "2026-12-02T12:00:00Z"
-space_sha256: 725772a0c6e47ab871330ee6bb9e2f3c7c42d5481001d6d470b8ef2eaef32a17
+space_sha256: de95b2440a196e199ff08e178f0eb8e33a5d042cf3bc8d57c6c889f616129798
 checks:
   - pin: google-ads/change_budget/pass
     action: change_budget

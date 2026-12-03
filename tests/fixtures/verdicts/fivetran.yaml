@@ -3,7 +3,7 @@
 # fails unless stability/verdict-changes.toml names the pin. LOREFILE_BLESS=1 writes the answers.
 space: packs/fivetran
 now: "2026-12-02T12:00:00Z"
-space_sha256: e5ca4f1a21adc670c7dc0fe3a8b525a8096da4f36d6dc684d764e163fafb6779
+space_sha256: 64fe01c8eafa1ef0118efb791d2fbf7e3681c4272374ea82feb8ad775e164dd4
 checks:
   - pin: fivetran/fivetran_check_freshness/pass
     action: fivetran_check_freshness

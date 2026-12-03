@@ -1,4 +1,4 @@
-type: Claim
+entity: Claim
 description: A seller's claim that a payout was wrong.
 source: { connection: payments, table: claims, key: claim_id }
 properties:
