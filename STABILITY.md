@@ -71,7 +71,8 @@ Three levels:
    that come with format 5 apply only once a space is format 5 on disk, with
    two exceptions. A pack it uses is the release's (rule 9), so a format 4
    space that uses a pack gets that pack's 0.4.0 definitions at once, its
-   approvals by input among them, each announced in the CHANGELOG. And a
+   approvals by input among them, each announced in the CHANGELOG, and W156
+   names each of its actions whose approver now reads a field. And a
    field's `sensitivity` word 0.3.x could not read (it warned with W129 and
    showed the value) is read as `restricted` from the first read, so its
    values are masked before the move.
