@@ -57,6 +57,7 @@ lorefile mcp --as                            a value
 lorefile mcp --commit-edits                  flag
 lorefile mcp --no-commit-edits               flag
 lorefile mcp --no-history                    flag
+lorefile mcp --tools                         a value
 lorefile migrate                             command
 lorefile migrate --all                       flag
 lorefile migrate --dry-run                   flag
@@ -102,6 +103,7 @@ lorefile serve --oauth-redirect              a value, repeatable
 lorefile serve --port                        a value
 lorefile serve --public-url                  a value
 lorefile serve --token                       a value
+lorefile serve --tools                       a value
 lorefile summary                             command
 lorefile summary --max-words                 a value
 lorefile summary --task                      a value

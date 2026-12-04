@@ -1915,7 +1915,8 @@ fn plural_word(n: usize, word: &str) -> String {
 
 /// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
 /// picked an example); `None` is the page's root, which lands on your first space.
-pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>) -> Result<()> {
+#[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
+pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet) -> Result<()> {
     let addr = format!("{}:{}", host, port);
     let server = Server::http(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let mine = reg.user_spaces().len();
@@ -1983,6 +1984,20 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
         }
     }
     eprintln!("        or over stdio on this machine: lorefile mcp --dir {}", reg.root.display());
+    // a small tool set (#40): what every agent is offered, unless a named token has its own
+    if tools != crate::mcp::ToolSet::All {
+        let names: Vec<String> = match &tools {
+            crate::mcp::ToolSet::Core => crate::mcp::CORE_TOOLS.iter().map(|t| t.to_string()).collect(),
+            crate::mcp::ToolSet::Stable => crate::mcp::STABLE_TOOLS.iter().map(|t| t.to_string()).collect(),
+            crate::mcp::ToolSet::Only(n) => n.clone(),
+            crate::mcp::ToolSet::All => Vec::new(),
+        };
+        let lead = match &tools {
+            crate::mcp::ToolSet::Only(_) => String::new(),
+            t => format!("{}: ", t.words()),
+        };
+        eprintln!("Tools   {}{} (--tools)", lead, names.join(", "));
+    }
     let oauth_off = oauth_off_reason(&login, &flags);
     let oauth_srv = match (&oauth_off, &login.token) {
         (None, Some(t)) => {
@@ -2034,7 +2049,7 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
         hosts.extend(allowed_host(host).ok());
     }
     let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &read_sign_out(&reg.root))));
-    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token, agent: login.agent, page_key, hosts, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, tokens: named, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
+    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token, agent: login.agent, page_key, hosts, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, tokens: named, tools, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     for req in server.incoming_requests() {
         let (reg, ctx) = (Arc::clone(&reg), Arc::clone(&ctx));
@@ -2067,6 +2082,8 @@ struct Ctx {
     oauth_off: Option<(&'static str, String)>,
     /// Named agent tokens (#43), from `.lorefile/tokens.json`: they open `/mcp` and nothing else.
     tokens: tokens::Tokens,
+    /// The tools every agent is offered (`--tools`, #40), unless a named token has its own.
+    tools: crate::mcp::ToolSet,
     /// The home page's ghosts of waiting proposals, by space, proposal and the space's files,
     /// so a refresh does not compile them again.
     ghosts: Mutex<HashMap<String, Json>>,
@@ -3375,7 +3392,9 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Token(g) => g.private,
         Caller::Connection(g) => g.private,
     };
-    let mut hub = Hub { reg, edit, only, can_propose, read_only, via, guest, link_base, client: known, connection, unnamed, may_private };
+    // the tools on offer (#40): the server's set
+    let (tools, tools_by) = (ctx.tools.clone(), "this server was started with");
+    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, may_private };
     let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
     match hub.handle_body(&msg) {
         // a new session for an agent that said its name: proposals and history carry it

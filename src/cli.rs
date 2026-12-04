@@ -153,6 +153,11 @@ enum Cmd {
         /// ignored with a note. Without it, `caller` is taken as the agent says it.
         #[arg(long = "as", value_name = "CALLER", value_parser = caller_arg)]
         acts_as: Option<String>,
+        /// [experimental] Which tools agents are offered: all (the default), stable, core (four tools with
+        /// short descriptions, for a small local model: summary, where_is, validate, propose_patch), or
+        /// tool names with commas between them. A tool left out is refused when called.
+        #[arg(long, value_name = "SET", value_parser = tools_arg)]
+        tools: Option<mcp::ToolSet>,
     },
     /// Serve the web UI and JSON API.
     Serve {
@@ -206,6 +211,11 @@ enum Cmd {
         /// and this machine's loopback addresses are always allowed.
         #[arg(long = "oauth-redirect", value_name = "URL")]
         oauth_redirect: Vec<String>,
+        /// [experimental] Which tools agents are offered: all (the default), stable, core (four tools with
+        /// short descriptions, for a small local model: summary, where_is, validate, propose_patch), or
+        /// tool names with commas between them. A tool left out is refused when called.
+        #[arg(long, value_name = "SET", value_parser = tools_arg)]
+        tools: Option<mcp::ToolSet>,
     },
     /// Who stands behind each definition: list the grades, accept, or record a check.
     Trust {
@@ -846,12 +856,12 @@ pub fn main() -> Result<()> {
 
     // the long-running servers take the whole registry
     match cli.cmd {
-        Cmd::Mcp { allow_edit, commit_edits, no_commit_edits, no_history, acts_as } => {
+        Cmd::Mcp { allow_edit, commit_edits, no_commit_edits, no_history, acts_as, tools } => {
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return mcp::run_stdio(reg, edit, cli.space, acts_as);
+            return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default());
         }
-        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, .. } => {
+        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, .. } => {
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
                 off: no_oauth,
@@ -862,7 +872,7 @@ pub fn main() -> Result<()> {
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return serve::run(reg, &host, port, edit, login, flags, None);
+            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default());
         }
         _ => {}
     }
@@ -1702,6 +1712,12 @@ fn start_histories(reg: &Registry, edit: EditConfig, no_history: bool) {
 
 /// The flags as one config. A space commits by default when its history is its own;
 /// `--commit-edits` commits everywhere, `--no-commit-edits` nowhere.
+/// `--tools`: a set of tools, as `mcp::ToolSet::parse` takes it (#40). Written wrong, the command
+/// exits 2 before anything runs.
+fn tools_arg(text: &str) -> Result<mcp::ToolSet, String> {
+    mcp::ToolSet::parse(text)
+}
+
 /// `lorefile token add <name>`: a token's name (#43).
 fn token_name_arg(text: &str) -> Result<String, String> {
     tokens::name_ok(text).map(|()| text.to_string())
@@ -1883,7 +1899,7 @@ fn first_run() -> Result<()> {
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
     let login = serve::resolve_login(&reg.root, None, None, false)?;
-    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open))
+    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All)
 }
 
 /// `lorefile examples`: list, add, remove.

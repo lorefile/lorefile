@@ -365,3 +365,53 @@ fn learned_over_stdio_accepted_on_the_page_and_read_over_stdio_next_month() {
     assert_eq!(dec["read_it"][0]["trust"]["by"], "Vinay via page");
     drop(srv);
 }
+
+// ---------------------------------------------------------------------------
+// A small tool set (#40): `lorefile serve --tools`. Ports 7117 and 7118.
+// ---------------------------------------------------------------------------
+
+/// `lorefile mcp --tools <set>` on `dir`: one reply per request.
+fn stdio_with(dir: &Path, extra: &[&str], requests: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
+        .args(["mcp", "--dir", dir.to_str().unwrap(), "--no-examples"])
+        .args(extra)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for r in requests { writeln!(stdin, "{}", r).unwrap(); }
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+#[test]
+fn serve_tools_core_is_what_every_caller_gets() {
+    let srv = start(scratch_copy("ecommerce", 7117), 7117, &["--no-examples", "--tools", "core"]);
+    let init = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}});
+    let list = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let over_http = (rpc(srv.port, init.clone())["result"].clone(), rpc(srv.port, list.clone())["result"].clone());
+    let over_stdio = stdio_with(&srv.dir, &["--tools", "core"], &[init, list]);
+    assert_eq!(over_http.0, over_stdio[0]["result"], "initialize: the same over HTTP and stdio");
+    assert_eq!(over_http.1, over_stdio[1]["result"], "tools/list: the same over HTTP and stdio");
+    let names: Vec<&str> = over_http.1["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["summary", "where_is", "validate", "propose_patch"]);
+    // refused over HTTP too, before it runs
+    let r = rpc(srv.port, serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"query","arguments":{"sql":"select 1"}}}));
+    assert_eq!(r["result"]["isError"], true);
+    assert!(text(&r).starts_with("`query` is not offered here: this server was started with --tools core."), "{}", text(&r));
+}
+
+#[test]
+fn a_read_only_caller_in_core_gets_three_tools() {
+    let dir = scratch_copy("ecommerce", 7118);
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["token", "add", "open-webui", "--level", "read", "--json", "--dir"]).arg(&dir).output().unwrap();
+    let token = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["token"].as_str().unwrap().to_string();
+    let srv = start(dir, 7118, &["--no-examples", "--tools", "core"]);
+    let h = client_headers(&format!("Bearer {}", token));
+    let hs: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let (status, _, body) = http(srv.port, "POST", "/mcp", &hs, &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string());
+    assert_eq!(status, 200, "{}", body);
+    let reply: serde_json::Value = serde_json::from_str(&body).unwrap_or_else(|e| panic!("not JSON ({}): {}", e, body));
+    let names: Vec<&str> = reply["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["summary", "where_is", "validate"], "a set is narrowed by what the caller may do, never widened");
+}

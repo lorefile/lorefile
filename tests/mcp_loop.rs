@@ -681,3 +681,146 @@ fn mcp_without_as_takes_the_caller_as_said() {
     assert_eq!(j[2]["verdict"], "unknown", "nobody said who is asking: {}", j[2]);
     let _ = fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// A small tool set for small local models: `lorefile mcp --tools` (#40)
+// ---------------------------------------------------------------------------
+
+const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#;
+const LIST: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+
+/// `initialize` and `tools/list` over one launch: the instructions and the tools.
+fn offered(dir: &Path, extra: &[&str]) -> (String, Vec<serde_json::Value>) {
+    let r = run(dir, extra, &[serde_json::from_str(INIT).unwrap(), serde_json::from_str(LIST).unwrap()]);
+    (r[0]["result"]["instructions"].as_str().unwrap().to_string(), r[1]["result"]["tools"].as_array().unwrap().clone())
+}
+
+fn names_of(tools: &[serde_json::Value]) -> Vec<String> {
+    tools.iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// The tools a server with one space offers by default: 18, the checked-in list.
+const ALL_ON_ONE_SPACE: [&str; 18] = ["search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "learn_file", "learn_run", "propose_patch", "propose_change", "propose_bundle"];
+
+#[test]
+fn tools_core_sends_four_short_tools() {
+    let dir = scratch_copy("ecommerce");
+    let r = run(&dir, &["--no-examples", "--tools", "core"], &[serde_json::from_str(INIT).unwrap(), serde_json::from_str(LIST).unwrap()]);
+    let tools = r[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(names_of(tools), ["summary", "where_is", "validate", "propose_patch"]);
+    for t in tools {
+        assert_eq!(t["_meta"]["lorefile/level"], "stable", "{}", t["name"]);
+    }
+    let list = serde_json::to_string(&r[1]["result"]).unwrap();
+    let text = r[0]["result"]["instructions"].as_str().unwrap();
+    assert!(list.len() <= 3000, "tools/list is {} characters", list.len());
+    assert!(text.len() <= 800, "the instructions are {} characters: {}", text.len(), text);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_tool_left_out_is_refused_by_name() {
+    let dir = scratch_copy("ecommerce");
+    let bundle = serde_json::json!({ "files": [{ "path": "glossary/extra.yaml", "content": "terms:\n  - term: zz-refused\n    means: Order\n" }], "reason": "r" });
+    let r = run(&dir, &["--no-examples", "--tools", "core", "--allow-edit"], &[call(1, "search", serde_json::json!({ "query": "order" })), call(2, "query", serde_json::json!({ "sql": "select 1" })), call(3, "propose_bundle", bundle)]);
+    for (one, name) in r.iter().zip(["search", "query", "propose_bundle"]) {
+        assert_eq!(one["result"]["isError"], true, "{}", one);
+        assert_eq!(text(one), format!("`{}` is not offered here: this server was started with --tools core. It offers: summary, where_is, validate, propose_patch.", name));
+    }
+    assert!(proposals_of(&dir).is_empty(), "nothing ran: nothing queued");
+    assert!(!fs::read_to_string(dir.join("glossary.yaml")).unwrap_or_default().contains("zz-refused") && !dir.join("glossary/extra.yaml").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn core_tools_take_every_argument_they_always_took() {
+    let a = scratch_copy("ecommerce");
+    let b = scratch_copy("ecommerce");
+    let calls = vec![
+        call(1, "validate", serde_json::json!({ "action": "cancel_order", "inputs": { "order": "ORD-1001" }, "kinds": {}, "metrics": { "managed_starts": 7 }, "caller": "support-agent" })),
+        call(2, "summary", serde_json::json!({ "area": "Fulfilment", "include_private": true })),
+        call(3, "where_is", serde_json::json!({ "type": "Order", "include_private": true })),
+        call(4, "propose_patch", serde_json::json!({ "op": "add_property", "type": "Order", "property": "gift_note", "datatype": "string", "description": "A note for a gift.", "reason": "The user said so.", "include_private": true })),
+    ];
+    let core = run(&a, &["--no-examples", "--tools", "core"], &calls);
+    let all = run(&b, &["--no-examples"], &calls);
+    for i in 0..3 {
+        // each copy answers with its own folder in it
+        let (one, two) = (text(&core[i]).replace(a.to_str().unwrap(), "<dir>"), text(&all[i]).replace(b.to_str().unwrap(), "<dir>"));
+        assert_eq!(one, two, "call {} answers the same in core", i + 1);
+    }
+    assert_eq!(core[3]["result"]["isError"], all[3]["result"]["isError"], "{}", core[3]);
+    let (pa, pb) = (proposals_of(&a), proposals_of(&b));
+    assert_eq!(pa.len(), 1, "an op outside core's four still works: {}", text(&core[3]));
+    assert_eq!((pa[0]["file"].clone(), pa[0]["summary"].clone()), (pb[0]["file"].clone(), pb[0]["summary"].clone()));
+    let _ = fs::remove_dir_all(&a);
+    let _ = fs::remove_dir_all(&b);
+}
+
+#[test]
+fn tools_stable_sends_the_stable_tools_in_full() {
+    let dir = scratch_copy("ecommerce");
+    let (_, every) = offered(&dir, &["--no-examples"]);
+    let (text_stable, stable) = offered(&dir, &["--no-examples", "--tools", "stable"]);
+    const STABLE: [&str; 11] = ["spaces", "summary", "search", "list", "describe", "constraints_for", "validate", "where_is", "match_file", "learn_file", "propose_patch"];
+    let want: Vec<String> = names_of(&every).into_iter().filter(|n| STABLE.contains(&n.as_str())).collect();
+    assert_eq!(names_of(&stable), want, "the stable tools, in the order the full list gives them");
+    assert_eq!(stable.len(), 10, "the 11 stable tools less `spaces`, on one space: {:?}", names_of(&stable));
+    for t in &stable {
+        assert_eq!(Some(t), every.iter().find(|x| x["name"] == t["name"]), "{} is sent in full", t["name"]);
+    }
+    assert!(text_stable.ends_with(&format!(" This server offers only these tools: {}.", names_of(&stable).join(", "))), "{}", text_stable);
+    // with the shipped examples beside it, `spaces` is one of them
+    let (_, two) = offered(&dir, &["--tools", "stable"]);
+    assert_eq!(two.len(), 11);
+    assert!(names_of(&two).contains(&"spaces".to_string()));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_list_sends_exactly_those_tools() {
+    let dir = scratch_copy("ecommerce");
+    let (_, tools) = offered(&dir, &["--no-examples", "--tools", "validate,summary"]);
+    assert_eq!(names_of(&tools), ["validate", "summary"], "in the order given");
+    let r = run(&dir, &["--no-examples", "--tools", "summary,validate"], &[call(1, "where_is", serde_json::json!({ "type": "Order" }))]);
+    assert_eq!(r[0]["result"]["isError"], true);
+    assert_eq!(text(&r[0]), "`where_is` is not offered here: this server was started with --tools summary,validate. It offers: summary, validate.");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_set_without_a_propose_tool_cannot_propose() {
+    let dir = scratch_copy("ecommerce");
+    let before = fs::read_to_string(dir.join("types/order.yaml")).ok();
+    let r = run(&dir, &["--no-examples", "--allow-edit", "--tools", "summary,where_is,validate"], &[call(1, "propose_patch", serde_json::json!({ "op": "add_term", "term": "zz-basket", "means": "Order", "reason": "r" }))]);
+    assert_eq!(r[0]["result"]["isError"], true, "{}", r[0]);
+    assert!(text(&r[0]).starts_with("`propose_patch` is not offered here"), "{}", text(&r[0]));
+    assert!(proposals_of(&dir).is_empty());
+    assert!(!fs::read_to_string(dir.join("glossary.yaml")).unwrap_or_default().contains("zz-basket"));
+    assert_eq!(fs::read_to_string(dir.join("types/order.yaml")).ok(), before);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn without_tools_nothing_changes() {
+    let dir = scratch_copy("ecommerce");
+    let plain = run(&dir, &["--no-examples"], &[serde_json::from_str(INIT).unwrap(), serde_json::from_str(LIST).unwrap()]);
+    let all = run(&dir, &["--no-examples", "--tools", "all"], &[serde_json::from_str(INIT).unwrap(), serde_json::from_str(LIST).unwrap()]);
+    assert_eq!(plain, all, "--tools all is the default, byte for byte");
+    let tools = plain[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(names_of(tools), ALL_ON_ONE_SPACE);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn core_on_two_spaces_takes_space_and_sends_no_spaces_tool() {
+    let dir = scratch_copy("ecommerce");
+    let (_, tools) = offered(&dir, &["--tools", "core"]);
+    assert_eq!(names_of(&tools), ["summary", "where_is", "validate", "propose_patch"]);
+    for t in &tools {
+        let space = &t["inputSchema"]["properties"]["space"];
+        assert!(space["enum"].as_array().is_some_and(|ids| ids.len() > 1), "{} takes `space`: {}", t["name"], t);
+        assert!(space["description"].as_str().unwrap().starts_with("Which space: one of "), "{}", space);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

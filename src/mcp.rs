@@ -168,6 +168,150 @@ const READ_TOOLS: [&str; 15] = ["spaces", "search", "list", "describe", "neighbo
 /// experimental, the same way a tool nobody put in `READ_TOOLS` is a write.
 pub const STABLE_TOOLS: [&str; 11] = ["spaces", "summary", "search", "list", "describe", "constraints_for", "validate", "where_is", "match_file", "learn_file", "propose_patch"];
 
+/// The tools `--tools core` offers, in this order (#40): what is in the space, where something
+/// lives, may I do this, and save what I learned.
+pub const CORE_TOOLS: [&str; 4] = ["summary", "where_is", "validate", "propose_patch"];
+
+/// The `propose_patch` ops `--tools core` describes. Every op still works when sent.
+pub const CORE_OPS: [&str; 4] = ["add_term", "set_type_description", "set_property_description", "add_site_note"];
+
+/// Which tools a caller is offered (`--tools`, #40, experimental): every one (the default), the
+/// stable ones, the four `core` ones with short descriptions, or the ones named. A set changes what
+/// a caller is offered and may call, never what a tool does or answers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ToolSet {
+    #[default]
+    All,
+    Stable,
+    Core,
+    Only(Vec<String>),
+}
+
+/// Every tool a set may name: `spaces`, then the tools in the order `tools/list` gives them.
+fn every_tool_name() -> Vec<String> {
+    std::iter::once("spaces".to_string()).chain(tool_list().as_array().into_iter().flatten().filter_map(|t| t["name"].as_str().map(String::from))).collect()
+}
+
+impl ToolSet {
+    /// `all`, `stable`, `core`, or tool names with commas between them.
+    pub fn parse(text: &str) -> Result<ToolSet, String> {
+        let t = text.trim();
+        let words = ["all", "stable", "core"];
+        if t.is_empty() {
+            return Err("--tools needs a set: all, stable, core, or tool names with commas between them (summary,validate)".into());
+        }
+        match t {
+            "all" => return Ok(ToolSet::All),
+            "stable" => return Ok(ToolSet::Stable),
+            "core" => return Ok(ToolSet::Core),
+            _ => {}
+        }
+        let known = every_tool_name();
+        let mut names: Vec<String> = Vec::new();
+        for n in t.split(',').map(str::trim) {
+            if words.contains(&n) {
+                return Err(format!("--tools: `{}` is a whole set. Give it alone, or give tool names only.", n));
+            }
+            if !known.iter().any(|k| k == n) {
+                return Err(format!("--tools: no tool is called `{}`. The tools are: {}. The sets are: all, stable, core.", n, known.join(", ")));
+            }
+            if !names.iter().any(|x| x == n) {
+                names.push(n.to_string());
+            }
+        }
+        Ok(ToolSet::Only(names))
+    }
+
+    /// Whether this set offers a tool.
+    pub fn has(&self, tool: &str) -> bool {
+        match self {
+            ToolSet::All => true,
+            ToolSet::Stable => STABLE_TOOLS.contains(&tool),
+            ToolSet::Core => CORE_TOOLS.contains(&tool),
+            ToolSet::Only(names) => names.iter().any(|n| n == tool),
+        }
+    }
+
+    /// `all`, `stable`, `core`, or the names joined with `, `.
+    pub fn words(&self) -> String {
+        match self {
+            ToolSet::Only(names) => names.join(", "),
+            _ => self.flag(),
+        }
+    }
+
+    /// As `--tools` takes it, and `tokens.json` keeps it: `core`, or `summary,validate`.
+    pub fn flag(&self) -> String {
+        match self {
+            ToolSet::All => "all".into(),
+            ToolSet::Stable => "stable".into(),
+            ToolSet::Core => "core".into(),
+            ToolSet::Only(names) => names.join(","),
+        }
+    }
+}
+
+/// The four `core` tools with short descriptions (#40), for a small local model: each keeps its
+/// annotations and level, and takes every argument the full tool takes; the schema only lists fewer.
+pub fn core_tool_definitions() -> Json {
+    let full = tool_list();
+    let required = |name: &str| full.as_array().into_iter().flatten().find(|t| t["name"] == name).and_then(|t| t["inputSchema"].get("required").cloned());
+    let mut tools = vec![
+        json!({
+            "name": "summary",
+            "description": "Overview of this business's definitions: entities, rules, actions, metrics, data sources and words. Call it first. With little room, pass task and max_words.",
+            "inputSchema": { "type": "object", "properties": {
+                "task": { "type": "string", "description": "What you are about to do, in a few words" },
+                "max_words": { "type": "integer", "minimum": 100 },
+                "area": { "type": "string", "description": "One area in full" }
+            } }
+        }),
+        json!({
+            "name": "where_is",
+            "description": "Where an entity's rows live and how to read them: the source, its kind, the table and the key. Lorefile does not fetch the rows; use your own tools.",
+            "inputSchema": { "type": "object", "properties": {
+                "type": { "type": "string", "description": "An entity's name, e.g. Order" },
+                "url": { "type": "string", "description": "Or the address of a page you are on" }
+            } }
+        }),
+        json!({
+            "name": "validate",
+            "description": "Check whether an action may be taken with these inputs. Answers pass, warn, fail or unknown with reasons, and who must approve first (requires_approval_from). Always call it before you say an action is possible.",
+            "inputSchema": { "type": "object", "properties": {
+                "action": { "type": "string" },
+                "inputs": { "type": "object", "additionalProperties": true, "description": "Input name to a row's key, or the row itself as an object" },
+                "caller": { "type": "string", "description": "Your agent's name, when an action limits who may ask" }
+            } }
+        }),
+        json!({
+            "name": "propose_patch",
+            "description": "Save one thing you learned, for a person to review. Ops: add_term {term, means (an entity), description}: a word people use. set_type_description {type, text}: what an entity is. set_property_description {type, property, text}: what a field is. add_site_note {connection, note}: one quirk of a website source. Always add reason.",
+            "inputSchema": { "type": "object", "properties": {
+                "op": { "type": "string", "enum": CORE_OPS },
+                "reason": { "type": "string", "description": "One sentence on why" }
+            }, "additionalProperties": true }
+        }),
+    ];
+    for t in tools.iter_mut() {
+        // a call's required arguments are the full tool's: a short schema never asks for more or less
+        if let Some(r) = required(t["name"].as_str().unwrap_or("")) {
+            t["inputSchema"]["required"] = r;
+        }
+        with_level(t);
+    }
+    Json::Array(tools)
+}
+
+/// The text a `core` caller gets at `initialize` (#40): the scope sentence, then four tools in a few
+/// sentences. A caller that may not propose is not told to save.
+fn core_instructions(scope: &str, can_propose: bool) -> String {
+    format!(
+        "{} Call `summary` first: it says what this business's words, rules and actions are. Before you say an action is possible, call `validate` with the action and its inputs: it answers pass, warn, fail or unknown, and who must approve first. `where_is` says where an entity's rows live; read them with your own tools. {}If a definition is marked proposed or UNVERIFIED, say so before you rely on it.",
+        scope,
+        if can_propose { "When the user settles what something means, save it with `propose_patch`. " } else { "" }
+    )
+}
+
 /// A tool's level: `stable` or `experimental`.
 pub fn level(tool: &str) -> &'static str {
     if STABLE_TOOLS.contains(&tool) {
@@ -2401,6 +2545,10 @@ pub struct Hub<'r> {
     /// What a caller that may not propose is told when it calls a propose tool: OAuth's sentence,
     /// or a named token's (#43). Stdio can always propose, so its is never said.
     pub read_only: &'static str,
+    /// Which tools this caller is offered (`--tools`, #40); a tool left out is refused when called.
+    pub tools: ToolSet,
+    /// Who chose the set, for the refusal: "this server was started with" or "this token was made with".
+    pub tools_by: &'static str,
     /// The author of what this caller proposes: `VIA`, or a named connection.
     pub via: String,
     /// An OAuth connection (a guest): `spaces` leaves out the folders, and errors name no other space.
@@ -2501,6 +2649,53 @@ impl Hub<'_> {
         Server::pretty(&j)
     }
 
+    /// The tools this caller is offered (`tools/list`): its set (#40), less the propose tools for a
+    /// caller that may only read. A set is narrowed, never widened, by what the caller may do.
+    fn tools_for(&self, r: &Registry) -> Json {
+        let mut tools = match &self.tools {
+            // exactly what 0.4.1 sends
+            ToolSet::All => tool_definitions_for(r, self.only.as_deref()),
+            ToolSet::Core => {
+                let mut t = core_tool_definitions();
+                if self.only.is_none() && r.spaces.len() > 1 {
+                    let ids: Vec<String> = r.spaces.keys().cloned().collect();
+                    for one in t.as_array_mut().into_iter().flatten() {
+                        one["inputSchema"]["properties"]["space"] = json!({ "type": "string", "description": format!("Which space: one of {}.", ids.join(", ")), "enum": ids });
+                    }
+                }
+                t
+            }
+            ToolSet::Stable => {
+                let mut t = tool_definitions_for(r, self.only.as_deref());
+                if let Some(a) = t.as_array_mut() {
+                    a.retain(|x| self.tools.has(x["name"].as_str().unwrap_or("")));
+                }
+                t
+            }
+            // in the order the list gives them
+            ToolSet::Only(names) => {
+                let all = tool_definitions_for(r, self.only.as_deref());
+                let all = all.as_array().cloned().unwrap_or_default();
+                Json::Array(names.iter().filter_map(|n| all.iter().find(|t| t["name"] == n.as_str()).cloned()).collect())
+            }
+        };
+        if !self.can_propose {
+            if let Some(a) = tools.as_array_mut() {
+                a.retain(|t| !PROPOSE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
+            }
+        }
+        tools
+    }
+
+    /// The names of the tools this caller is offered, as `tools/list` gives them.
+    fn offered(&self) -> Vec<String> {
+        let tools = {
+            let r = self.reg();
+            self.tools_for(&r)
+        };
+        tools.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str().map(String::from)).collect()
+    }
+
     fn instructions(&self) -> String {
         let r = self.reg();
         let mine = r.user_spaces();
@@ -2512,6 +2707,16 @@ impl Hub<'_> {
             (None, n) => format!("This Lorefile server holds {} ontology spaces: {}. Every tool takes `space`; ask the user which business or brand they mean when it is not obvious, or call `spaces`.", n, mine.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", ")),
         };
         drop(r);
+        // a small set (#40): `core` has its own short text; `stable` or a list says what it offers
+        match &self.tools {
+            ToolSet::All => self.full_instructions(scope),
+            ToolSet::Core => core_instructions(&scope, self.can_propose),
+            _ => format!("{} This server offers only these tools: {}.", self.full_instructions(scope), self.offered().join(", ")),
+        }
+    }
+
+    /// The text every agent gets at `initialize` with every tool on offer.
+    fn full_instructions(&self, scope: String) -> String {
         if !self.can_propose {
             return format!(
                 "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated) are shown side by side, never added, unless a metric says it `combines:` them, with the decision behind it. {} {}",
@@ -2628,21 +2833,20 @@ impl Hub<'_> {
             }
             "ping" => ok(json!({})),
             "tools/list" => {
-                let mut tools = {
+                let tools = {
                     let mut r = self.reg();
                     r.rescan();
-                    tool_definitions_for(&r, self.only.as_deref())
+                    self.tools_for(&r)
                 };
-                if !self.can_propose {
-                    if let Some(a) = tools.as_array_mut() {
-                        a.retain(|t| !PROPOSE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
-                    }
-                }
                 ok(json!({ "tools": tools }))
             }
             "tools/call" => {
                 let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
                 let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
+                // a tool left out of this caller's set (#40) is refused before anything of it runs
+                if !self.tools.has(name) {
+                    return ok(Server::text(format!("`{}` is not offered here: {} --tools {}. It offers: {}.", name, self.tools_by, self.tools.flag(), self.offered().join(", ")), true));
+                }
                 if name == "spaces" {
                     return ok(Server::text(self.spaces_text(), false));
                 }
@@ -2755,7 +2959,8 @@ impl Hub<'_> {
 
 /// The MCP server over stdio. `acts_as` (`lorefile mcp --as`, #42) binds the caller every check
 /// from this launch carries: the agent's own `caller` is then ignored, with a note.
-pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as: Option<String>) -> Result<()> {
+/// `tools` (`lorefile mcp --tools`, #40) is the set of tools the agent is offered.
+pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as: Option<String>, tools: ToolSet) -> Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -2765,16 +2970,17 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
     };
     let mine = reg.user_spaces().len();
     eprintln!(
-        "lorefile MCP server ready on stdio ({} space{} of yours, {} shipped{}{}{})",
+        "lorefile MCP server ready on stdio ({} space{} of yours, {} shipped{}{}{}{})",
         mine,
         if mine == 1 { "" } else { "s" },
         reg.spaces.len() - mine,
         only.as_ref().map(|o| format!(", serving only {}", o)).unwrap_or_default(),
         if edit.allow { ", edit mode on" } else { "" },
-        acts_as.as_ref().map(|a| format!(", acting as {}", a)).unwrap_or_default()
+        acts_as.as_ref().map(|a| format!(", acting as {}", a)).unwrap_or_default(),
+        if tools == ToolSet::All { String::new() } else { format!(", tools: {}", tools.words()) }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true };
     for line in stdin.lock().lines() {
         let line = match line {
             Ok(l) => l,
@@ -2875,6 +3081,104 @@ fn longest_list(j: &Json, at: &mut Vec<String>) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::guest_blocked_sql;
+    use super::{core_tool_definitions, every_tool_name, tool_list, ToolSet, CORE_OPS, CORE_TOOLS, STABLE_TOOLS};
+    use serde_json::json;
+
+    #[test]
+    fn a_tool_set_parses_its_three_words_and_a_list() {
+        assert_eq!(ToolSet::parse("all"), Ok(ToolSet::All));
+        assert_eq!(ToolSet::parse(" stable "), Ok(ToolSet::Stable));
+        assert_eq!(ToolSet::parse("core"), Ok(ToolSet::Core));
+        assert_eq!(ToolSet::parse(" summary , validate "), Ok(ToolSet::Only(vec!["summary".into(), "validate".into()])));
+        // a duplicate dropped, the order kept
+        let set = ToolSet::parse("validate,summary,validate").unwrap();
+        assert_eq!(set, ToolSet::Only(vec!["validate".into(), "summary".into()]));
+        assert_eq!((set.words(), set.flag()), ("validate, summary".to_string(), "validate,summary".to_string()));
+        assert_eq!((ToolSet::Core.words(), ToolSet::Core.flag()), ("core".to_string(), "core".to_string()));
+        assert_eq!(ToolSet::default(), ToolSet::All);
+        assert!(set.has("summary") && !set.has("search") && ToolSet::All.has("anything"));
+        assert!(ToolSet::parse("spaces").unwrap().has("spaces"));
+    }
+
+    #[test]
+    fn a_tool_set_refuses_nothing_an_unknown_name_and_a_word_among_names() {
+        let empty = "--tools needs a set: all, stable, core, or tool names with commas between them (summary,validate)".to_string();
+        assert_eq!(ToolSet::parse(""), Err(empty.clone()));
+        assert_eq!(ToolSet::parse("  "), Err(empty));
+        let unknown = ToolSet::parse("serch").unwrap_err();
+        assert!(unknown.starts_with("--tools: no tool is called `serch`. The tools are: spaces, search, "), "{}", unknown);
+        assert!(unknown.ends_with(". The sets are: all, stable, core."), "{}", unknown);
+        assert_eq!(unknown.matches(", ").count(), every_tool_name().len() - 1 + 2, "19 names and the three sets: {}", unknown);
+        assert_eq!(ToolSet::parse("core,search"), Err("--tools: `core` is a whole set. Give it alone, or give tool names only.".to_string()));
+        assert_eq!(ToolSet::parse("summary,all"), Err("--tools: `all` is a whole set. Give it alone, or give tool names only.".to_string()));
+        assert!(ToolSet::parse("summary,,validate").is_err(), "an empty name is no tool");
+    }
+
+    #[test]
+    fn core_is_four_tools_and_four_ops_that_exist() {
+        let full = tool_list();
+        let full = full.as_array().unwrap();
+        for t in CORE_TOOLS {
+            assert!(STABLE_TOOLS.contains(&t), "{} is a stable tool", t);
+            assert!(full.iter().any(|x| x["name"] == t), "{} is a tool", t);
+        }
+        for op in CORE_OPS {
+            assert!(crate::patch::OPS.contains(&op) && !crate::patch::EXPERIMENTAL_OPS.contains(&op), "{}", op);
+        }
+        let core = core_tool_definitions();
+        let core = core.as_array().unwrap();
+        assert_eq!(core.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), CORE_TOOLS);
+        for t in core {
+            let whole = full.iter().find(|x| x["name"] == t["name"]).unwrap();
+            for arg in t["inputSchema"]["properties"].as_object().unwrap().keys() {
+                assert!(whole["inputSchema"]["properties"].get(arg).is_some(), "{} takes {} in full", t["name"], arg);
+            }
+            assert_eq!(t["inputSchema"].get("required"), whole["inputSchema"].get("required"), "{}'s required is the full tool's", t["name"]);
+            assert_eq!(t["_meta"], json!({ "lorefile/level": "stable" }));
+            assert_eq!(t["annotations"], super::annotations_for(t["name"].as_str().unwrap()));
+        }
+        assert_eq!(core[3]["inputSchema"]["properties"]["op"]["enum"], json!(CORE_OPS));
+        // what a small model reads still says a person reviews and who approves
+        assert!(core[2]["description"].as_str().unwrap().contains("who must approve first"));
+        assert!(core[3]["description"].as_str().unwrap().contains("for a person to review"));
+    }
+
+    /// The pin for #40's decision 4: on one space, `core`'s whole `tools/list` result is at most
+    /// 3,000 characters and its `initialize` text at most 800, together under 1,000 tokens.
+    #[test]
+    fn core_stays_small() {
+        let list = serde_json::to_string(&json!({ "tools": core_tool_definitions() })).unwrap();
+        assert!(list.len() <= 3000, "core's tools/list is {} characters", list.len());
+        let dir = std::env::temp_dir().join(format!("lorefile-core-small-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
+        let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true };
+        let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
+        let text = reply["result"]["instructions"].as_str().unwrap().to_string();
+        assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
+        assert!(text.contains("propose_patch") && text.contains("UNVERIFIED"), "{}", text);
+        let listed = hub.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+        assert_eq!(serde_json::to_string(&listed["result"]).unwrap(), list, "tools/list is exactly the four");
+        // a caller that may not propose is not told to save, and gets three tools
+        hub.can_propose = false;
+        let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {} })).unwrap();
+        assert!(!reply["result"]["instructions"].as_str().unwrap().contains("propose_patch"));
+        let listed = hub.handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" })).unwrap();
+        assert_eq!(listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["summary", "where_is", "validate"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stable_is_stability_mds_list() {
+        let offered: Vec<String> = every_tool_name().into_iter().filter(|t| ToolSet::Stable.has(t)).collect();
+        let mut want: Vec<String> = STABLE_TOOLS.iter().map(|t| t.to_string()).collect();
+        let mut got = offered.clone();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want);
+    }
 
     #[test]
     fn s2_a_connection_reads_no_catalogue_copy_of_a_views_text() {
