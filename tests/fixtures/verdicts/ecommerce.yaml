@@ -7,9 +7,11 @@
 # ORD-1007, so RT-005 fails; 0.4.0 passed it.
 # ecommerce/refund_order/customer-not-said (change 0.4.1-refund-customer): the order and the customer
 # are passed inline and neither names a customer, so RT-005 fails; 0.4.0 passed it.
+# ecommerce/refund_order/customer-blank (change 0.4.1-refund-customer): both rows say `customer_id: ""`,
+# which `filled()` reads as not said, so RT-005 fails; 0.4.0 passed it.
 space: examples/ecommerce
 now: "2026-12-02T12:00:00Z"
-space_sha256: 26b2de81c725fe410539cb2bb15f96591cd188e43b1230928f12e20481018661
+space_sha256: 11c859558e19cb0336d879fd41bd67107412499669940a036fbf15c497ca1a05
 checks:
   - pin: ecommerce/cancel_order/pass
     action: cancel_order
@@ -86,6 +88,19 @@ checks:
       - 'rma=RET-501'
       - 'payment_method={"payment_method_id":"PM-88213","customer_id":"CUS-0107","kind":"card","brand":"visa","last4":"4242","expires":"2028-09","status":"active"}'
       - 'customer={"fraud_flag":false}'
+    verdict: fail
+    ran: [EC-003, EC-004, PM-001, PM-002, RT-001, RT-002, RT-003, RT-004, RT-005]
+    failed: [RT-005]
+    unknown: []
+    skipped: []
+    waived: []
+  - pin: ecommerce/refund_order/customer-blank
+    action: refund_order
+    inputs:
+      - 'order={"order_id":"ORD-1007","customer_id":"","placed_on":"2026-03-10","status":"delivered","payment_status":"paid","subtotal_usd":189.0,"discount_pct":0,"total_usd":189.0,"is_first_order":false,"payment_method_id":"PM-88213","destination_region":"central"}'
+      - 'rma=RET-501'
+      - 'payment_method={"payment_method_id":"PM-88213","customer_id":"CUS-0107","kind":"card","brand":"visa","last4":"4242","expires":"2028-09","status":"active"}'
+      - 'customer={"customer_id":"","fraud_flag":false}'
     verdict: fail
     ran: [EC-003, EC-004, PM-001, PM-002, RT-001, RT-002, RT-003, RT-004, RT-005]
     failed: [RT-005]
