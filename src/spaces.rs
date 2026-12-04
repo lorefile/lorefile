@@ -472,6 +472,12 @@ pub fn pack_files(name: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A pack this build left out (`choose-packs` without its `pack-<name>` feature): one of the
+/// release's packs, not compiled in. A name that is no pack at all is not left out.
+pub fn pack_left_out(name: &str) -> bool {
+    builtin::ALL_PACKS.contains(&name) && !pack_names().iter().any(|n| n == name)
+}
+
 /// The names of the shipped packs.
 pub fn pack_names() -> Vec<String> {
     let mut out: Vec<String> = builtin::FILES.iter().filter(|(g, _, _)| *g == "pack").filter_map(|(_, rel, _)| rel.split('/').next().map(|x| x.to_string())).collect();
@@ -1052,6 +1058,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "cli")] // the examples are the program's
     fn an_empty_folder_holds_shipped_examples_and_grows_by_creating() {
         let root = scratch("multi");
         let mut reg = Registry::discover(&root, true, false).unwrap();
@@ -1097,6 +1104,35 @@ mod tests {
         let reg2 = Registry::discover(&root, false, false).unwrap();
         assert_eq!(reg2.user_spaces().len(), 2);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ---------------- what a build carries (#33) ----------------
+
+    fn folders(of: &str) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(of)).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    #[cfg(feature = "cli")]
+    fn the_program_carries_every_example_and_pack() {
+        let mut carried: Vec<String> = builtin_names().into_iter().map(|(n, _)| n).collect();
+        carried.sort();
+        let mut all = folders("examples");
+        all.extend(folders("packs"));
+        all.sort();
+        assert_eq!(carried, all, "the program carries every example and every pack, choose-packs or not");
+        assert_eq!(builtin::ALL_PACKS, folders("packs").as_slice());
+        assert!(!pack_left_out("stripe") && !pack_left_out("nope"));
+    }
+
+    #[test]
+    #[cfg(not(feature = "cli"))]
+    fn the_library_alone_carries_no_example() {
+        let examples: Vec<(String, String)> = builtin_names().into_iter().filter(|(_, g)| g == "example").collect();
+        assert!(examples.is_empty(), "{:?}", examples);
+        assert_eq!(builtin::ALL_PACKS, folders("packs").as_slice(), "every pack is named, carried or not");
     }
 
     // ---------------- the fingerprint (#39) ----------------

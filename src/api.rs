@@ -57,7 +57,9 @@ impl Space {
     /// # Errors
     ///
     /// [`Error::NotFound`] when the folder holds no `ontology.yaml`, [`Error::NewerFormat`] when
-    /// the space (or a base it uses) needs a newer Lorefile, [`Error::Io`] when it can't be read.
+    /// the space (or a base it uses) needs a newer Lorefile, [`Error::Io`] when it can't be read,
+    /// [`Error::Refused`] when it uses a pack this build left out (the `choose-packs` feature):
+    /// a space is never read without a pack it uses.
     pub fn load(dir: impl AsRef<std::path::Path>) -> Result<Space, Error> {
         let dir = dir.as_ref();
         if !dir.join("ontology.yaml").is_file() && !dir.join("ontology.yml").is_file() {
@@ -68,6 +70,11 @@ impl Space {
         let loaded = crate::spaces::Loaded::open(dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         if let Some(message) = loaded.ont.newer_refusal() {
             return Err(Error::NewerFormat { message });
+        }
+        // a pack this build left out: its guardrails would be missing, so the space is not read
+        if let Some(p) = loaded.ont.load_problems.iter().find(|p| p.contains(crate::compose::PACK_LEFT_OUT)) {
+            let message = p.find("`uses: ").map(|i| p[i..].to_string()).unwrap_or_else(|| p.clone());
+            return Err(Error::Refused { message });
         }
         Ok(Space { loaded: Arc::new(loaded), private: false })
     }

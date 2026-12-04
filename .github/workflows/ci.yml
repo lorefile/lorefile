@@ -62,6 +62,10 @@ jobs:
           cargo test --locked --no-default-features --no-run
           cargo test --locked --no-default-features --doc
           cargo test --locked --no-default-features --test library_alone --test library_pins
+          # the short-list build: no pack, then one pack, and its own tests
+          cargo build --lib --locked --no-default-features --features choose-packs
+          cargo clippy --lib --locked --no-default-features --features choose-packs -- -D warnings
+          cargo test --locked --no-default-features --features choose-packs,pack-personal --test library_lean
       - name: every shipped folder compiles clean
         run: |
           for d in examples/* packs/*; do

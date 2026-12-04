@@ -552,3 +552,35 @@ fn learn_run_twice_is_one_proposal_and_a_changed_run_replaces_it() {
     assert!(third.saved && third.queued.is_some() && third.queued != first.queued, "{:?}", third);
     assert_eq!(third.replaced, first.queued, "{:?}", third);
 }
+
+// ---------------- which packs a build carries (#33) ----------------
+
+fn pack_folders() -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(root().join("packs")).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn every_pack_folder_has_a_cargo_feature_and_no_feature_is_left_over() {
+    let manifest = fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    let features = manifest.split("\n[features]\n").nth(1).expect("Cargo.toml has [features]").split("\n[").next().unwrap();
+    let mut packs: Vec<String> = features.lines().filter_map(|l| l.trim().strip_prefix("pack-")).filter_map(|l| l.split_once(" = ").map(|(n, _)| n.trim().to_string())).collect();
+    packs.sort();
+    assert_eq!(packs, pack_folders(), "each folder in packs/ has its `pack-<name>` feature in Cargo.toml, and each feature its folder");
+    assert!(features.lines().any(|l| l.trim().starts_with("choose-packs = ")), "{}", features);
+}
+
+#[test]
+fn without_choose_packs_every_pack_resolves() {
+    // the documented dependency line (`default-features = false`) still carries every pack
+    let s = Scratch::new("every-pack");
+    for pack in pack_folders() {
+        let dir = s.0.join(format!("on-{}", pack));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("ontology.yaml"), format!("name: on-{}\nformat: 5\nuses:\n  - pack: {}\n", pack, pack)).unwrap();
+        let space = Space::load(&dir).unwrap_or_else(|e| panic!("pack {}: {}", pack, e));
+        let errors: Vec<String> = space.validate().errors().map(|d| format!("{} {}", d.code, d.message)).collect();
+        assert!(errors.is_empty(), "pack {}: {:?}", pack, errors);
+    }
+}

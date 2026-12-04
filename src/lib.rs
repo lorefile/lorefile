@@ -76,6 +76,11 @@
 //! | `cli` | yes | the program: command line, MCP server, web page, sign-in. Leave it off for the library alone |
 //! | `duckdb` | yes | a check reads parquet and duckdb rows in the space (DuckDB compiles from source, minutes) |
 //! | `rdf`, `xlsx` | yes | commands of the program (export, import); they turn `cli` on and add nothing to the library |
+//! | `choose-packs` | no | compile in only the packs named by a `pack-<name>` feature; for an application's own `Cargo.toml` |
+//! | `pack-<name>` | no | with `choose-packs`, keeps that pack in (`pack-personal`, `pack-stripe`, …) |
+//!
+//! The built-in examples are in the program only. A space that uses a pack a `choose-packs` build
+//! left out is refused by [`Space::load`] in one sentence, never read without it.
 //!
 //! What may change, and what may not, is in
 //! [STABILITY.md](https://github.com/lorefile/lorefile/blob/main/STABILITY.md) (rule 11);

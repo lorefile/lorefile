@@ -15,6 +15,10 @@ use std::path::{Path, PathBuf};
 /// How deep `uses:` may go (a base that uses a base …).
 const MAX_DEPTH: usize = 4;
 
+/// The words of the sentence that says a build left a pack out (`choose-packs`): `Space::load`
+/// finds them among the load problems and refuses the space.
+pub const PACK_LEFT_OUT: &str = "this build of Lorefile left the pack";
+
 /// One definition this space overrides: what kind, its name, and what it came from.
 #[derive(Debug, Clone)]
 pub struct Override {
@@ -157,6 +161,11 @@ fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>
     match (u.pack.as_deref(), u.space.as_deref()) {
         (Some(p), None) => {
             let files = crate::spaces::pack_files(p.trim());
+            if files.is_empty() && crate::spaces::pack_left_out(p.trim()) {
+                let names = crate::spaces::pack_names();
+                let p = p.trim();
+                return Err(format!("`uses: {{pack: {}}}`: {} `{}` out (it was built with the `choose-packs` feature). Add the Cargo feature `pack-{}`, or build without `choose-packs`. Packs in this build: {}.", p, PACK_LEFT_OUT, p, p, if names.is_empty() { "none".to_string() } else { names.join(", ") }));
+            }
             if files.is_empty() {
                 return Err(format!("`uses: {{pack: {}}}`: no pack of that name ships with this Lorefile (packs: {})", p, crate::spaces::pack_names().join(", ")));
             }
