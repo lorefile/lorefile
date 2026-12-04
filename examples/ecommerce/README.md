@@ -25,7 +25,7 @@ PaymentMethod is bound to `payments_bigquery`, which the binary cannot read, so 
 ```
 
 ```
-✓ valid · 12 types · 13 relationships · 25 rules · 5 actions · 3 sources · 0 errors · 0 warnings
+✓ valid · 12 types · 13 relationships · 26 rules · 5 actions · 6 sources · 0 errors · 0 warnings
 ```
 
 ## Five checks
@@ -115,6 +115,7 @@ Refunding ORD-1007 needs the card it was paid with, and the customer who placed 
   ok   RT-001   30-day return window — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
   ok   RT-002   Return must be received before refunding — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
   ok   RT-004   Return must belong to the order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+  ok   RT-005   Customer must be the order's customer — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
   ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007
   ok   RT-003   Opened changed-mind returns get store credit — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
 approval: nobody (entry 4 of 4: otherwise)
@@ -164,19 +165,29 @@ The agent fetches the row with its own BigQuery connector and passes it inline:
 ```
 
 ```
-✓ refund_order may proceed: all 8 rules hold.
+✓ refund_order may proceed: all 9 rules hold.
   ok   EC-004   Refunds need a paid order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
   ok   PM-001   Refund to the original payment method — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
   ok   PM-002   Payment method must be active — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
   ok   RT-001   30-day return window — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
   ok   RT-002   Return must be received before refunding — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
   ok   RT-004   Return must belong to the order — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
+  ok   RT-005   Customer must be the order's customer — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
   ok   EC-003   Large first orders need fraud review — holds for order=ORD-1007
   ok   RT-003   Opened changed-mind returns get store credit — holds for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0107
 approval: nobody (entry 4 of 4: otherwise)
 ```
 
 Exit code 0.
+
+The customer must be the one who placed the order (RT-005, since 0.4.1): Risk approves a refund for a customer whose `fraud_flag` is set, so a check run with another customer's row could leave Risk out. With CUS-0103 instead of CUS-0107 the same check stops:
+
+```
+✗ refund_order is blocked by RT-005.
+ FAIL  RT-005   Customer must be the order's customer — violated for order=ORD-1007, rma=RET-501, payment_method=PM-88213, customer=CUS-0103
+```
+
+Exit code 2.
 
 ### 5. Blocked by the data itself
 

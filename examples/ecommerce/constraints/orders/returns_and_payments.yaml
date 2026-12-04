@@ -50,3 +50,14 @@ constraints:
     severity: block
     rationale: Refunds to expired or removed cards bounce; Support issues store credit or asks for a new card.
     owner: Payments
+
+  - id: RT-005
+    name: Customer must be the order's customer
+    applies_to: refund_order
+    rule: customer.customer_id == order.customer_id
+    severity: block
+    rationale: >
+      The customer's fraud flag decides whether Risk approves the refund, so a
+      check run with another customer's row could leave Risk out. The customer
+      is the one who placed the order (Order.customer_id).
+    owner: Risk
