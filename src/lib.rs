@@ -65,7 +65,8 @@
 //! file that holds or names one. This is what is shown by default, so an answer can be handed to
 //! an agent as it is; it is not a lock, since your app can always ask with `include_private()` or
 //! read the folder. A value `validate` flags as a possible secret (W130) is never in an answer,
-//! asked either way.
+//! asked either way: `plan` shows it as `(not shown)` (an address keeps its host, with `***` for
+//! its password), and holds back a file whose flagged setting is a list or a map.
 //!
 //! # Features
 //!

@@ -385,7 +385,7 @@ Without `include_private`, every function answers as MCP answers a caller who do
 | `plan`, `propose` | an op that touches a private definition is refused before anything is planned; diagnostics about private definitions hold back their words; a planned file that holds or names a private definition (a comment, an input's type) shows no text (`PlannedFile::held_back`); `plan`'s refusals and summary read `(private)` as `propose`'s do (review of PR #30, B1) |
 | `validate` | the space's own report, with the words of a diagnostic about a private definition held back (`private::hold_back_diags`, as every write answer does), and of a diagnostic about a file under `private/` (one that doesn't parse names no definition); the held-back line says "A private definition has an error; ask the owner.", with no change in it |
 
-Asked either way, no answer carries a value W130 flags: `plan` shows a source setting that could be a secret as `(not shown)` and an address with `***` for its password, and holds back a file whose secret it can't mask that way.
+Asked either way, no answer carries a value W130 flags: `plan` shows a source setting that could be a secret as `(not shown)` and an address with `***` for its password, and holds back a file whose flagged setting is a list or a map (its keys can say the secret), or whose secret it can't mask by its written value (re-check of PR #30).
 
 And the last guard MCP keeps: no private name in any answer to such a caller, but the caller's own words said back.
 
