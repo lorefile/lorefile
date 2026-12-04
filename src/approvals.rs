@@ -469,7 +469,7 @@ where
     if !format_5_on_disk {
         if let Pick::Applies(e) = &mut pick {
             if e.of == 1 && e.when.is_none() {
-                e.text = Approval::words_as_written(&action.approvals);
+                e.text = Approval::words_for_format_4(&action.approvals, action.file.starts_with("uses/pack-"));
             }
         }
     }

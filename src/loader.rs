@@ -188,7 +188,7 @@ pub fn load_with(root: &Path, overrides: &Overrides) -> Result<Raw> {
     // (0.4.0 review, E7)
     if raw.older_format.is_some() {
         for a in raw.actions.iter_mut() {
-            a.requires_approval_from = Approval::words_as_written(&a.approvals);
+            a.requires_approval_from = Approval::words_for_format_4(&a.approvals, a.file.starts_with("uses/pack-"));
         }
     }
     raw.spelled_4.sort();

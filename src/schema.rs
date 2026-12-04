@@ -1114,6 +1114,22 @@ impl Approval {
     /// is that name exactly as written, the word `Nobody` (in any capitals) too, as 0.3.x answered
     /// `requires_approval_from: Nobody` (0.4.0 review, E7). In format 5 `nobody` is the kept word,
     /// and `words` says no one.
+    /// What a format 4 space answers for an action's approver (0.4.0 review E7, re-check R3):
+    /// `words_as_written`, except a shipped pack's one entry `by: nobody`, which reads `none`, the
+    /// word every 0.3.x pack wrote for its read-only guards: a format 4 space on a pack answers as
+    /// 0.3.6 did. `from_pack` is true for an action read from a pack (`uses/pack-…`).
+    pub fn words_for_format_4(list: &[Approval], from_pack: bool) -> String {
+        if from_pack {
+            if let [one] = list {
+                let no_when = one.when.as_deref().is_none_or(|w| w.trim().is_empty());
+                if no_when && matches!(one.by.all().as_slice(), [n] if n.trim().eq_ignore_ascii_case("nobody")) {
+                    return "none".to_string();
+                }
+            }
+        }
+        Approval::words_as_written(list)
+    }
+
     pub fn words_as_written(list: &[Approval]) -> String {
         match list {
             [one] if one.when.as_deref().is_none_or(|w| w.trim().is_empty()) => match one.by.all().as_slice() {
