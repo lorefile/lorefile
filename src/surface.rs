@@ -1224,3 +1224,268 @@ mod tests {
         assert_eq!(crate::rdf::FORMAT_VERSION, FORMAT as i64, "the Turtle export's formatVersion is not schema::FORMAT");
     }
 }
+
+// ---------------- the library's public API (stability/api.txt) ----------------
+
+/// Every public item of the library, one sorted line each, read from `src/api.rs` (which holds the
+/// whole API by rule; `api_exports_only_the_api` checks `src/lib.rs`): constants, structs with
+/// their derives and `[non_exhaustive]`, public fields, enums and their cases, public functions
+/// with their signatures (`[experimental]` when their docs start so), and trait impls.
+pub fn api_lines() -> Vec<String> {
+    use quote::ToTokens;
+    let file = syn::parse_file(include_str!("api.rs")).expect("src/api.rs parses");
+    let public = |v: &syn::Visibility| matches!(v, syn::Visibility::Public(_));
+    let tidy = |t: &dyn ToTokens| tidy_tokens(&t.to_token_stream().to_string());
+    let header = |attrs: &[syn::Attribute]| -> String {
+        let mut derives: Vec<String> = Vec::new();
+        let mut closed_off = false;
+        for a in attrs {
+            if a.path().is_ident("non_exhaustive") {
+                closed_off = true;
+            }
+            if a.path().is_ident("derive") {
+                let _ = a.parse_nested_meta(|m| {
+                    derives.push(tidy(&m.path));
+                    Ok(())
+                });
+            }
+        }
+        derives.sort();
+        format!("{}{}", if closed_off { " [non_exhaustive]" } else { "" }, if derives.is_empty() { String::new() } else { format!(" {}", derives.join(", ")) })
+    };
+    let mut out = Vec::new();
+    for item in &file.items {
+        match item {
+            syn::Item::Const(c) if public(&c.vis) => out.push(format!("const {}: {}", c.ident, tidy(&c.ty))),
+            syn::Item::Struct(s) if public(&s.vis) => {
+                out.push(format!("struct {}{}", s.ident, header(&s.attrs)));
+                for f in s.fields.iter().filter(|f| public(&f.vis)) {
+                    out.push(format!("struct {}.{}: {}", s.ident, f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), tidy(&f.ty)));
+                }
+            }
+            syn::Item::Enum(e) if public(&e.vis) => {
+                out.push(format!("enum {}{}", e.ident, header(&e.attrs)));
+                for v in &e.variants {
+                    let fields: Vec<String> = v.fields.iter().map(|f| format!("{}: {}", f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), tidy(&f.ty))).collect();
+                    out.push(format!("enum {}::{}{}", e.ident, v.ident, if fields.is_empty() { String::new() } else { format!(" {{ {} }}", fields.join(", ")) }));
+                }
+            }
+            syn::Item::Impl(i) => {
+                let ty = tidy(&i.self_ty);
+                if let Some((_, tr, _)) = &i.trait_ {
+                    out.push(format!("impl {} for {}", tidy(tr), ty));
+                    continue;
+                }
+                for it in &i.items {
+                    let syn::ImplItem::Fn(f) = it else { continue };
+                    if !public(&f.vis) {
+                        continue;
+                    }
+                    let experimental = doc_of(&f.attrs).starts_with("[experimental]");
+                    let sig = tidy(&f.sig);
+                    // `mut self` is the function's own business, not its signature's
+                    let sig = sig.strip_prefix("fn ").unwrap_or(&sig).replacen(" (", "(", 1).replace("(mut self", "(self");
+                    out.push(format!("fn {}::{}{}", ty, sig, if experimental { "   [experimental]" } else { "" }));
+                }
+            }
+            _ => {}
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A token stream's text as Rust is written: `& self , x : Option < T >` → `&self, x: Option<T>`.
+fn tidy_tokens(s: &str) -> String {
+    let mut t = s.to_string();
+    for (from, to) in [(" ,", ","), (" :: ", "::"), (":: ", "::"), (" ::", "::"), ("& ", "&"), ("( ", "("), (" )", ")"), ("[ ", "["), (" ]", "]"), (" <", "<"), ("< ", "<"), (" >", ">"), (" ;", ";"), (" :", ":"), ("' ", "'"), ("# ", "#"), (" .", "."), (". ", ".")] {
+        while t.contains(from) {
+            t = t.replace(from, to);
+        }
+    }
+    // `->` lost its space before `>` above
+    t.replace(")->", ") ->").replace("-> ", "-> ")
+}
+
+/// An item's doc comment, its lines joined.
+fn doc_of(attrs: &[syn::Attribute]) -> String {
+    attrs
+        .iter()
+        .filter(|a| a.path().is_ident("doc"))
+        .filter_map(|a| match &a.meta {
+            syn::Meta::NameValue(nv) => match &nv.value {
+                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value().trim().to_string()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What a later list loses against the 0.4 baseline (STABILITY.md, rule 11): a line gone or
+/// changed (a field's type, a function's signature, a case's fields), a derive dropped,
+/// `[non_exhaustive]` added, or a new case of an enum that was closed. A new item is not lost.
+/// A line marked `[experimental]` may change.
+pub fn api_lost(baseline: &[String], now: &[String]) -> Vec<String> {
+    let lines = |ls: &[String]| -> Vec<String> { ls.iter().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).cloned().collect() };
+    let (was, is) = (lines(baseline), lines(now));
+    // `struct X [non_exhaustive] A, B` → (X, closed off, derives)
+    let head = |l: &str| -> Option<(String, bool, BTreeSet<String>)> {
+        let rest = l.strip_prefix("struct ").or_else(|| l.strip_prefix("enum "))?;
+        let (name, tail) = rest.split_once(' ').unwrap_or((rest, ""));
+        if name.contains('.') || name.contains("::") {
+            return None;
+        }
+        let closed_off = tail.starts_with("[non_exhaustive]");
+        let derives = tail.trim_start_matches("[non_exhaustive]").split(',').map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect();
+        Some((format!("{} {}", l.split(' ').next().unwrap_or(""), name), closed_off, derives))
+    };
+    let mut out = Vec::new();
+    for l in was.iter().filter(|l| !l.ends_with("[experimental]")) {
+        if is.contains(l) {
+            continue;
+        }
+        match head(l) {
+            Some((name, closed_off, derives)) => match is.iter().filter_map(|n| head(n)).find(|(n, ..)| *n == name) {
+                None => out.push(format!("{} is gone", name)),
+                Some((_, now_closed_off, now_derives)) => {
+                    if now_closed_off && !closed_off {
+                        out.push(format!("{} became [non_exhaustive]", name));
+                    }
+                    let dropped: Vec<&String> = derives.difference(&now_derives).collect();
+                    if !dropped.is_empty() {
+                        out.push(format!("{} no longer derives {:?}", name, dropped));
+                    }
+                }
+            },
+            None => out.push(format!("`{}` is gone or changed", l)),
+        }
+    }
+    // a new case of an enum the baseline had closed (a caller's `match` stops compiling)
+    for l in is.iter().filter(|l| !was.contains(l)) {
+        let Some((en, _)) = l.strip_prefix("enum ").and_then(|r| r.split_once("::")) else { continue };
+        if was.iter().filter_map(|w| head(w)).any(|(n, closed_off, _)| n == format!("enum {}", en) && !closed_off) {
+            out.push(format!("`{}` is a new case of the closed enum {}", l, en));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod api_tests {
+    use super::*;
+
+    #[test]
+    fn the_library_api_equals_the_checked_in_list() {
+        let file = list_file(
+            "The library's public API, as it stands. Generated from src/api.rs by `LOREFILE_BLESS=1 cargo test surface`.\nWithin 0.4.x a stable line is never removed or changed (STABILITY.md, rule 11): a release that must waits for 0.5.\nA new line is allowed; stability/api-0.4.txt is the list 0.4.1 shipped, and a test compares the two.",
+            &api_lines(),
+        );
+        same_as_checked_in("api.txt", &file, "The library's public API changed. A new item is allowed: regenerate the list so it shows in review, and say it in the CHANGELOG. A line gone or changed waits for 0.5 (STABILITY.md, rule 11).");
+    }
+
+    /// From 0.4.1 on, no 0.4.x release loses or changes a stable line of the API it shipped.
+    #[test]
+    fn nothing_stable_in_the_library_is_lost_since_0_4_1() {
+        let baseline: Vec<String> = std::fs::read_to_string(stability("api-0.4.txt")).expect("stability/api-0.4.txt, the list 0.4.1 shipped").lines().map(String::from).collect();
+        let gone = api_lost(&baseline, &api_lines());
+        assert!(gone.is_empty(), "the library's API lost something since 0.4.1 (STABILITY.md, rule 11):\n{}", gone.join("\n"));
+        // what the comparison calls lost
+        let l = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let base = l(&["enum Verdict Clone, Copy", "enum Verdict::Pass", "enum Error [non_exhaustive] Debug", "enum Error::Io { message: String }", "struct Check [non_exhaustive] Clone, Debug", "struct Check.verdict: Verdict", "fn Space::dir(&self) -> &std::path::Path", "fn SummaryAsk::task(self) -> SummaryAsk   [experimental]"]);
+        assert!(api_lost(&base, &base).is_empty());
+        let mut grown = base.clone();
+        grown.extend(l(&["enum Error::Busy { message: String }", "struct Check.caller: Option<Caller>", "fn Space::search(&self, q: &str) -> Vec<String>", "struct Check [non_exhaustive] Clone, Debug, Serialize"]));
+        grown.retain(|x| x != "struct Check [non_exhaustive] Clone, Debug" && !x.starts_with("fn SummaryAsk::task"));
+        assert!(api_lost(&base, &grown).is_empty(), "{:?}", api_lost(&base, &grown));
+        let mut broken = base.clone();
+        broken.retain(|x| x != "struct Check.verdict: Verdict" && x != "fn Space::dir(&self) -> &std::path::Path" && x != "enum Verdict Clone, Copy");
+        broken.extend(l(&["struct Check.verdict: String", "enum Verdict Copy", "enum Verdict::Maybe"]));
+        let found = api_lost(&base, &broken);
+        assert_eq!(found.len(), 4, "{:?}", found);
+        assert!(found.iter().any(|f| f.contains("Check.verdict")) && found.iter().any(|f| f.contains("Space::dir")) && found.iter().any(|f| f.contains("no longer derives")) && found.iter().any(|f| f.contains("closed enum Verdict")), "{:?}", found);
+    }
+
+    /// `src/lib.rs` makes public only the API (`pub use api::*`) and the hidden door for
+    /// `src/main.rs`; every module is private.
+    #[test]
+    fn api_exports_only_the_api() {
+        let file = syn::parse_file(include_str!("lib.rs")).expect("src/lib.rs parses");
+        let mut public: Vec<String> = Vec::new();
+        for item in &file.items {
+            match item {
+                syn::Item::Mod(m) => assert!(!matches!(m.vis, syn::Visibility::Public(_)), "src/lib.rs: `pub mod {}` makes the module's insides part of the API", m.ident),
+                syn::Item::Use(u) if matches!(u.vis, syn::Visibility::Public(_)) => public.push(tidy_tokens(&quote::ToTokens::to_token_stream(&u.tree).to_string())),
+                syn::Item::Fn(f) if matches!(f.vis, syn::Visibility::Public(_)) => {
+                    let hidden = f.attrs.iter().any(|a| a.path().is_ident("doc") && quote::ToTokens::to_token_stream(&a.meta).to_string().contains("hidden"));
+                    assert!(hidden, "src/lib.rs: pub fn {} is not #[doc(hidden)]", f.sig.ident);
+                    public.push(format!("fn {}", f.sig.ident));
+                }
+                syn::Item::Struct(_) | syn::Item::Enum(_) | syn::Item::Const(_) | syn::Item::Static(_) | syn::Item::Trait(_) | syn::Item::Type(_) | syn::Item::Macro(_) => {
+                    let text = quote::ToTokens::to_token_stream(item).to_string();
+                    assert!(!text.starts_with("pub ") || text.starts_with("pub (crate)"), "src/lib.rs: a public item outside src/api.rs: {}", text);
+                }
+                _ => {}
+            }
+        }
+        public.sort();
+        assert_eq!(public, ["api::*", "fn __cli_main"]);
+    }
+
+    /// Every type a public signature or field names is the library's own, from `std`, or
+    /// `serde_json::Value`: no internal type (`pub` inside a private module) leaks out.
+    #[test]
+    fn no_internal_type_leaks_through_the_api() {
+        use syn::visit::Visit;
+        let file = syn::parse_file(include_str!("api.rs")).unwrap();
+        let mut own: BTreeSet<String> = BTreeSet::new();
+        for item in &file.items {
+            match item {
+                syn::Item::Struct(s) => drop(own.insert(s.ident.to_string())),
+                syn::Item::Enum(e) => drop(own.insert(e.ident.to_string())),
+                _ => {}
+            }
+        }
+        struct Names(Vec<String>);
+        impl<'a> Visit<'a> for Names {
+            fn visit_path(&mut self, p: &'a syn::Path) {
+                self.0.push(p.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::"));
+                syn::visit::visit_path(self, p);
+            }
+        }
+        let mut names = Names(Vec::new());
+        let public = |v: &syn::Visibility| matches!(v, syn::Visibility::Public(_));
+        for item in &file.items {
+            match item {
+                syn::Item::Const(c) if public(&c.vis) => names.visit_type(&c.ty),
+                syn::Item::Struct(s) if public(&s.vis) => s.fields.iter().filter(|f| public(&f.vis)).for_each(|f| names.visit_type(&f.ty)),
+                syn::Item::Enum(e) if public(&e.vis) => e.variants.iter().flat_map(|v| v.fields.iter()).for_each(|f| names.visit_type(&f.ty)),
+                syn::Item::Impl(i) => {
+                    for it in &i.items {
+                        if let syn::ImplItem::Fn(f) = it {
+                            if public(&f.vis) {
+                                names.visit_signature(&f.sig);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let builtin = ["String", "Vec", "Option", "Result", "bool", "u32", "u64", "usize", "str", "Self", "AsRef", "Into", "IntoIterator", "Iterator", "serde_json::Value"];
+        let leaks: BTreeSet<String> = names.0.into_iter().filter(|n| !own.contains(n) && !builtin.contains(&n.as_str()) && !n.starts_with("std::")).collect();
+        assert!(leaks.is_empty(), "a public signature or field in src/api.rs names a type that is not the library's own, std's or serde_json::Value: {:?}", leaks);
+        // the list says it too: no `crate::` anywhere
+        assert!(!api_lines().iter().any(|l| l.contains("crate::") || l.contains("anyhow") || l.contains("indexmap") || l.contains("serde_yaml")));
+    }
+
+    /// `Space` and `Error` cross threads: load once, share, and carry an error into `anyhow`.
+    #[test]
+    fn space_and_error_are_send_and_sync() {
+        fn shared<T: Send + Sync + 'static>() {}
+        shared::<crate::Space>();
+        shared::<crate::Error>();
+        shared::<crate::Check>();
+    }
+}

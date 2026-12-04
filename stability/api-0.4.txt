@@ -1,0 +1,148 @@
+# The library's public API as Lorefile 0.4.1 shipped it: the baseline every later 0.4.x release is compared with.
+# Copied once from stability/api.txt; never regenerated. A stable line here is never removed or changed in 0.4.x (STABILITY.md, rule 11).
+const FORMAT: u32
+const VERSION: &str
+enum Error [non_exhaustive] Debug
+enum Error::Invalid { diagnostics: Vec<Diagnostic> }
+enum Error::Io { message: String }
+enum Error::NewerFormat { message: String }
+enum Error::NotFound { dir: std::path::PathBuf }
+enum Error::Refused { message: String }
+enum Level Clone, Copy, Debug, Eq, PartialEq, Serialize
+enum Level::Error
+enum Level::Warning
+enum Severity Clone, Copy, Debug, Eq, PartialEq, Serialize
+enum Severity::Block
+enum Severity::Info
+enum Severity::Warn
+enum Verdict Clone, Copy, Debug, Eq, PartialEq, Serialize
+enum Verdict::Fail
+enum Verdict::Pass
+enum Verdict::Unknown
+enum Verdict::Warn
+fn Change::ops(ops: impl IntoIterator<Item = serde_json::Value>) -> Change
+fn Error::code(&self) -> Option<&str>
+fn Inputs::caller(self, name: &str) -> Inputs
+fn Inputs::kind(self, input: &str, entity: &str) -> Inputs
+fn Inputs::metric(self, name: &str, value: impl Into<serde_json::Value>) -> Inputs
+fn Inputs::new() -> Inputs
+fn Inputs::set(self, input: &str, value: impl Into<serde_json::Value>) -> Inputs
+fn Note::from_agent(self, name: &str) -> Note
+fn Note::new(reason: &str) -> Note
+fn Report::diagnostics(&self) -> &[Diagnostic]
+fn Report::errors(&self) -> impl Iterator<Item = &Diagnostic>
+fn Report::ok(&self) -> bool
+fn Report::warnings(&self) -> impl Iterator<Item = &Diagnostic>
+fn Space::check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error>
+fn Space::dir(&self) -> &std::path::Path
+fn Space::include_private(&self) -> Space
+fn Space::includes_private(&self) -> bool
+fn Space::load(dir: impl AsRef<std::path::Path>) -> Result<Space, Error>
+fn Space::plan(&self, change: &Change) -> Result<Plan, Error>
+fn Space::propose(&self, change: &Change, note: &Note) -> Result<Queued, Error>
+fn Space::summary(&self, ask: &SummaryAsk) -> Result<String, Error>
+fn Space::validate(&self) -> Report
+fn Space::where_is(&self, entity: &str) -> Result<WhereIs, Error>
+fn SummaryAsk::area(self, area: &str) -> SummaryAsk
+fn SummaryAsk::max_words(self, words: usize) -> SummaryAsk
+fn SummaryAsk::new() -> SummaryAsk
+fn SummaryAsk::task(self, task: &str) -> SummaryAsk
+impl std::error::Error for Error
+impl std::fmt::Debug for Space
+impl std::fmt::Display for Error
+struct Approval [non_exhaustive] Clone, Debug, Serialize
+struct Approval.by: Vec<String>
+struct Approval.entry: Option<usize>
+struct Approval.of: usize
+struct Approval.when: Option<String>
+struct Caller [non_exhaustive] Clone, Debug, Serialize
+struct Caller.allowed: bool
+struct Caller.known_by: String
+struct Caller.name: String
+struct Change Clone, Debug
+struct Check [non_exhaustive] Clone, Debug, Serialize
+struct Check.action: String
+struct Check.approval: Option<Approval>
+struct Check.caller: Option<Caller>
+struct Check.inputs: Vec<CheckedInput>
+struct Check.notes: Vec<String>
+struct Check.requires_approval_from: String
+struct Check.results: Vec<RuleResult>
+struct Check.side_effects: String
+struct Check.skipped: Vec<SkippedRule>
+struct Check.suggestions: Vec<Suggestion>
+struct Check.summary: String
+struct Check.unverified: Vec<String>
+struct Check.verdict: Verdict
+struct CheckedInput [non_exhaustive] Clone, Debug, Serialize
+struct CheckedInput.checked_as: Vec<String>
+struct CheckedInput.key: String
+struct CheckedInput.name: String
+struct CheckedInput.record: serde_json::Value
+struct CheckedInput.resolved: bool
+struct CheckedInput.type_name: String
+struct CheckedInput.value: Option<serde_json::Value>
+struct Diagnostic [non_exhaustive] Clone, Debug, Serialize
+struct Diagnostic.code: String
+struct Diagnostic.file: String
+struct Diagnostic.level: Level
+struct Diagnostic.message: String
+struct Diagnostic.subject: Option<Subject>
+struct Inputs Clone, Debug, Default
+struct Note Clone, Debug
+struct Plan [non_exhaustive] Clone, Debug, Serialize
+struct Plan.diagnostics: Vec<Diagnostic>
+struct Plan.files: Vec<PlannedFile>
+struct Plan.ok: bool
+struct Plan.summary: String
+struct PlannedFile [non_exhaustive] Clone, Debug, Serialize
+struct PlannedFile.after: String
+struct PlannedFile.before: String
+struct PlannedFile.held_back: bool
+struct PlannedFile.path: String
+struct Queued [non_exhaustive] Clone, Debug, Serialize
+struct Queued.files: Vec<String>
+struct Queued.id: String
+struct Queued.note: String
+struct Queued.path: std::path::PathBuf
+struct Queued.summary: String
+struct Report Clone, Debug, Serialize
+struct RuleResult [non_exhaustive] Clone, Debug, Serialize
+struct RuleResult.applies_to: String
+struct RuleResult.because: String
+struct RuleResult.bound_to: Vec<String>
+struct RuleResult.error: Option<String>
+struct RuleResult.grade: Option<String>
+struct RuleResult.id: String
+struct RuleResult.message: String
+struct RuleResult.name: String
+struct RuleResult.note: Option<String>
+struct RuleResult.passed: bool
+struct RuleResult.private: bool
+struct RuleResult.rationale: String
+struct RuleResult.rule: String
+struct RuleResult.severity: Severity
+struct RuleResult.waived: Option<String>
+struct SkippedRule [non_exhaustive] Clone, Debug, Serialize
+struct SkippedRule.id: String
+struct SkippedRule.name: String
+struct SkippedRule.private: bool
+struct SkippedRule.reason: String
+struct SkippedRule.severity: Severity
+struct Space Clone
+struct Subject [non_exhaustive] Clone, Debug, Serialize
+struct Subject.kind: String
+struct Subject.name: String
+struct Suggestion [non_exhaustive] Clone, Debug, Serialize
+struct Suggestion.input: String
+struct Suggestion.label: String
+struct Suggestion.replace_with: String
+struct SummaryAsk Clone, Debug, Default
+struct WhereIs [non_exhaustive] Clone, Debug, Serialize
+struct WhereIs.connection: Option<String>
+struct WhereIs.detail: serde_json::Value
+struct WhereIs.entity: String
+struct WhereIs.hint: Option<String>
+struct WhereIs.readable_here: Option<bool>
+struct WhereIs.source_kind: Option<String>
+struct WhereIs.table: Option<String>

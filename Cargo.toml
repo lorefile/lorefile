@@ -18,6 +18,7 @@ include = [
     "/examples/**",
     "/packs/**",
     "/build.rs",
+    "/demos/**",
     "/examples.lock",
     "/Cargo.toml",
     "/Cargo.lock",
@@ -31,6 +32,8 @@ include = [
 # versions that compile on it (uuid is pinned in Cargo.lock for the same reason).
 rust-version = "1.87"
 resolver = "3"
+# examples/ holds ontology spaces, never Rust programs: the library's Rust example is in demos/
+autoexamples = false
 
 [lib]
 name = "lorefile"
@@ -39,6 +42,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "lorefile"
 path = "src/main.rs"
+
+[[example]]
+name = "check_refund"
+path = "demos/check_refund.rs"
 
 [dependencies]
 anyhow = "1"
@@ -81,6 +88,10 @@ zip = { version = "7", optional = true, default-features = false, features = ["d
 # The file format's key list (`stability/format-4.txt`), generated from the same structs and serde
 # attributes the loader parses with, in test builds only: the shipped program does not link it.
 schemars = { version = "1.2", features = ["indexmap2"] }
+# The library's public API (`stability/api.txt`), read from src/api.rs by its syntax tree, in test
+# builds only. Both are in Cargo.lock already (serde's and clap's derives use them).
+syn = { version = "2", features = ["full", "visit"] }
+quote = "1"
 
 [features]
 default = ["duckdb", "rdf", "xlsx"]
