@@ -1535,6 +1535,7 @@ impl Ontology {
     pub fn iri_action(&self, name: &str) -> String {
         self.iris.get(&Key::Action(name.to_string()))
     }
+    #[cfg_attr(not(feature = "rdf"), allow(dead_code))] // read by the Turtle export only
     pub fn iri_term(&self, index: usize) -> String {
         self.iris.map.get(&Key::Term(index)).cloned().unwrap_or_else(|| self.iris.derived(&Key::Term(index), &self.term_words()))
     }
@@ -1551,6 +1552,7 @@ impl Ontology {
         self.iris.get(&Key::Domain(name.to_string()))
     }
     /// The IRI of whatever a name refers to (a glossary term's `means`).
+    #[cfg_attr(not(feature = "rdf"), allow(dead_code))] // read by the Turtle export only
     pub fn iri_of_name(&self, name: &str) -> Option<String> {
         if let Some(t) = self.type_(name) {
             return Some(self.iri_type(&t.name));

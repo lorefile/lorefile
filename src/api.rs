@@ -61,7 +61,9 @@ impl Space {
         if !dir.join("ontology.yaml").is_file() && !dir.join("ontology.yml").is_file() {
             return Err(Error::NotFound { dir: dir.to_path_buf() });
         }
-        let loaded = crate::spaces::Loaded::open(dir, true).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        // the data path `lorefile check` takes (a DuckDB opened for the check that needs one), not the
+        // servers' shared one, which says on stderr when DuckDB won't open: the library prints nothing
+        let loaded = crate::spaces::Loaded::open(dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         if let Some(message) = loaded.ont.newer_refusal() {
             return Err(Error::NewerFormat { message });
         }

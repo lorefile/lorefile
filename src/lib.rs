@@ -48,6 +48,8 @@
 //! `stability/api.txt` lists every public item.
 
 #![warn(missing_docs)]
+// built without the program (`cli` off), much of the inside serves only the program
+#![cfg_attr(not(feature = "cli"), allow(dead_code, unused_imports))]
 
 mod api;
 pub use api::*;
@@ -61,6 +63,7 @@ mod decisions;
 #[cfg(feature = "duckdb")]
 mod duck;
 mod edit;
+#[cfg(feature = "cli")]
 mod examples;
 mod format4;
 mod iri;
@@ -76,6 +79,7 @@ mod preview;
 mod private;
 mod retired;
 mod mcp;
+#[cfg(feature = "cli")]
 mod oauth;
 mod ontology;
 mod ossie;
@@ -90,6 +94,7 @@ mod reach;
 mod rules;
 mod run;
 mod schema;
+#[cfg(feature = "cli")]
 mod serve;
 mod sheets;
 mod site;
@@ -100,13 +105,24 @@ mod surface;
 mod task;
 mod trust;
 mod validate;
+#[cfg(feature = "cli")]
 mod cli;
 
-pub(crate) use cli::{load_ontology, print_report, with_layout};
-#[cfg(test)]
+#[cfg(feature = "cli")]
+pub(crate) use cli::{print_report, with_layout};
+#[cfg(all(test, feature = "cli"))]
 pub(crate) use cli::Cli;
 
+/// Read, compile and validate one space folder: what every reader of a space starts from.
+pub(crate) fn load_ontology(dir: &std::path::Path) -> anyhow::Result<(ontology::Ontology, validate::Report)> {
+    let raw = loader::load(dir)?;
+    let ont = ontology::Ontology::from_raw(raw);
+    let report = validate::validate(&ont);
+    Ok((ont, report))
+}
+
 /// The program's `main`, for `src/main.rs` only. Not part of the library's API.
+#[cfg(feature = "cli")]
 #[doc(hidden)]
 pub fn __cli_main() -> anyhow::Result<()> {
     cli::main()
