@@ -212,7 +212,10 @@ Display      the names the web page reads from `extra:` (first: `icon`)
 Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an
              Ossie export. The portable parts follow their own standards.
 Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
-             takes that `stability/mcp.txt` marks experimental
+             takes that `stability/mcp.txt` marks experimental;
+             `Space::learn_run`, `Run`, `Learned`, `LearnedClaim`,
+             `RefusedClaim` (each line of them in `stability/api.txt`
+             ends `[experimental]`)
 
 ## Internal
 

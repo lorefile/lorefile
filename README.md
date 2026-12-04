@@ -2013,6 +2013,17 @@ CUS-0103: Fail: refund_order is blocked by RT-005.
 | `include_private()` | `include_private: true` | the same space, answering with private definitions shown |
 | `is_stale()` | | whether a YAML file of the space, or of a space it uses, changed on disk since it was loaded (names, sizes and times only) |
 | `refresh()` | | the space as its files are now: the same space when nothing changed, else read again; the old one keeps its answers |
+| `learn_run(&Run)` | MCP `learn_run` | experimental; asks first, then queues one proposal with each claim beside its step |
+
+An app that runs its own agent saves what a run taught with `learn_run`, as an agent does over MCP (experimental, like the tool): the first call gives the questions to ask the person, the second, with their answers, queues one proposal.
+
+```rust
+let run = Run::new("weekly post, 4 Dec", "2026-12-04")
+    .step(2, "click new post", "composer opened under the drafts tab")
+    .claim(json!({ "op": "add_site_note", "connection": "social", "note": "New posts start in Drafts.", "evidence_step": 2 }));
+let asked = space.learn_run(&run)?;                        // asked.questions: ask the person
+let learned = space.learn_run(&run.answers("Sam", []))?;   // learned.queued: waiting on the page
+```
 
 A `Space` is a snapshot. An app that keeps one for a long time checks it before it answers:
 

@@ -16,6 +16,8 @@
   }
   ```
 
+- **`Space::learn_run(&Run)`, experimental like the MCP tool (#32).** An app that runs its own agent saves what a run taught without starting an MCP server: `Run::new(name, day).step(..).claim(..)`, then `learn_run`. Without `Run::answers` nothing is saved and `Learned::questions` says what to ask the person (whose run it was, and a yes for a claim that changes what agents may do); with them, one proposal is queued under `.lorefile/proposals/`, each claim beside the step that showed it, for a person to accept on the page. It is the tool's own code (`learn_run` through MCP's tool path), so the answer is MCP's: `Learned::detail` is the tool's JSON, and `Learned`, `LearnedClaim` and `RefusedClaim` read it. It writes one proposal under `.lorefile/` (and marks an earlier waiting version of the same run replaced, as the tool does), and never a YAML file; it accepts nothing. The proposal reads `agent via library`, with `Run::from_agent`'s name. `Run`, `Learned`, `LearnedClaim` and `RefusedClaim` are experimental and say so in `stability/api.txt`, which now marks an experimental struct's or enum's lines too.
+
 ### MCP
 
 - Over stdio, the first tool answer after the space's files changed outside the session carries a note as a second `content` item: "Note: this space's files changed on disk since your last call …", naming no file. The answer itself, the first item, is unchanged; a client that joins every `content` item will see the sentence. Lorefile's own saves give no note. `listChanged` stays `false` for tools and resources: the tool list never depends on a space's files, `resources/list` answers from the files as they are, and HTTP has no stream to send a notification on (#39).
