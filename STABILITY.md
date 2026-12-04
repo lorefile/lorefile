@@ -88,7 +88,11 @@ Three levels:
    a `uses:` line that says so) is left out of what an agent reads and of
    every export unless the caller asks with `include_private`, and a check
    still runs its guardrails: a private guardrail's line keeps its id and
-   result and holds back its name and words.
+   result and holds back its name and words. For a caller that may ask with
+   `include_private` (stdio, the CLI, the agent token), private is what is
+   shown by default, not a lock. A connection that may not (an OAuth
+   connection with "May read private definitions" off) has every change it
+   sends wait for a person on a space that keeps private definitions.
 
 ## Stable
 
