@@ -2578,13 +2578,37 @@ fn evaluate_all(ont: &Ontology, data: &DataLayer, action: &ActionDef, plan: &Che
     results
 }
 
+/// What a guardrail's rule reads: each name it uses bare (`fraud_hold`, `amount`), with no name
+/// before it, and each field it reads off a name (`order.customer_id` is `(Some("order"),
+/// "customer_id")`).
+fn rule_reads(ont: &Ontology, id: &str) -> Vec<(Option<String>, String)> {
+    let Some(c) = ont.constraint(id) else { return Vec::new() };
+    match compile(&c.rule) {
+        Ok(p) => variables_of(&p).into_iter().map(|v| (None, v)).chain(field_reads(&p).into_iter().map(|(h, f)| (Some(h), f))).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Whether a rule reads a field (`is`) of the row bound as `ri`: bare, or off `ri`'s own name, or
+/// off a name no other input has (the entity's own, `self`, a link's end). `customer.customer_id`
+/// is never a read of the row passed as `payment_method`.
+fn reads_from(reads: &[(Option<String>, String)], ri: &ResolvedInput, inputs: &[ResolvedInput], is: impl Fn(&str) -> bool) -> bool {
+    reads.iter().any(|(head, f)| {
+        is(f)
+            && match head {
+                None => true,
+                Some(h) => *h == ri.name || !inputs.iter().any(|o| o.name == *h),
+            }
+    })
+}
+
 /// "data/orders.csv has no column fraud_hold; read as null (EC-900 reads it)": for each input
 /// whose row was read from a file here, the declared fields that file has no column for that a
 /// rule which ran on the row reads. Null on purpose (W133): one area adding a field to another's
 /// entity breaks no rule. But a rule on it passes or fails on null alone, so the answer says so.
 fn missing_column_notes(ont: &Ontology, data: &DataLayer, inputs: &[ResolvedInput], raw: &IndexMap<String, Json>, results: &[RuleResult]) -> Vec<String> {
     // the fields each rule reads, bare (`fraud_hold`) or off a name (`order.fraud_hold`)
-    let mut reads: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut reads: HashMap<&str, Vec<(Option<String>, String)>> = HashMap::new();
     // (file, column) → the note's words and the rules that read it, in the order found
     let mut found: IndexMap<(String, String), (String, Vec<String>)> = IndexMap::new();
     for ri in inputs.iter().filter(|ri| ri.resolved && !matches!(raw.get(&ri.name), Some(Json::Object(_)))) {
@@ -2609,15 +2633,9 @@ fn missing_column_notes(ont: &Ontology, data: &DataLayer, inputs: &[ResolvedInpu
             continue;
         }
         for r in results.iter().filter(|r| r.bound_to.contains(&ri.name)) {
-            let fields = reads.entry(r.id.as_str()).or_insert_with(|| {
-                let Some(c) = ont.constraint(&r.id) else { return Vec::new() };
-                match compile(&c.rule) {
-                    Ok(p) => variables_of(&p).into_iter().chain(field_reads(&p).into_iter().map(|(_, f)| f)).collect(),
-                    Err(_) => Vec::new(),
-                }
-            });
+            let fields = reads.entry(r.id.as_str()).or_insert_with(|| rule_reads(ont, &r.id));
             for (file, m, on) in &gaps {
-                if !fields.contains(&m.field) {
+                if !reads_from(fields, ri, inputs, |f| f == m.field) {
                     continue;
                 }
                 let words = if m.column == m.field { format!("{} has no column {}; read as null", file, m.column) } else { format!("{} has no column {} (for {}.{}); read as null", file, m.column, on, m.field) };
@@ -2635,20 +2653,14 @@ fn missing_column_notes(ont: &Ontology, data: &DataLayer, inputs: &[ResolvedInpu
 /// for each input whose row (passed inline, or an inline `instances:` row) left out a declared
 /// field, the ones a rule that ran on it reads. Null on purpose, as a file's missing column is.
 fn absent_field_notes(ont: &Ontology, inputs: &[ResolvedInput], results: &[RuleResult]) -> Vec<String> {
-    let mut reads: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut reads: HashMap<&str, Vec<(Option<String>, String)>> = HashMap::new();
     let mut out = Vec::new();
     for ri in inputs.iter().filter(|ri| !ri.absent.is_empty()) {
         let mut by_field: IndexMap<String, Vec<String>> = IndexMap::new();
         for r in results.iter().filter(|r| r.bound_to.contains(&ri.name)) {
-            let fields = reads.entry(r.id.as_str()).or_insert_with(|| {
-                let Some(c) = ont.constraint(&r.id) else { return Vec::new() };
-                match compile(&c.rule) {
-                    Ok(p) => variables_of(&p).into_iter().chain(field_reads(&p).into_iter().map(|(_, f)| f)).collect(),
-                    Err(_) => Vec::new(),
-                }
-            });
+            let fields = reads.entry(r.id.as_str()).or_insert_with(|| rule_reads(ont, &r.id));
             for f in &ri.absent {
-                if fields.iter().any(|x| x.eq_ignore_ascii_case(f)) {
+                if reads_from(fields, ri, inputs, |x| x.eq_ignore_ascii_case(f)) {
                     let e = by_field.entry(f.clone()).or_default();
                     if !e.contains(&r.id) {
                         e.push(r.id.clone());

@@ -189,6 +189,8 @@ The customer must be the one who placed the order (RT-005, since 0.4.1): Risk ap
 
 Exit code 2.
 
+RT-005 also stops a customer row passed inline without `customer_id` (`customer='{"fraud_flag":false}'`), an order and a customer that both leave it out, and a customer key with no row (`customer=CUS-9999`): the row must say who the customer is, and the order must say who placed it. 0.4.0 passed the first two and answered unknown for the last. A space copied from this example before 0.4.1 keeps its own files, so it has no RT-005 until its owner adds it from `constraints/orders/returns_and_payments.yaml`.
+
 ### 5. Blocked by the data itself
 
 INV-2007 is a negative, hazardous stock record at a warehouse with no dangerous-goods licence. Nothing can be booked against it until the warehouse recounts.

@@ -77,5 +77,5 @@ id        = "0.4.1-refund-customer"
 since     = "0.4.1"
 direction = "stricter"
 warning   = "the check's answer, which names RT-005 when it fails (found at check time only: a space's own files never change)"
-changelog = "Ecommerce `refund_order` checks that its `customer` is the one who placed the order (RT-005): a check with another customer's row fails."
-pins      = ["ecommerce/refund_order/customer-not-the-orders"]
+changelog = "Ecommerce `refund_order` checks that its `customer` is the one who placed the order, and that the order says who that is (RT-005): a check fails with another customer's row, with an order or customer row that leaves out `customer_id`, and with a customer key that has no row."
+pins      = ["ecommerce/refund_order/customer-not-the-orders", "ecommerce/refund_order/customer-not-said"]
