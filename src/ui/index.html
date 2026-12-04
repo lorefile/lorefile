@@ -4921,6 +4921,7 @@ async function setPrivateRead(id, on){
 }
 // "Acts as" (#42): the caller name a person sets for a connection; its checks carry it, never the app's own name
 let CALLERS = [];
+let TOKENS = null;
 const actsCtl = (c) => `<label class="hint">Acts as <input list="oauth-callers" maxlength="60" autocomplete="off" placeholder="no caller name" value="${esc(c.acts_as || '')}" onchange="setActsAs(${jq(c.id)}, this.value)"></label>${!c.acts_as && CALLERS.length ? '<div class="hint">No caller name: checks of actions limited by may_be_called_by fail for it.</div>' : ''}`;
 async function setActsAs(id, v){
   const r = await post('/api/oauth/connections/' + encodeURIComponent(id) + '/acts_as', { acts_as: v });
@@ -4931,6 +4932,8 @@ async function setActsAs(id, v){
 }
 async function loadOAuth(){
   try { OAUTH = await api('/api/oauth/connections'); } catch (e) { OAUTH = null; }
+  // named agent tokens (#43): listed and revoked here, made in a terminal
+  try { TOKENS = await api('/api/tokens'); } catch (e) { TOKENS = null; }
   // the names the spaces' may_be_called_by lists hold, for the "Acts as" suggestions
   try { const c = OAUTH && OAUTH.on ? await api('/api/oauth/callers') : null; CALLERS = (c && c.callers) || []; } catch (e) { CALLERS = []; }
   return OAUTH;
@@ -4951,7 +4954,24 @@ const usedWords = (at) => {
   return 'used ' + shortDate(at);
 };
 const scopeWords = (scopes) => (scopes || []).includes('lorefile:propose') ? 'read, suggest' : 'read';
-function connectionsCard(){
+// --- named agent tokens (#43): one per tool that sends a bearer token, each with its own level ---
+const levelWords = (l) => l === 'direct' ? 'writes straight in' : l === 'propose' ? 'may suggest' : 'read only';
+function tokensCard(){
+  const list = (TOKENS && TOKENS.tokens) || [];
+  const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b><span>${levelWords(t.level)}</span><span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span><span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
+  const none = '<div class="hint">None. Make one in a terminal: <code>lorefile token add &lt;name&gt; --level read</code></div>';
+  const why = TOKENS && TOKENS.error ? `<div class="hint">${esc(TOKENS.error)}</div>` : '';
+  const off = TOKENS && TOKENS.used === false ? '<div class="hint">Not used: with --no-auth every caller is the owner.</div>' : '';
+  return `<div class="card"><b>Named tokens <span class="hint normal">for tools that send a bearer token</span></b>${why}${off}${list.length ? rows : none}<div class="hint">To change one, revoke it and make it again. The agent token (Agents › Connect) is yours: full rights.</div></div>`;
+}
+async function revokeToken(name){
+  if (!confirm(`Revoke ${name}? The tool that uses it gets a 401 on its next request.`)) return;
+  const r = await post('/api/tokens/' + encodeURIComponent(name) + '/revoke', {});
+  if (r.error) { note(r.error, true); return; }
+  TOKENS = r; note(`Revoked ${name}: the tool that uses it gets a 401 on its next request`); render();
+}
+function connectionsCard(){ return oauthCard() + tokensCard(); }
+function oauthCard(){
   if (!oauthOn()) return `<div class="card"><b>Connections</b><div class="hint">${esc(oauthOffWords())}</div></div>`;
   const list = OAUTH.connections || [];
   const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : 'all spaces'}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${writesCtl(c)}${privateCtl(c)}${actsCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
@@ -5667,7 +5687,7 @@ async function renderAgents(v){
   }
   const tools = `<div class="card"><b>What an agent can ask</b>${TOOLS.map(t => `<div class="kv"><span class="mono kv-k">${esc(t.name)}</span><span class="muted">${esc(t.description.split('.')[0])}.</span></div>`).join('')}<div class="row mt-1"><select id="tool-name" onchange="toolTemplate()">${TOOLS.map(t => `<option>${esc(t.name)}</option>`).join('')}</select><button class="small" onclick="runTool()">Call it from here</button></div><textarea id="tool-args" class="autogrow mono" rows="3" spellcheck="false">{"query": "lead time"}</textarea><pre id="tool-out" class="is-hidden"></pre></div>`;
   const spaceNote = O.single ? '' : `<div class="hint">One server holds every space here. Agents pass <code>space: "${esc(O.space.id)}"</code> in each tool call (the tool list names the spaces); add <code>--space ${esc(O.space.id)}</code> to the command instead for a server that only ever sees this one.</div>`;
-  const connect = `<div class="card"><b>Connect</b><div class="hint">Claude Code, on this machine</div>${cmdRow(`claude mcp add lorefile -- ${stdioCmd()}`, 'claude')}<div class="hint">Claude Desktop (claude_desktop_config.json)</div><code class="block">${esc(JSON.stringify({ mcpServers: { 'lorefile': { command: 'lorefile', args: ['mcp', '--dir', O.root].concat(O.editable ? ['--allow-edit'] : []) } } }, null, 2))}</code><div class="hint">Desktop needs the full path to the binary if it is not on your PATH (<code>which lorefile</code>).</div><div class="hint">Claude Code, to a container or a server (HTTP)</div>${httpRow()}${spaceNote}<div class="hint">${esc(DESKTOP_HTTPS)}</div>${connectorRecipes()}</div>`;
+  const connect = `<div class="card"><b>Connect</b><div class="hint">Claude Code, on this machine</div>${cmdRow(`claude mcp add lorefile -- ${stdioCmd()}`, 'claude')}<div class="hint">Claude Desktop (claude_desktop_config.json)</div><code class="block">${esc(JSON.stringify({ mcpServers: { 'lorefile': { command: 'lorefile', args: ['mcp', '--dir', O.root].concat(O.editable ? ['--allow-edit'] : []) } } }, null, 2))}</code><div class="hint">Desktop needs the full path to the binary if it is not on your PATH (<code>which lorefile</code>).</div><div class="hint">Claude Code, to a container or a server (HTTP)</div>${httpRow()}<div class="hint">For a tool that should only read, or to tell your tools apart: <code>lorefile token add &lt;name&gt; --level read</code>.</div>${spaceNote}<div class="hint">${esc(DESKTOP_HTTPS)}</div>${connectorRecipes()}</div>`;
   const activity = (PR.activity||[]).length ? PR.activity.slice(0, 30).map(a => `<div class="kv"><i class="act-dot ${/agent/.test(a.who) ? 'agent' : 'person'}"></i><span>${esc(a.text)} <span class="muted">· ${esc(whoSaid(a.who) === 'a person' || /agent/.test(a.who) ? a.who : whoSaid(a.who))} · ${esc(localWhen(a.at))}</span></span></div>`).join('') : '<div class="muted">No activity recorded yet.</div>';
   const roNote = ro() ? `<div class="banner">This Lorefile server is read-only (started without --allow-edit), so nobody can accept or set aside here. You can still read each review.</div>` : '';
   v.innerHTML = main(`${pageHead({ eyebrow: '<span class="caps">Use</span>', title: 'Agents', desc: `Claude, ChatGPT and your own agents read this ontology over MCP. The chat happens there; what they learn and propose shows up here.` })}${roNote}${pending.length || items.length || (IU && IU.total) || done.some(p => p.status === 'set_aside') ? nameBar() : ''}<h4>To review</h4><div class="hint strong">Waiting for you</div>${waiting}${inUse}${done.length?`<h4>Recently decided</h4>`+done.map(doneCard).join(''):''}<div class="row top"><div class="grow-input">${connect}</div><div class="grow-input">${tools}</div></div><h4>Activity</h4>${activity}`);

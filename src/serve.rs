@@ -21,6 +21,7 @@ use crate::patch;
 use crate::proposals;
 use crate::review;
 use crate::spaces::{Loaded, Registry, Slot, Space, Writer};
+use crate::tokens;
 use anyhow::Result;
 use serde_json::{json, Value as Json};
 use std::collections::{HashMap, HashSet};
@@ -1932,6 +1933,10 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
     let what = if reg.single { format!("one ontology folder, {}{}", reg.root.display(), examples) } else { format!("{} space{} of yours in {}{}", mine, if mine == 1 { "" } else { "s" }, reg.root.display(), examples) };
     eprintln!("Lorefile {} · {} · edit mode {}", env!("CARGO_PKG_VERSION"), what, if edit.allow { "on" } else { "off" });
     let mcp_url = format!("{}/mcp", base);
+    // named agent tokens (#43): read now, and again whenever the file changes
+    let named = tokens::Tokens::open(&reg.root);
+    let named_count = named.count();
+    let named_words = |n: usize| if n == 1 { "1 named token".to_string() } else { format!("{} named tokens", n) };
     match (&login.token, &login.from) {
         (Some(t), Some(from)) => {
             let (open, note) = match from {
@@ -1954,6 +1959,9 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
             };
             eprintln!("Agents  {}   Authorization: Bearer {}   {}", mcp_url, agent, agent_note);
             eprintln!("        claude mcp add --transport http lorefile {} --header \"Authorization: Bearer {}\"", mcp_url, agent);
+            if named_count > 0 {
+                eprintln!("Tokens  {} (lorefile token list); the agent token above is the owner's, with full rights", named_words(named_count));
+            }
             if t.chars().count() < MIN_AGENT_TOKEN {
                 eprintln!("Warning: the login token is shorter than {} characters, so it is easy to guess; `openssl rand -base64 32` makes a good one (an agent token that short is refused)", MIN_AGENT_TOKEN);
             }
@@ -1969,6 +1977,9 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
             eprintln!("Hosts   answers only to {} (--allow-host <name> adds the name a proxy or Docker uses)", names.join(", "));
             eprintln!("MCP     {}", mcp_url);
             eprintln!("        claude mcp add --transport http lorefile {}", mcp_url);
+            if named_count > 0 {
+                eprintln!("Tokens  {} {} not used: with --no-auth every caller is the owner", named_words(named_count), if named_count == 1 { "is" } else { "are" });
+            }
         }
     }
     eprintln!("        or over stdio on this machine: lorefile mcp --dir {}", reg.root.display());
@@ -2023,7 +2034,7 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
         hosts.extend(allowed_host(host).ok());
     }
     let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &read_sign_out(&reg.root))));
-    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token, agent: login.agent, page_key, hosts, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
+    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token, agent: login.agent, page_key, hosts, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, tokens: named, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     for req in server.incoming_requests() {
         let (reg, ctx) = (Arc::clone(&reg), Arc::clone(&ctx));
@@ -2054,6 +2065,8 @@ struct Ctx {
     oauth: Option<Arc<oauth::Server>>,
     /// Why it is off: a word for the page and the start-up line's words.
     oauth_off: Option<(&'static str, String)>,
+    /// Named agent tokens (#43), from `.lorefile/tokens.json`: they open `/mcp` and nothing else.
+    tokens: tokens::Tokens,
     /// The home page's ghosts of waiting proposals, by space, proposal and the space's files,
     /// so a refresh does not compile them again.
     ghosts: Mutex<HashMap<String, Json>>,
@@ -2088,16 +2101,18 @@ impl Ctx {
     }
 }
 
-/// Who is calling `/mcp`: the owner (the agent token, Claude Code's header), or a
-/// connection that signed in with OAuth.
+/// Who is calling `/mcp`: the owner (the agent token, Claude Code's header), a named agent token
+/// (#43), or a connection that signed in with OAuth.
 enum Caller {
     Owner,
+    Token(tokens::Grant),
     Connection(oauth::Grant),
 }
 
-/// The agent token first, then an OAuth access token issued for exactly this MCP address on the
-/// public address this request came through. The login token is the page's password and is not
-/// taken here (0.3.6): an agent that holds it could sign in to the page and accept.
+/// The agent token first, then a named token, then an OAuth access token issued for exactly this
+/// MCP address on the public address this request came through. The login token is the page's
+/// password and is not taken here (0.3.6): an agent that holds it could sign in to the page and
+/// accept. With `--no-auth` everyone is the owner, so a named token means nothing there.
 fn caller(req: &Request, ctx: &Ctx, public: Option<&str>, space: Option<&str>) -> Option<Caller> {
     if ctx.token.is_none() {
         return Some(Caller::Owner);
@@ -2105,6 +2120,9 @@ fn caller(req: &Request, ctx: &Ctx, public: Option<&str>, space: Option<&str>) -
     let given = bearer(req)?;
     if ctx.agent.as_deref().is_some_and(|a| same_token(&given, a)) {
         return Some(Caller::Owner);
+    }
+    if let Some(g) = ctx.tokens.check(&given) {
+        return Some(Caller::Token(g));
     }
     let (o, origin) = (ctx.oauth.as_ref()?, public?);
     let resource = match space {
@@ -2122,6 +2140,37 @@ fn reply_response(r: oauth::Reply) -> Response<std::io::Cursor<Vec<u8>>> {
         }
     }
     resp
+}
+
+/// Settings › Connections: the named tokens (#43). `GET /api/tokens` lists them, never a hash or a
+/// token; `POST /api/tokens/<name>/revoke` takes one out, from the page only (its cookie and write
+/// header: any bearer is refused). With `--no-auth` they are listed as not used.
+fn tokens_api(req: &Request, ctx: &Ctx, method: &Method, path: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let answer = |ok: bool| {
+        let mut j = ctx.tokens.json();
+        j["used"] = json!(ctx.token.is_some());
+        if ok {
+            j["ok"] = json!(true);
+        }
+        j
+    };
+    match method {
+        Method::Get if path == "/api/tokens" => json_response_private(200, &answer(false)),
+        Method::Post if path.ends_with("/revoke") => {
+            if !write_allowed(req) {
+                return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+            }
+            let name = path.strip_prefix("/api/tokens/").and_then(|r| r.strip_suffix("/revoke")).map(percent_decode).unwrap_or_default();
+            if name.is_empty() || name.contains('/') {
+                return json_response_private(400, &json!({ "error": "say which token: POST /api/tokens/<name>/revoke" }));
+            }
+            match ctx.tokens.revoke(&name) {
+                Ok(()) => json_response_private(200, &answer(true)),
+                Err(e) => json_response_private(400, &json!({ "error": e })),
+            }
+        }
+        _ => json_response(405, &json!({ "error": "method not allowed" })),
+    }
 }
 
 /// Every caller name an action or a function of the user's own spaces lists in `may_be_called_by`
@@ -2344,10 +2393,10 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         if who.is_none() {
             let resp = match (&ctx.oauth, &public) {
                 // on an OAuth address the 401 says where to sign in (RFC 9728)
-                (Some(o), Some(origin)) => json_response(401, &json!({ "error": "sign in: ChatGPT and Claude connect here with OAuth; Claude Code can also send Authorization: Bearer <agent token>, the agent token the server printed when it started" }))
+                (Some(o), Some(origin)) => json_response(401, &json!({ "error": "sign in: ChatGPT and Claude connect here with OAuth; Claude Code can also send Authorization: Bearer <agent token>, the agent token the server printed when it started, or a named token (lorefile token add)" }))
                     .with_header(header("WWW-Authenticate", &o.challenge(origin, &full_path, bearer(&req).is_some())))
                     .with_header(header("Vary", "Host, X-Forwarded-Host, X-Forwarded-Proto, Forwarded")),
-                _ => json_response(401, &json!({ "error": "send Authorization: Bearer <agent token>, the agent token the server printed when it started (saved as agent_token in .lorefile/auth.toml, or in LOREFILE_AGENT_TOKEN)" })).with_header(header("WWW-Authenticate", "Bearer")),
+                _ => json_response(401, &json!({ "error": "send Authorization: Bearer <agent token>, the agent token the server printed when it started (saved as agent_token in .lorefile/auth.toml, or in LOREFILE_AGENT_TOKEN), or a named token (lorefile token add)" })).with_header(header("WWW-Authenticate", "Bearer")),
             };
             let _ = req.respond(resp);
             return;
@@ -2447,6 +2496,13 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
             // the agent token (0.3.6): what a person gives an agent; the login token is never handed out
             json_response_private(200, &json!({ "required": ctx.token.is_some(), "token": ctx.agent, "agent_token": ctx.agent }))
         };
+        let _ = req.respond(resp);
+        return;
+    }
+
+    // Settings › Connections: named agent tokens (#43), listed and revoked; the command line makes them
+    if path == "/api/tokens" || path.starts_with("/api/tokens/") {
+        let resp = tokens_api(&req, ctx, &method, &path);
         let _ = req.respond(resp);
         return;
     }
@@ -3260,7 +3316,8 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Ok(m) => m,
         Err(e) => return json_response(400, &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {}", e) } })),
     };
-    let guest = matches!(who, Caller::Connection(_));
+    // a named token is a connection without the sign-in (#43): a guest, like an OAuth one
+    let guest = matches!(who, Caller::Connection(_) | Caller::Token(_));
     let only = match space {
         None => None,
         Some(id) => {
@@ -3288,11 +3345,18 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
     let (can_propose, via) = match (who, &known) {
         (Caller::Owner, Some(n)) => (true, crate::mcp::named_via(n)),
         (Caller::Owner, None) => (true, crate::mcp::VIA.to_string()),
+        (Caller::Token(g), _) => (g.level != tokens::Level::Read, g.label()),
         (Caller::Connection(g), _) => (g.can_propose(), g.label()),
+    };
+    let read_only = match who {
+        Caller::Token(_) => tokens::READ_ONLY,
+        _ => oauth::read_only_refusal(),
     };
     // a connection set to "wait for me" never writes, whatever --allow-edit says; the owner's own agents keep the flag
     let edit = match who {
         Caller::Connection(g) if !g.direct => EditConfig { allow: false, commit: false, ..ctx.edit },
+        // a named token writes only at `direct`, and only on a server with --allow-edit
+        Caller::Token(g) if g.level != tokens::Level::Direct => EditConfig { allow: false, commit: false, ..ctx.edit },
         _ => ctx.edit,
     };
     // the hub holds the registry only to find a space, never while a tool runs
@@ -3301,14 +3365,17 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
     // as no caller, and its `caller` argument is never taken
     let (connection, unnamed) = match who {
         Caller::Connection(g) => (g.acts_as.clone(), g.acts_as.is_none().then(|| oauth::UNNAMED.to_string())),
+        // a named token's caller is its --as; without one it acts as no caller, like a connection
+        Caller::Token(g) => (g.acts_as.clone(), g.acts_as.is_none().then(|| tokens::UNNAMED.to_string())),
         Caller::Owner => (None, None),
     };
     // who may read private definitions (format 5 spec, M2): the agent token, and a connection a person allowed
     let may_private = match who {
         Caller::Owner => true,
+        Caller::Token(g) => g.private,
         Caller::Connection(g) => g.private,
     };
-    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base, client: known, connection, unnamed, may_private };
+    let mut hub = Hub { reg, edit, only, can_propose, read_only, via, guest, link_base, client: known, connection, unnamed, may_private };
     let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
     match hub.handle_body(&msg) {
         // a new session for an agent that said its name: proposals and history carry it

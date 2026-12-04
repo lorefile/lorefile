@@ -147,7 +147,7 @@ fn random_bytes(bytes: usize) -> Option<Vec<u8>> {
     Some(b)
 }
 
-fn random(bytes: usize) -> Option<String> {
+pub(crate) fn random(bytes: usize) -> Option<String> {
     random_bytes(bytes).map(|b| base64url(&b))
 }
 
@@ -156,7 +156,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// What the file keeps instead of a token: a 256-bit random token needs no slow hash.
-fn hash(token: &str) -> String {
+pub(crate) fn hash(token: &str) -> String {
     format!("sha256:{}", hex(&Sha256::digest(token.as_bytes())))
 }
 
@@ -618,7 +618,7 @@ fn write_store(file: &Path, store: &Store) -> std::io::Result<()> {
     write_private(file, &text)
 }
 
-fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = file.with_extension("tmp");
     let mut opts = std::fs::OpenOptions::new();

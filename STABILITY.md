@@ -97,7 +97,8 @@ Three levels:
    result and holds back its name and words. For a caller that may ask with
    `include_private` (stdio, the CLI, the agent token), private is what is
    shown by default, not a lock. A connection that may not (an OAuth
-   connection with "May read private definitions" off) has every change it
+   connection with "May read private definitions" off, or a named token
+   made without `--private`) has every change it
    sends wait for a person on a space that keeps private definitions.
 11. **The library does less than the program, on purpose.** The `lorefile`
    crate's Rust API (since 0.4.1) never accepts a proposal, never writes a
@@ -154,8 +155,9 @@ MCP tools
                                      said: the agent's own word.
                                      connection: a name a person bound
                                      to the connection (an OAuth
-                                     connection's "Acts as", `lorefile
-                                     mcp --as`), which the agent can't
+                                     connection's "Acts as", a named
+                                     token's `--as`, `lorefile mcp
+                                     --as`), which the agent can't
                                      change.
                        suggestions[] input, replace_with, label
                        unverified[]
@@ -169,8 +171,9 @@ MCP tools
                        propose_patch (and on the experimental neighbors,
                        path, instances, propose_change and learn_run):
                        true shows private definitions, each tagged. stdio,
-                       the CLI (`--include-private`) and the agent token may
-                       pass it; an OAuth connection only once a person
+                       the CLI (`--include-private`), the agent token and a
+                       named token made with `--private` may pass it; an
+                       OAuth connection only once a person
                        allows it in Settings › Connections, and is otherwise
                        answered without them, with a note.
 
@@ -212,7 +215,7 @@ Within stable tools
              later 0.4.x says "[experimental]" first, and is marked so in
              `stability/mcp.txt`, until a release lists it as stable.
 CLI          query, tables, instances, neighbors, path, trust, examples,
-             preview, and the flag `mcp --as`
+             preview, token, and the flag `mcp --as`
 Previews     every preview, and every key it adds
 Display      the names the web page reads from `extra:` (first: `icon`)
 Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an

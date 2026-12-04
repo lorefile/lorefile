@@ -936,9 +936,16 @@ pub fn agent_name(via: &str) -> String {
 }
 
 /// `agent_name`, plus the name an agent on the login token gave when it connected:
-/// `agent via MCP (Claude Code)` → "Claude Code", and the Rust library's `agent via library
-/// (shop-assistant)` → "shop-assistant". For History, where agents are told apart.
+/// `agent via MCP (Claude Code)` → "Claude Code", the Rust library's `agent via library
+/// (shop-assistant)` → "shop-assistant", and a named token's `agent via MCP (token "nightly",
+/// made 5 Dec)` → "nightly" (#43). For History, where agents are told apart.
 pub fn agent_label(via: &str) -> String {
+    // only that exact start: a library caller's name is never read as a token's
+    if let Some(rest) = via.strip_prefix(&format!("{} (token \"", crate::mcp::VIA)) {
+        if let Some(name) = rest.split('"').next().filter(|n| !n.trim().is_empty()) {
+            return name.trim().to_string();
+        }
+    }
     let named = agent_name(via);
     if named != "An agent" {
         return named;
@@ -2071,6 +2078,17 @@ mod tests {
         assert_eq!(label("SKU"), "SKU");
         assert_eq!(agent_name("agent via MCP (connection \"ChatGPT\", approved 27 Nov)"), "ChatGPT");
         assert_eq!(agent_name("agent via MCP"), "An agent");
+    }
+
+    #[test]
+    fn history_names_a_named_token_and_nothing_else_reads_as_one() {
+        assert_eq!(agent_label("agent via MCP (token \"nightly\", made 5 Dec)"), "nightly");
+        assert_eq!(agent_label("agent via MCP (connection \"ChatGPT\", approved 27 Nov)"), "ChatGPT");
+        assert_eq!(agent_label("agent via MCP (Claude Code)"), "Claude Code");
+        // the library's own author line, and a name an agent gave at `initialize`, are never a token's
+        assert_eq!(agent_label("agent via library (token nightly)"), "token nightly");
+        assert_eq!(agent_label("agent via MCP (token nightly)"), "token nightly");
+        assert_eq!(agent_label("agent via MCP (token \"\", made 5 Dec)"), "An agent");
     }
 
     /// A space in a temp folder, loaded; `more` lays texts over it (`None` deletes).

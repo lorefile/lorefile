@@ -136,6 +136,8 @@ mod spaces;
 #[cfg(test)]
 mod surface;
 mod task;
+#[cfg(feature = "cli")]
+mod tokens;
 mod trust;
 mod validate;
 #[cfg(feature = "cli")]

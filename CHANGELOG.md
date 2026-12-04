@@ -2,11 +2,12 @@
 
 ## 0.4.2 (unreleased)
 
-An OAuth connection no longer passes a caller check under a name the app chose for itself (#42). The file format is still 5.
+An OAuth connection no longer passes a caller check under a name the app chose for itself (#42). Tools that connect with a bearer token can each have their own named token, with its own level (#43). The file format is still 5.
 
 ### Upgrading from 0.4.1
 
 - If an action or a function in your space says `may_be_called_by` and an agent reaches it over OAuth (ChatGPT, Claude): open Settings › Connections and set **Acts as** for that connection. Until you do, its checks of those actions fail and say so. Connections made before 0.4.2 start with none.
+- Named tokens: nothing to do. The agent token works as before.
 
 ### Checks whose answer changes
 
@@ -21,8 +22,21 @@ An OAuth connection no longer passes a caller check under a name the app chose f
 - The single agent token, plain `lorefile mcp`, `lorefile check --caller` and the library's `Inputs::caller` still take the caller as said. A proposal's author line still names the app (`agent via MCP (connection "ChatGPT", approved 5 Dec)`).
 - Wording: a check's caller line says "the name a person gave this connection" where it said "the connection's own name"; `validate`'s `caller` argument and the text agents get at `initialize` say how a bound name works.
 
+### Named agent tokens (#43)
+
+- **`lorefile token add <name> [--level read|propose|direct] [--as <caller>] [--private]`** [experimental] makes a token for one tool (Open WebUI, LM Studio, a script) and prints it once (`lft_` and 43 characters). `lorefile token list` shows each one's level, private definitions, who it acts as, when it was made and last used, never a token or a hash; `lorefile token revoke <name>` cuts one off. A server running on the folder sees a token made or revoked from its next request, no restart.
+- **Levels**: `read` (the default) gets no propose tools, and a call to one is refused; `propose` suggests, and what it suggests always waits for a person; `direct` is written when the server runs with `--allow-edit` and the change is clean, marked unverified.
+- **`--as`** is the caller its checks carry, `known_by: "connection"`, as an OAuth connection's "Acts as" is; without it the token acts as no caller (#42). **`--private`** lets it pass `include_private`; without it private definitions are left out, and on a space that keeps some every change it sends waits for a person.
+- A named token is a guest, like an OAuth connection: answers name no folder on the machine. It opens `/mcp` and nothing else: not the page, not `/api/*`, not the page's sign-in.
+- A proposal says which token sent it: `agent via MCP (token "nightly", made 5 Dec)`, in proposals, the activity log, commits and `trust.yaml`; History names it "nightly".
+- **Settings › Connections** lists the named tokens under the OAuth connections, each with Revoke. To change one, revoke it and make it again.
+- Lorefile keeps only each token's SHA-256, in `.lorefile/tokens.json` (mode 0600), and each one's last use in `.lorefile/tokens-used.json`. A `tokens.json` that can't be read turns every named token off, and the server says so once. With `--no-auth` named tokens are not used, and the start-up line says so.
+- The agent token is unchanged: `--agent-token`, `LOREFILE_AGENT_TOKEN` and `auth.toml`, full rights, `caller` as said. `initialize` and `tools/list` over it give the same bytes as before.
+- Wording: the notes about private definitions say how to allow a named token (make it with `--private`); the 401 on `/mcp` names a named token as one more way in.
+
 ### Known issues
 
+- A named token reaches every space the server holds. The page lists and revokes named tokens; it doesn't make or change one.
 - 0.4.1's known issues stand.
 
 ## 0.4.1 (2026-12-04)

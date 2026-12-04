@@ -37,7 +37,7 @@ const LARGE_SPACE: &str = "In a large space `summary` is a map: follow its point
 /// What every agent reads (specs/2026-11-28-history-branches-identity.md, decision 4).
 const READS_MAIN: &str = "You always read `main`, the state people have reviewed: a person's unpublished draft and proposals still waiting (yours too) are not in it until a person publishes or accepts them.";
 /// What agents are told at connect time about format 5's two arguments (format 5 spec, step 14).
-const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`, unless this connection was given one: an action may limit who may ask for it (`may_be_called_by`), and the answer says who approves (`requires_approval_from`, with the entry that applied in `approval`). Some definitions are private to a space: every answer leaves them out unless you pass `include_private: true`, which stdio and the agent token may, and an OAuth connection only once a person allows it; a check's verdict is the same either way.";
+const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`, unless this connection was given one: an action may limit who may ask for it (`may_be_called_by`), and the answer says who approves (`requires_approval_from`, with the entry that applied in `approval`). Some definitions are private to a space: every answer leaves them out unless you pass `include_private: true`, which stdio, the agent token and a named token made with --private may, and an OAuth connection only once a person allows it; a check's verdict is the same either way.";
 const KINDS_RULE: &str = "Entities can be kinds of others (`extends`). Don't create a parent entity until three entities share the same fields; two similar entities are usually one entity, or two that stay separate. Use `extends` when the user asks for it or `match_file` suggests it.";
 /// What agents are told about saving what a run taught (0.3.6, #11).
 const RUN_RECIPE: &str = "After a run of your own (a task you carried out with tools), offer to save what it taught that the ontology lacks, with `learn_run`: each claim beside the step that showed it, queued for a person to accept.";
@@ -443,8 +443,8 @@ pub struct Private<'a> {
 /// The note on an answer to a caller who asked with `include_private` and may not (M2).
 /// Said with every change from a caller whose changes wait for a person because it may not read
 /// the space's private definitions (review of #27, R1).
-pub const PRIVATE_HELD: &str = "This connection may not read private definitions, so on this space, which keeps some, every change it sends waits for a person to accept in the web page. A person can allow it to read them in Settings › Connections (\"May read private definitions\").";
-pub const PRIVATE_REFUSED: &str = "include_private is not allowed on this connection: this is the answer without private definitions. A person can allow it in Settings › Connections (\"May read private definitions\").";
+pub const PRIVATE_HELD: &str = "This connection may not read private definitions, so on this space, which keeps some, every change it sends waits for a person to accept in the web page. A person can allow it: for an OAuth connection in Settings › Connections (\"May read private definitions\"), for a named token by making it with --private.";
+pub const PRIVATE_REFUSED: &str = "include_private is not allowed on this connection: this is the answer without private definitions. A person can allow it: for an OAuth connection in Settings › Connections (\"May read private definitions\"), for a named token by making it with --private.";
 
 /// The `include_private` argument, as each tool that takes it describes it.
 /// The sentence for a file a proposal sends that nests brackets past `plainyaml::MAX_NESTING`
@@ -463,7 +463,7 @@ fn too_deep_in(name: &str, args: &Json) -> Option<String> {
 }
 
 fn include_private_arg() -> Json {
-    json!({ "type": "boolean", "default": false, "description": "Also show definitions the space keeps private (format 5). Allowed on stdio, the CLI and the agent token; an OAuth connection only once a person allows it in Settings › Connections. Without it, private definitions are left out and a check holds back a private rule's name and words, never its result" })
+    json!({ "type": "boolean", "default": false, "description": "Also show definitions the space keeps private (format 5). Allowed on stdio, the CLI, the agent token and a named token made with --private; an OAuth connection only once a person allows it in Settings › Connections. Without it, private definitions are left out and a check holds back a private rule's name and words, never its result" })
 }
 
 /// The tools that take `include_private` (format 5 spec, B5). `query` and `tables` don't: the SQL
@@ -2395,9 +2395,12 @@ pub struct Hub<'r> {
     pub edit: EditConfig,
     /// `--space` (or `/s/<id>/mcp` over HTTP): serve one space only, and hide the `space` argument.
     pub only: Option<String>,
-    /// `false` for an OAuth connection without `lorefile:propose`: the propose tools are left
-    /// out of `tools/list` and refused in `tools/call`.
+    /// `false` for an OAuth connection without `lorefile:propose`, or a named token made with
+    /// `--level read`: the propose tools are left out of `tools/list` and refused in `tools/call`.
     pub can_propose: bool,
+    /// What a caller that may not propose is told when it calls a propose tool: OAuth's sentence,
+    /// or a named token's (#43). Stdio can always propose, so its is never said.
+    pub read_only: &'static str,
     /// The author of what this caller proposes: `VIA`, or a named connection.
     pub via: String,
     /// An OAuth connection (a guest): `spaces` leaves out the folders, and errors name no other space.
@@ -2643,13 +2646,10 @@ impl Hub<'_> {
                 if name == "spaces" {
                     return ok(Server::text(self.spaces_text(), false));
                 }
-                // a read-only connection exists only with the program's OAuth sign-in (`cli`). Without
-                // `cli` this refusal is compiled out, so a `Hub` built there would take a propose tool
-                // from anyone: the library builds no `Hub` (it calls `Server::call_tool`), and one that
-                // ever does must refuse here itself
-                #[cfg(feature = "cli")]
+                // a caller that may only read (a read-only OAuth connection, a `--level read` named
+                // token) is refused every propose tool, in the words its own kind of credential uses
                 if !self.can_propose && PROPOSE_TOOLS.contains(&name) {
-                    return ok(Server::text(crate::oauth::read_only_refusal(), true));
+                    return ok(Server::text(self.read_only, true));
                 }
                 let want = args.get("space").and_then(|v| v.as_str()).map(|s| s.to_string());
                 if let Some(o) = args.as_object_mut() {
@@ -2774,7 +2774,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
         acts_as.as_ref().map(|a| format!(", acting as {}", a)).unwrap_or_default()
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true };
     for line in stdin.lock().lines() {
         let line = match line {
             Ok(l) => l,

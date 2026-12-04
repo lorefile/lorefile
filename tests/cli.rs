@@ -151,3 +151,52 @@ fn mcp_as_with_a_bad_name_exits_2() {
         assert!(!err.contains("ready on stdio"), "no server started: {}", err);
     }
 }
+
+/// #43: `lorefile token add`, `list` and `revoke` on a folder: the printed token is the only copy,
+/// `list` shows no token and no hash, and a name or level written wrong exits 2.
+#[test]
+fn token_add_list_revoke() {
+    let dir = std::env::temp_dir().join(format!("lorefile-cli-token-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| bin().arg("token").args(args).arg("--dir").arg(&dir).output().unwrap();
+    let out = run(&["add", "nightly", "--level", "propose", "--as", "words-bot"]);
+    let shown = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(shown.starts_with("Made the token nightly: may suggest · acts as words-bot · private definitions off\n"), "{}", shown);
+    let token = shown.lines().map(str::trim).find(|l| l.starts_with("lft_")).unwrap().to_string();
+    assert_eq!(token.len(), 47);
+    assert!(shown.contains("Shown once: Lorefile keeps only its hash") && shown.contains("A server already running on this folder takes it from its next request."), "{}", shown);
+    let out = run(&["add", "open-webui"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("open-webui: read only · acts as no caller · private definitions off"));
+    // the list: a table, and JSON, never a token or a hash
+    let table = String::from_utf8_lossy(&run(&["list"]).stdout).to_string();
+    assert!(table.starts_with("Name") && table.contains("nightly") && table.contains("may suggest") && table.contains("words-bot") && table.contains("never"), "{}", table);
+    let listed = String::from_utf8_lossy(&bin().args(["token", "list", "--json", "--dir"]).arg(&dir).output().unwrap().stdout).to_string();
+    let j: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(j["tokens"].as_array().unwrap().len(), 2);
+    for text in [&table, &listed, &std::fs::read_to_string(dir.join(".lorefile/tokens.json")).unwrap()] {
+        assert!(!text.contains(&token) && !text.contains("lft_"), "{}", text);
+    }
+    assert!(!table.contains("sha256") && !listed.contains("sha256"));
+    // twice, and an unknown revoke: exit 1 with the sentence
+    let out = run(&["add", "nightly"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("a token named nightly exists. Revoke it first: lorefile token revoke nightly"));
+    let out = run(&["revoke", "nobody-here"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no token named nobody-here. lorefile token list shows them."));
+    // written wrong: exit 2 before anything runs
+    for args in [vec!["add", "Open"], vec!["add", "x", "--level", "write"], vec!["add", "x", "--as", "nobody"], vec!["add", "-x"]] {
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(2), "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+    let out = run(&["revoke", "nightly"]);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Revoked nightly."));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&bin().args(["token", "list", "--json", "--dir"]).arg(&dir).output().unwrap().stdout).unwrap()["tokens"].as_array().unwrap().len(), 1);
+    // an empty folder: the list says how to make one
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(String::from_utf8_lossy(&run(&["list"]).stdout).contains("No named tokens. Make one: lorefile token add <name> --level read"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

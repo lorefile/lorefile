@@ -106,6 +106,15 @@ lorefile summary                             command
 lorefile summary --max-words                 a value
 lorefile summary --task                      a value
 lorefile tables                              command
+lorefile token                               command
+lorefile token add                           command
+lorefile token add --as                      a value
+lorefile token add --level                   one of: read, propose, direct
+lorefile token add --private                 flag
+lorefile token add <name>                    a value, required
+lorefile token list                          command
+lorefile token revoke                        command
+lorefile token revoke <name>                 a value, required
 lorefile trust                               command
 lorefile trust accept                        command
 lorefile trust accept --all                  flag

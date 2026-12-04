@@ -261,6 +261,11 @@ enum Cmd {
         #[command(subcommand)]
         op: Option<ExamplesCmd>,
     },
+    /// [experimental] Named agent tokens for tools that don't sign in with OAuth: each has its own level.
+    Token {
+        #[command(subcommand)]
+        op: Option<TokenCmd>,
+    },
     /// Write the space for other tools: `--ossie` (Apache Ossie) or `--rdf` (OWL, SKOS and SHACL).
     Export {
         /// Apache Ossie (draft 0.3.0.dev0), the format dbt, Snowflake, Cube and NVIDIA's Auto Ontology read.
@@ -359,6 +364,32 @@ enum ExamplesCmd {
     },
     /// Take an added example out of this folder (the download stays in the cache).
     Remove { id: String },
+}
+
+#[derive(Subcommand)]
+enum TokenCmd {
+    /// Every named token: its level, private definitions, who it acts as, when it was made and
+    /// last used (the default). Never a token or a hash.
+    List,
+    /// Make a token and print it once. Lorefile keeps only its hash.
+    Add {
+        /// The token's name: 1 to 40 of a-z, 0-9, - _ . (`open-webui`).
+        #[arg(value_parser = token_name_arg)]
+        name: String,
+        /// read: it can't suggest. propose: what it suggests waits for a person. direct: written
+        /// when the server runs with --allow-edit, marked unverified.
+        #[arg(long, value_enum, default_value_t = tokens::Level::Read)]
+        level: tokens::Level,
+        /// The caller its checks carry (an action's may_be_called_by). Without it the token acts as no caller.
+        #[arg(long = "as", value_name = "CALLER", value_parser = caller_arg)]
+        acts_as: Option<String>,
+        /// It may pass include_private. Without it, private definitions are left out, and on a
+        /// space that keeps some its changes wait for a person.
+        #[arg(long)]
+        private: bool,
+    },
+    /// Revoke a token: a server running on this folder refuses it from its next request.
+    Revoke { name: String },
 }
 
 #[derive(Subcommand)]
@@ -761,6 +792,14 @@ pub fn main() -> Result<()> {
     }
     if let Cmd::Examples { op } = &cli.cmd {
         return examples_cmd(op.as_ref().unwrap_or(&ExamplesCmd::List), &resolve_dir(cli.dir.clone()), cli.json);
+    }
+    // named agent tokens (#43): the folder's own file, before any space is loaded or example written
+    if let Cmd::Token { op } = &cli.cmd {
+        let dir = resolve_dir(cli.dir.clone());
+        if !dir.exists() {
+            bail!("folder not found: {}", dir.display());
+        }
+        return token_cmd(op.as_ref().unwrap_or(&TokenCmd::List), &dir, cli.json);
     }
     if let Cmd::Import { from_ossie, from_rdf, from_sheets, from_schema, template, connection, kind, area, by, reason, ontology, mapping, into, only, depth, report, keep_grades, no_parents } = &cli.cmd {
         if let Some(what) = template {
@@ -1171,7 +1210,7 @@ pub fn main() -> Result<()> {
         }
         Cmd::Export { ossie: false, rdf: true, format, out } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Examples { .. } | Cmd::Migrate { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -1663,6 +1702,83 @@ fn start_histories(reg: &Registry, edit: EditConfig, no_history: bool) {
 
 /// The flags as one config. A space commits by default when its history is its own;
 /// `--commit-edits` commits everywhere, `--no-commit-edits` nowhere.
+/// `lorefile token add <name>`: a token's name (#43).
+fn token_name_arg(text: &str) -> Result<String, String> {
+    tokens::name_ok(text).map(|()| text.to_string())
+}
+
+/// When a token was made or last used, as `lorefile token list` shows it: "5 Dec", "today 10:02".
+fn token_day(at: Option<&str>, today_too: bool) -> String {
+    let Some(t) = at.and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok()) else { return if today_too { "never".into() } else { "-".into() } };
+    let local = t.with_timezone(&chrono::Local);
+    if today_too && local.date_naive() == chrono::Local::now().date_naive() {
+        return local.format("today %H:%M").to_string();
+    }
+    local.format("%-d %b").to_string()
+}
+
+/// `lorefile token add | list | revoke` (#43, experimental).
+fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
+    match op {
+        TokenCmd::Add { name, level, acts_as, private } => {
+            let token = tokens::add(dir, name, *level, *private, acts_as.as_deref()).map_err(|e| anyhow::anyhow!(e))?;
+            if json_out {
+                print_json(&json!({ "name": name, "token": token, "level": level.word(), "private": private, "acts_as": acts_as }));
+                return Ok(());
+            }
+            let who = acts_as.as_ref().map(|a| format!("acts as {}", a)).unwrap_or_else(|| "acts as no caller".into());
+            println!("Made the token {}: {} · {} · private definitions {}", name, level.words(), who, if *private { "on" } else { "off" });
+            println!();
+            println!("  {}", token);
+            println!();
+            println!("Shown once: Lorefile keeps only its hash, in {}.", dir.join(".lorefile").join("tokens.json").display());
+            println!("Send it to the server's /mcp as  Authorization: Bearer {}…", tokens::PREFIX);
+            println!("A server already running on this folder takes it from its next request.");
+        }
+        TokenCmd::List => {
+            let list = tokens::list(dir).map_err(|e| anyhow::anyhow!(e))?;
+            if json_out {
+                print_json(&json!({ "tokens": list }));
+                return Ok(());
+            }
+            if list.is_empty() {
+                println!("No named tokens. Make one: lorefile token add <name> --level read");
+                return Ok(());
+            }
+            let level_words = |w: &str| match w {
+                "propose" => tokens::Level::Propose.words(),
+                "direct" => tokens::Level::Direct.words(),
+                _ => tokens::Level::Read.words(),
+            };
+            let mut rows = vec![["Name".to_string(), "Level".into(), "Private".into(), "Acts as".into(), "Made".into(), "Last used".into()]];
+            for t in &list {
+                rows.push([
+                    t["name"].as_str().unwrap_or("").to_string(),
+                    level_words(t["level"].as_str().unwrap_or("")).to_string(),
+                    if t["private"].as_bool().unwrap_or(false) { "on" } else { "off" }.to_string(),
+                    t["acts_as"].as_str().unwrap_or("-").to_string(),
+                    token_day(t["created"].as_str(), false),
+                    token_day(t["last_used"].as_str(), true),
+                ]);
+            }
+            let widths: Vec<usize> = (0..6).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
+            for r in &rows {
+                let line: Vec<String> = r.iter().enumerate().map(|(i, c)| format!("{:<w$}", c, w = widths[i])).collect();
+                println!("{}", line.join("  ").trim_end());
+            }
+        }
+        TokenCmd::Revoke { name } => {
+            tokens::revoke(dir, name).map_err(|e| anyhow::anyhow!(e))?;
+            if json_out {
+                print_json(&json!({ "revoked": name }));
+            } else {
+                println!("Revoked {}. A running server refuses it from its next request.", name);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `lorefile mcp --as`: a caller's name, as "Acts as" takes it (#42). Empty is refused here: a
 /// launch that binds no caller leaves the flag out.
 fn caller_arg(text: &str) -> Result<String, String> {
