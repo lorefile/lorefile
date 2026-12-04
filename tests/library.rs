@@ -15,7 +15,7 @@ mod common;
 
 use agent::Agent;
 use common::*;
-use lorefile::{Change, Error, Inputs, Note, Space, SummaryAsk, Verdict};
+use lorefile::{Change, Decider, Error, Inputs, Note, Space, SummaryAsk, Verdict};
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -567,4 +567,146 @@ fn learn_run_on_a_format_4_space_asks_but_does_not_save() {
     let mut now = snapshot(&old);
     now.retain(|p, _| !p.starts_with(".lorefile"));
     assert_eq!(now, before, "nothing written to the format 4 space");
+}
+
+// ---------------- accept and dismiss (#31) ----------------
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// `lorefile serve` that commits each accept, as a space with its own history does.
+fn serve_with_history(dir: &Path, port: u16) -> Server {
+    let child = bin().args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--no-examples", "--allow-edit", "--token", TOKEN, "--agent-token", AGENT]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Server(child)
+}
+
+/// Signed in to the page: the cookie.
+fn sign_in(port: u16) -> String {
+    let (status, head, body) = http(port, "POST", "/api/login", &[("Content-Type", "application/json")], &json!({ "token": TOKEN }).to_string());
+    assert_eq!(status, 200, "{}", body);
+    head.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).unwrap().split_once(':').unwrap().1.trim().split(';').next().unwrap().to_string()
+}
+
+/// The same three proposals in a space: a word (the library), a whole file (MCP `propose_change`)
+/// and what a run taught (the library's `learn_run`).
+fn three_proposals(dir: &Path) {
+    let space = Space::load(dir).unwrap();
+    space.propose(&Change::ops([json!({ "op": "add_term", "term": "issue", "means": "Draft", "description": "What the team calls a draft." })]), &Note::new("The team says issue").from_agent("shop-assistant")).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    let mut agent = Agent::start_with(dir, &["--no-commit-edits"]);
+    let (said, error) = agent.call("propose_change", json!({ "file": "types/subscriber.yaml", "content": "entity: Subscriber\ndescription: Someone the newsletter goes to.\nproperties:\n  subscriber_id: { type: string, key: true, description: The subscriber's id. }\n", "reason": "Lists are made of subscribers." }));
+    assert!(!error, "{}", said);
+    drop(agent);
+    std::thread::sleep(Duration::from_millis(1100));
+    let (_, run) = weekly(Some(("Dana", vec![1])));
+    assert!(space.learn_run(&run.from_agent("shop-assistant")).unwrap().saved);
+}
+
+/// Every YAML file of a space, `trust.yaml` included, by path.
+fn yaml_files(dir: &Path) -> BTreeMap<PathBuf, String> {
+    snapshot(dir).into_iter().filter(|(p, _)| p.extension().is_some_and(|x| x == "yaml") && !p.starts_with(".lorefile") && !p.starts_with(".git")).map(|(p, b)| (p, String::from_utf8(b).unwrap())).collect()
+}
+
+#[test]
+fn the_library_and_the_page_accept_alike() {
+    let (_a, page_dir) = newsletter("alike-page");
+    let (_b, lib_dir) = newsletter("alike-lib");
+    for dir in [&page_dir, &lib_dir] {
+        git(dir, &["init", "-q"]);
+        fs::write(dir.join(".gitignore"), ".lorefile/\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "first"]);
+        three_proposals(dir);
+    }
+    // copy B: the library, as Sam
+    let lib = Space::load(&lib_dir).unwrap();
+    let waiting = lib.proposals().unwrap();
+    assert_eq!(waiting.len(), 3, "{:?}", waiting.iter().map(|w| &w.summary).collect::<Vec<_>>());
+    for w in &waiting {
+        assert!(w.acceptable, "{:?}", w);
+        lib.accept(w, &Decider::person("Sam")).unwrap();
+    }
+    // copy A: the page, as Sam, in the same order
+    let port = 7974;
+    let srv = serve_with_history(&page_dir, port);
+    let cookie = sign_in(port);
+    let mut ids: Vec<(String, String)> = fs::read_dir(page_dir.join(".lorefile/proposals")).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).map(|e| { let j: Json = serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap(); (j["created_at"].as_str().unwrap().to_string(), j["id"].as_str().unwrap().to_string()) }).collect();
+    ids.sort();
+    assert_eq!(ids.len(), 3);
+    for (_, id) in &ids {
+        let (status, _, review) = http(port, "GET", &format!("/api/proposals/{}/review", id), &[("Cookie", &cookie)], "");
+        assert_eq!(status, 200, "{}", review);
+        let rv: Json = serde_json::from_str(&review).unwrap();
+        let (status, _, r) = http(port, "POST", "/api/proposals/accept", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": id, "by": "Sam", "seen": rv["fingerprint"] }).to_string());
+        assert_eq!(status, 200, "{}", r);
+    }
+    drop(srv);
+    // the same files, byte for byte; trust.yaml records who accepted each grade, so it differs only
+    // in "Sam via page" against "Sam via library", as the record and the committer do
+    let (page_files, lib_files) = (yaml_files(&page_dir), yaml_files(&lib_dir));
+    assert_eq!(page_files.keys().collect::<Vec<_>>(), lib_files.keys().collect::<Vec<_>>());
+    for (path, text) in &page_files {
+        if path == Path::new("trust.yaml") {
+            assert!(text.contains("by: \"Sam via page\"") && !text.contains("via library"), "{}", text);
+            assert_eq!(text.replace("Sam via page", "Sam via library"), lib_files[path], "trust.yaml differs in more than who accepted");
+            continue;
+        }
+        assert_eq!(text, &lib_files[path], "{} differs between the page's accept and the library's", path.display());
+    }
+    assert!(page_files.contains_key(Path::new("trust.yaml")));
+    // the same commits: message and author (a run's accept is the person's own, as on the page, so
+    // its author is the person too); the committer is the person, via page or via library
+    let log = |dir: &Path, f: &str| git(dir, &["log", &format!("--format={}", f), "-3"]);
+    assert_eq!(log(&page_dir, "%B%x00%an").replace("Sam via page", "Sam via library"), log(&lib_dir, "%B%x00%an"));
+    assert!(log(&lib_dir, "%an").contains("agent via library (shop-assistant)") && log(&lib_dir, "%an").contains("agent via MCP"), "{}", log(&lib_dir, "%an"));
+    assert_eq!(log(&page_dir, "%cn"), "Sam via page\nSam via page\nSam via page");
+    assert_eq!(log(&lib_dir, "%cn"), "Sam via library\nSam via library\nSam via library");
+    for (_, id) in &ids {
+        let r: Json = serde_json::from_str(&fs::read_to_string(page_dir.join(".lorefile/proposals").join(format!("{}.json", id))).unwrap()).unwrap();
+        assert_eq!(r["accepted_by"], "Sam via page");
+    }
+    for w in &waiting {
+        let r: Json = serde_json::from_str(&fs::read_to_string(lib_dir.join(".lorefile/proposals").join(format!("{}.json", w.id))).unwrap()).unwrap();
+        assert_eq!(r["accepted_by"], "Sam via library");
+    }
+}
+
+#[test]
+fn the_page_shows_and_can_take_back_what_the_library_accepted() {
+    let (_s, dir) = newsletter("take-back");
+    let space = Space::load(&dir).unwrap();
+    space.propose(&Change::ops([json!({ "op": "add_term", "term": "issue", "means": "Draft", "description": "What the team calls a draft." })]), &Note::new("The team says issue")).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    let accepted = space.accept(&w, &Decider::person("Sam")).unwrap();
+    assert_eq!(accepted.commit, None, "no history here");
+    assert!(fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("issue"));
+    let port = 7975;
+    let srv = serve(&dir, port);
+    let cookie = sign_in(port);
+    let (status, _, list) = http(port, "GET", "/api/proposals", &[("Cookie", &cookie)], "");
+    assert_eq!(status, 200, "{}", list);
+    let listed: Json = serde_json::from_str(&list).unwrap();
+    let mine = listed["proposals"].as_array().unwrap().iter().find(|p| p["id"] == w.id.as_str()).unwrap_or_else(|| panic!("{}", list)).clone();
+    assert_eq!((mine["status"].as_str(), mine["accepted_by"].as_str()), (Some("accepted"), Some("Sam via library")), "{}", mine);
+    let (status, _, r) = http(port, "POST", "/api/proposals/take_back", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": w.id, "by": "Sam" }).to_string());
+    assert_eq!(status, 200, "{}", r);
+    drop(srv);
+    assert!(fs::read_to_string(dir.join("glossary.yaml")).map(|g| !g.contains("issue")).unwrap_or(true), "Take it back restored the files");
+}
+
+#[test]
+fn mcp_still_has_no_accept() {
+    let (_s, dir) = newsletter("no-accept-tool");
+    let mut agent = Agent::start(&dir);
+    let tools = agent.rpc("tools/list", json!({}));
+    let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(!names.is_empty());
+    assert!(!names.iter().any(|n| n.contains("accept") || n.contains("dismiss")), "an agent over MCP can't accept: {:?}", names);
 }

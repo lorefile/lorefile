@@ -9,7 +9,7 @@
 mod common;
 
 use common::*;
-use lorefile::{Change, Error, Inputs, Level, Note, Run, Space, SummaryAsk, Verdict};
+use lorefile::{Change, Decider, Error, Inputs, Level, Note, Run, Space, SummaryAsk, Verdict};
 use serde_json::{json, Value as Json};
 use std::fs;
 
@@ -582,5 +582,266 @@ fn without_choose_packs_every_pack_resolves() {
         let space = Space::load(&dir).unwrap_or_else(|e| panic!("pack {}: {}", pack, e));
         let errors: Vec<String> = space.validate().errors().map(|d| format!("{} {}", d.code, d.message)).collect();
         assert!(errors.is_empty(), "pack {}: {:?}", pack, errors);
+    }
+}
+
+// ---------------- accept and dismiss (#31) ----------------
+
+fn git_here() -> bool {
+    std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Acme Shop: an Order and a Customer, and the word `purchase` proposed by an agent.
+fn shop_with_a_proposal(tag: &str) -> (Scratch, std::path::PathBuf) {
+    shop_proposing(tag, json!({ "op": "add_term", "term": "purchase", "means": "Order", "description": "What Support calls an order." }))
+}
+
+/// Acme Shop, with this op proposed by an agent.
+fn shop_proposing(tag: &str, op: Json) -> (Scratch, std::path::PathBuf) {
+    let s = Scratch::new(tag);
+    let dir = s.0.join("shop");
+    fs::create_dir_all(dir.join("types")).unwrap();
+    fs::write(dir.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+    fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+    fs::write(dir.join("types/customer.yaml"), "entity: Customer\ndescription: Who buys.\nproperties:\n  customer_id: { type: string, key: true, description: The customer's id. }\n").unwrap();
+    let space = Space::load(&dir).unwrap();
+    space.propose(&Change::ops([op]), &Note::new("Support says purchase").from_agent("shop-assistant")).unwrap();
+    (s, dir)
+}
+
+fn record(dir: &std::path::Path, id: &str) -> Json {
+    serde_json::from_str(&fs::read_to_string(dir.join(".lorefile/proposals").join(format!("{}.json", id))).unwrap()).unwrap()
+}
+
+/// The space's YAML files and each proposal's status: what a refused decision must leave as it was.
+fn decisions_and_yaml(dir: &std::path::Path) -> (std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>, Vec<(String, String)>) {
+    let mut yaml = snapshot(dir);
+    yaml.retain(|p, _| !p.starts_with(".lorefile") && !p.starts_with(".git"));
+    let mut status: Vec<(String, String)> = fs::read_dir(dir.join(".lorefile/proposals")).map(|d| d.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).map(|e| { let j: Json = serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap(); (text(&j, "id"), text(&j, "status")) }).collect()).unwrap_or_default();
+    status.sort();
+    (yaml, status)
+}
+
+fn text(j: &Json, k: &str) -> String {
+    j[k].as_str().unwrap_or("").to_string()
+}
+
+#[test]
+fn accept_writes_what_was_proposed_and_records_who() {
+    let (_s, dir) = shop_with_a_proposal("accept");
+    let space = Space::load(&dir).unwrap();
+    let waiting = space.proposals().unwrap();
+    assert_eq!(waiting.len(), 1, "{:?}", waiting);
+    let w = &waiting[0];
+    assert!(w.acceptable && w.blocked.is_none(), "{:?}", w);
+    assert_eq!(w.via, "agent via library (shop-assistant)");
+    assert_eq!(w.reason, "Support says purchase");
+    assert_eq!(w.files.len(), 1);
+    assert!(w.files[0].path == "glossary.yaml" && w.files[0].after.contains("purchase") && !w.files[0].held_back, "{:?}", w.files);
+    let accepted = space.accept(w, &Decider::person("Sam")).unwrap();
+    assert_eq!(accepted.by, "Sam via library");
+    assert_eq!(accepted.files, ["glossary.yaml"]);
+    assert!(accepted.summary.starts_with("Accepted: "), "{}", accepted.summary);
+    assert!(fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("purchase"));
+    let r = record(&dir, &w.id);
+    assert_eq!((text(&r, "status"), text(&r, "accepted_by")), ("accepted".to_string(), "Sam via library".to_string()), "{}", r);
+    let activity = fs::read_to_string(dir.join(".lorefile/activity.jsonl")).unwrap();
+    assert!(activity.lines().any(|l| l.contains("Sam accepted") && l.contains("Sam via library")), "{}", activity);
+    assert!(space.is_stale(), "the Space the app holds read the files before the accept");
+    assert!(space.proposals().unwrap().is_empty(), "nothing waits now");
+}
+
+#[test]
+fn accept_commits_once_when_the_space_has_its_own_history() {
+    if !git_here() {
+        return;
+    }
+    let (_s, dir) = shop_with_a_proposal("accept-history");
+    git(&dir, &["init", "-q"]);
+    fs::write(dir.join(".gitignore"), ".lorefile/\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "first"]);
+    let before = git(&dir, &["rev-list", "--count", "HEAD"]);
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    let accepted = space.accept(&w, &Decider::person("Sam")).unwrap();
+    assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]).parse::<u32>().unwrap(), before.parse::<u32>().unwrap() + 1, "exactly one new commit");
+    assert_eq!(accepted.commit.as_deref(), Some(git(&dir, &["rev-parse", "--short", "HEAD"]).as_str()));
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "", "the working tree is clean");
+    assert_eq!(git(&dir, &["log", "-1", "--format=%an|%cn"]), "agent via library (shop-assistant)|Sam via library", "the agent is the author, the person the committer");
+}
+
+#[test]
+fn a_space_inside_another_repository_is_written_and_not_committed() {
+    if !git_here() {
+        return;
+    }
+    let (s, dir) = shop_with_a_proposal("accept-inside");
+    // the app's own repository holds the space's folder: the library never commits into it
+    git(&s.0, &["init", "-q"]);
+    git(&s.0, &["add", "-A"]);
+    git(&s.0, &["commit", "-q", "-m", "the app"]);
+    let before = git(&s.0, &["rev-parse", "HEAD"]);
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    let accepted = space.accept(&w, &Decider::person("Sam")).unwrap();
+    assert_eq!(accepted.commit, None);
+    assert_eq!(git(&s.0, &["rev-parse", "HEAD"]), before, "no new commit");
+    assert!(fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("purchase"), "written");
+    assert!(record(&dir, &w.id)["snapshot"].is_object(), "the record keeps what Take it back needs");
+}
+
+#[test]
+fn accept_refuses_and_writes_nothing() {
+    let (_s, dir) = shop_with_a_proposal("accept-refuse");
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    let before = decisions_and_yaml(&dir);
+    let refused = |r: Result<lorefile::Accepted, Error>| match r {
+        Err(Error::Refused { message }) => message,
+        other => panic!("{:?}", other),
+    };
+    // a name that is not a person's
+    for name in ["Claude", "admin", "the user", "", "my agent", "Sam via page"] {
+        let said = refused(space.accept(&w, &Decider::person(name)));
+        assert!(said.ends_with("Nothing was changed."), "{:?}: {}", name, said);
+        assert_eq!(decisions_and_yaml(&dir), before, "{:?}", name);
+    }
+    // the space changed since the list, in the proposal's own file: list again
+    fs::write(dir.join("glossary.yaml"), "terms:\n  - { term: basket, means: Order, description: What the shop calls an open order. }\n").unwrap();
+    let changed = decisions_and_yaml(&dir);
+    let said = refused(space.accept(&w, &Decider::person("Sam")));
+    assert!(said.contains("Review it again"), "{}", said);
+    assert_eq!(decisions_and_yaml(&dir), changed);
+    fs::remove_file(dir.join("glossary.yaml")).unwrap();
+    // the change would leave an error: Invalid (a link to an entity removed since: E003)
+    let (_t, other) = shop_proposing("accept-invalid", json!({ "op": "add_relationship", "type": "Order", "name": "placed_by", "to": "Customer", "cardinality": "many-to-one", "description": "Who placed it." }));
+    let space2 = Space::load(&other).unwrap();
+    let w2 = space2.proposals().unwrap().remove(0);
+    fs::remove_file(other.join("types/customer.yaml")).unwrap();
+    let left = decisions_and_yaml(&other);
+    match space2.accept(&w2, &Decider::person("Sam")) {
+        Err(Error::Invalid { diagnostics }) => assert!(diagnostics.iter().any(|d| d.level == Level::Error && d.code == "E003"), "{:?}", diagnostics),
+        other => panic!("{:?}", other),
+    }
+    assert_eq!(decisions_and_yaml(&other), left);
+    // already accepted, set aside, or gone
+    space.accept(&w, &Decider::person("Sam")).unwrap();
+    let said = refused(space.accept(&w, &Decider::person("Sam")));
+    assert!(said.contains("accepted"), "{}", said);
+    let (_u, third) = shop_with_a_proposal("accept-aside");
+    let s3 = Space::load(&third).unwrap();
+    let w3 = s3.proposals().unwrap().remove(0);
+    s3.dismiss(&w3, &Decider::person("Sam")).unwrap();
+    assert!(refused(s3.accept(&w3, &Decider::person("Sam"))).contains("set aside"));
+    fs::remove_file(third.join(".lorefile/proposals").join(format!("{}.json", w3.id))).unwrap();
+    assert_eq!(refused(s3.accept(&w3, &Decider::person("Sam"))), format!("There is no proposal {} in this space.", w3.id));
+    // a space in an older format: W157's sentence; in a newer one: NewerFormat
+    let (_v, old) = shop_with_a_proposal("accept-older");
+    let s4 = Space::load(&old).unwrap();
+    let w4 = s4.proposals().unwrap().remove(0);
+    fs::write(old.join("ontology.yaml"), "name: shop\nformat: 4\n").unwrap();
+    let at_four = decisions_and_yaml(&old);
+    let said = refused(s4.accept(&w4, &Decider::person("Sam")));
+    assert!(said.starts_with("This space is format 4.") && said.contains("will not save to it"), "{}", said);
+    assert_eq!(decisions_and_yaml(&old), at_four);
+    fs::write(old.join("ontology.yaml"), "name: shop\nformat: 99\n").unwrap();
+    assert!(matches!(s4.accept(&w4, &Decider::person("Sam")), Err(Error::NewerFormat { .. })));
+}
+
+#[test]
+fn a_person_cannot_accept_what_they_were_not_shown() {
+    let (_s, dir) = Scratch::copy("accept-private", "tests/fixtures/private", "consultant");
+    let space = Space::load(&dir).unwrap();
+    let owner = space.include_private();
+    let touch = Change::ops([json!({ "op": "add_term", "term": "sponsor", "means": "Patron", "description": "Who pays for the quiet work." })]);
+    owner.propose(&touch, &Note::new("Who pays")).unwrap();
+    let listed = space.proposals().unwrap();
+    assert_eq!(listed.len(), 1);
+    let w = &listed[0];
+    assert!(!w.files.is_empty() && w.files.iter().all(|f| f.held_back && f.before.is_empty() && f.after.is_empty()), "{:?}", w.files);
+    assert!(!w.acceptable && w.blocked.as_deref().is_some_and(|b| b.contains("private")), "{:?}", w);
+    let all = serde_json::to_string(w).unwrap();
+    assert!(leaks(&all).is_empty(), "{:?} in {}", leaks(&all), all);
+    let before = decisions_and_yaml(&dir);
+    match space.accept(w, &Decider::person("Sam")) {
+        Err(Error::Refused { message }) => assert!(message.contains("touches a private definition"), "{}", message),
+        other => panic!("{:?}", other),
+    }
+    assert_eq!(decisions_and_yaml(&dir), before, "nothing written");
+    space.dismiss(w, &Decider::person("Sam").reason("not now")).unwrap();
+    // through include_private: shown in full, and accepted
+    owner.propose(&touch, &Note::new("Who pays")).unwrap();
+    let shown = owner.proposals().unwrap().remove(0);
+    assert!(shown.acceptable && shown.files.iter().all(|f| !f.held_back) && shown.files.iter().any(|f| f.after.contains("Patron")), "{:?}", shown);
+    owner.accept(&shown, &Decider::person("Sam")).unwrap();
+    assert!(fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("sponsor"));
+}
+
+#[test]
+fn dismiss_sets_aside_with_a_reason_and_it_can_no_longer_be_accepted() {
+    let (_s, dir) = shop_with_a_proposal("dismiss");
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    space.dismiss(&w, &Decider::person("Sam").app("assistant").reason("we say order")).unwrap();
+    let r = record(&dir, &w.id);
+    assert_eq!((text(&r, "status"), text(&r, "decided_by"), text(&r, "why")), ("set_aside".to_string(), "Sam via library (assistant)".to_string(), "we say order".to_string()), "{}", r);
+    assert!(!dir.join("glossary.yaml").exists(), "no file written");
+    assert!(space.proposals().unwrap().is_empty());
+    assert!(matches!(space.accept(&w, &Decider::person("Sam")), Err(Error::Refused { .. })));
+    assert!(matches!(space.dismiss(&w, &Decider::person("Sam")), Err(Error::Refused { .. })), "decided once");
+}
+
+#[test]
+fn accepting_a_run_signs_each_thing_with_the_person() {
+    let (_s, dir) = newsletter("accept-run");
+    let space = Space::load(&dir).unwrap();
+    space.learn_run(&weekly_run().answers("Dana", [1])).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    assert!(w.acceptable, "{:?}", w);
+    assert_eq!(w.detail["run"]["by"], json!("Dana"), "{}", w.detail);
+    space.accept(&w, &Decider::person("Sam")).unwrap();
+    let mut yaml = String::new();
+    for (p, bytes) in snapshot(&dir) {
+        if p.extension().is_some_and(|x| x == "yaml") && !p.starts_with(".lorefile") {
+            yaml.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    assert!(yaml.contains("Large lists need approval") && yaml.contains("weekly newsletter, 5 Dec#14"), "{}", yaml);
+    assert!(yaml.contains("by: Sam"), "each thing the run taught is signed by the person who accepted it: {}", yaml);
+    assert!(!yaml.contains("Refused: lists over 500"), "no step text in a YAML file");
+}
+
+#[test]
+fn two_accepts_at_once_write_once() {
+    let (_s, dir) = shop_with_a_proposal("accept-twice");
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    let results: Vec<Result<lorefile::Accepted, Error>> = std::thread::scope(|t| {
+        let a = t.spawn(|| space.accept(&w, &Decider::person("Sam")));
+        let b = t.spawn(|| space.accept(&w, &Decider::person("Priya")));
+        vec![a.join().unwrap(), b.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{:?}", results);
+    assert!(results.iter().any(|r| matches!(r, Err(Error::Refused { .. }))), "{:?}", results);
+    assert_eq!(fs::read_to_string(dir.join("glossary.yaml")).unwrap().matches("purchase").count(), 1, "written once");
+}
+
+#[test]
+fn no_secret_in_what_is_listed() {
+    let (_s, dir) = private_with_sources("accept-secret");
+    let space = Space::load(&dir).unwrap();
+    space.propose(&Change::ops([json!({ "op": "set_source_info", "connection": "wh", "owner": "Sam" })]), &Note::new("Sam owns the warehouse")).unwrap();
+    for view in [space.clone(), space.include_private()] {
+        let w = view.proposals().unwrap().remove(0);
+        let all = serde_json::to_string(&w).unwrap();
+        assert!(!all.contains("MADEUP-"), "a W130 value in {}", all);
+        assert!(w.files.iter().any(|f| f.after.contains("(not shown)")), "{:?}", w.files);
     }
 }

@@ -287,3 +287,39 @@ pub fn trust_json(ont: &crate::ontology::Ontology) -> Json {
     let orphans: Vec<Json> = ont.graded.orphans.iter().map(|(k, n, r)| json!({ "kind": k, "name": n, "grade": r.grade.word() })).collect();
     json!({ "file": ont.graded.has_file, "counts": ont.graded.counts(), "by_kind": ont.graded.counts_by_kind(), "items": ont.graded.list_every(), "orphans": orphans })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `decide` reads only the space it is given: the caller reads it under the decision lock, and
+    /// nothing here reads it again (or prints). An accept from a given `Loaded` writes the change and
+    /// leaves the page's own fields, read after its reload, empty in their places.
+    #[test]
+    fn accept_reads_only_the_space_it_is_given_and_prints_nothing() {
+        let src = include_str!("decide.rs");
+        let code = src.split("#[cfg(test)]").next().unwrap();
+        for word in ["Loaded::open", ".reload(", "load_ontology(", "eprintln!", "println!"] {
+            assert!(!code.contains(word), "decide.rs says {}", word);
+        }
+        let d = std::env::temp_dir().join(format!("lorefile-decide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("types")).unwrap();
+        std::fs::write(d.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+        std::fs::write(d.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+        crate::Space::load(&d).unwrap().propose(&crate::Change::ops([json!({ "op": "add_term", "term": "purchase", "means": "Order", "description": "What Support calls an order." })]), &crate::Note::new("Support says purchase")).unwrap();
+        let now = Loaded::open(&d, false).unwrap();
+        let p = proposals::list(&d).remove(0);
+        let edit = EditConfig { allow: true, commit: false, policy: edit::CommitPolicy::Never, git_silent: false, own: false };
+        let done = accept(&now, edit, &d, &p, &AcceptAsk::default(), "Sam via test", "Sam");
+        assert!(done.written && done.status == 200 && done.notes.is_empty(), "{}", done.body);
+        assert_eq!((&done.body["git"], &done.body["stats"], &done.body["trust"], &done.body["by"]), (&Json::Null, &Json::Null, &Json::Null, &json!("Sam via test")));
+        assert!(std::fs::read_to_string(d.join("glossary.yaml")).unwrap().contains("purchase"));
+        assert_eq!(proposals::get(&d, &p.id).unwrap().status, "accepted");
+        // decided once: a second accept is refused in the page's words, and so is set aside
+        let again = accept(&now, edit, &d, &proposals::get(&d, &p.id).unwrap(), &AcceptAsk::default(), "Sam via test", "Sam");
+        assert_eq!((again.status, again.written), (409, false));
+        assert_eq!(set_aside(&now, &proposals::get(&d, &p.id).unwrap(), "Sam via test", "Sam", "").status, 409);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
