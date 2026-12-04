@@ -10,7 +10,7 @@ use crate::ontology::snake;
 use crate::schema::{Manifest, UseSpec};
 use indexmap::IndexMap;
 use serde_yaml::{Mapping, Value as Yaml};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How deep `uses:` may go (a base that uses a base …).
 const MAX_DEPTH: usize = 4;
@@ -113,6 +113,41 @@ pub fn fill(text: &str, values: &IndexMap<String, String>) -> String {
         }
     }
     out.push_str(rest);
+    out
+}
+
+/// The sibling space folders `root` is read with: each `uses: [{space: ..}]` of its manifest, and
+/// of those spaces' manifests, at most MAX_DEPTH deep, each folder once, in the order found.
+/// The same naming rule as `used_files`: no `..`, not absolute, `root.parent().join(name)`, and
+/// the folder holds `ontology.yaml` or `ontology.yml`. A pack is skipped. A manifest that does
+/// not parse gives no folders (the load says why).
+pub fn base_dirs(root: &Path) -> Vec<PathBuf> {
+    fn spaces_used(root: &Path) -> Vec<PathBuf> {
+        let text = std::fs::read_to_string(root.join("ontology.yaml")).or_else(|_| std::fs::read_to_string(root.join("ontology.yml")));
+        let Some(manifest) = text.ok().and_then(|t| serde_yaml::from_str::<Yaml>(&t).ok()) else { return vec![] };
+        let Some(uses) = manifest.get("uses").and_then(|u| u.as_sequence()) else { return vec![] };
+        uses.iter()
+            .filter(|u| u.get("pack").is_none())
+            .filter_map(|u| u.get("space").and_then(|s| s.as_str()).map(str::trim))
+            .filter(|s| !s.is_empty() && !s.contains("..") && !Path::new(s).is_absolute())
+            .filter_map(|s| root.parent().map(|p| p.join(s)))
+            .filter(|d| d.join("ontology.yaml").exists() || d.join("ontology.yml").exists())
+            .collect()
+    }
+    fn walk(root: &Path, depth: usize, out: &mut Vec<PathBuf>, top: &Path) {
+        if depth >= MAX_DEPTH {
+            return;
+        }
+        for d in spaces_used(root) {
+            if d == top || out.contains(&d) {
+                continue;
+            }
+            out.push(d.clone());
+            walk(&d, depth + 1, out, top);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, &mut out, root);
     out
 }
 
