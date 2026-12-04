@@ -148,6 +148,11 @@ enum Cmd {
         /// at start-up with --allow-edit; the History page keeps its Start history button).
         #[arg(long)]
         no_history: bool,
+        /// [experimental] The caller every check from this launch carries (an action's `may_be_called_by`).
+        /// Set it in the client's config file: the agent can't change it, and a `caller` it passes is
+        /// ignored with a note. Without it, `caller` is taken as the agent says it.
+        #[arg(long = "as", value_name = "CALLER", value_parser = caller_arg)]
+        acts_as: Option<String>,
     },
     /// Serve the web UI and JSON API.
     Serve {
@@ -802,10 +807,10 @@ pub fn main() -> Result<()> {
 
     // the long-running servers take the whole registry
     match cli.cmd {
-        Cmd::Mcp { allow_edit, commit_edits, no_commit_edits, no_history } => {
+        Cmd::Mcp { allow_edit, commit_edits, no_commit_edits, no_history, acts_as } => {
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return mcp::run_stdio(reg, edit, cli.space);
+            return mcp::run_stdio(reg, edit, cli.space, acts_as);
         }
         Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, .. } => {
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
@@ -1077,7 +1082,7 @@ pub fn main() -> Result<()> {
             }
             // `--metric managed_starts=7`: a number when it reads as one
             let metric_values = parse_inputs(&metrics)?;
-            let who = approvals::Asker { said: caller, connection: None };
+            let who = approvals::Asker { said: caller, ..Default::default() };
             // a check runs everything, private guardrails too; without --include-private a private
             // rule's line holds back its name and words, never its result (format 5 spec, B4)
             let hold = !cli.include_private && !loaded.private_set().is_empty();
@@ -1658,6 +1663,12 @@ fn start_histories(reg: &Registry, edit: EditConfig, no_history: bool) {
 
 /// The flags as one config. A space commits by default when its history is its own;
 /// `--commit-edits` commits everywhere, `--no-commit-edits` nowhere.
+/// `lorefile mcp --as`: a caller's name, as "Acts as" takes it (#42). Empty is refused here: a
+/// launch that binds no caller leaves the flag out.
+fn caller_arg(text: &str) -> Result<String, String> {
+    approvals::acts_as(text)?.ok_or_else(|| "--as needs a name, like support-agent".to_string())
+}
+
 fn edit_config(allow: bool, commit: bool, no_commit: bool) -> EditConfig {
     let policy = if no_commit {
         edit::CommitPolicy::Never

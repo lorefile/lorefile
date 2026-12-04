@@ -137,3 +137,17 @@ fn validate_groups_a_flood_and_what_follows_from_a_broken_file() {
     assert_eq!(j["diagnostics"].as_array().unwrap().len(), 29, "{}", json);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #42: `lorefile mcp --as` takes a caller's name; a bad one is a command written wrong, refused
+/// before anything runs (exit 2), so no server starts with it.
+#[test]
+fn mcp_as_with_a_bad_name_exits_2() {
+    let sc = root().join("examples/supply-chain");
+    for (bad, said) in [("nobody", "`nobody` means no agent at all"), ("a@b.c", "is an address"), ("", "--as needs a name, like support-agent"), ("  ", "--as needs a name")] {
+        let out = bin().args(["mcp", "--no-examples", "--as", bad, "--dir"]).arg(&sc).stdin(std::process::Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "--as {:?}: {}", bad, err);
+        assert!(err.contains(said), "--as {:?}: {}", bad, err);
+        assert!(!err.contains("ready on stdio"), "no server started: {}", err);
+    }
+}

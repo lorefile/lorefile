@@ -55,6 +55,10 @@ const MAX_REDIRECTS: usize = 10;
 const MAX_NAME: usize = 100;
 const MAX_STATE: usize = 1024;
 /// The approval form sent by someone not signed in on the page (0.3.6).
+/// The words a check ends with for a connection a person approved without "Acts as" (#42): its
+/// `caller` is never taken, and a check of a limited action fails with this.
+pub const UNNAMED: &str = "This connection acts as no caller: a person sets \"Acts as\" for it in Settings › Connections.";
+
 const NOT_SIGNED_IN: &str = "Only a person signed in to Lorefile in this browser can allow this. Open Lorefile in another tab, sign in with the login token, then press Allow here again (or deny it).";
 const MAX_SEEN: usize = 50;
 /// Approval requests waiting at once, and per client: one app's flood cannot push out another's request.
@@ -553,6 +557,12 @@ struct Connection {
     /// `writes`; never a key in the space, and the OAuth endpoints never change it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     private: bool,
+    /// "Acts as" (#42): the caller name a person set for it, on the Allow page or in Settings ›
+    /// Connections. A check reads this and never `name`, which is the app's own claim. `None`
+    /// (also for every connection approved before 0.4.2) acts as no caller. Only a person sets it:
+    /// the OAuth endpoints never change it after approval, a refresh included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    acts_as: Option<String>,
 }
 
 pub const WAIT: &str = "wait";
@@ -656,6 +666,9 @@ pub struct Grant {
     pub direct: bool,
     /// A person switched on "May read private definitions" for it (format 5 spec, M2).
     pub private: bool,
+    /// "Acts as" (#42): the caller every check names. `None`: it acts as no caller. `name` is the
+    /// app's own claim and is never a caller.
+    pub acts_as: Option<String>,
 }
 
 impl Grant {
@@ -701,6 +714,8 @@ struct Code {
     used_by: Option<String>,
     /// `wait` or `direct`, as chosen on the approval page.
     writes: String,
+    /// "Acts as", as typed on the approval page (#42).
+    acts_as: Option<String>,
 }
 
 #[derive(Default)]
@@ -1021,7 +1036,7 @@ impl Server {
         }
         let stale = c.last_used.map(|t| now - t >= USE_SAVE_EVERY).unwrap_or(true);
         c.last_used = Some(now);
-        let grant = Grant { name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private };
+        let grant = Grant { name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone() };
         if stale {
             let _ = self.save(&st);
         }
@@ -1046,6 +1061,7 @@ impl Server {
                     "id": c.id, "name": c.name, "address": issuer, "resource": c.resource, "space": space,
                     "scopes": c.scopes, "approved": stamp(c.approved), "approved_with": c.approved_with,
                     "last_used": c.last_used.map(stamp), "writes": c.writes, "private": c.private,
+                    "acts_as": c.acts_as,
                 })
             })
             .collect();
@@ -1071,6 +1087,15 @@ impl Server {
         let mut st = self.lock();
         let c = st.store.connections.iter_mut().find(|c| c.id == id).ok_or_else(|| format!("no connection {}", id))?;
         c.private = on;
+        self.save(&st)
+    }
+
+    /// Settings › Connections: "Acts as", the caller name its checks carry (#42). Empty is none.
+    pub fn set_acts_as(&self, id: &str, text: &str) -> Result<(), String> {
+        let name = crate::approvals::acts_as(text)?;
+        let mut st = self.lock();
+        let c = st.store.connections.iter_mut().find(|c| c.id == id).ok_or_else(|| format!("no connection {}", id))?;
+        c.acts_as = name;
         self.save(&st)
     }
 
@@ -1297,12 +1322,14 @@ impl Server {
             origin: r.origin.to_string(),
             created: now,
         };
-        let page = self.approval_page(&pending, &id, &client.name, None, now);
+        let page = self.approval_page(&pending, &id, &client.name, None, "", now);
         st.pending.insert(id, pending);
         page
     }
 
-    fn approval_page(&self, p: &Pending, id: &str, client: &str, error: Option<&str>, now: i64) -> Reply {
+    /// The approval page; `error` comes back with its status (401 not signed in, 400 a bad "Acts
+    /// as"), and `acts_as` is what was typed, shown again escaped.
+    fn approval_page(&self, p: &Pending, id: &str, client: &str, error: Option<(u16, &str)>, acts_as: &str, now: i64) -> Reply {
         let what = match &p.space {
             None => "read every space on this server".to_string(),
             Some(s) => format!("read only the space <b>{}</b>", html_escape(s)),
@@ -1320,7 +1347,7 @@ impl Server {
         } else {
             String::new()
         };
-        let err = error.map(|e| format!("<div class=\"err\">{}</div>", html_escape(e))).unwrap_or_default();
+        let err = error.map(|(_, e)| format!("<div class=\"err\">{}</div>", html_escape(e))).unwrap_or_default();
         let html = fill(
             APPROVE_HTML,
             &[
@@ -1333,9 +1360,10 @@ impl Server {
                 ("host", &html_escape(&redirect_host(&p.redirect))),
                 ("age", &(now - p.created).max(0).to_string()),
                 ("request", &html_escape(id)),
+                ("acts_as", &html_escape(acts_as)),
             ],
         );
-        Reply::html(if error.is_some() { 401 } else { 200 }, html)
+        Reply::html(error.map(|(status, _)| status).unwrap_or(200), html)
     }
 
     /// `POST /oauth/authorize`: Allow or Deny, same-origin, with the one-time request ID.
@@ -1371,7 +1399,12 @@ impl Server {
         // only a person signed in on the page approves (0.3.6): `serve` says so from the page's cookie
         // and an Origin that matches; a token typed into the form or sent in a header never does
         let Some(approved_with) = r.approver else {
-            return self.approval_page(&st.pending[&id], &id, &client_name, Some(NOT_SIGNED_IN), now);
+            return self.approval_page(&st.pending[&id], &id, &client_name, Some((401, NOT_SIGNED_IN)), f("acts_as"), now);
+        };
+        // "Acts as" (#42): only the person approving names the caller; a bad name keeps the request
+        let acts_as = match crate::approvals::acts_as(f("acts_as")) {
+            Ok(a) => a,
+            Err(why) => return self.approval_page(&st.pending[&id], &id, &client_name, Some((400, &format!("Acts as: {}", why))), f("acts_as"), now),
         };
         let p = st.pending.remove(&id).expect("checked above");
         let mut scopes = vec![READ.to_string()];
@@ -1387,7 +1420,7 @@ impl Server {
                 st.codes.remove(&oldest);
             }
         }
-        st.codes.insert(hash(&code), Code { client: p.client.clone(), redirect: p.redirect.clone(), redirect_given: p.redirect_given, challenge: p.challenge.clone(), resource: p.resource.clone(), scopes, origin: p.origin.clone(), created: now, approved_with: approved_with.into(), used_by: None, writes: writes.to_string() });
+        st.codes.insert(hash(&code), Code { client: p.client.clone(), redirect: p.redirect.clone(), redirect_given: p.redirect_given, challenge: p.challenge.clone(), resource: p.resource.clone(), scopes, origin: p.origin.clone(), created: now, approved_with: approved_with.into(), used_by: None, writes: writes.to_string(), acts_as });
         let reply = Reply::redirect(back(&p, &mut vec![("code", code)]));
         drop(st);
         self.approved_on(r.origin);
@@ -1491,6 +1524,7 @@ impl Server {
                     last_used: None,
                     writes: code.writes.clone(),
                     private: false,
+                    acts_as: code.acts_as.clone(),
                 };
                 if let Some(c) = st.codes.get_mut(&h) {
                     c.used_by = Some(conn.id.clone());
@@ -1616,13 +1650,18 @@ const APPROVE_HTML: &str = r##"<!doctype html>
 <li><span class="tick">✓</span><span>{{what}}</span></li>
 {{propose}}
 </ul></div>
+<details id="acts"><summary><b>Acts as</b> <span id="acts-now">no caller name</span></summary>
+<input name="acts_as" list="callers" maxlength="60" autocomplete="off" value="{{acts_as}}" placeholder="no caller name">
+<datalist id="callers"></datalist>
+<p>The name its checks carry, for actions limited by <code>may_be_called_by</code>. You choose it; the app can't. Empty: it can't ask for those actions.</p>
+</details>
 <p>After you allow it, you go back to <b>{{host}}</b>.</p>
 <div class="warn"><span id="age" data-age="{{age}}">Asked just now.</span> Only allow it if you pressed Connect yourself just now.</div>
 <div id="signin" class="warn">Only a person signed in to Lorefile in this browser can allow it. <a href="/" target="_blank" rel="noopener">Open Lorefile</a> in another tab and sign in with the login token, then come back here and press Allow.</div>
 <div id="signedin" class="ok" hidden>This browser is signed in to Lorefile.</div>
 <div class="actions"><button type="submit" name="decision" value="allow">Allow</button><button type="submit" name="decision" value="deny" class="ghost">Deny</button></div>
 </form>
-<p>The app's name is its own claim. You can disconnect it at any time in Lorefile's Settings › Connections.</p>
+<p>The app's name is its own claim, and no check trusts it. You can change "Acts as", or disconnect it, at any time in Lorefile's Settings › Connections.</p>
 </main>
 <script>
 (function () {
@@ -1630,10 +1669,26 @@ const APPROVE_HTML: &str = r##"<!doctype html>
   function show() { var s = base + Math.round((Date.now() - t0) / 1000); el.textContent = s < 5 ? 'Asked just now.' : 'Asked ' + (s < 90 ? s + ' seconds' : Math.round(s / 60) + ' minutes') + ' ago.'; }
   show(); setInterval(show, 5000);
 })();
+// "Acts as": the summary says what is typed; a value given back with an error opens it
+(function () {
+  var box = document.querySelector('input[name=acts_as]'), now = document.getElementById('acts-now');
+  function said() { var v = box.value.trim(); now.textContent = v || 'no caller name'; }
+  box.addEventListener('input', said); said();
+  if (box.value.trim()) document.getElementById('acts').open = true;
+})();
 // the popup arrives from another site without the SameSite=Strict cookie; ask from this page, where it is sent
 (async function () { try {
   var r = await fetch('/api/auth', { credentials: 'same-origin' }); var j = await r.json();
-  if (j.signed_in) { document.getElementById('signin').hidden = true; document.getElementById('signedin').hidden = false; }
+  if (j.signed_in) {
+    document.getElementById('signin').hidden = true; document.getElementById('signedin').hidden = false;
+    // the space's caller names, only for a signed-in browser: the page itself carries none
+    var c = await fetch('/api/oauth/callers', { credentials: 'same-origin' });
+    if (c.ok) {
+      var names = ((await c.json()).callers) || [], list = document.getElementById('callers');
+      names.forEach(function (n) { var o = document.createElement('option'); o.value = n; list.appendChild(o); });
+      if (names.length) document.getElementById('acts').open = true;
+    }
+  }
 } catch (e) {} })();
 </script>
 </body></html>

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.2 (unreleased)
+
+An OAuth connection no longer passes a caller check under a name the app chose for itself (#42). The file format is still 5.
+
+### Upgrading from 0.4.1
+
+- If an action or a function in your space says `may_be_called_by` and an agent reaches it over OAuth (ChatGPT, Claude): open Settings › Connections and set **Acts as** for that connection. Until you do, its checks of those actions fail and say so. Connections made before 0.4.2 start with none.
+
+### Checks whose answer changes
+
+- **Over an OAuth connection a check's caller is the name a person set for it (Acts as), never the name the app gave itself: a connection with none fails an action limited by `may_be_called_by`.** 0.4.1 read the name the app gave itself when it registered, so an app that registered as "support-agent" passed `may_be_called_by: [support-agent]`. 0.4.2 reads "Acts as", which only a person sets, on the Allow page or in Settings › Connections. A connection with no "Acts as" (every one made before 0.4.2 among them) acts as no caller: its `caller` argument is ignored with a note, a check of a limited action fails and says where to set the name, and the answer has no `caller`. A check of an action with no limit passes as before. Stricter. Found at check time only: the check's answer says the connection acts as no caller, since who a connection is isn't in a space's files. A pin can't hold a connection, so the new pin `callers/send_report/said-on-the-list` holds the rule's other side (over the CLI a caller on the list, as said, still passes); `tests/approvals.rs` and `tests/oauth_http.rs` hold the connection's cases.
+
+### Who is asking (#42)
+
+- **The Allow page** has a field, **Acts as**: the caller name the connection's checks carry, for actions limited by `may_be_called_by`. It starts empty and the app can't fill it. Once the browser is signed in, it suggests the names your spaces' `may_be_called_by` lists hold; before sign-in the page carries no name from a space. It takes a caller's name as `may_be_called_by` does (at most 60 letters, digits, spaces and `. - ' _ & /`, never an address, never `nobody`).
+- **Settings › Connections** shows each connection's "Acts as" and changes it. Only the page's own sign-in does: an agent token, an OAuth access token and a refresh never change it.
+- **`lorefile mcp --as support-agent`** [experimental] binds the caller for one stdio launch, set in the client's config file. The agent's own `caller` is then ignored, with the note a connection gives (`caller "x" ignored: this connection is support-agent`). Without `--as`, stdio takes `caller` as said, as before.
+- **`known_by: connection`** now means a name a person bound to the connection, which the agent can't change: an OAuth connection's "Acts as" or `lorefile mcp --as`. `said` is the agent's own word. The list keeps its two words.
+- The single agent token, plain `lorefile mcp`, `lorefile check --caller` and the library's `Inputs::caller` still take the caller as said. A proposal's author line still names the app (`agent via MCP (connection "ChatGPT", approved 5 Dec)`).
+- Wording: a check's caller line says "the name a person gave this connection" where it said "the connection's own name"; `validate`'s `caller` argument and the text agents get at `initialize` say how a bound name works.
+
+### Known issues
+
+- 0.4.1's known issues stand.
+
 ## 0.4.1 (2026-12-04)
 
 Lorefile is now a Rust library as well as a program (#8): `lorefile = { version = "0.4", default-features = false }` in a `Cargo.toml` loads a space and asks it the same questions the CLI and MCP answer (`Space::load`, `check`, `summary`, `where_is`, `validate`), and queues a change for a person to accept (`plan`, `propose`), in the app's own process. The library never accepts a proposal, never writes a space's YAML, never runs an action and never reads a credential, and it shows private definitions only when asked (`include_private()`). The one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. STABILITY.md's new rule 11 says what it promises; `stability/api.txt` lists every public item. The file format is still 5: nothing here adds a key, a word, a kind of file or a rule function.

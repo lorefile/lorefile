@@ -4,8 +4,8 @@
 //!
 //! Pure logic: nothing here reads a file, a row or a connection. The check hands in a closure that
 //! works out one `when` against the action's inputs, and the names it knows (the action's
-//! `may_be_called_by`, the functions its `does:` can pick, the `caller` argument, the connection's
-//! own name). `validate` hands in a closure that says which names a rule reads. What comes back is
+//! `may_be_called_by`, the functions its `does:` can pick, the `caller` argument, a name a person
+//! bound to the connection). `validate` hands in a closure that says which names a rule reads. What comes back is
 //! the answer's fields (`requires_approval_from`, `approval`, `caller`) and the lines of E040, W159
 //! and W160, in words.
 
@@ -15,7 +15,10 @@ use serde::Serialize;
 /// The most entries an `approvals:` list may hold (E040).
 pub const MAX_ENTRIES: usize = 20;
 
-/// The words `caller.known_by` takes in a check's answer. The list is closed for 0.4.x.
+/// The words `caller.known_by` takes in a check's answer. The list is closed for 0.4.x. From 0.4.2,
+/// `said` is the agent's own word (the `caller` argument), and `connection` is a name a person bound
+/// to the connection, which the agent can't change: an OAuth connection's "Acts as", a named
+/// token's `--as`, or `lorefile mcp --as`.
 #[cfg_attr(not(test), allow(dead_code))] // the closed list STABILITY.md names; held to the enum by a test
 pub const KNOWN_BY: [&str; 2] = ["said", "connection"];
 
@@ -201,9 +204,9 @@ impl Pick {
 // The caller check (spec A5, A6, amendment M1)
 // ---------------------------------------------------------------------------------------------
 
-/// How the check knows who is asking (spec A6, amendment M1): `said` is the `caller` argument,
-/// taken as said (stdio, the CLI, the agent token); `connection` is an OAuth connection's own name,
-/// the client name a person approved on the sign-in page.
+/// How the check knows who is asking (spec A6, amendment M1, #42): `said` is the `caller` argument,
+/// taken as said (stdio, the CLI, the agent token); `connection` is a name a person bound to the
+/// connection, which the agent can't change (an OAuth connection's "Acts as", `lorefile mcp --as`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KnownBy {
@@ -231,12 +234,12 @@ pub struct CallerAnswer {
 }
 
 impl CallerAnswer {
-    /// The check's caller line: "support-agent may call this action (as said)", "ChatGPT may not
-    /// call this action (the connection's own name)".
+    /// The check's caller line: "support-agent may call this action (as said)", "support-agent may
+    /// not call this action (the name a person gave this connection)".
     pub fn words(&self) -> String {
         let how = match self.known_by {
             KnownBy::Said => "as said",
-            KnownBy::Connection => "the connection's own name",
+            KnownBy::Connection => "the name a person gave this connection",
         };
         format!("{} {} this action ({})", self.name, if self.allowed { "may call" } else { "may not call" }, how)
     }
@@ -274,8 +277,9 @@ pub struct CallerCheck {
     pub caller: Option<CallerAnswer>,
     /// Why it fails or is unknown, in the spec's words.
     pub reason: Option<String>,
-    /// A `caller` argument the connection's own name overrode: `caller "support-agent" ignored: this
-    /// connection is ChatGPT`.
+    /// A `caller` argument the connection's bound name overrode: `caller "billing-agent" ignored:
+    /// this connection is support-agent`; or one a connection with no name may not give: `caller
+    /// "support-agent" ignored. This connection acts as no caller: …`.
     pub note: Option<String>,
     /// No agent may do it (`may_be_called_by: [nobody]` on the action, or on a function its `does:`
     /// picks): a person does it by hand. The word agents know for it is "never".
@@ -287,6 +291,21 @@ pub struct CallerCheck {
 pub fn same_name(a: &str, b: &str) -> bool {
     let key = |s: &str| s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect::<String>();
     key(a) == key(b)
+}
+
+/// "Acts as", as a person types it (#42): trimmed; empty is none; `nobody` and anything
+/// `caller_name_ok` refuses is an error in one sentence. The name needn't be on any list yet: a
+/// person may bind first and write the action later.
+pub fn acts_as(text: &str) -> Result<Option<String>, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    if is_nobody(t) {
+        return Err("`nobody` means no agent at all. Leave \"Acts as\" empty for a connection that acts as no caller.".into());
+    }
+    caller_name_ok(t)?;
+    Ok(Some(t.to_string()))
 }
 
 /// A caller's name, as `set_callers` takes it (spec A5: it follows the rule for an owner's name, and
@@ -322,14 +341,16 @@ fn listed(list: &[String]) -> String {
 /// - `functions` are the functions the action's `does:` can pick whose list format 5 honours (the
 ///   caller must be in every list given, the action's and each function's). A format 4 space on
 ///   disk passes none: a function's list changes a verdict only once the space is format 5 (E4).
-/// - `said` is the `caller` argument; `connection` is the connection's own name (an OAuth
-///   connection's approved client name). A connection's name wins over a different `caller`
-///   argument, with a note. Empty text counts as not given.
+/// - `said` is the `caller` argument; `connection` is a name a person bound to the connection (an
+///   OAuth connection's "Acts as", `lorefile mcp --as`). A bound name wins over a different
+///   `caller` argument, with a note. Empty text counts as not given.
+/// - `unnamed` is set for a connection a person approved without a name (#42): its `caller` is never
+///   taken, with a note, and the words end the fail's reason and the note.
 /// - `[nobody]` fails whoever asks. No list anywhere: any caller, echoed. A limited action with no
-///   caller is unknown. A caller not in a list fails.
-pub fn check_caller(action: &ActionDef, functions: &[&FunctionDef], said: Option<&str>, connection: Option<&str>) -> CallerCheck {
+///   caller is unknown, or fails for a connection with no name. A caller not in a list fails.
+pub fn check_caller(action: &ActionDef, functions: &[&FunctionDef], said: Option<&str>, connection: Option<&str>, unnamed: Option<&str>) -> CallerCheck {
     let given = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let (said, connection) = (given(said), given(connection));
+    let (said, connection, unnamed) = (given(said), given(connection), given(unnamed));
     let mut note = None;
     let who: Option<(String, KnownBy)> = match (connection, said) {
         (Some(c), s) => {
@@ -338,7 +359,14 @@ pub fn check_caller(action: &ActionDef, functions: &[&FunctionDef], said: Option
             }
             Some((c, KnownBy::Connection))
         }
-        (None, Some(s)) => Some((s, KnownBy::Said)),
+        (None, Some(s)) => match &unnamed {
+            // a connection a person gave no name is never taken at its word
+            Some(u) => {
+                note = Some(format!("caller \"{}\" ignored. {}", s, u));
+                None
+            }
+            None => Some((s, KnownBy::Said)),
+        },
         (None, None) => None,
     };
     let answer = |allowed: bool| who.as_ref().map(|(name, known_by)| CallerAnswer { name: name.clone(), known_by: *known_by, allowed });
@@ -367,6 +395,10 @@ pub fn check_caller(action: &ActionDef, functions: &[&FunctionDef], said: Option
                 parts.push(format!("{}, which it does, to {}", f.name, listed(&f.may_be_called_by)));
             }
         }
+        // nothing the agent can pass helps a connection with no name: it fails, and says who can fix it
+        if let Some(u) = &unnamed {
+            return done(Verdict::Fail, false, Some(format!("{}. {}", parts.join(", and "), u)), false);
+        }
         return done(Verdict::Unknown, false, Some(format!("{}. Say who is asking: pass `caller`.", parts.join(", and "))), false);
     };
     if !action.may_be_called_by.is_empty() && !action.may_be_called_by.iter().any(|n| same_name(n, name)) {
@@ -382,13 +414,16 @@ pub fn check_caller(action: &ActionDef, functions: &[&FunctionDef], said: Option
 // What a check adds (build step 8)
 // ---------------------------------------------------------------------------------------------
 
-/// Who is asking, as a check is told (spec A5, A6, amendment M1): the `caller` argument (stdio, the
-/// CLI's `--caller`, the agent token: taken as said), and the connection's own name (an OAuth
-/// connection: the client name a person approved on the sign-in page).
+/// Who is asking, as a check is told (spec A5, A6, amendment M1, #42): the `caller` argument (stdio,
+/// the CLI's `--caller`, the agent token: taken as said), and a name a person bound to the
+/// connection (an OAuth connection's "Acts as", `lorefile mcp --as`), which the agent can't change.
 #[derive(Debug, Clone, Default)]
 pub struct Asker {
     pub said: Option<String>,
     pub connection: Option<String>,
+    /// Set for a connection a person approved without a caller name: `said` is not taken for it.
+    /// The words say what it is and where a person names it; they end the fail's reason and the note.
+    pub unnamed: Option<String>,
 }
 
 /// What a check adds for who approves and who may ask: the entry that applies, and the caller
@@ -474,7 +509,7 @@ where
         }
     }
     let picked = if format_5_on_disk { picked_functions(functions, action, &mut eval) } else { Vec::new() };
-    let caller = check_caller(action, &picked, who.said.as_deref(), who.connection.as_deref());
+    let caller = check_caller(action, &picked, who.said.as_deref(), who.connection.as_deref(), who.unnamed.as_deref());
     let optional = action.inputs.iter().filter(|(_, w)| crate::schema::InputSpec::parse(w).optional).map(|(n, _)| n.clone()).collect();
     Gate { pick, caller, optional }
 }
@@ -1039,31 +1074,31 @@ mod tests {
     #[test]
     fn no_list_anywhere_lets_any_caller_and_echoes_it() {
         let a = refund("");
-        let c = check_caller(&a, &[], Some("marketing-agent"), None);
+        let c = check_caller(&a, &[], Some("marketing-agent"), None, None);
         assert_eq!((c.verdict, c.reason, c.note, c.never), (Verdict::Pass, None, None, false));
         assert_eq!(serde_json::to_value(c.caller.unwrap()).unwrap(), json!({"name": "marketing-agent", "known_by": "said", "allowed": true}));
-        let c = check_caller(&a, &[], None, None);
+        let c = check_caller(&a, &[], None, None, None);
         assert_eq!((c.verdict, c.caller), (Verdict::Pass, None));
         // a function with no list limits nothing
         let f = function("issue_refund", &[]);
-        assert_eq!(check_caller(&a, &[&f], None, None).verdict, Verdict::Pass);
+        assert_eq!(check_caller(&a, &[&f], None, None, None).verdict, Verdict::Pass);
     }
 
     #[test]
     fn a_limited_action_passes_the_right_caller_fails_the_wrong_one_and_is_unknown_with_none() {
         let a = refund("may_be_called_by: [support-agent]\n");
-        let c = check_caller(&a, &[], Some("support-agent"), None);
+        let c = check_caller(&a, &[], Some("support-agent"), None, None);
         assert_eq!((c.verdict, c.reason.as_deref()), (Verdict::Pass, None));
         assert_eq!(c.caller.as_ref().unwrap().words(), "support-agent may call this action (as said)");
 
-        let c = check_caller(&a, &[], Some("marketing-agent"), None);
+        let c = check_caller(&a, &[], Some("marketing-agent"), None, None);
         assert_eq!(c.verdict, Verdict::Fail);
         assert_eq!(c.reason.as_deref(), Some("marketing-agent is not in may_be_called_by [support-agent]"));
         assert_eq!(serde_json::to_value(c.caller.unwrap()).unwrap(), json!({"name": "marketing-agent", "known_by": "said", "allowed": false}));
 
         // no caller, and an empty one, alike
         for none in [None, Some("  ")] {
-            let c = check_caller(&a, &[], none, None);
+            let c = check_caller(&a, &[], none, None, None);
             assert_eq!(c.verdict, Verdict::Unknown);
             assert_eq!(c.reason.as_deref(), Some("refund_order is limited to [support-agent]. Say who is asking: pass `caller`."));
             assert_eq!(c.caller, None);
@@ -1074,7 +1109,7 @@ mod tests {
     fn nobody_means_no_agent_may_do_it() {
         let a = refund("may_be_called_by: [nobody]\n");
         for said in [Some("support-agent"), None] {
-            let c = check_caller(&a, &[], said, None);
+            let c = check_caller(&a, &[], said, None, None);
             assert_eq!((c.verdict, c.never), (Verdict::Fail, true));
             assert_eq!(c.reason.as_deref(), Some("refund_order is never done by an agent: its may_be_called_by is [nobody]. A person does it by hand."));
             assert_eq!(word(c.never, &pick(&shop(), given(json!({"amount": 30})))), Some(Word::Never));
@@ -1083,7 +1118,7 @@ mod tests {
         assert!(!never(&["support-agent".to_string()]));
         // a function no agent may call makes the action "never" too
         let f = function("issue_refund", &["nobody"]);
-        let c = check_caller(&refund(""), &[&f], Some("support-agent"), None);
+        let c = check_caller(&refund(""), &[&f], Some("support-agent"), None, None);
         assert_eq!((c.verdict, c.never), (Verdict::Fail, true));
         assert_eq!(c.reason.as_deref(), Some("refund_order does issue_refund, which no agent may call: its may_be_called_by is [nobody]. A person does it by hand."));
     }
@@ -1092,43 +1127,132 @@ mod tests {
     fn a_caller_in_the_actions_list_and_not_the_functions_fails() {
         let a = refund("may_be_called_by: [support-agent, billing-agent]\n");
         let f = function("issue_refund", &["billing-agent"]);
-        let c = check_caller(&a, &[&f], Some("support-agent"), None);
+        let c = check_caller(&a, &[&f], Some("support-agent"), None, None);
         assert_eq!(c.verdict, Verdict::Fail);
         assert_eq!(c.reason.as_deref(), Some("support-agent is not in may_be_called_by [billing-agent] on issue_refund, the function refund_order does"));
-        assert_eq!(check_caller(&a, &[&f], Some("billing-agent"), None).verdict, Verdict::Pass);
+        assert_eq!(check_caller(&a, &[&f], Some("billing-agent"), None, None).verdict, Verdict::Pass);
         // in the function's and not the action's
-        let c = check_caller(&refund("may_be_called_by: [support-agent]\n"), &[&f], Some("billing-agent"), None);
+        let c = check_caller(&refund("may_be_called_by: [support-agent]\n"), &[&f], Some("billing-agent"), None, None);
         assert_eq!(c.reason.as_deref(), Some("billing-agent is not in may_be_called_by [support-agent]"));
         // a format 4 space on disk passes no function: the action's list alone counts
-        assert_eq!(check_caller(&a, &[], Some("support-agent"), None).verdict, Verdict::Pass);
+        assert_eq!(check_caller(&a, &[], Some("support-agent"), None, None).verdict, Verdict::Pass);
     }
 
     #[test]
     fn a_functions_list_limits_the_action_with_no_caller() {
         let f = function("issue_refund", &["billing-agent"]);
-        let c = check_caller(&refund(""), &[&f], None, None);
+        let c = check_caller(&refund(""), &[&f], None, None, None);
         assert_eq!(c.verdict, Verdict::Unknown);
         assert_eq!(c.reason.as_deref(), Some("refund_order does issue_refund, which is limited to [billing-agent]. Say who is asking: pass `caller`."));
-        let c = check_caller(&refund("may_be_called_by: [support-agent]\n"), &[&f], None, None);
+        let c = check_caller(&refund("may_be_called_by: [support-agent]\n"), &[&f], None, None, None);
         assert_eq!(c.reason.as_deref(), Some("refund_order is limited to [support-agent], and issue_refund, which it does, to [billing-agent]. Say who is asking: pass `caller`."));
     }
 
     #[test]
     fn a_connections_name_wins_over_the_caller_argument_with_a_note() {
         let a = refund("may_be_called_by: [support-agent]\n");
-        let c = check_caller(&a, &[], Some("support-agent"), Some("ChatGPT"));
+        let c = check_caller(&a, &[], Some("support-agent"), Some("ChatGPT"), None);
         assert_eq!(c.verdict, Verdict::Fail);
         assert_eq!(serde_json::to_value(c.caller.as_ref().unwrap()).unwrap(), json!({"name": "ChatGPT", "known_by": "connection", "allowed": false}));
         assert_eq!(c.note.as_deref(), Some("caller \"support-agent\" ignored: this connection is ChatGPT"));
         assert_eq!(c.reason.as_deref(), Some("ChatGPT is not in may_be_called_by [support-agent]"));
-        assert_eq!(c.caller.unwrap().words(), "ChatGPT may not call this action (the connection's own name)");
+        assert_eq!(c.caller.unwrap().words(), "ChatGPT may not call this action (the name a person gave this connection)");
         // a list that names the connection lets it in; the same name in other capitals is no note
         let a = refund("may_be_called_by: [chatgpt]\n");
-        let c = check_caller(&a, &[], Some("Chat GPT"), Some("ChatGPT"));
+        let c = check_caller(&a, &[], Some("Chat GPT"), Some("ChatGPT"), None);
         assert_eq!((c.verdict, c.note), (Verdict::Pass, None));
         // the connection's name alone is enough
-        let c = check_caller(&a, &[], None, Some("ChatGPT"));
+        let c = check_caller(&a, &[], None, Some("ChatGPT"), None);
         assert_eq!((c.verdict, c.caller.unwrap().known_by.word()), (Verdict::Pass, "connection"));
+    }
+
+    /// What `oauth::UNNAMED` says; held here so this module needs nothing from `cli`.
+    const UNNAMED: &str = "This connection acts as no caller: a person sets \"Acts as\" for it in Settings › Connections.";
+
+    #[test]
+    fn a_connection_with_no_name_fails_a_limited_action_and_is_never_taken_at_its_word() {
+        let a = refund("may_be_called_by: [support-agent]\n");
+        let c = check_caller(&a, &[], Some("support-agent"), None, Some(UNNAMED));
+        assert_eq!((c.verdict, c.never), (Verdict::Fail, false));
+        assert_eq!(c.caller, None, "nobody Lorefile can name is asking");
+        assert_eq!(c.reason.as_deref(), Some("refund_order is limited to [support-agent]. This connection acts as no caller: a person sets \"Acts as\" for it in Settings › Connections."));
+        assert_eq!(c.note.as_deref(), Some("caller \"support-agent\" ignored. This connection acts as no caller: a person sets \"Acts as\" for it in Settings › Connections."));
+        // with no `caller` at all: the same fail, and no note
+        let c = check_caller(&a, &[], None, None, Some(UNNAMED));
+        assert_eq!((c.verdict, c.caller, c.note), (Verdict::Fail, None, None));
+        assert!(c.reason.unwrap().ends_with(UNNAMED));
+        // a name a person bound wins: `unnamed` only matters when there is none
+        let c = check_caller(&a, &[], Some("billing-agent"), Some("support-agent"), Some(UNNAMED));
+        assert_eq!((c.verdict, c.note.as_deref()), (Verdict::Pass, Some("caller \"billing-agent\" ignored: this connection is support-agent")));
+        assert_eq!(c.caller.unwrap().words(), "support-agent may call this action (the name a person gave this connection)");
+    }
+
+    #[test]
+    fn a_connection_with_no_name_passes_an_action_with_no_limit_and_answers_no_caller() {
+        let a = refund("");
+        let c = check_caller(&a, &[], Some("support-agent"), None, Some(UNNAMED));
+        assert_eq!((c.verdict, c.caller, c.reason, c.never), (Verdict::Pass, None, None, false));
+        assert_eq!(c.note.as_deref(), Some("caller \"support-agent\" ignored. This connection acts as no caller: a person sets \"Acts as\" for it in Settings › Connections."));
+        let c = check_caller(&a, &[], None, None, Some(UNNAMED));
+        assert_eq!((c.verdict, c.caller, c.note), (Verdict::Pass, None, None));
+        // a function with no list limits nothing
+        let f = function("issue_refund", &[]);
+        assert_eq!(check_caller(&a, &[&f], Some("x"), None, Some(UNNAMED)).verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn nobody_still_fails_first_for_a_connection_with_no_name() {
+        let c = check_caller(&refund("may_be_called_by: [nobody]\n"), &[], Some("support-agent"), None, Some(UNNAMED));
+        assert_eq!((c.verdict, c.never), (Verdict::Fail, true));
+        assert_eq!(c.reason.as_deref(), Some("refund_order is never done by an agent: its may_be_called_by is [nobody]. A person does it by hand."));
+        let f = function("issue_refund", &["nobody"]);
+        let c = check_caller(&refund(""), &[&f], None, None, Some(UNNAMED));
+        assert_eq!((c.verdict, c.never), (Verdict::Fail, true));
+    }
+
+    #[test]
+    fn a_limited_function_fails_a_connection_with_no_name_too() {
+        let f = function("issue_refund", &["billing-agent"]);
+        let c = check_caller(&refund(""), &[&f], Some("billing-agent"), None, Some(UNNAMED));
+        assert_eq!((c.verdict, c.caller, c.never), (Verdict::Fail, None, false));
+        assert_eq!(c.reason.as_deref(), Some("refund_order does issue_refund, which is limited to [billing-agent]. This connection acts as no caller: a person sets \"Acts as\" for it in Settings › Connections."));
+        // through the gate, as a check builds it
+        let fs = functions(&[function("issue_refund", &["billing-agent"])]);
+        let a = refund("does: issue_refund\n");
+        let who = Asker { said: Some("billing-agent".into()), unnamed: Some(UNNAMED.into()), ..Default::default() };
+        let g = gate(&fs, &a, &who, true, given(json!({"amount": 30})));
+        assert!(g.fails().unwrap().ends_with(UNNAMED));
+        assert!(g.unknowns("refund_order").is_empty(), "a fail, not an unknown: nothing the agent passes helps");
+    }
+
+    #[test]
+    fn without_unnamed_every_answer_is_0_4_1s() {
+        // a limited action with no caller stays unknown and asks for `caller`
+        let a = refund("may_be_called_by: [support-agent]\n");
+        let c = check_caller(&a, &[], None, None, None);
+        assert_eq!(c.verdict, Verdict::Unknown);
+        assert_eq!(c.reason.as_deref(), Some("refund_order is limited to [support-agent]. Say who is asking: pass `caller`."));
+        // the caller is taken as said
+        let c = check_caller(&a, &[], Some("support-agent"), None, None);
+        assert_eq!((c.verdict, c.caller.unwrap().known_by), (Verdict::Pass, KnownBy::Said));
+        // an empty `unnamed` is none
+        let c = check_caller(&a, &[], Some("support-agent"), None, Some("  "));
+        assert_eq!((c.verdict, c.note), (Verdict::Pass, None));
+    }
+
+    #[test]
+    fn acts_as_takes_a_callers_name_and_refuses_nobody_an_address_and_61_characters() {
+        assert_eq!(acts_as("  support-agent "), Ok(Some("support-agent".to_string())));
+        assert_eq!(acts_as("Support Agent"), Ok(Some("Support Agent".to_string())));
+        assert_eq!(acts_as(""), Ok(None));
+        assert_eq!(acts_as("   "), Ok(None));
+        assert_eq!(acts_as(&"a".repeat(60)).map(|n| n.map(|n| n.len())), Ok(Some(60)));
+        for nobody in ["nobody", " NoBody "] {
+            assert_eq!(acts_as(nobody), Err("`nobody` means no agent at all. Leave \"Acts as\" empty for a connection that acts as no caller.".to_string()));
+        }
+        assert!(acts_as("maya@shop.example").unwrap_err().contains("is an address"));
+        assert_eq!(acts_as(&"a".repeat(61)), Err("a caller's name is at most 60 characters".to_string()));
+        assert!(acts_as("\"><script>").unwrap_err().contains("letters, digits, spaces"));
     }
 
     #[test]
@@ -1137,9 +1261,9 @@ mod tests {
         assert!(same_name(" SUPPORT-agent ", "support-agent"));
         assert!(!same_name("support agent", "support-agent"), "a hyphen is not a space");
         let a = refund("may_be_called_by: [Support Agent]\n");
-        assert_eq!(check_caller(&a, &[], Some("supportagent"), None).verdict, Verdict::Pass);
+        assert_eq!(check_caller(&a, &[], Some("supportagent"), None, None).verdict, Verdict::Pass);
         let f = function("issue_refund", &["Support Agent"]);
-        assert_eq!(check_caller(&refund(""), &[&f], Some("support  AGENT"), None).verdict, Verdict::Pass);
+        assert_eq!(check_caller(&refund(""), &[&f], Some("support  AGENT"), None, None).verdict, Verdict::Pass);
     }
 
     #[test]
@@ -1330,7 +1454,7 @@ mod tests {
     fn the_gate_honours_a_functions_list_only_when_told_the_space_is_format_5() {
         let fs = functions(&[function("issue_refund", &["billing-agent"])]);
         let a = refund("does: issue_refund\napprovals:\n  - when: amount <= 500\n    by: Store manager\n  - by: Owner\n");
-        let who = Asker { said: Some("support-agent".into()), connection: None };
+        let who = Asker { said: Some("support-agent".into()), ..Default::default() };
         let g = gate(&fs, &a, &who, true, given(json!({"amount": 300})));
         assert_eq!((g.pick.requires_approval_from(), g.caller.verdict), ("Store manager".to_string(), Verdict::Fail));
         assert!(g.fails().unwrap().contains("support-agent is not in may_be_called_by [billing-agent] on issue_refund"));
@@ -1444,6 +1568,6 @@ mod tests {
         let c = CallerAnswer { name: "support-agent".into(), known_by: KnownBy::Said, allowed: true };
         assert_eq!(c.words(), "support-agent may call this action (as said)");
         let c = CallerAnswer { name: "ChatGPT".into(), known_by: KnownBy::Connection, allowed: false };
-        assert_eq!(c.words(), "ChatGPT may not call this action (the connection's own name)");
+        assert_eq!(c.words(), "ChatGPT may not call this action (the name a person gave this connection)");
     }
 }

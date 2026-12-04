@@ -151,6 +151,12 @@ MCP tools
                        approval      by[], entry, of, when
                        caller        name, known_by, allowed
                                      known_by one of: said, connection
+                                     said: the agent's own word.
+                                     connection: a name a person bound
+                                     to the connection (an OAuth
+                                     connection's "Acts as", `lorefile
+                                     mcp --as`), which the agent can't
+                                     change.
                        suggestions[] input, replace_with, label
                        unverified[]
                        notes[]
@@ -206,7 +212,7 @@ Within stable tools
              later 0.4.x says "[experimental]" first, and is marked so in
              `stability/mcp.txt`, until a release lists it as stable.
 CLI          query, tables, instances, neighbors, path, trust, examples,
-             preview
+             preview, and the flag `mcp --as`
 Previews     every preview, and every key it adds
 Display      the names the web page reads from `extra:` (first: `icon`)
 Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an

@@ -2124,8 +2124,37 @@ fn reply_response(r: oauth::Reply) -> Response<std::io::Cursor<Vec<u8>>> {
     resp
 }
 
-/// Settings › Connections: list, and Disconnect (one, or `all`).
-fn oauth_api(req: &Request, ctx: &Ctx, method: &Method, path: &str, body: &Json) -> Response<std::io::Cursor<Vec<u8>>> {
+/// Every caller name an action or a function of the user's own spaces lists in `may_be_called_by`
+/// (#42), for the "Acts as" suggestions: without `nobody`, one of each (`approvals::same_name`),
+/// sorted, at most 50. Shipped examples are left out, and a space that doesn't load is skipped.
+/// The registry's lock is held only to look the spaces up.
+fn caller_names(reg: &Mutex<Registry>) -> Vec<String> {
+    let slots: Vec<Arc<Slot>> = {
+        let mut r = lock(reg);
+        let ids: Vec<String> = r.user_spaces().iter().map(|s| s.id.clone()).collect();
+        ids.iter().filter_map(|id| r.slot(id).ok()).collect()
+    };
+    let mut all: Vec<String> = Vec::new();
+    for slot in slots {
+        let Ok((l, _)) = slot.read() else { continue };
+        let lists = l.ont.actions.values().map(|a| &a.may_be_called_by).chain(l.ont.functions.values().map(|f| &f.may_be_called_by));
+        all.extend(lists.flatten().map(|n| n.trim()).filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(crate::schema::NOBODY)).map(str::to_string));
+    }
+    // sorted first, so which spelling of one name is kept doesn't hang on the order files load in
+    all.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    let mut out: Vec<String> = Vec::new();
+    for name in all {
+        if !out.iter().any(|o| crate::approvals::same_name(o, &name)) {
+            out.push(name);
+        }
+    }
+    out.truncate(50);
+    out
+}
+
+/// Settings › Connections: list, Disconnect (one, or `all`), and each connection's settings; and
+/// the caller names "Acts as" suggests (#42).
+fn oauth_api(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path: &str, body: &Json) -> Response<std::io::Cursor<Vec<u8>>> {
     let list = path == "/api/oauth/connections";
     let Some(o) = &ctx.oauth else {
         let (reason, why) = ctx.oauth_off.clone().unwrap_or(("off", "off".into()));
@@ -2137,6 +2166,29 @@ fn oauth_api(req: &Request, ctx: &Ctx, method: &Method, path: &str, body: &Json)
     };
     match method {
         Method::Get if list => json_response(200, &o.connections_json()),
+        // behind the page's sign-in, like every /api/* route: an OAuth access token never opens it
+        Method::Get if path == "/api/oauth/callers" => json_response_private(200, &json!({ "callers": caller_names(reg) })),
+        // "Acts as" (#42): only a person on the page names a connection's caller
+        Method::Post if path.ends_with("/acts_as") && path.starts_with("/api/oauth/connections/") => {
+            if !write_allowed(req) {
+                return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+            }
+            let id = path.strip_prefix("/api/oauth/connections/").and_then(|r| r.strip_suffix("/acts_as")).map(percent_decode).unwrap_or_default();
+            if id.is_empty() || id.contains('/') {
+                return json_response_private(400, &json!({ "error": "say which connection: POST /api/oauth/connections/<id>/acts_as" }));
+            }
+            let Some(text) = body.get("acts_as").and_then(|v| if v.is_null() { Some("") } else { v.as_str() }) else {
+                return json_response_private(400, &json!({ "error": "send {\"acts_as\": \"support-agent\"}, or \"\" for no caller name" }));
+            };
+            match o.set_acts_as(&id, text) {
+                Ok(()) => {
+                    let mut j = o.connections_json();
+                    j["ok"] = json!(true);
+                    json_response_private(200, &j)
+                }
+                Err(e) => json_response_private(400, &json!({ "error": e })),
+            }
+        }
         Method::Post if path.ends_with("/writes") && !list => {
             if !write_allowed(req) {
                 return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
@@ -2399,9 +2451,9 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         return;
     }
 
-    // Settings › Connections: the agents that signed in with OAuth
-    if path == "/api/oauth/connections" || path.starts_with("/api/oauth/connections/") {
-        let resp = oauth_api(&req, ctx, &method, &path, &body);
+    // Settings › Connections: the agents that signed in with OAuth, and the names "Acts as" suggests
+    if path == "/api/oauth/connections" || path.starts_with("/api/oauth/connections/") || path == "/api/oauth/callers" {
+        let resp = oauth_api(&req, reg, ctx, &method, &path, &body);
         let _ = req.respond(resp);
         return;
     }
@@ -3244,17 +3296,19 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         _ => ctx.edit,
     };
     // the hub holds the registry only to find a space, never while a tool runs
-    // an OAuth connection's approved name is the caller every check names (format 5, M1)
-    let connection = match who {
-        Caller::Connection(g) => Some(g.name.clone()),
-        Caller::Owner => None,
+    // an OAuth connection's caller is the name a person set for it ("Acts as", #42), never the
+    // name the app gave itself (`g.name`, which only labels what it proposes); with none it acts
+    // as no caller, and its `caller` argument is never taken
+    let (connection, unnamed) = match who {
+        Caller::Connection(g) => (g.acts_as.clone(), g.acts_as.is_none().then(|| oauth::UNNAMED.to_string())),
+        Caller::Owner => (None, None),
     };
     // who may read private definitions (format 5 spec, M2): the agent token, and a connection a person allowed
     let may_private = match who {
         Caller::Owner => true,
         Caller::Connection(g) => g.private,
     };
-    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base, client: known, connection, may_private };
+    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base, client: known, connection, unnamed, may_private };
     let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
     match hub.handle_body(&msg) {
         // a new session for an agent that said its name: proposals and history carry it

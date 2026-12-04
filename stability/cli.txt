@@ -53,6 +53,7 @@ lorefile instances --limit                   a value
 lorefile instances <name>                    a value, required
 lorefile mcp                                 command
 lorefile mcp --allow-edit                    flag
+lorefile mcp --as                            a value
 lorefile mcp --commit-edits                  flag
 lorefile mcp --no-commit-edits               flag
 lorefile mcp --no-history                    flag

@@ -561,7 +561,8 @@ pub struct Approval {
 pub struct Caller {
     /// The caller's name.
     pub name: String,
-    /// How the name is known: `said` (taken as said) or `connection`.
+    /// How the name is known: `said` (the agent's own word, taken as said) or `connection` (a name a
+    /// person bound to the connection, which the agent can't change).
     pub known_by: String,
     /// Whether this caller may call the action (`may_be_called_by`).
     pub allowed: bool,

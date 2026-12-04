@@ -39,3 +39,17 @@ checks:
     unknown: []
     skipped: []
     waived: []
+  # 0.4.2 changes who an OAuth connection is (0.4.2-connection-caller). A pin can't hold a
+  # connection, so this one holds the rule's other side: over the CLI a caller on the list, as
+  # said, still passes.
+  - pin: callers/send_report/said-on-the-list
+    action: send_report
+    inputs:
+      - 'report={"report_id":"R-1","status":"final"}'
+      - '--caller=reporting-agent'
+    verdict: pass
+    ran: [RP-001]
+    failed: []
+    unknown: []
+    skipped: []
+    waived: []

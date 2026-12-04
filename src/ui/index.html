@@ -4919,7 +4919,22 @@ async function setPrivateRead(id, on){
   if (r.error) { toast({ error: r.error }); } else { OAUTH = r; toast({ written: true, summary: on ? 'It may read private definitions when it asks.' : 'It reads no private definition now.' }); }
   render();
 }
-async function loadOAuth(){ try { OAUTH = await api('/api/oauth/connections'); } catch (e) { OAUTH = null; } return OAUTH; }
+// "Acts as" (#42): the caller name a person sets for a connection; its checks carry it, never the app's own name
+let CALLERS = [];
+const actsCtl = (c) => `<label class="hint">Acts as <input list="oauth-callers" maxlength="60" autocomplete="off" placeholder="no caller name" value="${esc(c.acts_as || '')}" onchange="setActsAs(${jq(c.id)}, this.value)"></label>${!c.acts_as && CALLERS.length ? '<div class="hint">No caller name: checks of actions limited by may_be_called_by fail for it.</div>' : ''}`;
+async function setActsAs(id, v){
+  const r = await post('/api/oauth/connections/' + encodeURIComponent(id) + '/acts_as', { acts_as: v });
+  if (r.error) { note(r.error, true); render(); return; }
+  OAUTH = r;
+  const c = (r.connections || []).find(x => x.id === id);
+  note(c && c.acts_as ? `It now asks as ${c.acts_as}.` : 'It now acts as no caller.'); render();
+}
+async function loadOAuth(){
+  try { OAUTH = await api('/api/oauth/connections'); } catch (e) { OAUTH = null; }
+  // the names the spaces' may_be_called_by lists hold, for the "Acts as" suggestions
+  try { const c = OAUTH && OAUTH.on ? await api('/api/oauth/callers') : null; CALLERS = (c && c.callers) || []; } catch (e) { CALLERS = []; }
+  return OAUTH;
+}
 const oauthOn = () => !!(OAUTH && OAUTH.on);
 // the connector URL is this page's own address when it was opened over HTTPS (a tunnel or proxy), or the pinned one
 const connectorBase = () => (OAUTH && OAUTH.pinned) || (location.protocol === 'https:' ? location.origin : null);
@@ -4939,10 +4954,11 @@ const scopeWords = (scopes) => (scopes || []).includes('lorefile:propose') ? 're
 function connectionsCard(){
   if (!oauthOn()) return `<div class="card"><b>Connections</b><div class="hint">${esc(oauthOffWords())}</div></div>`;
   const list = OAUTH.connections || [];
-  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : 'all spaces'}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${writesCtl(c)}${privateCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
+  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : 'all spaces'}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${writesCtl(c)}${privateCtl(c)}${actsCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
   const none = '<div class="hint">None yet. When ChatGPT or Claude connects and someone presses Allow, it shows up here.</div>';
   const all = list.length ? `<div class="row center"><button class="small danger" onclick="disconnect('all')">Disconnect all</button><span class="hint">Changing the login token also disconnects every one.</span></div>` : '<div class="hint">Changing the login token disconnects every connection.</div>';
-  return `<div class="card"><b>Connections <span class="hint normal">agents that signed in with OAuth</span></b>${list.length ? rows : none}${all}</div>`;
+  const callers = `<datalist id="oauth-callers">${CALLERS.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
+  return `<div class="card"><b>Connections <span class="hint normal">agents that signed in with OAuth</span></b>${list.length ? rows : none}${all}${callers}</div>`;
 }
 // what happens to a connection's suggestions on a server with --allow-edit: wait for a person, or go in straight away (unverified)
 const writesCtl = (c) => !(c.scopes || []).includes('lorefile:propose') ? '' : (OAUTH.edit_allowed ? `<label class="hint">its suggestions <select onchange="setWrites(${jq(c.id)}, this.value)"><option value="wait" ${c.writes !== 'direct' ? 'selected' : ''}>wait for me to accept</option><option value="direct" ${c.writes === 'direct' ? 'selected' : ''}>go in straight away, unverified</option></select></label>` : `<span class="hint">its suggestions wait for a person (this server is read-only)</span>`);
@@ -5437,7 +5453,7 @@ function verdictHtml(R){
   h += (R.skipped || []).map(x => `<div class="res"><span class="res-i">${icon('minus', 'sm')}</span><span><span class="mono muted">${esc(x.id)}</span> ${esc(x.name)} <span class="muted">skipped: ${esc(x.reason)}${x.decided ? ' (' + esc(x.decided) + ')' : ''}</span></span></div>`).join('');
   if (R.suggestions && R.suggestions.length) h += `<h4>Would pass instead</h4>` + R.suggestions.map(s => `<div><span class="mono">${esc(s.input)}</span> → ${esc(s.label)}</div>`).join('');
   // who asked, and how that is known (format 5, M1)
-  if (R.caller) h += `<div class="hint">${esc(R.caller.name)} ${R.caller.allowed ? 'may' : 'may not'} call this action (${R.caller.known_by === 'connection' ? "the connection's own name" : 'as said'})</div>`;
+  if (R.caller) h += `<div class="hint">${esc(R.caller.name)} ${R.caller.allowed ? 'may' : 'may not'} call this action (${R.caller.known_by === 'connection' ? 'the name a person gave this connection' : 'as said'})</div>`;
   h += (R.notes || []).map(n => `<div class="hint">${esc(n)}</div>`).join('');
   return h;
 }

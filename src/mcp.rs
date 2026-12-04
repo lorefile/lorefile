@@ -37,7 +37,7 @@ const LARGE_SPACE: &str = "In a large space `summary` is a map: follow its point
 /// What every agent reads (specs/2026-11-28-history-branches-identity.md, decision 4).
 const READS_MAIN: &str = "You always read `main`, the state people have reviewed: a person's unpublished draft and proposals still waiting (yours too) are not in it until a person publishes or accepts them.";
 /// What agents are told at connect time about format 5's two arguments (format 5 spec, step 14).
-const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`: an action may limit who may ask for it (`may_be_called_by`), and the answer says who approves (`requires_approval_from`, with the entry that applied in `approval`). Some definitions are private to a space: every answer leaves them out unless you pass `include_private: true`, which stdio and the agent token may, and an OAuth connection only once a person allows it; a check's verdict is the same either way.";
+const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`, unless this connection was given one: an action may limit who may ask for it (`may_be_called_by`), and the answer says who approves (`requires_approval_from`, with the entry that applied in `approval`). Some definitions are private to a space: every answer leaves them out unless you pass `include_private: true`, which stdio and the agent token may, and an OAuth connection only once a person allows it; a check's verdict is the same either way.";
 const KINDS_RULE: &str = "Entities can be kinds of others (`extends`). Don't create a parent entity until three entities share the same fields; two similar entities are usually one entity, or two that stay separate. Use `extends` when the user asks for it or `match_file` suggests it.";
 /// What agents are told about saving what a run taught (0.3.6, #11).
 const RUN_RECIPE: &str = "After a run of your own (a task you carried out with tools), offer to save what it taught that the ontology lacks, with `learn_run`: each claim beside the step that showed it, queued for a person to accept.";
@@ -287,7 +287,7 @@ fn tool_list() -> Json {
                 "inputs": { "type": "object", "description": "input name → key value (e.g. \"V-10422\") or an inline record (e.g. {\"tier\": 3}) when the data is not readable here; a value input (string, integer, number, boolean, date, datetime, enum) takes the value itself (e.g. \"won\"), and an optional one may be left out", "additionalProperties": true },
                 "kinds": { "type": "object", "description": "input name → the kind of entity this input is, when it is a kind of the type the action takes (e.g. {\"sale\": \"PromoSale\"}); its guardrails apply too. For an input that takes one of several entities (`EmailThread | SlackThread`), the one it is, when the key or the row's fields can't tell", "additionalProperties": { "type": "string" } },
                 "metrics": { "type": "object", "description": "metric name → its value, read by you with the metric's recipe, for a rule that says metric(\"name\") (e.g. {\"managed_starts\": 7}); Lorefile never computes a metric", "additionalProperties": true },
-                "caller": { "type": "string", "description": "Who is asking: your agent's name, as an action's `may_be_called_by` lists it (e.g. \"support-agent\"). Taken as said; over an OAuth connection the connection's own name is the caller instead, and a different `caller` is ignored with a note" }
+                "caller": { "type": "string", "description": "Who is asking: your agent's name, as an action's may_be_called_by lists it (e.g. \"support-agent\"). Taken as said, unless a person bound a name to this connection (an OAuth connection's \"Acts as\", lorefile mcp --as): then that name is the caller and a different caller is ignored with a note. A connection a person gave no name can't ask for a limited action." }
             }, "required": ["action", "inputs"] }
         },
         {
@@ -403,9 +403,12 @@ pub struct Server<'a> {
     pub via: String,
     /// An OAuth connection: answers leave out where things are on this machine.
     pub guest: bool,
-    /// An OAuth connection's own name (the client name a person approved): the caller a check
-    /// names, whatever `caller` says (format 5, amendment M1).
+    /// A name a person bound to this connection (an OAuth connection's "Acts as", `lorefile mcp
+    /// --as`): the caller a check names, whatever `caller` says (format 5, amendment M1; #42).
     pub connection: Option<String>,
+    /// Set for a connection a person approved without a caller name (#42): its `caller` is never
+    /// taken, and a check of a limited action fails with these words.
+    pub unnamed: Option<String>,
     /// The page's Agents screen for this space, when the server knows its address (HTTP only).
     pub link: Option<String>,
     /// The space the caller named, so every "Next:" call names it too.
@@ -470,7 +473,7 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false }
     }
 
     /// Answer a caller who does not ask with `include_private` from the space as such a caller
@@ -497,7 +500,7 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole }
     }
 
     /// Keep every answer whole: the Rust library's answers are never cut to MCP's size ceiling
@@ -540,6 +543,12 @@ impl<'a> Server<'a> {
 
     pub fn with_connection(mut self, connection: Option<String>) -> Self {
         self.connection = connection;
+        self
+    }
+
+    /// A connection a person approved without a caller name: the words its checks end with (#42).
+    pub fn with_unnamed(mut self, unnamed: Option<String>) -> Self {
+        self.unnamed = unnamed;
         self
     }
 
@@ -1733,8 +1742,9 @@ impl<'a> Server<'a> {
                     Some(Json::Object(o)) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
                     _ => IndexMap::new(),
                 };
-                // who is asking (format 5, M1): the argument, taken as said; an OAuth connection's own name wins
-                let who = crate::approvals::Asker { said: Self::arg_str(args, &["caller"]), connection: self.connection.clone() };
+                // who is asking (format 5, M1; #42): the argument, taken as said; a name a person bound to
+                // the connection wins, and a connection a person gave no name is never taken at its word
+                let who = crate::approvals::Asker { said: Self::arg_str(args, &["caller"]), connection: self.connection.clone(), unnamed: self.unnamed.clone() };
                 match rules::check_action_full(ont, &self.data, &action, &inputs, &kinds, &metrics, &who) {
                     Ok(rep) => Self::text(Self::pretty(&json!(rep)), false),
                     Err(e) => Self::text(e.to_string(), true),
@@ -2397,8 +2407,12 @@ pub struct Hub<'r> {
     /// The name the agent gave when it connected (`initialize`'s `clientInfo.name`): "Claude Code".
     /// A caller on the agent token is then `agent via MCP (Claude Code)` in proposals and history.
     pub client: Option<String>,
-    /// An OAuth connection's own name (`oauth::Grant.name`): the caller every check names (M1).
+    /// A name a person bound to this connection (`oauth::Grant.acts_as`, `lorefile mcp --as`): the
+    /// caller every check names (M1, #42). Never the name an app gave itself.
     pub connection: Option<String>,
+    /// Set for a connection a person approved without a caller name (#42): the words its checks
+    /// end with, and its `caller` argument is never taken.
+    pub unnamed: Option<String>,
     /// Whether this caller may pass `include_private` (format 5 spec, M2): stdio and the agent
     /// token may; an OAuth connection once a person switched it on in Settings › Connections.
     pub may_private: bool,
@@ -2546,8 +2560,9 @@ impl Hub<'_> {
         };
         let link = self.link_base.as_ref().map(|b| format!("{}/s/{}/", b.trim_end_matches('/'), id));
         #[allow(clippy::too_many_arguments)] // the server's settings, one call per kind of request
-        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, connection: Option<String>, link: Option<String>, asked: Option<String>, may_private: bool) -> Server<'l> {
-            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private)
+        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, who: (Option<String>, Option<String>), link: Option<String>, asked: Option<String>, may_private: bool) -> Server<'l> {
+            let (connection, unnamed) = who;
+            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private)
         }
         if write {
             let mut w = slot.write().map_err(|e| format!("{:#}", e))?;
@@ -2556,7 +2571,7 @@ impl Hub<'_> {
                 return Err(sentence);
             }
             let (out, reload, saved) = {
-                let srv = build(&w, edit, history, &self.via, self.guest, self.connection.clone(), link, asked, self.may_private);
+                let srv = build(&w, edit, history, &self.via, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, self.may_private);
                 let out = f(&srv);
                 (out, srv.reload_needed.get(), srv.saved.take())
             };
@@ -2574,7 +2589,7 @@ impl Hub<'_> {
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
-        let srv = build(&l, edit, history, &self.via, self.guest, self.connection.clone(), link, asked, self.may_private);
+        let srv = build(&l, edit, history, &self.via, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, self.may_private);
         Ok(f(&srv))
     }
 
@@ -2738,7 +2753,9 @@ impl Hub<'_> {
     }
 }
 
-pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>) -> Result<()> {
+/// The MCP server over stdio. `acts_as` (`lorefile mcp --as`, #42) binds the caller every check
+/// from this launch carries: the agent's own `caller` is then ignored, with a note.
+pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as: Option<String>) -> Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -2748,15 +2765,16 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>) -> Resul
     };
     let mine = reg.user_spaces().len();
     eprintln!(
-        "lorefile MCP server ready on stdio ({} space{} of yours, {} shipped{}{})",
+        "lorefile MCP server ready on stdio ({} space{} of yours, {} shipped{}{}{})",
         mine,
         if mine == 1 { "" } else { "s" },
         reg.spaces.len() - mine,
         only.as_ref().map(|o| format!(", serving only {}", o)).unwrap_or_default(),
-        if edit.allow { ", edit mode on" } else { "" }
+        if edit.allow { ", edit mode on" } else { "" },
+        acts_as.as_ref().map(|a| format!(", acting as {}", a)).unwrap_or_default()
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, via: VIA.to_string(), guest: false, link_base: None, client: None, connection: None, may_private: true };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true };
     for line in stdin.lock().lines() {
         let line = match line {
             Ok(l) => l,

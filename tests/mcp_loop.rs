@@ -621,3 +621,63 @@ fn an_agent_walks_a_large_space_from_the_map_to_one_entity_in_few_tokens() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+// ---------------------------------------------------------------------------
+// Who is asking: `lorefile mcp --as` binds the caller for one launch (#42)
+// ---------------------------------------------------------------------------
+
+/// A scratch copy of the pinned `callers` space: send_report does a function only reporting-agent
+/// may call.
+fn callers_space() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("lorefile-e2e-callers-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&dir);
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/verdicts/spaces/callers"), &dir);
+    dir
+}
+
+/// `validate(send_report)` over one stdio launch with `extra` flags, once per `caller` given.
+fn send_report_checks(dir: &Path, extra: &[&str], callers: &[Option<&str>]) -> Vec<serde_json::Value> {
+    let mut flags = vec!["--no-examples"];
+    flags.extend_from_slice(extra);
+    let requests: Vec<serde_json::Value> = callers
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let mut args = serde_json::json!({ "action": "send_report", "inputs": { "report": { "report_id": "R-1", "status": "final" } } });
+            if let Some(c) = c {
+                args["caller"] = serde_json::json!(c);
+            }
+            call(i as u64 + 1, "validate", args)
+        })
+        .collect();
+    run(dir, &flags, &requests).iter().map(body).collect()
+}
+
+#[test]
+fn mcp_as_binds_the_caller_and_ignores_the_agents_own() {
+    let dir = callers_space();
+    let j = send_report_checks(&dir, &["--as", "reporting-agent"], &[None, Some("marketing-agent")]);
+    assert_eq!(j[0]["verdict"], "pass", "{}", j[0]);
+    assert_eq!(j[0]["caller"], serde_json::json!({ "name": "reporting-agent", "known_by": "connection", "allowed": true }));
+    assert_eq!(j[1]["verdict"], "pass", "{}", j[1]);
+    assert_eq!(j[1]["caller"]["name"], "reporting-agent");
+    assert!(j[1]["notes"].as_array().unwrap().iter().any(|n| n == "caller \"marketing-agent\" ignored: this connection is reporting-agent"), "{}", j[1]);
+    // bound to another name, it fails whatever the agent says
+    let j = send_report_checks(&dir, &["--as", "marketing-agent"], &[None, Some("reporting-agent")]);
+    for one in &j {
+        assert_eq!(one["verdict"], "fail", "{}", one);
+        assert_eq!(one["caller"], serde_json::json!({ "name": "marketing-agent", "known_by": "connection", "allowed": false }), "{}", one);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_without_as_takes_the_caller_as_said() {
+    let dir = callers_space();
+    let j = send_report_checks(&dir, &[], &[Some("reporting-agent"), Some("marketing-agent"), None]);
+    assert_eq!((j[0]["verdict"].as_str(), j[0]["caller"]["known_by"].as_str()), (Some("pass"), Some("said")), "{}", j[0]);
+    assert_eq!((j[1]["verdict"].as_str(), j[1]["caller"]["known_by"].as_str()), (Some("fail"), Some("said")), "{}", j[1]);
+    assert_eq!(j[2]["verdict"], "unknown", "nobody said who is asking: {}", j[2]);
+    let _ = fs::remove_dir_all(&dir);
+}
