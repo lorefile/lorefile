@@ -1232,10 +1232,12 @@ fn n4_the_guard_names_format_4s_first_frozen_copy_and_main_in_full_and_no_workfl
     let script = fs::read_to_string(root().join("scripts/format-guard.sh")).unwrap();
     let frozen = script.lines().find(|l| l.starts_with("FROZEN=")).expect("format-guard.sh sets FROZEN");
     let pairs = frozen.strip_prefix("FROZEN=${FORMAT_GUARD_FROZEN-\"").and_then(|r| r.strip_suffix("\"}")).unwrap_or_else(|| panic!("FROZEN's default is a quoted list of pairs: {}", frozen));
-    // format 4's first frozen copy is the commit main released 0.3.5 from, for good; 0.4.0 adds
-    // format 5's pair beside it, never in its place
+    // format 4's first frozen copy is the commit main released 0.3.5 from, and format 5's the commit
+    // main released 0.4.0 from (the v0.4.0 tag), each for good: a later format adds its pair beside
+    // them, never in their place
     let pairs: Vec<&str> = pairs.split_whitespace().collect();
     assert!(pairs.contains(&"4:d52dbf4c24c6eaf737f077254886d35480395c05"), "format 4's first frozen copy is d52dbf4: {}", frozen);
+    assert!(pairs.contains(&"5:f02fedcec0fca6bee1d8c0f5156e4cdee598d018"), "format 5's first frozen copy is f02fedc, the v0.4.0 tag's commit: {}", frozen);
     let pair = regex::Regex::new(r"^([0-9]+):[0-9a-f]{40}$").unwrap();
     for p in &pairs {
         let n = &pair.captures(p).unwrap_or_else(|| panic!("a pair is N:<full commit id>: {}", p))[1];
