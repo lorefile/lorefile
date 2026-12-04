@@ -149,8 +149,8 @@ impl Space {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] for an action that isn't there, an input it doesn't take, or (without
-    /// [`Space::include_private`]) a private action.
+    /// [`Error::Refused`] for an action that isn't there, or an input it doesn't take. Without
+    /// [`Space::include_private`], a private action is answered as one that isn't there.
     pub fn check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error> {
         let mut args = json!({ "action": action, "inputs": inputs.values, "kinds": inputs.kinds, "metrics": inputs.metrics });
         if let Some(c) = &inputs.caller {
@@ -165,8 +165,8 @@ impl Space {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] for an entity that isn't there, or (without
-    /// [`Space::include_private`]) a private one.
+    /// [`Error::Refused`] for an entity that isn't there. Without [`Space::include_private`], a
+    /// private one is answered as one that isn't there.
     pub fn where_is(&self, entity: &str) -> Result<WhereIs, Error> {
         let text = self.call("where_is", json!({ "type": entity }), crate::mcp::LIBRARY_VIA)?;
         let j = parse(&text)?;

@@ -184,7 +184,8 @@ fn no_private_name_reaches_any_tool_answer_without_include_private_and_each_appe
     let replies = tools(&dir, false, &calls);
     assert_eq!(replies.len(), calls.len());
     for ((tool, args), r) in calls.iter().zip(&replies) {
-        let whole = r.to_string();
+        // the caller's own words are said back as sent (#36): only what the answer adds counts
+        let whole = without_own_words(&r.to_string(), args);
         assert!(leaks(&whole).is_empty(), "{} {} shows {:?}:\n{}", tool, args, leaks(&whole), answer(r));
     }
     // the summary says what it left out, as numbers, and how to ask
@@ -197,8 +198,8 @@ fn no_private_name_reaches_any_tool_answer_without_include_private_and_each_appe
     let rows = answer(&replies[17]);
     assert!(rows.contains("\"hours\": 5") && !rows.contains("600"), "{}", rows);
 
-    // a private definition asked for by its name: describe's words, and the same for instances,
-    // constraints_for, where_is, neighbors and path
+    // a private definition asked for by its name: answered as a name that isn't there (#36), with
+    // the hint, by describe, instances, constraints_for, where_is, neighbors, path and a check
     let asked = tools(
         &dir,
         false,
@@ -214,7 +215,9 @@ fn no_private_name_reaches_any_tool_answer_without_include_private_and_each_appe
         ],
     );
     for (r, n) in asked.iter().zip(["Patron", "Patron", "Patron", "Patron", "Patron", "Patron", "bill_quietly", "bill_quietly"]) {
-        assert_eq!(answer(r), not_shown(n), "{}", r);
+        let t = answer(r);
+        assert!(t.ends_with(MAYBE_PRIVATE) && !t.contains("is private here") && t.contains(n), "{}", r);
+        assert!(leaks(&t.replace(n, "")).is_empty(), "{}: {:?}", t, leaks(&t));
         assert_eq!(r["result"]["isError"], true);
     }
 
@@ -487,6 +490,19 @@ fn a_private_definitions_grade_is_in_private_trust_yaml_and_nowhere_in_trust_yam
     let shown = cli_json(&dir, &["trust"]);
     assert!(shown["items"].as_array().unwrap().iter().any(|i| i["name"] == "Engagement") && !shown.to_string().contains("Patron") && !shown.to_string().contains("bill_quietly"), "{}", shown);
     assert_eq!(cli_json(&dir, &["validate"])["ok"], true);
+}
+
+/// An answer's text without the strings the caller sent: what is left is what the answer adds.
+fn without_own_words(text: &str, args: &Json) -> String {
+    let mut own: Vec<String> = Vec::new();
+    for (k, v) in args.as_object().into_iter().flatten() {
+        own.extend(v.as_str().map(str::to_string));
+        if matches!(k.as_str(), "inputs" | "kinds" | "metrics") {
+            own.extend(v.as_object().into_iter().flat_map(|m| m.values()).filter_map(|x| x.as_str().map(str::to_string)));
+        }
+    }
+    own.sort_by_key(|w| std::cmp::Reverse(w.len()));
+    own.iter().filter(|w| !w.trim().is_empty()).fold(text.to_string(), |t, w| t.replace(w.as_str(), ""))
 }
 
 fn has_git() -> bool {
@@ -1058,7 +1074,9 @@ fn an_oauth_connection_gets_the_public_answer_and_a_note_until_a_person_switches
     assert_eq!(got.len(), 2, "{:?}", got);
     assert!(got[1].starts_with("include_private is not allowed on this connection"), "{:?}", got);
     let got = http_tool(PORT, &access, true, "describe", json!({ "name": "Patron", "include_private": true }));
-    assert_eq!(got[0], not_shown("Patron"));
+    // the unknown answer and its hint (#36), then the note
+    assert!(got[0].starts_with("Nothing named 'Patron'.") && got[0].ends_with(MAYBE_PRIVATE), "{:?}", got);
+    assert!(got.len() == 2 && got[1].starts_with("include_private is not allowed on this connection"), "{:?}", got);
     // without the argument: the public answer and no note
     let got = http_tool(PORT, &access, true, "summary", json!({}));
     assert_eq!(got.len(), 1, "{:?}", got);
@@ -1091,7 +1109,8 @@ fn the_cli_leaves_private_out_unless_asked_and_validate_names_it_for_the_owner()
         assert!(leaks(&out_text(&o)).is_empty(), "{:?}: {}", args, out_text(&o));
     }
     let o = run(&dir, &["describe", "Patron"]);
-    assert!(!o.status.success() && out_text(&o).contains("Patron is private here. Ask with --include-private."), "{}", out_text(&o));
+    let said = out_text(&o);
+    assert!(!o.status.success() && said.contains("nothing named `Patron`") && said.trim_end().ends_with(MAYBE_PRIVATE_CLI) && !said.contains("is private here"), "{}", said);
     assert!(out_text(&run(&dir, &["summary", "--include-private"])).contains("Patron"));
     // the space's own errors and warnings name private things: their reader is the owner
     let v = cli_json(&dir, &["validate"]);
@@ -1246,5 +1265,232 @@ fn r2_a_private_fields_everyday_name_leaves_a_persons_prose_alone() {
     assert!(!line.to_string().contains("rate"), "{}", line);
     for t in &text {
         assert!(!t.contains("(private) card"), "{}", t);
+    }
+}
+
+// ---------------- a private name reads as a name that isn't there (#36) ----------------
+
+/// What an unknown-name answer ends with, in a space that keeps private definitions, to a caller
+/// who didn't ask to see them.
+const MAYBE_PRIVATE: &str = "If it may be private, ask with include_private: true on a local connection.";
+const MAYBE_PRIVATE_CLI: &str = "If it may be private, ask with --include-private.";
+
+/// Sam's space, in a twin pair. A (`with_private`) has the private entity Client (with a field
+/// and a row), the private word therapist (→ Client) and the private action bill_client. B has
+/// none of them. Both keep the private word "school run" (→ Engagement), so both keep private
+/// definitions and both get the hint; `keep_any: false` drops it too (a space with nothing
+/// private). `more` adds public actions task_1…task_N.
+fn twin(s: &Scratch, name: &str, with_private: bool, keep_any: bool, more: usize) -> PathBuf {
+    let dir = s.0.join(name);
+    let mut files: Vec<(String, String)> = vec![
+        ("ontology.yaml".into(), "name: sam\nversion: 0.1.0\nformat: 5\ndescription: A consultant's space.\n".into()),
+        ("types/engagement.yaml".into(), "entity: Engagement\ndescription: A piece of paid work.\nproperties:\n  engagement_id: { type: string, key: true, description: The engagement. }\n  hours: { type: number, description: Hours logged. }\ninstances:\n  - { engagement_id: E-1, hours: 5 }\n".into()),
+        ("actions/log_hours.yaml".into(), "action: log_hours\ndescription: Log hours on an engagement.\ninputs:\n  engagement: Engagement\n".into()),
+    ];
+    let mut words = String::new();
+    if keep_any {
+        words.push_str("  - { term: school run, means: Engagement, description: The afternoon pick-up. }\n");
+    }
+    if with_private {
+        files.push(("private/types/client.yaml".into(), "entity: Client\ndescription: Who pays.\nproperties:\n  client_id: { type: string, key: true, description: The client. }\n  name: { type: string, description: The client's name. }\ninstances:\n  - { client_id: C-1, name: Acme }\n".into()));
+        files.push(("private/actions/bill_client.yaml".into(), "action: bill_client\ndescription: Bill a client.\ninputs:\n  client: Client\n".into()));
+        words.push_str("  - { term: therapist, means: Client, description: The Tuesday appointment. }\n");
+    }
+    if !words.is_empty() {
+        files.push(("private/glossary.yaml".into(), format!("terms:\n{}", words)));
+    }
+    for i in 1..=more {
+        files.push((format!("actions/task_{}.yaml", i), format!("action: task_{}\ndescription: Task {}.\ninputs:\n  engagement: Engagement\n", i, i)));
+    }
+    for (rel, text) in files {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    dir
+}
+
+/// A and B, in one scratch folder.
+fn twins(tag: &str, more: usize) -> (Scratch, PathBuf, PathBuf) {
+    let s = Scratch::new(tag);
+    let a = twin(&s, "a", true, true, more);
+    let b = twin(&s, "b", false, true, more);
+    (s, a, b)
+}
+
+/// Each call's whole result (its text and `isError`), as one stdio session answers it.
+fn results(dir: &Path, calls: &[(&str, Json)]) -> Vec<Json> {
+    tools(dir, false, calls).into_iter().map(|r| r["result"].clone()).collect()
+}
+
+/// Every read that asks for a definition by name, each asked for `n`.
+fn asks_for(n: &str) -> Vec<(&'static str, Json)> {
+    vec![
+        ("describe", json!({ "name": n })),
+        ("constraints_for", json!({ "name": n })),
+        ("where_is", json!({ "type": n })),
+        ("neighbors", json!({ "name": n })),
+        ("path", json!({ "from": n, "to": "Engagement" })),
+        ("path", json!({ "from": "Engagement", "to": n })),
+        ("instances", json!({ "type": n })),
+    ]
+}
+
+#[test]
+fn a_private_name_reads_as_a_name_that_is_not_there_over_mcp() {
+    let (_s, a, b) = twins("twin-mcp", 0);
+    for n in ["Client", "client", "therapist", "Client.name"] {
+        let calls = asks_for(n);
+        let (ra, rb) = (results(&a, &calls), results(&b, &calls));
+        assert_eq!(ra.len(), calls.len());
+        for ((tool, args), (x, y)) in calls.iter().zip(ra.iter().zip(&rb)) {
+            assert_eq!(x, y, "{} {}: A and B differ", tool, args);
+            assert_eq!(x["isError"], true, "{} {}: {}", tool, args, x);
+            let t = x.to_string();
+            assert!(!t.contains("is private here") && !t.contains("(private)") && !t.contains("Acme"), "{} {}: {}", tool, args, t);
+        }
+    }
+}
+
+#[test]
+fn a_private_action_reads_as_an_unknown_action() {
+    let (_s, a, b) = twins("twin-action", 0);
+    let calls = [("validate", json!({ "action": "bill_client", "inputs": { "client": "C-1" } })), ("validate", json!({ "action": "bogus" }))];
+    let (ra, rb) = (results(&a, &calls), results(&b, &calls));
+    assert_eq!(ra, rb);
+    let t = ra[0]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(t, format!("unknown action `bill_client`. Known actions: log_hours. {}", MAYBE_PRIVATE));
+    for x in &ra {
+        assert!(x["isError"] == true && !x.to_string().contains("(private)") && !x.to_string().contains("is private here"), "{}", x);
+    }
+}
+
+#[test]
+fn nearest_of_n_actions_counts_only_what_is_shown() {
+    let (_s, a, b) = twins("twin-nine", 8);
+    let calls = [("validate", json!({ "action": "bill_client" })), ("validate", json!({ "action": "bogus" }))];
+    let (ra, rb) = (results(&a, &calls), results(&b, &calls));
+    assert_eq!(ra, rb);
+    for x in &ra {
+        let t = x["content"][0]["text"].as_str().unwrap();
+        assert!(t.contains("Nearest of the 9 actions") && t.ends_with(MAYBE_PRIVATE) && !t.contains("bill_client`. Nearest of the 10"), "{}", t);
+        assert!(!t.contains("(private)"), "{}", t);
+    }
+}
+
+#[test]
+fn the_callers_own_words_are_said_back_as_sent() {
+    let (_s, a, b) = twins("twin-words", 0);
+    let calls = [
+        ("search", json!({ "query": "Client" })),
+        ("describe", json!({ "name": "Client list" })),
+        ("list", json!({ "kind": "entity", "q": "Client" })),
+        ("list", json!({ "kind": "entity", "owner": "Client" })),
+        ("summary", json!({ "area": "Client" })),
+        ("instances", json!({ "type": "Engagement", "key": "Client" })),
+        ("validate", json!({ "action": "log_hours", "inputs": { "engagement": "Client" } })),
+    ];
+    let (ra, rb) = (results(&a, &calls), results(&b, &calls));
+    for ((tool, args), (x, y)) in calls.iter().zip(ra.iter().zip(&rb)) {
+        assert_eq!(x, y, "{} {}: A and B differ", tool, args);
+        let t = x.to_string();
+        assert!(t.contains("Client") && !t.contains("(private)"), "{} {}: {}", tool, args, t);
+    }
+}
+
+/// The CLI's whole answer: stdout, stderr and whether it succeeded.
+fn cli_all(dir: &Path, args: &[&str]) -> (String, String, bool) {
+    let o = run(dir, args);
+    (String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string(), o.status.success())
+}
+
+#[test]
+fn the_cli_gives_a_private_name_the_unknown_answer() {
+    let (_s, a, b) = twins("twin-cli", 0);
+    let asks: Vec<Vec<&str>> = vec![
+        vec!["describe", "Client"],
+        vec!["describe", "therapist"],
+        vec!["rules", "Client"],
+        vec!["where", "Client"],
+        vec!["instances", "Client"],
+        vec!["neighbors", "Client"],
+        vec!["path", "Client", "Engagement"],
+        vec!["path", "Engagement", "Client"],
+        vec!["check", "bill_client", "client=C-1"],
+        vec!["check", "bogus"],
+        vec!["search", "Client"],
+    ];
+    for args in &asks {
+        let (x, y) = (cli_all(&a, args), cli_all(&b, args));
+        assert_eq!(x, y, "{:?}: A and B differ", args);
+        let all = format!("{}{}", x.0, x.1);
+        assert!(!all.contains("is private here") && !all.contains("bill_client`. Known actions: bill_client") && !all.contains("Acme"), "{:?}: {}", args, all);
+    }
+    // `rules` of a name the view hasn't: nothing, and success, as for a made-up one
+    assert_eq!(cli_all(&a, &["rules", "Client"]), (String::new(), String::new(), true));
+    let (_, err, ok) = cli_all(&a, &["check", "bogus"]);
+    assert!(!ok && !err.contains("bill_client") && err.contains("unknown action `bogus`. Known actions: log_hours. If it may be private, ask with --include-private."), "{}", err);
+}
+
+#[test]
+fn the_hint_is_on_every_unknown_answer_and_only_in_a_space_with_private_definitions() {
+    let s = Scratch::new("hint");
+    let a = twin(&s, "a", true, true, 0);
+    let c = twin(&s, "c", false, false, 0);
+    let calls: Vec<(&str, Json)> = asks_for("Dragon").into_iter().chain([("validate", json!({ "action": "bogus" })), ("describe", json!({ "name": "Client" }))]).collect();
+    for x in results(&a, &calls) {
+        let t = x["content"][0]["text"].as_str().unwrap();
+        assert!(x["isError"] == true && t.ends_with(MAYBE_PRIVATE), "{}", t);
+    }
+    for x in results(&c, &calls) {
+        let t = x["content"][0]["text"].as_str().unwrap();
+        assert!(x["isError"] == true && !t.contains("If it may be private"), "{}", t);
+    }
+    let cli: Vec<Vec<&str>> = vec![vec!["describe", "Dragon"], vec!["where", "Dragon"], vec!["instances", "Dragon"], vec!["neighbors", "Dragon"], vec!["path", "Dragon", "Engagement"], vec!["check", "bogus"]];
+    for args in &cli {
+        let (_, err, ok) = cli_all(&a, args);
+        assert!(!ok && err.trim_end().ends_with(MAYBE_PRIVATE_CLI), "{:?}: {}", args, err);
+        let (_, err, ok) = cli_all(&c, args);
+        assert!(!ok && !err.contains("If it may be private"), "{:?}: {}", args, err);
+    }
+}
+
+#[test]
+fn with_include_private_the_name_is_answered_and_tagged() {
+    let s = Scratch::new("twin-asked");
+    let a = twin(&s, "a", true, true, 0);
+    let r = results(&a, &[("describe", json!({ "name": "Client", "include_private": true })), ("validate", json!({ "action": "bogus", "include_private": true }))]);
+    let j: Json = serde_json::from_str(r[0]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(j["name"], "Client", "{}", j);
+    assert!(j["private"].as_str().is_some_and(|p| p.starts_with("private")), "tagged: {}", j);
+    let t = r[1]["content"][0]["text"].as_str().unwrap();
+    assert!(t.contains("bill_client") && !t.contains("If it may be private"), "{}", t);
+    let (out, _, ok) = cli_all(&a, &["describe", "Client", "--include-private"]);
+    assert!(ok && out.contains("Client"), "{}", out);
+    let (_, err, ok) = cli_all(&a, &["check", "bogus", "--include-private"]);
+    assert!(!ok && err.contains("Known actions: ") && err.contains("bill_client") && !err.contains("If it may be private"), "{}", err);
+}
+
+#[test]
+fn a_change_to_a_private_definition_is_still_refused_by_name() {
+    let s = Scratch::new("twin-change");
+    let a = twin(&s, "a", true, true, 0);
+    let steps = json!([{ "n": 1, "action": "read the client list", "result": "one client" }]);
+    let r = tools(
+        &a,
+        true,
+        &[
+            ("propose_patch", json!({ "op": "add_term", "term": "sponsor", "means": "Client", "description": "Who pays.", "reason": "r" })),
+            ("learn_run", json!({ "run_name": "clients, 5 Dec", "run_at": "2026-12-05", "steps": steps, "claims": [{ "op": "set_type_description", "type": "Client", "text": "Who pays.", "evidence_step": 1 }] })),
+            ("learn_file", json!({ "file_name": "clients.csv", "entity": "Client", "columns": [{ "name": "client_id", "examples": ["C-1"] }] })),
+        ],
+    );
+    for x in &r {
+        assert_eq!(answer(x), not_shown("Client"), "{}", x);
+    }
+    let space = lorefile::Space::load(&a).unwrap();
+    match space.plan(&lorefile::Change::ops([json!({ "op": "add_term", "term": "sponsor", "means": "Client", "description": "Who pays." })])) {
+        Err(lorefile::Error::Refused { message }) => assert_eq!(message, not_shown("Client")),
+        other => panic!("{:?}", other.map(|p| p.summary)),
     }
 }

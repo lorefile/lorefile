@@ -482,8 +482,9 @@ impl PrivateSet {
     }
 }
 
-/// What `describe` and `instances` answer for a private definition to a caller who may not see it
-/// (B5), and what `propose_patch`, `learn_run` and `learn_file` refuse with (M9).
+/// What a change that names a private definition is refused with, to a caller who may not see it
+/// (M9): `propose_patch`, `propose_change`, `propose_bundle`, `learn_run`, `learn_file`, and the
+/// library's `plan` and `propose`. A read answers such a name as one that isn't there (#36).
 pub fn not_shown(name: &str) -> String {
     format!("{}{}", name, NOT_SHOWN_TAIL)
 }
@@ -491,6 +492,23 @@ pub fn not_shown(name: &str) -> String {
 /// The end of `not_shown`'s sentence: an answer that is this refusal names what the caller asked
 /// for, and is left as it is.
 pub const NOT_SHOWN_TAIL: &str = " is private here. Ask with include_private: true on a local connection.";
+
+/// Said at the end of an unknown-name answer in a space that keeps private definitions, to a
+/// caller who didn't ask to see them (#36): the same for a private name and a made-up one, so it
+/// confirms nothing; `summary` already says the space keeps some.
+pub const MAYBE_PRIVATE: &str = "If it may be private, ask with include_private: true on a local connection.";
+/// `MAYBE_PRIVATE` as the command line says it.
+pub const MAYBE_PRIVATE_CLI: &str = "If it may be private, ask with --include-private.";
+
+/// `text` then `hint`, as one answer: the end of `text` trimmed, a `.` added when it doesn't end
+/// with one, a space, and the hint. An empty hint gives `text` unchanged.
+pub fn with_hint(text: &str, hint: &str) -> String {
+    if hint.is_empty() {
+        return text.to_string();
+    }
+    let t = text.trim_end();
+    format!("{}{} {}", t, if t.ends_with('.') { "" } else { "." }, hint)
+}
 
 /// `Clients/Billing`, ` Clients /  Billing ` → `Clients / Billing`.
 fn area_path(name: &str) -> String {
@@ -1289,7 +1307,7 @@ pub fn held_back(passed: bool, error: bool) -> &'static str {
 /// message and says `private: true`; an input that takes a private entity reads `(private)` and
 /// shows no row; a private field's value is not shown. Then every private name left reads
 /// `(private)` (`Scrub`). The verdict never changes.
-pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateSet, scrub: &Scrub) {
+pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateSet, scrub: &Scrub, own: &[String]) {
     use serde_json::json;
     if set.is_empty() {
         return;
@@ -1372,8 +1390,11 @@ pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateS
             }
         }
     }
-    // the caller's own name is said back as it was sent (S5), in `caller` and in the sentences
-    let keep: Vec<String> = j["caller"]["name"].as_str().map(|c| vec![c.to_string()]).unwrap_or_default();
+    // the caller's own name is said back as it was sent (S5), in `caller` and in the sentences, and
+    // so is every word it sent (`own`: the action, the inputs' values), as an unknown one would be
+    // (#36): rewriting a value the caller chose would tell them it is a private name
+    let mut keep: Vec<String> = j["caller"]["name"].as_str().map(|c| vec![c.to_string()]).unwrap_or_default();
+    keep.extend(own.iter().cloned());
     let whole = std::mem::take(j);
     *j = scrub.json_generated(whole, &keep);
 }
@@ -2155,7 +2176,7 @@ pub fn left_out(set: Option<&PrivateSet>) -> Vec<String> {
 /// its id and result and holds back its name, rule and words, in the summary and the notes too
 /// (B1); an input that takes a private entity reads `(private)` and shows no row, and a row shows
 /// no private column; then every private name left in the words reads `(private)`.
-pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set: &PrivateSet, scrub: &Scrub) {
+pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set: &PrivateSet, scrub: &Scrub, own: &[String]) {
     let mut held: Vec<(String, Option<String>)> = Vec::new();
     for (id, error) in rep.results.iter().map(|r| (&r.id, r.error.clone())).chain(rep.skipped.iter().map(|k| (&k.id, None))) {
         if set.is_private(Kind::Guardrail, id) && !held.iter().any(|(h, _)| h == id) {
@@ -2196,8 +2217,9 @@ pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set
         i.record.retain(|f, _| !set.is_private(Kind::Field, &format!("{}.{}", entity, f)) && !hidden.iter().any(|h| h.eq_ignore_ascii_case(f)));
     }
     // then every private name left in the words reads `(private)`, as the JSON answer's do
-    // (the caller's own name is said back as it was sent, S5)
-    let keep: Vec<String> = rep.caller.as_ref().map(|c| vec![c.name.clone()]).unwrap_or_default();
+    // (the caller's own name is said back as it was sent, S5, and every word it sent, #36)
+    let mut keep: Vec<String> = rep.caller.as_ref().map(|c| vec![c.name.clone()]).unwrap_or_default();
+    keep.extend(own.iter().cloned());
     rep.summary = scrub.generated_keeping(&rep.summary, &keep);
     rep.notes = rep.notes.iter().map(|n| scrub.generated_keeping(n, &keep)).collect();
     rep.unverified = rep.unverified.iter().map(|n| scrub.generated(n)).collect();

@@ -3,10 +3,16 @@
 ## 0.4.2 (unreleased)
 
 - **W161 now looks at `private/` itself** (#34). In a space whose history has a remote, `validate` asks git which files under `private/` it tracks or does not ignore, and warns once, with the fix. Before, files under `private/` were assumed to stay home, which was only true in a history Lorefile started. One more read-only git command runs for this: `git ls-files --cached --others --exclude-standard -t -z -- private`.
+- **A private name is answered like a name that isn't there** (#36). Without `include_private`, `describe`, `constraints_for`, `where_is`, `neighbors`, `path`, `instances` and a check answer a private name with the same words they give an unknown one, on MCP, the CLI and the library. "Known actions" lists only what is shown, and an answer says the caller's own words back as sent instead of `(private)`. In a space that keeps private definitions, each such answer ends "If it may be private, ask with include_private: true on a local connection." This fixes two of 0.4.0's known issues: a guessed name confirmed by its refusal, and one `(private)` per hidden action.
 
 ### Upgrading from 0.4.1
 
 - A space whose `private/` folder is in git gets a new W161 warning. Follow its sentence once; nothing else changes.
+- An app or prompt that looks for "is private here" in a read's answer no longer finds it: a private name now reads as an unknown one. `lorefile rules <a private name>` exits 0 with nothing, as it does for an unknown name.
+
+### Known issues
+
+- A change that names a private definition is still refused by name ("Client is private here…"): `propose_patch`, `propose_change`, `propose_bundle`, `learn_run`, `learn_file`, and the library's `plan` and `propose`.
 
 ## 0.4.1 (2026-12-04)
 

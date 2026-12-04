@@ -2733,6 +2733,16 @@ fn when_holds(inputs: &[ResolvedInput], when: &str) -> Result<bool, Vec<String>>
     })
 }
 
+/// What a check says for an action that isn't there, from this view's own actions (#36): a caller
+/// who may not see private definitions asks the public view, so a private action is neither listed
+/// nor told apart from a made-up one.
+pub fn unknown_action(ont: &Ontology, name: &str) -> String {
+    if ont.actions.is_empty() {
+        return format!("unknown action `{}`. There are no actions here", name);
+    }
+    format!("unknown action `{}`. Known actions: {}", name, ont.actions.keys().cloned().collect::<Vec<_>>().join(", "))
+}
+
 /// The main entry point: can this action be taken with these inputs? `kinds`: input name → the
 /// kind of entity it is (a kind of the type the action takes, or which of several it takes);
 /// `metrics`: the values of metrics the agent read, what `metric("name")` in a rule reads; `who`:
@@ -2741,9 +2751,7 @@ pub fn check_action_full(ont: &Ontology, data: &DataLayer, action_name: &str, ra
     let metric_values = metric_values_read(metrics.clone());
     set_metric_values(metric_values.clone());
     set_space(&ont.root);
-    let action = ont.action(action_name).ok_or_else(|| {
-        anyhow!("unknown action `{}`. Known actions: {}", action_name, ont.actions.keys().cloned().collect::<Vec<_>>().join(", "))
-    })?;
+    let action = ont.action(action_name).ok_or_else(|| anyhow!("{}", unknown_action(ont, action_name)))?;
     let mut notes = Vec::new();
     // a retired action still checks, with the same verdict; the note says what replaced it (format 5, D6)
     if let Some(r) = action.retired.as_ref() {

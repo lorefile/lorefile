@@ -430,6 +430,16 @@ fn resolve_dir(explicit: Option<PathBuf>) -> PathBuf {
     PathBuf::from(".")
 }
 
+/// The data layer's "unknown type X" with the hint after it (#36); any other error as it is.
+fn unknown_type_hint(e: anyhow::Error, hint: &str) -> anyhow::Error {
+    let said = e.to_string();
+    if said.starts_with("unknown type ") {
+        anyhow::anyhow!(private::with_hint(&said, hint))
+    } else {
+        e
+    }
+}
+
 fn print_json<T: serde::Serialize>(v: &T) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
@@ -908,18 +918,9 @@ pub fn main() -> Result<()> {
     // --include-private; `validate` (the space's own errors) names them, since its reader is the owner
     let reads = matches!(cli.cmd, Cmd::Summary { .. } | Cmd::Describe { .. } | Cmd::Search { .. } | Cmd::Neighbors { .. } | Cmd::Path { .. } | Cmd::Rules { .. } | Cmd::Where { .. } | Cmd::Instances { .. } | Cmd::Query { .. } | Cmd::Tables);
     let public = if reads && !cli.include_private { loaded.public() } else { None };
-    if public.is_some() {
-        let asked: Vec<&String> = match &cli.cmd {
-            Cmd::Describe { name } | Cmd::Rules { name } | Cmd::Where { name } | Cmd::Instances { name, .. } | Cmd::Neighbors { name, .. } => vec![name],
-            Cmd::Path { from, to } => vec![from, to],
-            _ => vec![],
-        };
-        for n in asked {
-            if let Some(p) = private::names_private(&loaded.ont, loaded.private_set(), n) {
-                bail!("{} is private here. Ask with --include-private.", p);
-            }
-        }
-    }
+    // a private name is asked of the public view, where it isn't, so it is answered as a name
+    // that isn't there; each such answer ends with one hint, the same for both (#36)
+    let hint = if public.is_some() { private::MAYBE_PRIVATE_CLI } else { "" };
     let (ont, report) = (public.map(|p| &p.ont).unwrap_or(&loaded.ont), &loaded.report);
     let not_shown = public.map(|_| private::not_shown_footer(loaded.private_set())).unwrap_or_default();
 
@@ -975,7 +976,8 @@ pub fn main() -> Result<()> {
                 Some(j) => print!("```json\n{}\n```\n", serde_json::to_string_pretty(&j).unwrap_or_default()),
                 None => {
                     let hits = ont.search(&name, 5);
-                    bail!("nothing named `{}`. Did you mean: {}", name, hits.iter().map(|h| h.name.clone()).collect::<Vec<_>>().join(", "));
+                    let said = if hits.is_empty() { format!("nothing named `{}`", name) } else { format!("nothing named `{}`. Did you mean: {}", name, hits.iter().map(|h| h.name.clone()).collect::<Vec<_>>().join(", ")) };
+                    bail!(private::with_hint(&said, hint));
                 }
             },
         },
@@ -990,7 +992,7 @@ pub fn main() -> Result<()> {
             }
         }
         Cmd::Neighbors { name, depth } => {
-            let Some(sg) = ont.neighbors(&name, depth) else { bail!("unknown type `{}`", name) };
+            let Some(sg) = ont.neighbors(&name, depth) else { bail!(private::with_hint(&format!("unknown type `{}`", name), hint)) };
             if cli.json {
                 print_json(&sg)
             } else {
@@ -1007,6 +1009,8 @@ pub fn main() -> Result<()> {
                     println!("{} ─{}→ {}", e.from, e.relationship, e.to);
                 }
             }
+            // the hint only when an end is not there (#36)
+            None if ont.type_(&from).is_none() || ont.type_(&to).is_none() => bail!(private::with_hint(&format!("no path between `{}` and `{}`", from, to), hint)),
             None => bail!("no path between `{}` and `{}`", from, to),
         },
         Cmd::Rules { name } => {
@@ -1025,7 +1029,7 @@ pub fn main() -> Result<()> {
         }
         Cmd::Where { name } => {
             let data = DataLayer::new(ont);
-            print_json(&data.where_is(&name)?);
+            print_json(&data.where_is(&name).map_err(|e| unknown_type_hint(e, hint))?);
         }
         Cmd::Instances { name, limit } => {
             let data = DataLayer::new(ont);
@@ -1038,7 +1042,7 @@ pub fn main() -> Result<()> {
                 }
                 return Ok(());
             }
-            let rows = if ont.type_(&name).is_none() && !ont.relationship(&name).is_empty() { data.edges(&name)? } else { data.instances(&name)? };
+            let rows = if ont.type_(&name).is_none() && !ont.relationship(&name).is_empty() { data.edges(&name)? } else { data.instances(&name).map_err(|e| unknown_type_hint(e, hint))? };
             let total = rows.len();
             let mut shown: Vec<_> = rows.into_iter().take(limit).collect();
             // without --include-private, a row read from a file loses the columns that hold a
@@ -1081,19 +1085,27 @@ pub fn main() -> Result<()> {
             // a check runs everything, private guardrails too; without --include-private a private
             // rule's line holds back its name and words, never its result (format 5 spec, B4)
             let hold = !cli.include_private && !loaded.private_set().is_empty();
-            if hold && loaded.private_set().is_private(private::Kind::Action, action.trim()) {
-                bail!("{} is private here. Ask with --include-private.", action.trim());
+            // an action the public view hasn't (a private one, or one that isn't there) is answered
+            // from the public view's actions, the same either way (#36)
+            if hold {
+                if let Some(p) = loaded.public().filter(|p| p.ont.action(action.trim()).is_none()) {
+                    bail!(private::with_hint(&rules::unknown_action(&p.ont, &action), private::MAYBE_PRIVATE_CLI));
+                }
             }
             let mut rep = rules::check_action_full(ont, &data, &action, &raw, &said, &metric_values, &who)?;
+            // the words the person sent are said back as sent (#36)
+            let mut own: Vec<String> = vec![action.trim().to_string()];
+            own.extend(raw.values().chain(metric_values.values()).filter_map(|v| v.as_str()).map(|v| v.trim().to_string()));
+            own.extend(said.values().map(|v| v.trim().to_string()));
             if cli.json && hold {
                 let mut j = json!(rep);
-                private::hold_back_check(&mut j, ont, loaded.private_set(), loaded.scrub());
+                private::hold_back_check(&mut j, ont, loaded.private_set(), loaded.scrub(), &own);
                 print_json(&j);
             } else if cli.json {
                 print_json(&rep);
             } else {
                 if hold {
-                    private::hold_back_report(&mut rep, ont, loaded.private_set(), loaded.scrub());
+                    private::hold_back_report(&mut rep, ont, loaded.private_set(), loaded.scrub(), &own);
                 }
                 let mark = match rep.verdict.as_str() { "pass" => "✓", "warn" => "⚠", "unknown" => "?", _ => "✗" };
                 println!("{} {}", mark, rep.summary);
