@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-04)
 
 The file format is 5, and it stays 5 in every 0.4.x release: the format changes only when the first non-zero part of the version does (0.3 to 0.4, later 1.0 to 2.0), the part semver calls breaking, so npm `^0.3` and Cargo `0.3` never bring format 5 by themselves. (Released as 0.4.0, not 1.0, by the owner's decision on 2026-12-03.) [STABILITY.md](STABILITY.md) now says what is stable for every 0.4.x release, what is experimental and what is internal, and every MCP tool says its level. `lorefile migrate` moves a space from format 4 (or older) to format 5 as one commit; until a person runs it, 0.4.0 reads an older space as it would be in format 5, checks it exactly as 0.3.x did, and saves nothing to it (W157). Lorefile 0.3.x refuses a format 5 space in one sentence (E019). The plan and its reasons are in `specs/2026-12-02-format-5.md` and `specs/2026-12-02-format-freeze.md`.
 
@@ -130,6 +130,23 @@ The first two apply only once a space is format 5 on disk; a format 4 space read
 - A private definition carries a "private" tag on the page, which shows everything; its page says so first. Settings › Share this space says how many files a push carries, which stay on this computer (`private/`), and which `private: true` definitions travel with their files. Settings › Connections has "May read private definitions" beside each connection's suggestions setting.
 - Exports (Ossie, Turtle and its SHACL shapes, the page's and `lorefile export`) leave private definitions out with a count in their notes, and an action that takes a private entity is left out too and named; `--include-private` (or `include_private=1` on the page's export) writes them each marked private, so an import makes them private again.
 - A sheets column named `extra.<key>` reads into that row's `extra:` (every sheet whose rows are definitions); a key YAML can't hold plainly, or a 21st key, is refused with nothing written.
+
+### Known issues
+
+- The customer passed to ecommerce `refund_order` (whose fraud flag picks Risk as approver) could be someone other than the order's customer: no guardrail ties the two yet.
+- A format 4 space gets W156 on every `validate` until it moves, for each action of a pack it uses whose approver now reads a field: a format 4 space can't record `checked_with:`, so it can't say it has seen them. Moving the space records it.
+- A format 4 space that holds `private: true` or `may_be_called_by` (which 0.3.6 refuses, E001) is read and obeyed by 0.4.0, with only W157.
+- A guessed private name is confirmed by the refusal itself ("Client is private here…"), as the confirmed wording has it. A word that means a private entity is refused with the word asked.
+- A public metric whose `sql` reads a private field shows that text in `describe` and in every export, and W162 doesn't warn about it. An unknown action's answer lists one `(private)` per hidden action ("Known actions: (private), log_hours, …"). A base marked private on a `uses:` line is still readable through its own space on the same server.
+- An OAuth client names itself, so a client registered as "Support-Agent" passes `may_be_called_by: [support-agent]` once a person clicks Allow; over stdio and the agent token, `caller` is taken as said. Lorefile is not the lock.
+- An agent may retire an action, or turn private on, without a person: only turning private off, and the changes listed under Agents, wait for one.
+- What agents read still says "type" and "Domain" in places in a format 5 space (`describe`'s heading, `summary`'s `## Types`, `validate`'s counts); the JSON fields keep their names.
+- Settings › Share has no "Move what can move to private/" button yet, and area lists don't tag private entities.
+- A format 1 or 2 space loses its "runs since 0.3.0 because …" notes when it moves: they follow the format number.
+- A byte-order mark before a key on a file's first line makes it "more than one document", as in 0.3.6; `migrate` refuses such a file and writes nothing.
+- From 0.3.6: a decision pointing at a run gets W139 in a format 4 space read by 0.4.0 (format 5 knows `run`); after a run is accepted with a claim left out, its decided screen still lists the whole proposal's changes; a definition's page shows a run's decision with no link back to the step; the agent-name and secret checks on a run are lists and patterns.
+- From 0.3.5: a format 4 space read by 0.4.0 still keeps an unread key beside `divide_by` or in a param with W165 (format 5 refuses it, and `migrate` takes it out); a space that uses a pack reads the pack inside whichever Lorefile opens it.
+- 0.3.4's other known issues stand, except two fixed in 0.3.5 (the new rule functions and a rule on a field set now mark a space's format) and one fixed by format 5: a `|` inside a part of a composite key no longer makes two rows' keys alike once a space is format 5.
 
 ## 0.3.6 (2026-12-03)
 
