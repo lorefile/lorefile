@@ -2,6 +2,10 @@
 
 ## 0.4.2 (unreleased)
 
+### Upgrading from 0.4.1
+
+- Nothing to do. `lorefile = { version = "0.4", default-features = false }` still carries every pack; only the built-in examples, which the library never read, are left out of it.
+
 ### Fixed
 
 - **A space's files changed from outside are seen by the next request, in the program, over MCP and on the page (#39).** 0.4.1 re-read a space only when its YAML files' count, total size or newest modified time moved, so an edit that kept the size and carried an older time (a sync tool or `cp -p` that keeps each file's time) was never seen, and agents read the old definitions until a restart. The same went for a file of a space this one uses (`uses: [{space: base}]`). Now each request compares a mix of every YAML file's path, size and modified time, over the space's folder and every sibling space it uses; it opens no file and starts no thread. Still not seen: a file rewritten with the same name, the same size and the same modified time (to the file system's resolution). A space whose files changed is a changed space, so nothing goes in `verdict-changes.toml`.
@@ -17,6 +21,7 @@
   ```
 
 - **`Space::learn_run(&Run)`, experimental like the MCP tool (#32).** An app that runs its own agent saves what a run taught without starting an MCP server: `Run::new(name, day).step(..).claim(..)`, then `learn_run`. Without `Run::answers` nothing is saved and `Learned::questions` says what to ask the person (whose run it was, and a yes for a claim that changes what agents may do); with them, one proposal is queued under `.lorefile/proposals/`, each claim beside the step that showed it, for a person to accept on the page. It is the tool's own code (`learn_run` through MCP's tool path), so the answer is MCP's: `Learned::detail` is the tool's JSON, and `Learned`, `LearnedClaim` and `RefusedClaim` read it. It writes one proposal under `.lorefile/` (and marks an earlier waiting version of the same run replaced, as the tool does), and never a YAML file; it accepts nothing. The proposal reads `agent via library`, with `Run::from_agent`'s name. `Run`, `Learned`, `LearnedClaim` and `RefusedClaim` are experimental and say so in `stability/api.txt`, which now marks an experimental struct's or enum's lines too.
+- **A library build carries no built-in example, and an app can leave packs out (#33).** The examples (218 KB of the 713 KB `build.rs` embeds) are compiled into the program only: no library function ever read them. Packs stay in by default, so `lorefile = { version = "0.4", default-features = false }` still carries every pack and a space that uses one loads as in 0.4.1. An app that wants a smaller binary adds `features = ["choose-packs", "pack-personal"]`: with `choose-packs`, only the packs named by a `pack-<name>` feature are compiled in (one feature per folder in `packs/`; with none, no pack). The program (`cli` on: `cargo install`, npm, Docker, the release binaries) always carries every example and every pack, whatever else is on. A space that uses a pack such a build left out is refused by `Space::load` in one sentence, never read without the pack's guardrails: "`uses: {pack: stripe}`: this build of Lorefile left the pack `stripe` out (it was built with the `choose-packs` feature). Add the Cargo feature `pack-stripe`, or build without `choose-packs`. Packs in this build: personal." A name that is no pack keeps today's E001. Turn `choose-packs` on only in an application's own `Cargo.toml`: Cargo turns a feature on for every crate in the build. CI builds and tests the short list; binary size is not gated.
 
 ### MCP
 

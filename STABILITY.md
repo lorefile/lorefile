@@ -230,6 +230,10 @@ Rows outside a space's folder read through the library (`--data-dir` is the
 program's), and every other function the program has that the library
 doesn't (`specs/2026-12-03-library-crate.md`, decision 1).
 
+Cargo feature names, and which packs a build made with `choose-packs`
+carries: a space that uses a pack such a build left out is refused in one
+sentence.
+
 The plan, and why, is in `specs/2026-12-02-format-freeze.md` and
 `specs/2026-12-02-format-5.md`; the library's in
 `specs/2026-12-03-library-crate.md`.

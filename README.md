@@ -1963,6 +1963,15 @@ lorefile = { version = "0.4", default-features = false }
 
 `default-features = false` leaves the program out (the command line, the servers, the sign-in) and skips compiling DuckDB; add `features = ["duckdb"]` to read parquet and duckdb rows in a check. Without it, a check that needs those rows answers `Unknown` where the program, built with DuckDB, answers: the library gives the program's verdict when both are built with the same features.
 
+The library carries every shipped pack, so `uses: [{ pack: stripe }]` loads, and none of the built-in examples (they are the program's). An app that uses one or two packs can leave the rest out, about 0.5 MB, with `choose-packs` and one `pack-<name>` feature per pack it keeps:
+
+```toml
+[dependencies]
+lorefile = { version = "0.4", default-features = false, features = ["choose-packs", "pack-personal"] }
+```
+
+Turn it on only in your application's own `Cargo.toml`: Cargo turns a feature on for every crate in the build, so a library that turned it on would shorten every other user's list. A space that uses a pack the build left out is refused at `Space::load`, never read without it: "`uses: {pack: stripe}`: this build of Lorefile left the pack `stripe` out (it was built with the `choose-packs` feature). Add the Cargo feature `pack-stripe`, or build without `choose-packs`. Packs in this build: personal." The program always carries every pack.
+
 **On Rust 1.87 or 1.88**, also say which Rust your app builds with, so Cargo picks dependencies that compile on it (an app has no `Cargo.lock` of Lorefile's, and the newest `uuid` needs Rust 1.89):
 
 ```toml
@@ -2152,7 +2161,7 @@ if space.is_stale() {
 
 ## Packs
 
-An ontology pack is a ready-made folder for one data source an agent already has an MCP server for. The data MCP returns rows; the pack says what they mean, which rules apply, and what the rows cannot tell you. Load both in the same agent. Each pack has a `README.md` with the Claude Desktop config and three worked questions, a source naming the MCP server, or the warehouse it reads, and validates with zero errors and zero warnings.
+An ontology pack is a ready-made folder for one data source an agent already has an MCP server for. The data MCP returns rows; the pack says what they mean, which rules apply, and what the rows cannot tell you. Load both in the same agent. Every pack is compiled into the program and the library; an app that embeds the library can keep only the ones it uses ([Use it from Rust](#use-it-from-rust), `choose-packs`). Each pack has a `README.md` with the Claude Desktop config and three worked questions, a source naming the MCP server, or the warehouse it reads, and validates with zero errors and zero warnings.
 
 | Pack | Entities | Rules | Actions | What it fixes |
 |---|---|---|---|---|
