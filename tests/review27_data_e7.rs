@@ -61,3 +61,33 @@ fn e7_no_shipped_action_names_an_approver_called_none_and_describe_says_run() {
         assert_eq!(d["agents"], "run: no one approves", "{} in {}: {}", action, space.display(), d);
     }
 }
+
+/// R3 (re-check of #27): a format 4 space that uses a pack answers the 29 read-out guards as 0.3.6
+/// did, `none` (the word 0.3.x's packs wrote), where a format 5 space answers that no one approves
+/// (empty). `describe` tells agents "run" in both.
+#[test]
+fn r3_a_format_4_space_on_a_pack_answers_none_as_0_3_6_did() {
+    let top = std::env::temp_dir().join(format!("lorefile-r3-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&top);
+    for (name, format) in [("f4", 4), ("f5", 5)] {
+        let d = top.join(name);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("ontology.yaml"), format!("name: sheets{}\nformat: {}\nuses:\n  - {{ pack: google-sheets }}\n", format, format)).unwrap();
+    }
+    let (_, four, t4) = run(&top.join("f4"), &["describe", "sheets_read_tab"]);
+    assert_eq!(four["requires_approval_from"], "none", "{}", t4);
+    assert_eq!(four["agents"], "run: no one approves", "{}", t4);
+    let (_, five, t5) = run(&top.join("f5"), &["describe", "sheets_read_tab"]);
+    assert_eq!(five["requires_approval_from"], "", "{}", t5);
+    assert_eq!(five["agents"], "run: no one approves", "{}", t5);
+    // the space's own `Nobody` in format 4 is still said as written (E7)
+    let d = top.join("own4");
+    fs::create_dir_all(d.join("types")).unwrap();
+    fs::create_dir_all(d.join("actions")).unwrap();
+    fs::write(d.join("ontology.yaml"), "name: shop\nformat: 4\n").unwrap();
+    fs::write(d.join("types/order.yaml"), "type: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n").unwrap();
+    fs::write(d.join("actions/refund.yaml"), "action: refund_order\ndescription: Give money back.\ninputs: { order: Order }\nrequires_approval_from: Nobody\n").unwrap();
+    let (_, own, t) = run(&d, &["describe", "refund_order"]);
+    assert_eq!(own["requires_approval_from"], "Nobody", "{}", t);
+    let _ = fs::remove_dir_all(&top);
+}
