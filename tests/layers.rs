@@ -5,6 +5,8 @@
 //! (`/api/plane?list=1`), `/api/list` and MCP's `list`: they all narrow with
 //! `Ontology::select`, so they give the same names. The readiness check: "Guardrails only ·
 //! Baggage · not yet accepted".
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/synth.rs"]
 mod synth;

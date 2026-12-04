@@ -6,6 +6,8 @@
 //!   pattern (`columns('am.*')`), or through a kind's or a parent's view, answers unknown.
 //!
 //! The format guard's own two (a bad release tag, a pinned space edited) are in tests/format_guard.rs.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

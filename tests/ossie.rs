@@ -6,6 +6,8 @@
 //! an existing space adds files and overwrites none. The server serves the
 //! export behind the login. And when an Ossie checkout (`OSSIE_DIR`) and `uv`
 //! are at hand, Ossie's own validator accepts the ecommerce export.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::Value as Json;
 use std::fs;

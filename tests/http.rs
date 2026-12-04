@@ -6,6 +6,8 @@
 //! Then the login: no token, no API (401) and a login screen for the page; the
 //! bearer header and the cookie from `/api/login` open it; `--no-auth` is the
 //! old behaviour; the first run makes, saves and prints a token.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use std::fs;
 use std::io::{Read, Write};

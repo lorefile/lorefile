@@ -3,6 +3,8 @@
 //! kept; refused when the result would not compile or proposals wait; a backup folder for a space
 //! with no history; bases first on a folder of spaces; going down a format is a report only.
 //! Every space here is made up.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::Value as Json;
 use std::fs;

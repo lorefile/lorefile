@@ -2,6 +2,8 @@
 //! memory answers `requires_approval_from: Nobody` exactly as 0.3.x did, and a format 5 file that
 //! says `none`, `n/a` or `no one` is told to write `nobody` (E7). Every space here is made up. No
 //! test starts a server.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "review27_migrate_helpers.rs"]
 mod helpers;

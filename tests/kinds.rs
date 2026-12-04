@@ -1,6 +1,8 @@
 //! Kinds of entities (specs/2026-11-27-sub-kinds.md), end to end with the real binary: the
 //! format, what a kind gets from its parent, the problems the compiler names, rows of a `where`
 //! kind, grades, `validate` with kinds, and the ops that write `extends`.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use std::fs;
 use std::io::{Read, Write};

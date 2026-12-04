@@ -1,6 +1,8 @@
 //! The format guard (Lorefile 0.3.5, `specs/2026-12-02-format-freeze.md`, moved to 0.4.x's one number
 //! by format 5): every export says format 5 (N1), a save never writes another number (N3), the
 //! everything fixture (N5), pinned verdicts (N7) and the written promise (N8). Through the real binary.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::Value as Json;
 use std::fs;

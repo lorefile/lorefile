@@ -5,6 +5,8 @@
 //! rule no action runs (W127); each guardrail says which actions check it (`checked_by`); the
 //! coverage lists are the same on the page and over MCP; the `add_skip` and `remove_skip` ops; and
 //! the actions sheet's `skips` column.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::collections::BTreeSet;

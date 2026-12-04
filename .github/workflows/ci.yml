@@ -45,14 +45,22 @@ jobs:
       - name: the CSV-only build still compiles
         run: cargo build --locked --no-default-features --features cli
       # The library alone (`lorefile = { version = "0.4", default-features = false }`): it compiles
-      # and lints clean, and none of the program's dependencies (nor DuckDB) is in its tree.
-      - name: the library alone compiles, with none of the program's dependencies
+      # and lints clean, none of the program's dependencies (nor DuckDB) is in its tree, every test
+      # compiles built that way (a test that runs the program says `#![cfg(feature = "cli")]`), and
+      # the library's own tests pass as a user builds it: its doc tests and every pinned verdict
+      # through it. Its unit tests already ran above, with every feature.
+      - name: the library alone compiles, with none of the program's dependencies, and its tests pass
         run: |
           cargo build --lib --locked --no-default-features
           cargo clippy --lib --locked --no-default-features -- -D warnings
-          if cargo tree --locked --no-default-features -e normal --prefix none | grep -E '^(clap|tiny_http|getrandom|flate2|tar|duckdb) '; then
+          # on its own line: a `cargo tree` that fails fails the step, never passes it unseen
+          cargo tree --locked --no-default-features -e normal --prefix none > "$RUNNER_TEMP/library-tree.txt"
+          if grep -E '^(clap|tiny_http|getrandom|flate2|tar|duckdb) ' "$RUNNER_TEMP/library-tree.txt"; then
             echo "::error::the library alone pulls in a dependency of the program"; exit 1
           fi
+          cargo test --locked --no-default-features --no-run
+          cargo test --locked --no-default-features --doc
+          cargo test --locked --no-default-features --test library_pins
       - name: every shipped folder compiles clean
         run: |
           for d in examples/* packs/*; do

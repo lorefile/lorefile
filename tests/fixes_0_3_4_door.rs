@@ -2,6 +2,8 @@
 //! real binary: the door reads its views only (security B2), a guardrail's `sql:` about a personal
 //! field reads the value itself (engineering B2), and `set_row` on a composite key edits the row it
 //! names (engineering B4). Every space here is a made-up business written for the test.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

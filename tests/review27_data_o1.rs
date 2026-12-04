@@ -4,6 +4,8 @@
 //! is never named) and is announced: change 0.4-pack-approvals in stability/verdict-changes.toml, W156
 //! for a format 4 space on a pack, the move's dry run, and a pin per split pack, per example with
 //! `when` entries, and on a format 4 space. No server, no port.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::Value as Json;
 use std::fs;

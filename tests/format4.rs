@@ -1,6 +1,8 @@
 //! Lorefile 0.3.4, end to end with the real binary: what a check decides about links (B1), what a
 //! row that leaves a field out reads (B2), and the format-4 additions. Every space here is a
 //! made-up business written for the test.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

@@ -4,6 +4,8 @@
 //! `invoice_reported` (Finance for a refund on an invoice already reported) and ecommerce
 //! `refund_order` takes `customer` (Risk for a fraud-flagged customer). A call without it is refused.
 //! No server, no port.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::Value as Json;
 use std::path::Path;

@@ -8,6 +8,8 @@
 //! "imported by drafting agent". Two areas with two sub-areas each, and a metric and a word that
 //! belong to no area.
 #![cfg(unix)]
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

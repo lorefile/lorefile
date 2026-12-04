@@ -7,6 +7,8 @@
 //! key), the area Zebracave (with the entity Ocelotden), the metric margin_okapi, the word
 //! "whale" (it means Narwhalpatron), the word "dingoword" (by key) and "school run" (in private/).
 //! No test here starts a server.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

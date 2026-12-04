@@ -1,6 +1,8 @@
 //! The PR #27 security review's S7: N unclosed `[` cost the parser N² before it gave up, so a 39 KB
 //! proposal held the server for 38 s. A file whose brackets nest past 64 is refused in one sentence
 //! before any parser reads it. Every space here is made up. No test starts a server.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "review27_migrate_helpers.rs"]
 mod helpers;

@@ -3,6 +3,8 @@
 //! stdio (initialize, tools/list, summary, a propose_patch queued in words),
 //! the same answers to `initialize` and `tools/list` as stdio gives, writes
 //! under `--allow-edit`, `space`, batches and notifications, and no token, no MCP.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use std::fs;
 use std::io::{Read, Write};

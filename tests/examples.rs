@@ -6,6 +6,8 @@
 //! The list compiled into the binary offers nothing until the examples repository has a release,
 //! so the tests that fetch give a debug build its own list (`LOREFILE_TEST_EXAMPLES_LOCK`, a door a
 //! release build does not have) and a mirror on 127.0.0.1 (`LOREFILE_DOWNLOAD_URL`). Ports 7760–7769.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};

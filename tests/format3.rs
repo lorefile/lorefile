@@ -2,6 +2,8 @@
 //! example's additions): sub-areas, field sets (with a prefix), `sample:` beside `source:`, metrics
 //! and functions in one file, W116 quiet for kinds on two axes, W122, W123 and `validate --layout`,
 //! end to end with the real binary. The export round trips are in tests/ossie.rs and tests/rdf.rs.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/synth.rs"]
 mod synth;

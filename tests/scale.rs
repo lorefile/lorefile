@@ -16,6 +16,8 @@
 //! A step that runs far past its budget is stopped (20 times the budget, at least a minute) and
 //! counts as missed; what came after it on the same server is then not measured. Every number
 //! is one run, except `validate`: the faster of two.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/synth.rs"]
 mod synth;

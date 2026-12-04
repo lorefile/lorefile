@@ -2,6 +2,8 @@
 //! declare is read through each action's inputs, a field an entity declares that its CSV has no
 //! column for reads as null, and a kind's rule listed in an action's `checks` applies only to rows
 //! of that kind. Found drafting the airport example (its areas' NOTES, "Product rough edges").
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::Value as Json;
 use std::fs;

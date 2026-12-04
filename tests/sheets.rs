@@ -4,6 +4,8 @@
 //! proposal of 500 files and refuses more in words, and `add_action` saves an action. Through all
 //! of it `main` and the folder stay as they are until a person accepts.
 #![cfg(unix)]
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

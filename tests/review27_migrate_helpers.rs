@@ -1,6 +1,8 @@
 //! What the PR #27 review tests of `lorefile migrate`, the approvals' words and the parser share
 //! (`tests/review27_migrate*.rs`): a scratch folder, the CLI, git. It holds no test of its own.
 #![allow(dead_code)]
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::Value as Json;
 use std::fs;

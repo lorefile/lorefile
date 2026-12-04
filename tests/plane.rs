@@ -3,6 +3,8 @@
 //! roll-up onto entities, importance, which metric counts which entity and the fields it uses,
 //! the version check, waiting proposals as ghosts, never a row value, and every warning that
 //! names an item carrying it as its subject.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use std::fs;
 use std::io::{Read, Write};

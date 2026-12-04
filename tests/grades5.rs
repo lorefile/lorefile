@@ -6,6 +6,8 @@
 //! action checked; an agent's action reads proposed; and grades 0.3.6 wrote for the four first
 //! kinds in a format 4 space still match after `lorefile migrate`.
 #![cfg(unix)]
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;

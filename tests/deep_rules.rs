@@ -3,6 +3,8 @@
 //! and Try it, and the sheet import. One MCP request with a rule 30,000 brackets deep overflowed
 //! the stack and took the whole server down (0.3.0 release review, E1).
 #![cfg(unix)]
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

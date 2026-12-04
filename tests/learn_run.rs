@@ -1,6 +1,8 @@
 //! `learn_run` (0.3.6, #11; specs/2026-12-02-format-4-agent-features.md, Step C), end to end: an agent's
 //! step log and claims in, one proposal out that always waits for a person, the step text only in the
 //! proposal's record, and "Leave out" on the review screen.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/agent.rs"]
 mod agent;

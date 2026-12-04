@@ -2,6 +2,8 @@
 //! space of its own, its five guardrails, the fields `Account` must never carry, and loading it
 //! beside an ad-platform pack. That it validates clean and round-trips is asserted for every pack
 //! elsewhere (`tests/cli.rs`, `tests/ossie.rs`). Every name here is made up.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;
