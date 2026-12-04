@@ -414,24 +414,25 @@ fn describe_and_constraints_for_of_an_entity_point_at_the_rules_on_its_actions()
     let on: Vec<(String, Vec<String>)> = d["on_actions"].as_array().unwrap_or_else(|| panic!("{}", d)).iter().map(|x| (x["action"].as_str().unwrap().to_string(), x["rules"].as_array().unwrap().iter().map(|r| r.as_str().unwrap().to_string()).collect())).collect();
     assert_eq!(
         on,
-        vec![("apply_promotion".to_string(), vec!["PR-006".to_string()]), ("cancel_order".to_string(), vec!["EC-001".to_string()]), ("refund_order".to_string(), vec!["EC-004".to_string(), "PM-001".to_string(), "RT-004".to_string()])],
+        vec![("apply_promotion".to_string(), vec!["PR-006".to_string()]), ("cancel_order".to_string(), vec!["EC-001".to_string()]), ("refund_order".to_string(), vec!["EC-004".to_string(), "PM-001".to_string(), "RT-004".to_string(), "RT-005".to_string()])],
         "{}",
         d
     );
     let words = d["on_actions_words"].as_str().unwrap();
-    assert!(words.starts_with("5 more on actions that take an Order: apply_promotion (PR-006), cancel_order (EC-001), refund_order (EC-004, PM-001, RT-004).") && words.contains("constraints_for(\"apply_promotion\")"), "{}", words);
-    // a rule on an action that does not read the input is not pointed at: Return's are RT-001..RT-004 only
+    assert!(words.starts_with("6 more on actions that take an Order: apply_promotion (PR-006), cancel_order (EC-001), refund_order (EC-004, PM-001, RT-004, RT-005).") && words.contains("constraints_for(\"apply_promotion\")"), "{}", words);
+    // a rule on an action that does not read the input is not pointed at: Return's are RT-001..RT-004
+    // only (RT-005, 0.4.1, reads the order and the customer, not the return)
     let d = cli(&eco, &["describe", "Return"]);
     assert_eq!(d["on_actions"], json!([{ "action": "refund_order", "rules": ["RT-001", "RT-002", "RT-003", "RT-004"] }]), "{}", d);
     // the markdown and the CLI's rules say it too
-    assert!(text_cli(&eco, &["describe", "Order"]).contains("5 more on actions that take an Order"));
-    assert!(text_cli(&eco, &["rules", "Order"]).contains("5 more on actions that take an Order"));
+    assert!(text_cli(&eco, &["describe", "Order"]).contains("6 more on actions that take an Order"));
+    assert!(text_cli(&eco, &["rules", "Order"]).contains("6 more on actions that take an Order"));
     // MCP constraints_for of the entity carries it; of an action it does not
     let port = 7967;
     let _s = serve(&eco, port);
     let r = http(port, "POST", "/api/tool", Some(&json!({ "name": "constraints_for", "arguments": { "name": "Order" } })));
     let j: Json = serde_json::from_str(r["content"][0]["text"].as_str().unwrap_or("{}")).unwrap_or(Json::Null);
-    assert!(j["on_actions"].as_str().unwrap_or("").starts_with("5 more on actions that take an Order"), "{}", r);
+    assert!(j["on_actions"].as_str().unwrap_or("").starts_with("6 more on actions that take an Order"), "{}", r);
     let r = http(port, "POST", "/api/tool", Some(&json!({ "name": "constraints_for", "arguments": { "name": "cancel_order" } })));
     let j: Json = serde_json::from_str(r["content"][0]["text"].as_str().unwrap_or("{}")).unwrap_or(Json::Null);
     assert!(j["on_actions"].is_null() && j["count"].as_u64().unwrap_or(0) > 0, "{}", r);
