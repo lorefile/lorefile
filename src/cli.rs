@@ -397,6 +397,10 @@ enum TokenCmd {
         /// space that keeps some its changes wait for a person.
         #[arg(long)]
         private: bool,
+        /// [experimental] The tools this token is offered, whatever the server's --tools says: all,
+        /// stable, core, or names.
+        #[arg(long, value_name = "SET", value_parser = tools_arg)]
+        tools: Option<mcp::ToolSet>,
     },
     /// Revoke a token: a server running on this folder refuses it from its next request.
     Revoke { name: String },
@@ -1736,14 +1740,15 @@ fn token_day(at: Option<&str>, today_too: bool) -> String {
 /// `lorefile token add | list | revoke` (#43, experimental).
 fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
     match op {
-        TokenCmd::Add { name, level, acts_as, private } => {
-            let token = tokens::add(dir, name, *level, *private, acts_as.as_deref()).map_err(|e| anyhow::anyhow!(e))?;
+        TokenCmd::Add { name, level, acts_as, private, tools } => {
+            let token = tokens::add(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref()).map_err(|e| anyhow::anyhow!(e))?;
             if json_out {
-                print_json(&json!({ "name": name, "token": token, "level": level.word(), "private": private, "acts_as": acts_as }));
+                print_json(&json!({ "name": name, "token": token, "level": level.word(), "private": private, "acts_as": acts_as, "tools": tools.as_ref().map(|t| t.flag()) }));
                 return Ok(());
             }
             let who = acts_as.as_ref().map(|a| format!("acts as {}", a)).unwrap_or_else(|| "acts as no caller".into());
-            println!("Made the token {}: {} · {} · private definitions {}", name, level.words(), who, if *private { "on" } else { "off" });
+            let set = tools.as_ref().map(|t| format!(" · tools: {}", t.words())).unwrap_or_default();
+            println!("Made the token {}: {} · {} · private definitions {}{}", name, level.words(), who, if *private { "on" } else { "off" }, set);
             println!();
             println!("  {}", token);
             println!();
@@ -1766,18 +1771,19 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
                 "direct" => tokens::Level::Direct.words(),
                 _ => tokens::Level::Read.words(),
             };
-            let mut rows = vec![["Name".to_string(), "Level".into(), "Private".into(), "Acts as".into(), "Made".into(), "Last used".into()]];
+            let mut rows = vec![["Name".to_string(), "Level".into(), "Private".into(), "Acts as".into(), "Tools".into(), "Made".into(), "Last used".into()]];
             for t in &list {
                 rows.push([
                     t["name"].as_str().unwrap_or("").to_string(),
                     level_words(t["level"].as_str().unwrap_or("")).to_string(),
                     if t["private"].as_bool().unwrap_or(false) { "on" } else { "off" }.to_string(),
                     t["acts_as"].as_str().unwrap_or("-").to_string(),
+                    t["tools"].as_str().unwrap_or("-").to_string(),
                     token_day(t["created"].as_str(), false),
                     token_day(t["last_used"].as_str(), true),
                 ]);
             }
-            let widths: Vec<usize> = (0..6).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
+            let widths: Vec<usize> = (0..7).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
             for r in &rows {
                 let line: Vec<String> = r.iter().enumerate().map(|(i, c)| format!("{:<w$}", c, w = widths[i])).collect();
                 println!("{}", line.join("  ").trim_end());

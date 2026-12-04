@@ -140,6 +140,10 @@ MCP tools
   optional argument required, or adds a required one. Every tool says its level in
   `tools/list` as `_meta: {"lorefile/level": …}`.
 
+  `--tools` (experimental) offers an agent fewer of them, or the four
+  `core` ones with shorter descriptions; it never changes what a tool does
+  or answers.
+
   validate arguments   space, action, inputs, kinds, metrics, caller,
                        include_private (below)
   validate answer      verdict       one of: pass, warn, fail, unknown
@@ -215,7 +219,9 @@ Within stable tools
              later 0.4.x says "[experimental]" first, and is marked so in
              `stability/mcp.txt`, until a release lists it as stable.
 CLI          query, tables, instances, neighbors, path, trust, examples,
-             preview, token, and the flag `mcp --as`
+             preview, token, the flag `mcp --as`, and the flag `--tools`
+             on `mcp`, `serve` and `token add`, and what the sets `core`
+             and `stable` hold
 Previews     every preview, and every key it adds
 Display      the names the web page reads from `extra:` (first: `icon`)
 Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an

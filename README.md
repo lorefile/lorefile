@@ -223,6 +223,14 @@ claude mcp add --transport http lorefile http://127.0.0.1:7070/mcp --header "Aut
 
 Settings and Agents › Connect show the HTTP command with the agent token masked. Press **Show the agent token** to put the real one in it, then Copy; the page never reads it by itself (`GET /api/auth` says only whether you are signed in), and never hands out the login token.
 
+**A small local model** (LM Studio, Ollama, Open WebUI; 0.4.2, experimental). Every tool with its full description is about 46,000 characters, more than a small model's whole context. `--tools core` sends four, `summary`, `where_is`, `validate` and `propose_patch`, with short descriptions, in about 2,400 characters plus a 600-character `initialize` text:
+
+```json
+{ "mcpServers": { "lorefile": { "command": "lorefile", "args": ["mcp", "--dir", "spaces", "--tools", "core"] } } }
+```
+
+`lorefile serve --tools core` does the same for every agent over HTTP, and a named token can have its own set whatever the server's: `lorefile token add open-webui --level read --tools core`. `--tools stable` sends the stable tools in full, and `--tools summary,validate` exactly those. A tool left out is refused when called; every op and argument of the four still works when sent.
+
 **One token per tool** (0.4.2, experimental). The agent token is yours: full rights, and every tool that uses it is the same caller. For Open WebUI, LM Studio or a script, make each its own named token, with its own level:
 
 ```bash
@@ -951,6 +959,8 @@ On the airport example, each of the 13 areas in turn on a fresh copy: the sheet'
 A long list whose rows all carry the same stamp (thirty imported metrics, say) says it once in a line above them ("All 30 metrics shown: imported by airport drafting agents on 29 Nov, not reviewed") and the rows carry none; one row that differs brings every stamp back. Above the screens, the header carries your name ("Sam · Change"), **Needs you** with its count while something waits, and, while you have unpublished edits, "Draft · 1 change not published · **Publish** · Discard" ([§11](#11-keep-the-history-and-share-it)). In a space of over 150 entities the page loads in pages: the first answer holds counts, not every row, and each list screen (Entities, Links, Guardrails, Actions, Logic, Sources, Files, the List) asks the server for a page of 100 rows at a time, the next page as you scroll, with a filter box. Forms suggest names from the server as you type instead of offering a list of every entity.
 
 ## What an agent can ask
+
+`--tools` (on `lorefile mcp` and `serve`, experimental) narrows the list an agent is offered: `core` is `summary`, `where_is`, `validate` and `propose_patch`, for a small local model.
 
 | The person says | The agent calls | What comes back |
 |---|---|---|
@@ -1932,13 +1942,14 @@ lorefile check <action> k=v …  exit 2 when blocked, 3 when it could not be che
                                entity an either-or input is, --metric name=value a metric's value a rule reads
 lorefile query "<sql>"         one read-only SELECT/WITH via DuckDB (--limit, max 500; `-` reads stdin)
 lorefile tables                what SQL can see: ontology tables, data views, bindings not attached
-lorefile mcp [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--as CALLER]   MCP server on stdio; --allow-edit lets
-                               propose_patch and propose_change write; --as binds the caller every check carries
+lorefile mcp [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--as CALLER] [--tools SET]   MCP server on stdio;
+                               --allow-edit lets propose_patch and propose_change write; --as binds the caller every check
+                               carries; --tools all|stable|core|names narrows the tools offered
 lorefile serve --port 7070 [--host H] [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--token T --agent-token A | --no-auth [--i-know]]
-               [--allow-host NAME] [--no-oauth] [--public-url URL] [--oauth-redirect URL]
+               [--allow-host NAME] [--no-oauth] [--public-url URL] [--oauth-redirect URL] [--tools SET]
                                web page and JSON API behind the login token, MCP over HTTP at /mcp behind the agent token;
                                OAuth for ChatGPT's and Claude's connectors on any HTTPS address
-lorefile token add <name> [--level read|propose|direct] [--as CALLER] [--private]   a named agent token for one tool,
+lorefile token add <name> [--level read|propose|direct] [--as CALLER] [--private] [--tools SET]   a named agent token for one tool,
                                printed once; `token list` shows them, `token revoke <name>` cuts one off
 lorefile init [path]           starter ontology, with its own git history when it is not inside a repository
 lorefile                       on a terminal in a folder with no space: one question (blank, starter or an example), then the page

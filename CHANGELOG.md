@@ -2,12 +2,13 @@
 
 ## 0.4.2 (unreleased)
 
-An OAuth connection no longer passes a caller check under a name the app chose for itself (#42). Tools that connect with a bearer token can each have their own named token, with its own level (#43). The file format is still 5.
+An OAuth connection no longer passes a caller check under a name the app chose for itself (#42). Tools that connect with a bearer token can each have their own named token, with its own level (#43). `--tools core` sends a small model four tools in about 600 tokens (#40). The file format is still 5.
 
 ### Upgrading from 0.4.1
 
 - If an action or a function in your space says `may_be_called_by` and an agent reaches it over OAuth (ChatGPT, Claude): open Settings › Connections and set **Acts as** for that connection. Until you do, its checks of those actions fail and say so. Connections made before 0.4.2 start with none.
 - Named tokens: nothing to do. The agent token works as before.
+- `--tools`: nothing to do. Without it, agents get what they got.
 
 ### Checks whose answer changes
 
@@ -34,8 +35,18 @@ An OAuth connection no longer passes a caller check under a name the app chose f
 - The agent token is unchanged: `--agent-token`, `LOREFILE_AGENT_TOKEN` and `auth.toml`, full rights, `caller` as said. `initialize` and `tools/list` over it give the same bytes as before.
 - Wording: the notes about private definitions say how to allow a named token (make it with `--private`); the 401 on `/mcp` names a named token as one more way in.
 
+### A small tool set (#40)
+
+- **`--tools <set>`** [experimental] on `lorefile mcp`, `lorefile serve` and `lorefile token add`: `all` (the default, byte for byte what 0.4.1 sends), `stable` (the tools STABILITY.md calls stable, in full), `core`, or tool names with commas between them (`summary,validate`, in that order). A word and names can't be mixed. Written wrong, the command exits 2 before it runs.
+- **`core`** is `summary`, `where_is`, `validate` and `propose_patch`, with short descriptions; `propose_patch` describes four ops (`add_term`, `set_type_description`, `set_property_description`, `add_site_note`). Every op and every argument of the four still works when sent: the short list changes what a model is told, not what a tool does. `core` gets its own short `initialize` text; `stable` and a list keep today's text, plus one sentence naming what is offered.
+- **Measured** over stdio on `examples/ecommerce` with `--no-examples`: every tool, 18 tools, 46,448 characters of `tools/list` and 4,038 of `initialize` text; `--tools stable`, 10 tools, 35,461 and 4,184; `--tools core`, 4 tools, 2,410 and 606 (about 750 tokens in all). A test holds `core` under 3,000 and 800.
+- A tool left out of the set is refused before anything of it runs, in one sentence that names the set (`` `search` is not offered here: this server was started with --tools core. It offers: summary, where_is, validate, propose_patch. ``), so a launch whose set has no propose tool can't propose. A caller that may only read still loses the propose tools: a set is narrowed, never widened.
+- A named token made with `--tools` gets its own set, whatever the server's; `lorefile token list` shows it. A stored set that a later release can't read turns that one token off and never widens it.
+- The serve start-up says the set: `Tools   core: summary, where_is, validate, propose_patch (--tools)`.
+
 ### Known issues
 
+- With `--tools stable` or a list, the text an agent gets when it connects still mentions tools it isn't offered. An OAuth connection takes the server's set; only a named token has its own.
 - A named token reaches every space the server holds. The page lists and revokes named tokens; it doesn't make or change one.
 - 0.4.1's known issues stand.
 

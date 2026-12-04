@@ -3392,8 +3392,11 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Token(g) => g.private,
         Caller::Connection(g) => g.private,
     };
-    // the tools on offer (#40): the server's set
-    let (tools, tools_by) = (ctx.tools.clone(), "this server was started with");
+    // the tools on offer (#40): a named token's own set wins over the server's; one person made both
+    let (tools, tools_by) = match who {
+        Caller::Token(g) if g.tools.is_some() => (g.tools.clone().unwrap_or_default(), "this token was made with"),
+        _ => (ctx.tools.clone(), "this server was started with"),
+    };
     let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, may_private };
     let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
     match hub.handle_body(&msg) {

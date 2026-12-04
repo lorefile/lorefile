@@ -2,7 +2,7 @@
 //! `lorefile serve` takes it on `/mcp` and nowhere else, its level decides the propose tools and
 //! whether a suggestion is written, `--private` decides `include_private`, `--as` is its caller,
 //! and a revoke counts from the next request. The single agent token is exactly as before. Every
-//! space here is made up. Ports 7800 to 7813 are this file's own.
+//! space here is made up. Ports 7800 to 7815 are this file's own.
 // it runs the `lorefile` program, which the `cli` feature builds
 #![cfg(feature = "cli")]
 
@@ -478,4 +478,47 @@ fn a_named_token_works_on_one_space_address() {
     let names: Vec<String> = r.json()["result"]["tools"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_string()).collect();
     assert!(!names.contains(&"spaces".to_string()), "{:?}", names);
     assert_eq!(rpc_at(srv.port, "/s/nowhere/mcp", &t, &json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" })).status, 404);
+}
+
+// ---------------------------------------------------------------------------
+// A named token's own set of tools (#40, part 2)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_tokens_own_set_wins_over_the_servers() {
+    let (_s, dir) = Scratch::copy("own-set", "examples/supply-chain", "shop");
+    let small = token_add(&dir, "small-model", &["--tools", "core"]);
+    let plain = token_add(&dir, "script", &[]);
+    let srv = serve(&dir, 7814, &[]);
+    assert_eq!(tools_list(7814, &small), ["summary", "where_is", "validate"], "core, less propose_patch for a read token");
+    let (err, texts) = tool(7814, &small, "search", json!({ "query": "supplier" }));
+    assert!(err, "{:?}", texts);
+    assert_eq!(texts, ["`search` is not offered here: this token was made with --tools core. It offers: summary, where_is, validate."]);
+    let every = tools_list(7814, AGENT);
+    assert!(every.len() >= 18, "{:?}", every);
+    assert_eq!(tools_list(7814, &plain), every.iter().filter(|t| !PROPOSE_TOOLS.contains(&t.as_str())).cloned().collect::<Vec<_>>(), "a token with no set takes the server's");
+    drop(srv);
+    // the server offers core; a token made with --tools all gets every tool
+    let wide = token_add(&dir, "nightly", &["--level", "propose", "--tools", "all"]);
+    let _srv = serve(&dir, 7814, &["--tools", "core"]);
+    assert_eq!(tools_list(7814, &wide), every, "its own set wins");
+    assert_eq!(tools_list(7814, AGENT), ["summary", "where_is", "validate", "propose_patch"]);
+    assert_eq!(tools_list(7814, &plain), ["summary", "where_is", "validate"]);
+}
+
+#[test]
+fn a_stored_set_that_no_longer_reads_turns_its_token_off() {
+    let (_s, dir) = Scratch::copy("bad-set", "examples/supply-chain", "shop");
+    let small = token_add(&dir, "small-model", &["--tools", "summary,validate"]);
+    let other = token_add(&dir, "script", &[]);
+    let file = dir.join(".lorefile/tokens.json");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"tools\": \"summary,validate\""), "{}", text);
+    fs::write(&file, text.replace("\"tools\": \"summary,validate\"", "\"tools\": \"sumary\"")).unwrap();
+    let srv = serve(&dir, 7815, &[]);
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    assert_eq!(rpc_at(7815, "/mcp", &small, &ping).status, 401, "never widened to every tool");
+    assert_eq!(rpc_at(7815, "/mcp", &other, &ping).status, 200);
+    assert_eq!(rpc_at(7815, "/mcp", AGENT, &ping).status, 200);
+    assert!(srv.text().contains("the token small-model is off"), "{}", srv.text());
 }

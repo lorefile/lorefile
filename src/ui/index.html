@@ -4958,7 +4958,7 @@ const scopeWords = (scopes) => (scopes || []).includes('lorefile:propose') ? 're
 const levelWords = (l) => l === 'direct' ? 'writes straight in' : l === 'propose' ? 'may suggest' : 'read only';
 function tokensCard(){
   const list = (TOKENS && TOKENS.tokens) || [];
-  const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b><span>${levelWords(t.level)}</span><span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span><span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
+  const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b><span>${levelWords(t.level)}</span><span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span>${t.tools ? `<span class="hint">tools: ${esc(t.tools)}</span>` : ''}<span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
   const none = '<div class="hint">None. Make one in a terminal: <code>lorefile token add &lt;name&gt; --level read</code></div>';
   const why = TOKENS && TOKENS.error ? `<div class="hint">${esc(TOKENS.error)}</div>` : '';
   const off = TOKENS && TOKENS.used === false ? '<div class="hint">Not used: with --no-auth every caller is the owner.</div>' : '';

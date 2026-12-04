@@ -12,6 +12,7 @@
 //! used" goes to `tokens-used.json`, so a save can't race a revoke and put a token back. A file
 //! that can't be read turns every named token off, never on.
 
+use crate::mcp::ToolSet;
 use crate::oauth::{hash, random, stamp, write_private};
 use crate::serve::same_token;
 use serde::{Deserialize, Serialize};
@@ -77,6 +78,8 @@ pub struct Grant {
     pub acts_as: Option<String>,
     /// When it was made (seconds since 1970).
     pub created: i64,
+    /// The tools it is offered (`--tools`, #40), whatever the server's set; `None` takes the server's.
+    pub tools: Option<ToolSet>,
 }
 
 impl Grant {
@@ -99,6 +102,9 @@ struct Stored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     acts_as: Option<String>,
     created: String,
+    /// `--tools` as `ToolSet::flag` writes it (`core`, `summary,validate`), left out when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tools: Option<String>,
 }
 
 impl Stored {
@@ -106,13 +112,19 @@ impl Stored {
         chrono::DateTime::parse_from_rfc3339(&self.created).map(|t| t.timestamp()).unwrap_or(0)
     }
 
-    fn grant(&self) -> Grant {
-        Grant { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), created: self.created_at() }
+    /// Its rights, or why it can't have them: a stored set of tools that no longer reads (a tool
+    /// renamed in a later release) turns the token off, and never widens it to every tool.
+    fn grant(&self) -> Result<Grant, String> {
+        let tools = match &self.tools {
+            Some(t) => Some(ToolSet::parse(t)?),
+            None => None,
+        };
+        Ok(Grant { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), created: self.created_at(), tools })
     }
 
     /// The fields a list shows: never the hash.
     fn listed(&self, last_used: Option<&String>) -> Json {
-        json!({ "name": self.name, "level": self.level.word(), "private": self.private, "acts_as": self.acts_as, "created": self.created, "last_used": last_used })
+        json!({ "name": self.name, "level": self.level.word(), "private": self.private, "acts_as": self.acts_as, "tools": self.tools, "created": self.created, "last_used": last_used })
     }
 }
 
@@ -179,8 +191,8 @@ pub fn name_ok(name: &str) -> Result<(), String> {
     }
 }
 
-/// Make a token and keep its hash: the token, to be shown once.
-pub fn add(root: &Path, name: &str, level: Level, private: bool, acts_as: Option<&str>) -> Result<String, String> {
+/// Make a token and keep its hash: the token, to be shown once. `tools` is its own set (#40).
+pub fn add(root: &Path, name: &str, level: Level, private: bool, acts_as: Option<&str>, tools: Option<&ToolSet>) -> Result<String, String> {
     name_ok(name)?;
     let acts_as = match acts_as {
         Some(a) => crate::approvals::acts_as(a)?,
@@ -194,7 +206,7 @@ pub fn add(root: &Path, name: &str, level: Level, private: bool, acts_as: Option
         return Err(format!("{} named tokens is the most. Revoke one first.", MAX));
     }
     let token = format!("{}{}", PREFIX, random(32).ok_or("the operating system gave no random bytes for the token")?);
-    tokens.push(Stored { name: name.to_string(), hash: hash(&token), level, private, acts_as, created: stamp(chrono::Utc::now().timestamp()) });
+    tokens.push(Stored { name: name.to_string(), hash: hash(&token), level, private, acts_as, created: stamp(chrono::Utc::now().timestamp()), tools: tools.map(|t| t.flag()) });
     write(root, &tokens)?;
     Ok(token)
 }
@@ -229,6 +241,8 @@ struct State {
     used: HashMap<String, i64>,
     /// When each token's last use was last saved.
     saved: HashMap<String, i64>,
+    /// The tokens already said on stderr to be off for a set of tools that no longer reads.
+    warned: std::collections::HashSet<String>,
 }
 
 /// The server's view of `tokens.json`.
@@ -295,13 +309,22 @@ impl Tokens {
         }
         let h = hash(bearer);
         let found = st.tokens.iter().find(|t| hash_ok(&t.hash) && same_token(&h, &t.hash))?.clone();
+        let grant = match found.grant() {
+            Ok(g) => g,
+            Err(why) => {
+                if st.warned.insert(found.name.clone()) {
+                    eprintln!("Tokens  the token {} is off: its tools ({}) no longer read ({}). Revoke it and make it again.", found.name, found.tools.as_deref().unwrap_or(""), why);
+                }
+                return None;
+            }
+        };
         let now = chrono::Utc::now().timestamp();
         st.used.insert(found.name.clone(), now);
         if st.saved.get(&found.name).is_none_or(|at| now - at >= USE_SAVE_EVERY) {
             st.saved.insert(found.name.clone(), now);
             self.save_used(&st);
         }
-        Some(found.grant())
+        Some(grant)
     }
 
     /// Write `tokens-used.json`: what it held, with this server's uses on top, for the tokens there are.
@@ -357,7 +380,7 @@ mod tests {
     #[test]
     fn the_file_keeps_hashes_only_is_0600_and_is_written_through_a_rename() {
         let d = folder("file");
-        let token = add(&d, "nightly", Level::Propose, false, Some("words-bot")).unwrap();
+        let token = add(&d, "nightly", Level::Propose, false, Some("words-bot"), None).unwrap();
         let text = std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap();
         assert!(!text.contains(PREFIX) && !text.contains(&token[PREFIX.len()..]), "{}", text);
         assert!(text.contains(&hash(&token)) && text.contains("\"acts_as\": \"words-bot\"") && !text.contains("\"private\""), "{}", text);
@@ -374,8 +397,8 @@ mod tests {
     #[test]
     fn a_token_is_lft_and_43_characters_of_base64url_47_in_all_and_two_never_match() {
         let d = folder("shape");
-        let a = add(&d, "a", Level::Read, false, None).unwrap();
-        let b = add(&d, "b", Level::Read, false, None).unwrap();
+        let a = add(&d, "a", Level::Read, false, None, None).unwrap();
+        let b = add(&d, "b", Level::Read, false, None, None).unwrap();
         for t in [&a, &b] {
             assert_eq!(t.len(), 47);
             assert!(t.starts_with(PREFIX) && t[4..].bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'), "{}", t);
@@ -401,20 +424,20 @@ mod tests {
     #[test]
     fn a_second_token_of_one_name_and_a_101st_are_refused() {
         let d = folder("max");
-        add(&d, "nightly", Level::Read, false, None).unwrap();
-        assert_eq!(add(&d, "nightly", Level::Direct, false, None), Err("a token named nightly exists. Revoke it first: lorefile token revoke nightly".to_string()));
+        add(&d, "nightly", Level::Read, false, None, None).unwrap();
+        assert_eq!(add(&d, "nightly", Level::Direct, false, None, None), Err("a token named nightly exists. Revoke it first: lorefile token revoke nightly".to_string()));
         for i in 1..MAX {
-            add(&d, &format!("t{}", i), Level::Read, false, None).unwrap();
+            add(&d, &format!("t{}", i), Level::Read, false, None, None).unwrap();
         }
-        assert_eq!(add(&d, "one-more", Level::Read, false, None), Err("100 named tokens is the most. Revoke one first.".to_string()));
-        assert!(add(&d, "Bad", Level::Read, false, None).is_err() && add(&d, "x", Level::Read, false, Some("nobody")).is_err());
+        assert_eq!(add(&d, "one-more", Level::Read, false, None, None), Err("100 named tokens is the most. Revoke one first.".to_string()));
+        assert!(add(&d, "Bad", Level::Read, false, None, None).is_err() && add(&d, "x", Level::Read, false, Some("nobody"), None).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn check_takes_only_a_whole_token_of_ours() {
         let d = folder("check");
-        let t = add(&d, "open-webui", Level::Read, false, None).unwrap();
+        let t = add(&d, "open-webui", Level::Read, false, None, None).unwrap();
         let tokens = Tokens::open(&d);
         let g = tokens.check(&t).unwrap();
         assert_eq!((g.name.as_str(), g.level, g.private, g.acts_as), ("open-webui", Level::Read, false, None));
@@ -430,7 +453,7 @@ mod tests {
     #[test]
     fn a_file_that_does_not_parse_turns_every_named_token_off() {
         let d = folder("broken");
-        let t = add(&d, "nightly", Level::Propose, false, None).unwrap();
+        let t = add(&d, "nightly", Level::Propose, false, None, None).unwrap();
         let good = std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap();
         let tokens = Tokens::open(&d);
         assert!(tokens.check(&t).is_some());
@@ -442,7 +465,7 @@ mod tests {
             assert!(tokens.check(&t).is_none(), "{:?}", broken);
             assert_eq!(tokens.count(), 0);
             assert!(tokens.json()["error"].is_string());
-            assert!(list(&d).is_err() && add(&d, "other", Level::Read, false, None).is_err(), "nothing writes over a broken file");
+            assert!(list(&d).is_err() && add(&d, "other", Level::Read, false, None, None).is_err(), "nothing writes over a broken file");
         }
         assert!(tokens.check("lft_").is_none() && tokens.check("").is_none(), "an empty hash never matches");
         std::fs::write(d.join(".lorefile/tokens.json"), &good).unwrap();
@@ -453,8 +476,8 @@ mod tests {
     #[test]
     fn a_revoke_from_another_process_is_seen_at_the_next_check() {
         let d = folder("revoke");
-        let a = add(&d, "a", Level::Read, false, None).unwrap();
-        let b = add(&d, "b", Level::Read, false, None).unwrap();
+        let a = add(&d, "a", Level::Read, false, None, None).unwrap();
+        let b = add(&d, "b", Level::Read, false, None, None).unwrap();
         let tokens = Tokens::open(&d);
         assert!(tokens.check(&a).is_some());
         revoke(&d, "a").unwrap();
@@ -462,7 +485,7 @@ mod tests {
         assert!(tokens.check(&b).is_some(), "the other one still works");
         assert_eq!(revoke(&d, "a"), Err("no token named a. lorefile token list shows them.".to_string()));
         // and one made since the server opened the file works at once
-        let c = add(&d, "c", Level::Read, false, None).unwrap();
+        let c = add(&d, "c", Level::Read, false, None, None).unwrap();
         assert!(tokens.check(&c).is_some());
         tokens.revoke("c").unwrap();
         assert!(tokens.check(&c).is_none());
@@ -472,7 +495,7 @@ mod tests {
     #[test]
     fn use_writes_only_the_used_file() {
         let d = folder("used");
-        let t = add(&d, "open-webui", Level::Read, false, None).unwrap();
+        let t = add(&d, "open-webui", Level::Read, false, None, None).unwrap();
         let before = std::fs::read(d.join(".lorefile/tokens.json")).unwrap();
         let tokens = Tokens::open(&d);
         for _ in 0..20 {
@@ -488,8 +511,28 @@ mod tests {
     }
 
     #[test]
+    fn a_tokens_own_set_is_kept_as_its_flag_and_one_that_no_longer_reads_turns_it_off() {
+        let d = folder("tools");
+        let small = add(&d, "small", Level::Read, false, None, Some(&ToolSet::Core)).unwrap();
+        let picked = add(&d, "picked", Level::Read, false, None, Some(&ToolSet::parse("summary, validate").unwrap())).unwrap();
+        let plain = add(&d, "plain", Level::Read, false, None, None).unwrap();
+        let text = std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap();
+        assert!(text.contains("\"tools\": \"core\"") && text.contains("\"tools\": \"summary,validate\""), "{}", text);
+        assert_eq!(text.matches("\"tools\"").count(), 2, "left out when not given: {}", text);
+        let tokens = Tokens::open(&d);
+        assert_eq!(tokens.check(&small).unwrap().tools, Some(ToolSet::Core));
+        assert_eq!(tokens.check(&picked).unwrap().tools, Some(ToolSet::Only(vec!["summary".into(), "validate".into()])));
+        assert_eq!(tokens.check(&plain).unwrap().tools, None);
+        // a set a later release can't read: that token is off, the others work
+        std::fs::write(d.join(".lorefile/tokens.json"), text.replace("\"tools\": \"core\"", "\"tools\": \"sumary\"")).unwrap();
+        assert!(tokens.check(&small).is_none());
+        assert!(tokens.check(&picked).is_some() && tokens.check(&plain).is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn the_label_names_the_token_and_its_day() {
-        let g = Grant { name: "nightly".into(), level: Level::Propose, private: false, acts_as: None, created: 1_764_930_000 };
+        let g = Grant { name: "nightly".into(), level: Level::Propose, private: false, acts_as: None, created: 1_764_930_000, tools: None };
         assert_eq!(g.label(), "agent via MCP (token \"nightly\", made 5 Dec)");
     }
 }

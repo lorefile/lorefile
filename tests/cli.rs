@@ -167,11 +167,11 @@ fn token_add_list_revoke() {
     let token = shown.lines().map(str::trim).find(|l| l.starts_with("lft_")).unwrap().to_string();
     assert_eq!(token.len(), 47);
     assert!(shown.contains("Shown once: Lorefile keeps only its hash") && shown.contains("A server already running on this folder takes it from its next request."), "{}", shown);
-    let out = run(&["add", "open-webui"]);
-    assert!(String::from_utf8_lossy(&out.stdout).contains("open-webui: read only · acts as no caller · private definitions off"));
+    let out = run(&["add", "open-webui", "--tools", "core"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("open-webui: read only · acts as no caller · private definitions off · tools: core\n"), "{}", String::from_utf8_lossy(&out.stdout));
     // the list: a table, and JSON, never a token or a hash
     let table = String::from_utf8_lossy(&run(&["list"]).stdout).to_string();
-    assert!(table.starts_with("Name") && table.contains("nightly") && table.contains("may suggest") && table.contains("words-bot") && table.contains("never"), "{}", table);
+    assert!(table.starts_with("Name") && table.contains("Tools") && table.contains("nightly") && table.contains("may suggest") && table.contains("words-bot") && table.contains("core") && table.contains("never"), "{}", table);
     let listed = String::from_utf8_lossy(&bin().args(["token", "list", "--json", "--dir"]).arg(&dir).output().unwrap().stdout).to_string();
     let j: serde_json::Value = serde_json::from_str(&listed).unwrap();
     assert_eq!(j["tokens"].as_array().unwrap().len(), 2);
@@ -199,4 +199,24 @@ fn token_add_list_revoke() {
     std::fs::create_dir_all(&dir).unwrap();
     assert!(String::from_utf8_lossy(&run(&["list"]).stdout).contains("No named tokens. Make one: lorefile token add <name> --level read"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #40: `--tools` written wrong is a command written wrong, refused before anything runs (exit 2),
+/// on `mcp`, `serve` and `token add`.
+#[test]
+fn tools_written_wrong_exits_2() {
+    let sc = root().join("examples/supply-chain");
+    let scratch = std::env::temp_dir().join(format!("lorefile-cli-tools-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    for (bad, said) in [("", "--tools needs a set"), ("serch", "no tool is called `serch`"), ("core,search", "`core` is a whole set")] {
+        for (cmd, dir) in [(vec!["mcp", "--no-examples"], &sc), (vec!["serve", "--no-examples", "--port", "7959"], &sc), (vec!["token", "add", "small"], &scratch)] {
+            let out = bin().args(&cmd).args(["--tools", bad, "--dir"]).arg(dir).stdin(std::process::Stdio::null()).output().unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{:?} --tools {:?}: {}", cmd, bad, err);
+            assert!(err.contains(said), "{:?} --tools {:?}: {}", cmd, bad, err);
+        }
+    }
+    assert!(!scratch.join(".lorefile/tokens.json").exists(), "no token was made");
+    let _ = std::fs::remove_dir_all(&scratch);
 }
