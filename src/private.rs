@@ -1038,6 +1038,11 @@ const NEVER_SCRUBBED: &[&str] = &[
 pub struct Scrub {
     exact: Option<regex::Regex>,
     any_case: Option<regex::Regex>,
+    /// A private field's or link's own name (`rate`, `vetted`): taken out only of the text
+    /// Lorefile writes itself about a check (notes, a check's summary, diagnostics, errors) and of
+    /// keys, never of a person's prose in a shown definition (re-check of #27, R2): "The day rate
+    /// card" in a description stays as written.
+    names: Option<regex::Regex>,
 }
 
 impl Scrub {
@@ -1094,6 +1099,7 @@ impl Scrub {
         };
         let mut exact: Vec<String> = Vec::new();
         let mut any_case: Vec<String> = Vec::new();
+        let mut own: Vec<String> = Vec::new();
         for (item, _) in set.iter() {
             match item.kind {
                 Kind::Decision => {}
@@ -1115,8 +1121,8 @@ impl Scrub {
                 // shown definition also has is left alone (`shown`)
                 Kind::Field | Kind::Link => {
                     exact.push(item.name.clone());
-                    if let Some((_, own)) = item.name.rsplit_once('.') {
-                        exact.push(own.to_string());
+                    if let Some((_, name)) = item.name.rsplit_once('.') {
+                        own.push(name.to_string());
                     }
                 }
                 _ => exact.push(item.name.clone()),
@@ -1135,17 +1141,30 @@ impl Scrub {
             let alts: Vec<String> = names.iter().map(|n| format!("{}{}{}", if word(n.chars().next()) { r"\b" } else { "" }, regex::escape(n), if word(n.chars().last()) { r"\b" } else { "" })).collect();
             regex::Regex::new(&format!("{}(?:{})", if case { "" } else { "(?i)" }, alts.join("|"))).ok()
         };
-        Scrub { exact: build(exact, true), any_case: build(any_case, false) }
+        Scrub { exact: build(exact, true), any_case: build(any_case, false), names: build(own, true) }
     }
 
     /// Nothing to take out: the space has no private definition.
     pub fn is_empty(&self) -> bool {
-        self.exact.is_none() && self.any_case.is_none()
+        self.exact.is_none() && self.any_case.is_none() && self.names.is_none()
     }
 
+    /// Every private name taken out of any text, but a private field's or link's own name, which
+    /// is an everyday word in a person's prose (`generated` takes that out too).
     pub fn text(&self, s: &str) -> String {
+        self.apply(s, false)
+    }
+
+    /// `text`, and a private field's or link's own name: for the text Lorefile writes itself about
+    /// a check (notes, its summary, diagnostics, a CEL error's "No such key: rate") and for names
+    /// standing as names (keys, a rule's words).
+    pub fn generated(&self, s: &str) -> String {
+        self.apply(s, true)
+    }
+
+    fn apply(&self, s: &str, own_names: bool) -> String {
         let mut out = s.to_string();
-        for re in self.exact.iter().chain(self.any_case.iter()) {
+        for re in self.exact.iter().chain(self.any_case.iter()).chain(self.names.iter().filter(|_| own_names)) {
             if re.is_match(&out) {
                 out = re.replace_all(&out, PLACEHOLDER).into_owned();
             }
@@ -1156,6 +1175,15 @@ impl Scrub {
     /// `text`, with each of `keep` (the caller's own words said back, as a task summary echoes its
     /// task) left as written wherever it stands: saying a guess back changed would confirm it.
     pub fn text_keeping(&self, s: &str, keep: &[String]) -> String {
+        self.keeping(s, keep, false)
+    }
+
+    /// `generated`, keeping `keep` as `text_keeping` does.
+    pub fn generated_keeping(&self, s: &str, keep: &[String]) -> String {
+        self.keeping(s, keep, true)
+    }
+
+    fn keeping(&self, s: &str, keep: &[String], own_names: bool) -> String {
         let keep: Vec<&str> = keep.iter().map(|k| k.as_str()).filter(|k| !k.trim().is_empty()).collect();
         // a phrase kept only where it stands whole: never the middle of a longer name
         let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
@@ -1177,12 +1205,12 @@ impl Scrub {
         while !rest.is_empty() {
             match keep.iter().filter_map(|k| whole_at(rest, k).map(|i| (i, *k))).min_by_key(|(i, k)| (*i, std::cmp::Reverse(k.len()))) {
                 Some((i, k)) => {
-                    out.push_str(&self.text(&rest[..i]));
+                    out.push_str(&self.apply(&rest[..i], own_names));
                     out.push_str(k);
                     rest = &rest[i + k.len()..];
                 }
                 None => {
-                    out.push_str(&self.text(rest));
+                    out.push_str(&self.apply(rest, own_names));
                     break;
                 }
             }
@@ -1200,17 +1228,36 @@ impl Scrub {
     /// `nodes`, `constraints` and the rest, are definitions, not data), and each of `keep` (the
     /// caller's own words: a file's column names it sent) left as written.
     pub fn json_with(&self, j: serde_json::Value, data: bool, keep: &[String]) -> serde_json::Value {
-        use serde_json::Value as J;
         if self.is_empty() {
             return j;
         }
-        let text = |s: &str| if keep.is_empty() { self.text(s) } else { self.text_keeping(s, keep) };
+        self.json_in(j, data, keep, false)
+    }
+
+    /// `json_with` over a value: `generated` when it is text Lorefile writes itself (under one of
+    /// `GENERATED_KEYS`), `text` for the rest; a key is a name, so it is always `generated`.
+    fn json_in(&self, j: serde_json::Value, data: bool, keep: &[String], generated: bool) -> serde_json::Value {
+        use serde_json::Value as J;
+        let say = |s: &str, own: bool| if keep.is_empty() { self.apply(s, own) } else { self.keeping(s, keep, own) };
         match j {
-            J::String(s) => J::String(text(&s)),
-            J::Array(a) => J::Array(a.into_iter().map(|x| self.json_with(x, data, keep)).collect()),
-            J::Object(o) => J::Object(o.into_iter().map(|(k, x)| if data && DATA_KEYS.contains(&k.as_str()) { (k, x) } else { (text(&k), self.json_with(x, data, keep)) }).collect()),
+            J::String(s) => J::String(say(&s, generated)),
+            J::Array(a) => J::Array(a.into_iter().map(|x| self.json_in(x, data, keep, generated)).collect()),
+            J::Object(o) => J::Object(
+                o.into_iter()
+                    .map(|(k, x)| if data && DATA_KEYS.contains(&k.as_str()) { (k, x) } else { let g = generated || GENERATED_KEYS.contains(&k.as_str()); (say(&k, true), self.json_in(x, data, keep, g)) })
+                    .collect(),
+            ),
             other => other,
         }
+    }
+
+    /// `json_with` where every text is Lorefile's own (a check's whole answer): `generated`
+    /// throughout, but a row's values and the caller's own words.
+    pub fn json_generated(&self, j: serde_json::Value, keep: &[String]) -> serde_json::Value {
+        if self.is_empty() {
+            return j;
+        }
+        self.json_in(j, true, keep, true)
     }
 }
 
@@ -1219,6 +1266,11 @@ impl Scrub {
 /// and the caller's own words (its name, the task it said). The last guard leaves them as they are
 /// (S5): a private word is an ordinary word, and "the whale song" in a row is a row's value.
 pub const DATA_KEYS: &[&str] = &["rows", "record", "key", "suggestions", "caller", "task"];
+
+/// The keys of an answer whose values are text Lorefile writes itself, about a check or a change:
+/// a private field's own name is taken out there (`Scrub::generated`), and left in a person's
+/// prose (R2).
+pub const GENERATED_KEYS: &[&str] = &["notes", "message", "error", "diagnostics", "because", "unverified"];
 
 /// What a check line says in place of a private guardrail's message (B4): the id and the result
 /// stay, the name and the words are held back.
@@ -1323,7 +1375,7 @@ pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateS
     // the caller's own name is said back as it was sent (S5), in `caller` and in the sentences
     let keep: Vec<String> = j["caller"]["name"].as_str().map(|c| vec![c.to_string()]).unwrap_or_default();
     let whole = std::mem::take(j);
-    *j = scrub.json_with(whole, true, &keep);
+    *j = scrub.json_generated(whole, &keep);
 }
 
 /// What a diagnostic about a private definition says in place of its words, to a caller who may
@@ -1391,7 +1443,7 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
         return;
     }
     if let Some(m) = o.get("message").and_then(|m| m.as_str()).map(str::to_string) {
-        o.insert("message".into(), json!(shown_only(&scrub.text(&m))));
+        o.insert("message".into(), json!(shown_only(&scrub.generated(&m))));
     }
 }
 
@@ -1579,7 +1631,7 @@ fn reads_private(ont: &Ontology, set: &PrivateSet, scrub: &Scrub, heads: &Heads,
         let written = m.as_str();
         let parts: Vec<&str> = written.split('.').map(str::trim).collect();
         // a word that is a private name and no shown one's
-        if parts.iter().any(|p| scrub.text(p) != *p) {
+        if parts.iter().any(|p| scrub.generated(p) != *p) {
             return Some(written.to_string());
         }
         let head = parts[0].to_lowercase();
@@ -2140,9 +2192,9 @@ pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set
     // then every private name left in the words reads `(private)`, as the JSON answer's do
     // (the caller's own name is said back as it was sent, S5)
     let keep: Vec<String> = rep.caller.as_ref().map(|c| vec![c.name.clone()]).unwrap_or_default();
-    rep.summary = scrub.text_keeping(&rep.summary, &keep);
-    rep.notes = rep.notes.iter().map(|n| scrub.text_keeping(n, &keep)).collect();
-    rep.unverified = rep.unverified.iter().map(|n| scrub.text(n)).collect();
+    rep.summary = scrub.generated_keeping(&rep.summary, &keep);
+    rep.notes = rep.notes.iter().map(|n| scrub.generated_keeping(n, &keep)).collect();
+    rep.unverified = rep.unverified.iter().map(|n| scrub.generated(n)).collect();
     rep.requires_approval_from = scrub.text(&rep.requires_approval_from);
 }
 
@@ -2701,7 +2753,9 @@ mod tests {
         assert_eq!(hidden_columns(&ont, &s, "Engagement"), vec!["for_payer".to_string(), "for_payer_id".to_string(), "patron_id".to_string(), "quokkarate".to_string()]);
         // S5 and B1: a private field's own name is a name in words, never in a row's values
         let scrub = Scrub::new(&ont, &s);
-        assert_eq!(scrub.text("No such key: vetted"), "No such key: (private)");
+        assert_eq!(scrub.generated("No such key: vetted"), "No such key: (private)");
+        // R2: a private field's own name is an everyday word in a person's prose
+        assert_eq!(scrub.text("vetted by a person"), "vetted by a person");
         let j = scrub.json(serde_json::json!({ "message": "whale and quokkarate", "rows": [["the whale song"]], "record": { "engagement_id": "whale" }, "caller": { "name": "whale" } }));
         assert_eq!(j, serde_json::json!({ "message": "(private) and (private)", "rows": [["the whale song"]], "record": { "engagement_id": "whale" }, "caller": { "name": "whale" } }));
         assert_eq!(scrub.text_keeping("for: \"what is a whale\" and whale", &["what is a whale".to_string()]), "for: \"what is a whale\" and (private)");

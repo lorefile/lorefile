@@ -849,3 +849,151 @@ fn the_cli_leaves_private_out_unless_asked_and_validate_names_it_for_the_owner()
     assert!(w162[0]["message"].as_str().unwrap().contains("input `payer` takes Patron"), "{}", v);
     assert_eq!(v["ok"], true);
 }
+
+// ---------------- R1 (re-check of #27): a connection that may not read private definitions ----------------
+
+const PORT_HELD: u16 = 7748;
+
+/// The review's space: Engagement in a CSV file with a private `quokkarate`, and a private Patron.
+fn books_space(s: &Scratch) -> PathBuf {
+    s.write(&[
+        ("books/ontology.yaml", "name: books\nformat: 5\n"),
+        ("books/sources/books.yaml", "connection: books\nkind: csv\npath: data\ndescription: The books.\n"),
+        ("books/types/engagement.yaml", "entity: Engagement\ndescription: One piece of paid work.\nsource: { connection: books, table: engagements, key: engagement_id }\nproperties:\n  engagement_id: { type: string, key: true, description: The id. }\n  hours: { type: number, description: Hours worked. }\n  quokkarate: { type: number, description: The rate we never quote., private: true }\n"),
+        ("books/types/patron.yaml", "entity: Patron\ndescription: Someone who pays.\nprivate: true\nsource: { connection: books, table: patrons, key: patron_id }\nproperties:\n  patron_id: { type: string, key: true, description: The id. }\n  vetted: { type: boolean, description: Checked out. }\n"),
+        ("books/actions/log.yaml", "action: log_hours\ndescription: Log hours.\ninputs: { engagement: Engagement }\n"),
+        ("books/data/engagements.csv", "engagement_id,hours,quokkarate,QuokkaRate\nE-1,5,600,600\nE-2,2,100,100\n"),
+        ("books/data/patrons.csv", "patron_id,vetted\nP-1,false\n"),
+    ]);
+    s.0.join("books")
+}
+
+fn serve_editing(dir: &Path, port: u16) -> Server {
+    let mut child = bin()
+        .args(["serve", "--no-examples", "--allow-edit", "--no-commit-edits", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--token", TOKEN])
+        .env_remove("LOREFILE_TOKEN")
+        .env_remove("LOREFILE_PUBLIC_URL")
+        .env("LOREFILE_AGENT_TOKEN", AGENT)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let err = child.stderr.take().unwrap();
+    std::thread::spawn(move || for _ in std::io::BufReader::new(err).lines().map_while(Result::ok) {});
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Server(child)
+}
+
+/// Every file of a space (but `.lorefile/`), to see that nothing was written.
+fn files_of(dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if e.file_name() == ".lorefile" || e.file_name() == ".git" {
+                continue;
+            }
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                out.push((p.strip_prefix(dir).unwrap().to_string_lossy().to_string(), fs::read_to_string(&p).unwrap_or_default()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The re-check's five ways a new definition reads a private value back (none spells the private
+/// name, so the refusals don't catch them). Over an OAuth connection allowed to write straight in,
+/// on a space that keeps private definitions, each waits for a person and nothing is written; so
+/// does a change that touches nothing private. The agent token (which may read private
+/// definitions, M2) still writes a clean change straight in.
+#[test]
+fn r1_every_change_from_a_connection_that_may_not_read_private_waits_for_a_person() {
+    let s = Scratch::new("held");
+    let dir = books_space(&s);
+    let _srv = serve_editing(&dir, PORT_HELD);
+    let resource = format!("https://{}/mcp", OTTER);
+    let access = connection_token(PORT_HELD, &resource);
+    // the connection may suggest changes and write them straight in; "May read private definitions" stays off
+    let cookie = page_cookie(PORT_HELD);
+    let login = format!("Bearer {}", TOKEN);
+    let cid = http(PORT_HELD, "GET", "/api/oauth/connections", &[("Authorization", login.as_str())], "").json()["connections"][0]["id"].as_str().unwrap().to_string();
+    let r = http(PORT_HELD, "POST", &format!("/api/oauth/connections/{}/writes", cid), &[("Cookie", cookie.as_str()), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "writes": "direct" }).to_string());
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["connections"][0]["writes"], "direct");
+    let before = files_of(&dir);
+    let probes: Vec<(&str, &str, Json)> = vec![
+        ("a second entity on the same table", "propose_patch", json!({ "ops": [
+            { "op": "add_type", "name": "Probe", "properties": { "engagement_id": { "type": "string", "key": true }, "quokkarate": "number" } },
+            { "op": "set_source", "type": "Probe", "connection": "books", "table": "engagements", "key": "engagement_id" } ], "reason": "r" })),
+        ("the column in other capitals", "propose_patch", json!({ "op": "add_property", "type": "Engagement", "property": "rate2", "datatype": "number", "column": "QuokkaRate", "reason": "r" })),
+        ("a computed key in a rule", "propose_patch", json!({ "op": "add_constraint", "applies_to": "Engagement", "name": "Probe rule", "rule": "engagement[\"quokka\"+\"rate\"] == 600", "severity": "warn", "rationale": "r", "reason": "r" })),
+        ("a column pattern in a guardrail's sql", "propose_change", json!({ "file": "constraints/probe.yaml", "content": "constraints:\n  - id: ZZ-001\n    name: Probe sql\n    applies_to: Engagement\n    rule: engagement.hours >= 0\n    sql: \"select count(*) = 0 from engagements where columns('quokka.*') = 600\"\n    severity: warn\n    rationale: r\n", "reason": "r" })),
+        ("a second source on the same folder", "propose_patch", json!({ "ops": [
+            { "op": "add_source", "connection": "books2", "kind": "csv", "path": "data", "description": "The same folder." },
+            { "op": "add_type", "name": "Probe2", "properties": { "patron_id": { "type": "string", "key": true }, "vetted": "boolean" } },
+            { "op": "set_source", "type": "Probe2", "connection": "books2", "table": "patrons", "key": "patron_id" } ], "reason": "r" })),
+        ("a change that touches nothing private", "propose_patch", json!({ "op": "set_type_description", "type": "Engagement", "text": "Paid work, by the hour.", "reason": "r" })),
+    ];
+    for (what, tool, args) in probes {
+        let got = http_tool(PORT_HELD, &access, true, tool, args);
+        let answer: Json = serde_json::from_str(&got[0]).unwrap_or_else(|_| panic!("{}: {:?}", what, got));
+        assert_eq!(answer["written"], false, "{} was written: {:?}", what, got);
+        assert!(answer["queued"].as_str().is_some_and(|q| !q.is_empty()), "{} was not queued: {:?}", what, got);
+        assert!(got.iter().any(|t| t.starts_with("This connection may not read private definitions, so on this space")), "{}: {:?}", what, got);
+        assert_eq!(files_of(&dir), before, "{} changed a file", what);
+    }
+    // nothing came back: Engagement has no rate2, and there is no Probe
+    let got = http_tool(PORT_HELD, &access, true, "instances", json!({ "type": "Engagement" }));
+    assert!(!got[0].contains("rate2") && !got[0].contains("600"), "{:?}", got);
+    // the agent token may read private definitions (M2): its clean change is written straight in, as before
+    let got = http_tool(PORT_HELD, AGENT, false, "propose_patch", json!({ "op": "set_type_description", "type": "Engagement", "text": "Paid work, by the hour.", "reason": "r" }));
+    let answer: Json = serde_json::from_str(&got[0]).unwrap();
+    assert_eq!(answer["written"], true, "{:?}", got);
+    assert!(!got.iter().any(|t| t.starts_with("This connection may not read private definitions")), "{:?}", got);
+    assert!(fs::read_to_string(dir.join("types/engagement.yaml")).unwrap().contains("Paid work, by the hour."));
+}
+
+/// R2 (re-check of #27): a private field with an everyday name (`rate`) is taken out of the text
+/// Lorefile writes about a check, never out of a person's prose in a shown definition: a
+/// description, a rule's name and rationale, the summary and a search snippet say "rate" as written.
+#[test]
+fn r2_a_private_fields_everyday_name_leaves_a_persons_prose_alone() {
+    let s = Scratch::new("r2");
+    let dir = s.write(&[
+        ("ontology.yaml", "name: diary\nformat: 5\n"),
+        ("types/preference.yaml", "entity: Preference\ndescription: The day rate card and when calls can happen.\nproperties:\n  preference_id: { type: string, key: true, description: The id. }\n  card_set: { type: boolean, description: Whether the rate card is set. }\n"),
+        ("types/engagement.yaml", "entity: Engagement\ndescription: One piece of paid work.\nproperties:\n  engagement_id: { type: string, key: true, description: The id. }\n  rate: { type: number, description: What we charge., private: true }\n"),
+        ("constraints.yaml", "constraints:\n  - id: PR-001\n    name: the rate card is set\n    applies_to: Preference\n    rule: preference.card_set == true\n    severity: info\n    rationale: Every preference follows the rate card.\n  - id: EN-001\n    name: Charged at all\n    applies_to: Engagement\n    rule: engagement.rate > 0\n    severity: warn\n    rationale: We charge.\n"),
+        ("actions/log.yaml", "action: log_hours\ndescription: Log hours at the agreed rate.\ninputs: { engagement: Engagement }\n"),
+    ]);
+    let r = tools(&dir, false, &[
+        ("describe", json!({ "name": "Preference" })),
+        ("constraints_for", json!({ "name": "Preference" })),
+        ("search", json!({ "query": "rate card" })),
+        ("summary", json!({})),
+        ("validate", json!({ "action": "log_hours", "inputs": { "engagement": { "engagement_id": "E-1" } } })),
+    ]);
+    let text: Vec<String> = r.iter().map(answer).collect();
+    assert!(text[0].contains("The day rate card and when calls can happen."), "{}", text[0]);
+    assert!(text[1].contains("the rate card is set") && text[1].contains("Every preference follows the rate card."), "{}", text[1]);
+    assert!(text[2].contains("rate card"), "{}", text[2]);
+    assert!(text[3].contains("Log hours at the agreed rate.") && text[3].contains("The day rate card"), "{}", text[3]);
+    // the check: the private rule's line holds back its words, and nothing Lorefile writes about
+    // the row names the private field
+    let check: Json = serde_json::from_str(&text[4]).unwrap();
+    let notes = check["notes"].to_string();
+    assert!(!notes.contains("rate"), "{}", notes);
+    let line = check["results"].as_array().unwrap().iter().find(|l| l["id"] == "EN-001").unwrap().clone();
+    assert_eq!(line["private"], true, "{}", line);
+    assert!(!line.to_string().contains("rate"), "{}", line);
+    for t in &text {
+        assert!(!t.contains("(private) card"), "{}", t);
+    }
+}

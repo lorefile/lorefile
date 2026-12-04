@@ -409,6 +409,9 @@ pub struct Server<'a> {
     /// agent token and the page may; an OAuth connection only once a person switched on "May read
     /// private definitions" for it in Settings › Connections.
     pub may_private: bool,
+    /// Every change this caller sends waits for a person (review of #27, R1): it may not read
+    /// private definitions and the space keeps some. Set by `with_may_private`.
+    pub private_held: bool,
     /// What the space keeps private, when it keeps anything (`with_private`).
     pub private: Option<Private<'a>>,
     /// What the summary on a budget counts under `Left out:` and never names: the private
@@ -428,6 +431,9 @@ pub struct Private<'a> {
 }
 
 /// The note on an answer to a caller who asked with `include_private` and may not (M2).
+/// Said with every change from a caller whose changes wait for a person because it may not read
+/// the space's private definitions (review of #27, R1).
+pub const PRIVATE_HELD: &str = "This connection may not read private definitions, so on this space, which keeps some, every change it sends waits for a person to accept in the web page. A person can allow it to read them in Settings › Connections (\"May read private definitions\").";
 pub const PRIVATE_REFUSED: &str = "include_private is not allowed on this connection: this is the answer without private definitions. A person can allow it in Settings › Connections (\"May read private definitions\").";
 
 /// The `include_private` argument, as each tool that takes it describes it.
@@ -457,7 +463,7 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, link: None, asked: None, may_private: true, private: None, left_out: Vec::new(), tagging: Cell::new(false) }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false) }
     }
 
     /// Answer a caller who does not ask with `include_private` from the space as such a caller
@@ -468,14 +474,23 @@ impl<'a> Server<'a> {
         self
     }
 
+    /// Call after `with_private`. A caller who may not read private definitions, on a space that
+    /// keeps some, has every change it sends wait for a person, whatever it touches (review of
+    /// #27, R1): refusing each way a new definition could read a private value back can't be
+    /// complete (a second entity on the same table, a column in other capitals, a computed key),
+    /// and a change nobody writes can't be read back. The refusals stay, as a guard.
     pub fn with_may_private(mut self, may: bool) -> Self {
         self.may_private = may;
+        if !may && self.private.is_some() {
+            self.private_held = true;
+            self.edit.allow = false;
+        }
         self
     }
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private: None, left_out: Vec::new(), tagging: Cell::new(false) }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false) }
     }
 
     pub fn with_asked(mut self, asked: Option<String>) -> Self {
@@ -1285,6 +1300,12 @@ impl<'a> Server<'a> {
         if asked && !self.may_private {
             if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
                 c.push(json!({ "type": "text", "text": PRIVATE_REFUSED }));
+            }
+        }
+        let queued = || out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).is_some_and(|j| j["queued"].as_str().is_some_and(|q| !q.is_empty()));
+        if self.private_held && matches!(name, "propose_patch" | "propose_change" | "propose_bundle" | "learn_file" | "learn_run") && queued() {
+            if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
+                c.push(json!({ "type": "text", "text": PRIVATE_HELD }));
             }
         }
         self.fit(name, args, out)
