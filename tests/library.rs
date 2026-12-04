@@ -539,7 +539,12 @@ fn the_demo_program_runs_and_says_nothing_on_stderr() {
     // Cargo builds examples beside the test binaries: target/<profile>/examples/check_refund
     let me = std::env::current_exe().unwrap();
     let exe = me.parent().unwrap().parent().unwrap().join("examples").join(format!("check_refund{}", std::env::consts::EXE_SUFFIX));
-    assert!(exe.is_file(), "{} is missing: `cargo test` builds it with the other targets (or `cargo build --example check_refund`)", exe.display());
+    // a run that picks targets (`cargo test --test library`) builds no example; CI's `cargo test` builds them all
+    if !exe.is_file() && std::env::var_os("CI").is_none() {
+        eprintln!("skipped: {} is not built (`cargo test` builds it with the other targets, or `cargo build --example check_refund`)", exe.display());
+        return;
+    }
+    assert!(exe.is_file(), "{} is missing: `cargo test` builds it with the other targets", exe.display());
     let o = Command::new(&exe).arg(root().join("examples/ecommerce")).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
