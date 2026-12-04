@@ -1057,7 +1057,7 @@ Sam, a solo consultant, rewrites Project's first paragraph in the notes app and 
 
 ```
 $ lorefile import --from-markdown ~/vault/Lorefile --into spaces/sam-consulting
-read 7 notes in /Users/sam/vault/Lorefile (6 unchanged, 1 edited)
+read 7 notes in /home/sam/vault/Lorefile (6 unchanged, 1 edited)
   ~ described Project
   + added the word "job" for Project
 ✓ checked as one with spaces/sam-consulting: 0 new errors · 0 new warnings
