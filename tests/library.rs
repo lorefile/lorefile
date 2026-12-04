@@ -262,6 +262,9 @@ fn a_note_names_a_rule_only_for_the_row_it_reads() {
     let check = space.check("refund_order", &Inputs::new().set("order", "ORD-1007").set("rma", "RET-501").set("payment_method", card.clone()).set("customer", "CUS-0107")).unwrap();
     assert_eq!(check.verdict, Verdict::Pass);
     assert!(check.notes.is_empty(), "{:?}", check.notes);
+    // `Approval::entry` counts from 1, as `lorefile check` says it: "approval: nobody (entry 4 of 4: otherwise)"
+    let a = check.approval.as_ref().expect("refund_order has approvals");
+    assert_eq!((a.entry, a.of, a.by.is_empty()), (Some(4), 4, true), "{:?}", a);
     let neither = space.check("refund_order", &Inputs::new().set("order", json!({ "order_id": "ORD-1007", "status": "delivered", "payment_status": "paid", "total_usd": 189.0, "is_first_order": false, "payment_method_id": "PM-88213" })).set("rma", "RET-501").set("payment_method", card).set("customer", json!({ "fraud_flag": false }))).unwrap();
     assert_eq!(neither.verdict, Verdict::Fail, "two rows that both leave out customer_id don't match");
     assert_eq!(neither.results.iter().filter(|r| !r.passed).map(|r| r.id.as_str()).collect::<Vec<_>>(), ["RT-005"]);

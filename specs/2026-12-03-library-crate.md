@@ -1,6 +1,6 @@
 # Lorefile as a library crate: a small Rust API beside the program
 
-Status: refreshed on 2026-12-04 for Lorefile 0.4.1 on file format 5, and built in the same pull request. It covers issue #8 ("Publish Lorefile as a library crate with a small, stable API") and answers its three open questions. The owner chose decision 9 (it ships in 0.4.1, on format 5); every other decision below is built with its recommended default and waits for the owner's yes before the merge.
+Status: refreshed on 2026-12-04 for Lorefile 0.4.1 on file format 5, and built in the same pull request. It covers issue #8 ("Publish Lorefile as a library crate with a small, stable API") and answers its three open questions. The owner chose decision 9 (it ships in 0.4.1, on format 5), and on 2026-12-04, after the three pre-tag reviews, confirmed every other decision below with the default built.
 
 What changed since the first draft (written against 0.3.6, format 4):
 
@@ -56,8 +56,8 @@ fn main() -> Result<(), lorefile::Error> {
     if !check.requires_approval_from.is_empty() {
         println!("ask first: {}", check.requires_approval_from);
     }
-    if check.verdict == Verdict::Pass {
-        // the app's own code refunds the order. Lorefile never does.
+    if check.verdict == Verdict::Pass && check.requires_approval_from.is_empty() {
+        // nobody has to approve: the app's own code refunds the order. Lorefile never does.
     }
     Ok(())
 }
@@ -174,7 +174,7 @@ let text = space.summary(&SummaryAsk::new().task("refund an order").max_words(30
 ```
 
 - With `task` or `max_words`: the same text as MCP `summary` and `lorefile summary --task`, word for word. All three call `task::summary` with the same ceiling.
-- With neither: the same text as MCP `summary` without its last "History:" line. That line names a folder on the machine and asks git; the library runs no git. With no History line the summary is cut to the whole ceiling, as MCP does on a server started without history (so "Watch out" 7 of the first draft is gone).
+- With neither: the same text as MCP `summary` without its last "History:" line. That line names a folder on the machine and asks git for the history; the library leaves it out. (The library runs git only where `validate` does, to say W161: see "Watch out" 8.) With no History line the summary is cut to the whole ceiling, as MCP does on a server started without history (so "Watch out" 7 of the first draft is gone).
 - A refusal is an `Error::Refused` carrying the sentence the CLI and MCP say: `max_words` under 100, an empty task, an area that isn't there.
 
 `task` and `max_words` were experimental in 0.3.6; 0.4.0 made them stable (`stability/mcp.txt`). They are stable here too.
@@ -382,8 +382,10 @@ Without `include_private`, every function answers as MCP answers a caller who do
 | `summary` | the public view, with MCP's "not shown" footer; a task summary leaves private definitions out |
 | `check` | the whole space is checked (private guardrails run); a private guardrail's line keeps its id and result and holds back its name and words (`private: true`). A private action is refused: "X is private here. Ask with include_private" |
 | `where_is` | the public view; a private entity is refused in the same words |
-| `plan`, `propose` | an op that touches a private definition is refused before anything is planned; diagnostics about private definitions hold back their words; a planned file that holds a private definition shows no text (`PlannedFile::held_back`) |
-| `validate` | the space's own report, with the words of a diagnostic about a private definition held back (`private::hold_back_diags`, as every write answer does) |
+| `plan`, `propose` | an op that touches a private definition is refused before anything is planned; diagnostics about private definitions hold back their words; a planned file that holds or names a private definition (a comment, an input's type) shows no text (`PlannedFile::held_back`); `plan`'s refusals and summary read `(private)` as `propose`'s do (review of PR #30, B1) |
+| `validate` | the space's own report, with the words of a diagnostic about a private definition held back (`private::hold_back_diags`, as every write answer does), and of a diagnostic about a file under `private/` (one that doesn't parse names no definition); the held-back line says "A private definition has an error; ask the owner.", with no change in it |
+
+Asked either way, no answer carries a value W130 flags: `plan` shows a source setting that could be a secret as `(not shown)` and an address with `***` for its password, and holds back a file whose secret it can't mask that way.
 
 And the last guard MCP keeps: no private name in any answer to such a caller, but the caller's own words said back.
 
@@ -795,7 +797,7 @@ Steps 1 to 5 are useful without step 6. If step 6 turns out tangled (see "Watch 
 5. **A read can create `.lorefile/`.** `spaces::lorefile_dir` creates the folder whenever it is asked for the path, and `proposals::activity` asks. `load`, `validate`, `summary`, `check`, `where_is` and `plan` must not go through it; the "no `.lorefile/` after `plan`" test catches it.
 6. **`load` can wait.** `Loaded::open` waits up to 10 seconds while another process is saving, and reads up to four times. Say so in the docs.
 7. **Private views are worked out once.** `Loaded::public()` builds the public view (with its own data layer) the first time a caller who doesn't see private asks, and keeps it; `include_private()` shares the same `Loaded`. A clone of a `Space` shares both.
-8. **No proposal branch.** The server opens a git branch for a queued proposal when the space has its own history (`mcp::Server::branch_for`). The library doesn't run git (its server has no history folder), so its proposals have none, like proposals queued with `--no-commit-edits`. Step 4 of the queue test must pass on a space with history on.
+8. **No proposal branch.** The server opens a git branch for a queued proposal when the space has its own history (`mcp::Server::branch_for`). The library's server has no history folder, so its proposals have none, like proposals queued with `--no-commit-edits`. Step 4 of the queue test must pass on a space with history on. The one git the library does run is `validate`'s, for W161: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin`, both read-only (review of PR #30, S2). STABILITY.md rule 11 and the crate's docs say so.
 9. **Doc tests link the whole library**, with DuckDB under default features, once per doc test (edition 2021 builds each separately). Four is enough; don't grow them. Behaviour tests belong in `tests/library.rs`. CI has run out of disk before.
 10. **There is no CLI command that accepts a proposal.** `lorefile trust accept` grades a definition; a proposal is accepted on the page only. The docs for `propose` should say "on the page", not "in the page or CLI".
 11. **E019's sentence says how to upgrade the program** ("`npx lorefile@latest` or `cargo install lorefile`", `schema::newer_sentence`). A library user upgrades the dependency instead. The message stays the same sentence in the first release; the docs for `Error::NewerFormat` say what a library user does.
@@ -805,9 +807,9 @@ Steps 1 to 5 are useful without step 6. If step 6 turns out tangled (see "Watch 
 
 ---
 
-## Decisions to confirm
+## Decisions (confirmed)
 
-Each is the recommended option, built as such in 0.4.1, with the alternative. The owner confirms them before the merge.
+Each is the recommended option, built as such in 0.4.1, with the alternative. The owner confirmed all of them on 2026-12-04 ("Yes, both", answering whether to keep every decision as built and send the reviews' fix list).
 
 1. **Is the API this size?** Chosen: one type, `Space`, with `load`, `validate`, `summary`, `check`, `where_is`, `plan`, `propose` (and `include_private` for the view), and nothing else (no search, describe, instances, query, export). Alternative: add `describe` and `search` now. Reason: every function added is a function promised; these seven cover the issue.
 2. **What do `validate` and `check` mean?** Chosen: as in the CLI: `validate` is the whole space's E and W codes, `check` is one action's verdict. Alternative: the issue's sketch (`validate` is the action, `diagnostics` is the space), matching the MCP tool's name. Reason: it reads naturally in Rust, and MCP already accepts `check` as a second name.

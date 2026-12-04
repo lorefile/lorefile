@@ -4,8 +4,10 @@
 changes**: 0.3 to 0.4, and later 1.0 to 2.0. That is the part semver calls
 breaking, so npm `^0.3` and Cargo `0.3` never bring in a new format by
 themselves. 0.3.x reads and writes format 4. 0.4.0 brings format 5, and every
-0.4.x release keeps it frozen. A later 1.0 may keep format 5; nothing here
-promises what 1.0 contains.
+0.4.x release keeps it frozen. A later 1.0 may keep format 5, and so may a
+0.5 (a break in the Rust library waits for one, rule 11): the format changes
+only at a first non-zero part, but need not change there. Nothing here
+promises what 0.5 or 1.0 contains.
 
 Three levels:
 
@@ -76,13 +78,17 @@ Three levels:
    field's `sensitivity` word 0.3.x could not read (it warned with W129 and
    showed the value) is read as `restricted` from the first read, so its
    values are masked before the move.
-9. **A pack is part of the release that ships it.** A space that says
-   `uses: [{ pack: stripe }]` reads the pack inside whichever Lorefile opens
-   it. A pack's definitions may change in a 0.4.x release; each change is in
-   the CHANGELOG, and every shipped pack has a pass, a fail and an unknown
-   pinned, so a change to what one of its checks answers is announced like
-   any other. A pack never removes a definition in 0.4.x: it retires it
-   (`retired:`, with what to use instead).
+9. **A pack, and a built-in example, is part of the release that ships it.**
+   A space that says `uses: [{ pack: stripe }]` reads the pack inside
+   whichever Lorefile opens it, and `@ecommerce` is the example inside
+   whichever Lorefile serves it. A pack's or example's definitions may change
+   in a 0.4.x release; each change is in the CHANGELOG, and every shipped pack
+   has a pass, a fail and an unknown pinned, so a change to what one of its
+   checks answers is announced like any other (0.4.1's RT-005 changes what
+   `@ecommerce` answers for `refund_order`). A pack never removes a
+   definition in 0.4.x: it retires it (`retired:`, with what to use instead).
+   A space copied from an example keeps its own files and changes only when
+   its owner changes them.
 10. **Private changes what is shown, never what a check answers.** A
    private definition (format 5: `private: true`, a file under `private/`, or
    a `uses:` line that says so) is left out of what an agent reads and of
@@ -97,16 +103,24 @@ Three levels:
    crate's Rust API (since 0.4.1) never accepts a proposal, never writes a
    space's YAML files, never runs an action and never reads a credential, in
    any release. `propose` writes one proposal under `.lorefile/` for a person
-   to accept on the page. For the same space and the same input, `check`
-   gives the verdict `lorefile check` gives, and `summary` the text MCP
-   `summary` gives (without its History line). A caller who doesn't ask with
-   `include_private()` reads the space as an MCP caller who doesn't pass
-   `include_private` does. No 0.4.x release breaks a program that uses the
+   to accept on the page. The one process it starts is `git`, read-only, as
+   `lorefile validate` does to say W161: `git rev-parse --show-toplevel` and
+   `git remote get-url origin` in the space's folder, when a private
+   definition sits in a file Share pushes. For the same space and the same
+   input, `check` gives the verdict a `lorefile` built with the same features
+   gives (without the `duckdb` feature, rows in parquet and duckdb files are
+   not read, and a check that needs them answers unknown), and `summary` the
+   text MCP `summary` gives (without its History line). A caller who doesn't
+   ask with `include_private()` reads the space as an MCP caller who doesn't
+   pass `include_private` does, and no answer, asked either way, carries a
+   value W130 flags. No 0.4.x release breaks a program that uses the
    library: a change that would stop one from compiling, or change what a
-   public function means, waits for 0.5, as Cargo's `lorefile = "0.4"`
-   expects. `stability/api.txt` lists every public item, generated from the
-   code; `stability/api-0.4.txt` is the list 0.4.1 shipped, and a test fails
-   if a later 0.4.x list loses or changes one of its lines.
+   public function means or what an answer serializes to, waits for 0.5, as
+   Cargo's `lorefile = "0.4"` expects. `stability/api.txt` lists every public
+   item with the names its answer serializes to, generated from the code, and
+   making it fails on a public item it can't say; `stability/api-0.4.txt` is
+   the list 0.4.1 shipped, and a test fails if a later 0.4.x list loses or
+   changes one of its lines.
 
 ## Stable
 

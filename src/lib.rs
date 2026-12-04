@@ -14,26 +14,58 @@
 //! use lorefile::{Inputs, Space, Verdict};
 //!
 //! let space = Space::load(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce"))?;
-//! let check = space.check("refund_order", &Inputs::new().set("order", "ORD-1007").set("rma", "RMA-2001").set("payment_method", "PM-07").set("customer", "CUS-0107"))?;
-//! println!("{:?}: {}", check.verdict, check.summary);
-//! if check.verdict == Verdict::Pass {
-//!     // your own code refunds the order: Lorefile never does
+//! // the card's row, as your app fetched it from the payments warehouse: Lorefile never reads it
+//! let card = serde_json::json!({ "payment_method_id": "PM-88213", "customer_id": "CUS-0107", "status": "active" });
+//! let inputs = Inputs::new().set("order", "ORD-1007").set("rma", "RET-501").set("payment_method", card).set("customer", "CUS-0107");
+//! let check = space.check("refund_order", &inputs)?;
+//! assert_eq!(check.verdict, Verdict::Pass);
+//! match check.verdict {
+//!     Verdict::Pass | Verdict::Warn if check.requires_approval_from.is_empty() => {
+//!         // nobody has to approve: your own code refunds the order (Lorefile never does)
+//!     }
+//!     Verdict::Pass | Verdict::Warn => {
+//!         // the rules hold: ask whoever `check.requires_approval_from` names first
+//!     }
+//!     Verdict::Fail => {
+//!         // don't: `check.summary` names the guardrail that stops it
+//!     }
+//!     Verdict::Unknown => {
+//!         // fetch what `check.summary` says is missing, and ask again; never read it as a pass
+//!     }
 //! }
 //! # Ok::<(), lorefile::Error>(())
 //! ```
+//!
+//! # Reading a check
+//!
+//! A [`Check`] answers two questions. Its [`Verdict`]: `Pass` and `Warn` may go ahead (a `Warn`
+//! carries a note, as `lorefile check` says "may proceed"), `Fail` may not, and `Unknown` means
+//! something the rules read is missing, so fetch it and ask again. And who must say yes first:
+//! [`Check::requires_approval_from`], empty when nobody does. A `Pass` with a name there is not a
+//! go-ahead until that person or team agrees.
 //!
 //! # What the library never does
 //!
 //! It never accepts a proposal (a person does, on the page), never writes a space's YAML files
 //! ([`Space::propose`] writes one proposal under `.lorefile/`), never runs an action and never
-//! reads a credential. For the same space and input, [`Space::check`] gives the verdict
-//! `lorefile check` gives and [`Space::summary`] the text MCP `summary` gives.
+//! reads a credential. It reads rows inside the space's folder only, and starts no process but
+//! two read-only `git` commands, as `lorefile validate` does: when a private definition sits in a
+//! file Share pushes, loading, planning and proposing ask git for the space's repository and its
+//! remote (`git rev-parse --show-toplevel`, `git remote get-url origin`) to say W161. For the same
+//! space and input, built with the same features, [`Space::check`] gives the verdict
+//! `lorefile check` gives and [`Space::summary`] the text MCP `summary` gives. Without the
+//! `duckdb` feature, rows in parquet and duckdb files are not read, and a check that needs them
+//! answers `Unknown` where the program answers.
 //!
 //! # Private definitions
 //!
 //! A space can keep definitions private (format 5). Every answer leaves them out, as MCP does for
 //! a caller who doesn't pass `include_private`, unless you ask with [`Space::include_private`]. A
-//! check still runs every guardrail, private ones too.
+//! check still runs every guardrail, private ones too. [`Space::plan`] holds back the text of a
+//! file that holds or names one. This is what is shown by default, so an answer can be handed to
+//! an agent as it is; it is not a lock, since your app can always ask with `include_private()` or
+//! read the folder. A value `validate` flags as a possible secret (W130) is never in an answer,
+//! asked either way.
 //!
 //! # Features
 //!
