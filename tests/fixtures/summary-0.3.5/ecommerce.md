@@ -50,7 +50,7 @@ Owners: Support (4 guardrails, 4 entities, 1 function), Fulfilment (5 guardrails
 - **RT-001** (refund_order): 30-day return window — `rma.reason == "defective" || timestamp(rma.requested_on + "T00:00:00Z") - timestamp(rma.delivered_on + "T00:00:00Z") <= duration("720h")`
 - **RT-002** (refund_order): Return must be received before refunding — `rma.status == "received"`
 - **RT-004** (refund_order): Return must belong to the order — `rma.order_id == order.order_id`
-- **RT-005** (refund_order): Customer must be the order's customer — `customer.customer_id == order.customer_id`
+- **RT-005** (refund_order): Customer must be the order's customer — `order.customer_id != null && customer.customer_id == order.customer_id`
 - **SH-001** (ships_via): Hazardous goods cannot ship by air — `shipment.contains_hazmat == true implies carrier.mode != "air"`
 - **SH-002** (ships_via): Carrier must serve the destination — `shipment.destination_region in carrier.regions`
 - **SH-003** (ships_via): Parcel within the carrier weight limit — `shipment.weight_kg <= carrier.max_parcel_kg`
