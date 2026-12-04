@@ -1,0 +1,289 @@
+//! A person's decision on a proposal: Accept and Set aside, as the page makes them
+//! (specs/2026-11-27-review-flow.md, Part 3), in one place. The page (`serve.rs`, signed in, with
+//! `--allow-edit`) and the library (`Space::accept`, `Space::dismiss`, #31) call the same functions,
+//! so the two never drift. The caller holds the space's decision lock and reads the space under it;
+//! nothing here reads it again or prints anything.
+
+use crate::edit::{self, EditConfig, Note, Outcome};
+use crate::patch;
+use crate::proposals;
+use crate::review;
+use crate::spaces::Loaded;
+use serde_json::{json, Value as Json};
+use std::path::Path;
+
+/// What a decision answered: the HTTP status the page gives and the JSON it sends, whether the
+/// space's files were written, and what the page says on stderr (a merged branch that stays).
+pub struct Decided {
+    pub status: u16,
+    pub body: Json,
+    pub written: bool,
+    pub notes: Vec<String>,
+}
+
+/// What the person's screen sent with Accept: the fingerprint of what it showed, the fixes it
+/// offered, and the run's claims left out. The library sends the fingerprint alone.
+#[derive(Default)]
+pub struct AcceptAsk<'a> {
+    pub seen: &'a str,
+    pub fixes: &'a [Json],
+    pub leave_out: Option<&'a Json>,
+}
+
+/// An answer that wrote nothing.
+fn answer(status: u16, body: Json) -> Decided {
+    Decided { status, body, written: false, notes: vec![] }
+}
+
+fn str_field<'a>(body: &'a Json, key: &str) -> &'a str {
+    body.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+/// Accept: fresh or replayed, the person's fixes on top, then the save gate. `now` is the space as
+/// its files are now, read under the decision lock; nothing here reads it again. After a written
+/// save the answer's `trust` (and, but for a check, `git` and `stats`) are left null, in their
+/// places, for the page to fill from the space read again.
+#[allow(clippy::too_many_arguments)] // the space, the decision and who made it; a struct would only rename them
+pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals::Proposal, ask: &AcceptAsk, by: &str, name: &str) -> Decided {
+    if p.status != "pending" {
+        return answer(409, json!({ "error": format!("{} is {}.", p.id, p.state_words()), "state": p.status }));
+    }
+    // an agent's report of a check: the person's click makes it checked, in their name
+    if let Some(c) = &p.check {
+        let note = format!("{} (reported by {})", c.note, if p.via.is_empty() { "an agent" } else { p.via.as_str() });
+        let op = edit::find_graded(&now.ont, crate::trust::Kind::parse(&c.kind), &c.name).and_then(|(kind, n)| {
+            // the agent compared one recipe; if the definition changed since, that comparison says nothing about the new one
+            let now = crate::trust::things(&now.ont, kind).get(&n).map(crate::trust::fingerprint).unwrap_or_default();
+            if c.of.is_empty() || c.of != now {
+                return Err(format!("{} has changed since the agent compared it, so this report is about an older definition; set it aside and ask the agent to compare again", kind.name_words(&n)));
+            }
+            Ok(edit::GradeOp::Check { kind, name: n, against: c.against.clone(), note })
+        });
+        let out = match op {
+            Ok(op) => edit::grade(&now.dir, edit, &now.report, &op, by),
+            Err(e) => Outcome { file: crate::trust::FILE.into(), refused: Some(e), ..Default::default() },
+        };
+        if out.written {
+            let _ = proposals::mark_accepted(&now.dir, &p.id, by, vec![], None, out.commit.clone(), vec![]);
+            proposals::log(&now.dir, by, &format!("{} confirmed the check of {} {} against {} reported by {}", name, c.kind, c.name, c.against, review::agent_name(&p.via)), crate::trust::FILE);
+        }
+        let mut j = out.to_json();
+        j["proposal_id"] = json!(p.id);
+        if out.written {
+            j["summary"] = json!(format!("Marked {} {} as checked", c.kind, c.name));
+            j["trust"] = Json::Null;
+            j["by"] = json!(by);
+        }
+        return Decided { status: out.status(), body: j, written: out.written, notes: vec![] };
+    }
+    // a run's claims the person left out (0.3.6, #11): the kept claims planned again on today's files.
+    // Anything but a list of the claims' numbers is refused, never read as "leave nothing out" (review, S8)
+    let left_out: Vec<usize> = match ask.leave_out {
+        None | Some(Json::Null) => vec![],
+        Some(Json::Array(a)) => {
+            let mut ns: Vec<usize> = Vec::new();
+            for v in a {
+                match v.as_u64().filter(|_| v.is_u64()).map(|n| n as usize).filter(|n| p.run.as_ref().is_some_and(|r| r.claims.iter().any(|c| c.n == *n))) {
+                    Some(n) if !ns.contains(&n) => ns.push(n),
+                    Some(_) => {}
+                    None => return answer(400, json!({ "error": format!("leave_out is a list of this proposal's claim numbers, like [2]; {} is not one of them, so nothing was written", v) })),
+                }
+            }
+            ns
+        }
+        Some(other) => return answer(400, json!({ "error": format!("leave_out is a list of this proposal's claim numbers, like [2], not {}; nothing was written", other) })),
+    };
+    // a run's claims are always planned again, signed by the person who accepts them (review, S5). A
+    // run needs that person's name: never the name the agent gave (re-check, R4)
+    let replanned = p.run.is_some();
+    let signer = Some(name).filter(|n| !n.trim().is_empty() && crate::trust::who_said(by) != "a person");
+    if replanned && signer.is_none() {
+        return answer(400, json!({ "error": "Type your name first: each thing a run teaches is recorded with the name of the person who accepts it." }));
+    }
+    // a run's screen showed today's files: if one the run touches changed since, review it again, with
+    // or without Leave out (re-check, R3)
+    if replanned {
+        let seen = ask.seen;
+        match review::prepare(&now.ont, p) {
+            review::Prepared::Fresh { files, .. } if !seen.is_empty() && seen != review::run_fingerprint(&now.dir, &files) => return answer(409, json!({ "error": "The space changed while you were looking. Review it again.", "stale": true })),
+            review::Prepared::Replayed { files, .. } if seen != review::run_fingerprint(&now.dir, &files) => return answer(409, json!({ "error": "The space changed since this was proposed, and the screen you accepted from is older than that. Review it again.", "stale": true })),
+            review::Prepared::Stale { why, .. } => return answer(409, json!({ "error": why, "stale": true })),
+            _ => {}
+        }
+    }
+    // 3. fresh, or changed since: replayed on today's files, or refused in words. A run's claim another
+    // run's Accept put in the space since is left out, never written twice (polish after the 0.3.6 re-check)
+    let mut known: Vec<usize> = Vec::new();
+    let files = if replanned {
+        match review::kept_files(&now.ont, p, &left_out, signer) {
+            Ok(k) => {
+                known = k.known;
+                k.files
+            }
+            Err(e) => return answer(409, json!({ "error": e })),
+        }
+    } else { match review::prepare(&now.ont, p) {
+        review::Prepared::Fresh { files, .. } => files,
+        review::Prepared::Replayed { files, .. } => {
+            // the person accepts exactly what the screen showed them
+            if ask.seen != review::fingerprint(&files) {
+                return answer(409, json!({ "error": "The space changed since this was proposed, and the screen you accepted from is older than that. Review it again.", "stale": true }));
+            }
+            files
+        }
+        review::Prepared::Stale { why, .. } => return answer(409, json!({ "error": why, "stale": true })),
+    } };
+    let seen = ask.seen;
+    // a run's screen shows its claims, not these files (they now carry who accepts): the seen check is the claims'
+    if !replanned && !seen.is_empty() && seen != review::fingerprint(&files) {
+        return answer(409, json!({ "error": "The space changed while you were looking. Review it again.", "stale": true }));
+    }
+    // 4. the fixes the screen offered, planned on top
+    let mut fix_words: Vec<String> = Vec::new();
+    // "different on purpose" goes to trust.yaml after the save, not into a file
+    let mut distinct: Vec<(String, String, String)> = Vec::new();
+    let files = match Some(ask.fixes).filter(|f| !f.is_empty()) {
+        None => files,
+        Some(fixes) => {
+            let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+            let Some((after, after_report)) = review::overlay(&now.dir, &ov) else {
+                return answer(400, json!({ "error": "the proposed files do not load" }));
+            };
+            let (qs, _, _) = review::questions(&now.report, &after, &after_report, p);
+            let mut ops = Vec::new();
+            for f in fixes {
+                match review::fix_op(f, &qs, &after) {
+                    Ok((op, words)) if op["op"] == "distinct" => {
+                        if crate::trust::who_said(by) == "a person" {
+                            return answer(400, json!({ "error": "Type your name first: saying two things differ on purpose needs one." }));
+                        }
+                        distinct.push((str_field(&op, "a").to_string(), str_field(&op, "b").to_string(), str_field(&op, "why").to_string()));
+                        fix_words.push(words);
+                    }
+                    Ok((op, words)) => {
+                        ops.push(op);
+                        fix_words.push(words);
+                    }
+                    Err(e) => return answer(400, json!({ "error": format!("That fix can't ride along with Accept: {}.", e) })),
+                }
+            }
+            if ops.is_empty() {
+                files
+            } else {
+                match patch::plan_many_over(&now.ont, &files, &ops) {
+                    Ok(plan) => plan.files,
+                    Err(e) => return answer(400, json!({ "error": format!("That fix does not apply: {}.", e) })),
+                }
+            }
+        }
+    };
+    // 5. the save gate: one change, the agent as author and the person as committer
+    let changes = {
+        let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+        review::overlay(&now.dir, &ov).map(|(a, _)| review::compare(&now.ont, &a)).unwrap_or_default()
+    };
+    let headline = review::headline(p, &changes);
+    let mut message_body = p.reason.clone();
+    if !fix_words.is_empty() {
+        message_body = format!("{}{}Fixes by {}: {}.", message_body, if message_body.is_empty() { "" } else { "\n\n" }, name, fix_words.join("; "));
+    }
+    let via = if p.via.trim().is_empty() { "agent" } else { p.via.as_str() };
+    let trust_before = std::fs::read_to_string(now.dir.join(crate::trust::FILE)).ok();
+    let errors_before: Vec<proposals::KnownError> = now.report.diags.iter().filter(|d| d.level == crate::validate::Level::Error).map(|d| proposals::KnownError { code: d.code.to_string(), file: d.file.clone(), message: d.message.clone() }).collect();
+    let befores: Vec<Option<String>> = files.iter().map(|(f, _)| std::fs::read_to_string(now.dir.join(f)).ok()).collect();
+    // a proposal on its own branch: Accept merges it into main, as a merge commit by the person. A run's
+    // claims are planned again (and may be left out), so they are committed on main and the branch goes:
+    // a left-out claim never reaches main's history (0.3.6 review, S8)
+    let branch_tip = match (&p.branch, edit.commit && edit.own && !replanned) {
+        (Some(b), true) => crate::branch::Repo::of(&now.dir, spaces_root).ok().flatten().and_then(|r| {
+            let kind = if b.starts_with("imports/") { crate::branch::Kind::Import } else { crate::branch::Kind::Proposal };
+            r.refname(kind, &p.id).ok().and_then(|rf| r.tip(&rf).ok().flatten())
+        }),
+        _ => None,
+    };
+    let accept_line = format!("Accept: {}", headline);
+    // `lorefile import` makes the owners teams in people.yaml, Lorefile's own file; an agent's bundle never carries it
+    let owners_as_teams = p.kind == crate::bundle::IMPORT;
+    let note = match (&branch_tip, &p.branch) {
+        (Some(tip), Some(b)) => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), merge: Some((b.as_str(), tip.as_str())), people: owners_as_teams, ..Default::default() },
+        // a run's claims, planned again and signed by the person: their own "Accept", as a merge reads (re-check, R1)
+        _ if replanned => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), people: owners_as_teams, ..Default::default() },
+        _ => Note { via, summary: &headline, reason: &message_body, accepted_by: Some(by), people: owners_as_teams, ..Default::default() },
+    };
+    let label = if files.len() == 1 && !p.kind.is_empty() && p.kind != "batch" { Some((p.kind.as_str(), p.name.as_str())) } else { None };
+    let out = edit::apply_many(&now.dir, edit, &now.report, &files, &note, label);
+    let mut notes = Vec::new();
+    if out.written && (branch_tip.is_some() || (replanned && p.branch.is_some())) {
+        if let Err(e) = proposals::close_branch(&now.dir, spaces_root, p) {
+            notes.push(format!("{} was merged, but its branch stays: {}", p.id, e));
+        }
+    }
+    let mut j = out.to_json();
+    j["proposal_id"] = json!(p.id);
+    if out.written {
+        // the pairs the person said are different on purpose, in trust.yaml, before the snapshot
+        for (a, b, why) in &distinct {
+            let g = edit::grade(&now.dir, edit, &now.report, &edit::GradeOp::Distinct { a: a.clone(), b: b.clone(), why: why.clone() }, by);
+            if !g.written {
+                j["distinct_error"] = json!(g.refused.unwrap_or_else(|| "not saved".into()));
+            }
+        }
+        // 6. accepted, with what Take it back needs when there is no history to undo from
+        let snapshot = if out.commit.is_none() {
+            Some(proposals::Snapshot {
+                files: files.iter().zip(befores).map(|((f, t), b)| proposals::SnapFile { file: f.clone(), before: b, after: Some(t.clone()) }).collect(),
+                trust_before,
+                trust_after: std::fs::read_to_string(now.dir.join(crate::trust::FILE)).ok(),
+            })
+        } else {
+            None
+        };
+        let _ = proposals::mark_accepted(&now.dir, &p.id, by, fix_words.clone(), snapshot, out.commit.clone(), errors_before);
+        // which of a run's claims stayed out, so the record says "1 of 2" after Accept too, and which
+        // were already in the space
+        if let (Some(run), false) = (&p.run, left_out.is_empty() && known.is_empty()) {
+            let mut run = run.clone();
+            run.left_out = left_out.clone();
+            run.known = known.clone();
+            let _ = proposals::set_run(&now.dir, &p.id, &run);
+            if !left_out.is_empty() {
+                j["left_out"] = json!(left_out);
+            }
+            if !known.is_empty() {
+                j["already_known"] = json!(known);
+            }
+        }
+        // 7. the log, in words
+        let fixes = if fix_words.is_empty() { String::new() } else { format!(" ({})", fix_words.join("; ")) };
+        proposals::log(&now.dir, by, &format!("{} accepted {}{}", name, review::object_words(p, &changes), fixes), &out.file);
+        j["summary"] = json!(format!("Accepted: {}", review::object_words(p, &changes)));
+        j["git"] = Json::Null;
+        j["stats"] = Json::Null;
+        j["trust"] = Json::Null;
+        j["by"] = json!(by);
+    }
+    Decided { status: out.status(), body: j, written: out.written, notes }
+}
+
+/// Set aside ("Not now"): the proposal waits no more, with the person's reason. No file of the
+/// space is written.
+pub fn set_aside(now: &Loaded, p: &proposals::Proposal, by: &str, name: &str, why: &str) -> Decided {
+    let changes = review::own_changes(&now.ont, p);
+    match proposals::set_aside(&now.dir, &p.id, by, why) {
+        Ok(p) => {
+            let why = p.why.as_ref().map(|w| format!(": \"{}\"", w)).unwrap_or_default();
+            proposals::log(&now.dir, by, &format!("{} set aside {}{}", name, review::object_words(&p, &changes), why), &p.file);
+            answer(200, json!({ "ok": true, "proposal": p, "summary": "Set aside" }))
+        }
+        Err(e) => answer(409, json!({ "error": e, "state": p.status })),
+    }
+}
+
+/// Every graded kind with its resolved grade: what the page's chips show and `GET /api/trust`
+/// answers. `items` holds every graded thing of every kind (the five kinds format 5 added after the
+/// four first), `counts` the four first kinds' counts as the summary says them, and `by_kind` each
+/// kind's counts.
+pub fn trust_json(ont: &crate::ontology::Ontology) -> Json {
+    let orphans: Vec<Json> = ont.graded.orphans.iter().map(|(k, n, r)| json!({ "kind": k, "name": n, "grade": r.grade.word() })).collect();
+    json!({ "file": ont.graded.has_file, "counts": ont.graded.counts(), "by_kind": ont.graded.counts_by_kind(), "items": ont.graded.list_every(), "orphans": orphans })
+}

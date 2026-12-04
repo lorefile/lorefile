@@ -98,6 +98,7 @@ mod branch;
 mod bundle;
 mod compose;
 mod data;
+mod decide;
 mod decisions;
 #[cfg(feature = "duckdb")]
 mod duck;
