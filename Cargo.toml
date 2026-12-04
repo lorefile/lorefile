@@ -32,6 +32,10 @@ include = [
 rust-version = "1.87"
 resolver = "3"
 
+[lib]
+name = "lorefile"
+path = "src/lib.rs"
+
 [[bin]]
 name = "lorefile"
 path = "src/main.rs"
