@@ -1203,9 +1203,14 @@ mod tests {
         let table: Vec<&str> = crate::patch::op_table().iter().map(|o| o.0).collect();
         assert_eq!(listed, table);
         let words = patch["description"].as_str().unwrap();
-        for (op, _, _, _) in crate::patch::op_table() {
+        for (op, _, _, level) in crate::patch::op_table() {
             assert!(words.contains(&format!("{} {{", op)), "propose_patch's description doesn't explain {}", op);
+            // a stable op is never called experimental where agents read it (amendment M8)
+            if level == "stable" {
+                assert!(!words.contains(&format!("[experimental] {} {{", op)), "propose_patch's description calls the stable op {} experimental", op);
+            }
         }
+        assert!(!words.contains("[experimental]") || crate::patch::EXPERIMENTAL_OPS.iter().any(|op| words.contains(&format!("[experimental] {} {{", op))), "propose_patch's description says [experimental] of something stable");
     }
 
     /// The format moves only with the version's first non-zero part (semver's breaking part): the
