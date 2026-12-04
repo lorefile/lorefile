@@ -4,6 +4,8 @@
 //! private unless asked for, `plan` writes nothing, and a proposal the library queues reaches a
 //! person on the page and only a person accepts it. The pinned verdicts run through the library in
 //! tests/library_pins.rs (its own process: they set the clock).
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/agent.rs"]
 mod agent;
@@ -138,10 +140,8 @@ fn every_shipped_folder_loads_with_no_error_or_warning_and_validates_as_lorefile
     for dir in folders() {
         let space = Space::load(&dir).unwrap_or_else(|e| panic!("{}: {}", dir.display(), e));
         let cli = cli_json(&dir, &["validate"]);
-        let want: Vec<(String, String, String)> = cli["diagnostics"].as_array().unwrap().iter().map(|d| (d["code"].as_str().unwrap().to_string(), d["file"].as_str().unwrap_or("").to_string(), d["message"].as_str().unwrap().to_string())).collect();
         let owner = space.include_private().validate();
-        let got: Vec<(String, String, String)> = owner.diagnostics().iter().map(|d| (d.code.clone(), d.file.clone(), d.message.clone())).collect();
-        assert_eq!(got, want, "{}: the library's report is not `lorefile validate`'s", dir.display());
+        assert_eq!(serde_json::to_value(&owner).unwrap()["diagnostics"], cli["diagnostics"], "{}: the library's report is not `lorefile validate`'s", dir.display());
         assert_eq!(owner.ok(), cli["ok"].as_bool().unwrap(), "{}", dir.display());
         // every shipped folder is clean: no error and no warning, read either way
         assert!(space.validate().diagnostics().is_empty(), "{}: {:?}", dir.display(), space.validate().diagnostics());
@@ -236,15 +236,8 @@ fn check_gives_the_verdict_and_lines_lorefile_check_gives() {
         let pm = format!("payment_method={}", card());
         let cust = format!("customer={}", customer);
         let cli = cli_json(&dir, &["check", "refund_order", "order=ORD-1007", "rma=RET-501", &pm, &cust]);
-        let lib = serde_json::to_value(&check).unwrap();
-        // every field the library has, with the CLI's name and value
-        for k in ["action", "verdict", "summary", "requires_approval_from", "approval", "side_effects", "suggestions", "notes", "unverified"] {
-            assert_eq!(lib[k], cli[k], "{}: {}", customer, k);
-        }
-        let lines = |j: &Json| -> Vec<Json> { j["results"].as_array().unwrap().iter().map(|r| json!([r["id"], r["name"], r["severity"], r["passed"], r["message"], r["rule"], r["rationale"], r["because"], r["bound_to"]])).collect() };
-        assert_eq!(lines(&lib), lines(&cli), "{}", customer);
-        let inputs = |j: &Json| -> Vec<Json> { j["inputs"].as_array().unwrap().iter().map(|i| json!([i["name"], i["type"], i["key"], i["resolved"], i["record"]])).collect() };
-        assert_eq!(inputs(&lib), inputs(&cli), "{}", customer);
+        // the whole answer, every field, with the CLI's names and values
+        assert_eq!(serde_json::to_value(&check).unwrap(), cli, "{}", customer);
         assert_eq!(check.approval.as_ref().map(|a| a.of), Some(4));
     }
     // RT-005: the order's own customer passes, another customer fails on it alone
@@ -258,6 +251,50 @@ fn check_gives_the_verdict_and_lines_lorefile_check_gives() {
     assert_eq!((c.name.as_str(), c.known_by.as_str()), ("support-agent", "said"));
     // an action that isn't there is refused
     assert!(matches!(space.check("refund_everything", &Inputs::new()), Err(Error::Refused { .. })));
+}
+
+#[test]
+fn a_note_names_a_rule_only_for_the_row_it_reads() {
+    // RT-005 reads `customer.customer_id` and `order.customer_id`, never the card's: a card row without
+    // `customer_id` (the README's) gets no note, and the rows RT-005 does read still do
+    let space = Space::load(root().join("examples/ecommerce")).unwrap();
+    let card = json!({ "payment_method_id": "PM-88213", "status": "active" });
+    let check = space.check("refund_order", &Inputs::new().set("order", "ORD-1007").set("rma", "RET-501").set("payment_method", card.clone()).set("customer", "CUS-0107")).unwrap();
+    assert_eq!(check.verdict, Verdict::Pass);
+    assert!(check.notes.is_empty(), "{:?}", check.notes);
+    let neither = space.check("refund_order", &Inputs::new().set("order", json!({ "order_id": "ORD-1007", "status": "delivered", "payment_status": "paid", "total_usd": 189.0, "is_first_order": false, "payment_method_id": "PM-88213" })).set("rma", "RET-501").set("payment_method", card).set("customer", json!({ "fraud_flag": false }))).unwrap();
+    assert_eq!(neither.verdict, Verdict::Fail, "two rows that both leave out customer_id don't match");
+    assert_eq!(neither.results.iter().filter(|r| !r.passed).map(|r| r.id.as_str()).collect::<Vec<_>>(), ["RT-005"]);
+    for input in ["order", "customer"] {
+        assert!(neither.notes.iter().any(|n| n == &format!("`customer_id` is not in the row passed as `{}`; read as null (RT-005 reads it)", input)), "{}: {:?}", input, neither.notes);
+    }
+    assert!(!neither.notes.iter().any(|n| n.contains("payment_method")), "{:?}", neither.notes);
+}
+
+#[test]
+fn validate_gives_every_field_lorefile_validate_gives_and_a_pair_names_nothing_private() {
+    let s = Scratch::new("pair");
+    let fields = "properties:\n  id: { type: string, key: true, description: The id. }\n  name: { type: string, description: The name. }\n  email: { type: string, description: The email. }\n  city: { type: string, description: The city. }\n  joined_on: { type: date, description: When they joined. }\n";
+    fs::create_dir_all(s.0.join("types")).unwrap();
+    fs::write(s.0.join("ontology.yaml"), "name: twins\nformat: 5\ndescription: Two names for one thing.\n").unwrap();
+    fs::write(s.0.join("types/client.yaml"), format!("entity: Client\ndescription: Who buys.\n{}", fields)).unwrap();
+    fs::write(s.0.join("types/customer.yaml"), format!("entity: Customer\ndescription: Who buys, again.\n{}", fields)).unwrap();
+    let space = Space::load(&s.0).unwrap();
+    let report = space.validate();
+    assert!(report.diagnostics().iter().any(|d| d.code == "W116" && d.pair.as_ref().is_some_and(|p| p.iter().any(|x| x == "entity:Customer"))), "{:?}", report.diagnostics());
+    assert_eq!(serde_json::to_value(&report).unwrap()["diagnostics"], cli_json(&s.0, &["validate"])["diagnostics"]);
+    // either of the two private: a caller who didn't ask reads no name of it, the pair included
+    for private in ["client", "customer"] {
+        let other = if private == "client" { "customer" } else { "client" };
+        fs::write(s.0.join(format!("types/{}.yaml", other)), format!("entity: {}\ndescription: Who buys.\n{}", if other == "client" { "Client" } else { "Customer" }, fields)).unwrap();
+        let name = if private == "client" { "Client" } else { "Customer" };
+        fs::write(s.0.join(format!("types/{}.yaml", private)), format!("entity: {}\ndescription: Who buys.\nprivate: true\n{}", name, fields)).unwrap();
+        let space = Space::load(&s.0).unwrap();
+        let text = serde_json::to_string(&space.validate()).unwrap();
+        assert!(text.contains("W116") && !text.contains(name), "{} private: {}", name, text);
+        let shown = serde_json::to_string(&space.include_private().validate()).unwrap();
+        assert!(shown.contains(&format!("entity:{}", name)), "{}", shown);
+    }
 }
 
 // ---------------- where_is ----------------
@@ -532,6 +569,96 @@ fn private_definitions_reach_no_answer_unless_asked_for() {
     assert!(owner.plan(&engagement).unwrap().files.iter().all(|f| !f.held_back && f.after.contains("hourly_secret")));
 }
 
+/// The private fixture with a private area, a private source and a source that writes its password,
+/// a token and an address with a password in it (all made up): what `plan` must hold back.
+fn private_with_sources(tag: &str) -> (Scratch, PathBuf) {
+    let (s, dir) = Scratch::copy(tag, "tests/fixtures/private", "consultant");
+    let manifest = fs::read_to_string(dir.join("ontology.yaml")).unwrap();
+    fs::write(dir.join("ontology.yaml"), format!("{}  - name: Hideout\n    description: Where the quiet work goes.\n    private: true\n", manifest)).unwrap();
+    fs::create_dir_all(dir.join("sources")).unwrap();
+    fs::write(dir.join("sources/books.yaml"), "connection: books\nkind: csv\npath: data\ndescription: The books, as files.\n").unwrap();
+    fs::write(dir.join("sources/vault.yaml"), "connection: vault\nkind: postgres\ndescription: Where the quiet numbers are.\nprivate: true\n").unwrap();
+    fs::write(dir.join("sources/wh.yaml"), "connection: wh\nkind: postgres\ndescription: The warehouse.\nhost: db.example.invalid\npassword: MADEUP-PW-4417\ntoken: MADEUP-TOKEN-5528\nurl: postgres://user:MADEUP-URLPW-6639@db.example.invalid/x\n").unwrap();
+    (s, dir)
+}
+
+#[test]
+fn plan_holds_back_what_every_other_answer_holds_back() {
+    let (_s, dir) = private_with_sources("plan-private");
+    let space = Space::load(&dir).unwrap();
+    let owner = space.include_private();
+    let private_here = ["Patron", "Hideout", "vault"];
+    let named = |text: &str| private_here.iter().copied().filter(|n| text.contains(n)).collect::<Vec<_>>();
+
+    // a file that only names a private definition (ontology.yaml's comment, log_hours's input type)
+    // shows no text; asked with include_private, it does
+    for op in [json!({ "op": "add_area", "name": "Admin", "description": "Paperwork." }), json!({ "op": "set_callers", "action": "log_hours", "may_be_called_by": ["support-agent"] })] {
+        let change = Change::ops([op.clone()]);
+        let p = space.plan(&change).unwrap();
+        let text = serde_json::to_string(&p).unwrap();
+        assert!(named(&text).is_empty() && leaks(&text).is_empty(), "{} -> {:?} {:?} in {}", op, named(&text), leaks(&text), text);
+        assert!(p.files.iter().all(|f| f.held_back && f.before.is_empty() && f.after.is_empty()), "{} -> {:?}", op, p.files);
+        let shown = owner.plan(&change).unwrap();
+        assert!(shown.files.iter().all(|f| !f.held_back && f.before.contains("Patron")), "{} -> {:?}", op, shown.files);
+    }
+
+    // a source file's secrets never show, to either caller, and its W130 still says so
+    let info = Change::ops([json!({ "op": "set_source_info", "connection": "wh", "owner": "Sam" })]);
+    for (who, s) in [("agent", &space), ("owner", &owner)] {
+        let p = s.plan(&info).unwrap();
+        let text = serde_json::to_string(&p).unwrap();
+        for secret in ["MADEUP-PW-4417", "MADEUP-TOKEN-5528", "MADEUP-URLPW-6639"] {
+            assert!(!text.contains(secret), "{} sees {} in {}", who, secret, text);
+        }
+        let f = &p.files[0];
+        assert!(!f.held_back && f.after.contains("owner: Sam") && f.after.contains("password: (not shown)") && f.before.contains("token: (not shown)"), "{}: {:?}", who, f);
+        assert!(f.after.contains("url: (not shown)") && f.after.contains("host: db.example.invalid"), "{}: {}", who, f.after);
+        assert!(p.diagnostics.iter().any(|d| d.code == "W130"), "{}: {:?}", who, p.diagnostics);
+    }
+
+    // a refusal names nothing private: `plan` says what `propose` says
+    for op in [json!({ "op": "order_areas", "order": ["Work"] }), json!({ "op": "delete_area", "area": "Work" }), json!({ "op": "set_source_info", "connection": "nosuch", "owner": "Sam" })] {
+        let change = Change::ops([op.clone()]);
+        let planned = match space.plan(&change) {
+            Err(Error::Refused { message }) => message,
+            other => panic!("{} -> {:?}", op, other.map(|p| p.summary)),
+        };
+        assert!(named(&planned).is_empty(), "{} -> {}", op, planned);
+        assert!(planned.contains("(private)"), "{} -> {}", op, planned);
+        let proposed = match space.propose(&change, &Note::new("r")) {
+            Err(Error::Refused { message }) => message,
+            other => panic!("{} -> {:?}", op, other.map(|q| q.summary)),
+        };
+        assert_eq!(planned.trim_end_matches(" (nothing was written)"), proposed.trim_end_matches(" (nothing was written)"), "{}", op);
+        // asked with include_private, the names are there
+        match owner.plan(&change) {
+            Err(Error::Refused { message }) => assert!(!named(&message).is_empty(), "{} -> {}", op, message),
+            other => panic!("{} -> {:?}", op, other.map(|p| p.summary)),
+        }
+    }
+    assert!(!dir.join(".lorefile/proposals").exists() || fs::read_dir(dir.join(".lorefile/proposals")).unwrap().next().is_none(), "a refused proposal was queued");
+}
+
+#[test]
+fn validate_holds_back_a_private_files_words_and_says_no_change() {
+    let (_s, dir) = Scratch::copy("validate-private", "tests/fixtures/private", "consultant");
+    // a private file that doesn't parse: its words are a private file's words
+    fs::write(dir.join("private/glossary.yaml"), "terms:\n  - term: school run\n    means: Preference\n    bogus_cassowary_key: 1\n").unwrap();
+    // and a private guardrail with a warning (no rationale on a blocking rule is W102)
+    let space = Space::load(&dir).unwrap();
+    let report = space.validate();
+    let text = serde_json::to_string(&report).unwrap();
+    assert!(!text.contains("cassowary") && !text.contains("private/glossary") && leaks(&text).is_empty(), "{}", text);
+    assert!(!text.contains("with this change"), "{}", text);
+    let e001 = report.diagnostics().iter().find(|d| d.code == "E001").expect("the parse error keeps its code");
+    assert_eq!(e001.message, "A private definition has an error; ask the owner.");
+    assert_eq!(e001.level, Level::Error);
+    assert!(!report.ok(), "a held-back error still counts");
+    // asked with include_private, the words are there
+    let shown = serde_json::to_string(&space.include_private().validate()).unwrap();
+    assert!(shown.contains("bogus_cassowary_key") && shown.contains("private/glossary.yaml"), "{}", shown);
+}
+
 // ---------------- the demo ----------------
 
 #[test]
@@ -551,4 +678,13 @@ fn the_demo_program_runs_and_says_nothing_on_stderr() {
     assert!(o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("CUS-0107: Pass") && out.contains("CUS-0103: Fail") && out.contains("RT-005"), "{}", out);
+    assert!(out.contains("the app may refund now"), "{}", out);
+    // a fraud-flagged customer: the rules hold and Risk must agree first, so the app doesn't refund yet
+    let (_s, flagged) = Scratch::copy("demo-flagged", "examples/ecommerce", "shop");
+    let rows = fs::read_to_string(flagged.join("data/customers.csv")).unwrap();
+    let rows = rows.replace("CUS-0107,Grace Kim,grace@example.com,US,regular,2023-09-08,5,1021.0,false", "CUS-0107,Grace Kim,grace@example.com,US,regular,2023-09-08,5,1021.0,true");
+    fs::write(flagged.join("data/customers.csv"), rows).unwrap();
+    let o = Command::new(&exe).arg(&flagged).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("CUS-0107: Pass") && out.contains("ask first: Risk") && !out.contains("the app may refund now"), "{}", out);
 }

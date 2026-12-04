@@ -19,8 +19,10 @@ pub const FORMAT: u32 = crate::schema::FORMAT;
 
 /// One compiled space: a folder holding `ontology.yaml`, read and checked once.
 ///
-/// Load it once, share it across threads (it is cheap to clone), and ask it many times. It is a
-/// snapshot: to see a change on disk, load it again.
+/// Load it once, share it across threads (it is cheap to clone), and ask it many times. Its
+/// definitions are a snapshot: to see a changed YAML file, load it again. Rows are read from the
+/// space's files at each check, and [`Space::plan`] and [`Space::propose`] read a file's text when
+/// they are called.
 ///
 /// By default every answer reads the space as an agent does: private definitions (format 5) are
 /// left out, and a check holds back a private guardrail's name and words, never its result.
@@ -92,8 +94,19 @@ impl Space {
     pub fn validate(&self) -> Report {
         let l = &*self.loaded;
         let mut j = json!({ "diagnostics": l.report.diags });
+        hold_back_private_files(&mut j, self.private, true);
         if !self.private {
             crate::private::hold_back_diags(&mut j, l.private_set(), l.scrub());
+            // and MCP's last guard over all of it: a `pair` side, a file under `private/`
+            j["diagnostics"] = l.scrub().json_generated(j["diagnostics"].take(), &[]);
+            // there is no change in a `validate()`: the held-back line says so in its own words
+            for d in j["diagnostics"].as_array_mut().into_iter().flatten() {
+                for error in [true, false] {
+                    if d["message"].as_str() == Some(crate::private::held_back_diag(error)) {
+                        d["message"] = json!(held_back_in_space(error));
+                    }
+                }
+            }
         }
         Report { diagnostics: diagnostics(&j["diagnostics"]) }
     }
@@ -164,6 +177,11 @@ impl Space {
     /// What a change would write, compiled and checked with the space. Writes nothing: the folder
     /// is byte for byte the same afterwards, and no `.lorefile/` appears.
     ///
+    /// Without [`Space::include_private`], a file that holds or names a private definition shows
+    /// no text ([`PlannedFile::held_back`]), and a refusal or the summary says `(private)` where
+    /// [`Space::propose`] does. Either way, a value `validate` flags as a possible secret (W130)
+    /// never shows.
+    ///
     /// # Errors
     ///
     /// [`Error::Refused`] for an op that doesn't plan, a space in an older format (W157), or
@@ -171,6 +189,9 @@ impl Space {
     pub fn plan(&self, change: &Change) -> Result<Plan, Error> {
         let l = &*self.loaded;
         let ont = &l.ont;
+        // what MCP's last guard does to every answer (`Server::scrubbed`): a private name in Lorefile's
+        // own words reads `(private)`, for a caller who didn't ask to see them
+        let say = |m: String| if self.private { m } else { l.scrub().generated(&m) };
         if !self.private {
             if let Some(n) = change.ops.iter().find_map(|op| crate::private::touched_by_op(ont, l.private_set(), op)) {
                 return Err(Error::Refused { message: crate::private::not_shown(&n) });
@@ -179,7 +200,7 @@ impl Space {
         if let Some(message) = ont.older_refusal() {
             return Err(Error::Refused { message });
         }
-        let plan = crate::patch::plan_many(ont, &change.ops).map_err(|e| Error::Refused { message: format!("{} (nothing was written)", e) })?;
+        let plan = crate::patch::plan_many(ont, &change.ops).map_err(|e| Error::Refused { message: say(format!("{} (nothing was written)", e)) })?;
         let sentences = plan.sentences();
         let summary = if sentences.len() == 1 { sentences[0].clone() } else { format!("{} changes: {}", sentences.len(), sentences.join("; ")) };
         let label = if plan.kinds.len() == 1 { Some((plan.kinds[0].0.as_str(), plan.kinds[0].1.as_str())) } else { None };
@@ -188,23 +209,35 @@ impl Space {
         let note = crate::edit::Note { via: crate::mcp::LIBRARY_VIA, summary: &line, reason: "", loaded: Some(ont), ..Default::default() };
         let out = crate::edit::apply_many(&ont.root, crate::edit::EditConfig::default(), &l.report, &plan.files, &note, label);
         if let Some(why) = &out.refused {
-            return Err(Error::Refused { message: format!("{}: {}", out.file, why) });
+            return Err(Error::Refused { message: say(format!("{}: {}", out.file, why)) });
         }
         let mut j = json!({ "diagnostics": out.diagnostics });
+        hold_back_private_files(&mut j, self.private, false);
         if !self.private {
             crate::private::hold_back_diags(&mut j, l.private_set(), l.scrub());
+            j["diagnostics"] = l.scrub().json_generated(j["diagnostics"].take(), &[]);
         }
         let files = plan
             .files
             .iter()
             .map(|(path, after)| {
-                // a file that holds a private definition shows no text to a caller who may not see it
-                let held_back = !self.private && (crate::private::under_private(path) || !crate::private::in_file(l.private_set(), path).is_empty());
-                let before = if held_back { String::new() } else { std::fs::read_to_string(ont.root.join(path)).unwrap_or_default() };
-                PlannedFile { path: path.clone(), before, after: if held_back { String::new() } else { after.clone() }, held_back }
+                let before = std::fs::read_to_string(ont.root.join(path)).unwrap_or_default();
+                // a file that holds a private definition, or names one anywhere (a comment, an input's
+                // type), shows no text to a caller who may not see it
+                let names_private = |t: &str| l.scrub().generated(t) != t;
+                let private = !self.private && (crate::private::under_private(path) || !crate::private::in_file(l.private_set(), path).is_empty() || names_private(&before) || names_private(after));
+                // and a value W130 flags never shows, to anyone: Lorefile never shows a secret
+                let mut secrets = crate::sources::secret_values(&before);
+                secrets.extend(crate::sources::secret_values(after));
+                let masked = if private { None } else { crate::sources::mask_secrets(&before, &secrets).zip(crate::sources::mask_secrets(after, &secrets)) };
+                let path = if self.private { path.clone() } else { l.scrub().text(path) };
+                match masked {
+                    Some((before, after)) => PlannedFile { path, before, after, held_back: false },
+                    None => PlannedFile { path, before: String::new(), after: String::new(), held_back: true },
+                }
             })
             .collect();
-        Ok(Plan { ok: out.ok, summary, files, diagnostics: diagnostics(&j["diagnostics"]) })
+        Ok(Plan { ok: out.ok, summary: if self.private { summary } else { l.scrub().text(&summary) }, files, diagnostics: diagnostics(&j["diagnostics"]) })
     }
 
     /// Queue the change for a person to accept on the page (`lorefile serve`, Agents › To
@@ -278,6 +311,40 @@ impl Space {
     }
 }
 
+/// A diagnostic about a file under `private/` (one that doesn't parse names no definition, so
+/// `hold_back_diags` can't know it is private) keeps its code and level and holds back its words
+/// and its path, for a caller who didn't ask to see private definitions. `validate` says it with
+/// no change in it.
+fn hold_back_private_files(j: &mut Json, private: bool, validate: bool) {
+    if private {
+        return;
+    }
+    for d in j["diagnostics"].as_array_mut().into_iter().flatten() {
+        let file = d["file"].as_str().is_some_and(crate::private::under_private);
+        let message = d["message"].as_str().is_some_and(crate::private::under_private);
+        if file || message {
+            let error = d["level"].as_str() == Some("error");
+            d["message"] = json!(if validate { held_back_in_space(error) } else { crate::private::held_back_diag(error) });
+            if file {
+                d["file"] = json!(crate::private::PLACEHOLDER);
+            }
+            if let Some(o) = d.as_object_mut() {
+                o.remove("subject");
+                o.remove("pair");
+            }
+        }
+    }
+}
+
+/// What `validate` says in place of a private definition's diagnostic.
+fn held_back_in_space(error: bool) -> &'static str {
+    if error {
+        "A private definition has an error; ask the owner."
+    } else {
+        "A private definition has a warning; ask the owner."
+    }
+}
+
 /// The JSON a tool answered with.
 fn parse(text: &str) -> Result<Json, Error> {
     serde_json::from_str(text).map_err(|_| Error::Refused { message: text.to_string() })
@@ -305,6 +372,10 @@ fn diagnostics(j: &Json) -> Vec<Diagnostic> {
             message: text_of(d, "message"),
             file: text_of(d, "file"),
             subject: d.get("subject").filter(|s| s.is_object()).map(|s| Subject { kind: text_of(s, "kind"), name: text_of(s, "name") }),
+            pair: match texts(d, "pair").as_slice() {
+                [a, b] => Some([a.clone(), b.clone()]),
+                _ => None,
+            },
         })
         .collect()
 }
@@ -351,13 +422,16 @@ impl Inputs {
     }
 }
 
-/// What a check answers.
+/// What a check answers about its guardrails. Who must approve before the action runs is the
+/// other half of the answer: [`Check::requires_approval_from`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Verdict {
-    /// Every blocking guardrail passed.
+    /// Every blocking guardrail passed. The action may go ahead once whoever
+    /// [`Check::requires_approval_from`] names has said yes (nobody, when it is empty).
     Pass,
-    /// Only warnings failed.
+    /// Only warnings failed: it may go ahead as a pass may, with a note (`lorefile check` says
+    /// "may proceed").
     Warn,
     /// A blocking guardrail failed.
     Fail,
@@ -456,7 +530,7 @@ impl Check {
                 .collect(),
             notes: texts(j, "notes"),
             unverified: texts(j, "unverified"),
-            skipped: list("skipped").iter().map(|s| SkippedRule { id: text_of(s, "id"), name: text_of(s, "name"), severity: Severity::of(s["severity"].as_str().unwrap_or("")), reason: text_of(s, "reason"), private: s["private"].as_bool().unwrap_or(false) }).collect(),
+            skipped: list("skipped").iter().map(|s| SkippedRule { id: text_of(s, "id"), name: text_of(s, "name"), severity: Severity::of(s["severity"].as_str().unwrap_or("")), reason: text_of(s, "reason"), decided: opt_text(s, "decided"), private: s["private"].as_bool().unwrap_or(false) }).collect(),
         }
     }
 }
@@ -467,7 +541,8 @@ impl Check {
 pub struct Approval {
     /// Who approves.
     pub by: Vec<String>,
-    /// Which entry applies (0 is the first), or none.
+    /// Which entry applies, counted from 1 as the check's text says it (`entry 2 of 4`), or none
+    /// when no entry applies.
     pub entry: Option<usize>,
     /// How many entries the action has.
     pub of: usize,
@@ -598,6 +673,10 @@ pub struct SkippedRule {
     pub severity: Severity,
     /// The action's reason.
     pub reason: String,
+    /// Who decided the skip, when and where, as far as the action says: `"Operations,
+    /// 2026-11-15 (gmail thread-77)"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided: Option<String>,
     /// A private guardrail, whose name is held back.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
@@ -718,8 +797,11 @@ pub struct PlannedFile {
     pub before: String,
     /// Its text with the change.
     pub after: String,
-    /// The file holds a private definition, so its text is held back (empty) for a caller who
-    /// didn't ask with [`Space::include_private`].
+    /// Its text is held back (`before` and `after` are empty): the file holds or names a private
+    /// definition and the caller didn't ask with [`Space::include_private`], or it holds a
+    /// secret (W130) written in a way Lorefile couldn't mask. Shown text never carries a value
+    /// W130 flags: each reads `(not shown)`, and an address keeps its host with `***` for its
+    /// password.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub held_back: bool,
 }
@@ -765,6 +847,11 @@ pub struct Diagnostic {
     /// The one item it is about, when it names one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<Subject>,
+    /// For a "said twice" warning (W115 to W117): the two sides, as `trust.yaml`'s `distinct:`
+    /// names them (`metric:revenue`, `term:client=Customer`), so a person can say they differ on
+    /// purpose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pair: Option<[String; 2]>,
 }
 
 /// An item of the space a diagnostic is about.
