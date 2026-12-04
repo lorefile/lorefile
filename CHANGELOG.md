@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.2 (unreleased)
+
+Your space as notes (#41, experimental). `lorefile export --markdown --out <folder>` writes one Markdown note per entity, action, word and website, with front matter and `[[links]]`, for a notes app such as Obsidian.
+
+- Export never writes over a note you edited or a note of your own, and never deletes one. A note is found by its front matter (`lorefile:`, `name:`, `space:`), so you can rename or move it; a note whose definition is gone is listed, and left alone.
+- Private definitions are left out and counted, as the Ossie and RDF exports leave them out; with `--include-private` they are written with `private: true`. A website note is built from what `describe` shows, so no login or secret in a source's settings is written.
+- The notes folder must be outside the space's folder.
+
+### Checks whose answer changes
+
+- None from #41.
+
 ## 0.4.1 (2026-12-04)
 
 Lorefile is now a Rust library as well as a program (#8): `lorefile = { version = "0.4", default-features = false }` in a `Cargo.toml` loads a space and asks it the same questions the CLI and MCP answer (`Space::load`, `check`, `summary`, `where_is`, `validate`), and queues a change for a person to accept (`plan`, `propose`), in the app's own process. The library never accepts a proposal, never writes a space's YAML, never runs an action and never reads a credential, and it shows private definitions only when asked (`include_private()`). The one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. STABILITY.md's new rule 11 says what it promises; `stability/api.txt` lists every public item. The file format is still 5: nothing here adds a key, a word, a kind of file or a rule function.

@@ -24,6 +24,7 @@ lorefile examples remove                     command
 lorefile examples remove <id>                a value, required
 lorefile export                              command
 lorefile export --format                     a value
+lorefile export --markdown                   flag
 lorefile export --ossie                      flag
 lorefile export --out                        a value
 lorefile export --rdf                        flag

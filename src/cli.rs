@@ -256,7 +256,7 @@ enum Cmd {
         #[command(subcommand)]
         op: Option<ExamplesCmd>,
     },
-    /// Write the space for other tools: `--ossie` (Apache Ossie) or `--rdf` (OWL, SKOS and SHACL).
+    /// Write the space for other tools: `--ossie` (Apache Ossie), `--rdf` (OWL, SKOS and SHACL) or `--markdown` (notes for a notes app).
     Export {
         /// Apache Ossie (draft 0.3.0.dev0), the format dbt, Snowflake, Cube and NVIDIA's Auto Ontology read.
         #[arg(long, conflicts_with = "rdf")]
@@ -264,11 +264,16 @@ enum Cmd {
         /// One RDF graph: OWL classes and properties, SKOS labels, SHACL shapes, for Protégé, GraphDB, Stardog, TopBraid.
         #[arg(long)]
         rdf: bool,
+        /// Markdown notes for a notes app such as Obsidian [experimental]: one note per entity, action,
+        /// word and website under --out, with front matter and [[links]]. A note you edited, and any
+        /// note of your own, is never written over or deleted.
+        #[arg(long, conflicts_with_all = ["ossie", "rdf"])]
+        markdown: bool,
         /// With --rdf: turtle (default), jsonld, ntriples or rdfxml.
         #[arg(long, requires = "rdf")]
         format: Option<String>,
         /// Ossie: a folder for the three files (YAML, or JSON with --json), or a `.json` file for all three in one.
-        /// RDF: the file to write. Without it the export is printed.
+        /// RDF: the file to write. Without it the export is printed. Markdown: the folder for the notes (required).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -1164,7 +1169,8 @@ pub fn main() -> Result<()> {
             let data = DataLayer::new(ont);
             print_json(&data.sql_catalog()?);
         }
-        Cmd::Export { ossie: false, rdf: true, format, out } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
+        Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
+        Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
         Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Examples { .. } | Cmd::Migrate { .. } => unreachable!(),
     }
@@ -1359,7 +1365,7 @@ fn print_area_plan(plan: &trust::AreaPlan, by: Option<&str>) {
 /// `lorefile export --ossie`: three documents, printed or written.
 fn export_ossie(ont: &Ontology, report: &validate::Report, ossie: bool, out: Option<PathBuf>, as_json: bool, include_private: bool) -> Result<()> {
     if !ossie {
-        bail!("say which format: --ossie (Apache Ossie) or --rdf (OWL, SKOS and SHACL)");
+        bail!("say which format: --ossie (Apache Ossie), --rdf (OWL, SKOS and SHACL) or --markdown (notes for a notes app)");
     }
     // private definitions are left out and counted, or written marked (format 5 spec, B5)
     let shown = private::for_export(ont, include_private);
@@ -1437,6 +1443,87 @@ fn export_rdf(ont: &Ontology, report: &validate::Report, format: Option<&str>, o
 #[cfg(not(feature = "rdf"))]
 fn export_rdf(_: &Ontology, _: &validate::Report, _: Option<&str>, _: Option<PathBuf>, _: bool) -> Result<()> {
     bail!("this lorefile was built without RDF support (the `rdf` feature); use a full or slim release build, or `cargo build --features rdf`")
+}
+
+/// A path made absolute with every folder that exists resolved (symbolic links and all), so two
+/// spellings of one folder compare equal.
+fn resolved(p: &Path) -> PathBuf {
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf()) };
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = abs.clone();
+    loop {
+        if let Ok(c) = at.canonicalize() {
+            return tail.into_iter().rev().fold(c, |acc, part| acc.join(part));
+        }
+        match (at.file_name().map(|n| n.to_os_string()), at.parent().map(|x| x.to_path_buf())) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                at = parent;
+            }
+            _ => return abs,
+        }
+    }
+}
+
+/// `lorefile export --markdown --out <folder>`: one note per entity, action, word and website
+/// (#41, experimental). A note a person edited, or wrote, is never written over; nothing is deleted.
+fn export_markdown(ont: &Ontology, report: &validate::Report, out: Option<PathBuf>, as_json: bool, include_private: bool) -> Result<()> {
+    let Some(out) = out else { bail!("--markdown writes many files: say where with --out <folder>") };
+    if out.is_file() {
+        bail!("{} is a file; --out takes a folder for the notes", out.display());
+    }
+    let root = ont.root.canonicalize().unwrap_or_else(|_| ont.root.clone());
+    let at = resolved(&out);
+    if at.starts_with(&root) {
+        bail!("write the notes outside the space's folder ({}): a notes folder is yours, and Share pushes the space's", root.display());
+    }
+    if !report.ok() {
+        eprintln!("note: this space has {} compile errors; the export shows it as it is", report.errors().len());
+    }
+    // private definitions are left out and counted, or written marked (as the other exports do)
+    let shown = private::for_export(ont, include_private);
+    let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
+    let scan = if at.exists() {
+        markdown::scan(&at).ok_or_else(|| anyhow::anyhow!("more than {} notes under {}; export into a folder of its own", ontology::grouped(markdown::MAX_NOTES), at.display()))?
+    } else {
+        markdown::Scan::default()
+    };
+    std::fs::create_dir_all(&at).map_err(|e| anyhow::anyhow!("making {}: {}", at.display(), e))?;
+    let done = markdown::export(view, &at, &scan);
+    let mut notes: Vec<String> = shown.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
+    if include_private && shown.is_some() {
+        notes.push("these notes hold private definitions. Keep this folder out of anything you share or sync.".into());
+    }
+    if as_json {
+        print_json(&json!({
+            "into": at, "notes_format": markdown::NOTES_VERSION,
+            "written": done.written, "unchanged": done.unchanged, "kept": done.kept, "not_in_export": done.not_in_export,
+            "skipped": done.skipped.iter().map(|(f, why)| json!({ "file": f, "why": why })).collect::<Vec<_>>(),
+            "notes": notes,
+        }));
+        return Ok(());
+    }
+    let plural = |n: usize, one: &str, many: &str| if n == 1 { one.to_string() } else { many.to_string() };
+    let n = done.written.len();
+    let unchanged = if done.unchanged > 0 { format!(" ({} unchanged)", done.unchanged) } else { String::new() };
+    eprintln!("wrote {} {} into {}{}", n, plural(n, "note", "notes"), at.display(), unchanged);
+    if !done.kept.is_empty() {
+        let k = done.kept.len();
+        eprintln!("kept {} {} you edited: {}", k, plural(k, "note", "notes"), done.kept.join(", "));
+        eprintln!("  Run `lorefile import --from-markdown {} --into <space>` to send {} edits, or delete {} for a fresh copy.", at.display(), plural(k, "its", "their"), plural(k, "it", "them"));
+    }
+    if !done.not_in_export.is_empty() {
+        let k = done.not_in_export.len();
+        eprintln!("{} {} here {} no longer in the export (removed, renamed or private now): {}", k, plural(k, "note", "notes"), plural(k, "is", "are"), done.not_in_export.join(", "));
+        eprintln!("  Lorefile never deletes a note. Delete {} yourself if you no longer want {}.", plural(k, "it", "them"), plural(k, "it", "them"));
+    }
+    for (f, why) in &done.skipped {
+        eprintln!("skipped {}: {}", f, why);
+    }
+    for n in &notes {
+        eprintln!("note: {}", n);
+    }
+    Ok(())
 }
 
 /// `lorefile import --from-rdf`: read the graph, build the files, compile, write only if clean.

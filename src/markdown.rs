@@ -1,0 +1,1305 @@
+//! Your space as notes (#41, experimental): `lorefile export --markdown --out <folder>` writes one
+//! Markdown note per entity, action, word and website, with front matter and `[[links]]`, for a
+//! notes app such as Obsidian; `lorefile import --from-markdown <folder> --into <space>` reads what
+//! a person edited back as **one proposal** (specs/issue-41.md in the 0.4.2 build notes).
+//!
+//! A note is generated when its front matter has the key `lorefile:`; any other `.md` file is the
+//! person's own, and Lorefile never reads it, writes over it or deletes it. A generated note is
+//! found by its front matter, never by its file name, so a person may rename or move it. Export
+//! writes over a generated note only when nobody edited it (its body still hashes to its `hash`),
+//! or when what was edited is already in the space; it never deletes a file.
+//!
+//! The note format is pinned by [`NOTES_VERSION`] and is the same for both directions: what import
+//! compares is always two notes read by one reader (the person's, and the one export would write
+//! now), so anything the reader cannot tell apart is the same on both sides.
+//!
+//! Private definitions follow the other exports (`private::for_export`): left out and counted, or
+//! with `--include-private` written with `private: true`. A website note is built only from what
+//! `site::describe_block` gives, so no login, query or secret in a source's settings is ever
+//! written. Lorefile keeps and never executes: nothing here opens a site or reads a credential.
+
+use crate::ontology::Ontology;
+use crate::schema::AREA_SEP;
+use serde_yaml::Value as Yaml;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// The note format's version, printed in the index note. A change to the front matter, the file
+/// names or what import reads raises it.
+pub const NOTES_VERSION: u32 = 1;
+/// At most this many `.md` files are looked at under a notes folder.
+pub const MAX_NOTES: usize = 5_000;
+/// A note larger than this is the person's own and never read.
+pub const MAX_NOTE_BYTES: u64 = 1024 * 1024;
+/// The front matter's closing `---` is looked for in this many lines.
+const FRONT_MATTER_LINES: usize = 200;
+/// The headings an entity note is split at, in the order export writes them.
+pub const ENTITY_HEADINGS: [&str; 7] = ["## Fields", "## Links", "## Linked from", "## Kind of", "## Also called", "## Rules", "## Actions"];
+/// What an empty description reads as.
+const NO_DESCRIPTION: &str = "_No description yet._";
+/// What an empty "Links" or "Also called" section holds, so a person has a place to type.
+const NONE_YET: &str = "_None yet._";
+/// Windows device names: a file can't be called one in any case.
+const DEVICE_NAMES: [&str; 22] = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"];
+
+// ===========================================================================
+// What gets a note
+// ===========================================================================
+
+/// The kinds of note, in the order export places them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    Index,
+    Entity,
+    Action,
+    Word,
+    Site,
+}
+
+impl Kind {
+    /// The value of the `lorefile:` key.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Index => "index",
+            Kind::Entity => "entity",
+            Kind::Action => "action",
+            Kind::Word => "word",
+            Kind::Site => "site",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Kind> {
+        Some(match s.trim() {
+            "index" => Kind::Index,
+            "entity" => Kind::Entity,
+            "action" => Kind::Action,
+            "word" => Kind::Word,
+            "site" => Kind::Site,
+            _ => return None,
+        })
+    }
+
+    /// The folder a new note of this kind goes in.
+    fn folder(self) -> &'static str {
+        match self {
+            Kind::Index => "",
+            Kind::Entity => "entities",
+            Kind::Action => "actions",
+            Kind::Word => "words",
+            Kind::Site => "sites",
+        }
+    }
+}
+
+/// One definition with a note: its kind, its exact name, and a word's `in:` scope.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Id {
+    pub kind: Kind,
+    pub name: String,
+    pub scope: Option<String>,
+}
+
+impl Id {
+    fn new(kind: Kind, name: &str) -> Id {
+        Id { kind, name: name.to_string(), scope: None }
+    }
+
+    /// "entity Project", "word gig in Sales".
+    pub fn words(&self) -> String {
+        match &self.scope {
+            Some(s) => format!("{} {} in {}", self.kind.word(), self.name, s),
+            None => format!("{} {}", self.kind.word(), self.name),
+        }
+    }
+}
+
+/// Every definition that gets a note, in placement order: the index, the entities, the actions,
+/// the words, the websites; inside a kind by name in byte order.
+pub fn ids(view: &Ontology) -> Vec<Id> {
+    let mut out = vec![Id::new(Kind::Index, &view.manifest.name)];
+    let mut ents: Vec<&String> = view.types.keys().collect();
+    ents.sort();
+    out.extend(ents.into_iter().map(|n| Id::new(Kind::Entity, n)));
+    let mut acts: Vec<&String> = view.actions.keys().collect();
+    acts.sort();
+    out.extend(acts.into_iter().map(|n| Id::new(Kind::Action, n)));
+    let mut words: Vec<Id> = view.glossary.iter().map(|g| Id { kind: Kind::Word, name: g.term.clone(), scope: g.scope.clone().filter(|s| !s.trim().is_empty()) }).collect();
+    words.sort();
+    words.dedup();
+    out.extend(words);
+    let mut sites: Vec<String> = crate::site::sites(view).into_iter().map(|s| s.connection).collect();
+    sites.sort();
+    sites.dedup();
+    out.extend(sites.iter().map(|n| Id::new(Kind::Site, n)));
+    out
+}
+
+// ===========================================================================
+// File names
+// ===========================================================================
+
+/// A name made safe for a file on every system (rule 2): `\ / : * ? " < > | # ^ [ ]` and control
+/// characters become `-`, spaces and dots go from both ends, at most 80 characters, and a Windows
+/// device name or nothing at all is `unnamed`.
+pub fn clean(name: &str) -> String {
+    let swapped: String = name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|#^[]".contains(c) { '-' } else { c }).collect();
+    let trim = |s: &str| s.trim_matches(|c: char| c == ' ' || c == '.').to_string();
+    let cut: String = trim(&swapped).chars().take(80).collect();
+    let out = trim(&cut);
+    if out.is_empty() || DEVICE_NAMES.contains(&out.to_lowercase().as_str()) {
+        "unnamed".to_string()
+    } else {
+        out
+    }
+}
+
+/// The base name of a definition's note, before the number that makes it unique, and the kind's
+/// suffix: ("Project", ""), ("close_project", " (action)"), ("gig", " (word, Sales)").
+fn stem(id: &Id) -> (String, String) {
+    let suffix = match id.kind {
+        Kind::Entity => String::new(),
+        Kind::Action => " (action)".into(),
+        Kind::Word => match &id.scope {
+            Some(s) => format!(" (word, {})", clean(s)),
+            None => " (word)".into(),
+        },
+        Kind::Site => " (site)".into(),
+        Kind::Index => " (lorefile)".into(),
+    };
+    (clean(&id.name), suffix)
+}
+
+/// The `n`th candidate base name: `Order`, `Order 2`, `gig 2 (word)`.
+pub fn file_base(id: &Id, n: usize) -> String {
+    let (base, suffix) = stem(id);
+    if n <= 1 { format!("{}{}", base, suffix) } else { format!("{} {}{}", base, n, suffix) }
+}
+
+// ===========================================================================
+// Text: normalising and hashing
+// ===========================================================================
+
+/// A body as it is compared and hashed: no BOM, `\n` line ends, no spaces or tabs at a line's end,
+/// no blank lines at the start or the end.
+pub fn normalise(s: &str) -> String {
+    let s = s.strip_prefix('\u{feff}').unwrap_or(s).replace("\r\n", "\n");
+    let lines: Vec<&str> = s.split('\n').map(|l| l.trim_end_matches([' ', '\t'])).collect();
+    let start = lines.iter().position(|l| !l.is_empty()).unwrap_or(lines.len());
+    let end = lines.iter().rposition(|l| !l.is_empty()).map(|i| i + 1).unwrap_or(start);
+    lines[start..end].join("\n")
+}
+
+fn sha_hex(s: &str, n: usize) -> String {
+    let d = Sha256::digest(s.as_bytes());
+    d.iter().map(|b| format!("{:02x}", b)).collect::<String>()[..n].to_string()
+}
+
+/// The `hash:` of a body: 12 hex characters of its SHA-256, normalised.
+pub fn body_hash(body: &str) -> String {
+    sha_hex(&normalise(body), 12)
+}
+
+/// A description's hash in `base:`: 8 hex characters of the SHA-256 of its text as read.
+pub fn text_hash(text: &str) -> String {
+    sha_hex(text, 8)
+}
+
+/// Runs of whitespace as one space, trimmed: a field's or a link's description on one line.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A front-matter value: plain when YAML reads it back as the same text, else double-quoted.
+fn yaml_value(s: &str) -> String {
+    let plain = s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || " _.-".contains(c))
+        && !s.ends_with(' ')
+        && !["true", "false", "null", "yes", "no", "on", "off", "~"].contains(&s.to_lowercase().as_str());
+    if plain {
+        s.to_string()
+    } else {
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+// ===========================================================================
+// Rendering
+// ===========================================================================
+
+/// A note export would write, before its front matter's hash: what it is about and its body.
+#[derive(Debug, Clone)]
+pub struct Note {
+    pub id: Id,
+    /// An entity's area as written.
+    pub area: Option<String>,
+    /// Private (only in an `--include-private` export).
+    pub private: bool,
+    /// The body, normalised.
+    pub body: String,
+    /// An entity note's `base:` lines: `description <h>`, `field <name> <h>`, `link <name> <h>`.
+    pub base: Vec<String>,
+}
+
+impl Note {
+    /// The whole file: front matter, a blank line, the body and one newline.
+    pub fn text(&self, space: &str) -> String {
+        let mut fm = String::from("---\n");
+        fm.push_str(&format!("lorefile: {}\n", self.id.kind.word()));
+        fm.push_str(&format!("name: {}\n", yaml_value(&self.id.name)));
+        fm.push_str(&format!("space: {}\n", yaml_value(space)));
+        fm.push_str(&format!("hash: {}\n", yaml_value(&body_hash(&self.body))));
+        if let Some(a) = self.area.as_deref().filter(|a| !a.trim().is_empty()) {
+            fm.push_str(&format!("area: {}\n", yaml_value(a.trim())));
+        }
+        if let Some(s) = &self.id.scope {
+            fm.push_str(&format!("in: {}\n", yaml_value(s)));
+        }
+        if self.private {
+            fm.push_str("private: true\n");
+        }
+        if self.id.kind == Kind::Entity {
+            fm.push_str("base:\n");
+            for b in &self.base {
+                fm.push_str(&format!("  - {}\n", yaml_value(b)));
+            }
+        }
+        fm.push_str("---\n\n");
+        fm.push_str(&self.body);
+        fm.push('\n');
+        fm
+    }
+}
+
+/// The base names of the notes in one export, for links.
+#[derive(Debug, Clone, Default)]
+pub struct Names(pub HashMap<Id, String>);
+
+impl Names {
+    /// `[[Client]]`, `[[gig (word)|gig]]`, or the plain name when it has no note here. A name a
+    /// link can't hold (`[`, `]`, `|`, a line break) is left out after the bar.
+    fn link(&self, id: &Id, shown: &str) -> String {
+        match self.0.get(id) {
+            None => shown.to_string(),
+            Some(base) if base == shown || shown.contains(['[', ']', '|', '\n', '\r']) => format!("[[{}]]", base),
+            Some(base) => format!("[[{}|{}]]", base, shown),
+        }
+    }
+}
+
+/// The entity a name means in the view: by its exact name, else the one that equals it without case.
+fn entity_named<'a>(view: &'a Ontology, name: &str) -> Option<&'a String> {
+    let n = name.trim();
+    if let Some((k, _)) = view.types.get_key_value(n) {
+        return Some(k);
+    }
+    let lower = n.to_lowercase();
+    let mut hits = view.types.keys().filter(|k| k.to_lowercase() == lower);
+    match (hits.next(), hits.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
+}
+
+/// A link to an entity by any spelling of its name, or the name as text when it has no note.
+fn entity_link(view: &Ontology, names: &Names, name: &str) -> String {
+    match entity_named(view, name) {
+        Some(e) => names.link(&Id::new(Kind::Entity, e), e),
+        None => name.trim().to_string(),
+    }
+}
+
+/// A description's lines as a note holds them: a line that starts with `#` gets a `\` so it is
+/// never read as a heading.
+fn description_lines(text: &str) -> String {
+    let t = text.trim();
+    if t.is_empty() {
+        return NO_DESCRIPTION.to_string();
+    }
+    t.replace("\r\n", "\n").split('\n').map(|l| if l.trim_start().starts_with('#') { format!("\\{}", l) } else { l.to_string() }).collect::<Vec<_>>().join("\n")
+}
+
+fn yaml_text(v: &Yaml) -> String {
+    match v {
+        Yaml::String(s) => s.clone(),
+        Yaml::Number(n) => n.to_string(),
+        Yaml::Bool(b) => b.to_string(),
+        Yaml::Null => "null".into(),
+        other => serde_yaml::to_string(other).map(|s| s.trim().to_string()).unwrap_or_default(),
+    }
+}
+
+/// A section: its heading and lines, left out when it has none.
+fn section(out: &mut Vec<String>, heading: &str, items: Vec<String>, always: bool) {
+    if items.is_empty() && !always {
+        return;
+    }
+    out.push(heading.to_string());
+    out.push(String::new());
+    if items.is_empty() {
+        out.push(NONE_YET.to_string());
+    } else {
+        out.extend(items);
+    }
+    out.push(String::new());
+}
+
+/// The body of one definition's note (normalised), with its `base:` lines for an entity.
+pub fn render(view: &Ontology, id: &Id, names: &Names) -> Note {
+    let mut note = Note { id: id.clone(), area: None, private: false, body: String::new(), base: Vec::new() };
+    let body = match id.kind {
+        Kind::Index => index_body(view, names),
+        Kind::Entity => {
+            let t = view.types.get(&id.name);
+            note.area = view.domain_of(&id.name);
+            note.private = t.is_some_and(|t| t.private);
+            entity_body(view, &id.name, names)
+        }
+        Kind::Action => {
+            note.private = view.actions.get(&id.name).is_some_and(|a| a.private);
+            action_body(view, &id.name, names)
+        }
+        Kind::Word => {
+            let g = view.glossary.iter().find(|g| g.term == id.name && g.scope.clone().filter(|s| !s.trim().is_empty()) == id.scope);
+            note.private = g.is_some_and(|g| g.private);
+            word_body(view, id, names)
+        }
+        Kind::Site => {
+            note.private = view.sources.get(&id.name).is_some_and(|s| s.private);
+            site_body(view, &id.name, names)
+        }
+    };
+    note.body = normalise(&body);
+    if id.kind == Kind::Entity {
+        // the hashes of what the reader reads back, so "the space did not change" is exact
+        let r = read_entity(&note.body);
+        note.base.push(format!("description {}", text_hash(&r.description)));
+        note.base.extend(r.fields.iter().map(|f| format!("field {} {}", f.name, text_hash(&f.description))));
+        note.base.extend(r.links.iter().map(|l| format!("link {} {}", l.name, text_hash(&l.description))));
+    }
+    note
+}
+
+fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
+    let Some(t) = view.types.get(name) else { return format!("# {}\n", name) };
+    let mut out = vec![format!("# {}", t.name), String::new(), description_lines(&t.description), String::new()];
+    // fields
+    let fields: Vec<String> = t
+        .properties
+        .iter()
+        .map(|(f, spec)| {
+            let p = spec.normalize();
+            let mut words: Vec<String> = Vec::new();
+            let kind = p.kind.trim();
+            if kind.eq_ignore_ascii_case("enum") && !p.values.is_empty() {
+                words.push(format!("enum: {}", p.values.iter().map(yaml_text).collect::<Vec<_>>().join(", ")));
+            } else if !kind.is_empty() {
+                words.push(kind.to_string());
+            }
+            if p.key {
+                words.push("key".into());
+            }
+            if let Some(u) = p.unit.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+                words.push(u.to_string());
+            }
+            if let Some(parent) = t.inherited.get(f) {
+                words.push(format!("from {}", parent));
+            }
+            if let Some(set) = t.from_set.get(f) {
+                words.push(format!("from set {}", set));
+            }
+            if p.private {
+                words.push("private".into());
+            }
+            let mut line = format!("- **{}**", f);
+            if !words.is_empty() {
+                line.push_str(&format!(" ({})", words.join(", ")));
+            }
+            let d = one_line(&p.description);
+            if !d.is_empty() {
+                line.push_str(&format!(": {}", d));
+            }
+            line
+        })
+        .collect();
+    section(&mut out, "## Fields", fields, false);
+    // links that start here
+    let links: Vec<String> = view
+        .relationships
+        .iter()
+        .filter(|r| r.from == t.name)
+        .map(|r| {
+            let mut line = format!("- **{}** → {}", r.name, entity_link(view, names, &r.to));
+            if !r.cardinality.trim().is_empty() {
+                line.push_str(&format!(" ({})", r.cardinality.trim()));
+            }
+            let d = one_line(&r.description);
+            if !d.is_empty() {
+                line.push_str(&format!(": {}", d));
+            }
+            line
+        })
+        .collect();
+    section(&mut out, "## Links", links, true);
+    // links of other entities that end here
+    let from: Vec<String> = view
+        .relationships
+        .iter()
+        .filter(|r| r.from != t.name && entity_named(view, &r.to).is_some_and(|e| *e == t.name))
+        .map(|r| {
+            let mut line = format!("- {} **{}**", entity_link(view, names, &r.from), r.name);
+            if !r.cardinality.trim().is_empty() {
+                line.push_str(&format!(" ({})", r.cardinality.trim()));
+            }
+            line
+        })
+        .collect();
+    section(&mut out, "## Linked from", from, false);
+    let parents: Vec<String> = t.extends.as_ref().map(|e| e.all()).unwrap_or_default().iter().map(|p| format!("- {}", entity_link(view, names, p))).collect();
+    section(&mut out, "## Kind of", parents, false);
+    let mut words: Vec<&crate::schema::GlossaryTerm> = view.glossary.iter().filter(|g| entity_named(view, &g.means).is_some_and(|e| *e == t.name)).collect();
+    words.sort_by(|a, b| a.term.cmp(&b.term).then(a.scope.cmp(&b.scope)));
+    let called: Vec<String> = words.iter().map(|g| format!("- {}", names.link(&Id { kind: Kind::Word, name: g.term.clone(), scope: g.scope.clone().filter(|s| !s.trim().is_empty()) }, &g.term))).collect();
+    section(&mut out, "## Also called", called, true);
+    let mut rules: Vec<&crate::schema::Constraint> = view.constraints.values().filter(|c| c.applies_to.trim() == t.name).collect();
+    rules.sort_by(|a, b| a.id.cmp(&b.id));
+    section(&mut out, "## Rules", rules.iter().map(|c| format!("- {} {} ({})", c.id, one_line(&c.name), c.severity)).collect(), false);
+    let mut acts: Vec<&String> = view.actions.values().filter(|a| a.input_entities().iter().any(|(_, e)| entity_named(view, e).is_some_and(|e| *e == t.name))).map(|a| &a.name).collect();
+    acts.sort();
+    acts.dedup();
+    section(&mut out, "## Actions", acts.iter().map(|a| format!("- {}", names.link(&Id::new(Kind::Action, a), a))).collect(), false);
+    out.join("\n")
+}
+
+fn action_body(view: &Ontology, name: &str, names: &Names) -> String {
+    let Some(a) = view.actions.get(name) else { return format!("# {}\n", name) };
+    let mut out = vec![format!("# {}", a.name), String::new(), description_lines(&a.description), String::new()];
+    let takes: Vec<String> = a
+        .inputs
+        .iter()
+        .map(|(input, written)| {
+            let spec = crate::schema::InputSpec::parse(written);
+            let what = match &spec.value {
+                Some(v) if v == "enum" => format!("enum[{}]", spec.values.join(", ")),
+                Some(v) => v.clone(),
+                None => spec.entities.iter().map(|e| if e == crate::private::PLACEHOLDER { e.clone() } else { entity_link(view, names, e) }).collect::<Vec<_>>().join(" | "),
+            };
+            format!("- **{}**: {}{}", input, what, if spec.optional { " (optional)" } else { "" })
+        })
+        .collect();
+    section(&mut out, "## Takes", takes, false);
+    let mut rules: Vec<&crate::schema::Constraint> = view.constraints.values().filter(|c| c.applies_to.trim() == a.name).collect();
+    rules.sort_by(|x, y| x.id.cmp(&y.id));
+    let mut ids: Vec<String> = rules.iter().map(|c| c.id.clone()).collect();
+    for c in &a.checks {
+        if !ids.iter().any(|i| i == c.trim()) {
+            ids.push(c.trim().to_string());
+        }
+    }
+    let lines: Vec<String> = ids
+        .iter()
+        .map(|i| match view.constraints.get(i) {
+            Some(c) => format!("- {} {} ({})", c.id, one_line(&c.name), c.severity),
+            None => format!("- {}", i),
+        })
+        .collect();
+    section(&mut out, "## Rules", lines, false);
+    out.join("\n")
+}
+
+fn word_body(view: &Ontology, id: &Id, names: &Names) -> String {
+    let Some(g) = view.glossary.iter().find(|g| g.term == id.name && g.scope.clone().filter(|s| !s.trim().is_empty()) == id.scope) else { return format!("# {}\n", id.name) };
+    let means = if let Some(e) = entity_named(view, &g.means) {
+        names.link(&Id::new(Kind::Entity, e), e)
+    } else if view.actions.contains_key(g.means.trim()) {
+        names.link(&Id::new(Kind::Action, g.means.trim()), g.means.trim())
+    } else {
+        g.means.trim().to_string()
+    };
+    let scope = id.scope.as_ref().map(|s| format!(" in {}", s)).unwrap_or_default();
+    let mut out = vec![format!("# {}", g.term), String::new(), format!("Means {}{}.", means, scope)];
+    if !g.description.trim().is_empty() {
+        out.push(String::new());
+        out.push(description_lines(&g.description));
+    }
+    out.join("\n")
+}
+
+/// A website's note, from `site::describe_block` only: every address there is already cleaned and
+/// masked, and nothing that looks like a login is in it.
+fn site_body(view: &Ontology, connection: &str, names: &Names) -> String {
+    let Some(src) = view.sources.get(connection) else { return format!("# {}\n", connection) };
+    let Some(site) = crate::site::read(src) else { return format!("# {}\n", connection) };
+    let block = crate::site::describe_block(view, &site);
+    let text = |k: &str| block.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let mut out = vec![format!("# {}", connection), String::new()];
+    if !src.description.trim().is_empty() {
+        out.push(description_lines(&src.description));
+        out.push(String::new());
+    }
+    let mut head = Vec::new();
+    if let Some(u) = text("url") {
+        head.push(format!("Address: {}", u));
+    }
+    if let Some(a) = text("signed_in_as") {
+        head.push(format!("Signed in as: {}", a));
+    }
+    if !head.is_empty() {
+        out.extend(head);
+        out.push(String::new());
+    }
+    let pages: Vec<String> = block
+        .get("pages")
+        .and_then(|p| p.as_array())
+        .map(|ps| {
+            ps.iter()
+                .map(|p| {
+                    let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let pattern = p.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+                    let holds: Vec<String> = p.get("holds").and_then(|h| h.as_array()).map(|h| h.iter().filter_map(|x| x.as_str()).map(|x| entity_link(view, names, x)).collect()).unwrap_or_default();
+                    let mut line = format!("- **{}**: {}", name, pattern);
+                    if !holds.is_empty() {
+                        line.push_str(&format!(" (holds {})", holds.join(", ")));
+                    }
+                    line
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    section(&mut out, "## Pages", pages, false);
+    let notes: Vec<String> = block.get("notes").and_then(|n| n.as_array()).map(|n| n.iter().filter_map(|x| x.as_str()).map(|x| format!("- {}", x)).collect()).unwrap_or_default();
+    section(&mut out, "## Notes", notes, false);
+    if let Some(w) = text("words") {
+        out.push(w);
+    }
+    out.join("\n")
+}
+
+fn index_body(view: &Ontology, names: &Names) -> String {
+    let mut out = vec![
+        format!("# {}", view.manifest.name),
+        String::new(),
+        format!("Notes written by `lorefile export --markdown` (notes format {}). One note per entity, action, word and website.", NOTES_VERSION),
+        String::new(),
+        "You can edit a description on an entity note, add a word under \"Also called\", or add a link under \"Links\". Then run `lorefile import --from-markdown <this folder> --into <the space>`. Your edits wait as one proposal until you accept it on the page. Nothing else you type is sent to the space, and Lorefile never writes over a note you edited.".to_string(),
+        String::new(),
+    ];
+    // entities by their top-level area: the manifest's areas in order, then any other, then none
+    let top = |t: &crate::schema::TypeDef| view.domain_of(&t.name).map(|d| d.split(AREA_SEP).next().unwrap_or(&d).trim().to_string()).filter(|d| !d.is_empty());
+    let mut order: Vec<String> = view.manifest.domains.iter().map(|d| d.name.clone()).collect();
+    let mut others: Vec<String> = view.types.values().filter_map(top).filter(|a| !order.contains(a)).collect();
+    others.sort();
+    others.dedup();
+    order.extend(others);
+    let link = |n: &String| format!("- {}", names.link(&Id::new(Kind::Entity, n), n));
+    for area in &order {
+        let mut ents: Vec<&String> = view.types.values().filter(|t| top(t).as_deref() == Some(area.as_str())).map(|t| &t.name).collect();
+        ents.sort();
+        section(&mut out, &format!("## {}", area), ents.into_iter().map(link).collect(), false);
+    }
+    let mut none: Vec<&String> = view.types.values().filter(|t| top(t).is_none()).map(|t| &t.name).collect();
+    none.sort();
+    section(&mut out, "## No area", none.into_iter().map(link).collect(), false);
+    let mut acts: Vec<&String> = view.actions.keys().collect();
+    acts.sort();
+    section(&mut out, "## Actions", acts.into_iter().map(|a| format!("- {}", names.link(&Id::new(Kind::Action, a), a))).collect(), false);
+    let words: Vec<Id> = ids(view).into_iter().filter(|i| i.kind == Kind::Word).collect();
+    section(&mut out, "## Words", words.iter().map(|w| format!("- {}", names.link(w, &w.name))).collect(), false);
+    let sites: Vec<Id> = ids(view).into_iter().filter(|i| i.kind == Kind::Site).collect();
+    section(&mut out, "## Websites", sites.iter().map(|s| format!("- {}", names.link(s, &s.name))).collect(), false);
+    out.join("\n")
+}
+
+// ===========================================================================
+// Reading a note
+// ===========================================================================
+
+/// What a generated note's front matter says. Only these keys are read; every other one
+/// (`private`, `area`, anything a person adds) is ignored.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Front {
+    pub kind: String,
+    pub name: String,
+    pub space: String,
+    pub scope: Option<String>,
+    pub hash: String,
+    pub base: Vec<String>,
+}
+
+impl Front {
+    /// The definition the note is about, when its kind is one this Lorefile reads.
+    pub fn id(&self) -> Option<Id> {
+        let kind = Kind::parse(&self.kind)?;
+        Some(Id { kind, name: self.name.clone(), scope: if kind == Kind::Word { self.scope.clone().filter(|s| !s.trim().is_empty()) } else { None } })
+    }
+
+    /// The hash `base:` holds for one description: `description`, `field <name>`, `link <name>`.
+    #[allow(dead_code)] // import (Part 2 of #41) reads it
+    pub fn base_hash(&self, what: &str) -> Option<String> {
+        self.base.iter().find_map(|l| {
+            let (head, h) = l.trim().rsplit_once(' ')?;
+            (head.trim() == what).then(|| h.trim().to_string())
+        })
+    }
+}
+
+fn scalar_text(v: &Yaml) -> Option<String> {
+    match v {
+        Yaml::String(s) => Some(s.clone()),
+        Yaml::Number(n) => Some(n.to_string()),
+        Yaml::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// A note's front matter and body, when it is generated: its first line is `---`, another `---`
+/// closes it within the first 200 lines, what is between is a YAML mapping, and that mapping has a
+/// text under `lorefile`. Anything else is the person's own.
+pub fn parse_note(text: &str) -> Option<(Front, String)> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n");
+    let mut lines = text.split('\n');
+    if lines.next().map(|l| l.trim_end()) != Some("---") {
+        return None;
+    }
+    let rest: Vec<&str> = text.split('\n').skip(1).collect();
+    let close = rest.iter().take(FRONT_MATTER_LINES).position(|l| l.trim_end() == "---")?;
+    let yaml = rest[..close].join("\n");
+    let body = rest[close + 1..].join("\n");
+    let doc: Yaml = serde_yaml::from_str(&yaml).ok()?;
+    let map = doc.as_mapping()?;
+    let get = |k: &str| map.get(Yaml::String(k.into()));
+    let kind = match get("lorefile")? {
+        Yaml::String(s) => s.clone(),
+        _ => return None,
+    };
+    let front = Front {
+        kind,
+        name: get("name").and_then(scalar_text).unwrap_or_default(),
+        space: get("space").and_then(scalar_text).unwrap_or_default(),
+        scope: get("in").and_then(scalar_text),
+        hash: get("hash").and_then(scalar_text).unwrap_or_default(),
+        base: get("base").and_then(|b| b.as_sequence()).map(|s| s.iter().filter_map(scalar_text).collect()).unwrap_or_default(),
+    };
+    Some((front, body))
+}
+
+/// One item of a section: a field, a link or a word, as the reader finds it.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[allow(dead_code)] // import (Part 2 of #41) reads every field
+pub struct Item {
+    pub name: String,
+    /// A field's type words; a link's cardinality.
+    pub types: String,
+    /// A link's target, as the link says it (before any `|` or `#`, after the last `/`).
+    pub target: Option<String>,
+    pub description: String,
+}
+
+/// An entity note as the reader reads it.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[allow(dead_code)] // import (Part 2 of #41) reads every field
+pub struct Read {
+    pub title: Option<String>,
+    pub description: String,
+    pub fields: Vec<Item>,
+    pub links: Vec<Item>,
+    /// Items under "Links" without a `[[target]]`: not a link the reader can read.
+    pub odd_links: usize,
+    /// "Also called": each word's term and the description written after it.
+    pub words: Vec<Item>,
+    /// The raw items of "Linked from", "Kind of", "Rules" and "Actions", by heading.
+    pub views: Vec<(String, BTreeSet<String>)>,
+    /// Lines of the person's own inside the sections.
+    pub left_over: usize,
+}
+
+/// The name an item starts with: between the first `**` pair, else the first word; and what follows.
+fn item_name(s: &str) -> (String, String) {
+    if let Some(a) = s.find("**") {
+        if let Some(b) = s[a + 2..].find("**") {
+            return (s[a + 2..a + 2 + b].trim().to_string(), s[a + 2 + b + 2..].to_string());
+        }
+    }
+    let t = s.trim_start();
+    let end = t.find(char::is_whitespace).unwrap_or(t.len());
+    (t[..end].trim_end_matches(':').to_string(), t[end..].to_string())
+}
+
+/// The text of a `[[link]]`'s target: before any `|` or `#`, after the last `/`.
+fn link_target(inner: &str) -> String {
+    let t = inner.split(['|', '#']).next().unwrap_or("");
+    t.rsplit('/').next().unwrap_or("").trim().to_string()
+}
+
+/// The first `[[…]]` in a text: its inside, and where it ends.
+fn first_link(s: &str) -> Option<(String, usize)> {
+    let a = s.find("[[")?;
+    let b = s[a + 2..].find("]]")?;
+    Some((s[a + 2..a + 2 + b].to_string(), a + 2 + b + 2))
+}
+
+fn field_item(s: &str) -> Item {
+    let (name, rest) = item_name(s);
+    let (types, description) = match rest.find('(') {
+        Some(a) => {
+            let types = rest[a + 1..].find(')').map(|b| rest[a + 1..a + 1 + b].to_string()).unwrap_or_default();
+            let desc = rest.find("): ").map(|i| rest[i + 3..].to_string()).unwrap_or_default();
+            (types, desc)
+        }
+        None => (String::new(), rest.find(": ").map(|i| rest[i + 2..].to_string()).unwrap_or_default()),
+    };
+    Item { name, types: one_line(&types), target: None, description: one_line(&description) }
+}
+
+fn link_item(s: &str) -> Option<Item> {
+    let (name, rest) = item_name(s);
+    if !rest.contains('→') && !rest.contains("->") {
+        return None;
+    }
+    let (inner, end) = first_link(&rest)?;
+    let after = &rest[end..];
+    let (card, description) = match after.find('(') {
+        Some(a) => {
+            let card = after[a + 1..].find(')').map(|b| after[a + 1..a + 1 + b].to_string()).unwrap_or_default();
+            (card, after.find("): ").map(|i| after[i + 3..].to_string()).unwrap_or_default())
+        }
+        None => (String::new(), after.strip_prefix(": ").map(str::to_string).unwrap_or_default()),
+    };
+    Some(Item { name, types: one_line(&card), target: Some(link_target(&inner)), description: one_line(&description) })
+}
+
+fn word_item(s: &str) -> Item {
+    if let Some((inner, end)) = first_link(s) {
+        let term = match inner.split_once('|') {
+            Some((_, alias)) => alias.trim().to_string(),
+            None => {
+                let t = link_target(&inner);
+                match t.rfind(" (word") {
+                    Some(i) if t.ends_with(')') => t[..i].trim().to_string(),
+                    _ => t,
+                }
+            }
+        };
+        let description = s[end..].strip_prefix(": ").map(one_line).unwrap_or_default();
+        return Item { name: term, description, ..Item::default() };
+    }
+    match s.split_once(": ") {
+        Some((t, d)) => Item { name: t.trim().to_string(), description: one_line(d), ..Item::default() },
+        None => Item { name: s.trim().to_string(), ..Item::default() },
+    }
+}
+
+/// An entity note's body read: the title, the description (every line between the title and the
+/// first known heading), and each section's items.
+pub fn read_entity(body: &str) -> Read {
+    let body = normalise(body);
+    let mut r = Read::default();
+    let mut lines = body.split('\n').peekable();
+    // the title: the first line, when it starts with "# "
+    if let Some(first) = lines.peek() {
+        if let Some(t) = first.strip_prefix("# ") {
+            r.title = Some(t.trim().to_string());
+            lines.next();
+        }
+    }
+    let mut desc: Vec<String> = Vec::new();
+    let mut heading: Option<&'static str> = None;
+    for line in lines {
+        if let Some(h) = ENTITY_HEADINGS.iter().find(|h| line.trim_end() == **h) {
+            heading = Some(*h);
+            continue;
+        }
+        let Some(h) = heading else {
+            desc.push(line.strip_prefix('\\').filter(|l| l.trim_start().starts_with('#')).unwrap_or(line).to_string());
+            continue;
+        };
+        let t = line.trim();
+        if t.is_empty() || (t.len() >= 2 && t.starts_with('_') && t.ends_with('_')) {
+            continue;
+        }
+        let Some(item) = t.strip_prefix("- ") else {
+            r.left_over += 1;
+            continue;
+        };
+        match h {
+            "## Fields" => r.fields.push(field_item(item)),
+            "## Links" => match link_item(item) {
+                Some(l) => r.links.push(l),
+                None => r.odd_links += 1,
+            },
+            "## Also called" => r.words.push(word_item(item)),
+            other => match r.views.iter_mut().find(|(k, _)| k == other) {
+                Some((_, set)) => {
+                    set.insert(item.trim().to_string());
+                }
+                None => r.views.push((other.to_string(), BTreeSet::from([item.trim().to_string()]))),
+            },
+        }
+    }
+    let d = normalise(&desc.join("\n"));
+    r.description = if d == NO_DESCRIPTION { String::new() } else { d };
+    r.views.sort();
+    r
+}
+
+// ===========================================================================
+// The notes folder: scanning, and choosing each note's file
+// ===========================================================================
+
+/// One generated note found in a notes folder.
+#[derive(Debug, Clone)]
+pub struct Found {
+    /// Its path under the folder, with `/` between folders.
+    pub rel: String,
+    pub front: Front,
+    /// Everything after the closing `---`.
+    pub body: String,
+    /// The whole file as read.
+    pub text: String,
+}
+
+impl Found {
+    /// Nobody edited it: its body still hashes to its `hash:`.
+    pub fn unedited(&self) -> bool {
+        !self.front.hash.is_empty() && body_hash(&self.body) == self.front.hash.trim()
+    }
+}
+
+/// What a notes folder holds.
+#[derive(Debug, Default)]
+#[allow(dead_code)] // import (Part 2 of #41) counts the person's own notes
+pub struct Scan {
+    /// The generated notes, in path byte order.
+    pub notes: Vec<Found>,
+    /// The `.md` files that are the person's own (no `lorefile:`, too large, or unreadable).
+    pub hand_written: usize,
+    /// The lower-cased base name of every `.md` file, the person's own and symbolic links too.
+    pub taken: HashSet<String>,
+}
+
+/// The base name of a `.md` path: `entities/Project.md` → `Project`.
+fn base_of(rel: &str) -> String {
+    let file = rel.rsplit('/').next().unwrap_or(rel);
+    file.strip_suffix(".md").or_else(|| file.strip_suffix(".MD")).unwrap_or(file).to_string()
+}
+
+fn is_md(name: &str) -> bool {
+    name.len() > 3 && name[name.len() - 3..].eq_ignore_ascii_case(".md")
+}
+
+/// Every `.md` file under `dir`, at any depth: folders whose name starts with `.` are skipped, and
+/// a symbolic link is never followed (one named `.md` is counted, never read). Past [`MAX_NOTES`]
+/// files it stops with `None`.
+pub fn scan(dir: &Path) -> Option<Scan> {
+    let mut s = Scan::default();
+    let mut found: Vec<(String, PathBuf, bool)> = Vec::new();
+    let mut stack: Vec<(PathBuf, String)> = vec![(dir.to_path_buf(), String::new())];
+    while let Some((at, rel)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&at) else { continue };
+        for e in rd.filter_map(|e| e.ok()) {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Ok(ft) = e.file_type() else { continue };
+            let child = if rel.is_empty() { name.clone() } else { format!("{}/{}", rel, name) };
+            if ft.is_dir() {
+                if !name.starts_with('.') {
+                    stack.push((e.path(), child));
+                }
+            } else if is_md(&name) {
+                found.push((child, e.path(), ft.is_symlink()));
+                if found.len() > MAX_NOTES {
+                    return None;
+                }
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    for (rel, path, link) in found {
+        s.taken.insert(base_of(&rel).to_lowercase());
+        if link {
+            continue;
+        }
+        let small = std::fs::symlink_metadata(&path).map(|m| m.is_file() && m.len() <= MAX_NOTE_BYTES).unwrap_or(false);
+        let parsed = if small { std::fs::read_to_string(&path).ok().and_then(|t| parse_note(&t).map(|(f, b)| (f, b, t))) } else { None };
+        match parsed {
+            Some((front, body, text)) => s.notes.push(Found { rel, front, body, text }),
+            None => s.hand_written += 1,
+        }
+    }
+    Some(s)
+}
+
+/// Where each note of an export goes and what links call it.
+#[derive(Debug, Default)]
+pub struct Layout {
+    /// Each definition's file under the folder.
+    pub paths: HashMap<Id, String>,
+    pub names: Names,
+    /// The generated note already there for a definition (its place in `Scan::notes`).
+    pub existing: HashMap<Id, usize>,
+    /// Further notes for a definition that has one: never written.
+    pub seconds: Vec<(usize, Id)>,
+    /// Generated notes of this space for no definition of this export.
+    pub strays: Vec<usize>,
+}
+
+/// Choose each definition's file: a definition with a generated note keeps it wherever it is; a
+/// new one goes in its kind's folder under a base name no other `.md` file has, compared without
+/// case (`Order 2`, `gig 2 (word)`).
+pub fn layout(space: &str, ids: &[Id], scan: &Scan) -> Layout {
+    let mut l = Layout::default();
+    let wanted: HashSet<&Id> = ids.iter().collect();
+    for (i, f) in scan.notes.iter().enumerate() {
+        if f.front.space != space {
+            continue;
+        }
+        match f.front.id() {
+            Some(id) if wanted.contains(&id) => match l.existing.entry(id) {
+                std::collections::hash_map::Entry::Occupied(e) => l.seconds.push((i, e.key().clone())),
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(i);
+                }
+            },
+            _ => l.strays.push(i),
+        }
+    }
+    let mut taken = scan.taken.clone();
+    for id in ids {
+        if let Some(&i) = l.existing.get(id) {
+            let rel = scan.notes[i].rel.clone();
+            l.names.0.insert(id.clone(), base_of(&rel));
+            l.paths.insert(id.clone(), rel);
+            continue;
+        }
+        let mut n = 1;
+        let base = loop {
+            let b = file_base(id, n);
+            if !taken.contains(&b.to_lowercase()) {
+                break b;
+            }
+            n += 1;
+        };
+        taken.insert(base.to_lowercase());
+        let folder = id.kind.folder();
+        let rel = if folder.is_empty() { format!("{}.md", base) } else { format!("{}/{}.md", folder, base) };
+        l.names.0.insert(id.clone(), base);
+        l.paths.insert(id.clone(), rel);
+    }
+    l
+}
+
+// ===========================================================================
+// Export
+// ===========================================================================
+
+/// What an export did.
+#[derive(Debug, Default)]
+pub struct Exported {
+    pub written: Vec<String>,
+    pub unchanged: usize,
+    pub kept: Vec<String>,
+    pub not_in_export: Vec<String>,
+    /// (path, why): a symbolic link on the way, a second note for one definition.
+    pub skipped: Vec<(String, String)>,
+}
+
+/// A path under `out` whose file or any folder between is a symbolic link.
+fn through_link(out: &Path, rel: &str) -> bool {
+    let mut p = out.to_path_buf();
+    rel.split('/').any(|part| {
+        p.push(part);
+        std::fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+    })
+}
+
+/// Write over a file by way of a temporary one beside it.
+fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{}.lorefile-{}.tmp", name, std::process::id()));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Write a new file, never over one that appeared meanwhile.
+fn create(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    f.write_all(text.as_bytes())
+}
+
+/// Write the view's notes under `out` (made already, or made here). A note is created where
+/// nothing is, written over only when it is a generated note for the same definition that nobody
+/// edited (or whose edits are in the space already), and otherwise kept; nothing is deleted.
+pub fn export(view: &Ontology, out: &Path, scan: &Scan) -> Exported {
+    let space = view.manifest.name.clone();
+    let ids = ids(view);
+    let lay = layout(&space, &ids, scan);
+    let mut done = Exported::default();
+    for id in &ids {
+        let rel = &lay.paths[id];
+        let note = render(view, id, &lay.names);
+        let text = note.text(&space);
+        if through_link(out, rel) {
+            done.skipped.push((rel.clone(), "a symbolic link".into()));
+            continue;
+        }
+        let path = out.join(rel);
+        match lay.existing.get(id).map(|&i| &scan.notes[i]) {
+            Some(f) => {
+                if f.text == text {
+                    done.unchanged += 1;
+                    continue;
+                }
+                let may = f.unedited() || normalise(&f.body) == note.body || same_as_space(view, f, &lay.names, &scan.notes);
+                if !may {
+                    done.kept.push(rel.clone());
+                    continue;
+                }
+                match replace(&path, &text) {
+                    Ok(()) => done.written.push(rel.clone()),
+                    Err(e) => done.skipped.push((rel.clone(), e.to_string())),
+                }
+            }
+            None => match create(&path, &text) {
+                Ok(()) => done.written.push(rel.clone()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => done.skipped.push((rel.clone(), "a file appeared there; left alone".into())),
+                Err(e) => done.skipped.push((rel.clone(), e.to_string())),
+            },
+        }
+    }
+    for (i, id) in &lay.seconds {
+        done.skipped.push((scan.notes[*i].rel.clone(), format!("a second note for {}: left alone", id.words())));
+    }
+    done.not_in_export = lay.strays.iter().map(|&i| scan.notes[i].rel.clone()).collect();
+    done
+}
+
+/// A note a person edited whose edits are all in the space already: export may write it again.
+/// (Part 2 of the spec widens this; until then an edited note is always kept.)
+fn same_as_space(_view: &Ontology, _found: &Found, _names: &Names, _all: &[Found]) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn space(dir: &Path) -> Ontology {
+        Ontology::from_raw(crate::loader::load(dir).unwrap())
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!("lorefile-md-unit-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A small space with the names a test asks for: entities, and words meaning the first.
+    fn write_space(dir: &Path, entities: &[&str], words: &[(&str, Option<&str>)]) {
+        fs::create_dir_all(dir.join("types")).unwrap();
+        fs::write(dir.join("ontology.yaml"), "name: notes-test\nversion: 0.1.0\nformat: 5\ndescription: A test space.\nareas:\n  - name: Sales\n    description: Selling.\n").unwrap();
+        for (i, e) in entities.iter().enumerate() {
+            fs::write(dir.join(format!("types/e{}.yaml", i)), format!("entity: {}\ndescription: The {}.\nproperties:\n  id_{}: {{ type: string, key: true }}\n", e, e, i)).unwrap();
+        }
+        if !words.is_empty() {
+            let mut g = String::from("terms:\n");
+            for (t, scope) in words {
+                g.push_str(&format!("  - term: {}\n    means: {}\n", t, entities[0]));
+                if let Some(s) = scope {
+                    g.push_str(&format!("    in: {}\n", s));
+                }
+            }
+            fs::write(dir.join("glossary.yaml"), g).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_file_name_is_cleaned_and_carries_its_kind() {
+        assert_eq!(clean("A/B:C?"), "A-B-C-");
+        assert_eq!(clean("CON"), "unnamed");
+        assert_eq!(clean("lpt9"), "unnamed");
+        assert_eq!(clean(" .. "), "unnamed");
+        assert_eq!(clean(" .hidden name. "), "hidden name");
+        assert_eq!(clean("tab\there"), "tab-here");
+        assert_eq!(clean(&"x".repeat(100)).chars().count(), 80);
+        assert_eq!(file_base(&Id::new(Kind::Action, "close_project"), 1), "close_project (action)");
+        assert_eq!(file_base(&Id { kind: Kind::Word, name: "gig".into(), scope: Some("Sales".into()) }, 1), "gig (word, Sales)");
+        assert_eq!(file_base(&Id::new(Kind::Word, "gig"), 2), "gig 2 (word)");
+        assert_eq!(file_base(&Id::new(Kind::Site, "client_portal"), 1), "client_portal (site)");
+        assert_eq!(file_base(&Id::new(Kind::Index, "sam-consulting"), 1), "sam-consulting (lorefile)");
+        assert_eq!(file_base(&Id::new(Kind::Entity, "Order"), 2), "Order 2");
+    }
+
+    #[test]
+    fn names_that_clash_without_case_get_a_number() {
+        let d = scratch("clash");
+        write_space(&d, &["Order", "ORDER"], &[("order", None)]);
+        let ont = space(&d);
+        let ids = ids(&ont);
+        let lay = layout(&ont.manifest.name, &ids, &Scan::default());
+        // byte order decides: "ORDER" sorts before "Order"
+        assert_eq!(lay.paths[&Id::new(Kind::Entity, "ORDER")], "entities/ORDER.md");
+        assert_eq!(lay.paths[&Id::new(Kind::Entity, "Order")], "entities/Order 2.md");
+        assert_eq!(lay.paths[&Id::new(Kind::Word, "order")], "words/order (word).md");
+        let lower: HashSet<String> = lay.names.0.values().map(|n| n.to_lowercase()).collect();
+        assert_eq!(lower.len(), lay.names.0.len(), "no two base names equal without case");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_hand_written_file_takes_its_name() {
+        let d = scratch("taken");
+        write_space(&d, &["Project", "Client"], &[]);
+        fs::write(d.join("types/e1.yaml"), "entity: Client\ndescription: Pays.\nproperties:\n  client_id: { type: string, key: true }\nrelationships:\n  for_project: { to: Project, cardinality: many-to-one }\n").unwrap();
+        let ont = space(&d);
+        let out = scratch("taken-out");
+        fs::write(out.join("project.md"), "My own notes about projects.\n").unwrap();
+        let s = scan(&out).expect("under the limit");
+        assert_eq!(s.hand_written, 1);
+        let ids = ids(&ont);
+        let lay = layout(&ont.manifest.name, &ids, &s);
+        assert_eq!(lay.paths[&Id::new(Kind::Entity, "Project")], "entities/Project 2.md");
+        let client = render(&ont, &Id::new(Kind::Entity, "Client"), &lay.names);
+        assert!(client.body.contains("→ [[Project 2|Project]]"), "{}", client.body);
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn links_use_the_note_s_base_name() {
+        let d = scratch("links");
+        write_space(&d, &["Project", "Client"], &[("gig", None)]);
+        fs::write(d.join("types/e0.yaml"), "entity: Project\ndescription: Work.\nextends: Ghostly\nproperties:\n  id_0: { type: string, key: true }\nrelationships:\n  for_client: { to: Client, cardinality: many-to-one }\n").unwrap();
+        let ont = space(&d);
+        let ids = ids(&ont);
+        let lay = layout(&ont.manifest.name, &ids, &Scan::default());
+        let p = render(&ont, &Id::new(Kind::Entity, "Project"), &lay.names);
+        assert!(p.body.contains("- **for_client** → [[Client]] (many-to-one)"), "{}", p.body);
+        assert!(p.body.contains("- [[gig (word)|gig]]"), "{}", p.body);
+        // something with no note here is plain text
+        assert!(p.body.contains("## Kind of\n\n- Ghostly"), "{}", p.body);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn front_matter_quotes_what_yaml_would_misread() {
+        assert_eq!(yaml_value("Project"), "Project");
+        assert_eq!(yaml_value("true"), "\"true\"");
+        assert_eq!(yaml_value("No"), "\"No\"");
+        assert_eq!(yaml_value("a: b"), "\"a: b\"");
+        assert_eq!(yaml_value("3f9a1c0b7d2e"), "\"3f9a1c0b7d2e\"");
+        assert_eq!(yaml_value("say \"hi\" \\ there"), "\"say \\\"hi\\\" \\\\ there\"");
+        // and each reads back as the same text
+        for v in ["Project", "true", "No", "a: b", "3f9a1c0b7d2e", "say \"hi\" \\ there", "~", "Delivery / Billing", "#tag"] {
+            let back: Yaml = serde_yaml::from_str(&format!("k: {}", yaml_value(v))).unwrap();
+            assert_eq!(back.get("k").and_then(|x| x.as_str()), Some(v), "{}", v);
+        }
+    }
+
+    #[test]
+    fn the_hash_ignores_line_endings_and_the_last_newline() {
+        let a = "# Project\n\nA piece of work.\n";
+        let b = "\u{feff}# Project  \r\n\r\nA piece of work.\r\n\r\n";
+        assert_eq!(body_hash(a), body_hash(b));
+        assert_eq!(body_hash(a).len(), 12);
+        assert_ne!(body_hash(a), body_hash("# Project\n\nA piece of work!\n"));
+    }
+
+    #[test]
+    fn an_entity_note_reads_back_as_it_was_rendered() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut checked = 0;
+        for top in ["examples", "packs"] {
+            for e in fs::read_dir(root.join(top)).unwrap() {
+                let dir = e.unwrap().path();
+                if !dir.join("ontology.yaml").is_file() {
+                    continue;
+                }
+                let ont = space(&dir);
+                let ids = ids(&ont);
+                let lay = layout(&ont.manifest.name, &ids, &Scan::default());
+                for t in ont.types.values() {
+                    let note = render(&ont, &Id::new(Kind::Entity, &t.name), &lay.names);
+                    let r = read_entity(&note.body);
+                    let at = format!("{}: {}", dir.display(), t.name);
+                    assert_eq!(r.title.as_deref(), Some(t.name.as_str()), "{}", at);
+                    assert_eq!(r.description, normalise(t.description.trim()), "{}", at);
+                    let fields: Vec<(String, String)> = t.properties.iter().map(|(f, s)| (f.clone(), one_line(&s.normalize().description))).collect();
+                    assert_eq!(r.fields.iter().map(|f| (f.name.clone(), f.description.clone())).collect::<Vec<_>>(), fields, "{}", at);
+                    let links: Vec<(String, String, String)> = ont.relationships.iter().filter(|x| x.from == t.name).map(|x| (x.name.clone(), x.cardinality.trim().to_string(), one_line(&x.description))).collect();
+                    assert_eq!(r.links.iter().map(|l| (l.name.clone(), l.types.clone(), l.description.clone())).collect::<Vec<_>>(), links, "{}", at);
+                    let mut words: Vec<String> = ont.glossary.iter().filter(|g| entity_named(&ont, &g.means).is_some_and(|e| *e == t.name)).map(|g| g.term.clone()).collect();
+                    words.sort();
+                    let mut read_words: Vec<String> = r.words.iter().map(|w| w.name.clone()).collect();
+                    read_words.sort();
+                    assert_eq!(read_words, words, "{}", at);
+                    assert_eq!(r.left_over, 0, "{}", at);
+                    assert_eq!(r.odd_links, 0, "{}", at);
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 50, "only {} entities", checked);
+    }
+
+    #[test]
+    fn odd_text_reads_back_as_it_was_written() {
+        let d = scratch("odd");
+        write_space(&d, &["Project"], &[]);
+        fs::write(
+            d.join("types/e0.yaml"),
+            "entity: Project\ndescription: |-\n  First line.\n  ## Fields\n  # not a title\n  _No description yet_ is fine\nproperties:\n  id_0: { type: string, key: true, description: \"Says (this): and that\" }\n  rate: { type: number, unit: USD (cents), description: In cents. }\n",
+        )
+        .unwrap();
+        let ont = space(&d);
+        let lay = layout(&ont.manifest.name, &ids(&ont), &Scan::default());
+        let note = render(&ont, &Id::new(Kind::Entity, "Project"), &lay.names);
+        let r = read_entity(&note.body);
+        assert_eq!(r.description, "First line.\n## Fields\n# not a title\n_No description yet_ is fine");
+        assert_eq!(r.fields[0].description, "Says (this): and that");
+        assert_eq!(r.fields[1].description, "In cents.");
+        assert_eq!(r.left_over, 0);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_index_groups_entities_by_area_however_the_space_says_it() {
+        // the starter lists its entities under the area in ontology.yaml, not with `area:`
+        let ont = space(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/starter"));
+        let lay = layout(&ont.manifest.name, &ids(&ont), &Scan::default());
+        let index = render(&ont, &Id::new(Kind::Index, "starter"), &lay.names);
+        assert!(index.body.contains("## Customers\n\n- [[Account]]\n- [[Customer]]"), "{}", index.body);
+        assert!(!index.body.contains("## No area"), "{}", index.body);
+        let customer = render(&ont, &Id::new(Kind::Entity, "Customer"), &lay.names);
+        assert!(customer.text("starter").contains("\narea: Customers\n"));
+    }
+
+    #[test]
+    fn a_website_note_never_shows_a_login() {
+        let d = scratch("site");
+        write_space(&d, &["Timesheet"], &[]);
+        fs::create_dir_all(d.join("sources")).unwrap();
+        fs::write(
+            d.join("sources/portal.yaml"),
+            "connection: client_portal\nkind: website\ndescription: The portal where clients approve timesheets.\nurl: https://portal.example.com\naccount: sam@acme.example\npages:\n  timesheets: /clients/*/timesheets\n  login: /login?token=abc123secretvalue\nnotes:\n  - Approvals close on Fridays.\n",
+        )
+        .unwrap();
+        let ont = space(&d);
+        let lay = layout(&ont.manifest.name, &ids(&ont), &Scan::default());
+        let note = render(&ont, &Id::new(Kind::Site, "client_portal"), &lay.names);
+        assert!(!note.body.contains('@'), "{}", note.body);
+        assert!(!note.body.contains("token="), "{}", note.body);
+        assert!(!note.body.contains("abc123"), "{}", note.body);
+        assert!(note.body.contains("Address: https://portal.example.com"), "{}", note.body);
+        assert!(note.body.contains("- **timesheets**: /clients/*/timesheets"), "{}", note.body);
+        assert!(note.body.contains("Lorefile never opens this site and holds no login for it."), "{}", note.body);
+        let _ = fs::remove_dir_all(&d);
+    }
+}
