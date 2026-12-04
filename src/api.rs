@@ -20,9 +20,9 @@ pub const FORMAT: u32 = crate::schema::FORMAT;
 /// One compiled space: a folder holding `ontology.yaml`, read and checked once.
 ///
 /// Load it once, share it across threads (it is cheap to clone), and ask it many times. Its
-/// definitions are a snapshot: to see a changed YAML file, load it again. Rows are read from the
-/// space's files at each check, and [`Space::plan`] and [`Space::propose`] read a file's text when
-/// they are called.
+/// definitions are a snapshot: to see a changed YAML file, call [`Space::refresh`] (or load it
+/// again). Rows are read from the space's files at each check, and [`Space::plan`] and
+/// [`Space::propose`] read a file's text when they are called.
 ///
 /// By default every answer reads the space as an agent does: private definitions (format 5) are
 /// left out, and a check holds back a private guardrail's name and words, never its result.
@@ -86,6 +86,43 @@ impl Space {
     /// The folder it was read from.
     pub fn dir(&self) -> &std::path::Path {
         &self.loaded.dir
+    }
+
+    /// Whether a file this space was read from looks different on disk now: a YAML file of its
+    /// folder, or of a space it uses, was added, removed, renamed, or changed in size or in
+    /// modified time. Reads no file's contents and starts no process. Rows (`data/`) and
+    /// `.lorefile/` don't count: rows are read at each check, and a proposal changes no
+    /// definition. It can say `true` when no answer would change (a file saved again as it was),
+    /// and it does not see a file rewritten with the same name, size and modified time.
+    pub fn is_stale(&self) -> bool {
+        self.loaded.fp != crate::spaces::fingerprint_all(&self.loaded.watch)
+    }
+
+    /// This space as its files are now. When nothing changed ([`Space::is_stale`] is false) it
+    /// reads nothing and returns this same space. Otherwise it reads the folder again, as
+    /// [`Space::load`] does, and answers with private definitions shown only if this one does.
+    /// This space is not changed: it keeps answering from what it read.
+    ///
+    /// ```
+    /// let mut space = lorefile::Space::load(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce"))?;
+    /// if space.is_stale() {
+    ///     space = space.refresh()?;
+    /// }
+    /// # assert!(!space.is_stale());
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`Space::load`]: [`Error::NotFound`] when the folder or its `ontology.yaml` is gone,
+    /// [`Error::NewerFormat`] when it now needs a newer Lorefile, [`Error::Io`] when a file can't
+    /// be read.
+    pub fn refresh(&self) -> Result<Space, Error> {
+        if !self.is_stale() {
+            return Ok(self.clone());
+        }
+        let fresh = Space::load(&self.loaded.dir)?;
+        Ok(Space { loaded: fresh.loaded, private: self.private })
     }
 
     /// Every E and W code, as `lorefile validate` gives them. Without

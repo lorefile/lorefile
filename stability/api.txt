@@ -38,9 +38,11 @@ fn Space::check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error>
 fn Space::dir(&self) -> &std::path::Path
 fn Space::include_private(&self) -> Space
 fn Space::includes_private(&self) -> bool
+fn Space::is_stale(&self) -> bool
 fn Space::load(dir: impl AsRef<std::path::Path>) -> Result<Space, Error>
 fn Space::plan(&self, change: &Change) -> Result<Plan, Error>
 fn Space::propose(&self, change: &Change, note: &Note) -> Result<Queued, Error>
+fn Space::refresh(&self) -> Result<Space, Error>
 fn Space::summary(&self, ask: &SummaryAsk) -> Result<String, Error>
 fn Space::validate(&self) -> Report
 fn Space::where_is(&self, entity: &str) -> Result<WhereIs, Error>

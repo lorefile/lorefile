@@ -272,3 +272,96 @@ fn private_definitions_reach_no_answer_unless_asked_for() {
     assert!(p.files.iter().all(|f| f.held_back && f.before.is_empty() && f.after.is_empty()), "{:?}", p.files);
     assert!(owner.plan(&engagement).unwrap().files.iter().all(|f| !f.held_back && f.after.contains("hourly_secret")));
 }
+
+// ---------------- is_stale and refresh (#39) ----------------
+
+fn hours_ago(h: u64) -> std::time::SystemTime {
+    std::time::SystemTime::now() - std::time::Duration::from_secs(h * 3600)
+}
+
+/// Write a file and set its modified time, as a sync tool that keeps times does.
+fn write_at(path: &std::path::Path, text: &str, t: std::time::SystemTime) {
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p).unwrap();
+    }
+    fs::write(path, text).unwrap();
+    fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+}
+
+fn product(text: &str) -> String {
+    format!("entity: Product\ndescription: {}\nproperties:\n  product_id: {{ type: string, key: true, description: The product's code. }}\n", text)
+}
+
+/// Acme Shop beside its base: `shop` uses the space `base`, whose file is older than the manifest.
+fn shop_on_a_base(tag: &str) -> (Scratch, std::path::PathBuf) {
+    let s = Scratch::new(tag);
+    write_at(&s.0.join("base/ontology.yaml"), "name: base\nformat: 5\n", hours_ago(40));
+    write_at(&s.0.join("base/types/supplier.yaml"), "entity: Supplier\ndescription: Who sends the stock.\nproperties:\n  supplier_id: { type: string, key: true, description: The supplier's code. }\n", hours_ago(40));
+    let dir = s.0.join("shop");
+    write_at(&dir.join("types/product.yaml"), &product("A drop is a product launch."), hours_ago(30));
+    write_at(&dir.join("ontology.yaml"), "name: shop\nformat: 5\ndescription: Acme Shop.\nuses:\n  - space: base\n", hours_ago(1));
+    (s, dir)
+}
+
+#[test]
+fn is_stale_sees_an_outside_edit_and_refresh_reads_it() {
+    let (_s, dir) = shop_on_a_base("stale");
+    let space = Space::load(&dir).unwrap();
+    assert!(!space.is_stale());
+    let same = space.refresh().unwrap();
+    assert_eq!(same.summary(&SummaryAsk::new()).unwrap(), space.summary(&SummaryAsk::new()).unwrap());
+    // the same number of bytes, yesterday's time, another file still the newest
+    write_at(&dir.join("types/product.yaml"), &product("A drop is a timed discount."), hours_ago(24));
+    assert!(space.is_stale(), "an edit that keeps the size, with an older time");
+    let old = space.summary(&SummaryAsk::new()).unwrap();
+    assert!(old.contains("a product launch") && !old.contains("a timed discount"), "a snapshot keeps what it read: {}", old);
+    let fresh = space.refresh().unwrap();
+    assert!(!fresh.is_stale());
+    let new = fresh.summary(&SummaryAsk::new()).unwrap();
+    assert!(new.contains("a timed discount") && !new.contains("a product launch"), "{}", new);
+    assert!(space.summary(&SummaryAsk::new()).unwrap().contains("a product launch"), "the old space is not changed");
+}
+
+#[test]
+fn refresh_keeps_the_private_view_it_came_from() {
+    let (_s, dir) = Scratch::copy("stale-private", "tests/fixtures/private", "consultant");
+    let space = Space::load(&dir).unwrap();
+    let owner = space.include_private();
+    let path = dir.join("private/glossary.yaml");
+    let text = fs::read_to_string(&path).unwrap().replace("No calls on Mondays before 9:30.", "No calls on Fridays after 16:00.");
+    write_at(&path, &text, hours_ago(48));
+    assert!(space.is_stale() && owner.is_stale());
+    let public = space.refresh().unwrap();
+    assert!(!public.includes_private(), "a refresh never widens what is shown");
+    let summary = public.summary(&SummaryAsk::new()).unwrap();
+    assert!(leaks(&summary).is_empty() && !summary.contains("school run") && !summary.contains("Fridays"), "{:?}\n{}", leaks(&summary), summary);
+    let shown = owner.refresh().unwrap();
+    assert!(shown.includes_private());
+    let full = shown.summary(&SummaryAsk::new()).unwrap();
+    assert!(full.contains("Patron"), "{}", full);
+}
+
+#[test]
+fn is_stale_ignores_rows_and_proposals_and_sees_a_used_space() {
+    let (_s, dir) = shop_on_a_base("stale-ignores");
+    let space = Space::load(&dir).unwrap();
+    space.propose(&Change::ops([json!({ "op": "add_term", "term": "drop", "means": "Product", "description": "A product launch." })]), &Note::new("What the team calls it.")).unwrap();
+    assert!(dir.join(".lorefile/proposals").is_dir());
+    write_at(&dir.join("data/products.csv"), "product_id\nP-1\n", hours_ago(0));
+    write_at(&dir.join("data/more.yaml"), "rows: 1\n", hours_ago(0));
+    assert!(!space.is_stale(), "a proposal and rows are no change to the definitions");
+    write_at(&dir.parent().unwrap().join("base/types/supplier.yaml"), "entity: Supplier\ndescription: Who ships the stock.\nproperties:\n  supplier_id: { type: string, key: true, description: The supplier's code. }\n", hours_ago(50));
+    assert!(space.is_stale(), "a file of a used space changed");
+    assert!(space.refresh().unwrap().summary(&SummaryAsk::new()).unwrap().contains("Who ships the stock."));
+}
+
+#[test]
+fn refresh_of_a_folder_that_is_gone_is_not_found_and_the_old_space_still_answers() {
+    let (s, dir) = shop_on_a_base("stale-gone");
+    let space = Space::load(&dir).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(space.is_stale());
+    assert!(matches!(space.refresh(), Err(Error::NotFound { .. })), "{:?}", space.refresh().map(|_| ()));
+    assert!(space.summary(&SummaryAsk::new()).unwrap().contains("a product launch"));
+    drop(s);
+}
