@@ -2018,11 +2018,14 @@ CUS-0103: Fail: refund_order is blocked by RT-005.
 | `check(action, &Inputs)` | `lorefile check`, MCP `validate` | the verdict, the guardrails, who approves; rows read where the program reads them, never from a remote system |
 | `where_is(entity)` | `lorefile where`, MCP `where_is` | where an entity's rows live |
 | `plan(&Change)` | | what a change would write, compiled and checked; writes nothing |
-| `propose(&Change, &Note)` | MCP `propose_patch` | queues the change under `.lorefile/proposals/` for a person to accept on the page; the proposal reads `agent via library (name)` |
+| `propose(&Change, &Note)` | MCP `propose_patch` | queues the change under `.lorefile/proposals/` for a person to accept on the page or in your app; the proposal reads `agent via library (name)` |
 | `include_private()` | `include_private: true` | the same space, answering with private definitions shown |
 | `is_stale()` | | whether a YAML file of the space, or of a space it uses, changed on disk since it was loaded (names, sizes and times only) |
 | `refresh()` | | the space as its files are now: the same space when nothing changed, else read again; the old one keeps its answers |
 | `learn_run(&Run)` | MCP `learn_run` | experimental; asks first, then queues one proposal with each claim beside its step |
+| `proposals()` | the page's Agents › To review | experimental; what waits for a person, each with what an accept would write today |
+| `accept(&Waiting, &Decider)` | the page's Accept | experimental; accepts it for a named person, through the page's own code |
+| `dismiss(&Waiting, &Decider)` | the page's Set aside | experimental; sets it aside, with the person's reason |
 
 An app that runs its own agent saves what a run taught with `learn_run`, as an agent does over MCP (experimental, like the tool): the first call gives the questions to ask the person, the second, with their answers, queues one proposal.
 
@@ -2034,6 +2037,22 @@ let asked = space.learn_run(&run)?;                        // asked.questions: a
 let learned = space.learn_run(&run.answers("Sam", []))?;   // learned.queued: waiting on the page
 ```
 
+An app with its own review screen lists what waits, shows it to the person, and accepts or sets it aside in their name (experimental):
+
+```rust
+for waiting in space.proposals()? {
+    show(&waiting.summary, &waiting.files);                 // before and after, held back as `plan` holds it back
+    if person_says_yes() {
+        let done = space.accept(&waiting, &Decider::person("Sam").app("assistant"))?;
+        println!("{} ({})", done.summary, done.commit.unwrap_or_default());
+    } else {
+        space.dismiss(&waiting, &Decider::person("Sam").reason("not how we say it"))?;
+    }
+}
+```
+
+**Who is deciding.** `accept` records the name your app gives it (`Sam via library (assistant)`, in the proposal's record, in `trust.yaml` and as the commit's committer) and can't see who pressed the button: putting a person in front of it is your app's job. A name that reads as an agent's or a stand-in (`Claude`, `admin`, `the user`) is refused, which stops the obvious mistakes, not a lie. An accept is the page's Accept, the same code: compiled again on today's files, refused if the space would have an error or changed since you listed it (list again and show the person the new text), written, and committed as one commit when the space's folder is its own git repository. To roll one back, `git revert` its `Accepted::commit`, or press Take it back on the page.
+
 A `Space` is a snapshot. An app that keeps one for a long time checks it before it answers:
 
 ```rust
@@ -2042,7 +2061,7 @@ if space.is_stale() {
 }
 ```
 
-**What it never does.** It never accepts a proposal (a person does, on the page, signed in), never writes a space's YAML files, never runs an action and never reads a credential; built with `default-features = false` the sign-in and token code isn't even compiled in. It reads rows inside the space's folder only. The one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. **Private definitions** stay out of every answer, exactly as MCP leaves them out for a caller who doesn't ask, unless the app calls `include_private()`; a check still runs every guardrail, and `plan` holds back the text of a file that holds or names one. That is what is shown by default, not a lock: the app can always ask, or read the folder. A value `validate` flags as a possible secret (W130) is never in an answer, asked either way: `plan` shows it as `(not shown)`, an address with `***` for its password, and holds back a file whose flagged setting is a list or a map. What is promised is rule 11 of [STABILITY.md](STABILITY.md), and [`stability/api.txt`](stability/api.txt) lists every public item. The design and its decisions are in [specs/2026-12-03-library-crate.md](specs/2026-12-03-library-crate.md).
+**What it never does.** It never runs an action and never reads a credential; built with `default-features = false` the sign-in and token code isn't even compiled in. It writes a space's YAML files one way only: `accept`, for a named person, through the page's own Accept (since 0.4.2; until then it never accepted). No call writes a YAML file directly. It reads rows inside the space's folder only. Besides an accept's own save, which runs the `git` commands the page's save runs, the one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. **Private definitions** stay out of every answer, exactly as MCP leaves them out for a caller who doesn't ask, unless the app calls `include_private()`; a check still runs every guardrail, and `plan` holds back the text of a file that holds or names one. That is what is shown by default, not a lock: the app can always ask, or read the folder. A value `validate` flags as a possible secret (W130) is never in an answer, asked either way: `plan` shows it as `(not shown)`, an address with `***` for its password, and holds back a file whose flagged setting is a list or a map. What is promised is rule 11 of [STABILITY.md](STABILITY.md), and [`stability/api.txt`](stability/api.txt) lists every public item. The design and its decisions are in [specs/2026-12-03-library-crate.md](specs/2026-12-03-library-crate.md).
 
 ## Tests
 
