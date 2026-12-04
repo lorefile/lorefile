@@ -676,7 +676,7 @@ impl<'s, 'a> Draft<'s, 'a> {
         let (tally, _) = self.after(std::iter::once(item));
         let s = &self.secs[sec];
         let (tw, tb) = self.measure(&[(sec, s.entries.len() + 1, s.w + w, s.b + b)], &tally);
-        tw <= self.max + SLACK_WORDS && tb <= self.ceiling + SLACK_BYTES
+        tw <= self.max.saturating_add(SLACK_WORDS) && tb <= self.ceiling.saturating_add(SLACK_BYTES)
     }
 
     fn commit(&mut self, tally: Tally, areas: Vec<String>, items: impl IntoIterator<Item = Item>) {
@@ -1693,6 +1693,19 @@ mod tests {
     }
 
     #[test]
+    fn no_word_limit_written_as_the_largest_number_gives_everything_and_never_overflows() {
+        // `usize::MAX` is how a library caller writes "no limit": a debug build once panicked adding
+        // the slack to it, and a release build wrapped round and said less
+        let ont = folder("examples/ecommerce");
+        for task in [None, Some("refund an order")] {
+            let all = answer(&ont, None, task, Some(usize::MAX));
+            let big = answer(&ont, None, task, Some(1_000_000));
+            assert_eq!(all.lines().skip(1).collect::<Vec<_>>(), big.lines().skip(1).collect::<Vec<_>>(), "{:?}", task);
+            assert_eq!(stated(&all).1, usize::MAX);
+        }
+    }
+
+    #[test]
     fn fifty_words_an_empty_task_and_an_unknown_area_are_refused_in_words() {
         let ont = folder("examples/ecommerce");
         let refused = |a: Ask| match summary(&ont, &a, CEIL) {
@@ -2140,7 +2153,7 @@ mod tests {
         d
     }
 
-    /// Run alone, in release: `cargo test --release --no-default-features --bin lorefile
+    /// Run alone, in release: `cargo test --release --no-default-features --lib
     /// task::tests::a_task_on_a_large_space -- --ignored --nocapture`. Every call within a second
     /// (`LOREFILE_BUDGET_FACTOR` scales it, as in tests/scale.rs; a debug build gets 15 times).
     #[test]
