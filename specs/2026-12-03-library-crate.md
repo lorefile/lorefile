@@ -121,7 +121,7 @@ What each one wraps:
 
 | Public | Wraps today's | Notes |
 |---|---|---|
-| `Space::load` | `spaces::Loaded::open(dir, true)`, which calls `load_ontology` (`loader::load` → `Ontology::from_raw` → `validate::validate`) | waits for a save in another process to finish, as the server does |
+| `Space::load` | `spaces::Loaded::open(dir, false)`, which calls `load_ontology` (`loader::load` → `Ontology::from_raw` → `validate::validate`) | waits for a save in another process to finish, as the server does; rows through the data path `lorefile check` takes (no shared DuckDB, which warns on stderr when it won't open) |
 | `Space::validate` | the `validate::Report` kept on `Loaded` | private definitions' words held back unless `include_private` (1i) |
 | `Space::summary` | MCP `summary` through `mcp::Server::call_tool`: `task::summary(ont, &task::Ask{..}, mcp::CEILING)`; with no task and no budget, `Ontology::summary_area` or `mcp::Server::summary_text` | see 1d |
 | `Space::check` | MCP `validate` through `call_tool`, which calls `rules::check_action_full(ont, &loaded.data(), action, inputs, kinds, metrics, asker)` | the one function both `lorefile check` and MCP `validate` call |
@@ -151,7 +151,7 @@ Why: in Rust, `validate` on a loaded thing reads as "is this thing valid?". And 
 
 **A space with errors still loads.** `load` gives a `Space` whose `validate().ok()` is false, and the other functions answer as the CLI does on such a space. `load` fails only when there is nothing to read (`Error::NotFound`, `Error::Io`) or the format is newer (`Error::NewerFormat`, section 5).
 
-**An older space loads too.** A format 4 (or older) space is read as `lorefile migrate` would move it, in memory, and keeps its verdicts (STABILITY.md, rule 8), as in the program. `validate()` has W157 for it. `propose` is refused with W157's sentence (`Error::Refused`): 0.4.x never saves to an older space until a person runs `lorefile migrate`. `plan` still answers.
+**An older space loads too.** A format 4 (or older) space is read as `lorefile migrate` would move it, in memory, and keeps its verdicts (STABILITY.md, rule 8), as in the program. `validate()` has W157 for it. `plan` and `propose` are refused with W157's sentence (`Error::Refused`), as MCP `propose_patch` is: 0.4.x never saves to an older space until a person runs `lorefile migrate`.
 
 **The example and pack names are not in the API.** A program that wants a shipped example copies it with the CLI (`lorefile examples add`).
 
@@ -276,7 +276,7 @@ impl Note {
 pub struct Plan {
     pub ok: bool,                      // the space compiles with the change
     pub summary: String,               // "added word chargeback"
-    pub files: Vec<PlannedFile>,       // path, before, after
+    pub files: Vec<PlannedFile>,       // path, before, after, held_back
     pub diagnostics: Vec<Diagnostic>,  // what the change adds or leaves, as the page shows
 }
 
@@ -382,7 +382,7 @@ Without `include_private`, every function answers as MCP answers a caller who do
 | `summary` | the public view, with MCP's "not shown" footer; a task summary leaves private definitions out |
 | `check` | the whole space is checked (private guardrails run); a private guardrail's line keeps its id and result and holds back its name and words (`private: true`). A private action is refused: "X is private here. Ask with include_private" |
 | `where_is` | the public view; a private entity is refused in the same words |
-| `plan`, `propose` | an op that touches a private definition is refused before anything is planned; diagnostics about private definitions hold back their words |
+| `plan`, `propose` | an op that touches a private definition is refused before anything is planned; diagnostics about private definitions hold back their words; a planned file that holds a private definition shows no text (`PlannedFile::held_back`) |
 | `validate` | the space's own report, with the words of a diagnostic about a private definition held back (`private::hold_back_diags`, as every write answer does) |
 
 And the last guard MCP keeps: no private name in any answer to such a caller, but the caller's own words said back.
@@ -540,8 +540,6 @@ match Space::load("ontology") {
     other => { /* ... */ }
 }
 ```
-
-`plan` and `propose` return the same error when the change itself would make the space a newer format than this copy reads.
 
 **Serde.**
 
@@ -742,7 +740,6 @@ A new `tests/library.rs`: the first integration test that links the library inst
 
 - `summary`: for `ecommerce` and `supply-chain`, with no arguments, the text equals MCP `summary` with its History line removed (the helper in `tests/summary_task.rs`). With `task("refund an order")` and `max_words(300)` it equals MCP's answer and `lorefile summary --task … --max-words …` character for character.
 - `check`: every pinned check in `tests/fixtures/verdicts/*.yaml` is run through the library, on the pin's fixed clock. The verdict and the rules it ran, failed, could not evaluate, skipped and found waived equal the pin. A verdict change can't reach the library without passing the pins.
-- A value input given as a number (`.set("amount", 80)`) and as text (`.set("amount", "80")`, what the CLI's `amount=80` sends) give the same verdict.
 
 **Private definitions stay private.** On a copy of `ecommerce` with a private guardrail, a private action and a private entity:
 
@@ -759,8 +756,8 @@ A new `tests/library.rs`: the first integration test that links the library inst
 3. `POST /api/proposals/accept` with the agent token: refused (the 0.3.6 two-token rule).
 4. The same with the page's cookie from the login token: accepted; the YAML file now has the change.
 5. `propose` with an op that compiles with errors: `Error::Invalid`, nothing queued.
-6. A `Note::from_agent` name that tries to say it is a person (`"person via page"`) is refused, and nothing the caller passes makes `via` lose the word "agent".
-7. `propose` on a format 4 space: `Error::Refused` with W157's sentence, nothing written.
+6. A `Note::from_agent` name outside `mcp::client_name`'s rule is refused; a name that reads like a person (`"person via page"`) still gives `agent via library (person via page)`: nothing the caller passes moves the words "agent via library" from the start of `via`.
+7. `plan` and `propose` on a format 4 space: `Error::Refused` with W157's sentence, the one MCP gives, nothing written.
 
 **The builds.** The two CI steps in section 4, the three guard tests in section 8, and the doc tests. `demos/check_refund.rs` is built by `cargo test` (Cargo builds examples) and run once by a test that also checks it printed nothing on stderr.
 
