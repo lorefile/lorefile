@@ -47,8 +47,9 @@ jobs:
       # The library alone (`lorefile = { version = "0.4", default-features = false }`): it compiles
       # and lints clean, none of the program's dependencies (nor DuckDB) is in its tree, every test
       # compiles built that way (a test that runs the program says `#![cfg(feature = "cli")]`), and
-      # the library's own tests pass as a user builds it: its doc tests and every pinned verdict
-      # through it. Its unit tests already ran above, with every feature.
+      # the library's own tests pass as a user builds it: its doc tests, what needs no program
+      # (private definitions held back, `plan`'s secrets, what `propose` refuses) and every pinned
+      # verdict through it. Its unit tests already ran above, with every feature.
       - name: the library alone compiles, with none of the program's dependencies, and its tests pass
         run: |
           cargo build --lib --locked --no-default-features
@@ -60,7 +61,7 @@ jobs:
           fi
           cargo test --locked --no-default-features --no-run
           cargo test --locked --no-default-features --doc
-          cargo test --locked --no-default-features --test library_pins
+          cargo test --locked --no-default-features --test library_alone --test library_pins
       - name: every shipped folder compiles clean
         run: |
           for d in examples/* packs/*; do
