@@ -3254,7 +3254,7 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Owner => true,
         Caller::Connection(g) => g.private,
     };
-    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base, client: known, connection, may_private };
+    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base, client: known, connection, may_private, changed: None };
     let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
     match hub.handle_body(&msg) {
         // a new session for an agent that said its name: proposals and history carry it
