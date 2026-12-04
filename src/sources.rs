@@ -139,9 +139,11 @@ pub fn mask_text(text: &str) -> String {
 /// The values W130 flags in one file's text, each as written with what shows in its place: every
 /// setting of a source defined there that could be a secret (what `safe_config` hides) as
 /// `NOT_SHOWN`, and a `server` or `path` with a password in it as `mask_userinfo` shows it (or
-/// `NOT_SHOWN`, when W130 flags it another way). Text that isn't a source file has none.
-pub fn secret_values(text: &str) -> Vec<(String, String)> {
-    let Ok(v) = serde_yaml::from_str::<Yaml>(text) else { return Vec::new() };
+/// `NOT_SHOWN`, when W130 flags it another way). Text that isn't a source file has none. `None`
+/// when a flagged setting is a list or a map: its keys and its shape are its own words, which no
+/// replacement of values can take out, so such a file is not shown at all.
+pub fn secret_values(text: &str) -> Option<Vec<(String, String)>> {
+    let Ok(v) = serde_yaml::from_str::<Yaml>(text) else { return Some(Vec::new()) };
     let sources: Vec<SourceDef> = if v.get("connection").is_some() {
         serde_yaml::from_value(v).ok().into_iter().collect()
     } else if let Some(list) = v.get("sources") {
@@ -149,35 +151,38 @@ pub fn secret_values(text: &str) -> Vec<(String, String)> {
     } else {
         Vec::new()
     };
-    fn leaves(v: &Yaml, out: &mut Vec<(String, String)>) {
-        match v {
-            Yaml::Sequence(s) => s.iter().for_each(|x| leaves(x, out)),
-            Yaml::Mapping(m) => m.values().for_each(|x| leaves(x, out)),
-            Yaml::Tagged(t) => leaves(&t.value, out),
-            other => out.extend(text_of(other).map(|t| (t, NOT_SHOWN.to_string()))),
-        }
-    }
     let mut out = Vec::new();
     for s in &sources {
         let safe = safe_config(s);
         for (k, v) in &s.config {
-            if safe.get(k).and_then(|x| x.as_str()) == Some(HIDDEN) {
-                leaves(v, &mut out);
+            if safe.get(k).and_then(|x| x.as_str()) != Some(HIDDEN) {
+                continue;
+            }
+            let v = match v {
+                Yaml::Tagged(t) => &t.value,
+                v => v,
+            };
+            match text_of(v) {
+                Some(t) => out.push((t, NOT_SHOWN.to_string())),
+                None if v.is_null() => {}
+                // a list or a map: `pages: { "LEAKPAGENAME31?x=1": /x }` says the secret in a key
+                None => return None,
             }
         }
         // as `describe` shows them: the password in an address masked, and one W130 flags another way
-        // not shown at all
+        // not shown at all (an address already shown with `***` for its password is as it should be)
         for v in [&s.server, &s.path].into_iter().flatten() {
             let shown = mask_userinfo(v);
+            let masked = v.contains(":***@") || v.contains("://***@");
             if shown != *v {
                 out.push((v.clone(), shown));
-            } else if crate::sheets::secret_value(v).is_some() {
+            } else if !masked && crate::sheets::secret_value(v).is_some() {
                 out.push((v.clone(), NOT_SHOWN.to_string()));
             }
         }
     }
     out.retain(|(s, shown)| !s.trim().is_empty() && s != shown);
-    out
+    Some(out)
 }
 
 /// A file's text with every value of `secrets` (`secret_values` of the text before and after a
@@ -206,7 +211,8 @@ pub fn mask_secrets(text: &str, secrets: &[(String, String)]) -> Option<String> 
     }
     let out = mask_text(&out);
     // read again, the file must still parse and say no flagged value as written
-    if !secret_values(&out).is_empty() || (serde_yaml::from_str::<Yaml>(text).is_ok() && serde_yaml::from_str::<Yaml>(&out).is_err()) {
+    let left = secret_values(&out);
+    if left.is_none_or(|l| !l.is_empty()) || (serde_yaml::from_str::<Yaml>(text).is_ok() && serde_yaml::from_str::<Yaml>(&out).is_err()) {
         return None;
     }
     Some(out)
@@ -757,21 +763,47 @@ mod tests {
     #[test]
     fn a_file_shown_by_plan_never_carries_a_value_w130_flags() {
         // a setting named like a secret, a token-shaped value, an address with a password, quoted or not
-        let text = "connection: wh\nkind: postgres\ndescription: The pass word is not a secret.\nserver: app:s3cret-pw@db:5432\npassword: 'pw'\napi_token: \"x\"\nextra_key: { a: b }\nurl: postgres://u:MADEUP-1@db/x\nschema: pw_reports\naccount: ${WH_ACCOUNT}\n";
-        let secrets = secret_values(text);
+        let text = "connection: wh\nkind: postgres\ndescription: The pass word is not a secret.\nserver: app:s3cret-pw@db:5432\npassword: 'pw'\napi_token: \"x\"\nurl: postgres://u:MADEUP-1@db/x\nschema: pw_reports\naccount: ${WH_ACCOUNT}\n";
+        let secrets = secret_values(text).unwrap();
         let shown = mask_secrets(text, &secrets).unwrap();
         assert!(!shown.contains("s3cret") && !shown.contains("MADEUP") && !shown.contains("'pw'") && !shown.contains("\"x\""), "{}", shown);
         assert!(shown.contains("server: app:***@db:5432") && shown.contains("password: '(not shown)'") && shown.contains("api_token: \"(not shown)\""), "{}", shown);
         // a short password takes no letters out of other words, and what isn't a secret stays
         assert!(shown.contains("schema: pw_reports") && shown.contains("The pass word is not a secret.") && shown.contains("account: ${WH_ACCOUNT}"), "{}", shown);
         assert!(serde_yaml::from_str::<Yaml>(&shown).is_ok(), "{}", shown);
-        assert!(secret_values(&shown).is_empty(), "{}", shown);
+        assert_eq!(secret_values(&shown), Some(Vec::new()), "{}", shown);
         // a list of sources, and a file that is no source, which has none
-        assert_eq!(secret_values("sources:\n  - connection: a\n    kind: snowflake\n    password: hunter2-but-longer\n").len(), 1);
-        assert!(secret_values("entity: Thing\nproperties:\n  password: { type: string }\n").is_empty());
+        assert_eq!(secret_values("sources:\n  - connection: a\n    kind: snowflake\n    password: hunter2-but-longer\n").unwrap().len(), 1);
+        assert_eq!(secret_values("entity: Thing\nproperties:\n  password: { type: string }\n"), Some(Vec::new()));
         // a value written so the replacement misses it (folded over two lines) is never shown
         let folded = "connection: wh\nkind: postgres\npassword: >\n  MADEUP\n  TWO\n";
-        assert_eq!(mask_secrets(folded, &secret_values(folded)), None);
+        assert_eq!(mask_secrets(folded, &secret_values(folded).unwrap()), None);
+    }
+
+    #[test]
+    fn an_address_with_a_scheme_shows_its_host_and_never_its_password() {
+        // re-check of PR #30, 2: the usual way to write one, `scheme://user:password@host`
+        for (text, want) in [
+            ("connection: wh\nkind: postgres\nserver: postgres://app:MADEUP-ZZ9@db.example.invalid:5432/prod\n", "server: postgres://app:***@db.example.invalid:5432/prod"),
+            ("connection: lake\nkind: s3\npath: s3://key:MADEUP-ZZ9@bucket/x\n", "path: s3://key:***@bucket/x"),
+            ("connection: gh\nkind: http\nserver: https://ghp_0123456789abcdefABCDEF0123@github.com/x\n", "server: https://***@github.com/x"),
+        ] {
+            let shown = mask_secrets(text, &secret_values(text).unwrap()).unwrap_or_else(|| panic!("held back: {}", text));
+            assert!(shown.contains(want) && !shown.contains("MADEUP") && !shown.contains("ghp_"), "{}", shown);
+        }
+    }
+
+    #[test]
+    fn a_flagged_setting_that_is_a_list_or_a_map_is_never_shown_in_part() {
+        // re-check of PR #30, 1: a map's keys are its own words (`pages: { "LEAKPAGENAME31?x=1": /x }`)
+        let map = "connection: wh\nkind: postgres\npassword:\n  MADEUP-ZZ9: 1\n";
+        assert_eq!(secret_values(map), None, "a flagged map can't be masked by its values");
+        let list = "connection: wh\nkind: postgres\ntoken:\n  - MADEUP-ZZ9\n";
+        assert_eq!(secret_values(list), None);
+        let leak = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/website-leak/sources/social.yaml")).unwrap();
+        assert_eq!(secret_values(&leak), None, "the leak fixture's `pages`, `login`, `headers` and `notes`");
+        // an empty flagged setting has nothing to hide
+        assert_eq!(secret_values("connection: wh\nkind: postgres\npassword:\n"), Some(Vec::new()));
     }
 
     #[test]

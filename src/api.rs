@@ -227,9 +227,14 @@ impl Space {
                 let names_private = |t: &str| l.scrub().generated(t) != t;
                 let private = !self.private && (crate::private::under_private(path) || !crate::private::in_file(l.private_set(), path).is_empty() || names_private(&before) || names_private(after));
                 // and a value W130 flags never shows, to anyone: Lorefile never shows a secret
-                let mut secrets = crate::sources::secret_values(&before);
-                secrets.extend(crate::sources::secret_values(after));
-                let masked = if private { None } else { crate::sources::mask_secrets(&before, &secrets).zip(crate::sources::mask_secrets(after, &secrets)) };
+                let secrets = crate::sources::secret_values(&before).zip(crate::sources::secret_values(after)).map(|(mut b, a)| {
+                    b.extend(a);
+                    b
+                });
+                let masked = match secrets {
+                    Some(secrets) if !private => crate::sources::mask_secrets(&before, &secrets).zip(crate::sources::mask_secrets(after, &secrets)),
+                    _ => None,
+                };
                 let path = if self.private { path.clone() } else { l.scrub().text(path) };
                 match masked {
                     Some((before, after)) => PlannedFile { path, before, after, held_back: false },
@@ -799,9 +804,9 @@ pub struct PlannedFile {
     pub after: String,
     /// Its text is held back (`before` and `after` are empty): the file holds or names a private
     /// definition and the caller didn't ask with [`Space::include_private`], or it holds a
-    /// secret (W130) written in a way Lorefile couldn't mask. Shown text never carries a value
-    /// W130 flags: each reads `(not shown)`, and an address keeps its host with `***` for its
-    /// password.
+    /// secret (W130) that is a list or a map, or is written in a way Lorefile couldn't mask.
+    /// Shown text never carries a value W130 flags: each reads `(not shown)`, and an address
+    /// keeps its host with `***` for its password.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub held_back: bool,
 }
