@@ -1241,6 +1241,19 @@ pub fn api_lines() -> Vec<String> {
 fn api_lines_of(src: &str) -> Vec<String> {
     use quote::ToTokens;
     let file = syn::parse_file(src).expect("src/api.rs parses");
+    // `#[cfg_attr(.., serde(rename = ..))]` changes what an answer serializes to behind the list's
+    // back: never in src/api.rs
+    struct CfgAttr(Vec<String>);
+    impl<'a> syn::visit::Visit<'a> for CfgAttr {
+        fn visit_attribute(&mut self, a: &'a syn::Attribute) {
+            if a.path().is_ident("cfg_attr") {
+                self.0.push(tidy_tokens(&a.meta.to_token_stream().to_string()));
+            }
+        }
+    }
+    let mut cfg_attrs = CfgAttr(Vec::new());
+    syn::visit::Visit::visit_file(&mut cfg_attrs, &file);
+    assert!(cfg_attrs.0.is_empty(), "src/api.rs: `#[{}]` may change an item the API list can't see; write the attribute out", cfg_attrs.0.join("], #["));
     let public = |v: &syn::Visibility| matches!(v, syn::Visibility::Public(_));
     let tidy = |t: &dyn ToTokens| tidy_tokens(&t.to_token_stream().to_string());
     // what an item's `#[serde(..)]` says, as written: a renamed field or case, `rename_all`, a
@@ -1328,7 +1341,8 @@ fn api_lines_of(src: &str) -> Vec<String> {
             // whole inside, an exported macro a name the list never sees: never in src/api.rs
             syn::Item::Use(u) if public(&u.vis) => panic!("src/api.rs: `pub use {}` exports an item defined elsewhere; define it in src/api.rs so the API list shows it", tidy(&u.tree)),
             syn::Item::Mod(m) if public(&m.vis) => panic!("src/api.rs: `pub mod {}` makes the module's insides public; the API is src/api.rs's own items", m.ident),
-            syn::Item::Macro(m) if m.attrs.iter().any(|a| a.path().is_ident("macro_export")) => panic!("src/api.rs: an exported macro is not something the API list can say"),
+            // a macro call (`sneak!();`) may expand to a public item the list never sees
+            syn::Item::Macro(m) => panic!("src/api.rs: a macro at the top level (`{}!`) may make an item the API list can't see; write the item out", tidy(&m.mac.path)),
             syn::Item::Union(u) if public(&u.vis) => panic!("src/api.rs: `pub union {}`: the API list can't say it", u.ident),
             syn::Item::ExternCrate(x) if public(&x.vis) => panic!("src/api.rs: `pub extern crate {}`: the API list can't say it", x.ident),
             syn::Item::TraitAlias(t) if public(&t.vis) => panic!("src/api.rs: `pub trait {} = ..`: the API list can't say it", t.ident),
@@ -1601,7 +1615,7 @@ mod api_tests {
             assert!(!base.iter().any(|l| l == line));
         }
         // an item defined elsewhere, a module, an exported macro: the list can't be made
-        for added in ["pub use crate::spaces::Loaded as UnlistedInternal;", "pub mod unlisted {}", "#[macro_export] macro_rules! unlisted { () => {}; }"] {
+        for added in ["pub use crate::spaces::Loaded as UnlistedInternal;", "pub mod unlisted {}", "#[macro_export] macro_rules! unlisted { () => {}; }", "sneak!();", "macro_rules! sneak { () => { pub fn sneaked() {} }; }", "#[cfg_attr(all(), derive(Default))]\npub struct Unlisted;"] {
             let text = format!("{}\n{}\n", src, added);
             assert!(std::panic::catch_unwind(|| api_lines_of(&text)).is_err(), "{} was not refused", added);
         }
@@ -1616,6 +1630,53 @@ mod api_tests {
             let now = api_lines_of(&src.replacen(from, to, 1));
             assert!(!api_lost(&base, &now).is_empty(), "{:?} -> {:?}: nothing lost", from, to);
         }
+    }
+
+    /// A `cfg_attr` on a field of `src/api.rs` stops the list being made (it could rename what an
+    /// answer serializes to), and no module of the crate exports a macro (`#[macro_export]` puts it
+    /// at the crate's root, outside the list).
+    #[test]
+    fn no_cfg_attr_in_the_api_and_no_exported_macro_anywhere() {
+        let src = include_str!("api.rs");
+        let from = "pub struct Check {\n    /// The action checked.\n    pub action: String,";
+        assert!(src.contains(from), "src/api.rs no longer says {:?}: update this test", from);
+        let renamed = src.replacen(from, "pub struct Check {\n    /// The action checked.\n    #[cfg_attr(all(), serde(rename = \"ACTION\"))]\n    pub action: String,", 1);
+        assert!(std::panic::catch_unwind(|| api_lines_of(&renamed)).is_err(), "a cfg_attr serde rename was not refused");
+        struct Exported(Vec<String>);
+        impl<'a> syn::visit::Visit<'a> for Exported {
+            fn visit_item_macro(&mut self, m: &'a syn::ItemMacro) {
+                if m.attrs.iter().any(|a| a.path().is_ident("macro_export")) {
+                    self.0.push(m.ident.as_ref().map(|i| i.to_string()).unwrap_or_default());
+                }
+                syn::visit::visit_item_macro(self, m);
+            }
+        }
+        let mut todo = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut files = Vec::new();
+        while let Some(dir) = todo.pop() {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else if path.extension().is_some_and(|x| x == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        let mut seen = 0;
+        for path in files {
+            {
+                let file = syn::parse_file(&std::fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| panic!("{}: {}", path.display(), e));
+                let mut found = Exported(Vec::new());
+                syn::visit::Visit::visit_file(&mut found, &file);
+                assert!(found.0.is_empty(), "{}: #[macro_export] on {:?} puts a macro at the crate's root, outside stability/api.txt", path.display(), found.0);
+                seen += 1;
+            }
+        }
+        assert!(seen > 40, "only {} files read in src/", seen);
+        let mut found = Exported(Vec::new());
+        syn::visit::Visit::visit_file(&mut found, &syn::parse_file("mod m { #[macro_export] macro_rules! x { () => {}; } }").unwrap());
+        assert_eq!(found.0, ["x"], "a nested exported macro is found");
     }
 
     /// `Space` and `Error` cross threads: load once, share, and carry an error into `anyhow`.
