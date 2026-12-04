@@ -1,5 +1,56 @@
-//! lorefile: a lightweight, file-based, agent-first ontology graph.
-//! YAML folder in → compiled graph → CLI, MCP server, web UI out.
+//! Lorefile: a team's business knowledge in plain YAML files, for AI agents. The files say what
+//! the business's words mean, where its rows live and which guardrails an action must pass;
+//! Lorefile checks them and answers agents through MCP, a command line and a web page.
+//!
+//! This crate is the library: the same answers, as a function call. The program is
+//! `cargo install lorefile` (or `npx lorefile`).
+//!
+//! ```toml
+//! [dependencies]
+//! lorefile = { version = "0.4", default-features = false }
+//! ```
+//!
+//! ```
+//! use lorefile::{Inputs, Space, Verdict};
+//!
+//! let space = Space::load(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce"))?;
+//! let check = space.check("refund_order", &Inputs::new().set("order", "ORD-1007").set("rma", "RMA-2001").set("payment_method", "PM-07").set("customer", "CUS-0107"))?;
+//! println!("{:?}: {}", check.verdict, check.summary);
+//! if check.verdict == Verdict::Pass {
+//!     // your own code refunds the order: Lorefile never does
+//! }
+//! # Ok::<(), lorefile::Error>(())
+//! ```
+//!
+//! # What the library never does
+//!
+//! It never accepts a proposal (a person does, on the page), never writes a space's YAML files
+//! ([`Space::propose`] writes one proposal under `.lorefile/`), never runs an action and never
+//! reads a credential. For the same space and input, [`Space::check`] gives the verdict
+//! `lorefile check` gives and [`Space::summary`] the text MCP `summary` gives.
+//!
+//! # Private definitions
+//!
+//! A space can keep definitions private (format 5). Every answer leaves them out, as MCP does for
+//! a caller who doesn't pass `include_private`, unless you ask with [`Space::include_private`]. A
+//! check still runs every guardrail, private ones too.
+//!
+//! # Features
+//!
+//! | Feature | Default | What it adds |
+//! |---|---|---|
+//! | `cli` | yes | the program: command line, MCP server, web page, sign-in. Leave it off for the library alone |
+//! | `duckdb` | yes | a check reads parquet and duckdb rows in the space (DuckDB compiles from source, minutes) |
+//! | `rdf`, `xlsx` | yes | commands of the program (export, import); they turn `cli` on and add nothing to the library |
+//!
+//! What may change, and what may not, is in
+//! [STABILITY.md](https://github.com/lorefile/lorefile/blob/main/STABILITY.md) (rule 11);
+//! `stability/api.txt` lists every public item.
+
+#![warn(missing_docs)]
+
+mod api;
+pub use api::*;
 
 mod areas;
 mod branch;

@@ -49,6 +49,11 @@ const FILE_RECIPE_READ: &str = "When the user gives you a file (a CSV, a spreads
 /// in with OAuth is named instead: `agent via MCP (connection "ChatGPT", approved 27 Nov)`.
 pub const VIA: &str = "agent via MCP";
 
+/// The author of a proposal the Rust library queues (`lorefile::Space::propose`): `agent via library`,
+/// or `agent via library (shop-assistant)` with the name the program gave. The words are the
+/// library's, never the caller's, so a proposal it queues is always an agent's.
+pub const LIBRARY_VIA: &str = "agent via library";
+
 /// The tools that change an ontology: left out for a connection that may only read, and refused on shipped examples.
 const PROPOSE_TOOLS: [&str; 5] = ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle"];
 
@@ -419,6 +424,8 @@ pub struct Server<'a> {
     pub left_out: Vec<String>,
     /// Set while a caller who sees private definitions is answered: `list` tags each one.
     tagging: Cell<bool>,
+    /// An answer kept whole, never cut to `CEILING` (the Rust library's answers; `with_whole`).
+    whole: bool,
 }
 
 /// What a space keeps private, for answering a caller who may not see it (format 5 spec, B5):
@@ -463,7 +470,7 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false) }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false }
     }
 
     /// Answer a caller who does not ask with `include_private` from the space as such a caller
@@ -490,7 +497,14 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false) }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole }
+    }
+
+    /// Keep every answer whole: the Rust library's answers are never cut to MCP's size ceiling
+    /// (a summary still fits its own budget, as MCP's does).
+    pub fn with_whole(mut self, whole: bool) -> Self {
+        self.whole = whole;
+        self
     }
 
     pub fn with_asked(mut self, asked: Option<String>) -> Self {
@@ -1307,6 +1321,9 @@ impl<'a> Server<'a> {
             if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
                 c.push(json!({ "type": "text", "text": PRIVATE_HELD }));
             }
+        }
+        if self.whole {
+            return out;
         }
         self.fit(name, args, out)
     }
