@@ -1,17 +1,21 @@
-//! The library (`lorefile::Space`, specs/2026-12-03-library-crate.md, section 9): the first test
-//! that links the crate instead of running the binary. Each function answers what the program
-//! answers for the same space (the binary is run beside it and compared), private definitions stay
-//! private unless asked for, `plan` writes nothing, and a proposal the library queues reaches a
-//! person on the page and only a person accepts it. The pinned verdicts run through the library in
-//! tests/library_pins.rs (its own process: they set the clock).
+//! The library (`lorefile::Space`, specs/2026-12-03-library-crate.md, section 9) beside the
+//! program: each function answers what the program answers for the same space (the binary is run
+//! beside it and compared), `plan` writes nothing, and a proposal the library queues reaches a
+//! person on the page and only a person accepts it. What needs no program (private definitions
+//! held back, `plan`'s secrets, what `propose` refuses) is in tests/library_alone.rs, which CI also
+//! runs with the library alone; the pinned verdicts are in tests/library_pins.rs (its own process:
+//! they set the clock).
 // it runs the `lorefile` program, which the `cli` feature builds
 #![cfg(feature = "cli")]
 
 #[path = "support/agent.rs"]
 mod agent;
+#[path = "support/library_common.rs"]
+mod common;
 
 use agent::Agent;
-use lorefile::{Change, Error, Inputs, Level, Note, Space, SummaryAsk, Verdict};
+use common::*;
+use lorefile::{Change, Error, Inputs, Note, Space, SummaryAsk, Verdict};
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -19,17 +23,10 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const TOKEN: &str = "library-test-token-0123456789abcdef";
 const AGENT: &str = "library-test-agent-token-0123456789abcdef";
-/// The private fixture's names (tests/private.rs): none may reach an answer without include_private.
-const PRIVATE_NAMES: [&str; 8] = ["Patron", "hourly_secret", "patrons must be vetted", "rate stays under the cap", "bill_quietly", "margin_secret", "secret_quote", "for_payer"];
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn bin() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_lorefile"));
@@ -55,82 +52,6 @@ fn folders() -> Vec<PathBuf> {
 fn cli_json(dir: &Path, args: &[&str]) -> Json {
     let o = bin().arg("--json").args(args).args(["--no-examples", "--dir"]).arg(dir).output().unwrap();
     serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{:?}: {}{}", args, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
-}
-
-/// A scratch folder, removed when dropped.
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new(tag: &str) -> Scratch {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let d = std::env::temp_dir().join(format!("lorefile-library-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        Scratch(d)
-    }
-    /// A copy of a folder of the repository at `<scratch>/<name>`.
-    fn copy(tag: &str, from: &str, name: &str) -> (Scratch, PathBuf) {
-        let s = Scratch::new(tag);
-        let dir = s.0.join(name);
-        copy_dir(&root().join(from), &dir);
-        (s, dir)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn copy_dir(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).unwrap();
-    for e in fs::read_dir(src).unwrap() {
-        let e = e.unwrap();
-        let name = e.file_name().to_string_lossy().to_string();
-        if name == ".lorefile" || name == ".git" {
-            continue;
-        }
-        if e.file_type().unwrap().is_dir() {
-            copy_dir(&e.path(), &dst.join(&name));
-        } else {
-            fs::copy(e.path(), dst.join(&name)).unwrap();
-        }
-    }
-}
-
-/// Every file under a folder with its bytes.
-fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    let mut todo = vec![dir.to_path_buf()];
-    while let Some(d) = todo.pop() {
-        for e in fs::read_dir(&d).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                todo.push(p);
-            } else {
-                out.insert(p.strip_prefix(dir).unwrap().to_path_buf(), fs::read(&p).unwrap());
-            }
-        }
-    }
-    out
-}
-
-/// A summary without its "History: …" line and the blank lines it stood between, and without
-/// trailing space: what MCP answers on a server that keeps no history, as the library does.
-fn without_history(text: &str) -> String {
-    let mut out = text.lines().filter(|l| !l.starts_with("History: ")).collect::<Vec<_>>().join("\n").trim_end().to_string();
-    while out.contains("\n\n\n") {
-        out = out.replace("\n\n\n", "\n\n");
-    }
-    out
-}
-
-fn leaks(text: &str) -> Vec<&'static str> {
-    PRIVATE_NAMES.iter().copied().filter(|n| text.contains(n)).collect()
-}
-
-/// The ecommerce example's card row, as an agent fetches it from the payments warehouse.
-fn card() -> Json {
-    json!({ "payment_method_id": "PM-88213", "customer_id": "CUS-0107", "kind": "card", "brand": "visa", "last4": "4242", "expires": "2028-09", "status": "active" })
 }
 
 // ---------------- load and validate ----------------
@@ -254,27 +175,6 @@ fn check_gives_the_verdict_and_lines_lorefile_check_gives() {
 }
 
 #[test]
-fn a_note_names_a_rule_only_for_the_row_it_reads() {
-    // RT-005 reads `customer.customer_id` and `order.customer_id`, never the card's: a card row without
-    // `customer_id` (the README's) gets no note, and the rows RT-005 does read still do
-    let space = Space::load(root().join("examples/ecommerce")).unwrap();
-    let card = json!({ "payment_method_id": "PM-88213", "status": "active" });
-    let check = space.check("refund_order", &Inputs::new().set("order", "ORD-1007").set("rma", "RET-501").set("payment_method", card.clone()).set("customer", "CUS-0107")).unwrap();
-    assert_eq!(check.verdict, Verdict::Pass);
-    assert!(check.notes.is_empty(), "{:?}", check.notes);
-    // `Approval::entry` counts from 1, as `lorefile check` says it: "approval: nobody (entry 4 of 4: otherwise)"
-    let a = check.approval.as_ref().expect("refund_order has approvals");
-    assert_eq!((a.entry, a.of, a.by.is_empty()), (Some(4), 4, true), "{:?}", a);
-    let neither = space.check("refund_order", &Inputs::new().set("order", json!({ "order_id": "ORD-1007", "status": "delivered", "payment_status": "paid", "total_usd": 189.0, "is_first_order": false, "payment_method_id": "PM-88213" })).set("rma", "RET-501").set("payment_method", card).set("customer", json!({ "fraud_flag": false }))).unwrap();
-    assert_eq!(neither.verdict, Verdict::Fail, "two rows that both leave out customer_id don't match");
-    assert_eq!(neither.results.iter().filter(|r| !r.passed).map(|r| r.id.as_str()).collect::<Vec<_>>(), ["RT-005"]);
-    for input in ["order", "customer"] {
-        assert!(neither.notes.iter().any(|n| n == &format!("`customer_id` is not in the row passed as `{}`; read as null (RT-005 reads it)", input)), "{}: {:?}", input, neither.notes);
-    }
-    assert!(!neither.notes.iter().any(|n| n.contains("payment_method")), "{:?}", neither.notes);
-}
-
-#[test]
 fn validate_gives_every_field_lorefile_validate_gives_and_a_pair_names_nothing_private() {
     let s = Scratch::new("pair");
     let fields = "properties:\n  id: { type: string, key: true, description: The id. }\n  name: { type: string, description: The name. }\n  email: { type: string, description: The email. }\n  city: { type: string, description: The city. }\n  joined_on: { type: date, description: When they joined. }\n";
@@ -322,10 +222,6 @@ fn where_is_answers_as_lorefile_where() {
 }
 
 // ---------------- plan and propose ----------------
-
-fn shopper() -> Change {
-    Change::ops([json!({ "op": "add_term", "term": "shopper", "means": "Customer", "description": "What the storefront team calls a customer." })])
-}
 
 #[test]
 fn plan_writes_nothing_and_plans_what_propose_patch_queues() {
@@ -456,31 +352,10 @@ fn a_proposal_the_library_queues_reaches_a_person_and_only_a_person_accepts_it()
     assert!(fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("shopper"));
 }
 
+/// What `propose` refuses, and that the author is always an agent, is in tests/library_alone.rs:
+/// here, the refusal of a format 4 space in the words MCP says.
 #[test]
-fn propose_refuses_what_it_cannot_queue_and_the_author_is_always_an_agent() {
-    let (_s, dir) = Scratch::copy("refuse", "examples/ecommerce", "shop");
-    let space = Space::load(&dir).unwrap();
-    // a change that would leave an error is not queued
-    let broken = Change::ops([json!({ "op": "add_relationship", "type": "Order", "name": "shipped_from", "to": "Nowhere", "cardinality": "many-to-one", "description": "Where it left." })]);
-    match space.propose(&broken, &Note::new("r")) {
-        Err(Error::Invalid { diagnostics }) => {
-            assert!(diagnostics.iter().any(|d| d.level == Level::Error), "{:?}", diagnostics);
-            let e = Error::Invalid { diagnostics: diagnostics.clone() };
-            assert!(e.code().is_some_and(|c| c.starts_with('E')), "{:?}", e.code());
-        }
-        Err(Error::Refused { message }) => assert!(message.contains("Nowhere"), "{}", message),
-        other => panic!("{:?}", other.map(|q| q.id)),
-    }
-    assert!(!dir.join(".lorefile/proposals").exists() || fs::read_dir(dir.join(".lorefile/proposals")).unwrap().count() == 0, "nothing was queued");
-    // a name outside the rule is refused; one that reads like a person stays an agent's
-    assert!(matches!(space.propose(&shopper(), &Note::new("r").from_agent("Sam\"; via page")), Err(Error::Refused { .. })));
-    let q = space.propose(&shopper(), &Note::new("r").from_agent("person via page")).unwrap();
-    let p: Json = serde_json::from_str(&fs::read_to_string(&q.path).unwrap()).unwrap();
-    assert!(p["via"].as_str().unwrap().starts_with("agent via library ("), "{}", p["via"]);
-    let q = space.propose(&shopper(), &Note::new("r")).unwrap();
-    let p: Json = serde_json::from_str(&fs::read_to_string(&q.path).unwrap()).unwrap();
-    assert_eq!(p["via"], "agent via library");
-    // a format 4 space is read, never saved to: W157's sentence, as MCP says it
+fn a_format_4_space_is_refused_in_mcps_words() {
     let (_t, old) = Scratch::copy("older", "tests/fixtures/format4-everything", "old");
     let before = snapshot(&old);
     let old_space = Space::load(&old).unwrap();
@@ -502,164 +377,23 @@ fn propose_refuses_what_it_cannot_queue_and_the_author_is_always_an_agent() {
 
 // ---------------- private definitions ----------------
 
+/// That no private definition reaches an answer unless asked for is in tests/library_alone.rs:
+/// here, that the library's answers on the private fixture are MCP's, word for word.
 #[test]
-fn private_definitions_reach_no_answer_unless_asked_for() {
+fn private_answers_are_mcps_word_for_word() {
     let (_s, dir) = Scratch::copy("private", "tests/fixtures/private", "consultant");
     let space = Space::load(&dir).unwrap();
     let owner = space.include_private();
     let mut a = Agent::start(&dir);
-
     // summary: MCP's, with its footer; with include_private, MCP's with its "Private here" line
     let summary = space.summary(&SummaryAsk::new()).unwrap();
-    assert!(leaks(&summary).is_empty(), "{:?}\n{}", leaks(&summary), summary);
-    assert!(summary.contains("Not shown: "), "{}", summary);
     assert_eq!(without_history(&summary), without_history(&a.summary(json!({}))));
     let full = owner.summary(&SummaryAsk::new()).unwrap();
-    assert!(full.contains("Patron") && full.contains("Private here"), "{}", full);
     assert_eq!(without_history(&full), without_history(&a.summary(json!({ "include_private": true }))));
-
-    // check: the same verdict and lines either way; a private guardrail's line holds back its words
-    let inputs = Inputs::new().set("engagement", "E-1").set("payer", "P-1");
-    let held = space.check("log_hours", &inputs).unwrap();
-    let shown = owner.check("log_hours", &inputs).unwrap();
-    assert_eq!(held.verdict, Verdict::Fail);
-    assert_eq!(held.verdict, shown.verdict, "private never changes a verdict");
-    let ids = |c: &lorefile::Check| c.results.iter().map(|r| (r.id.clone(), r.passed)).collect::<Vec<_>>();
-    assert_eq!(ids(&held), ids(&shown));
-    let line = held.results.iter().find(|r| r.id == "EN-009").unwrap();
-    assert!(line.private && line.name.is_empty() && line.rule.is_empty(), "{:?}", line);
-    assert!(shown.results.iter().find(|r| r.id == "EN-009").is_some_and(|r| !r.private && r.name == "rate stays under the cap"));
+    // check: the summary MCP gives a caller who didn't ask
+    let held = space.check("log_hours", &Inputs::new().set("engagement", "E-1").set("payer", "P-1")).unwrap();
     let mcp_held: Json = serde_json::from_str(&a.tool("validate", json!({ "action": "log_hours", "inputs": { "engagement": "E-1", "payer": "P-1" } }))).unwrap();
     assert_eq!(serde_json::to_value(&held).unwrap()["summary"], mcp_held["summary"]);
-
-    // a private action, a private entity: refused in MCP's words; answered when asked
-    let not_shown = |n: &str| format!("{} is private here. Ask with include_private: true on a local connection.", n);
-    match space.check("bill_quietly", &Inputs::new().set("engagement", "E-1")) {
-        Err(Error::Refused { message }) => assert_eq!(message, not_shown("bill_quietly")),
-        other => panic!("{:?}", other.map(|c| c.verdict)),
-    }
-    assert!(owner.check("bill_quietly", &Inputs::new().set("engagement", "E-1")).is_ok());
-    match space.where_is("Patron") {
-        Err(Error::Refused { message }) => assert_eq!(message, not_shown("Patron")),
-        other => panic!("{:?}", other.map(|w| w.entity)),
-    }
-    assert_eq!(owner.where_is("Patron").unwrap().entity, "Patron");
-
-    // a change that touches a private definition is refused before anything is planned or queued
-    let before = snapshot(&dir);
-    let touch = Change::ops([json!({ "op": "add_term", "term": "sponsor", "means": "Patron", "description": "Who pays." })]);
-    assert!(matches!(space.plan(&touch), Err(Error::Refused { .. })));
-    assert!(matches!(space.propose(&touch, &Note::new("r")), Err(Error::Refused { .. })));
-    assert_eq!(snapshot(&dir), before, "nothing written");
-    assert!(owner.plan(&touch).is_ok_and(|p| p.ok));
-
-    // and no answer to a caller who didn't ask names a private definition
-    let fine = Change::ops([json!({ "op": "add_term", "term": "assignment", "means": "Engagement", "description": "What the consultant calls a piece of work." })]);
-    let answers = [
-        serde_json::to_string(&held).unwrap(),
-        serde_json::to_string(&space.where_is("Engagement").unwrap()).unwrap(),
-        serde_json::to_string(&space.validate()).unwrap(),
-        serde_json::to_string(&space.plan(&fine).unwrap()).unwrap(),
-        space.summary(&SummaryAsk::new().task("log hours").max_words(200)).unwrap(),
-    ];
-    for text in &answers {
-        assert!(leaks(text).is_empty(), "{:?} in {}", leaks(text), text);
-    }
-    // a planned file that holds a private definition shows no text
-    let engagement = Change::ops([json!({ "op": "set_type_description", "type": "Engagement", "text": "One piece of paid work, by the hour." })]);
-    let p = space.plan(&engagement).unwrap();
-    assert!(p.files.iter().all(|f| f.held_back && f.before.is_empty() && f.after.is_empty()), "{:?}", p.files);
-    assert!(owner.plan(&engagement).unwrap().files.iter().all(|f| !f.held_back && f.after.contains("hourly_secret")));
-}
-
-/// The private fixture with a private area, a private source and a source that writes its password,
-/// a token and an address with a password in it (all made up): what `plan` must hold back.
-fn private_with_sources(tag: &str) -> (Scratch, PathBuf) {
-    let (s, dir) = Scratch::copy(tag, "tests/fixtures/private", "consultant");
-    let manifest = fs::read_to_string(dir.join("ontology.yaml")).unwrap();
-    fs::write(dir.join("ontology.yaml"), format!("{}  - name: Hideout\n    description: Where the quiet work goes.\n    private: true\n", manifest)).unwrap();
-    fs::create_dir_all(dir.join("sources")).unwrap();
-    fs::write(dir.join("sources/books.yaml"), "connection: books\nkind: csv\npath: data\ndescription: The books, as files.\n").unwrap();
-    fs::write(dir.join("sources/vault.yaml"), "connection: vault\nkind: postgres\ndescription: Where the quiet numbers are.\nprivate: true\n").unwrap();
-    fs::write(dir.join("sources/wh.yaml"), "connection: wh\nkind: postgres\ndescription: The warehouse.\nhost: db.example.invalid\npassword: MADEUP-PW-4417\ntoken: MADEUP-TOKEN-5528\nurl: postgres://user:MADEUP-URLPW-6639@db.example.invalid/x\n").unwrap();
-    (s, dir)
-}
-
-#[test]
-fn plan_holds_back_what_every_other_answer_holds_back() {
-    let (_s, dir) = private_with_sources("plan-private");
-    let space = Space::load(&dir).unwrap();
-    let owner = space.include_private();
-    let private_here = ["Patron", "Hideout", "vault"];
-    let named = |text: &str| private_here.iter().copied().filter(|n| text.contains(n)).collect::<Vec<_>>();
-
-    // a file that only names a private definition (ontology.yaml's comment, log_hours's input type)
-    // shows no text; asked with include_private, it does
-    for op in [json!({ "op": "add_area", "name": "Admin", "description": "Paperwork." }), json!({ "op": "set_callers", "action": "log_hours", "may_be_called_by": ["support-agent"] })] {
-        let change = Change::ops([op.clone()]);
-        let p = space.plan(&change).unwrap();
-        let text = serde_json::to_string(&p).unwrap();
-        assert!(named(&text).is_empty() && leaks(&text).is_empty(), "{} -> {:?} {:?} in {}", op, named(&text), leaks(&text), text);
-        assert!(p.files.iter().all(|f| f.held_back && f.before.is_empty() && f.after.is_empty()), "{} -> {:?}", op, p.files);
-        let shown = owner.plan(&change).unwrap();
-        assert!(shown.files.iter().all(|f| !f.held_back && f.before.contains("Patron")), "{} -> {:?}", op, shown.files);
-    }
-
-    // a source file's secrets never show, to either caller, and its W130 still says so
-    let info = Change::ops([json!({ "op": "set_source_info", "connection": "wh", "owner": "Sam" })]);
-    for (who, s) in [("agent", &space), ("owner", &owner)] {
-        let p = s.plan(&info).unwrap();
-        let text = serde_json::to_string(&p).unwrap();
-        for secret in ["MADEUP-PW-4417", "MADEUP-TOKEN-5528", "MADEUP-URLPW-6639"] {
-            assert!(!text.contains(secret), "{} sees {} in {}", who, secret, text);
-        }
-        let f = &p.files[0];
-        assert!(!f.held_back && f.after.contains("owner: Sam") && f.after.contains("password: (not shown)") && f.before.contains("token: (not shown)"), "{}: {:?}", who, f);
-        assert!(f.after.contains("url: (not shown)") && f.after.contains("host: db.example.invalid"), "{}: {}", who, f.after);
-        assert!(p.diagnostics.iter().any(|d| d.code == "W130"), "{}: {:?}", who, p.diagnostics);
-    }
-
-    // a refusal names nothing private: `plan` says what `propose` says
-    for op in [json!({ "op": "order_areas", "order": ["Work"] }), json!({ "op": "delete_area", "area": "Work" }), json!({ "op": "set_source_info", "connection": "nosuch", "owner": "Sam" })] {
-        let change = Change::ops([op.clone()]);
-        let planned = match space.plan(&change) {
-            Err(Error::Refused { message }) => message,
-            other => panic!("{} -> {:?}", op, other.map(|p| p.summary)),
-        };
-        assert!(named(&planned).is_empty(), "{} -> {}", op, planned);
-        assert!(planned.contains("(private)"), "{} -> {}", op, planned);
-        let proposed = match space.propose(&change, &Note::new("r")) {
-            Err(Error::Refused { message }) => message,
-            other => panic!("{} -> {:?}", op, other.map(|q| q.summary)),
-        };
-        assert_eq!(planned.trim_end_matches(" (nothing was written)"), proposed.trim_end_matches(" (nothing was written)"), "{}", op);
-        // asked with include_private, the names are there
-        match owner.plan(&change) {
-            Err(Error::Refused { message }) => assert!(!named(&message).is_empty(), "{} -> {}", op, message),
-            other => panic!("{} -> {:?}", op, other.map(|p| p.summary)),
-        }
-    }
-    assert!(!dir.join(".lorefile/proposals").exists() || fs::read_dir(dir.join(".lorefile/proposals")).unwrap().next().is_none(), "a refused proposal was queued");
-}
-
-#[test]
-fn validate_holds_back_a_private_files_words_and_says_no_change() {
-    let (_s, dir) = Scratch::copy("validate-private", "tests/fixtures/private", "consultant");
-    // a private file that doesn't parse: its words are a private file's words
-    fs::write(dir.join("private/glossary.yaml"), "terms:\n  - term: school run\n    means: Preference\n    bogus_cassowary_key: 1\n").unwrap();
-    // and a private guardrail with a warning (no rationale on a blocking rule is W102)
-    let space = Space::load(&dir).unwrap();
-    let report = space.validate();
-    let text = serde_json::to_string(&report).unwrap();
-    assert!(!text.contains("cassowary") && !text.contains("private/glossary") && leaks(&text).is_empty(), "{}", text);
-    assert!(!text.contains("with this change"), "{}", text);
-    let e001 = report.diagnostics().iter().find(|d| d.code == "E001").expect("the parse error keeps its code");
-    assert_eq!(e001.message, "A private definition has an error; ask the owner.");
-    assert_eq!(e001.level, Level::Error);
-    assert!(!report.ok(), "a held-back error still counts");
-    // asked with include_private, the words are there
-    let shown = serde_json::to_string(&space.include_private().validate()).unwrap();
-    assert!(shown.contains("bogus_cassowary_key") && shown.contains("private/glossary.yaml"), "{}", shown);
 }
 
 // ---------------- the demo ----------------
