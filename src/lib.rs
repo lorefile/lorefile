@@ -49,9 +49,12 @@
 //! It never accepts a proposal (a person does, on the page), never writes a space's YAML files
 //! ([`Space::propose`] writes one proposal under `.lorefile/`), never runs an action and never
 //! reads a credential. It reads rows inside the space's folder only, and starts no process but
-//! two read-only `git` commands, as `lorefile validate` does: when a private definition sits in a
-//! file Share pushes, loading, planning and proposing ask git for the space's repository and its
-//! remote (`git rev-parse --show-toplevel`, `git remote get-url origin`) to say W161. For the same
+//! three read-only `git` commands, as `lorefile validate` does to say W161: when a private
+//! definition sits in a file Share pushes or the space has a `private/` folder, loading, planning
+//! and proposing ask git for the space's repository and its remote (`git rev-parse
+//! --show-toplevel`, `git remote get-url origin`); and for a space with a `private/` folder and a
+//! remote, which files in that folder git tracks or would add (`git ls-files --cached --others
+//! --exclude-standard -t -z -- private`). For the same
 //! space and input, built with the same features, [`Space::check`] gives the verdict
 //! `lorefile check` gives and [`Space::summary`] the text MCP `summary` gives. Without the
 //! `duckdb` feature, rows in parquet and duckdb files are not read, and a check that needs them

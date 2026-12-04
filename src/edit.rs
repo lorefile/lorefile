@@ -3347,6 +3347,55 @@ pub fn has_remote(root: &Path) -> bool {
     }
 }
 
+/// What git carries of a space's `private/` folder (#34): what W161 names when the space's
+/// history has a remote.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Carried {
+    /// Files git tracks: a push carries them.
+    pub tracked: Vec<String>,
+    /// Files git neither tracks nor ignores: the next commit takes them.
+    pub untracked: Vec<String>,
+}
+
+/// The files under the space's `private/` folder that git tracks or would add, asked in one
+/// read-only call in the space's folder, so each path reads `private/…`. Empty, with no process
+/// started, when the space has no `private` folder; empty too when git is not there, does not
+/// answer, or the folder is in no repository: it never fails a validate. It does not ask about the
+/// remote: the caller does (`has_remote`).
+pub fn private_carried(root: &Path) -> Carried {
+    if !root.join(crate::private::FOLDER.trim_end_matches('/')).is_dir() {
+        return Carried::default();
+    }
+    match ask_raw(root, &["ls-files", "--cached", "--others", "--exclude-standard", "-t", "-z", "--", "private"]) {
+        Ok(out) => parse_carried(&out),
+        Err(_) => Carried::default(),
+    }
+}
+
+/// `git ls-files -t -z`'s answer: records split at NUL, each `<tag> <path>`. Tag `?` is a file git
+/// would add; any other (`H`, `S`, `M`…) one it tracks. Paths with `/` on every system, sorted,
+/// each once.
+pub(crate) fn parse_carried(out: &str) -> Carried {
+    let mut c = Carried::default();
+    for rec in out.split('\0').filter(|r| !r.is_empty()) {
+        let Some((tag, path)) = rec.split_once(' ') else { continue };
+        let path = path.replace('\\', "/");
+        if path.is_empty() {
+            continue;
+        }
+        if tag == "?" {
+            c.untracked.push(path);
+        } else {
+            c.tracked.push(path);
+        }
+    }
+    for list in [&mut c.tracked, &mut c.untracked] {
+        list.sort();
+        list.dedup();
+    }
+    c
+}
+
 /// Push the current branch to `origin`, setting the upstream the first time.
 pub fn git_push(root: &Path) -> Result<String, String> {
     let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| "not inside a git repository".to_string())?;
@@ -4427,6 +4476,62 @@ mod tests {
         let before = validate::validate(&ont);
         let out = apply(&dir, cfg, &before, "types/aaa_new.yaml", Change::Write("entity: AaaNew\ndescription: New.\nproperties: { id: { type: string, key: true, description: id } }\n".into()), &Note { via: PAGE, loaded: Some(&ont), ..Default::default() }, None);
         assert!(out.written && out.state.is_none(), "{:?}", out);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- what git carries of private/ (#34) ---
+
+    #[test]
+    fn parse_carried_reads_tags_and_paths() {
+        let c = parse_carried("H private/a.yaml\0? private/b c.yaml\0");
+        assert_eq!(c, Carried { tracked: vec!["private/a.yaml".into()], untracked: vec!["private/b c.yaml".into()] });
+        assert_eq!(parse_carried(""), Carried::default());
+        // every index tag but `?` is tracked; a path comes back whole, sorted and once
+        let c = parse_carried("S private/z.yaml\0M private/é ü.yaml\0H private/z.yaml\0? private\\win.yaml\0");
+        assert_eq!(c.tracked, vec!["private/z.yaml".to_string(), "private/é ü.yaml".to_string()]);
+        assert_eq!(c.untracked, vec!["private/win.yaml".to_string()]);
+    }
+
+    #[test]
+    fn private_carried_is_empty_when_git_is_missing() {
+        let dir = starter("carried-nogit");
+        std::fs::create_dir_all(dir.join("private")).unwrap();
+        std::fs::write(dir.join("private/glossary.yaml"), "terms: []\n").unwrap();
+        FAKE_GIT.with(|g| *g.borrow_mut() = Some(dir.join("no-such-dir/git").to_string_lossy().to_string()));
+        let c = private_carried(&dir);
+        FAKE_GIT.with(|g| *g.borrow_mut() = None);
+        assert_eq!(c, Carried::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn private_carried_starts_no_process_without_the_folder() {
+        let dir = starter("carried-nofolder");
+        assert!(!dir.join("private").exists());
+        // a git that leaves a mark when it runs: without the folder it never does
+        let mark = dir.join("git-ran");
+        let fake = dir.join("fake-git");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&fake, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).unwrap();
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        FAKE_GIT.with(|g| *g.borrow_mut() = Some(fake.to_string_lossy().to_string()));
+        let c = private_carried(&dir);
+        #[cfg(unix)]
+        {
+            // the fake git works: asked with the folder there, it runs and leaves its mark
+            std::fs::create_dir_all(dir.join("private")).unwrap();
+            let _ = private_carried(&dir);
+            assert!(mark.exists(), "the fake git was not run with the folder there");
+            std::fs::remove_file(&mark).unwrap();
+            std::fs::remove_dir_all(dir.join("private")).unwrap();
+            let _ = private_carried(&dir);
+        }
+        FAKE_GIT.with(|g| *g.borrow_mut() = None);
+        assert_eq!(c, Carried::default());
+        assert!(!mark.exists(), "git was started for a space with no private folder");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

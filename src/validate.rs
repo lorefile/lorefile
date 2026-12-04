@@ -200,17 +200,25 @@ fn closed_words(ont: &Ontology, r: &mut Report) {
 
 /// E041, W161 and W162 (format 5 spec, B2 and B3). The second compile without `private/` runs
 /// only for a space with files there, and asks git for a remote only when a `private: true`
-/// definition sits in a file Share pushes.
+/// definition sits in a file Share pushes or the space has a `private/` folder; with a remote and
+/// that folder, git is asked once more which files in it it tracks or doesn't ignore (#34).
 fn private_checks(ont: &Ontology, r: &mut Report) {
     if let Ok(d) = crate::private::needs_from_private(ont, &ont.applied, &r.diags) {
         r.diags.extend(d);
     }
     let set = crate::private::PrivateSet::of(ont);
+    let has_folder = ont.root.join(crate::private::FOLDER.trim_end_matches('/')).is_dir();
+    let keyed = set.iter().any(|(_, e)| e.why == crate::private::Why::Key && crate::private::pushed(&e.file));
+    // asked once, for both W161s
+    let remote = (has_folder || keyed) && crate::edit::has_remote(&ont.root);
+    if has_folder && remote {
+        r.diags.extend(crate::private::carried_private(&crate::edit::private_carried(&ont.root)));
+    }
     if set.is_empty() {
         return;
     }
-    if set.iter().any(|(_, e)| e.why == crate::private::Why::Key && crate::private::pushed(&e.file)) {
-        r.diags.extend(crate::private::pushed_private(&set, crate::edit::has_remote(&ont.root)));
+    if keyed {
+        r.diags.extend(crate::private::pushed_private(&set, remote));
     }
     r.diags.extend(crate::private::leaning_on_private(ont, &set));
 }

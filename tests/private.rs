@@ -526,6 +526,255 @@ fn a_new_history_ignores_private_and_a_push_carries_none_of_its_files() {
     // with a remote, W161 names each `private: true` definition a push carries
     let w161 = cli_json(&dir, &["validate"])["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "W161").count();
     assert!(w161 >= 1);
+    // and none about private/ itself: a history Lorefile started ignores it (#34)
+    assert!(private_w161(&dir).is_empty(), "{:?}", private_w161(&dir));
+}
+
+// ---------------- W161 asks git about private/ (#34) ----------------
+
+/// Sam's space: an engagement shared, a client and a word kept in `private/`. Nothing in it says
+/// `private: true`, so the only W161 it can get is about the folder.
+fn sam_space(dir: &Path, format: u32) {
+    let files: [(&str, String); 4] = [
+        ("ontology.yaml", format!("name: sam\nversion: 0.1.0\nformat: {}\ndescription: A consultant's space.\n", format)),
+        ("types/engagement.yaml", "entity: Engagement\ndescription: A piece of paid work.\nproperties:\n  engagement_id: { type: string, key: true, description: The engagement. }\n".to_string()),
+        ("private/types/client.yaml", "entity: Client\ndescription: Who pays.\nproperties:\n  client_id: { type: string, key: true, description: The client. }\n".to_string()),
+        ("private/glossary.yaml", "terms:\n  - { term: school run, means: Engagement, description: The afternoon pick-up. }\n".to_string()),
+    ];
+    for (rel, text) in files {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+}
+
+/// A repository made by hand at `top` (no `.gitignore`), with a bare repository as `origin`
+/// when `remote` says so.
+fn hand_repo(s: &Scratch, top: &Path, remote: bool) {
+    fs::create_dir_all(top).unwrap();
+    git(top, &["init", "-q"]);
+    if remote {
+        let bare = s.0.join("origin.git");
+        Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).output().unwrap();
+        git(top, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    }
+}
+
+/// `git add` these paths and commit them, as Sam.
+fn commit(top: &Path, paths: &[&str]) {
+    let mut add = vec!["add", "--"];
+    add.extend(paths);
+    git(top, &add);
+    git(top, &["-c", "user.name=Sam", "-c", "user.email=sam@example.invalid", "commit", "-q", "-m", "files"]);
+}
+
+/// The W161 lines about files under `private/` that `validate` gives, as (message, file).
+fn private_w161(dir: &Path) -> Vec<(String, String)> {
+    cli_json(dir, &["validate"])["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "W161" && d["message"].as_str().is_some_and(|m| m.starts_with("private/")))
+        .map(|d| (d["message"].as_str().unwrap().to_string(), d["file"].as_str().unwrap_or("").to_string()))
+        .collect()
+}
+
+#[test]
+fn w161_names_private_files_git_tracks() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-tracked");
+    let dir = s.0.join("sam");
+    sam_space(&dir, 5);
+    hand_repo(&s, &dir, true);
+    commit(&dir, &["."]);
+    let w = private_w161(&dir);
+    assert_eq!(w.len(), 1, "one warning for the space: {:?}", w);
+    assert_eq!(w[0].0, "private/ is meant to stay on this computer, but git tracks 2 files in it (private/glossary.yaml, private/types/client.yaml), so a push carries them. In this space's folder: add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit. What was pushed before stays in the remote's history.");
+    assert_eq!(w[0].1, "private/glossary.yaml");
+    let all: Vec<Json> = cli_json(&dir, &["validate"])["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "W161").cloned().collect();
+    assert_eq!(all.len(), 1, "nothing in the space says private: true: {:?}", all);
+    assert_eq!(all[0]["level"], "warning");
+}
+
+#[test]
+fn w161_names_private_files_git_does_not_ignore() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-untracked");
+    let dir = s.0.join("sam");
+    sam_space(&dir, 5);
+    hand_repo(&s, &dir, true);
+    commit(&dir, &["ontology.yaml", "types"]);
+    let w = private_w161(&dir);
+    assert_eq!(w.len(), 1, "{:?}", w);
+    assert_eq!(w[0].0, "private/ is meant to stay on this computer, but git does not ignore 2 files in it (private/glossary.yaml, private/types/client.yaml), so the next commit and push carry them. Add the line /private/ to the .gitignore in this space's folder.");
+    assert_eq!(w[0].1, "private/glossary.yaml");
+}
+
+#[test]
+fn w161_is_silent_when_private_is_ignored() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-ignored");
+    let dir = s.0.join("sam");
+    sam_space(&dir, 5);
+    hand_repo(&s, &dir, true);
+    fs::write(dir.join(".gitignore"), "/private/\n").unwrap();
+    commit(&dir, &["."]);
+    assert!(!git(&dir, &["ls-files"]).contains("private/"), "ignored, so never committed");
+    assert!(private_w161(&dir).is_empty(), "{:?}", private_w161(&dir));
+    let o = run(&dir, &["validate"]);
+    assert!(o.status.success() && !out_text(&o).contains("W161"), "{}", out_text(&o));
+}
+
+#[test]
+fn w161_still_fires_for_a_file_tracked_before_the_ignore_line() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-late-ignore");
+    let dir = s.0.join("sam");
+    sam_space(&dir, 5);
+    hand_repo(&s, &dir, true);
+    commit(&dir, &["."]);
+    // the line added after the files were committed: they are still tracked, and pushed
+    fs::write(dir.join(".gitignore"), "/private/\n").unwrap();
+    commit(&dir, &[".gitignore"]);
+    let w = private_w161(&dir);
+    assert_eq!(w.len(), 1, "{:?}", w);
+    assert!(w[0].0.starts_with("private/ is meant to stay on this computer, but git tracks 2 files in it ("), "{}", w[0].0);
+    assert!(w[0].0.contains("`git rm -r --cached private`"), "{}", w[0].0);
+}
+
+#[test]
+fn w161_counts_tracked_and_untracked_together() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-both");
+    let dir = s.0.join("sam");
+    sam_space(&dir, 5);
+    fs::write(dir.join("private/notes.txt"), "call back on Tuesday\n").unwrap();
+    hand_repo(&s, &dir, true);
+    commit(&dir, &["ontology.yaml", "types", "private/glossary.yaml"]);
+    let w = private_w161(&dir);
+    assert_eq!(w.len(), 1, "{:?}", w);
+    assert!(w[0].0.starts_with("private/ is meant to stay on this computer, but git tracks 1 file in it (private/glossary.yaml), and the next commit would add 2 more, so a push carries it."), "{}", w[0].0);
+    assert_eq!(w[0].1, "private/glossary.yaml");
+}
+
+#[test]
+fn w161_names_three_files_and_counts_the_rest() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-five");
+    let dir = s.0.join("sam");
+    sam_space(&dir, 5);
+    fs::write(dir.join("private/a b.txt"), "x\n").unwrap();
+    fs::write(dir.join("private/ändern.txt"), "x\n").unwrap();
+    fs::write(dir.join("private/zz.txt"), "x\n").unwrap();
+    hand_repo(&s, &dir, true);
+    commit(&dir, &["."]);
+    let w = private_w161(&dir);
+    assert_eq!(w.len(), 1, "{:?}", w);
+    // sorted as git's bytes sort: names with a space or a non-ASCII letter come back whole
+    assert!(w[0].0.starts_with("private/ is meant to stay on this computer, but git tracks 5 files in it (private/a b.txt, private/glossary.yaml, private/types/client.yaml, and 2 more), so a push carries them."), "{}", w[0].0);
+    assert_eq!(w[0].1, "private/a b.txt");
+    // the fifth, past the three named, comes back whole on the Share screen's list
+    let tracked = git(&dir, &["-c", "core.quotepath=false", "ls-files", "private"]);
+    assert!(tracked.contains("private/ändern.txt"), "{}", tracked);
+}
+
+#[test]
+fn w161_private_folder_is_silent_without_a_remote() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-noremote");
+    let dir = s.0.join("sam");
+    sam_space(&dir, 5);
+    hand_repo(&s, &dir, false);
+    commit(&dir, &["."]);
+    assert!(git(&dir, &["ls-files"]).contains("private/glossary.yaml"));
+    assert!(private_w161(&dir).is_empty(), "{:?}", private_w161(&dir));
+}
+
+#[test]
+fn w161_private_folder_is_silent_deep_inside_another_repository() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-deep");
+    let top = s.0.join("project");
+    let dir = top.join("a/b/space");
+    sam_space(&dir, 5);
+    hand_repo(&s, &top, true);
+    commit(&top, &["."]);
+    assert!(git(&top, &["ls-files"]).contains("a/b/space/private/glossary.yaml"));
+    // that project's own git shares it, not Share: today's rule for W161 (decision 4)
+    assert!(private_w161(&dir).is_empty(), "{:?}", private_w161(&dir));
+}
+
+#[test]
+fn w161_private_folder_in_a_folder_of_spaces() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-spaces");
+    let top = s.0.join("spaces");
+    let dir = top.join("sam");
+    sam_space(&dir, 5);
+    hand_repo(&s, &top, true);
+    commit(&top, &["."]);
+    let w = private_w161(&dir);
+    assert_eq!(w.len(), 1, "{:?}", w);
+    assert!(w[0].0.contains("(private/glossary.yaml, private/types/client.yaml)"), "paths read from the space: {}", w[0].0);
+    assert_eq!(w[0].1, "private/glossary.yaml");
+}
+
+#[test]
+fn w161_private_folder_is_silent_for_format_4() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-format4");
+    let dir = s.0.join("sam");
+    sam_space(&dir, 4);
+    hand_repo(&s, &dir, true);
+    commit(&dir, &["."]);
+    assert!(private_w161(&dir).is_empty(), "{:?}", private_w161(&dir));
+}
+
+#[test]
+fn a_caller_who_does_not_see_private_gets_no_file_name() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-library");
+    let dir = s.0.join("sam");
+    sam_space(&dir, 5);
+    hand_repo(&s, &dir, true);
+    commit(&dir, &["."]);
+    let space = lorefile::Space::load(&dir).unwrap();
+    // without include_private(): the code and level, never the files' names
+    let held = space.validate();
+    let w161: Vec<&lorefile::Diagnostic> = held.diagnostics().iter().filter(|d| d.code == "W161").collect();
+    assert_eq!(w161.len(), 1, "{:?}", held.diagnostics());
+    assert_eq!(w161[0].message, "A private definition has a warning; ask the owner.");
+    assert_eq!(w161[0].level, lorefile::Level::Warning);
+    let text = serde_json::to_string(held.diagnostics()).unwrap();
+    assert!(!text.contains("glossary.yaml") && !text.contains("client.yaml"), "{}", text);
+    // with it: the whole sentence
+    let shown = space.include_private().validate();
+    let w161: Vec<&lorefile::Diagnostic> = shown.diagnostics().iter().filter(|d| d.code == "W161").collect();
+    assert_eq!(w161.len(), 1);
+    assert!(w161[0].message.starts_with("private/ is meant to stay on this computer, but git tracks 2 files in it (private/glossary.yaml, private/types/client.yaml)"), "{}", w161[0].message);
+    assert_eq!(w161[0].file, "private/glossary.yaml");
 }
 
 // ---------------- the verdict test ----------------

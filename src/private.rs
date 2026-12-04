@@ -2033,15 +2033,21 @@ pub fn of_listed(kind: crate::ontology::Listed) -> Option<Kind> {
 /// space's files a push carries, the files that stay on this computer (`private/`), and the
 /// `private: true` definitions in files that will be pushed, each with its file (hidden from
 /// agents and exports, readable by anyone who can read the repository). A part whose definition
-/// is listed is not listed again.
-pub fn share_json(ont: &Ontology, set: &PrivateSet) -> serde_json::Value {
+/// is listed is not listed again. `carried` is what git tracks or doesn't ignore under `private/`
+/// (#34): those files are not said to stay, and are listed on their own.
+pub fn share_json(ont: &Ontology, set: &PrivateSet, carried: &crate::edit::Carried) -> serde_json::Value {
     use serde_json::json;
     let pushed_files = ont.files.iter().filter(|f| pushed(f)).count();
-    let stay: Vec<&String> = ont.files.iter().filter(|f| under_private(f)).collect();
+    // a file under private/ that git tracks or doesn't ignore travels with a push (#34)
+    let in_git = |f: &String| {
+        let f = norm(f);
+        carried.tracked.contains(&f) || carried.untracked.contains(&f)
+    };
+    let stay: Vec<&String> = ont.files.iter().filter(|f| under_private(f) && !in_git(f)).collect();
     let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && pushed(&e.file)).collect();
     let listed: HashSet<&Item> = keyed.iter().map(|(i, _)| *i).collect();
     let travel: Vec<serde_json::Value> = keyed.iter().filter(|(_, e)| !e.on.as_ref().is_some_and(|o| listed.contains(o))).map(|(i, e)| json!({ "words": i.words(), "kind": i.kind.word(), "name": i.name, "file": e.file })).collect();
-    json!({ "pushed_files": pushed_files, "stay": stay, "travel": travel })
+    json!({ "pushed_files": pushed_files, "stay": stay, "travel": travel, "carried": { "tracked": carried.tracked, "untracked": carried.untracked } })
 }
 
 /// The keys an entity's rows carry that hold a private field's values: the field's name and the
@@ -2356,6 +2362,50 @@ pub fn pushed_private(set: &PrivateSet, has_remote: bool) -> Vec<Diag> {
         .collect()
 }
 
+/// W161 for the files under `private/` that git carries (#34), said once for the space: a tracked
+/// file a push carries (an ignore line alone doesn't stop it), or one git would add because nothing
+/// ignores it. The first three files are named and the rest counted. Its `file` and its first words
+/// are a path under `private/`, so a caller who may not see private definitions reads it held back.
+pub fn carried_private(c: &crate::edit::Carried) -> Vec<Diag> {
+    let files = |n: usize| if n == 1 { "1 file".to_string() } else { format!("{} files", n) };
+    let them = |n: usize| if n == 1 { "it" } else { "them" };
+    let names = |list: &[String]| {
+        let mut s = list.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        if list.len() > 3 {
+            s.push_str(&format!(", and {} more", list.len() - 3));
+        }
+        s
+    };
+    let (message, file) = if !c.tracked.is_empty() {
+        let n = c.tracked.len();
+        let also = if c.untracked.is_empty() { String::new() } else { format!(", and the next commit would add {} more", c.untracked.len()) };
+        (
+            format!(
+                "private/ is meant to stay on this computer, but git tracks {} in it ({}){}, so a push carries {}. In this space's folder: add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit. What was pushed before stays in the remote's history.",
+                files(n),
+                names(&c.tracked),
+                also,
+                them(n)
+            ),
+            c.tracked[0].clone(),
+        )
+    } else if !c.untracked.is_empty() {
+        let n = c.untracked.len();
+        (
+            format!(
+                "private/ is meant to stay on this computer, but git does not ignore {} in it ({}), so the next commit and push carry {}. Add the line /private/ to the .gitignore in this space's folder.",
+                files(n),
+                names(&c.untracked),
+                them(n)
+            ),
+            c.untracked[0].clone(),
+        )
+    } else {
+        return Vec::new();
+    };
+    vec![Diag { level: Level::Warning, code: "W161", message, file, subject: None, pair: None }]
+}
+
 /// W162: actions that are shown and lean on a private definition, which a reader who may not see
 /// it reads as `(private)`: an input that takes a private entity, a `does:` that names a private
 /// function. Said once per action, so the person can mark it too.
@@ -2664,6 +2714,34 @@ mod tests {
         assert_eq!(lines.len(), 3, "not Note (it stays here), not Client.name (Client is said): {:?}", lines);
         assert!(w161.iter().all(|x| x.code == "W161" && x.level == Level::Warning));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn w161_for_files_git_carries_says_one_line_for_the_space() {
+        use crate::edit::Carried;
+        let one = |c: Carried| {
+            let d = carried_private(&c);
+            assert_eq!(d.len(), 1, "{:?}", d);
+            assert!(d[0].code == "W161" && d[0].level == Level::Warning && d[0].subject.is_none() && d[0].pair.is_none());
+            (d[0].message.clone(), d[0].file.clone())
+        };
+        assert!(carried_private(&Carried::default()).is_empty(), "nothing carried, nothing said");
+        // one tracked file: "1 file", "it"
+        let (m, f) = one(Carried { tracked: vec!["private/glossary.yaml".into()], untracked: vec![] });
+        assert_eq!(m, "private/ is meant to stay on this computer, but git tracks 1 file in it (private/glossary.yaml), so a push carries it. In this space's folder: add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit. What was pushed before stays in the remote's history.");
+        assert_eq!(f, "private/glossary.yaml");
+        // several tracked, and some the next commit would add
+        let (m, _) = one(Carried { tracked: vec!["private/a.yaml".into(), "private/b.yaml".into()], untracked: vec!["private/c.yaml".into()] });
+        assert!(m.starts_with("private/ is meant to stay on this computer, but git tracks 2 files in it (private/a.yaml, private/b.yaml), and the next commit would add 1 more, so a push carries them."), "{}", m);
+        // only untracked: the other sentence; three named and the rest counted
+        let five: Vec<String> = (1..=5).map(|i| format!("private/n{}.yaml", i)).collect();
+        let (m, f) = one(Carried { tracked: vec![], untracked: five });
+        assert_eq!(m, "private/ is meant to stay on this computer, but git does not ignore 5 files in it (private/n1.yaml, private/n2.yaml, private/n3.yaml, and 2 more), so the next commit and push carry them. Add the line /private/ to the .gitignore in this space's folder.");
+        assert_eq!(f, "private/n1.yaml");
+        let (m, _) = one(Carried { tracked: vec![], untracked: vec!["private/x.yaml".into()] });
+        assert!(m.contains("does not ignore 1 file in it (private/x.yaml), so the next commit and push carry it."), "{}", m);
+        // what the hold-back rules key on: the message and the file are under private/
+        assert!(under_private(&m) && under_private(&f));
     }
 
     #[test]

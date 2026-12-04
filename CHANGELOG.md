@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.2 (unreleased)
+
+- **W161 now looks at `private/` itself** (#34). In a space whose history has a remote, `validate` asks git which files under `private/` it tracks or does not ignore, and warns once, with the fix. Before, files under `private/` were assumed to stay home, which was only true in a history Lorefile started. One more read-only git command runs for this: `git ls-files --cached --others --exclude-standard -t -z -- private`.
+
+### Upgrading from 0.4.1
+
+- A space whose `private/` folder is in git gets a new W161 warning. Follow its sentence once; nothing else changes.
+
 ## 0.4.1 (2026-12-04)
 
 Lorefile is now a Rust library as well as a program (#8): `lorefile = { version = "0.4", default-features = false }` in a `Cargo.toml` loads a space and asks it the same questions the CLI and MCP answer (`Space::load`, `check`, `summary`, `where_is`, `validate`), and queues a change for a person to accept (`plan`, `propose`), in the app's own process. The library never accepts a proposal, never writes a space's YAML, never runs an action and never reads a credential, and it shows private definitions only when asked (`include_private()`). The one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. STABILITY.md's new rule 11 says what it promises; `stability/api.txt` lists every public item. The file format is still 5: nothing here adds a key, a word, a kind of file or a rule function.
