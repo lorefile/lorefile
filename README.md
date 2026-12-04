@@ -209,6 +209,8 @@ Pick `ecommerce` in the picker. It is read-only, which the banner says, and a nu
 
 ### 4. Connect your AI tool
 
+Edit the files with anything (an editor, `git pull`, a sync tool): the next request reads them. Over stdio, the first answer after an outside change also says so, in a second note, so the agent knows to read the summary again.
+
 Claude Code, on the same machine (stdio; the agent starts its own Lorefile, no token needed):
 
 ```bash
@@ -2009,6 +2011,16 @@ CUS-0103: Fail: refund_order is blocked by RT-005.
 | `plan(&Change)` | | what a change would write, compiled and checked; writes nothing |
 | `propose(&Change, &Note)` | MCP `propose_patch` | queues the change under `.lorefile/proposals/` for a person to accept on the page; the proposal reads `agent via library (name)` |
 | `include_private()` | `include_private: true` | the same space, answering with private definitions shown |
+| `is_stale()` | | whether a YAML file of the space, or of a space it uses, changed on disk since it was loaded (names, sizes and times only) |
+| `refresh()` | | the space as its files are now: the same space when nothing changed, else read again; the old one keeps its answers |
+
+A `Space` is a snapshot. An app that keeps one for a long time checks it before it answers:
+
+```rust
+if space.is_stale() {
+    space = space.refresh()?;
+}
+```
 
 **What it never does.** It never accepts a proposal (a person does, on the page, signed in), never writes a space's YAML files, never runs an action and never reads a credential; built with `default-features = false` the sign-in and token code isn't even compiled in. It reads rows inside the space's folder only. The one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. **Private definitions** stay out of every answer, exactly as MCP leaves them out for a caller who doesn't ask, unless the app calls `include_private()`; a check still runs every guardrail, and `plan` holds back the text of a file that holds or names one. That is what is shown by default, not a lock: the app can always ask, or read the folder. A value `validate` flags as a possible secret (W130) is never in an answer, asked either way: `plan` shows it as `(not shown)`, an address with `***` for its password, and holds back a file whose flagged setting is a list or a map. What is promised is rule 11 of [STABILITY.md](STABILITY.md), and [`stability/api.txt`](stability/api.txt) lists every public item. The design and its decisions are in [specs/2026-12-03-library-crate.md](specs/2026-12-03-library-crate.md).
 

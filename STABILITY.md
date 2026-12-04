@@ -183,8 +183,8 @@ CLI
 
 Rust library
   Every item in `stability/api.txt` its docs don't call experimental:
-  Space (load, include_private, includes_private, dir, validate, summary,
-  check, where_is, plan, propose), Inputs, SummaryAsk, Change, Note, the
+  Space (load, include_private, includes_private, dir, is_stale, refresh,
+  validate, summary, check, where_is, plan, propose), Inputs, SummaryAsk, Change, Note, the
   answer types and their fields, Verdict, Level, Severity, Error, VERSION,
   FORMAT. An answer struct may gain fields and Error may gain cases in any
   0.4.x release (they are `#[non_exhaustive]`); Verdict, Level and Severity
