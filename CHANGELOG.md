@@ -2,15 +2,21 @@
 
 ## 0.4.2 (unreleased)
 
-Your space as notes (#41, experimental). `lorefile export --markdown --out <folder>` writes one Markdown note per entity, action, word and website, with front matter and `[[links]]`, for a notes app such as Obsidian.
+Your space as notes (#41, experimental). `lorefile export --markdown --out <folder>` writes one Markdown note per entity, action, word and website, with front matter and `[[links]]`, for a notes app such as Obsidian. `lorefile import --from-markdown <folder> --into <space>` reads what you edited (a description, a new word, a new link) back as one proposal. Nothing reaches the space until a person accepts it.
 
-- Export never writes over a note you edited or a note of your own, and never deletes one. A note is found by its front matter (`lorefile:`, `name:`, `space:`), so you can rename or move it; a note whose definition is gone is listed, and left alone.
-- Private definitions are left out and counted, as the Ossie and RDF exports leave them out; with `--include-private` they are written with `private: true`. A website note is built from what `describe` shows, so no login or secret in a source's settings is written.
-- The notes folder must be outside the space's folder.
+- Import reads five edits, all on entity notes: the entity's description, a field's, a link's, a new word under "Also called" and a new link under "Links". Each is an op `propose_patch` already has, checked as an agent's would be. A description is proposed only when the note changed and the space did not (the note's `base:` hashes), so an old note never undoes a newer edit. Everything else (a removed or renamed line, a new field, edits to action, word, website and index notes, text of your own, any front-matter key) is ignored, with one line a note; the README lists each.
+- Import never writes the space and never makes one: `--into` must be a space, and the edits wait as one proposal (on its own `imports/<id>` branch when the space's history is its own). At most 100 changes an import; text that looks like a secret is never kept; the same changes already waiting are not queued twice.
+- Private definitions: export leaves them out and counts them, as the Ossie and RDF exports do; with `--include-private` they are written with `private: true`. Without `--include-private`, import reads notes against the public view only, so a note about a private definition reads like one about a name that doesn't exist, and front matter's `private:` is never read. A definition kept under `private/` is never changed from a note, with or without the flag.
+- Export never writes over a note you edited or a note of your own, and never deletes one. A note is found by its front matter (`lorefile:`, `name:`, `space:`), so you can rename or move it; a note whose definition is gone is listed, and left alone. The notes folder must be outside the space's folder, and export never writes through a symbolic link. A website note is built from what `describe` shows, so no login or secret in a source's settings is written.
+- `stability/cli.txt` gains `export --markdown` and `import --from-markdown`, both experimental (STABILITY.md). No new tool, op, code, key or library item.
 
 ### Checks whose answer changes
 
 - None from #41.
+
+### Known issues
+
+- A description changed both in a note and in the space is not merged: export again and redo the edit. Action, word and website notes are read-only.
 
 ## 0.4.1 (2026-12-04)
 

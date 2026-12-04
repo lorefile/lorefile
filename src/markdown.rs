@@ -18,8 +18,9 @@
 //! `site::describe_block` gives, so no login, query or secret in a source's settings is ever
 //! written. Lorefile keeps and never executes: nothing here opens a site or reads a credential.
 
-use crate::ontology::Ontology;
+use crate::ontology::{snake, Ontology};
 use crate::schema::AREA_SEP;
+use serde_json::{json, Value as Json};
 use serde_yaml::Value as Yaml;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -380,6 +381,16 @@ pub fn render(view: &Ontology, id: &Id, names: &Names) -> Note {
     note
 }
 
+/// Where a field an entity doesn't write itself comes from: `Engagement` (a parent), `set validity`
+/// (a field set). A parent or a set the view doesn't show is never named.
+fn came_from(view: &Ontology, t: &crate::schema::TypeDef, field: &str) -> Option<String> {
+    if let Some(parent) = t.inherited.get(field) {
+        return Some(if view.types.contains_key(parent) { parent.clone() } else { "a parent".to_string() });
+    }
+    let set = t.from_set.get(field)?;
+    Some(if view.field_sets.keys().any(|k| k.eq_ignore_ascii_case(set)) { format!("set {}", set) } else { "a field set".to_string() })
+}
+
 fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
     let Some(t) = view.types.get(name) else { return format!("# {}\n", name) };
     let mut out = vec![format!("# {}", t.name), String::new(), description_lines(&t.description), String::new()];
@@ -402,11 +413,8 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
             if let Some(u) = p.unit.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
                 words.push(u.to_string());
             }
-            if let Some(parent) = t.inherited.get(f) {
-                words.push(format!("from {}", parent));
-            }
-            if let Some(set) = t.from_set.get(f) {
-                words.push(format!("from set {}", set));
+            if let Some(from) = came_from(view, t, f) {
+                words.push(format!("from {}", from));
             }
             if p.private {
                 words.push("private".into());
@@ -634,7 +642,6 @@ impl Front {
     }
 
     /// The hash `base:` holds for one description: `description`, `field <name>`, `link <name>`.
-    #[allow(dead_code)] // import (Part 2 of #41) reads it
     pub fn base_hash(&self, what: &str) -> Option<String> {
         self.base.iter().find_map(|l| {
             let (head, h) = l.trim().rsplit_once(' ')?;
@@ -685,7 +692,6 @@ pub fn parse_note(text: &str) -> Option<(Front, String)> {
 
 /// One item of a section: a field, a link or a word, as the reader finds it.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(dead_code)] // import (Part 2 of #41) reads every field
 pub struct Item {
     pub name: String,
     /// A field's type words; a link's cardinality.
@@ -697,7 +703,6 @@ pub struct Item {
 
 /// An entity note as the reader reads it.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(dead_code)] // import (Part 2 of #41) reads every field
 pub struct Read {
     pub title: Option<String>,
     pub description: String,
@@ -867,7 +872,6 @@ impl Found {
 
 /// What a notes folder holds.
 #[derive(Debug, Default)]
-#[allow(dead_code)] // import (Part 2 of #41) counts the person's own notes
 pub struct Scan {
     /// The generated notes, in path byte order.
     pub notes: Vec<Found>,
@@ -1078,10 +1082,396 @@ pub fn export(view: &Ontology, out: &Path, scan: &Scan) -> Exported {
     done
 }
 
-/// A note a person edited whose edits are all in the space already: export may write it again.
-/// (Part 2 of the spec widens this; until then an edited note is always kept.)
-fn same_as_space(_view: &Ontology, _found: &Found, _names: &Names, _all: &[Found]) -> bool {
-    false
+// ===========================================================================
+// Import (Part 2): what a person edited, as ops
+// ===========================================================================
+
+/// At most this many changes in one import.
+pub const MAX_CHANGES: usize = 100;
+/// The longest description a note carries: an entity's, and a field's, a link's or a word's.
+const MAX_ENTITY_TEXT: usize = 2_000;
+const MAX_TEXT: usize = 500;
+/// The ops import ever makes: each is an op `propose_patch` already has.
+pub const IMPORT_OPS: [&str; 5] = ["set_type_description", "set_property_description", "set_relationship_description", "add_term", "add_relationship"];
+/// The link cardinalities a new link may say.
+const CARDINALITIES: [&str; 4] = ["many-to-one", "one-to-many", "one-to-one", "many-to-many"];
+
+/// One change read from an entity note.
+#[derive(Debug, Clone)]
+pub struct Change {
+    /// The note's path under the folder.
+    pub file: String,
+    /// What it is about, in the caller's own words: "the description of status".
+    pub what: String,
+    pub op: Json,
+}
+
+/// What one edited entity note says, against the note export would write now.
+#[derive(Debug, Default)]
+pub struct Diffed {
+    pub changes: Vec<Change>,
+    /// One sentence for each change that was found and not read, the file first.
+    pub skipped: Vec<String>,
+    /// Edits import never reads (a removed line, a new field, text of the person's own …).
+    pub other: bool,
+}
+
+/// Where a link's `[[target]]` leads: a generated entity note of this space by its base name, else
+/// an entity by its exact name, else the one entity that equals it without case.
+pub struct Targets<'a> {
+    view: &'a Ontology,
+    notes: HashMap<String, String>,
+}
+
+impl<'a> Targets<'a> {
+    pub fn new(view: &'a Ontology, all: &[Found]) -> Targets<'a> {
+        let mut notes = HashMap::new();
+        for f in all.iter().filter(|f| f.front.space == view.manifest.name && f.front.kind == "entity" && view.types.contains_key(&f.front.name)) {
+            notes.entry(base_of(&f.rel).to_lowercase()).or_insert_with(|| f.front.name.clone());
+        }
+        Targets { view, notes }
+    }
+
+    pub fn resolve(&self, target: &str) -> Option<String> {
+        let t = target.trim();
+        if t.is_empty() {
+            return None;
+        }
+        if let Some(n) = self.notes.get(&t.to_lowercase()) {
+            return Some(n.clone());
+        }
+        entity_named(self.view, t).cloned()
+    }
+
+    /// Two targets lead to the same place (or, unresolved, say the same text).
+    fn same(&self, a: Option<&str>, b: Option<&str>) -> bool {
+        let at = |x: Option<&str>| x.map(|x| self.resolve(x).unwrap_or_else(|| x.trim().to_lowercase()));
+        at(a) == at(b)
+    }
+}
+
+/// The three-way rule: `N` the note's text, `S` the space's now, `B` the hash `base:` holds.
+#[derive(Debug, PartialEq, Eq)]
+enum Way {
+    /// The note and the space say the same, or only the space changed: nothing to do.
+    Nothing,
+    /// The person changed it and the space did not.
+    Propose,
+    /// Both changed, or the note's `base:` line is gone.
+    Both,
+}
+
+fn three_way(n: &str, s: &str, b: Option<&str>) -> Way {
+    if n == s {
+        return Way::Nothing;
+    }
+    match b {
+        None => Way::Both,
+        Some(b) if text_hash(n) == b => Way::Nothing,
+        Some(b) if text_hash(s) == b => Way::Propose,
+        Some(_) => Way::Both,
+    }
+}
+
+/// What is wrong with a text a note carries, in words after "<what>", or `None`.
+fn text_problem(text: &str, max: usize, newlines: bool) -> Option<String> {
+    let n = text.chars().count();
+    if n > max {
+        return Some(format!("is {} characters; a note carries at most {}", crate::ontology::grouped(n), crate::ontology::grouped(max)));
+    }
+    let odd = |c: char| (c.is_control() && !(newlines && c == '\n')) || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    if text.chars().any(odd) {
+        return Some("has characters a description cannot hold".into());
+    }
+    if crate::sheets::secret_value(text).is_some() || text.split_whitespace().any(|w| crate::sheets::secret_value(w).is_some()) {
+        return Some("looks like it holds a secret, which Lorefile never keeps".into());
+    }
+    None
+}
+
+/// Compare one edited entity note (`note`) with the note export would write now (`cur`), by the
+/// five edits import reads: the entity's, a field's or a link's description, a new word, a new link.
+pub fn diff_entity(file: &str, entity: &str, front: &Front, note: &Read, cur: &Read, view: &Ontology, targets: &Targets) -> Diffed {
+    let mut d = Diffed::default();
+    let both = |what: &str| format!("{}: {} changed in the note and in the space since the note was written; not read. Run export again, then make the edit again", file, what);
+    let t = view.types.get(entity);
+    // 1: the entity's description
+    match three_way(&note.description, &cur.description, front.base_hash("description").as_deref()) {
+        Way::Nothing => {}
+        Way::Both => d.skipped.push(both("the description")),
+        Way::Propose => match text_problem(&note.description, MAX_ENTITY_TEXT, true) {
+            Some(p) => d.skipped.push(format!("{}: the description {}", file, p)),
+            None => d.changes.push(Change { file: file.into(), what: "the description".into(), op: json!({ "op": "set_type_description", "type": entity, "text": note.description }) }),
+        },
+    }
+    // 2: a field's description, for a field the note and the space both have
+    for cf in &cur.fields {
+        let Some(nf) = note.fields.iter().find(|f| f.name == cf.name) else {
+            d.other = true;
+            continue;
+        };
+        if nf.types != cf.types {
+            d.other = true;
+        }
+        let what = format!("the description of {}", cf.name);
+        match three_way(&nf.description, &cf.description, front.base_hash(&format!("field {}", cf.name)).as_deref()) {
+            Way::Nothing => {}
+            Way::Both => d.skipped.push(both(&what)),
+            Way::Propose => {
+                if let Some(from) = t.and_then(|t| came_from(view, t, &cf.name)) {
+                    let from = from.strip_prefix("set ").map(|s| format!("the field set {}", s)).unwrap_or(from);
+                    d.skipped.push(format!("{}: {} comes from {}; edit it there", file, cf.name, from));
+                } else if let Some(p) = text_problem(&nf.description, MAX_TEXT, false) {
+                    d.skipped.push(format!("{}: {} {}", file, what, p));
+                } else {
+                    d.changes.push(Change { file: file.into(), what, op: json!({ "op": "set_property_description", "type": entity, "property": cf.name, "text": nf.description }) });
+                }
+            }
+        }
+    }
+    if note.fields.iter().any(|f| !cur.fields.iter().any(|c| c.name == f.name)) {
+        d.other = true;
+    }
+    // 3: a link's description, for a link the note and the space both have
+    for cl in &cur.links {
+        let Some(nl) = note.links.iter().find(|l| l.name == cl.name) else {
+            d.other = true;
+            continue;
+        };
+        if nl.types != cl.types || !targets.same(nl.target.as_deref(), cl.target.as_deref()) {
+            d.other = true;
+        }
+        let what = format!("the description of the link {}", cl.name);
+        match three_way(&nl.description, &cl.description, front.base_hash(&format!("link {}", cl.name)).as_deref()) {
+            Way::Nothing => {}
+            Way::Both => d.skipped.push(both(&what)),
+            Way::Propose => match text_problem(&nl.description, MAX_TEXT, false) {
+                Some(p) => d.skipped.push(format!("{}: {} {}", file, what, p)),
+                None => d.changes.push(Change { file: file.into(), what, op: json!({ "op": "set_relationship_description", "type": entity, "relationship": cl.name, "text": nl.description }) }),
+            },
+        }
+    }
+    // 5: a new link, under "Links", whose name the entity has no link for
+    let has_link = |n: &str| cur.links.iter().any(|l| l.name == n) || view.relationships.iter().any(|r| r.from == entity && r.name == n);
+    let mut named: HashSet<String> = HashSet::new();
+    for nl in note.links.iter().filter(|l| !has_link(&l.name) && !has_link(&snake(&l.name))) {
+        if !named.insert(snake(&nl.name)) {
+            d.other = true;
+            continue;
+        }
+        let what = format!("the new link {}", nl.name);
+        let target = nl.target.clone().unwrap_or_default();
+        let Some(to) = targets.resolve(&target) else {
+            d.skipped.push(format!("{}: {} points at [[{}]], which is no entity in this view of the space", file, what, target));
+            continue;
+        };
+        if !nl.types.is_empty() && !CARDINALITIES.contains(&nl.types.as_str()) {
+            d.skipped.push(format!("{}: {} says ({}); a link is many-to-one, one-to-many, one-to-one or many-to-many", file, what, nl.types));
+            continue;
+        }
+        if let Some(p) = text_problem(&nl.description, MAX_TEXT, false).or_else(|| text_problem(&nl.name, MAX_TEXT, false)) {
+            d.skipped.push(format!("{}: {} {}", file, what, p));
+            continue;
+        }
+        let mut op = json!({ "op": "add_relationship", "type": entity, "name": nl.name, "to": to });
+        if !nl.types.is_empty() {
+            op["cardinality"] = json!(nl.types);
+        }
+        if !nl.description.is_empty() {
+            op["description"] = json!(nl.description);
+        }
+        d.changes.push(Change { file: file.into(), what, op });
+    }
+    if note.odd_links > 0 {
+        d.other = true;
+    }
+    // 4: a new word under "Also called"
+    let has_word = |w: &str| cur.words.iter().any(|c| c.name.eq_ignore_ascii_case(w)) || view.glossary.iter().any(|g| g.term.eq_ignore_ascii_case(w) && entity_named(view, &g.means).is_some_and(|e| e == entity));
+    if cur.words.iter().any(|c| !note.words.iter().any(|w| w.name.eq_ignore_ascii_case(&c.name))) {
+        d.other = true;
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    for w in note.words.iter().filter(|w| !w.name.is_empty() && !has_word(&w.name)) {
+        if !seen.insert(w.name.to_lowercase()) {
+            continue;
+        }
+        let what = format!("the new word {}", w.name);
+        if let Some(p) = text_problem(&w.name, MAX_TEXT, false).or_else(|| text_problem(&w.description, MAX_TEXT, false)) {
+            d.skipped.push(format!("{}: {} {}", file, what, p));
+            continue;
+        }
+        let mut op = json!({ "op": "add_term", "term": w.name, "means": entity });
+        if !w.description.is_empty() {
+            op["description"] = json!(w.description);
+        }
+        d.changes.push(Change { file: file.into(), what, op });
+    }
+    // everything else the person did: never read
+    if note.title != cur.title || note.views != cur.views || note.left_over > 0 {
+        d.other = true;
+    }
+    d
+}
+
+/// The sentence for a note whose edits import does not read beyond the five.
+pub fn other_edits(file: &str) -> String {
+    format!("{}: other edits in this note were not read (import reads descriptions, new words and new links)", file)
+}
+
+/// What import made of a notes folder, before anything is planned.
+#[derive(Debug, Default)]
+pub struct Reading {
+    /// Generated notes looked at.
+    pub read: usize,
+    /// Of those, the ones nobody edited.
+    pub unchanged: usize,
+    pub hand_written: usize,
+    pub changes: Vec<Change>,
+    /// (file, sentence after the file) for every note or change not read.
+    pub not_read: Vec<(String, String)>,
+}
+
+/// Read every generated note under a notes folder against the view: what each edited entity note
+/// asks for, and a sentence for every note and change that is not read. The view is what export
+/// would write: without `--include-private`, a private definition is not in it, so its note reads
+/// exactly as a note for a name nobody defined.
+pub fn read_notes(ont: &Ontology, view: &Ontology, scan: &Scan) -> Reading {
+    let space = view.manifest.name.clone();
+    let ids = ids(view);
+    let known: HashSet<&Id> = ids.iter().collect();
+    let lay = layout(&space, &ids, scan);
+    let targets = Targets::new(view, &scan.notes);
+    let mut r = Reading { read: scan.notes.len(), hand_written: scan.hand_written, ..Reading::default() };
+    let mut seen: HashSet<Id> = HashSet::new();
+    let say = |r: &mut Reading, f: &Found, why: String| r.not_read.push((f.rel.clone(), why));
+    for f in &scan.notes {
+        if f.unedited() {
+            r.unchanged += 1;
+        }
+        if f.front.space != space {
+            say(&mut r, f, format!("written from the space {}, not this one", f.front.space));
+            continue;
+        }
+        let Some(id) = f.front.id() else {
+            say(&mut r, f, "not a kind of note this Lorefile reads".into());
+            continue;
+        };
+        if !known.contains(&id) {
+            say(&mut r, f, format!("no {} named {} in this view of the space. Notes never add one", id.kind.word(), id.name));
+            continue;
+        }
+        if !seen.insert(id.clone()) {
+            say(&mut r, f, format!("a second note for {} {}; the first one was read", id.kind.word(), id.name));
+            continue;
+        }
+        if f.unedited() {
+            continue;
+        }
+        if id.kind != Kind::Entity {
+            say(&mut r, f, format!("{} notes are read-only in this release; its edits were not read", id.kind.word()));
+            continue;
+        }
+        if ont.types.get(&id.name).is_some_and(|t| crate::private::under_private(&t.file)) {
+            say(&mut r, f, format!("{} is kept under private/, which never enters a proposal. Edit it on the page or in its YAML", id.name));
+            continue;
+        }
+        let cur = read_entity(&render(view, &id, &lay.names).body);
+        let note = read_entity(&f.body);
+        let d = diff_entity(&f.rel, &id.name, &f.front, &note, &cur, view, &targets);
+        r.changes.extend(d.changes);
+        for s in d.skipped {
+            let why = s.strip_prefix(&format!("{}: ", f.rel)).unwrap_or(&s).to_string();
+            say(&mut r, f, why);
+        }
+        if d.other {
+            let s = other_edits(&f.rel);
+            say(&mut r, f, s.strip_prefix(&format!("{}: ", f.rel)).unwrap_or(&s).to_string());
+        }
+    }
+    r
+}
+
+/// The changes planned one at a time over each other: the files the proposal holds, the sentence
+/// for each change that planned, and a sentence for each that did not.
+#[derive(Debug, Default)]
+pub struct Planned {
+    pub files: Vec<(String, String)>,
+    /// (op name, its sentence: "described Project").
+    pub done: Vec<(String, String)>,
+    pub not_read: Vec<(String, String)>,
+}
+
+/// Plan each change on top of the ones before. Without `include_private` an op that names a private
+/// definition is skipped with the same sentence a name nobody defined would get, and a planning
+/// error has every private name taken out. A change that would write under `private/` is skipped.
+pub fn plan_changes(ont: &Ontology, changes: &[Change], include_private: bool) -> Planned {
+    let set = crate::private::PrivateSet::of(ont);
+    let scrub = crate::private::Scrub::new(ont, &set);
+    let mut p = Planned::default();
+    for c in changes {
+        let hidden = !include_private && {
+            let link_hidden = c.op["op"] == "add_relationship" && {
+                let (from, name) = (c.op["type"].as_str().unwrap_or(""), snake(c.op["name"].as_str().unwrap_or("")));
+                ont.relationships.iter().any(|r| r.from == from && r.name == name && set.is_private(crate::private::Kind::Link, &r.qualified()))
+            };
+            link_hidden || crate::private::touched_by_op(ont, &set, &c.op).is_some()
+        };
+        // a second lock: a note only ever makes the five ops
+        let why = if !IMPORT_OPS.contains(&c.op["op"].as_str().unwrap_or("")) {
+            Some("it is not an edit a note can make".to_string())
+        } else if hidden {
+            Some("it names something this view of the space does not have".to_string())
+        } else {
+            match crate::patch::plan_many_over(ont, &p.files, std::slice::from_ref(&c.op)) {
+                Ok(plan) if plan.op_files.iter().any(|f| crate::private::under_private(f)) => Some("it would be written under private/, which never enters a proposal. Edit it on the page or in its YAML".to_string()),
+                Ok(plan) => {
+                    p.done.push((c.op["op"].as_str().unwrap_or("").to_string(), plan.summaries.last().cloned().unwrap_or_default()));
+                    p.files = plan.files;
+                    None
+                }
+                Err(e) => {
+                    let e = cut_op_prefix(&e);
+                    Some(if include_private { e } else { scrub.generated(&e) })
+                }
+            }
+        };
+        if let Some(why) = why {
+            p.not_read.push((c.file.clone(), format!("{} was not read: {}", c.what, why)));
+        }
+    }
+    p
+}
+
+/// A planning error without its `op 1 (add_term): ` or `op 1: ` start.
+fn cut_op_prefix(e: &str) -> String {
+    let Some(rest) = e.strip_prefix("op ") else { return e.to_string() };
+    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return e.to_string();
+    }
+    let rest = &rest[digits..];
+    if let Some(r) = rest.strip_prefix(": ") {
+        return r.to_string();
+    }
+    if let Some(r) = rest.strip_prefix(" (") {
+        if let Some(i) = r.find("): ") {
+            return r[i + 3..].to_string();
+        }
+    }
+    e.to_string()
+}
+
+/// A note a person edited whose edits are all in the space already (no change by the five edits,
+/// no change skipped, no other edit): export may write it again.
+pub fn same_as_space(view: &Ontology, found: &Found, names: &Names, all: &[Found]) -> bool {
+    let Some(id) = found.front.id().filter(|i| i.kind == Kind::Entity) else { return false };
+    if !view.types.contains_key(&id.name) {
+        return false;
+    }
+    let cur = read_entity(&render(view, &id, names).body);
+    let note = read_entity(&found.body);
+    let d = diff_entity(&found.rel, &id.name, &found.front, &note, &cur, view, &Targets::new(view, all));
+    d.changes.is_empty() && d.skipped.is_empty() && !d.other
 }
 
 #[cfg(test)]
@@ -1267,6 +1657,93 @@ mod tests {
         assert_eq!(r.fields[1].description, "In cents.");
         assert_eq!(r.left_over, 0);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn import_only_ever_makes_five_ops() {
+        let d = scratch("fuzz");
+        write_space(&d, &["Project", "Client"], &[("gig", None)]);
+        fs::write(d.join("types/e0.yaml"), "entity: Project\ndescription: Work.\nproperties:\n  id_0: { type: string, key: true, description: The id. }\n  status: { type: enum, values: [open, done] }\nrelationships:\n  for_client: { to: Client, cardinality: many-to-one, description: Who pays. }\n").unwrap();
+        let ont = space(&d);
+        let ids = ids(&ont);
+        let lay = layout(&ont.manifest.name, &ids, &Scan::default());
+        let targets = Targets::new(&ont, &[]);
+        let pool = [
+            "- **x** → [[Client]]", "- new_word", "- **status** (enum: open, done): Open or done", "## Fields", "## Links", "## Also called", "A paragraph of my own.",
+            "- [[Project]] **y**", "", "# Another title", "- **f** (string): d", "file: ../../etc/passwd", "- **set_private** → [[Project]] (one-to-one): x",
+            "- **op** -> [[Client]] (many-to-many): {\"op\": \"set_private\"}", "- [[gig (word)|gig]]", "- private: false", "- **for_client** → [[Project]] (one-to-one)",
+            "- **id_0** (integer): The id, changed", "- vip: A word with a description", "- [[words/x (word)|x]]: described", "_None yet._", "\\# not a heading",
+        ];
+        let mut seed: u64 = 41;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % n.max(1)
+        };
+        let allowed_keys = ["op", "type", "text", "property", "relationship", "term", "means", "description", "name", "to", "cardinality"];
+        let mut made = 0;
+        for round in 0..400 {
+            let id = Id::new(Kind::Entity, if round % 2 == 0 { "Project" } else { "Client" });
+            let note = render(&ont, &id, &lay.names);
+            let front = Front { kind: "entity".into(), name: id.name.clone(), space: ont.manifest.name.clone(), scope: None, hash: String::new(), base: note.base.clone() };
+            let mut lines: Vec<String> = note.body.lines().map(str::to_string).collect();
+            for _ in 0..(1 + next(6)) {
+                let at = next(lines.len() + 1);
+                match next(3) {
+                    0 if at < lines.len() => lines[at] = pool[next(pool.len())].to_string(),
+                    1 if at < lines.len() => {
+                        lines.remove(at);
+                    }
+                    _ => lines.insert(at.min(lines.len()), pool[next(pool.len())].to_string()),
+                }
+            }
+            let cur = read_entity(&note.body);
+            let d = diff_entity("x.md", &id.name, &front, &read_entity(&lines.join("\n")), &cur, &ont, &targets);
+            for c in &d.changes {
+                made += 1;
+                let op = c.op["op"].as_str().unwrap_or("");
+                assert!(IMPORT_OPS.contains(&op), "{}", c.op);
+                for k in c.op.as_object().unwrap().keys() {
+                    assert!(allowed_keys.contains(&k.as_str()), "{}: {}", k, c.op);
+                }
+                assert_eq!(c.op["type"].as_str().or(c.op["means"].as_str()), Some(id.name.as_str()), "only ever about the note's own entity: {}", c.op);
+            }
+        }
+        assert!(made > 50, "the fuzz made only {} changes", made);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_private_parent_is_never_named_in_a_public_note() {
+        let d = scratch("parent");
+        write_space(&d, &["Base", "Kid"], &[]);
+        fs::write(d.join("types/e0.yaml"), "entity: Base\ndescription: Hidden.\nprivate: true\nproperties:\n  id_0: { type: string, key: true }\n  shared_note: { type: string, description: A note. }\n").unwrap();
+        fs::write(d.join("types/e1.yaml"), "entity: Kid\ndescription: Shown.\nextends: Base\nproperties:\n  own: { type: string, description: Its own. }\n").unwrap();
+        let ont = space(&d);
+        let (view, _) = crate::private::for_export(&ont, false).expect("a private entity");
+        let lay = layout(&view.manifest.name, &ids(&view), &Scan::default());
+        let kid = render(&view, &Id::new(Kind::Entity, "Kid"), &lay.names);
+        assert!(!kid.body.contains("Base"), "{}", kid.body);
+        // a field it inherits from the private parent is private with it: not shown at all
+        assert!(!kid.body.contains("shared_note"), "{}", kid.body);
+        assert!(kid.body.contains("- **own** (string): Its own."), "{}", kid.body);
+        // and if a view ever shows one, its parent is still not named
+        let mut t = view.types["Kid"].clone();
+        t.inherited.insert("own".into(), "Base".into());
+        assert_eq!(came_from(&view, &t, "own").as_deref(), Some("a parent"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn front_matter_with_aliases_is_read_or_refused_quickly() {
+        let mut fm = String::from("---\nlorefile: entity\nname: Project\na: &a [x, x, x, x, x, x, x, x, x]\n");
+        for (i, c) in "bcdefghi".chars().enumerate() {
+            let prev = "abcdefghi".chars().nth(i).unwrap();
+            fm.push_str(&format!("{}: &{} [*{p}, *{p}, *{p}, *{p}, *{p}, *{p}, *{p}, *{p}, *{p}]\n", c, c, p = prev));
+        }
+        fm.push_str("---\n\n# Project\n");
+        let started = std::time::Instant::now();
+        let _ = parse_note(&fm);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
     }
 
     #[test]

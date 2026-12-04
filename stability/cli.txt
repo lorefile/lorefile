@@ -33,6 +33,7 @@ lorefile import --area                       a value
 lorefile import --by                         a value
 lorefile import --connection                 a value
 lorefile import --depth                      a value
+lorefile import --from-markdown              a value
 lorefile import --from-ossie                 a value
 lorefile import --from-rdf                   a value
 lorefile import --from-schema                a value
