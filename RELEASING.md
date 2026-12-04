@@ -68,6 +68,6 @@ git push origin vX.Y.Z
 
 Its first job runs `scripts/format-guard.sh`: a frozen `stability/format-N.txt` that differs from
 its first frozen copy or from the last release's, a list removed, or a release tag on a commit
-`main` doesn't have stops the release before anything publishes. When a new format ships (format 5,
-in 0.4.0), add its first frozen copy to `FROZEN` in that script once: `5:<the commit main released
-it from>`, in the same change as `tests/format_guard.rs`'s line that pins it.
+`main` doesn't have stops the release before anything publishes. When a new format ships, add its first frozen copy to `FROZEN` in that script once, right after the
+release: `N:<the commit main released it from>`, in the same change as `tests/format_guard.rs`'s line
+that pins it. Format 4's is `d52dbf4` (0.3.5) and format 5's is `f02fedc` (0.4.0).

@@ -4,7 +4,8 @@
 # beat. So each released format's list is compared with copies a commit can't rewrite:
 #
 #   - its first frozen copy (FROZEN below): a commit on main named here once, for good. Format 4's
-#     is the commit main released 0.3.5 from. The list must equal it, whatever the tags say, so a
+#     is the commit main released 0.3.5 from, format 5's the commit main released 0.4.0 from. The
+#     list must equal it, whatever the tags say, so a
 #     release tag that is missing, deleted or moved can't let an edit through;
 #   - the last release: the newest tag vX.Y.Z (no pre-release suffix) that is not on this commit,
 #     so the run on a release's own tag compares it with the release before it. A list that
@@ -12,15 +13,16 @@
 #   - a tag is trusted only when it names a commit on main: a tag moved off main, made on another
 #     branch or pointing at a commit main never had fails the guard instead of becoming the
 #     baseline, and so does a release tag on this commit when this commit is not on main;
-#   - a list for a format that hasn't shipped yet (format-5.txt until 0.4.0 ships it) may change.
+#   - a list for a format that hasn't shipped yet (format-6.txt, until the release that ships it)
+#     may change.
 #
 # Run by CI (ci.yml, job format-guard) and by release.yml's plan job, before anything publishes.
 # Both check out the whole history (fetch-depth: 0): whether a commit is on main needs it.
 set -eu
 
-# Each frozen format's first copy, as "N:commit" pairs; 0.4.0 adds format 5's once it is released.
+# Each frozen format's first copy, as "N:commit" pairs: format 4's from 0.3.5, format 5's from 0.4.0.
 # tests/format_guard.rs pins this line: changing it means changing that test too.
-FROZEN=${FORMAT_GUARD_FROZEN-"4:d52dbf4c24c6eaf737f077254886d35480395c05"}
+FROZEN=${FORMAT_GUARD_FROZEN-"4:d52dbf4c24c6eaf737f077254886d35480395c05 5:f02fedcec0fca6bee1d8c0f5156e4cdee598d018"}
 # The branch releases are made from, named in full: git reads a bare `origin/main` as a tag of that
 # name first, and such a tag would stand in for main. FORMAT_GUARD_MAIN names another ref
 # (tests/format_guard.rs).
