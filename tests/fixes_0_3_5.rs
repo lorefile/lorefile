@@ -4,6 +4,8 @@
 //! - S5, S6: a conversion's `divide_by` and the keys Lorefile doesn't read where it reads by hand.
 //!
 //! B2 and S7 (the 0.x format raise) are retired with format 5, which has one number.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

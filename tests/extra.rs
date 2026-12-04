@@ -2,6 +2,8 @@
 //! that no check reads. Kept, shown by `describe`, written by `set_extra`, carried by both exports,
 //! and never searched or summarised. E038 for what it can't hold, W155 for a key spelled like a
 //! real one. Every space here is made up.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

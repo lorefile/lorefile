@@ -6,6 +6,8 @@
 //! page shows; an entity lists what uses it and the waiting proposals that touch it; "Query these
 //! rows" only where rows are read here; and the four new fields through validate, propose_patch,
 //! the sheets, Ossie and RDF. No secret value is ever shown.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

@@ -2,6 +2,8 @@
 //! over stdio on a synthetic 500-entity space: `summary` is a map, every answer stays under the
 //! ceiling, and every answer that stops early names the exact call for the rest, which works.
 //! A shipped example still answers the way it always did.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/synth.rs"]
 mod synth;

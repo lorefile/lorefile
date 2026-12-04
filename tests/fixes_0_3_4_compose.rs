@@ -2,6 +2,8 @@
 //! the real binary: a `params:` value may not change what the files define (security B3), a prefix
 //! renames `does:`, `derived.from` and `time.of` (engineering S2), and `describe` of a word says
 //! the word's own description (ontology B2). Every space here is a made-up business.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

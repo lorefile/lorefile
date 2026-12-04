@@ -1,5 +1,7 @@
 //! `summary` within a word budget and scoped to a task (0.3.6, #12; specs/2026-12-02-format-4-agent-features.md,
 //! Step A), end to end: over MCP stdio and the CLI, on the shipped examples.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/agent.rs"]
 mod agent;

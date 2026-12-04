@@ -1,5 +1,7 @@
 //! The command line against the shipped folders: every example and pack must
 //! compile clean, and the documented commands must answer.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use std::path::Path;
 use std::process::Command;

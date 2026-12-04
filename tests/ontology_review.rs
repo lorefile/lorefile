@@ -13,6 +13,8 @@
 //! - O4: a word with two meanings is one row per meaning on the Words list and in MCP `list`,
 //!   each flagged as W117 says it;
 //! - O5: `describe` and `constraints_for` of an entity point at the rules on the actions that take it.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

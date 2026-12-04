@@ -15,6 +15,8 @@
 //! `LOREFILE_REVIEW_COPY=<dir>` copies the space with the bundle still waiting there, for
 //! `scripts/page-check.py --review`.
 #![cfg(unix)]
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/synth.rs"]
 mod synth;

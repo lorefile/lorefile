@@ -1,6 +1,8 @@
 //! The PR #27 engineer review's E5: a grade is lost when a source has a setting named `private`,
 //! `retired`, `iri` or `extra`, which format 5 renames `x_<name>` (spec E3). Every space here is
 //! made up. No test starts a server.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "review27_migrate_helpers.rs"]
 mod helpers;

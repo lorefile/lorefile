@@ -7,6 +7,8 @@
 //! "imported by drafting agent"), then given a field set. Two areas with sub-areas; a metric that
 //! a tool gives, so it counts no entity and is in no area.
 #![cfg(unix)]
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

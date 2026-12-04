@@ -4,6 +4,8 @@
 //! order of checks (fresh, replayed, refused in words, the fingerprint, the fixes), two Accepts at
 //! once, Not now with a why, Look again, Take it back with history off and on, a read-only server,
 //! errors that are no longer queued, and `learn_file` asking first.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use std::fs;
 use std::io::{Read, Write};

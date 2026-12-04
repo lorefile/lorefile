@@ -4,6 +4,8 @@
 //! proposals wait unless the person says to set them aside, and the one write a space in an older
 //! format still takes (every other save answers W157). Every space here is made up; each test
 //! serves on a port of its own between 7743 and 7749 and stops the server.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

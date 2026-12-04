@@ -2628,7 +2628,10 @@ impl Hub<'_> {
                 if name == "spaces" {
                     return ok(Server::text(self.spaces_text(), false));
                 }
-                // a read-only connection exists only with the program's OAuth sign-in (`cli`)
+                // a read-only connection exists only with the program's OAuth sign-in (`cli`). Without
+                // `cli` this refusal is compiled out, so a `Hub` built there would take a propose tool
+                // from anyone: the library builds no `Hub` (it calls `Server::call_tool`), and one that
+                // ever does must refuse here itself
                 #[cfg(feature = "cli")]
                 if !self.can_propose && PROPOSE_TOOLS.contains(&name) {
                     return ok(Server::text(crate::oauth::read_only_refusal(), true));

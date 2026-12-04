@@ -1,6 +1,8 @@
 //! Areas (specs/2026-11-27-people-areas-graph.md, Part 3), end to end with the real binary:
 //! deleting an entity cleans its area's list, the six area ops, moves with kinds, colours,
 //! W120, and the review words.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use std::fs;
 use std::io::{Read, Write};

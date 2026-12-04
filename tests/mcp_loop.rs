@@ -2,6 +2,8 @@
 //! An agent lists tools, reads the summary, saves a metric with propose_patch
 //! and gets it queued for review with a sentence a person can read; with
 //! edits on, what it saves lands as one commit in the space's history.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use std::fs;
 use std::io::Write;

@@ -2,6 +2,8 @@
 //! ships in 1.0, so this copy has none: a space that turns one on is refused in one sentence
 //! (E036), an import that names one is refused, and `lorefile preview` says there are none. The
 //! gate, W153 and W154 run on the test-only preview in `src/preview.rs`. Every space here is made up.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::Value as Json;
 use std::fs;

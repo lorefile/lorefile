@@ -3,6 +3,8 @@
 //! 5 file that still uses a format 4 spelling gets E039 and nothing else; the two closed lists
 //! (a link's `cardinality`, a field's `sensitivity`) are E042 in format 5 and moved in memory in
 //! format 4. Every space here is made up.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

@@ -2,6 +2,8 @@
 //! end: what only a person may change waits for a person on every route (M2), an agent can propose
 //! but never accept (M5: two tokens, and a page cookie no agent holds), and the rest of the list,
 //! each with the reviewers' case.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/agent.rs"]
 mod agent;

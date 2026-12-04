@@ -4,6 +4,8 @@
 //! that is format 5 on disk, E040/W159/W160 in `validate`, `describe` and `summary`, the ops and
 //! what always waits for a person (amendments M3, M4), people, sheets and both exports. Every space
 //! here is made up. Ports 7730 to 7739 are this file's own.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/agent.rs"]
 mod agent;

@@ -1,6 +1,8 @@
 //! Websites as a source kind (0.3.6, #10; specs/2026-12-02-format-4-agent-features.md, Step B), end to
 //! end: validate, MCP `where_is` (by entity and by address), `instances`, `describe`, `summary`, the
 //! ops that save what an agent learns about a site, and the exports.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/agent.rs"]
 mod agent;

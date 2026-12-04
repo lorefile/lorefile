@@ -2,6 +2,8 @@
 //! start's own key (engineering B1), what a check's answer shows of the rows it read (security B1,
 //! S1, S2), what it says of a metric value the caller passed, and the wording of its messages.
 //! Every space here is a made-up business written for the test.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

@@ -3,6 +3,8 @@
 //! (filtered, sorted and paged by the server), the plane by area, and gzip when asked. A small
 //! space keeps its whole first answer and plane, and its lists come from the same `/api/list`
 //! with the same rows the page drew before.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "support/synth.rs"]
 mod synth;

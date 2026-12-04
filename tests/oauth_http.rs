@@ -3,6 +3,8 @@
 //! `X-Forwarded-Proto: https`), so the server works out a public HTTPS address from each
 //! one, exactly as it would behind ngrok or Cloudflare. Plain `http://127.0.0.1`
 //! requests must see no change at all. (specs/2026-11-27-oauth-connectors.md, "Tests")
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

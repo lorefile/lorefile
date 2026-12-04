@@ -2,6 +2,8 @@
 //! `has(change.scope)`, so a change that left out its scope named nobody where the old sentence named
 //! the Paid search lead ("on a shared budget"). It asks the lead unless the change says it is the
 //! campaign's own budget; its pinned pass holds. No server, no port.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::Value as Json;
 use std::path::Path;

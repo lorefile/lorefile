@@ -3,6 +3,8 @@
 //! word (E7), going down (E8), a W165 space (O3, N5), uncommitted edits (N3) and the dry run's
 //! words (N4). Each test is named after its finding. Every space here is made up. No test starts a
 //! server.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 #[path = "review27_migrate_helpers.rs"]
 mod helpers;

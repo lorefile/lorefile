@@ -1,6 +1,8 @@
 //! People (specs/2026-11-27-people-areas-graph.md, Part 1), end to end with the real binary: the
 //! list worked out from the space, `set_owner` and the grades it keeps, rename and merge with one
 //! commit and Undo, `people.yaml` and its warnings, and what agents see.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use std::fs;
 use std::io::{Read, Write};

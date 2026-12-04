@@ -8,6 +8,8 @@
 //! the link Engagement.for_payer and the guardrail PT-007), the field Engagement.hourly_secret (with
 //! the guardrail EN-009 that reads it), the action bill_quietly, the metric margin_secret, the
 //! function secret_quote, and the word "school run" in private/glossary.yaml.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

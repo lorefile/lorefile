@@ -10,6 +10,8 @@
 //! (format 5) names it in the export and comes back from Turtle and Ossie, so a
 //! renamed area keeps its IRI.
 #![cfg(feature = "rdf")]
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::Value as Json;
 use std::fs;

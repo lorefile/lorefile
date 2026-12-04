@@ -1,6 +1,8 @@
 //! The review of #27 (file format 5, released as 0.4.0), E7's second half: no shipped pack or example
 //! action names an approver called `none` (29 read-out guards said `by: none`, so `describe` told
 //! agents "ask first: none"); they say `by: nobody`, and `describe` says "run". No server, no port.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::Value as Json;
 use std::fs;

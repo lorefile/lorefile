@@ -3,6 +3,8 @@
 //! and `list` show it last and marked, a check of a retired action answers as before with a note,
 //! and `validate` warns (W163) about what still points at it. `set_retired` writes it. Every
 //! space here is made up.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

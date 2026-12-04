@@ -5,6 +5,8 @@
 //! `clientInfo.name`, and a git that stops answering leaves no branch half made. Through all of it
 //! the space's folder never leaves `main`.
 #![cfg(unix)]
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

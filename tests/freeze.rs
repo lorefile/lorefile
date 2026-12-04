@@ -3,6 +3,8 @@
 //! question has a time limit (the git-freeze notes, option B). A fake `git` on the server's PATH
 //! hangs or dawdles on purpose; the real git answers everything else.
 #![cfg(unix)]
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;

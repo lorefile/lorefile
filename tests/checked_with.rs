@@ -3,6 +3,8 @@
 //! `ontology.yaml`; `lorefile migrate` writes it too, so a moved space gives no W156 for the changes
 //! it was shown in the dry run; and it never changes a verdict. Which changes W156 names, by
 //! version, is tested on the table itself in `src/changes.rs`. Every space here is made up.
+// it runs the `lorefile` program, which the `cli` feature builds
+#![cfg(feature = "cli")]
 
 use serde_json::{json, Value as Json};
 use std::fs;
