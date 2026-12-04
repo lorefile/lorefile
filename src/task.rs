@@ -1907,8 +1907,8 @@ mod tests {
         assert_fits(&text, 300, CEIL, "short");
         let mut lines = text.lines();
         assert!(lines.next().unwrap().starts_with("# lumen-ecommerce · short summary   ("));
-        assert_eq!(lines.next().unwrap(), "12 entities · 13 links · 25 rules · 5 actions · 6 data sources");
-        assert!(text.contains("\n  refund_order (Support Lead and Risk, Risk, Support Lead or nobody, by customer.fraud_flag and rma.refund_amount_usd), 6 blocking rules\n"), "{}", text);
+        assert_eq!(lines.next().unwrap(), "12 entities · 13 links · 26 rules · 5 actions · 6 data sources");
+        assert!(text.contains("\n  refund_order (Support Lead and Risk, Risk, Support Lead or nobody, by customer.fraud_flag and rma.refund_amount_usd), 7 blocking rules\n"), "{}", text);
         assert!(text.contains("\nBlocking rules\n  EC-001 Only unshipped orders can be cancelled · EC-004 Refunds need a paid order · "), "{}", text);
         assert!(text.contains("\nAreas\n  Customers & orders (5): Order, Customer, OrderLine\n"), "{}", text);
         assert!(text.contains("\nMore: summary(task=\"…\"), summary(area=\"Customers & orders\"), describe(\"Order\")\n"), "{}", text);

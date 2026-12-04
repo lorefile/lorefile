@@ -75,7 +75,8 @@ fn no_fixture_or_doc_holds_a_machine_path() {
 fn with_no_new_argument_the_summary_is_what_it_was() {
     // the same text as Lorefile 0.3.6 gave for the same space written in format 4's spelling (saved
     // from its binary in tests/fixtures/summary-0.3.5, the folder 0.3.6 kept 0.3.5's answers in;
-    // 1.0's examples name owners, not addresses), with the arguments absent or null;
+    // 1.0's examples name owners, not addresses; e-commerce's has 0.4.1's RT-005 added), with the
+    // arguments absent or null;
     // ontology://summary unchanged
     for name in ["ecommerce", "supply-chain"] {
         let dir = root().join("examples").join(name);

@@ -2,13 +2,13 @@
 
 Lumen Home sells lighting, kitchen and outdoor goods online from three warehouses. Some products ship as hazardous goods (lithium batteries, aerosols). This ontology is what our support, fulfilment and marketing agents read before they touch an order, a shipment or a promotion.
 
-12 types · 13 relationships · 25 rules · 5 actions · 6 data sources
+12 types · 13 relationships · 26 rules · 5 actions · 6 data sources
 
 Use `describe(name)` for full detail, `constraints_for(name)` for rules, `validate(action, inputs)` before acting, `where_is(type)` to find the data.
 
 IRIs: each name below is `https://lorefile.dev/ns/lumen-ecommerce#<Name>` unless an IRI follows it.
 
-Owners: Support (4 guardrails, 4 entities, 1 function), Fulfilment (5 guardrails, 3 entities), Marketing (4 guardrails, 1 entity), Payments (4 guardrails, 1 entity), Growth (2 metrics, 1 function), Planning (2 guardrails, 1 entity), Compliance (2 guardrails), Merchandising (2 entities), Finance (1 guardrail), Risk (1 guardrail)
+Owners: Support (4 guardrails, 4 entities, 1 function), Fulfilment (5 guardrails, 3 entities), Marketing (4 guardrails, 1 entity), Payments (4 guardrails, 1 entity), Growth (2 metrics, 1 function), Planning (2 guardrails, 1 entity), Compliance (2 guardrails), Merchandising (2 entities), Risk (2 guardrails), Finance (1 guardrail)
 
 ## Types
 
@@ -34,7 +34,7 @@ Owners: Support (4 guardrails, 4 entities, 1 function), Fulfilment (5 guardrails
 
 ## Rules
 
-21 blocking · 3 warnings · 1 informational
+22 blocking · 3 warnings · 1 informational
 
 - **EC-001** (cancel_order): Only unshipped orders can be cancelled — `order.status in ["placed", "paid", "packing"]`
 - **EC-004** (refund_order): Refunds need a paid order — `order.payment_status == "paid"`
@@ -50,6 +50,7 @@ Owners: Support (4 guardrails, 4 entities, 1 function), Fulfilment (5 guardrails
 - **RT-001** (refund_order): 30-day return window — `rma.reason == "defective" || timestamp(rma.requested_on + "T00:00:00Z") - timestamp(rma.delivered_on + "T00:00:00Z") <= duration("720h")`
 - **RT-002** (refund_order): Return must be received before refunding — `rma.status == "received"`
 - **RT-004** (refund_order): Return must belong to the order — `rma.order_id == order.order_id`
+- **RT-005** (refund_order): Customer must be the order's customer — `customer.customer_id == order.customer_id`
 - **SH-001** (ships_via): Hazardous goods cannot ship by air — `shipment.contains_hazmat == true implies carrier.mode != "air"`
 - **SH-002** (ships_via): Carrier must serve the destination — `shipment.destination_region in carrier.regions`
 - **SH-003** (ships_via): Parcel within the carrier weight limit — `shipment.weight_kg <= carrier.max_parcel_kg`
