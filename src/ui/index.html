@@ -4921,7 +4921,7 @@ async function setPrivateRead(id, on){
 }
 // "Acts as" (#42): the caller name a person sets for a connection; its checks carry it, never the app's own name
 let CALLERS = [];
-let TOKENS = null;
+let NAMED_TOKENS = null;
 const actsCtl = (c) => `<label class="hint">Acts as <input list="oauth-callers" maxlength="60" autocomplete="off" placeholder="no caller name" value="${esc(c.acts_as || '')}" onchange="setActsAs(${jq(c.id)}, this.value)"></label>${!c.acts_as && CALLERS.length ? '<div class="hint">No caller name: checks of actions limited by may_be_called_by fail for it.</div>' : ''}`;
 async function setActsAs(id, v){
   const r = await post('/api/oauth/connections/' + encodeURIComponent(id) + '/acts_as', { acts_as: v });
@@ -4933,7 +4933,7 @@ async function setActsAs(id, v){
 async function loadOAuth(){
   try { OAUTH = await api('/api/oauth/connections'); } catch (e) { OAUTH = null; }
   // named agent tokens (#43): listed and revoked here, made in a terminal
-  try { TOKENS = await api('/api/tokens'); } catch (e) { TOKENS = null; }
+  try { NAMED_TOKENS = await api('/api/tokens'); } catch (e) { NAMED_TOKENS = null; }
   // the names the spaces' may_be_called_by lists hold, for the "Acts as" suggestions
   try { const c = OAUTH && OAUTH.on ? await api('/api/oauth/callers') : null; CALLERS = (c && c.callers) || []; } catch (e) { CALLERS = []; }
   return OAUTH;
@@ -4957,18 +4957,18 @@ const scopeWords = (scopes) => (scopes || []).includes('lorefile:propose') ? 're
 // --- named agent tokens (#43): one per tool that sends a bearer token, each with its own level ---
 const levelWords = (l) => l === 'direct' ? 'writes straight in' : l === 'propose' ? 'may suggest' : 'read only';
 function tokensCard(){
-  const list = (TOKENS && TOKENS.tokens) || [];
+  const list = (NAMED_TOKENS && NAMED_TOKENS.tokens) || [];
   const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b><span>${levelWords(t.level)}</span><span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span>${t.tools ? `<span class="hint">tools: ${esc(t.tools)}</span>` : ''}<span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
   const none = '<div class="hint">None. Make one in a terminal: <code>lorefile token add &lt;name&gt; --level read</code></div>';
-  const why = TOKENS && TOKENS.error ? `<div class="hint">${esc(TOKENS.error)}</div>` : '';
-  const off = TOKENS && TOKENS.used === false ? '<div class="hint">Not used: with --no-auth every caller is the owner.</div>' : '';
+  const why = NAMED_TOKENS && NAMED_TOKENS.error ? `<div class="hint">${esc(NAMED_TOKENS.error)}</div>` : '';
+  const off = NAMED_TOKENS && NAMED_TOKENS.used === false ? '<div class="hint">Not used: with --no-auth every caller is the owner.</div>' : '';
   return `<div class="card"><b>Named tokens <span class="hint normal">for tools that send a bearer token</span></b>${why}${off}${list.length ? rows : none}<div class="hint">To change one, revoke it and make it again. The agent token (Agents › Connect) is yours: full rights.</div></div>`;
 }
 async function revokeToken(name){
   if (!confirm(`Revoke ${name}? The tool that uses it gets a 401 on its next request.`)) return;
   const r = await post('/api/tokens/' + encodeURIComponent(name) + '/revoke', {});
   if (r.error) { note(r.error, true); return; }
-  TOKENS = r; note(`Revoked ${name}: the tool that uses it gets a 401 on its next request`); render();
+  NAMED_TOKENS = r; note(`Revoked ${name}: the tool that uses it gets a 401 on its next request`); render();
 }
 function connectionsCard(){ return oauthCard() + tokensCard(); }
 function oauthCard(){
