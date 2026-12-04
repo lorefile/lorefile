@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.1 (unreleased)
+
+Lorefile is now a Rust library as well as a program (#8): `lorefile = { version = "0.4", default-features = false }` in a `Cargo.toml` loads a space and asks it the same questions the CLI and MCP answer (`Space::load`, `check`, `summary`, `where_is`, `validate`), and queues a change for a person to accept (`plan`, `propose`), with no second process. The library never accepts a proposal, never writes a space's YAML, never runs an action and never reads a credential, and it reads private definitions only when asked (`include_private()`). STABILITY.md's new rule 11 says what it promises; `stability/api.txt` lists every public item. The file format is still 5.
+
+### Upgrading from 0.4.0
+
+- Nothing to do for a space: the format is 5, and every pinned verdict holds but one in the ecommerce example (below).
+- `cargo build --no-default-features` now builds the library alone. For the small CSV-only program, add `--features cli`: `cargo build --no-default-features --features cli` (the release's slim build, `--features rdf`, turns it on by itself).
+
+### Checks whose answer changes
+
+- **Ecommerce `refund_order` checks that its `customer` is the one who placed the order (RT-005): a check with another customer's row fails.** 0.4.0 took any customer, and the customer's `fraud_flag` picks Risk as the approver, so a check run with someone else's row could leave Risk out. Stricter. It changes the shipped example only: a copy of the example in a space keeps its own files, so nothing in it changes. Found at check time: the check's answer names RT-005 when it fails (pin `ecommerce/refund_order/customer-not-the-orders`).
+
+### Known issues
+
+- 0.4.0's known issues stand, except the first: the customer passed to ecommerce `refund_order` is now tied to the order's customer (RT-005, above).
+
 ## 0.4.0 (2026-12-04)
 
 The file format is 5, and it stays 5 in every 0.4.x release: the format changes only when the first non-zero part of the version does (0.3 to 0.4, later 1.0 to 2.0), the part semver calls breaking, so npm `^0.3` and Cargo `0.3` never bring format 5 by themselves. (Released as 0.4.0, not 1.0, by the owner's decision on 2026-12-03.) [STABILITY.md](STABILITY.md) now says what is stable for every 0.4.x release, what is experimental and what is internal, and every MCP tool says its level. `lorefile migrate` moves a space from format 4 (or older) to format 5 as one commit; until a person runs it, 0.4.0 reads an older space as it would be in format 5, checks its own definitions exactly as 0.3.x did, and saves nothing to it (W157). Two things reach an older space before it moves: a pack it uses is this release's, so its approvals chosen by input apply at once (`0.4-pack-approvals`, below), and a `sensitivity` word 0.3.x couldn't read is masked from the first read. Lorefile 0.3.x refuses a format 5 space in one sentence (E019). The plan and its reasons are in `specs/2026-12-02-format-5.md` and `specs/2026-12-02-format-freeze.md`.
