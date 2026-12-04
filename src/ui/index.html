@@ -4912,7 +4912,8 @@ const DESKTOP_HTTPS = `ChatGPT's and Claude's connectors (claude.ai, Desktop, mo
 // --- OAuth: ChatGPT and Claude sign in to this server ---
 let OAUTH = null;
 // "May read private definitions" (format 5 spec, M2): off until a person switches it on, beside "its suggestions"
-const privateCtl = (c) => `<label class="hint"><input type="checkbox" ${c.private ? 'checked' : ''} onchange="setPrivateRead(${jq(c.id)}, this.checked)"> May read private definitions</label>`;
+// off: on a space that keeps private definitions, every change it sends waits for you (re-check of #27, R1)
+const privateCtl = (c) => `<label class="hint"><input type="checkbox" ${c.private ? 'checked' : ''} onchange="setPrivateRead(${jq(c.id)}, this.checked)"> May read private definitions</label>${c.private ? '' : '<div class="hint">Off: on a space with private definitions, its changes wait for you.</div>'}`;
 async function setPrivateRead(id, on){
   const r = await post('/api/oauth/connections/' + encodeURIComponent(id) + '/private', { private: on });
   if (r.error) { toast({ error: r.error }); } else { OAUTH = r; toast({ written: true, summary: on ? 'It may read private definitions when it asks.' : 'It reads no private definition now.' }); }
