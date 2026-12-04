@@ -1234,10 +1234,25 @@ mod tests {
 /// their derives and `[non_exhaustive]`, public fields, enums and their cases, public functions
 /// with their signatures (`[experimental]` when their docs start so), and trait impls.
 pub fn api_lines() -> Vec<String> {
+    api_lines_of(include_str!("api.rs"))
+}
+
+/// `api_lines` over any text of `src/api.rs`: what the guard's own tests feed it.
+fn api_lines_of(src: &str) -> Vec<String> {
     use quote::ToTokens;
-    let file = syn::parse_file(include_str!("api.rs")).expect("src/api.rs parses");
+    let file = syn::parse_file(src).expect("src/api.rs parses");
     let public = |v: &syn::Visibility| matches!(v, syn::Visibility::Public(_));
     let tidy = |t: &dyn ToTokens| tidy_tokens(&t.to_token_stream().to_string());
+    // what an item's `#[serde(..)]` says, as written: a renamed field or case, `rename_all`, a
+    // field left out when empty. It is the JSON an answer serializes to, so it is on the item's line.
+    let serde_of = |attrs: &[syn::Attribute]| -> String {
+        let said: Vec<String> = attrs.iter().filter(|a| a.path().is_ident("serde")).map(|a| tidy(&a.meta).replacen("serde (", "serde(", 1)).collect();
+        if said.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", said.join("; "))
+        }
+    };
     let header = |attrs: &[syn::Attribute]| -> String {
         let mut derives: Vec<String> = Vec::new();
         let mut closed_off = false;
@@ -1253,23 +1268,45 @@ pub fn api_lines() -> Vec<String> {
             }
         }
         derives.sort();
-        format!("{}{}", if closed_off { " [non_exhaustive]" } else { "" }, if derives.is_empty() { String::new() } else { format!(" {}", derives.join(", ")) })
+        format!("{}{}{}", if closed_off { " [non_exhaustive]" } else { "" }, if derives.is_empty() { String::new() } else { format!(" {}", derives.join(", ")) }, serde_of(attrs))
+    };
+    // a function's signature as the list writes it: `mut self` is the function's own business
+    let sig_of = |sig: &syn::Signature| -> String {
+        let s = tidy(sig);
+        s.strip_prefix("fn ").unwrap_or(&s).replacen(" (", "(", 1).replace("(mut self", "(self")
     };
     let mut out = Vec::new();
     for item in &file.items {
         match item {
             syn::Item::Const(c) if public(&c.vis) => out.push(format!("const {}: {}", c.ident, tidy(&c.ty))),
+            syn::Item::Static(st) if public(&st.vis) => out.push(format!("static {}{}: {}", if matches!(st.mutability, syn::StaticMutability::Mut(_)) { "mut " } else { "" }, st.ident, tidy(&st.ty))),
+            syn::Item::Type(t) if public(&t.vis) => out.push(format!("type {}{} = {}", t.ident, tidy(&t.generics), tidy(&t.ty))),
+            syn::Item::Fn(f) if public(&f.vis) => out.push(format!("fn {}{}", sig_of(&f.sig), if doc_of(&f.attrs).starts_with("[experimental]") { "   [experimental]" } else { "" })),
             syn::Item::Struct(s) if public(&s.vis) => {
-                out.push(format!("struct {}{}", s.ident, header(&s.attrs)));
-                for f in s.fields.iter().filter(|f| public(&f.vis)) {
-                    out.push(format!("struct {}.{}: {}", s.ident, f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), tidy(&f.ty)));
+                let head = header(&s.attrs);
+                out.push(format!("struct {}{}", s.ident, head));
+                // a private field of an answer that serializes is in its JSON all the same
+                let serialized = head.split("; ").next().unwrap_or("").split([',', ' ']).any(|d| d == "Serialize");
+                for f in s.fields.iter().filter(|f| public(&f.vis) || serialized) {
+                    out.push(format!("struct {}.{}: {}{}{}", s.ident, f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), tidy(&f.ty), serde_of(&f.attrs), if public(&f.vis) { "" } else { "   [serialized, not public]" }));
                 }
             }
             syn::Item::Enum(e) if public(&e.vis) => {
                 out.push(format!("enum {}{}", e.ident, header(&e.attrs)));
                 for v in &e.variants {
-                    let fields: Vec<String> = v.fields.iter().map(|f| format!("{}: {}", f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), tidy(&f.ty))).collect();
-                    out.push(format!("enum {}::{}{}", e.ident, v.ident, if fields.is_empty() { String::new() } else { format!(" {{ {} }}", fields.join(", ")) }));
+                    let fields: Vec<String> = v.fields.iter().map(|f| format!("{}: {}{}", f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), tidy(&f.ty), serde_of(&f.attrs))).collect();
+                    out.push(format!("enum {}::{}{}{}", e.ident, v.ident, if fields.is_empty() { String::new() } else { format!(" {{ {} }}", fields.join(", ")) }, serde_of(&v.attrs)));
+                }
+            }
+            syn::Item::Trait(t) if public(&t.vis) => {
+                out.push(format!("trait {}{}", t.ident, if t.supertraits.is_empty() { String::new() } else { format!(": {}", tidy(&t.supertraits)) }));
+                for it in &t.items {
+                    match it {
+                        syn::TraitItem::Fn(f) => out.push(format!("fn {}::{}", t.ident, sig_of(&f.sig))),
+                        syn::TraitItem::Const(c) => out.push(format!("const {}::{}: {}", t.ident, c.ident, tidy(&c.ty))),
+                        syn::TraitItem::Type(ty) => out.push(format!("type {}::{}", t.ident, ty.ident)),
+                        other => panic!("src/api.rs: trait {} has an item the API list can't say: {}", t.ident, tidy(other)),
+                    }
                 }
             }
             syn::Item::Impl(i) => {
@@ -1279,17 +1316,23 @@ pub fn api_lines() -> Vec<String> {
                     continue;
                 }
                 for it in &i.items {
-                    let syn::ImplItem::Fn(f) = it else { continue };
-                    if !public(&f.vis) {
-                        continue;
+                    match it {
+                        syn::ImplItem::Fn(f) if public(&f.vis) => out.push(format!("fn {}::{}{}", ty, sig_of(&f.sig), if doc_of(&f.attrs).starts_with("[experimental]") { "   [experimental]" } else { "" })),
+                        syn::ImplItem::Const(c) if public(&c.vis) => out.push(format!("const {}::{}: {}", ty, c.ident, tidy(&c.ty))),
+                        syn::ImplItem::Type(t) if public(&t.vis) => panic!("src/api.rs: `pub type {}::{}` in an inherent impl: the API list can't say it", ty, t.ident),
+                        _ => {}
                     }
-                    let experimental = doc_of(&f.attrs).starts_with("[experimental]");
-                    let sig = tidy(&f.sig);
-                    // `mut self` is the function's own business, not its signature's
-                    let sig = sig.strip_prefix("fn ").unwrap_or(&sig).replacen(" (", "(", 1).replace("(mut self", "(self");
-                    out.push(format!("fn {}::{}{}", ty, sig, if experimental { "   [experimental]" } else { "" }));
                 }
             }
+            // `pub use` would make another module's item public with no line here, `pub mod` its
+            // whole inside, an exported macro a name the list never sees: never in src/api.rs
+            syn::Item::Use(u) if public(&u.vis) => panic!("src/api.rs: `pub use {}` exports an item defined elsewhere; define it in src/api.rs so the API list shows it", tidy(&u.tree)),
+            syn::Item::Mod(m) if public(&m.vis) => panic!("src/api.rs: `pub mod {}` makes the module's insides public; the API is src/api.rs's own items", m.ident),
+            syn::Item::Macro(m) if m.attrs.iter().any(|a| a.path().is_ident("macro_export")) => panic!("src/api.rs: an exported macro is not something the API list can say"),
+            syn::Item::Union(u) if public(&u.vis) => panic!("src/api.rs: `pub union {}`: the API list can't say it", u.ident),
+            syn::Item::ExternCrate(x) if public(&x.vis) => panic!("src/api.rs: `pub extern crate {}`: the API list can't say it", x.ident),
+            syn::Item::TraitAlias(t) if public(&t.vis) => panic!("src/api.rs: `pub trait {} = ..`: the API list can't say it", t.ident),
+            syn::Item::ForeignMod(_) | syn::Item::Verbatim(_) => panic!("src/api.rs: an item the API list can't read: {}", tidy(item)),
             _ => {}
         }
     }
@@ -1332,16 +1375,22 @@ fn doc_of(attrs: &[syn::Attribute]) -> String {
 pub fn api_lost(baseline: &[String], now: &[String]) -> Vec<String> {
     let lines = |ls: &[String]| -> Vec<String> { ls.iter().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).cloned().collect() };
     let (was, is) = (lines(baseline), lines(now));
-    // `struct X [non_exhaustive] A, B` → (X, closed off, derives)
-    let head = |l: &str| -> Option<(String, bool, BTreeSet<String>)> {
+    // `struct X [non_exhaustive] A, B; serde(..)` → (X, closed off, derives, what serde says)
+    let head = |l: &str| -> Option<(String, bool, BTreeSet<String>, String)> {
         let rest = l.strip_prefix("struct ").or_else(|| l.strip_prefix("enum "))?;
         let (name, tail) = rest.split_once(' ').unwrap_or((rest, ""));
         if name.contains('.') || name.contains("::") {
             return None;
         }
+        let name = name.trim_end_matches(';');
+        let (tail, serde) = match tail.split_once("; ") {
+            Some((t, s)) => (t, s.to_string()),
+            None if rest.starts_with(&format!("{}; ", name)) => ("", rest[name.len() + 2..].to_string()),
+            None => (tail, String::new()),
+        };
         let closed_off = tail.starts_with("[non_exhaustive]");
         let derives = tail.trim_start_matches("[non_exhaustive]").split(',').map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect();
-        Some((format!("{} {}", l.split(' ').next().unwrap_or(""), name), closed_off, derives))
+        Some((format!("{} {}", l.split(' ').next().unwrap_or(""), name), closed_off, derives, serde))
     };
     let mut out = Vec::new();
     for l in was.iter().filter(|l| !l.ends_with("[experimental]")) {
@@ -1349,15 +1398,18 @@ pub fn api_lost(baseline: &[String], now: &[String]) -> Vec<String> {
             continue;
         }
         match head(l) {
-            Some((name, closed_off, derives)) => match is.iter().filter_map(|n| head(n)).find(|(n, ..)| *n == name) {
+            Some((name, closed_off, derives, serde)) => match is.iter().filter_map(|n| head(n)).find(|(n, ..)| *n == name) {
                 None => out.push(format!("{} is gone", name)),
-                Some((_, now_closed_off, now_derives)) => {
+                Some((_, now_closed_off, now_derives, now_serde)) => {
                     if now_closed_off && !closed_off {
                         out.push(format!("{} became [non_exhaustive]", name));
                     }
                     let dropped: Vec<&String> = derives.difference(&now_derives).collect();
                     if !dropped.is_empty() {
                         out.push(format!("{} no longer derives {:?}", name, dropped));
+                    }
+                    if now_serde != serde {
+                        out.push(format!("{} serializes differently: `{}` was `{}`", name, now_serde, serde));
                     }
                 }
             },
@@ -1367,7 +1419,7 @@ pub fn api_lost(baseline: &[String], now: &[String]) -> Vec<String> {
     // a new case of an enum the baseline had closed (a caller's `match` stops compiling)
     for l in is.iter().filter(|l| !was.contains(l)) {
         let Some((en, _)) = l.strip_prefix("enum ").and_then(|r| r.split_once("::")) else { continue };
-        if was.iter().filter_map(|w| head(w)).any(|(n, closed_off, _)| n == format!("enum {}", en) && !closed_off) {
+        if was.iter().filter_map(|w| head(w)).any(|(n, closed_off, ..)| n == format!("enum {}", en) && !closed_off) {
             out.push(format!("`{}` is a new case of the closed enum {}", l, en));
         }
     }
@@ -1377,6 +1429,52 @@ pub fn api_lost(baseline: &[String], now: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod api_tests {
     use super::*;
+
+    /// What a text of `src/lib.rs` makes public, by any kind of item: a `pub use`'s path, `fn name`
+    /// for a `#[doc(hidden)]` function (`(not #[doc(hidden)])` when it isn't), and the kind and
+    /// name of anything else (`mod areas`, `struct X`). `pub(crate)` is not public; `pub(super)`
+    /// is counted, to be safe; an exported macro is `macro`.
+    fn lib_public(src: &str) -> Vec<String> {
+        use quote::ToTokens;
+        let file = syn::parse_file(src).expect("src/lib.rs parses");
+        let open = |v: &syn::Visibility| match v {
+            syn::Visibility::Public(_) => true,
+            syn::Visibility::Restricted(r) => !r.path.is_ident("crate"),
+            syn::Visibility::Inherited => false,
+        };
+        let mut out = Vec::new();
+        for item in &file.items {
+            let (vis, said) = match item {
+                syn::Item::Use(u) => (&u.vis, tidy_tokens(&u.tree.to_token_stream().to_string())),
+                syn::Item::Fn(f) => {
+                    let hidden = f.attrs.iter().any(|a| a.path().is_ident("doc") && a.meta.to_token_stream().to_string().contains("hidden"));
+                    (&f.vis, format!("fn {}{}", f.sig.ident, if hidden { "" } else { " (not #[doc(hidden)])" }))
+                }
+                syn::Item::Mod(m) => (&m.vis, format!("mod {}", m.ident)),
+                syn::Item::Struct(x) => (&x.vis, format!("struct {}", x.ident)),
+                syn::Item::Enum(x) => (&x.vis, format!("enum {}", x.ident)),
+                syn::Item::Union(x) => (&x.vis, format!("union {}", x.ident)),
+                syn::Item::Const(x) => (&x.vis, format!("const {}", x.ident)),
+                syn::Item::Static(x) => (&x.vis, format!("static {}", x.ident)),
+                syn::Item::Type(x) => (&x.vis, format!("type {}", x.ident)),
+                syn::Item::Trait(x) => (&x.vis, format!("trait {}", x.ident)),
+                syn::Item::TraitAlias(x) => (&x.vis, format!("trait {}", x.ident)),
+                syn::Item::ExternCrate(x) => (&x.vis, format!("extern crate {}", x.ident)),
+                syn::Item::Macro(m) => {
+                    if m.attrs.iter().any(|a| a.path().is_ident("macro_export")) {
+                        out.push("macro".to_string());
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if open(vis) {
+                out.push(said);
+            }
+        }
+        out.sort();
+        out
+    }
 
     #[test]
     fn the_library_api_equals_the_checked_in_list() {
@@ -1413,26 +1511,22 @@ mod api_tests {
     /// `src/main.rs`; every module is private.
     #[test]
     fn api_exports_only_the_api() {
-        let file = syn::parse_file(include_str!("lib.rs")).expect("src/lib.rs parses");
-        let mut public: Vec<String> = Vec::new();
-        for item in &file.items {
-            match item {
-                syn::Item::Mod(m) => assert!(!matches!(m.vis, syn::Visibility::Public(_)), "src/lib.rs: `pub mod {}` makes the module's insides part of the API", m.ident),
-                syn::Item::Use(u) if matches!(u.vis, syn::Visibility::Public(_)) => public.push(tidy_tokens(&quote::ToTokens::to_token_stream(&u.tree).to_string())),
-                syn::Item::Fn(f) if matches!(f.vis, syn::Visibility::Public(_)) => {
-                    let hidden = f.attrs.iter().any(|a| a.path().is_ident("doc") && quote::ToTokens::to_token_stream(&a.meta).to_string().contains("hidden"));
-                    assert!(hidden, "src/lib.rs: pub fn {} is not #[doc(hidden)]", f.sig.ident);
-                    public.push(format!("fn {}", f.sig.ident));
-                }
-                syn::Item::Struct(_) | syn::Item::Enum(_) | syn::Item::Const(_) | syn::Item::Static(_) | syn::Item::Trait(_) | syn::Item::Type(_) | syn::Item::Macro(_) => {
-                    let text = quote::ToTokens::to_token_stream(item).to_string();
-                    assert!(!text.starts_with("pub ") || text.starts_with("pub (crate)"), "src/lib.rs: a public item outside src/api.rs: {}", text);
-                }
-                _ => {}
-            }
+        assert_eq!(lib_public(include_str!("lib.rs")), ["api::*", "fn __cli_main"]);
+        // what it calls public, whatever the kind of item
+        for (text, said) in [
+            ("pub mod areas;", "mod areas"),
+            ("pub use crate::spaces::Loaded;", "crate::spaces::Loaded"),
+            ("pub struct X;", "struct X"),
+            ("pub static N: u32 = 1;", "static N"),
+            ("pub type T = u32;", "type T"),
+            ("pub trait Tr {}", "trait Tr"),
+            ("pub(super) fn f() {}", "fn f (not #[doc(hidden)])"),
+            ("#[macro_export] macro_rules! m { () => {}; }", "macro"),
+            ("pub fn shown() {}", "fn shown (not #[doc(hidden)])"),
+        ] {
+            assert!(lib_public(text).iter().any(|p| p == said), "{} -> {:?}", text, lib_public(text));
         }
-        public.sort();
-        assert_eq!(public, ["api::*", "fn __cli_main"]);
+        assert!(lib_public("pub(crate) fn f() {} pub(crate) use crate::x::Y; mod m; #[doc(hidden)] pub fn __cli_main() {}") == ["fn __cli_main"]);
     }
 
     /// Every type a public signature or field names is the library's own, from `std`, or
@@ -1446,6 +1540,8 @@ mod api_tests {
             match item {
                 syn::Item::Struct(s) => drop(own.insert(s.ident.to_string())),
                 syn::Item::Enum(e) => drop(own.insert(e.ident.to_string())),
+                syn::Item::Trait(t) => drop(own.insert(t.ident.to_string())),
+                syn::Item::Type(t) if matches!(t.vis, syn::Visibility::Public(_)) => drop(own.insert(t.ident.to_string())),
                 _ => {}
             }
         }
@@ -1461,6 +1557,10 @@ mod api_tests {
         for item in &file.items {
             match item {
                 syn::Item::Const(c) if public(&c.vis) => names.visit_type(&c.ty),
+                syn::Item::Static(st) if public(&st.vis) => names.visit_type(&st.ty),
+                syn::Item::Type(t) if public(&t.vis) => names.visit_type(&t.ty),
+                syn::Item::Fn(f) if public(&f.vis) => names.visit_signature(&f.sig),
+                syn::Item::Trait(t) if public(&t.vis) => names.visit_item_trait(t),
                 syn::Item::Struct(s) if public(&s.vis) => s.fields.iter().filter(|f| public(&f.vis)).for_each(|f| names.visit_type(&f.ty)),
                 syn::Item::Enum(e) if public(&e.vis) => e.variants.iter().flat_map(|v| v.fields.iter()).for_each(|f| names.visit_type(&f.ty)),
                 syn::Item::Impl(i) => {
@@ -1480,6 +1580,42 @@ mod api_tests {
         assert!(leaks.is_empty(), "a public signature or field in src/api.rs names a type that is not the library's own, std's or serde_json::Value: {:?}", leaks);
         // the list says it too: no `crate::` anywhere
         assert!(!api_lines().iter().any(|l| l.contains("crate::") || l.contains("anyhow") || l.contains("indexmap") || l.contains("serde_yaml")));
+    }
+
+    /// The guard sees every kind of public item, and a change in what an answer serializes to:
+    /// each of these, added to src/api.rs, changes the list or stops it being made.
+    #[test]
+    fn the_api_list_sees_every_public_item_and_every_serde_name() {
+        let src = include_str!("api.rs");
+        let base = api_lines_of(src);
+        // a new item shows as a new line
+        for (added, line) in [
+            ("pub fn unlisted_function() -> u32 { 1 }", "fn unlisted_function() -> u32"),
+            ("pub type UnlistedAlias = Report;", "type UnlistedAlias = Report"),
+            ("pub trait Unlisted { fn go(&self); }", "trait Unlisted"),
+            ("pub static UNLISTED: u32 = 1;", "static UNLISTED: u32"),
+            ("impl Space { pub const UNLISTED: u32 = 1; }", "const Space::UNLISTED: u32"),
+        ] {
+            let now = api_lines_of(&format!("{}\n{}\n", src, added));
+            assert!(now.iter().any(|l| l == line), "{} -> no line {:?}", added, line);
+            assert!(!base.iter().any(|l| l == line));
+        }
+        // an item defined elsewhere, a module, an exported macro: the list can't be made
+        for added in ["pub use crate::spaces::Loaded as UnlistedInternal;", "pub mod unlisted {}", "#[macro_export] macro_rules! unlisted { () => {}; }"] {
+            let text = format!("{}\n{}\n", src, added);
+            assert!(std::panic::catch_unwind(|| api_lines_of(&text)).is_err(), "{} was not refused", added);
+        }
+        // a changed serde name, a field renamed or left out when empty, is a line lost
+        for (from, to) in [
+            ("#[serde(rename_all = \"lowercase\")]\npub enum Verdict", "#[serde(rename_all = \"UPPERCASE\")]\npub enum Verdict"),
+            ("#[serde(rename = \"type\")]", "#[serde(rename = \"type_name\")]"),
+            ("pub struct Report {\n    diagnostics: Vec<Diagnostic>,", "pub struct Report {\n    #[serde(rename = \"diags\")]\n    diagnostics: Vec<Diagnostic>,"),
+            ("#[derive(Debug, Clone, Serialize)]\n#[non_exhaustive]\npub struct Check {", "#[derive(Debug, Clone, Serialize)]\n#[non_exhaustive]\n#[serde(deny_unknown_fields)]\npub struct Check {"),
+        ] {
+            assert!(src.contains(from), "src/api.rs no longer says {:?}: update this test", from);
+            let now = api_lines_of(&src.replacen(from, to, 1));
+            assert!(!api_lost(&base, &now).is_empty(), "{:?} -> {:?}: nothing lost", from, to);
+        }
     }
 
     /// `Space` and `Error` cross threads: load once, share, and carry an error into `anyhow`.
