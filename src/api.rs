@@ -1,0 +1,865 @@
+//! The library's whole public API (`specs/2026-12-03-library-crate.md`). Every public item of the
+//! crate is defined here, and `stability/api.txt` lists them, generated from this file.
+//!
+//! Each function wraps what the program does today. `check`, `summary`, `where_is` and `propose`
+//! go through MCP's own tool path (`mcp::Server::call_tool`), so a private definition is held
+//! back by the same code that holds it back for MCP; `plan` and `validate` call the internals
+//! with the same guards. The answers are the library's own types, filled from those answers, so
+//! the internal types can keep changing.
+
+use serde::Serialize;
+use serde_json::{json, Value as Json};
+use std::sync::Arc;
+
+/// The version of this copy of Lorefile (`"0.4.1"`), and so of the packs compiled into it.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The file format this copy reads and writes: 5 in every 0.4.x release.
+pub const FORMAT: u32 = crate::schema::FORMAT;
+
+/// One compiled space: a folder holding `ontology.yaml`, read and checked once.
+///
+/// Load it once, share it across threads (it is cheap to clone), and ask it many times. It is a
+/// snapshot: to see a change on disk, load it again.
+///
+/// By default every answer reads the space as an agent does: private definitions (format 5) are
+/// left out, and a check holds back a private guardrail's name and words, never its result.
+/// [`Space::include_private`] gives the same space answering with them shown.
+#[derive(Clone)]
+pub struct Space {
+    loaded: Arc<crate::spaces::Loaded>,
+    private: bool,
+}
+
+impl std::fmt::Debug for Space {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Space").field("dir", &self.loaded.dir).field("includes_private", &self.private).finish()
+    }
+}
+
+impl Space {
+    /// Read and compile one space folder (the one holding `ontology.yaml`).
+    ///
+    /// `uses:` bases resolve as in the program: a pack from the ones compiled into this crate, a
+    /// space from the folder beside it. A space with errors still loads (see
+    /// [`Space::validate`]). A format 4 space is read as format 5 in memory and keeps its
+    /// verdicts; nothing is saved to it. While another process is saving the space, `load` waits
+    /// for it (up to about 10 seconds) so it never reads half a save.
+    ///
+    /// ```
+    /// let space = lorefile::Space::load(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce"))?;
+    /// assert!(space.validate().ok());
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] when the folder holds no `ontology.yaml`, [`Error::NewerFormat`] when
+    /// the space (or a base it uses) needs a newer Lorefile, [`Error::Io`] when it can't be read.
+    pub fn load(dir: impl AsRef<std::path::Path>) -> Result<Space, Error> {
+        let dir = dir.as_ref();
+        if !dir.join("ontology.yaml").is_file() && !dir.join("ontology.yml").is_file() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        let loaded = crate::spaces::Loaded::open(dir, true).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        if let Some(message) = loaded.ont.newer_refusal() {
+            return Err(Error::NewerFormat { message });
+        }
+        Ok(Space { loaded: Arc::new(loaded), private: false })
+    }
+
+    /// The same space, answering with its private definitions shown and tagged, as MCP answers a
+    /// caller who asks with `include_private: true`. Nothing is read again.
+    pub fn include_private(&self) -> Space {
+        Space { loaded: self.loaded.clone(), private: true }
+    }
+
+    /// Whether this space answers with private definitions shown ([`Space::include_private`]).
+    pub fn includes_private(&self) -> bool {
+        self.private
+    }
+
+    /// The folder it was read from.
+    pub fn dir(&self) -> &std::path::Path {
+        &self.loaded.dir
+    }
+
+    /// Every E and W code, as `lorefile validate` gives them. Without
+    /// [`Space::include_private`], a diagnostic about a private definition keeps its code and
+    /// level and holds back its words.
+    pub fn validate(&self) -> Report {
+        let l = &*self.loaded;
+        let mut j = json!({ "diagnostics": l.report.diags });
+        if !self.private {
+            crate::private::hold_back_diags(&mut j, l.private_set(), l.scrub());
+        }
+        Report { diagnostics: diagnostics(&j["diagnostics"]) }
+    }
+
+    /// The Markdown an agent loads into its context, as MCP `summary` answers (without the
+    /// History line, which reads git).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`], with the sentence MCP says, for an area that isn't there, a
+    /// `max_words` under 100 or an empty task.
+    pub fn summary(&self, ask: &SummaryAsk) -> Result<String, Error> {
+        let mut args = json!({});
+        if let Some(a) = &ask.area {
+            args["area"] = json!(a);
+        }
+        if let Some(t) = &ask.task {
+            args["task"] = json!(t);
+        }
+        if let Some(n) = ask.max_words {
+            args["max_words"] = json!(n);
+        }
+        self.call("summary", args, crate::mcp::LIBRARY_VIA)
+    }
+
+    /// May this action run with these inputs? The answer `lorefile check` and MCP `validate`
+    /// give. Rows are read where the program reads them: inline, from the space's `instances:`
+    /// and csv files, and from its parquet and duckdb files with the `duckdb` feature; never from
+    /// a remote system. `LOREFILE_NOW` sets the clock `today()` and `now()` read, as in the
+    /// program.
+    ///
+    /// ```
+    /// use lorefile::{Inputs, Space, Verdict};
+    /// let space = Space::load(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce"))?;
+    /// let order = serde_json::json!({ "order_id": "O-9", "status": "delivered", "total_usd": 50.0, "is_first_order": true });
+    /// let check = space.check("cancel_order", &Inputs::new().set("order", order))?;
+    /// assert_eq!(check.verdict, Verdict::Fail);
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for an action that isn't there, an input it doesn't take, or (without
+    /// [`Space::include_private`]) a private action.
+    pub fn check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error> {
+        let mut args = json!({ "action": action, "inputs": inputs.values, "kinds": inputs.kinds, "metrics": inputs.metrics });
+        if let Some(c) = &inputs.caller {
+            args["caller"] = json!(c);
+        }
+        let text = self.call("validate", args, crate::mcp::LIBRARY_VIA)?;
+        let j = parse(&text)?;
+        Ok(Check::of(&j))
+    }
+
+    /// Where an entity's rows live, as `lorefile where` and MCP `where_is` answer.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for an entity that isn't there, or (without
+    /// [`Space::include_private`]) a private one.
+    pub fn where_is(&self, entity: &str) -> Result<WhereIs, Error> {
+        let text = self.call("where_is", json!({ "type": entity }), crate::mcp::LIBRARY_VIA)?;
+        let j = parse(&text)?;
+        let s = |k: &str| j.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        Ok(WhereIs { entity: s("type").unwrap_or_else(|| entity.to_string()), connection: s("connection"), source_kind: s("kind"), table: s("table"), readable_here: j.get("readable_here").and_then(|v| v.as_bool()), hint: s("hint"), detail: j })
+    }
+
+    /// What a change would write, compiled and checked with the space. Writes nothing: the folder
+    /// is byte for byte the same afterwards, and no `.lorefile/` appears.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for an op that doesn't plan, a space in an older format (W157), or
+    /// (without [`Space::include_private`]) an op that touches a private definition.
+    pub fn plan(&self, change: &Change) -> Result<Plan, Error> {
+        let l = &*self.loaded;
+        let ont = &l.ont;
+        if !self.private {
+            if let Some(n) = change.ops.iter().find_map(|op| crate::private::touched_by_op(ont, l.private_set(), op)) {
+                return Err(Error::Refused { message: crate::private::not_shown(&n) });
+            }
+        }
+        if let Some(message) = ont.older_refusal() {
+            return Err(Error::Refused { message });
+        }
+        let plan = crate::patch::plan_many(ont, &change.ops).map_err(|e| Error::Refused { message: format!("{} (nothing was written)", e) })?;
+        let sentences = plan.sentences();
+        let summary = if sentences.len() == 1 { sentences[0].clone() } else { format!("{} changes: {}", sentences.len(), sentences.join("; ")) };
+        let label = if plan.kinds.len() == 1 { Some((plan.kinds[0].0.as_str(), plan.kinds[0].1.as_str())) } else { None };
+        let line = crate::edit::agent_line(crate::mcp::LIBRARY_VIA, &summary);
+        // edits off: compiled and checked, never written
+        let note = crate::edit::Note { via: crate::mcp::LIBRARY_VIA, summary: &line, reason: "", loaded: Some(ont), ..Default::default() };
+        let out = crate::edit::apply_many(&ont.root, crate::edit::EditConfig::default(), &l.report, &plan.files, &note, label);
+        if let Some(why) = &out.refused {
+            return Err(Error::Refused { message: format!("{}: {}", out.file, why) });
+        }
+        let mut j = json!({ "diagnostics": out.diagnostics });
+        if !self.private {
+            crate::private::hold_back_diags(&mut j, l.private_set(), l.scrub());
+        }
+        let files = plan
+            .files
+            .iter()
+            .map(|(path, after)| {
+                // a file that holds a private definition shows no text to a caller who may not see it
+                let held_back = !self.private && (crate::private::under_private(path) || !crate::private::in_file(l.private_set(), path).is_empty());
+                let before = if held_back { String::new() } else { std::fs::read_to_string(ont.root.join(path)).unwrap_or_default() };
+                PlannedFile { path: path.clone(), before, after: if held_back { String::new() } else { after.clone() }, held_back }
+            })
+            .collect();
+        Ok(Plan { ok: out.ok, summary, files, diagnostics: diagnostics(&j["diagnostics"]) })
+    }
+
+    /// Queue the change for a person to accept on the page (`lorefile serve`, Agents › To
+    /// review). Writes one proposal under `.lorefile/proposals/`, one line in
+    /// `.lorefile/activity.jsonl`, and never the space's YAML files. The proposal is an agent's:
+    /// it reads `agent via library`, with the name [`Note::from_agent`] gave in brackets.
+    ///
+    /// ```
+    /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-propose-{}", std::process::id()));
+    /// # let _ = std::fs::remove_dir_all(&tmp);
+    /// # std::fs::create_dir_all(tmp.join("types")).unwrap();
+    /// # std::fs::write(tmp.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+    /// # std::fs::write(tmp.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+    /// use lorefile::{Change, Note, Space};
+    /// let space = Space::load(&tmp)?;
+    /// let change = Change::ops([serde_json::json!({
+    ///     "op": "add_term", "term": "purchase", "means": "Order",
+    ///     "description": "What Support calls an order."
+    /// })]);
+    /// let queued = space.propose(&change, &Note::new("Support says purchase").from_agent("shop-assistant"))?;
+    /// assert!(queued.path.is_file());
+    /// # std::fs::remove_dir_all(&tmp).unwrap();
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when the space would have errors with the change (nothing is queued),
+    /// [`Error::Refused`] for an op that doesn't plan, a space in an older format (W157), a name
+    /// [`Note::from_agent`] can't take, or (without [`Space::include_private`]) an op that
+    /// touches a private definition.
+    pub fn propose(&self, change: &Change, note: &Note) -> Result<Queued, Error> {
+        let via = match &note.agent {
+            None => crate::mcp::LIBRARY_VIA.to_string(),
+            Some(name) => match crate::mcp::client_name(&json!({ "clientInfo": { "name": name } })) {
+                Some(n) => format!("{} ({})", crate::mcp::LIBRARY_VIA, n),
+                None => return Err(Error::Refused { message: format!("`{}` can't name an agent: at most 40 letters, digits, spaces and . - _ +, and not the word \"connection\"", name) }),
+            },
+        };
+        let text = self.call("propose_patch", json!({ "ops": change.ops, "reason": note.reason }), &via)?;
+        let j = parse(&text)?;
+        let s = |k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if let Some(id) = j.get("queued").and_then(|q| q.as_str()).filter(|q| !q.is_empty()) {
+            let mut files: Vec<String> = j.get("files").and_then(|f| f.as_array()).into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+            if files.is_empty() && !s("file").is_empty() {
+                files.push(s("file"));
+            }
+            return Ok(Queued { id: id.to_string(), summary: s("summary"), files, note: s("note"), path: self.loaded.dir.join(".lorefile").join("proposals").join(format!("{}.json", id)) });
+        }
+        if j.get("ok").and_then(|o| o.as_bool()) == Some(false) {
+            return Err(Error::Invalid { diagnostics: diagnostics(&j["diagnostics"]) });
+        }
+        Err(Error::Refused { message: s("note") })
+    }
+
+    /// One tool of MCP's own path, answered for this library: a local caller (it may ask for
+    /// private definitions), edits off, no history, never cut to MCP's size ceiling. Returns the
+    /// answer's text; an answer MCP marks as an error is [`Error::Refused`].
+    fn call(&self, tool: &str, mut args: Json, via: &str) -> Result<String, Error> {
+        let l = &*self.loaded;
+        if self.private {
+            args["include_private"] = json!(true);
+        }
+        let server = crate::mcp::Server::with_data(&l.ont, l.data()).with_private(l).with_via(via).with_whole(true);
+        let out = server.call_tool(tool, &args);
+        let text = out["content"][0]["text"].as_str().unwrap_or("").to_string();
+        if out["isError"].as_bool() == Some(true) {
+            return Err(Error::Refused { message: text });
+        }
+        Ok(text)
+    }
+}
+
+/// The JSON a tool answered with.
+fn parse(text: &str) -> Result<Json, Error> {
+    serde_json::from_str(text).map_err(|_| Error::Refused { message: text.to_string() })
+}
+
+fn text_of(j: &Json, k: &str) -> String {
+    j.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+fn opt_text(j: &Json, k: &str) -> Option<String> {
+    j.get(k).and_then(|v| v.as_str()).map(str::to_string)
+}
+
+fn texts(j: &Json, k: &str) -> Vec<String> {
+    j.get(k).and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
+}
+
+fn diagnostics(j: &Json) -> Vec<Diagnostic> {
+    j.as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| Diagnostic {
+            level: if d["level"].as_str() == Some("error") { Level::Error } else { Level::Warning },
+            code: text_of(d, "code"),
+            message: text_of(d, "message"),
+            file: text_of(d, "file"),
+            subject: d.get("subject").filter(|s| s.is_object()).map(|s| Subject { kind: text_of(s, "kind"), name: text_of(s, "name") }),
+        })
+        .collect()
+}
+
+/// What an action is checked with: its inputs (a row's key, a value, or a whole row), the kinds
+/// an input is, the metrics a rule reads, and who is asking.
+#[derive(Debug, Clone, Default)]
+pub struct Inputs {
+    values: serde_json::Map<String, Json>,
+    kinds: serde_json::Map<String, Json>,
+    metrics: serde_json::Map<String, Json>,
+    caller: Option<String>,
+}
+
+impl Inputs {
+    /// No inputs yet.
+    pub fn new() -> Inputs {
+        Inputs::default()
+    }
+
+    /// An input: a row's key (`"O-1001"`), a value (`80`, `"won"`), or a whole row as a JSON
+    /// object (a row fetched from a system Lorefile never reads).
+    pub fn set(mut self, input: &str, value: impl Into<serde_json::Value>) -> Inputs {
+        self.values.insert(input.to_string(), value.into());
+        self
+    }
+
+    /// Which kind of entity an input is, as `lorefile check --kind order=WholesaleOrder`.
+    pub fn kind(mut self, input: &str, entity: &str) -> Inputs {
+        self.kinds.insert(input.to_string(), json!(entity));
+        self
+    }
+
+    /// A metric's value the caller read, for a rule that reads `metric("name")`, as `--metric`.
+    pub fn metric(mut self, name: &str, value: impl Into<serde_json::Value>) -> Inputs {
+        self.metrics.insert(name.to_string(), value.into());
+        self
+    }
+
+    /// Who is asking (`may_be_called_by`), taken as said, as `--caller` and over stdio.
+    pub fn caller(mut self, name: &str) -> Inputs {
+        self.caller = Some(name.to_string());
+        self
+    }
+}
+
+/// What a check answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+    /// Every blocking guardrail passed.
+    Pass,
+    /// Only warnings failed.
+    Warn,
+    /// A blocking guardrail failed.
+    Fail,
+    /// The check could not be worked out (a field left out, rows not readable here). Never read
+    /// it as a pass.
+    Unknown,
+}
+
+impl Verdict {
+    fn of(word: &str) -> Verdict {
+        match word {
+            "pass" => Verdict::Pass,
+            "warn" => Verdict::Warn,
+            "fail" => Verdict::Fail,
+            _ => Verdict::Unknown,
+        }
+    }
+}
+
+/// How hard a guardrail stops an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    /// It blocks the action.
+    Block,
+    /// It warns.
+    Warn,
+    /// It says something.
+    Info,
+}
+
+impl Severity {
+    fn of(word: &str) -> Severity {
+        match word {
+            "block" => Severity::Block,
+            "info" => Severity::Info,
+            _ => Severity::Warn,
+        }
+    }
+}
+
+/// The answer to "may this action run with these inputs?", with the field names MCP `validate`
+/// answers with.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Check {
+    /// The action checked.
+    pub action: String,
+    /// Pass, warn, fail or unknown.
+    pub verdict: Verdict,
+    /// The answer in one sentence.
+    pub summary: String,
+    /// Who approves, for these inputs: a name, names joined with " and ", or empty.
+    pub requires_approval_from: String,
+    /// The `approvals:` entry that applies, when the action has some and it could be worked out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
+    /// Who asked and whether they may, when a caller was said ([`Inputs::caller`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caller: Option<Caller>,
+    /// What running the action changes, as the action says.
+    pub side_effects: String,
+    /// Each guardrail the check ran, with its result.
+    pub results: Vec<RuleResult>,
+    /// A key that may be meant instead of one that didn't resolve.
+    pub suggestions: Vec<Suggestion>,
+    /// Each input, as it was resolved.
+    pub inputs: Vec<CheckedInput>,
+    /// Notes on how the answer was reached.
+    pub notes: Vec<String>,
+    /// What the answer relied on that no person has reviewed.
+    pub unverified: Vec<String>,
+    /// Guardrails the action skips, each with its reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedRule>,
+}
+
+impl Check {
+    fn of(j: &Json) -> Check {
+        let approval = j.get("approval").filter(|a| a.is_object()).map(|a| Approval { by: texts(a, "by"), entry: a.get("entry").and_then(|e| e.as_u64()).map(|e| e as usize), of: a.get("of").and_then(|e| e.as_u64()).unwrap_or(0) as usize, when: opt_text(a, "when") });
+        let caller = j.get("caller").filter(|c| c.is_object()).map(|c| Caller { name: text_of(c, "name"), known_by: text_of(c, "known_by"), allowed: c.get("allowed").and_then(|v| v.as_bool()).unwrap_or(false) });
+        let list = |k: &str| j.get(k).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        Check {
+            action: text_of(j, "action"),
+            verdict: Verdict::of(j["verdict"].as_str().unwrap_or("")),
+            summary: text_of(j, "summary"),
+            requires_approval_from: text_of(j, "requires_approval_from"),
+            approval,
+            caller,
+            side_effects: text_of(j, "side_effects"),
+            results: list("results").iter().map(RuleResult::of).collect(),
+            suggestions: list("suggestions").iter().map(|s| Suggestion { input: text_of(s, "input"), replace_with: text_of(s, "replace_with"), label: text_of(s, "label") }).collect(),
+            inputs: list("inputs")
+                .iter()
+                .map(|i| CheckedInput { name: text_of(i, "name"), type_name: text_of(i, "type"), key: text_of(i, "key"), resolved: i["resolved"].as_bool().unwrap_or(false), record: i.get("record").cloned().unwrap_or(Json::Null), checked_as: texts(i, "checked_as"), value: i.get("value").cloned() })
+                .collect(),
+            notes: texts(j, "notes"),
+            unverified: texts(j, "unverified"),
+            skipped: list("skipped").iter().map(|s| SkippedRule { id: text_of(s, "id"), name: text_of(s, "name"), severity: Severity::of(s["severity"].as_str().unwrap_or("")), reason: text_of(s, "reason"), private: s["private"].as_bool().unwrap_or(false) }).collect(),
+        }
+    }
+}
+
+/// The `approvals:` entry that applies to a check.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Approval {
+    /// Who approves.
+    pub by: Vec<String>,
+    /// Which entry applies (0 is the first), or none.
+    pub entry: Option<usize>,
+    /// How many entries the action has.
+    pub of: usize,
+    /// The entry's `when`, as written.
+    pub when: Option<String>,
+}
+
+/// Who asked for a check, and whether they may call the action.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Caller {
+    /// The caller's name.
+    pub name: String,
+    /// How the name is known: `said` (taken as said) or `connection`.
+    pub known_by: String,
+    /// Whether this caller may call the action (`may_be_called_by`).
+    pub allowed: bool,
+}
+
+/// One guardrail a check ran, and its result.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct RuleResult {
+    /// The guardrail's id: `RT-002`.
+    pub id: String,
+    /// Its name; empty on a private guardrail's line held back.
+    pub name: String,
+    /// How hard it stops the action.
+    pub severity: Severity,
+    /// Whether the inputs passed it.
+    pub passed: bool,
+    /// What it applies to, as written.
+    pub applies_to: String,
+    /// Which inputs this evaluation was bound to.
+    pub bound_to: Vec<String>,
+    /// The rule, as written.
+    pub rule: String,
+    /// What the result means, in words.
+    pub message: String,
+    /// Why the guardrail exists.
+    pub rationale: String,
+    /// Why it could not be worked out, when it could not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Its grade in `trust.yaml`, when the space has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grade: Option<String>,
+    /// Why the check ran it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub because: String,
+    /// How to read this evaluation, when that is not plain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The waiver that let a broken rule through for this one row, in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waived: Option<String>,
+    /// A private guardrail's line, whose name and words are held back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+}
+
+impl RuleResult {
+    fn of(r: &Json) -> RuleResult {
+        RuleResult {
+            id: text_of(r, "id"),
+            name: text_of(r, "name"),
+            severity: Severity::of(r["severity"].as_str().unwrap_or("")),
+            passed: r["passed"].as_bool().unwrap_or(false),
+            applies_to: text_of(r, "applies_to"),
+            bound_to: texts(r, "bound_to"),
+            rule: text_of(r, "rule"),
+            message: text_of(r, "message"),
+            rationale: text_of(r, "rationale"),
+            error: opt_text(r, "error"),
+            grade: opt_text(r, "grade"),
+            because: text_of(r, "because"),
+            note: opt_text(r, "note"),
+            waived: opt_text(r, "waived"),
+            private: r["private"].as_bool().unwrap_or(false),
+        }
+    }
+}
+
+/// A key that may be meant instead of one that didn't resolve.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Suggestion {
+    /// The input.
+    pub input: String,
+    /// The key to use instead.
+    pub replace_with: String,
+    /// The row, in words.
+    pub label: String,
+}
+
+/// One input of a check, as it was resolved.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct CheckedInput {
+    /// The input's name.
+    pub name: String,
+    /// The entity (or value type) it takes.
+    #[serde(rename = "type")]
+    pub type_name: String,
+    /// The key it was given or read.
+    pub key: String,
+    /// Whether its row was found.
+    pub resolved: bool,
+    /// The row the rules read (personal and restricted values masked).
+    pub record: serde_json::Value,
+    /// The kinds it was checked as.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checked_as: Vec<String>,
+    /// A value input's value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+}
+
+/// A guardrail the action skips, and why.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct SkippedRule {
+    /// The guardrail's id.
+    pub id: String,
+    /// Its name; empty on a private guardrail held back.
+    pub name: String,
+    /// How hard it would stop the action.
+    pub severity: Severity,
+    /// The action's reason.
+    pub reason: String,
+    /// A private guardrail, whose name is held back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+}
+
+/// What a summary is asked for: an area, a task, a word budget. With none, the whole space.
+#[derive(Debug, Clone, Default)]
+pub struct SummaryAsk {
+    area: Option<String>,
+    task: Option<String>,
+    max_words: Option<usize>,
+}
+
+impl SummaryAsk {
+    /// The whole space.
+    pub fn new() -> SummaryAsk {
+        SummaryAsk::default()
+    }
+
+    /// One area (or a top area and its sub-areas) in full: `"Billing"`.
+    pub fn area(mut self, area: &str) -> SummaryAsk {
+        self.area = Some(area.to_string());
+        self
+    }
+
+    /// What bears on one task: `"refund an order"`.
+    pub fn task(mut self, task: &str) -> SummaryAsk {
+        self.task = Some(task.to_string());
+        self
+    }
+
+    /// At most this many words (100 or more).
+    pub fn max_words(mut self, words: usize) -> SummaryAsk {
+        self.max_words = Some(words);
+        self
+    }
+}
+
+/// Where an entity's rows live.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct WhereIs {
+    /// The entity.
+    pub entity: String,
+    /// The connection its rows come from: `"warehouse"`.
+    pub connection: Option<String>,
+    /// The kind of that source: `"postgres"`, `"csv"`, `"website"`.
+    pub source_kind: Option<String>,
+    /// The table, when the source has tables.
+    pub table: Option<String>,
+    /// Whether this copy can read the rows here.
+    pub readable_here: Option<bool>,
+    /// Where the rows are, in words.
+    pub hint: Option<String>,
+    /// The whole answer, as MCP `where_is` gives it. Its fields are experimental: they may change
+    /// in any 0.4.x release.
+    pub detail: serde_json::Value,
+}
+
+/// A change for a person to accept: the op objects MCP `propose_patch` takes.
+#[derive(Debug, Clone)]
+pub struct Change {
+    ops: Vec<Json>,
+}
+
+impl Change {
+    /// The same op objects MCP `propose_patch` takes (`stability/mcp.txt` lists each op with
+    /// its level): `{"op": "add_term", "term": "chargeback", "means": "Dispute", ...}`.
+    pub fn ops(ops: impl IntoIterator<Item = serde_json::Value>) -> Change {
+        Change { ops: ops.into_iter().collect() }
+    }
+}
+
+/// Why a change is proposed, and which agent proposes it.
+#[derive(Debug, Clone)]
+pub struct Note {
+    reason: String,
+    agent: Option<String>,
+}
+
+impl Note {
+    /// One sentence for the person who reviews it.
+    pub fn new(reason: &str) -> Note {
+        Note { reason: reason.to_string(), agent: None }
+    }
+
+    /// The agent's name, shown on the proposal: `"shop-assistant"`. At most 40 letters, digits,
+    /// spaces and `. - _ +`. The proposal reads `agent via library (shop-assistant)`; the words
+    /// before the name are always the library's, so a proposal is never a person's.
+    pub fn from_agent(mut self, name: &str) -> Note {
+        self.agent = Some(name.to_string());
+        self
+    }
+}
+
+/// What a change would write. Nothing is written.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Plan {
+    /// Whether the space compiles with no errors with the change.
+    pub ok: bool,
+    /// The change in words: `"added word chargeback"`.
+    pub summary: String,
+    /// Each file it would write.
+    pub files: Vec<PlannedFile>,
+    /// What the change adds or leaves: every error, everything on the files it writes, and what
+    /// it introduces.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// One file a change would write.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct PlannedFile {
+    /// Its path in the space.
+    pub path: String,
+    /// Its text now (empty for a new file).
+    pub before: String,
+    /// Its text with the change.
+    pub after: String,
+    /// The file holds a private definition, so its text is held back (empty) for a caller who
+    /// didn't ask with [`Space::include_private`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub held_back: bool,
+}
+
+/// A proposal waiting for a person.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Queued {
+    /// The proposal's id: `"p-20261204-101502-3"`.
+    pub id: String,
+    /// The change in words.
+    pub summary: String,
+    /// The files it would write.
+    pub files: Vec<String>,
+    /// What happened, in MCP's words.
+    pub note: String,
+    /// Where it is: `.lorefile/proposals/<id>.json` in the space.
+    pub path: std::path::PathBuf,
+}
+
+/// Whether a diagnostic is an error or a warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// An E code: the space is not valid.
+    Error,
+    /// A W code.
+    Warning,
+}
+
+/// One E or W code, as `lorefile validate --json` gives it.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Diagnostic {
+    /// Error or warning.
+    pub level: Level,
+    /// `"E019"`, `"W118"`.
+    pub code: String,
+    /// What it says.
+    pub message: String,
+    /// The file it is in.
+    pub file: String,
+    /// The one item it is about, when it names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<Subject>,
+}
+
+/// An item of the space a diagnostic is about.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Subject {
+    /// `entity`, `link`, `metric`, `function`, `guardrail`, `action`, `source` or `term`.
+    pub kind: String,
+    /// Its name.
+    pub name: String,
+}
+
+/// Every E and W code of a space.
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Report {
+    /// No errors (warnings may be there).
+    pub fn ok(&self) -> bool {
+        !self.diagnostics.iter().any(|d| d.level == Level::Error)
+    }
+
+    /// Every diagnostic, in `lorefile validate`'s order.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    /// The errors.
+    pub fn errors(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics.iter().filter(|d| d.level == Level::Error)
+    }
+
+    /// The warnings.
+    pub fn warnings(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics.iter().filter(|d| d.level == Level::Warning)
+    }
+}
+
+/// What went wrong. Each case carries the sentence the CLI and MCP say.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// No space at this folder: it holds no `ontology.yaml`.
+    NotFound {
+        /// The folder asked for.
+        dir: std::path::PathBuf,
+    },
+    /// A file could not be read or written.
+    Io {
+        /// What went wrong.
+        message: String,
+    },
+    /// The space (or a base it uses) needs a newer Lorefile: E019's one sentence. A library user
+    /// upgrades the `lorefile` dependency.
+    NewerFormat {
+        /// E019's sentence.
+        message: String,
+    },
+    /// The ask was wrong or not allowed: an unknown action, entity or area; `max_words` under
+    /// 100; an op that doesn't plan; a private name asked without
+    /// [`Space::include_private`]; a change to a space in an older format (W157).
+    Refused {
+        /// The sentence the CLI and MCP say.
+        message: String,
+    },
+    /// The change would leave the space with errors, so nothing was queued.
+    Invalid {
+        /// What the change adds or leaves.
+        diagnostics: Vec<Diagnostic>,
+    },
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotFound { dir } => write!(f, "no space at {}: it holds no ontology.yaml", dir.display()),
+            Error::Io { message } | Error::NewerFormat { message } | Error::Refused { message } => f.write_str(message),
+            Error::Invalid { diagnostics } => {
+                let errors: Vec<String> = diagnostics.iter().filter(|d| d.level == Level::Error).map(|d| format!("{}: {}", d.code, d.message)).collect();
+                write!(f, "the change leaves {} error(s), so nothing was queued: {}", errors.len(), errors.join("; "))
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl Error {
+    /// `"E019"` for [`Error::NewerFormat`], the first error's code for [`Error::Invalid`];
+    /// otherwise none.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Error::NewerFormat { .. } => Some("E019"),
+            Error::Invalid { diagnostics } => diagnostics.iter().find(|d| d.level == Level::Error).map(|d| d.code.as_str()),
+            _ => None,
+        }
+    }
+}

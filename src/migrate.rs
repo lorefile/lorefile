@@ -71,6 +71,9 @@ pub enum Row {
     /// A source setting named like a format 5 key, renamed `x_<name>`. Wants a person.
     SourceSetting,
     /// An anchor's value written out where an alias used it. Text only. Wants a person.
+    // matched but never made: the move refuses a file with an anchor instead (as a library the
+    // crate's dead-code pass sees it; as a program it did not)
+    #[allow(dead_code)]
     Anchor,
     /// A key format 4 kept and never read (W165), beside a conversion's `divide_by` or in a param
     /// declaration, taken out: format 5 refuses it. On disk only (`tidy`). Wants a person.
