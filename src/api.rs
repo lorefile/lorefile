@@ -1,9 +1,9 @@
 //! The library's whole public API (`specs/2026-12-03-library-crate.md`). Every public item of the
 //! crate is defined here, and `stability/api.txt` lists them, generated from this file.
 //!
-//! Each function wraps what the program does today. `check`, `summary`, `where_is` and `propose`
-//! go through MCP's own tool path (`mcp::Server::call_tool`), so a private definition is held
-//! back by the same code that holds it back for MCP; `plan` and `validate` call the internals
+//! Each function wraps what the program does today. `check`, `summary`, `where_is`, `propose` and
+//! `learn_run` go through MCP's own tool path (`mcp::Server::call_tool`), so a private definition
+//! is held back by the same code that holds it back for MCP; `plan` and `validate` call the internals
 //! with the same guards. The answers are the library's own types, filled from those answers, so
 //! the internal types can keep changing.
 
@@ -312,13 +312,7 @@ impl Space {
     /// [`Note::from_agent`] can't take, or (without [`Space::include_private`]) an op that
     /// touches a private definition.
     pub fn propose(&self, change: &Change, note: &Note) -> Result<Queued, Error> {
-        let via = match &note.agent {
-            None => crate::mcp::LIBRARY_VIA.to_string(),
-            Some(name) => match crate::mcp::client_name(&json!({ "clientInfo": { "name": name } })) {
-                Some(n) => format!("{} ({})", crate::mcp::LIBRARY_VIA, n),
-                None => return Err(Error::Refused { message: format!("`{}` can't name an agent: at most 40 letters, digits, spaces and . - _ +, and not the word \"connection\"", name) }),
-            },
-        };
+        let via = via_of(&note.agent)?;
         let text = self.call("propose_patch", json!({ "ops": change.ops, "reason": note.reason }), &via)?;
         let j = parse(&text)?;
         let s = |k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -333,6 +327,85 @@ impl Space {
             return Err(Error::Invalid { diagnostics: diagnostics(&j["diagnostics"]) });
         }
         Err(Error::Refused { message: s("note") })
+    }
+
+    /// [experimental] Save what a run of your app's own agent taught, as MCP `learn_run` does,
+    /// through the tool's own code: each claim beside the step that showed it, checked and queued
+    /// as one proposal for a person to accept on the page (`lorefile serve`, Agents › To review).
+    ///
+    /// Without [`Run::answers`] nothing is saved: the answer's [`Learned::questions`] are what to
+    /// ask the person (whose run it was, and a yes for each claim that changes what agents may
+    /// do). With them, one proposal is queued under `.lorefile/proposals/`, with the cited steps
+    /// in its record only, never in a YAML file. It is always queued, never written. A run of the
+    /// same name still waiting is replaced by a changed one ([`Learned::replaced`]); sent again
+    /// unchanged, nothing new is queued. The proposal is an agent's: it reads `agent via
+    /// library`, with the name [`Run::from_agent`] gave in brackets. Claims are checked against
+    /// this space as it was loaded ([`Space::refresh`] reads it again).
+    ///
+    /// ```
+    /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-learn-run-{}", std::process::id()));
+    /// # let _ = std::fs::remove_dir_all(&tmp);
+    /// # std::fs::create_dir_all(tmp.join("types")).unwrap();
+    /// # std::fs::write(tmp.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+    /// # std::fs::write(tmp.join("types/post.yaml"), "entity: Post\ndescription: One post on the social page.\nproperties:\n  post_id: { type: string, key: true, description: The post's id. }\n").unwrap();
+    /// use lorefile::{Run, Space};
+    /// let space = Space::load(&tmp)?;
+    /// let run = Run::new("weekly post, 4 Dec", "2026-12-04")
+    ///     .step(2, "click new post", "composer opened under the drafts tab")
+    ///     .claim(serde_json::json!({ "op": "set_type_description", "type": "Post",
+    ///         "text": "One post on the social page. A new post starts as a draft.", "evidence_step": 2 }))
+    ///     .from_agent("shop-assistant");
+    /// let asked = space.learn_run(&run)?;
+    /// assert!(!asked.saved && asked.questions[0].starts_with("Who was this run for?"));
+    /// // ask the person, then send their answers
+    /// let learned = space.learn_run(&run.answers("Sam", []))?;
+    /// assert!(learned.saved && learned.path.as_ref().is_some_and(|p| p.is_file()));
+    /// # std::fs::remove_dir_all(&tmp).unwrap();
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`], with the sentence MCP says, for a call the tool refuses whole (its
+    /// sentence ends "(nothing was saved)"): a step with an address or a secret, a run day after
+    /// today, more than 20 claims, a space in an older format (W157) once answers are sent, a name
+    /// [`Run::from_agent`] can't take, or (without [`Space::include_private`]) a claim that
+    /// touches a private definition. [`Error::Invalid`] when the change would leave the space with
+    /// errors (nothing is queued). A single claim the tool refuses is not an error: it is in
+    /// [`Learned::refused`].
+    pub fn learn_run(&self, run: &Run) -> Result<Learned, Error> {
+        let via = via_of(&run.agent)?;
+        let mut args = json!({ "run_name": run.name, "run_at": run.at, "steps": run.steps, "claims": run.claims });
+        if let Some(r) = &run.reason {
+            args["reason"] = json!(r);
+        }
+        if let Some((by, confirmed)) = &run.answers {
+            args["answers"] = json!({ "by": by, "confirmed": confirmed });
+        }
+        let text = self.call("learn_run", args, &via)?;
+        let j = parse(&text)?;
+        let saved = j.get("saved").and_then(|v| v.as_bool()).unwrap_or(false);
+        // the change would leave the space with errors: nothing was queued, as `propose` says it
+        if !saved && j.get("ok").and_then(|o| o.as_bool()) == Some(false) && j.get("diagnostics").is_some() {
+            return Err(Error::Invalid { diagnostics: diagnostics(&j["diagnostics"]) });
+        }
+        let claims = |k: &str| -> Vec<LearnedClaim> { j.get(k).and_then(|v| v.as_array()).into_iter().flatten().map(LearnedClaim::of).collect() };
+        let queued = opt_text(&j, "queued").filter(|q| !q.is_empty());
+        Ok(Learned {
+            saved,
+            path: queued.as_ref().map(|id| self.loaded.dir.join(".lorefile").join("proposals").join(format!("{}.json", id))),
+            queued,
+            replaced: opt_text(&j, "replaced"),
+            questions: texts(&j, "questions"),
+            would_save: claims("would_save"),
+            claims: claims("claims"),
+            already_known: claims("already_known"),
+            refused: j.get("refused").and_then(|v| v.as_array()).into_iter().flatten().map(|r| RefusedClaim { n: r.get("n").and_then(|n| n.as_u64()).unwrap_or(0) as usize, why: text_of(r, "why") }).collect(),
+            ask: opt_text(&j, "ask"),
+            notes: texts(&j, "notes"),
+            say: opt_text(&j, "say").or_else(|| opt_text(&j, "next")).unwrap_or_default(),
+            detail: j,
+        })
     }
 
     /// One tool of MCP's own path, answered for this library: a local caller (it may ask for
@@ -350,6 +423,18 @@ impl Space {
             return Err(Error::Refused { message: text });
         }
         Ok(text)
+    }
+}
+
+/// Who a proposal is from: `agent via library`, with the agent's name in brackets when one was
+/// given. A name outside the rule is refused, so a proposal never reads as a person's.
+fn via_of(agent: &Option<String>) -> Result<String, Error> {
+    match agent {
+        None => Ok(crate::mcp::LIBRARY_VIA.to_string()),
+        Some(name) => match crate::mcp::client_name(&json!({ "clientInfo": { "name": name } })) {
+            Some(n) => Ok(format!("{} ({})", crate::mcp::LIBRARY_VIA, n)),
+            None => Err(Error::Refused { message: format!("`{}` can't name an agent: at most 40 letters, digits, spaces and . - _ +, and not the word \"connection\"", name) }),
+        },
     }
 }
 
@@ -862,6 +947,135 @@ pub struct Queued {
     pub note: String,
     /// Where it is: `.lorefile/proposals/<id>.json` in the space.
     pub path: std::path::PathBuf,
+}
+
+/// [experimental] One run of your app's own agent: a short step log and what the run taught,
+/// for [`Space::learn_run`].
+#[derive(Debug, Clone)]
+pub struct Run {
+    name: String,
+    at: String,
+    steps: Vec<Json>,
+    claims: Vec<Json>,
+    reason: Option<String>,
+    answers: Option<(String, Vec<usize>)>,
+    agent: Option<String>,
+}
+
+impl Run {
+    /// [experimental] `name`: one line, at most 80 characters (`"weekly post, 4 Dec"`); each
+    /// decision points at `<name>#<step>`. `at`: the run's day, `"2026-12-04"`.
+    pub fn new(name: &str, at: &str) -> Run {
+        Run { name: name.to_string(), at: at.to_string(), steps: Vec::new(), claims: Vec::new(), reason: None, answers: None, agent: None }
+    }
+
+    /// [experimental] One step: its number, what the agent did (at most 80 characters), what
+    /// came back (at most 300). No address and nothing secret. Only the steps a claim cites are
+    /// kept.
+    pub fn step(mut self, n: u64, action: &str, result: &str) -> Run {
+        self.steps.push(json!({ "n": n, "action": action, "result": result }));
+        self
+    }
+
+    /// [experimental] One claim: a `propose_patch` op that describes how things are, with
+    /// `evidence_step` (a step's number, or a list of up to three) and optionally `statement`
+    /// (one line in your own words), as MCP `learn_run` takes it. At most 20.
+    pub fn claim(mut self, op: serde_json::Value) -> Run {
+        self.claims.push(op);
+        self
+    }
+
+    /// [experimental] One sentence for the person who reviews it.
+    pub fn reason(mut self, reason: &str) -> Run {
+        self.reason = Some(reason.to_string());
+        self
+    }
+
+    /// [experimental] What the person said: who the run was for (a name or a role, never an
+    /// agent) and the numbers of the claims they said yes to, for those that change what agents
+    /// may do.
+    pub fn answers(mut self, by: &str, confirmed: impl IntoIterator<Item = usize>) -> Run {
+        self.answers = Some((by.to_string(), confirmed.into_iter().collect()));
+        self
+    }
+
+    /// [experimental] The agent's name, shown on the proposal: `"shop-assistant"`, as
+    /// [`Note::from_agent`] takes it. The proposal reads `agent via library (shop-assistant)`.
+    pub fn from_agent(mut self, name: &str) -> Run {
+        self.agent = Some(name.to_string());
+        self
+    }
+}
+
+/// [experimental] What [`Space::learn_run`] answered. Ask the person [`Learned::questions`] when
+/// there are any; a proposal is waiting when [`Learned::queued`] is set.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Learned {
+    /// [experimental] A new proposal was queued by this call.
+    pub saved: bool,
+    /// [experimental] The proposal's id: the new one, or the same run already waiting.
+    pub queued: Option<String>,
+    /// [experimental] Where it is: `.lorefile/proposals/<id>.json`, when [`Learned::queued`] is
+    /// set.
+    pub path: Option<std::path::PathBuf>,
+    /// [experimental] The earlier waiting proposal of the same run this one replaced.
+    pub replaced: Option<String>,
+    /// [experimental] What to ask the person, then call again with [`Run::answers`].
+    pub questions: Vec<String>,
+    /// [experimental] Before the answers: what would be saved.
+    pub would_save: Vec<LearnedClaim>,
+    /// [experimental] What was saved.
+    pub claims: Vec<LearnedClaim>,
+    /// [experimental] Claims the space already says.
+    pub already_known: Vec<LearnedClaim>,
+    /// [experimental] Claims not saved, each with why.
+    pub refused: Vec<RefusedClaim>,
+    /// [experimental] The claims that still wait for the person's yes, in words.
+    pub ask: Option<String>,
+    /// [experimental] Notes for the person who reviews it.
+    pub notes: Vec<String>,
+    /// [experimental] What to tell the person, or what to do next.
+    pub say: String,
+    /// [experimental] The whole answer, as MCP `learn_run` gives it.
+    pub detail: serde_json::Value,
+}
+
+/// [experimental] One claim in a [`Learned`] answer.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct LearnedClaim {
+    /// [experimental] Its place in the claims sent, from 1.
+    pub n: usize,
+    /// [experimental] What it saves, in words.
+    pub saves: String,
+    /// [experimental] The steps it cites.
+    pub steps: Vec<u64>,
+    /// [experimental] It changes what agents may do: the person says yes first.
+    pub needs_yes: bool,
+    /// [experimental] For a claim the space already says: where its wording differs.
+    pub note: Option<String>,
+}
+
+impl LearnedClaim {
+    fn of(c: &Json) -> LearnedClaim {
+        let steps = match c.get("step") {
+            Some(Json::Array(a)) => a.iter().filter_map(|s| s.as_u64()).collect(),
+            Some(s) => s.as_u64().into_iter().collect(),
+            None => Vec::new(),
+        };
+        LearnedClaim { n: c.get("n").and_then(|n| n.as_u64()).unwrap_or(0) as usize, saves: text_of(c, "saves"), steps, needs_yes: c.get("needs").is_some(), note: opt_text(c, "note") }
+    }
+}
+
+/// [experimental] A claim [`Space::learn_run`] did not save.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct RefusedClaim {
+    /// [experimental] Its place in the claims sent, from 1.
+    pub n: usize,
+    /// [experimental] Why, in the tool's words.
+    pub why: String,
 }
 
 /// Whether a diagnostic is an error or a warning.

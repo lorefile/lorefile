@@ -34,11 +34,18 @@ fn Report::diagnostics(&self) -> &[Diagnostic]
 fn Report::errors(&self) -> impl Iterator<Item = &Diagnostic>
 fn Report::ok(&self) -> bool
 fn Report::warnings(&self) -> impl Iterator<Item = &Diagnostic>
+fn Run::answers(self, by: &str, confirmed: impl IntoIterator<Item = usize>) -> Run   [experimental]
+fn Run::claim(self, op: serde_json::Value) -> Run   [experimental]
+fn Run::from_agent(self, name: &str) -> Run   [experimental]
+fn Run::new(name: &str, at: &str) -> Run   [experimental]
+fn Run::reason(self, reason: &str) -> Run   [experimental]
+fn Run::step(self, n: u64, action: &str, result: &str) -> Run   [experimental]
 fn Space::check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error>
 fn Space::dir(&self) -> &std::path::Path
 fn Space::include_private(&self) -> Space
 fn Space::includes_private(&self) -> bool
 fn Space::is_stale(&self) -> bool
+fn Space::learn_run(&self, run: &Run) -> Result<Learned, Error>   [experimental]
 fn Space::load(dir: impl AsRef<std::path::Path>) -> Result<Space, Error>
 fn Space::plan(&self, change: &Change) -> Result<Plan, Error>
 fn Space::propose(&self, change: &Change, note: &Note) -> Result<Queued, Error>
@@ -93,6 +100,26 @@ struct Diagnostic.message: String
 struct Diagnostic.pair: Option<[String; 2]>; serde(skip_serializing_if = "Option::is_none")
 struct Diagnostic.subject: Option<Subject>; serde(skip_serializing_if = "Option::is_none")
 struct Inputs Clone, Debug, Default
+struct Learned [non_exhaustive] Clone, Debug, Serialize   [experimental]
+struct Learned.already_known: Vec<LearnedClaim>   [experimental]
+struct Learned.ask: Option<String>   [experimental]
+struct Learned.claims: Vec<LearnedClaim>   [experimental]
+struct Learned.detail: serde_json::Value   [experimental]
+struct Learned.notes: Vec<String>   [experimental]
+struct Learned.path: Option<std::path::PathBuf>   [experimental]
+struct Learned.questions: Vec<String>   [experimental]
+struct Learned.queued: Option<String>   [experimental]
+struct Learned.refused: Vec<RefusedClaim>   [experimental]
+struct Learned.replaced: Option<String>   [experimental]
+struct Learned.saved: bool   [experimental]
+struct Learned.say: String   [experimental]
+struct Learned.would_save: Vec<LearnedClaim>   [experimental]
+struct LearnedClaim [non_exhaustive] Clone, Debug, Serialize   [experimental]
+struct LearnedClaim.n: usize   [experimental]
+struct LearnedClaim.needs_yes: bool   [experimental]
+struct LearnedClaim.note: Option<String>   [experimental]
+struct LearnedClaim.saves: String   [experimental]
+struct LearnedClaim.steps: Vec<u64>   [experimental]
 struct Note Clone, Debug
 struct Plan [non_exhaustive] Clone, Debug, Serialize
 struct Plan.diagnostics: Vec<Diagnostic>
@@ -110,6 +137,9 @@ struct Queued.id: String
 struct Queued.note: String
 struct Queued.path: std::path::PathBuf
 struct Queued.summary: String
+struct RefusedClaim [non_exhaustive] Clone, Debug, Serialize   [experimental]
+struct RefusedClaim.n: usize   [experimental]
+struct RefusedClaim.why: String   [experimental]
 struct Report Clone, Debug, Serialize
 struct Report.diagnostics: Vec<Diagnostic>   [serialized, not public]
 struct RuleResult [non_exhaustive] Clone, Debug, Serialize
@@ -128,6 +158,7 @@ struct RuleResult.rationale: String
 struct RuleResult.rule: String
 struct RuleResult.severity: Severity
 struct RuleResult.waived: Option<String>; serde(skip_serializing_if = "Option::is_none")
+struct Run Clone, Debug   [experimental]
 struct SkippedRule [non_exhaustive] Clone, Debug, Serialize
 struct SkippedRule.decided: Option<String>; serde(skip_serializing_if = "Option::is_none")
 struct SkippedRule.id: String

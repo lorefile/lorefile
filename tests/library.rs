@@ -425,3 +425,146 @@ fn the_demo_program_runs_and_says_nothing_on_stderr() {
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("CUS-0107: Pass") && out.contains("ask first: Risk") && !out.contains("the app may refund now"), "{}", out);
 }
+
+// ---------------- learn_run (#32) ----------------
+
+/// A newsletter space (tests/learn_run.rs): a Draft, and the action that sends it.
+fn newsletter(tag: &str) -> (Scratch, PathBuf) {
+    let s = Scratch::new(tag);
+    let dir = s.0.join("newsletter");
+    for (rel, text) in [
+        ("ontology.yaml", "name: newsletter\nversion: 0.1.0\nformat: 5\ndescription: A weekly newsletter.\n"),
+        ("types/draft.yaml", "entity: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\n"),
+        ("actions/send_newsletter.yaml", "# who may send, and when\naction: send_newsletter\ndescription: Send the week's newsletter.\ninputs:\n  draft: Draft\napprovals: [{ by: Editor }]\n"),
+    ] {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    (s, dir)
+}
+
+/// tests/learn_run.rs's example call, as the tool's arguments and as a `Run`.
+fn weekly(answers: Option<(&str, Vec<usize>)>) -> (Json, lorefile::Run) {
+    let steps = [(14, "send_newsletter", "Refused: lists over 500 need approval"), (22, "observe", "Draft saved automatically (every 30s)"), (30, "observe", "Nothing cites this step, so it is never kept")];
+    let claims = [
+        json!({ "op": "add_constraint", "applies_to": "send_newsletter", "name": "Large lists need approval", "rule": "draft.list_size <= 500", "severity": "block", "rationale": "Big sends go to the manager first.", "evidence_step": 14 }),
+        json!({ "op": "set_type_description", "type": "Draft", "text": "A newsletter being written. It autosaves every 30 seconds.", "evidence_step": 22 }),
+    ];
+    let mut args = json!({ "run_name": "weekly newsletter, 5 Dec", "run_at": "2026-11-28", "steps": steps.iter().map(|(n, a, r)| json!({ "n": n, "action": a, "result": r })).collect::<Vec<_>>(), "claims": claims, "reason": "Learned during the weekly newsletter run." });
+    let mut run = lorefile::Run::new("weekly newsletter, 5 Dec", "2026-11-28");
+    for (n, a, r) in steps {
+        run = run.step(n, a, r);
+    }
+    for c in claims {
+        run = run.claim(c);
+    }
+    run = run.reason("Learned during the weekly newsletter run.");
+    if let Some((by, confirmed)) = answers {
+        args["answers"] = json!({ "by": by, "confirmed": confirmed });
+        run = run.answers(by, confirmed);
+    }
+    (args, run)
+}
+
+#[test]
+fn learn_run_answers_as_mcp_learn_run() {
+    let (_a, lib_dir) = newsletter("learn-lib");
+    let (_b, mcp_dir) = newsletter("learn-mcp");
+    let space = Space::load(&lib_dir).unwrap();
+    let mut agent = Agent::start(&mcp_dir);
+    // the dry run: the whole answer, exactly
+    let (args, run) = weekly(None);
+    let asked = space.learn_run(&run).unwrap();
+    let said: Json = serde_json::from_str(&agent.tool("learn_run", args)).unwrap();
+    assert_eq!(asked.detail, said);
+    // saved: the same once the ids (they carry the time) are taken out
+    let (args, run) = weekly(Some(("Dana", vec![1])));
+    let mut learned = space.learn_run(&run).unwrap().detail;
+    let mut saved: Json = serde_json::from_str(&agent.tool("learn_run", args)).unwrap();
+    assert!(learned["queued"].is_string() && saved["queued"].is_string(), "{} {}", learned, saved);
+    learned.as_object_mut().unwrap().remove("queued");
+    saved.as_object_mut().unwrap().remove("queued");
+    assert_eq!(learned, saved);
+    // refused whole: the same sentence
+    let (mut args, _) = weekly(Some(("Dana", vec![1])));
+    args["run_at"] = json!("2099-01-01");
+    let (text, error) = agent.call("learn_run", args);
+    assert!(error, "{}", text);
+    let future = lorefile::Run::new("weekly newsletter, 5 Dec", "2099-01-01").step(14, "send_newsletter", "Refused: lists over 500 need approval").step(22, "observe", "Draft saved automatically (every 30s)").step(30, "observe", "Nothing cites this step, so it is never kept");
+    let (full, _) = weekly(None);
+    let future = full["claims"].as_array().unwrap().iter().fold(future, |r, c| r.claim(c.clone())).reason("Learned during the weekly newsletter run.").answers("Dana", [1]);
+    match space.learn_run(&future) {
+        Err(Error::Refused { message }) => assert_eq!(message, text),
+        other => panic!("{:?}", other),
+    }
+}
+
+#[test]
+fn a_run_the_library_queued_reaches_a_person_and_only_a_person_accepts_it() {
+    let (_s, dir) = newsletter("learn-accept");
+    let space = Space::load(&dir).unwrap();
+    let (_, run) = weekly(Some(("Dana", vec![1])));
+    let learned = space.learn_run(&run.from_agent("shop-assistant")).unwrap();
+    let id = learned.queued.expect("queued");
+    assert!(!fs::read_to_string(dir.join("actions/send_newsletter.yaml")).unwrap().contains("Large lists"));
+
+    let port = 7973;
+    let srv = serve(&dir, port);
+    let (status, head, body) = http(port, "POST", "/api/login", &[("Content-Type", "application/json")], &json!({ "token": TOKEN }).to_string());
+    assert_eq!(status, 200, "{}", body);
+    let cookie = head.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).unwrap().split_once(':').unwrap().1.trim().split(';').next().unwrap().to_string();
+    // pending, with its claims and the steps they cite
+    let (status, _, review) = http(port, "GET", &format!("/api/proposals/{}/review", id), &[("Cookie", &cookie)], "");
+    assert_eq!(status, 200, "{}", review);
+    let rv: Json = serde_json::from_str(&review).unwrap();
+    assert_eq!(rv["run"]["by"], "Dana", "{}", rv);
+    assert_eq!(rv["run"]["claims"][0]["steps"][0]["result"], "Refused: lists over 500 need approval", "{}", rv);
+    let accept = json!({ "id": id, "by": "Sam", "seen": rv["fingerprint"] }).to_string();
+    // the agent's token never accepts; a person signed in does
+    let bearer = format!("Bearer {}", AGENT);
+    let (status, _, r) = http(port, "POST", "/api/proposals/accept", &[("Authorization", &bearer), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &accept);
+    assert_eq!(status, 403, "{}", r);
+    let (status, _, r) = http(port, "POST", "/api/proposals/accept", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &accept);
+    assert_eq!(status, 200, "{}", r);
+    drop(srv);
+    let mut all = String::new();
+    for (p, bytes) in snapshot(&dir) {
+        if p.extension().is_some_and(|x| x == "yaml") && !p.starts_with(".lorefile") {
+            all.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    assert!(all.contains("Large lists need approval") && all.contains("weekly newsletter, 5 Dec#14"), "the guardrail, with its decision pointing at step 14: {}", all);
+    assert!(!all.contains("Refused: lists over 500"), "no step text in a YAML file: {}", all);
+}
+
+#[test]
+fn learn_run_on_a_format_4_space_asks_but_does_not_save() {
+    let (_t, old) = Scratch::copy("learn-older", "tests/fixtures/format4-everything", "old");
+    let before = snapshot(&old);
+    let space = Space::load(&old).unwrap();
+    let args = |answers: bool| {
+        let mut j = json!({ "run_name": "audit, 2 Dec", "run_at": "2026-12-02", "steps": [{ "n": 1, "action": "observe", "result": "Projects open from the dashboard" }], "claims": [{ "op": "set_type_description", "type": "Project", "text": "A piece of work for a client, opened from the dashboard.", "evidence_step": 1 }] });
+        if answers {
+            j["answers"] = json!({ "by": "Sam", "confirmed": [] });
+        }
+        j
+    };
+    let run = lorefile::Run::new("audit, 2 Dec", "2026-12-02").step(1, "observe", "Projects open from the dashboard").claim(args(false)["claims"][0].clone());
+    let asked = space.learn_run(&run).unwrap();
+    assert!(!asked.saved && !asked.questions.is_empty(), "{:?}", asked);
+    let mut agent = Agent::start(&old);
+    let (said, error) = agent.call("learn_run", args(true));
+    assert!(error, "{}", said);
+    match space.learn_run(&run.answers("Sam", [])) {
+        Err(Error::Refused { message }) => {
+            assert_eq!(message, said, "MCP's sentence");
+            assert!(message.starts_with("This space is format 4."), "{}", message);
+        }
+        other => panic!("{:?}", other),
+    }
+    drop(agent);
+    let mut now = snapshot(&old);
+    now.retain(|p, _| !p.starts_with(".lorefile"));
+    assert_eq!(now, before, "nothing written to the format 4 space");
+}

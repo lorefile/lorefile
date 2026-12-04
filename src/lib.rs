@@ -47,8 +47,9 @@
 //! # What the library never does
 //!
 //! It never accepts a proposal (a person does, on the page), never writes a space's YAML files
-//! ([`Space::propose`] writes one proposal under `.lorefile/`), never runs an action and never
-//! reads a credential. It reads rows inside the space's folder only, and starts no process but
+//! ([`Space::propose`] and [`Space::learn_run`] write one proposal under `.lorefile/`), never runs
+//! an action and never reads a credential. It reads rows inside the space's folder only, and
+//! starts no process but
 //! two read-only `git` commands, as `lorefile validate` does: when a private definition sits in a
 //! file Share pushes, loading, planning and proposing ask git for the space's repository and its
 //! remote (`git rev-parse --show-toplevel`, `git remote get-url origin`) to say W161. For the same

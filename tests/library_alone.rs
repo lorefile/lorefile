@@ -9,7 +9,7 @@
 mod common;
 
 use common::*;
-use lorefile::{Change, Error, Inputs, Level, Note, Space, SummaryAsk, Verdict};
+use lorefile::{Change, Error, Inputs, Level, Note, Run, Space, SummaryAsk, Verdict};
 use serde_json::{json, Value as Json};
 use std::fs;
 
@@ -364,4 +364,191 @@ fn refresh_of_a_folder_that_is_gone_is_not_found_and_the_old_space_still_answers
     assert!(matches!(space.refresh(), Err(Error::NotFound { .. })), "{:?}", space.refresh().map(|_| ()));
     assert!(space.summary(&SummaryAsk::new()).unwrap().contains("a product launch"));
     drop(s);
+}
+
+// ---------------- learn_run (#32) ----------------
+
+/// A newsletter space (tests/learn_run.rs): a Draft, and the action that sends it.
+fn newsletter(tag: &str) -> (Scratch, std::path::PathBuf) {
+    let s = Scratch::new(tag);
+    let dir = s.0.join("newsletter");
+    for (rel, text) in [
+        ("ontology.yaml", "name: newsletter\nversion: 0.1.0\nformat: 5\ndescription: A weekly newsletter.\n"),
+        ("types/draft.yaml", "entity: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\n"),
+        ("actions/send_newsletter.yaml", "# who may send, and when\naction: send_newsletter\ndescription: Send the week's newsletter.\ninputs:\n  draft: Draft\napprovals: [{ by: Editor }]\n"),
+        ("actions/publish_post.yaml", "action: publish_post\ndescription: Publish a post.\ninputs:\n  draft: Draft\n"),
+    ] {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    (s, dir)
+}
+
+/// tests/learn_run.rs's example call, as a `Run`: a blocking guardrail (step 14) and a description
+/// (step 22); step 30 is cited by nothing.
+fn weekly_run() -> Run {
+    Run::new("weekly newsletter, 5 Dec", "2026-11-28")
+        .step(14, "send_newsletter", "Refused: lists over 500 need approval")
+        .step(22, "observe", "Draft saved automatically (every 30s)")
+        .step(30, "observe", "Nothing cites this step, so it is never kept")
+        .claim(json!({ "op": "add_constraint", "applies_to": "send_newsletter", "name": "Large lists need approval", "rule": "draft.list_size <= 500", "severity": "block", "rationale": "Big sends go to the manager first.", "evidence_step": 14 }))
+        .claim(json!({ "op": "set_type_description", "type": "Draft", "text": "A newsletter being written. It autosaves every 30 seconds.", "evidence_step": 22 }))
+        .reason("Learned during the weekly newsletter run.")
+        .from_agent("shop-assistant")
+}
+
+fn proposals_in(dir: &std::path::Path) -> usize {
+    fs::read_dir(dir.join(".lorefile/proposals")).map(|d| d.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).count()).unwrap_or(0)
+}
+
+#[test]
+fn learn_run_asks_first_and_writes_nothing() {
+    let (_s, dir) = newsletter("learn-ask");
+    let before = snapshot(&dir);
+    let space = Space::load(&dir).unwrap();
+    let asked = space.learn_run(&weekly_run()).unwrap();
+    assert!(!asked.saved && asked.queued.is_none() && asked.path.is_none(), "{:?}", asked);
+    assert_eq!(asked.questions.first().map(String::as_str), Some("Who was this run for? (a name or a role)"), "{:?}", asked.questions);
+    assert!(asked.questions.iter().any(|q| q.contains("Large lists need approval")), "the blocking guardrail's question: {:?}", asked.questions);
+    assert_eq!(asked.would_save.len(), 2, "{:?}", asked.would_save);
+    assert!(asked.would_save[0].needs_yes && !asked.would_save[1].needs_yes, "{:?}", asked.would_save);
+    assert_eq!((asked.would_save[0].steps.as_slice(), asked.would_save[1].steps.as_slice()), (&[14][..], &[22][..]));
+    assert!(asked.say.starts_with("Nothing was saved"), "{}", asked.say);
+    assert_eq!(asked.detail["saved"], json!(false));
+    assert_eq!(snapshot(&dir), before, "the folder is byte for byte the same");
+    assert!(!dir.join(".lorefile").exists(), "no .lorefile/ appears");
+}
+
+#[test]
+fn learn_run_queues_one_proposal_and_never_writes_yaml() {
+    let (_s, dir) = newsletter("learn-queue");
+    let before = snapshot(&dir);
+    let space = Space::load(&dir).unwrap();
+    let learned = space.learn_run(&weekly_run().answers("Dana", [1])).unwrap();
+    assert!(learned.saved && learned.questions.is_empty(), "{:?}", learned);
+    let id = learned.queued.clone().expect("queued");
+    let path = learned.path.clone().expect("a path");
+    assert_eq!(path, dir.join(".lorefile/proposals").join(format!("{}.json", id)));
+    assert!(path.is_file());
+    assert_eq!(learned.claims.iter().map(|c| (c.n, c.steps.clone())).collect::<Vec<_>>(), [(1, vec![14]), (2, vec![22])]);
+    assert!(learned.say.starts_with("Saved 2 things from the run as one change."), "{}", learned.say);
+    // no YAML file changed: only .lorefile/ is new
+    let after = snapshot(&dir);
+    for (p, bytes) in &before {
+        assert_eq!(after.get(p), Some(bytes), "{} changed", p.display());
+    }
+    assert!(after.keys().filter(|p| !before.contains_key(*p)).all(|p| p.starts_with(".lorefile")), "{:?}", after.keys().collect::<Vec<_>>());
+    let p: Json = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(p["status"], "pending");
+    assert_eq!(p["via"], "agent via library (shop-assistant)");
+    assert_eq!(p["run"]["by"], "Dana", "{}", p["run"]);
+    let run = p["run"].to_string();
+    assert!(run.contains("Refused: lists over 500 need approval") && run.contains("Draft saved automatically (every 30s)"), "steps 14 and 22 are kept: {}", run);
+    assert!(!run.contains("Nothing cites this step"), "step 30 is not: {}", run);
+}
+
+#[test]
+fn learn_run_refuses_what_the_tool_refuses() {
+    let (_s, dir) = newsletter("learn-refuse");
+    let space = Space::load(&dir).unwrap();
+    let nothing_new = |what: &str| assert_eq!(proposals_in(&dir), 0, "{}: something was queued", what);
+
+    // a claim with an op a run may not teach: refused with the tool's reason, the other saves
+    let mut metric = Run::new("weekly newsletter, 5 Dec", "2026-11-28").step(22, "observe", "Draft saved automatically (every 30s)");
+    metric = metric.claim(json!({ "op": "add_metric", "metric": "opens", "evidence_step": 22 })).answers("Dana", []);
+    let r = space.learn_run(&metric).unwrap();
+    assert!(!r.saved && r.refused.len() == 1 && r.refused[0].n == 1 && r.refused[0].why.contains("propose_patch"), "{:?}", r);
+    nothing_new("an op outside the list");
+
+    // an agent is not who the run was for
+    let r = space.learn_run(&weekly_run().answers("Claude", [1])).unwrap();
+    assert!(!r.saved && r.questions.iter().any(|q| q.starts_with("Who was this run for")), "{:?}", r);
+    nothing_new("an agent as the person");
+
+    // a run day after today, and 21 claims: the whole call is refused
+    let future = Run::new("tomorrow's run", "2099-01-01").step(1, "observe", "Orders list loads.").claim(json!({ "op": "set_type_description", "type": "Draft", "text": "A draft.", "evidence_step": 1 })).answers("Dana", []);
+    match space.learn_run(&future) {
+        Err(Error::Refused { message }) => assert!(message.ends_with("(nothing was saved)"), "{}", message),
+        other => panic!("{:?}", other),
+    }
+    let mut many = Run::new("a long run", "2026-11-28").step(1, "observe", "Orders list loads.");
+    for i in 0..21 {
+        many = many.claim(json!({ "op": "add_term", "term": format!("word{}", i), "means": "Draft", "description": "A word for a draft.", "evidence_step": 1 }));
+    }
+    assert!(matches!(space.learn_run(&many.answers("Dana", [])), Err(Error::Refused { .. })));
+    nothing_new("a refused call");
+
+    // a name `from_agent` can't take: `propose`'s sentence, word for word
+    let bad = "Sam\"; via page";
+    let said = match space.propose(&shopper_on_draft(), &Note::new("r").from_agent(bad)) {
+        Err(Error::Refused { message }) => message,
+        other => panic!("{:?}", other.map(|q| q.id)),
+    };
+    match space.learn_run(&weekly_run().from_agent(bad).answers("Dana", [1])) {
+        Err(Error::Refused { message }) => assert_eq!(message, said),
+        other => panic!("{:?}", other),
+    }
+    nothing_new("a bad agent name");
+
+    // a claim that would leave the space with an error: Invalid, nothing queued
+    // (a rule that doesn't parse plans, and the compiled space has E009)
+    let broken = Run::new("broken run", "2026-11-28").step(5, "observe", "Sends over 500 wait for the manager").claim(json!({ "op": "add_constraint", "applies_to": "send_newsletter", "name": "Needs a size", "rule": "draft.list_size >>> 5", "severity": "warn", "evidence_step": 5 })).answers("Dana", []);
+    match space.learn_run(&broken) {
+        Err(Error::Invalid { diagnostics }) => assert!(diagnostics.iter().any(|d| d.level == Level::Error && d.code == "E009"), "{:?}", diagnostics),
+        other => panic!("{:?}", other),
+    }
+    nothing_new("a change with an error");
+}
+
+fn shopper_on_draft() -> Change {
+    Change::ops([json!({ "op": "add_term", "term": "issue", "means": "Draft", "description": "What the team calls a draft." })])
+}
+
+#[test]
+fn learn_run_never_shows_or_takes_a_private_definition_unasked() {
+    let (_s, dir) = Scratch::copy("learn-private", "tests/fixtures/private", "consultant");
+    let space = Space::load(&dir).unwrap();
+    let private_op = json!({ "op": "set_type_description", "type": "Patron", "text": "Who pays for the quiet work." });
+    let run_with = |op: &Json| {
+        let mut claim = op.clone();
+        claim["evidence_step"] = json!(3);
+        Run::new("billing, 1 Dec", "2026-12-01").step(3, "observe", "The invoice screen lists who pays").claim(claim).answers("Sam", [])
+    };
+    let said = match space.propose(&Change::ops([private_op.clone()]), &Note::new("r")) {
+        Err(Error::Refused { message }) => message,
+        other => panic!("{:?}", other.map(|q| q.id)),
+    };
+    match space.learn_run(&run_with(&private_op)) {
+        Err(Error::Refused { message }) => assert_eq!(message, said, "propose's sentence, word for word"),
+        other => panic!("{:?}", other),
+    }
+    assert_eq!(proposals_in(&dir), 0, "nothing queued");
+    // a claim on a public entity is queued, and nothing in the answer names a private definition
+    let public = space.learn_run(&run_with(&json!({ "op": "set_type_description", "type": "Engagement", "text": "One piece of paid work, billed by the hour." }))).unwrap();
+    assert!(public.saved, "{:?}", public);
+    let all = serde_json::to_string(&public).unwrap();
+    assert!(leaks(&all).is_empty() && !all.contains("school run"), "{:?} in {}", leaks(&all), all);
+    // asked with include_private, the private claim is queued
+    let owner = space.include_private().learn_run(&run_with(&private_op)).unwrap();
+    assert!(owner.saved && owner.queued.is_some(), "{:?}", owner);
+}
+
+#[test]
+fn learn_run_twice_is_one_proposal_and_a_changed_run_replaces_it() {
+    let (_s, dir) = newsletter("learn-twice");
+    let space = Space::load(&dir).unwrap();
+    let run = weekly_run().answers("Dana", [1]);
+    let first = space.learn_run(&run).unwrap();
+    let again = space.learn_run(&run).unwrap();
+    assert!(first.saved && !again.saved, "{:?}", again);
+    assert_eq!(again.queued, first.queued, "the one already waiting");
+    assert_eq!(proposals_in(&dir), 1);
+    let changed = Run::new("weekly newsletter, 5 Dec", "2026-11-28")
+        .step(22, "observe", "Draft saved automatically (every 30s)")
+        .claim(json!({ "op": "set_type_description", "type": "Draft", "text": "A newsletter being written; it autosaves.", "evidence_step": 22 }))
+        .answers("Dana", []);
+    let third = space.learn_run(&changed).unwrap();
+    assert!(third.saved && third.queued.is_some() && third.queued != first.queued, "{:?}", third);
+    assert_eq!(third.replaced, first.queued, "{:?}", third);
 }
