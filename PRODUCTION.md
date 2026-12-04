@@ -106,7 +106,7 @@ What happens at runtime:
 - It is **fenced, always**. After the views are built, the catalog is told the only folders it may touch (the space's `data/` and any folder a file source names), external access is switched off, and the configuration is locked. From then on `select * from read_csv('/etc/passwd')` and `install httpfs` fail, and a space whose fence cannot be set gets no SQL door. This is why the door reads local files only: Postgres, S3 and HTTP sources are declared for `where_is` and read by agents with their own connectors, never through DuckDB here. (An earlier build left the fence open for such spaces; the security review showed that gave any agent a read of the whole filesystem. It no longer does.)
 - Memory and CPU are shared by every space in the process. For brands in one company that is fine. For separate customers, one container each (part 4) is also the resource boundary.
 
-If you compile with `--no-default-features` there is no DuckDB at all: CSV and inline rows still work, `query` does not.
+If you compile with `--no-default-features --features cli` there is no DuckDB at all: CSV and inline rows still work, `query` does not. (`--no-default-features` alone builds only the library, since 0.4.1.)
 
 ---
 

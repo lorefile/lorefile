@@ -853,3 +853,18 @@ Option B of the git-freeze notes. Every read-only git question runs through `edi
 ### 23.11 Examples on request
 
 The binary carries the list of large examples, not the examples: `examples.lock`, compiled in with `include_str!`, gives each one's address and SHA-256 (it is empty: the examples repository does not exist yet). `src/examples.rs` fetches one only when a person names it, with `curl` and fixed arguments (no shell, https only, time and size limits), checks the SHA-256 before a byte is unpacked, unpacks only plain files and folders inside the example's own folder into a new folder, compiles it, and renames it into place only when it loads. The small examples and packs stay inside the binary, so a first run works offline.
+
+## 24. The library and the program (0.4.1)
+
+One crate, two targets (`specs/2026-12-03-library-crate.md`). `src/lib.rs` declares every module, all private, and makes public only `src/api.rs` (`pub use api::*`): `Space` and its answers. The program's code is the library's private `cli` module (what `src/main.rs` held until 0.4.0); `src/main.rs` is three lines that call `lorefile::__cli_main`, a door hidden from the docs. So the program reaches the internals the library keeps private by being inside, not by reaching in.
+
+```
+src/main.rs ──► lorefile::__cli_main ──► cli (clap, commands) ──► serve, oauth, examples, mcp::run_stdio …
+                                                                         │
+a Rust app ──► lorefile::Space (src/api.rs) ──► mcp::Server::call_tool ──┴──► rules, task, data, patch, proposals …
+                                         └──► patch::plan_many, edit::apply_many (plan), validate (report)
+```
+
+- **The same path as MCP.** `check`, `summary`, `where_is` and `propose` build an `mcp::Server` for one call (a local caller, edits off, no history, `with_whole`: never cut to the size ceiling) and type its JSON answer. A private definition is held back by the code that holds it back for MCP (`call_hidden`, the last guard), so the two can't drift.
+- **The `cli` feature** (on by default; `rdf` and `xlsx` turn it on) is the program: clap, tiny_http, getrandom, flate2 and tar, and the modules `cli`, `serve`, `oauth` and `examples`. Off (`default-features = false`), the library compiles without them; CI builds it that way and checks its dependency tree.
+- **The guard.** `stability/api.txt` is generated from `src/api.rs`'s syntax tree (`syn`, test builds only); `api-0.4.txt` is the list 0.4.1 shipped, and no later 0.4.x list may lose or change a line of it. Three more tests: `lib.rs` exports nothing else, no internal type appears in a public signature, and `Space` and `Error` are `Send + Sync`.

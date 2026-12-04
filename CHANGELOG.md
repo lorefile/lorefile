@@ -2,19 +2,31 @@
 
 ## 0.4.1 (unreleased)
 
-Lorefile is now a Rust library as well as a program (#8): `lorefile = { version = "0.4", default-features = false }` in a `Cargo.toml` loads a space and asks it the same questions the CLI and MCP answer (`Space::load`, `check`, `summary`, `where_is`, `validate`), and queues a change for a person to accept (`plan`, `propose`), with no second process. The library never accepts a proposal, never writes a space's YAML, never runs an action and never reads a credential, and it reads private definitions only when asked (`include_private()`). STABILITY.md's new rule 11 says what it promises; `stability/api.txt` lists every public item. The file format is still 5.
+Lorefile is now a Rust library as well as a program (#8): `lorefile = { version = "0.4", default-features = false }` in a `Cargo.toml` loads a space and asks it the same questions the CLI and MCP answer (`Space::load`, `check`, `summary`, `where_is`, `validate`), and queues a change for a person to accept (`plan`, `propose`), with no second process. The library never accepts a proposal, never writes a space's YAML, never runs an action and never reads a credential, and it shows private definitions only when asked (`include_private()`). STABILITY.md's new rule 11 says what it promises; `stability/api.txt` lists every public item. The file format is still 5: nothing here adds a key, a word, a kind of file or a rule function.
 
 ### Upgrading from 0.4.0
 
-- Nothing to do for a space: the format is 5, and every pinned verdict holds but one in the ecommerce example (below).
-- `cargo build --no-default-features` now builds the library alone. For the small CSV-only program, add `--features cli`: `cargo build --no-default-features --features cli` (the release's slim build, `--features rdf`, turns it on by itself).
+- Nothing to do for a space: the format is 5, and every pinned verdict holds but one in the e-commerce example (below).
+- `cargo build --no-default-features` now builds the library alone. For the small CSV-only program, add `--features cli`: `cargo build --no-default-features --features cli`. The release's slim build (`--no-default-features --features rdf`) and `cargo install lorefile` need no change: `rdf` and `xlsx` turn the program on.
 
 ### Checks whose answer changes
 
-- **Ecommerce `refund_order` checks that its `customer` is the one who placed the order (RT-005): a check with another customer's row fails.** 0.4.0 took any customer, and the customer's `fraud_flag` picks Risk as the approver, so a check run with someone else's row could leave Risk out. Stricter. It changes the shipped example only: a copy of the example in a space keeps its own files, so nothing in it changes. Found at check time: the check's answer names RT-005 when it fails (pin `ecommerce/refund_order/customer-not-the-orders`).
+- **Ecommerce `refund_order` checks that its `customer` is the one who placed the order (RT-005): a check with another customer's row fails.** 0.4.0 took any customer, and the customer's `fraud_flag` picks Risk as the approver, so a check run with someone else's row could leave Risk out. Stricter. It changes the shipped example only: a copy of the example in a space keeps its own files, so nothing in it changes, and no `validate` warning is given. Found at check time: the check's answer names RT-005 when it fails (pin `ecommerce/refund_order/customer-not-the-orders`).
+
+### The library (#8)
+
+- **`Space`**: `load(dir)` reads and compiles one space folder (`uses:` packs and spaces resolve as in the program; a space in a newer format is `Error::NewerFormat` with E019's sentence, and no `Space` exists for it). `validate()` is `lorefile validate`'s report; `summary(&SummaryAsk)` is MCP `summary` without its History line, with `area`, `task` and `max_words`; `check(action, &Inputs)` is `lorefile check` and MCP `validate`, with the approval that applies and the caller (`Inputs::caller`, `kind`, `metric`); `where_is(entity)` is `lorefile where`; `plan(&Change)` compiles and checks a change and writes nothing; `propose(&Change, &Note)` queues it under `.lorefile/proposals/` as `agent via library (name)`, for a person to accept on the page.
+- **Private definitions**: every answer reads the public view, exactly as MCP answers a caller who doesn't pass `include_private`, through the same code; `space.include_private()` is the same space answering with them shown and tagged. A check runs every guardrail either way.
+- **Answers** are the library's own types (`Check`, `RuleResult`, `Approval`, `Caller`, `WhereIs`, `Plan`, `Queued`, `Report`, `Diagnostic`, …), `Serialize` with MCP's field names and `#[non_exhaustive]`; `Verdict`, `Level` and `Severity` are closed. One `Error` enum: `NotFound`, `Io`, `NewerFormat`, `Refused` (with the sentence MCP says), `Invalid` (a change that would leave errors: nothing queued).
+- **Features**: a new `cli` feature, on by default, is the program (clap, the HTTP server, the OAuth sign-in, example downloads). Without it the library compiles with none of that code; docs.rs builds it that way.
+- **The promise and its guard**: STABILITY.md rule 11, a "Rust library" line in each level, and RELEASING.md's review question. `stability/api.txt` is generated from `src/api.rs` (`syn`, test builds only) and `stability/api-0.4.txt` is the baseline no 0.4.x release may lose a line of; tests check that nothing else is exported, no internal type leaks, and `Space` is `Send + Sync`.
+- **Tests and an example**: `tests/library.rs` compares every function with the program on the shipped spaces and keeps a proposal's way from the library to a person's Accept (the agent token refused); `tests/library_pins.rs` runs every pinned verdict through the library; `cargo run --example check_refund` (`demos/`).
+- Inside: `src/main.rs` moved into the library as its private `cli` module; `mcp::Server` gained `with_whole`; `serve::metric_json` moved to `page`.
 
 ### Known issues
 
+- The library reads rows inside the space's folder only (no `--data-dir`), and has no search, describe, instances, query or export: the program and MCP have them (the spec's decisions 1 and 16, which the owner confirms before the merge, as every decision listed in the pull request).
+- `Space::validate()` without `include_private()` holds back the words of a diagnostic about a private definition, where `lorefile validate` shows its owner everything.
 - 0.4.0's known issues stand, except the first: the customer passed to ecommerce `refund_order` is now tied to the order's customer (RT-005, above).
 
 ## 0.4.0 (2026-12-04)

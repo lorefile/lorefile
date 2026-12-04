@@ -39,11 +39,14 @@ CHANGELOG section.
      `tests/fixtures/verdicts/` with its line in `stability/verdict-changes.toml`; and, for a looser
      change (a fail or unknown may become a pass), the owner's yes. See
      `specs/2026-12-02-format-freeze.md`, step 2a.
-   - Does `stability/format-4.txt` change? It may not: a shipped format's list is frozen (STABILITY.md).
+   - Does `stability/format-4.txt` or `stability/format-5.txt` change? Neither may: a shipped format's list is frozen (STABILITY.md).
    - Does the diff touch `scripts/format-guard.sh`, `ci.yml` or `release.yml`? A guard kept in the
      repository it guards can be edited with what it guards: read those lines with a second pair of eyes.
    - Which pin files' `space_sha256` changed? Each one means its space (or a base it uses)
      changed: read that space's diff as part of the pins'.
+   - Does `stability/api.txt` change? A new line is fine (say it in the CHANGELOG). A line gone or
+     changed breaks a program that uses the library: it waits for the next 0.x minor (0.5), with
+     a line under "Library API changes", and `stability/api-0.4.txt` never changes in 0.4.x.
 4. **A dry run** of `release.yml` (Actions › release › Run workflow) on the branch.
 5. **The owner's yes**, then a rebase merge into `main`: no merge commits.
 

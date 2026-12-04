@@ -93,6 +93,20 @@ Three levels:
    shown by default, not a lock. A connection that may not (an OAuth
    connection with "May read private definitions" off) has every change it
    sends wait for a person on a space that keeps private definitions.
+11. **The library does less than the program, on purpose.** The `lorefile`
+   crate's Rust API (since 0.4.1) never accepts a proposal, never writes a
+   space's YAML files, never runs an action and never reads a credential, in
+   any release. `propose` writes one proposal under `.lorefile/` for a person
+   to accept on the page. For the same space and the same input, `check`
+   gives the verdict `lorefile check` gives, and `summary` the text MCP
+   `summary` gives (without its History line). A caller who doesn't ask with
+   `include_private()` reads the space as an MCP caller who doesn't pass
+   `include_private` does. No 0.4.x release breaks a program that uses the
+   library: a change that would stop one from compiling, or change what a
+   public function means, waits for 0.5, as Cargo's `lorefile = "0.4"`
+   expects. `stability/api.txt` lists every public item, generated from the
+   code; `stability/api-0.4.txt` is the list 0.4.1 shipped, and a test fails
+   if a later 0.4.x list loses or changes one of its lines.
 
 ## Stable
 
@@ -153,6 +167,15 @@ CLI
   `--json` on validate and check answers with the fields above.
   `stability/cli.txt` lists every command and flag.
 
+Rust library
+  Every item in `stability/api.txt` its docs don't call experimental:
+  Space (load, include_private, includes_private, dir, validate, summary,
+  check, where_is, plan, propose), Inputs, SummaryAsk, Change, Note, the
+  answer types and their fields, Verdict, Level, Severity, Error, VERSION,
+  FORMAT. An answer struct may gain fields and Error may gain cases in any
+  0.4.x release (they are `#[non_exhaustive]`); Verdict, Level and Severity
+  don't grow.
+
 Codes
   An E or W code keeps its meaning and is never used for something else.
   New codes may be added. A release never gives an unchanged space a new
@@ -174,17 +197,22 @@ Previews     every preview, and every key it adds
 Display      the names the web page reads from `extra:` (first: `icon`)
 Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an
              Ossie export. The portable parts follow their own standards.
+Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
+             takes that `stability/mcp.txt` marks experimental
 
 ## Internal
 
 Everything under `.lorefile/`, `.lorefile/migrate-backup/` included. The
 web page and its `/api/*`. The SQL names behind the data
 door's views. The wording of every message and every tool description.
+`lorefile::__cli_main`, hidden from the library's docs (the program's door).
 
 ## Not covered
 
-A Rust library. Lorefile ships as a program; if a library crate is ever
-published it will have its own page and start as experimental.
+Rows outside a space's folder read through the library (`--data-dir` is the
+program's), and every other function the program has that the library
+doesn't (`specs/2026-12-03-library-crate.md`, decision 1).
 
 The plan, and why, is in `specs/2026-12-02-format-freeze.md` and
-`specs/2026-12-02-format-5.md`.
+`specs/2026-12-02-format-5.md`; the library's in
+`specs/2026-12-03-library-crate.md`.
