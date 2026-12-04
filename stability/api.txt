@@ -9,14 +9,14 @@ enum Error::Io { message: String }
 enum Error::NewerFormat { message: String }
 enum Error::NotFound { dir: std::path::PathBuf }
 enum Error::Refused { message: String }
-enum Level Clone, Copy, Debug, Eq, PartialEq, Serialize
+enum Level Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")
 enum Level::Error
 enum Level::Warning
-enum Severity Clone, Copy, Debug, Eq, PartialEq, Serialize
+enum Severity Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")
 enum Severity::Block
 enum Severity::Info
 enum Severity::Warn
-enum Verdict Clone, Copy, Debug, Eq, PartialEq, Serialize
+enum Verdict Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")
 enum Verdict::Fail
 enum Verdict::Pass
 enum Verdict::Unknown
@@ -63,32 +63,33 @@ struct Caller.name: String
 struct Change Clone, Debug
 struct Check [non_exhaustive] Clone, Debug, Serialize
 struct Check.action: String
-struct Check.approval: Option<Approval>
-struct Check.caller: Option<Caller>
+struct Check.approval: Option<Approval>; serde(skip_serializing_if = "Option::is_none")
+struct Check.caller: Option<Caller>; serde(skip_serializing_if = "Option::is_none")
 struct Check.inputs: Vec<CheckedInput>
 struct Check.notes: Vec<String>
 struct Check.requires_approval_from: String
 struct Check.results: Vec<RuleResult>
 struct Check.side_effects: String
-struct Check.skipped: Vec<SkippedRule>
+struct Check.skipped: Vec<SkippedRule>; serde(skip_serializing_if = "Vec::is_empty")
 struct Check.suggestions: Vec<Suggestion>
 struct Check.summary: String
 struct Check.unverified: Vec<String>
 struct Check.verdict: Verdict
 struct CheckedInput [non_exhaustive] Clone, Debug, Serialize
-struct CheckedInput.checked_as: Vec<String>
+struct CheckedInput.checked_as: Vec<String>; serde(skip_serializing_if = "Vec::is_empty")
 struct CheckedInput.key: String
 struct CheckedInput.name: String
 struct CheckedInput.record: serde_json::Value
 struct CheckedInput.resolved: bool
-struct CheckedInput.type_name: String
-struct CheckedInput.value: Option<serde_json::Value>
+struct CheckedInput.type_name: String; serde(rename = "type")
+struct CheckedInput.value: Option<serde_json::Value>; serde(skip_serializing_if = "Option::is_none")
 struct Diagnostic [non_exhaustive] Clone, Debug, Serialize
 struct Diagnostic.code: String
 struct Diagnostic.file: String
 struct Diagnostic.level: Level
 struct Diagnostic.message: String
-struct Diagnostic.subject: Option<Subject>
+struct Diagnostic.pair: Option<[String; 2]>; serde(skip_serializing_if = "Option::is_none")
+struct Diagnostic.subject: Option<Subject>; serde(skip_serializing_if = "Option::is_none")
 struct Inputs Clone, Debug, Default
 struct Note Clone, Debug
 struct Plan [non_exhaustive] Clone, Debug, Serialize
@@ -99,7 +100,7 @@ struct Plan.summary: String
 struct PlannedFile [non_exhaustive] Clone, Debug, Serialize
 struct PlannedFile.after: String
 struct PlannedFile.before: String
-struct PlannedFile.held_back: bool
+struct PlannedFile.held_back: bool; serde(skip_serializing_if = "std::ops::Not::not")
 struct PlannedFile.path: String
 struct Queued [non_exhaustive] Clone, Debug, Serialize
 struct Queued.files: Vec<String>
@@ -108,26 +109,28 @@ struct Queued.note: String
 struct Queued.path: std::path::PathBuf
 struct Queued.summary: String
 struct Report Clone, Debug, Serialize
+struct Report.diagnostics: Vec<Diagnostic>   [serialized, not public]
 struct RuleResult [non_exhaustive] Clone, Debug, Serialize
 struct RuleResult.applies_to: String
-struct RuleResult.because: String
+struct RuleResult.because: String; serde(skip_serializing_if = "String::is_empty")
 struct RuleResult.bound_to: Vec<String>
-struct RuleResult.error: Option<String>
-struct RuleResult.grade: Option<String>
+struct RuleResult.error: Option<String>; serde(skip_serializing_if = "Option::is_none")
+struct RuleResult.grade: Option<String>; serde(skip_serializing_if = "Option::is_none")
 struct RuleResult.id: String
 struct RuleResult.message: String
 struct RuleResult.name: String
-struct RuleResult.note: Option<String>
+struct RuleResult.note: Option<String>; serde(skip_serializing_if = "Option::is_none")
 struct RuleResult.passed: bool
-struct RuleResult.private: bool
+struct RuleResult.private: bool; serde(skip_serializing_if = "std::ops::Not::not")
 struct RuleResult.rationale: String
 struct RuleResult.rule: String
 struct RuleResult.severity: Severity
-struct RuleResult.waived: Option<String>
+struct RuleResult.waived: Option<String>; serde(skip_serializing_if = "Option::is_none")
 struct SkippedRule [non_exhaustive] Clone, Debug, Serialize
+struct SkippedRule.decided: Option<String>; serde(skip_serializing_if = "Option::is_none")
 struct SkippedRule.id: String
 struct SkippedRule.name: String
-struct SkippedRule.private: bool
+struct SkippedRule.private: bool; serde(skip_serializing_if = "std::ops::Not::not")
 struct SkippedRule.reason: String
 struct SkippedRule.severity: Severity
 struct Space Clone
