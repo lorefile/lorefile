@@ -2628,6 +2628,8 @@ impl Hub<'_> {
                 if name == "spaces" {
                     return ok(Server::text(self.spaces_text(), false));
                 }
+                // a read-only connection exists only with the program's OAuth sign-in (`cli`)
+                #[cfg(feature = "cli")]
                 if !self.can_propose && PROPOSE_TOOLS.contains(&name) {
                     return ok(Server::text(crate::oauth::read_only_refusal(), true));
                 }

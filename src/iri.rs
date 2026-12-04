@@ -127,16 +127,19 @@ impl Iris {
     }
 
     /// The IRI a name would get without `iri:`.
+    #[cfg_attr(not(feature = "rdf"), allow(dead_code))] // read by the Turtle export only
     pub fn derived(&self, key: &Key, terms: &[String]) -> String {
         derive(&self.namespace, key, terms)
     }
 
     /// The `owl:Ontology` IRI: the namespace without its trailing `#` or `/`.
+    #[cfg_attr(not(feature = "rdf"), allow(dead_code))] // read by the Turtle export only
     pub fn ontology_iri(&self) -> String {
         self.get(&Key::Space)
     }
 
     /// A field set's IRI: its own `iri:`, else derived.
+    #[cfg_attr(not(feature = "rdf"), allow(dead_code))] // read by the Turtle export only
     pub fn field_set(&self, name: &str) -> String {
         self.field_sets.get(name).cloned().unwrap_or_else(|| derive_field_set(&self.namespace, name))
     }

@@ -16,6 +16,7 @@
 use crate::edit::{self, Change, EditConfig, Note, Outcome, PAGE};
 use crate::mcp::{Hub, Server as McpServer};
 use crate::oauth;
+use crate::page::metric_json;
 use crate::patch;
 use crate::proposals;
 use crate::review;
@@ -650,27 +651,6 @@ fn overview(st: &Loaded, space: &Space, root: &str, single: bool, edit: EditConf
     if space.downloaded {
         j["space"]["downloaded"] = json!(true);
     }
-    j
-}
-
-/// A metric as the files say it, plus its label and its recipe in words (`sentence`, one per
-/// variant in `sentences`). A recipe that can't be put into words gives no sentence: the page
-/// says "counted by its own recipe" and shows the formula under Details.
-pub(crate) fn metric_json(m: &crate::schema::MetricDef, ont: &crate::ontology::Ontology) -> Json {
-    let mut j = serde_json::to_value(m).unwrap_or(json!({}));
-    // in words only when all of it is: anything shown "as written" is a formula, for Details
-    let say = |src: &crate::schema::MetricSource| match review::words::recipe_sentence(src, &review::words::rows_of(ont, src)) {
-        (s, None) => Some(s),
-        _ => None,
-    };
-    let sentences: Vec<Json> = if let Some(src) = &m.source {
-        vec![json!(say(src).map(|s| edit::sentence(&s)))]
-    } else {
-        m.variants.iter().map(|v| json!(say(&v.source).map(|s| format!("When {}: {}", v.when, s)))).collect()
-    };
-    j["label"] = json!(review::words::label(&m.name));
-    j["sentence"] = sentences.first().cloned().unwrap_or(Json::Null);
-    j["sentences"] = json!(sentences);
     j
 }
 

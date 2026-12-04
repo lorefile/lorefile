@@ -430,13 +430,6 @@ fn resolve_dir(explicit: Option<PathBuf>) -> PathBuf {
     PathBuf::from(".")
 }
 
-pub fn load_ontology(dir: &Path) -> Result<(Ontology, validate::Report)> {
-    let raw = loader::load(dir)?;
-    let ont = Ontology::from_raw(raw);
-    let report = validate::validate(&ont);
-    Ok((ont, report))
-}
-
 fn print_json<T: serde::Serialize>(v: &T) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }

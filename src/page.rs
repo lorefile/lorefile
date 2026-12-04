@@ -200,7 +200,7 @@ fn facts(ont: &Ontology) -> Json {
         "guardrails_without_owner": unowned.len(),
         "guardrails_without_owner_sample": unowned.iter().take(8).map(|c| json!(c)).collect::<Vec<_>>(),
         "metrics_without_owner": metrics_unowned.len(),
-        "metrics_without_owner_sample": metrics_unowned.iter().take(5).map(|m| crate::serve::metric_json(m, ont)).collect::<Vec<_>>(),
+        "metrics_without_owner_sample": metrics_unowned.iter().take(5).map(|m| metric_json(m, ont)).collect::<Vec<_>>(),
         // the Words entry in the contents (screen-gaps batch 5)
         "words_without_description": ont.glossary.iter().filter(|g| g.description.trim().is_empty()).count(),
         "ready": ready,
@@ -294,7 +294,7 @@ pub fn first_answer(st: &Loaded, pending: usize) -> Json {
                 "bound": bound.map(|t| type_row(ont, t)),
                 "links": ont.relationships.iter().take(3).collect::<Vec<_>>(),
                 "terms": ont.glossary.iter().take(3).collect::<Vec<_>>(),
-                "metrics": ont.metrics.values().take(5).map(|m| crate::serve::metric_json(m, ont)).collect::<Vec<_>>(),
+                "metrics": ont.metrics.values().take(5).map(|m| metric_json(m, ont)).collect::<Vec<_>>(),
                 "functions": ont.functions.values().take(5).collect::<Vec<_>>(),
                 "actions": ont.actions.values().take(3).map(|a| a.answer_json()).collect::<Vec<_>>(),
             },
@@ -654,7 +654,7 @@ fn row(ont: &Ontology, k: Listed, areas: &Areas, area_counts: &HashMap<String, [
         Listed::Action => json!(ont.actions.get(name)?),
         Listed::Metric => {
             let m = ont.metrics.get(name)?;
-            let mut j = crate::serve::metric_json(m, ont);
+            let mut j = metric_json(m, ont);
             j["grade"] = grade(ont, TKind::Metric, &m.name);
             j
         }
@@ -1205,6 +1205,28 @@ pub fn layers(st: &Loaded, full: &Json, marks: Option<&Marks>, p: &HashMap<Strin
         j["names"] = Json::Object(names);
     }
     Ok(j)
+}
+
+/// A metric as the files say it, plus its label and its recipe in words (`sentence`, one per
+/// variant in `sentences`). A recipe that can't be put into words gives no sentence: the page
+/// says "counted by its own recipe" and shows the formula under Details. (In `page`, not `serve`:
+/// the library has no server, and the plane reads it too.)
+pub(crate) fn metric_json(m: &crate::schema::MetricDef, ont: &crate::ontology::Ontology) -> Json {
+    let mut j = serde_json::to_value(m).unwrap_or(json!({}));
+    // in words only when all of it is: anything shown "as written" is a formula, for Details
+    let say = |src: &crate::schema::MetricSource| match crate::review::words::recipe_sentence(src, &crate::review::words::rows_of(ont, src)) {
+        (s, None) => Some(s),
+        _ => None,
+    };
+    let sentences: Vec<Json> = if let Some(src) = &m.source {
+        vec![json!(say(src).map(|s| crate::edit::sentence(&s)))]
+    } else {
+        m.variants.iter().map(|v| json!(say(&v.source).map(|s| format!("When {}: {}", v.when, s)))).collect()
+    };
+    j["label"] = json!(crate::review::words::label(&m.name));
+    j["sentence"] = sentences.first().cloned().unwrap_or(Json::Null);
+    j["sentences"] = json!(sentences);
+    j
 }
 
 #[cfg(test)]

@@ -448,6 +448,7 @@ pub fn builtin_names() -> Vec<(String, String)> {
 /// and the first-run question. They are written to this user's cache (`~/.cache/lorefile/<version>/
 /// built-in`, never a shared temporary folder) and compiled there, so the folder the command runs
 /// in is not touched.
+#[cfg(feature = "cli")]
 pub fn builtin_examples() -> Vec<(String, Option<usize>)> {
     let dest = crate::examples::cache_dir().with_file_name("built-in");
     let written = extract_builtin(&dest).is_ok();
@@ -509,6 +510,7 @@ impl Registry {
                 }
                 Err(e) => eprintln!("warn  shipped examples are unavailable: {:#}", e),
             }
+            #[cfg(feature = "cli")]
             reg.list_downloaded();
         }
         Ok(reg)
@@ -517,6 +519,7 @@ impl Registry {
     /// List the large examples a person added to this folder (`lorefile examples add`), read-only,
     /// after the ones inside the binary. Their picker line is the one worked out when each was
     /// added, so the picker does not load a big space just to count it. Reads only; creates nothing.
+    #[cfg(feature = "cli")]
     pub fn list_downloaded(&mut self) {
         let lock = crate::examples::catalogue();
         for (e, dir, stats) in crate::examples::downloaded(lock, &crate::examples::examples_dir(&self.root)) {
@@ -539,6 +542,7 @@ impl Registry {
         }
         if self.examples_dir.is_some() {
             // an example added from the command line while the server runs
+            #[cfg(feature = "cli")]
             self.list_downloaded();
         }
         self.loaded.retain(|id, _| self.spaces.contains_key(id));
@@ -927,6 +931,7 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
 }
 
 /// Validate every space of yours; the exit code of `validate` on a spaces folder.
+#[cfg(feature = "cli")]
 pub fn validate_all(reg: &mut Registry, all: bool, layout: bool) -> Result<bool> {
     let ids: Vec<String> = reg.user_spaces().iter().map(|s| s.id.clone()).collect();
     if ids.is_empty() {

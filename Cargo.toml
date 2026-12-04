@@ -42,6 +42,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "lorefile"
 path = "src/main.rs"
+required-features = ["cli"]
 
 [[example]]
 name = "check_refund"
@@ -49,7 +50,8 @@ path = "demos/check_refund.rs"
 
 [dependencies]
 anyhow = "1"
-clap = { version = "4", features = ["derive"] }
+# The program (`cli` feature): the command line, the HTTP server and its sign-in, example downloads.
+clap = { version = "4", features = ["derive"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = { package = "serde_norway", version = "=0.9.42" }   # serde_yaml is unmaintained; same API and scalar table (format 5 spec, D7, step 5g)
@@ -58,18 +60,18 @@ walkdir = "2"
 csv = "1"
 regex = "1"
 cel = "0.16"
-tiny_http = "0.12"
+tiny_http = { version = "0.12", optional = true }
 chrono = "0.4"
 # `time_zone:` in ontology.yaml (0.3.4): `today()` in the business's own zone, daylight saving included.
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 # The login token's 32 random bytes, from the operating system.
-getrandom = "0.2"
+getrandom = { version = "0.2", optional = true }
 # SHA-256, for the OAuth sign-in: tokens are stored only as hashes, and PKCE S256.
 sha2 = "0.10"
 # Examples on request (`lorefile examples add`): read the .tar.gz a person asked for, after its
 # SHA-256 matched the list built into the binary. No network code: `curl` fetches the file.
-flate2 = "1"
-tar = { version = "0.4", default-features = false }
+flate2 = { version = "1", optional = true }
+tar = { version = "0.4", default-features = false, optional = true }
 # The data door. `bundled` compiles DuckDB from source (no system install);
 # `parquet` and `json` link those extensions statically so they need no download.
 duckdb = { version = "1.10506", features = ["bundled", "parquet", "json"], optional = true }
@@ -94,14 +96,23 @@ syn = { version = "2", features = ["full", "visit"] }
 quote = "1"
 
 [features]
-default = ["duckdb", "rdf", "xlsx"]
-# Turn off with `cargo build --no-default-features` for a small CSV-only binary.
+default = ["cli", "duckdb", "rdf", "xlsx"]
+# The program: the command line, the MCP and web servers, OAuth sign-in, example downloads. Leave it
+# off (`default-features = false`) for the library alone; `cargo build --no-default-features
+# --features cli` is the small CSV-only program.
+cli = ["dep:clap", "dep:tiny_http", "dep:getrandom", "dep:flate2", "dep:tar"]
+# A check reads parquet and duckdb rows in the space (DuckDB compiled from source).
 duckdb = ["dep:duckdb"]
-# OWL, SKOS and SHACL export and import. Small; the slim release keeps it
-# (`--no-default-features --features rdf`).
-rdf = ["dep:oxrdf", "dep:oxttl", "dep:oxrdfxml", "dep:oxjsonld"]
-# Sheets from an .xlsx workbook. Without it, `import --from-sheets` reads a folder of CSV files only.
-xlsx = ["dep:calamine", "dep:zip"]
+# OWL, SKOS and SHACL export and import: commands of the program, so this turns it on. Small; the
+# slim release keeps it (`--no-default-features --features rdf`).
+rdf = ["cli", "dep:oxrdf", "dep:oxttl", "dep:oxrdfxml", "dep:oxjsonld"]
+# Sheets from an .xlsx workbook, for the program's `import --from-sheets`. Without it, a folder of CSV files only.
+xlsx = ["cli", "dep:calamine", "dep:zip"]
+
+# docs.rs builds the library alone: every public item exists with no feature on, and DuckDB is
+# never compiled there.
+[package.metadata.docs.rs]
+no-default-features = true
 
 [profile.release]
 opt-level = 3
