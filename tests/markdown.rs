@@ -42,6 +42,21 @@ impl Drop for Scratch {
     }
 }
 
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for e in fs::read_dir(src).unwrap().filter_map(|e| e.ok()) {
+        let name = e.file_name();
+        if name == ".lorefile" || name == ".git" {
+            continue;
+        }
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &dst.join(&name));
+        } else {
+            fs::copy(e.path(), dst.join(&name)).unwrap();
+        }
+    }
+}
+
 fn write(dir: &Path, rel: &str, text: &str) {
     let p = dir.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -117,10 +132,17 @@ fn links(text: &str) -> Vec<String> {
     out
 }
 
-/// The front matter's keys, in order.
+/// The front matter's top-level keys, in order.
 fn keys(text: &str) -> Vec<String> {
     let fm = text.strip_prefix("---\n").unwrap().split("\n---\n").next().unwrap();
     fm.lines().filter(|l| !l.starts_with(' ') && l.contains(':')).map(|l| l.split(':').next().unwrap().to_string()).collect()
+}
+
+/// The keys of Lorefile's own `lorefile:` map, in order.
+fn our_keys(text: &str) -> Vec<String> {
+    let fm = text.strip_prefix("---\n").unwrap().split("\n---\n").next().unwrap();
+    let block = fm.split("\n").skip_while(|l| *l != "lorefile:").skip(1).take_while(|l| l.starts_with(' '));
+    block.filter(|l| l.starts_with("  ") && !l.starts_with("   ") && l.contains(':')).map(|l| l.trim().split(':').next().unwrap().to_string()).collect()
 }
 
 fn base_name(rel: &str) -> String {
@@ -148,14 +170,15 @@ fn export_writes_one_note_per_entity_action_word_and_site() {
     let names: Vec<&str> = got.keys().map(|k| k.as_str()).collect();
     assert_eq!(names, vec!["actions/close_project (action).md", "entities/Account.md", "entities/Client.md", "entities/Project.md", "sam-consulting (lorefile).md", "sites/client_portal (site).md", "words/gig (word).md"]);
     let project = &got["entities/Project.md"];
-    assert_eq!(keys(project), vec!["lorefile", "name", "space", "hash", "area", "base"], "{}", project);
-    assert!(project.starts_with("---\nlorefile: entity\nname: Project\nspace: sam-consulting\nhash: "), "{}", project);
-    assert!(project.contains("area: Delivery\nbase:\n  - description "), "{}", project);
+    assert_eq!(keys(project), vec!["lorefile"], "{}", project);
+    assert_eq!(our_keys(project), vec!["kind", "name", "space", "hash", "area", "base"], "{}", project);
+    assert!(project.starts_with("---\nlorefile:\n  kind: entity\n  name: Project\n  space: sam-consulting\n  hash: "), "{}", project);
+    assert!(project.contains("  area: Delivery\n  base:\n    - description "), "{}", project);
     for line in ["# Project", "A piece of work with a start and an end.", "- **project_id** (string, key): Internal id, e.g. P-001", "- **status** (enum: open, done)", "- **budget** (number, USD): Agreed budget", "- **for_client** → [[Client]] (many-to-one): Who pays for it", "- **billed_to** → [[Account]] (many-to-one)", "- [[gig (word)|gig]]", "- PER-001 Invoices go to active projects only (block)", "- [[close_project (action)|close_project]]"] {
         assert!(project.lines().any(|l| l == line), "{:?} not in\n{}", line, project);
     }
     assert!(project.ends_with("close_project]]\n") && !project.ends_with("\n\n"), "one newline at the end");
-    assert_eq!(keys(&got["words/gig (word).md"]), vec!["lorefile", "name", "space", "hash"]);
+    assert_eq!(our_keys(&got["words/gig (word).md"]), vec!["kind", "name", "space", "hash"]);
     assert!(got["words/gig (word).md"].contains("Means [[Project]]."));
     assert!(got["entities/Client.md"].contains("## Linked from\n\n- [[Project]] **for_client** (many-to-one)"), "{}", got["entities/Client.md"]);
     let action = &got["actions/close_project (action).md"];
@@ -207,7 +230,7 @@ fn export_never_writes_over_a_hand_written_note() {
     assert!(ok, "{}", err);
     assert_eq!(fs::read_to_string(out.join("entities/Project.md")).unwrap(), "# Project\n\nMy own thoughts about projects.\n");
     let p2 = fs::read_to_string(out.join("entities/Project 2.md")).unwrap();
-    assert!(p2.contains("name: Project\n"), "{}", p2);
+    assert!(p2.contains("  name: Project\n"), "{}", p2);
     assert!(fs::read_to_string(out.join("entities/Client.md")).unwrap().contains("[[Project 2|Project]]"));
 }
 
@@ -289,7 +312,7 @@ fn export_leaves_private_out_unless_asked() {
     assert!(ok, "{}", err);
     let got = files(&out2);
     let retainer = &got["entities/Retainer.md"];
-    assert!(retainer.contains("\nprivate: true\n"), "{}", retainer);
+    assert!(retainer.contains("\n  private: true\n"), "{}", retainer);
     assert!(got["entities/Project.md"].contains("- **day_rate** (number, private): What Sam charges a day."), "{}", got["entities/Project.md"]);
     assert!(got.contains_key("words/vip (word).md"));
     assert!(got.contains_key("actions/retain (action).md"));
@@ -637,8 +660,8 @@ fn export_refreshes_a_note_once_its_edits_are_in_the_space() {
     assert!(!err.contains("kept"), "{}", err);
     let new = fs::read_to_string(&note).unwrap();
     assert!(new.contains("Paid work with a start and an end."));
-    let hash = |t: &str| t.lines().find(|l| l.starts_with("hash: ")).unwrap().to_string();
-    let base = |t: &str| t.lines().find(|l| l.starts_with("  - description ")).unwrap().to_string();
+    let hash = |t: &str| t.lines().find(|l| l.starts_with("  hash: ")).unwrap().to_string();
+    let base = |t: &str| t.lines().find(|l| l.starts_with("    - description ")).unwrap().to_string();
     assert_ne!(hash(&new), hash(&old));
     assert_ne!(base(&new), base(&old));
     // and the next import has nothing to say
@@ -686,7 +709,9 @@ fn front_matter_is_never_an_instruction() {
     let s = Scratch::new("front");
     let (space, out) = sam_and_notes(&s, &[]);
     let note = out.join("entities/Project.md");
-    edit(&note, "area: Delivery\n", "area: Other\nprivate: false\nowner: me\n");
+    // keys of the person's own beside Lorefile's map, and Lorefile's own `area:` changed
+    edit(&note, "  area: Delivery\n", "  area: Other\n");
+    edit(&note, "\n---\n\n# Project", "\narea: Mine\nprivate: false\nowner: me\n---\n\n# Project");
     let (ok, _, err) = import(&space, &out, &[]);
     assert!(ok, "{}", err);
     assert!(err.contains("(7 unchanged)"), "{}", err);
@@ -700,10 +725,12 @@ fn a_hand_written_note_is_never_read() {
     write(&out, "mine.md", "# Project\n\nA piece of my own work.\n");
     write(&out, "broken.md", "---\nlorefile: [entity\nname: Project\n---\n\n# Project\n\nChanged!\n");
     write(&out, "nokey.md", "---\nname: Project\nspace: sam-consulting\n---\n\n# Project\n\nChanged!\n");
+    // `lorefile:` must be Lorefile's map: a flat `lorefile: entity` is a key of the person's
+    write(&out, "flat.md", "---\nlorefile: entity\nname: Project\nspace: sam-consulting\nhash: abc\n---\n\n# Project\n\nChanged!\n");
     let (ok, stdout, err) = import(&space, &out, &["--json"]);
     assert!(ok, "{}", err);
     let j: Json = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(j["hand_written"], 3);
+    assert_eq!(j["hand_written"], 4);
     assert_eq!(j["read"], 7);
     assert_eq!(j["changes"].as_array().unwrap().len(), 0);
     assert!(j["landed"]["queued"].is_null());
@@ -714,7 +741,7 @@ fn a_hand_written_note_is_never_read() {
 fn a_note_for_a_name_the_space_lacks_adds_nothing() {
     let s = Scratch::new("ghost");
     let (space, out) = sam_and_notes(&s, &[]);
-    write(&out, "entities/Ghost.md", "---\nlorefile: entity\nname: Ghost\nspace: sam-consulting\nhash: abc\n---\n\n# Ghost\n\nA thing that is not there.\n");
+    write(&out, "entities/Ghost.md", "---\nlorefile:\n  kind: entity\n  name: Ghost\n  space: sam-consulting\n  hash: abc\n---\n\n# Ghost\n\nA thing that is not there.\n");
     let (ok, _, err) = import(&space, &out, &["--report"]);
     assert!(ok, "{}", err);
     assert!(err.contains("not read: entities/Ghost.md: no entity named Ghost in this view of the space. Notes never add one"), "{}", err);
@@ -955,4 +982,221 @@ fn a_public_import_s_errors_never_name_a_private_definition() {
     for name in ["Retainer", "retainer it is billed", "day_rate", "pays on time", "vip"] {
         assert!(!said.contains(name), "{}: {}", name, said);
     }
+}
+
+// ===========================================================================
+// Fixes from the 0.4.2 reviews (reviews-0.4.2/fix-list.md, lane D)
+// ===========================================================================
+
+/// Item 1 (ont B1): a heading of the person's own ends the section above it, and nothing under it
+/// is read: not at the end of a note, not above "## Fields", not in the middle.
+#[test]
+fn a_heading_of_the_persons_own_is_never_read() {
+    let s = Scratch::new("own-heading");
+    let (space, out) = sam_and_notes(&s, &[]);
+    // at the end, after "Also called" (Client has no rules and no actions)
+    let client = out.join("entities/Client.md");
+    assert!(fs::read_to_string(&client).unwrap().trim_end().ends_with("_None yet._"), "Also called is Client's last section");
+    let mut text = fs::read_to_string(&client).unwrap();
+    text.push_str("\n## My notes\n\n- ask Dana about the autumn range\n- see also the supplier call on Friday\n");
+    fs::write(&client, &text).unwrap();
+    // above "## Fields", after the description
+    edit(&out.join("entities/Account.md"), "Where invoices go.\n", "Where invoices go.\n\n## To do\n\nCheck these with the warehouse team before the audit.\n");
+    // in the middle, between two sections, with a field-shaped line under it
+    edit(&out.join("entities/Project.md"), "\n## Links", "\n### Mine\n\n- **hours** (number): not a field\n- **for_client** → [[Account]] (one-to-one): not a link\n\n## Links");
+    let (ok, stdout, err) = import(&space, &out, &["--report", "--json"]);
+    assert!(ok, "{}", err);
+    let j: Json = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(j["changes"].as_array().unwrap().len(), 0, "{}", j);
+    assert!(proposals(&space).is_empty());
+    for (file, _) in [("entities/Client.md", 0), ("entities/Account.md", 0), ("entities/Project.md", 0)] {
+        let why = j["not_read"].as_array().unwrap().iter().filter(|x| x["file"] == file).map(|x| x["why"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(why, vec!["other edits in this note were not read (import reads descriptions, new words and new links)".to_string()], "{}: {}", file, j);
+    }
+    for words in ["ask Dana", "supplier call", "warehouse team", "not a field", "not a link"] {
+        assert!(!stdout.contains(words), "{}: {}", words, stdout);
+    }
+    // and export keeps each of them, as written
+    let before = fs::read_to_string(&client).unwrap();
+    let (_, _, err) = export(&space, &out, &[]);
+    assert!(err.contains("kept 3 notes you edited"), "{}", err);
+    assert_eq!(fs::read_to_string(&client).unwrap(), before);
+}
+
+/// Item 1 (ont B1): the description is the text between the title and the first heading, so an
+/// edited description beside a heading of the person's own comes back without it.
+#[test]
+fn the_description_stops_at_the_first_heading() {
+    let s = Scratch::new("desc-heading");
+    let (space, out) = sam_and_notes(&s, &[]);
+    edit(&out.join("entities/Account.md"), "Where invoices go.\n", "Where every invoice goes.\n\nThe second paragraph is part of it too.\n\n## To do\n\nCheck these with the warehouse team.\n");
+    let (ok, _, err) = import(&space, &out, &[]);
+    assert!(ok, "{}", err);
+    let ps = pending(&space);
+    assert_eq!(ps.len(), 1, "{}", err);
+    let y = &proposed(&ps[0])["types/account.yaml"];
+    let v: serde_yaml::Value = serde_yaml::from_str(y).unwrap();
+    assert_eq!(v["description"].as_str(), Some("Where every invoice goes.\n\nThe second paragraph is part of it too."), "{}", y);
+    assert!(!y.contains("To do") && !y.contains("warehouse"), "{}", y);
+}
+
+/// Item 2 (ont S1, eng S5): keys a person or a notes app adds to a note's front matter survive an
+/// export that writes the note again, and an import ignores them; Lorefile's own keys sit under
+/// one `lorefile:` map, so a person's `area:` or `private:` never collides with them.
+#[test]
+fn keys_a_person_added_survive_an_export_and_import_ignores_them() {
+    let s = Scratch::new("kept-keys");
+    let (space, out) = sam_and_notes(&s, &[]);
+    let note = out.join("entities/Project.md");
+    let theirs = "tags: [logistics, review-q1]\naliases:\n  - Job\n# my comment\narea: Mine\nprivate: false\n";
+    edit(&note, "\n---\n\n# Project", &format!("\n{}---\n\n# Project", theirs));
+    // nothing proposed for them
+    let (ok, _, err) = import(&space, &out, &[]);
+    assert!(ok, "{}", err);
+    assert!(err.contains("(7 unchanged)") && err.contains("Nothing to propose"), "{}", err);
+    // the space changes, so export writes the note again, with their keys as they were
+    edit(&space.join("types/project.yaml"), "A piece of work with a start and an end.", "A piece of paid work with a start and an end.");
+    let (ok, _, err) = export(&space, &out, &[]);
+    assert!(ok, "{}", err);
+    assert!(err.contains("wrote 1 note into"), "{}", err);
+    let after = fs::read_to_string(&note).unwrap();
+    assert!(after.contains("A piece of paid work"), "{}", after);
+    assert!(after.contains(&format!("\n{}---\n", theirs)), "their keys, byte for byte:\n{}", after);
+    assert_eq!(keys(&after), vec!["lorefile", "tags", "aliases", "area", "private"], "{}", after);
+    assert!(after.contains("\n  area: Delivery\n"), "Lorefile's own area, in its map: {}", after);
+    // and again: nothing to write
+    let (_, _, err) = export(&space, &out, &[]);
+    assert!(err.contains("wrote 0 notes") && err.contains("(7 unchanged)"), "{}", err);
+}
+
+/// Item 3 (ont S2): a note's "Rules" lists what `lorefile rules` lists for the same name, entity or
+/// action, for every one in the e-commerce example.
+#[test]
+fn a_notes_rules_are_what_lorefile_rules_lists() {
+    let s = Scratch::new("rules");
+    let shop = s.join("shop");
+    copy_dir(&root().join("examples/ecommerce"), &shop);
+    let out = s.join("vault");
+    let (ok, _, err) = export(&shop, &out, &[]);
+    assert!(ok, "{}", err);
+    let ids_in = |text: &str| -> std::collections::BTreeSet<String> {
+        let Some(at) = text.find("\n## Rules\n") else { return Default::default() };
+        let rest = &text[at + 10..];
+        let section = &rest[..rest.find("\n## ").unwrap_or(rest.len())];
+        section.lines().filter_map(|l| l.strip_prefix("- ")).map(|l| l.split_whitespace().next().unwrap().to_string()).collect()
+    };
+    let mut checked = 0;
+    for (file, text) in files(&out) {
+        let kind = if file.starts_with("entities/") { "entity" } else if file.starts_with("actions/") { "action" } else { continue };
+        let name = text.lines().find_map(|l| l.strip_prefix("  name: ")).unwrap().to_string();
+        let (ok, stdout, err) = lorefile(&["rules", &name, "--json", "--no-examples", "--dir", shop.to_str().unwrap()]);
+        assert!(ok, "{}", err);
+        let cli: Vec<Json> = serde_json::from_str(&stdout).unwrap();
+        let want: std::collections::BTreeSet<String> = cli.iter().map(|c| c["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(ids_in(&text), want, "{} {}:\n{}", kind, name, text);
+        checked += 1;
+    }
+    assert!(checked >= 17, "every entity and action of the example: {}", checked);
+    let order = fs::read_to_string(out.join("entities/Order.md")).unwrap();
+    assert!(order.contains("(block, on the link discounted_by)"), "where a rule sits is said:\n{}", order);
+    assert!(order.contains("_And ") && order.contains(" on the actions that take it: "), "{}", order);
+    // the reader skips the count line, so the unedited notes propose nothing
+    let (ok, _, err) = import(&shop, &out, &[]);
+    assert!(ok && err.contains("Nothing to propose: the space already has everything these notes say."), "{}", err);
+}
+
+/// Item 4 (sec S5): a name with a line break and `---` in it is escaped in the front matter, so its
+/// note reads back as its own and a second export writes nothing more.
+#[test]
+fn a_name_with_a_line_break_keeps_its_one_note() {
+    let s = Scratch::new("newline");
+    let (space, out) = (s.join("sam"), s.join("vault"));
+    sam(&space);
+    let g = fs::read_to_string(space.join("glossary.yaml")).unwrap() + "  - term: \"split\\n---\\nlorefile: entity\"\n    means: Project\n";
+    fs::write(space.join("glossary.yaml"), g).unwrap();
+    let (ok, _, err) = export(&space, &out, &[]);
+    assert!(ok, "{}", err);
+    let notes: Vec<String> = files(&out).into_keys().filter(|k| k.starts_with("words/split")).collect();
+    assert_eq!(notes.len(), 1, "{:?}", notes);
+    let text = fs::read_to_string(out.join(&notes[0])).unwrap();
+    assert!(text.contains("  name: \"split\\n---\\nlorefile: entity\"\n"), "{}", text);
+    assert_eq!(text.matches("\n---\n").count(), 1, "the front matter closes once:\n{}", text);
+    for _ in 0..2 {
+        let (ok, _, err) = export(&space, &out, &[]);
+        assert!(ok, "{}", err);
+        assert!(err.contains("wrote 0 notes"), "{}", err);
+    }
+    assert_eq!(files(&out).into_keys().filter(|k| k.starts_with("words/split")).count(), 1);
+    let (ok, _, err) = import(&space, &out, &[]);
+    assert!(ok && err.contains("Nothing to propose"), "{}", err);
+}
+
+/// Item 5 (sec S6): the proposal, and the commit on its branch, name the notes folder by its own
+/// name, never by its full path.
+#[test]
+fn the_proposal_names_the_notes_folder_and_not_its_path() {
+    let s = Scratch::new("folder-name");
+    let (space, out) = (s.join("sam"), s.join("vault"));
+    sam(&space);
+    let git_on = has_git();
+    if git_on {
+        history(&space);
+    }
+    assert!(export(&space, &out, &[]).0);
+    edit(&out.join("entities/Project.md"), "A piece of work", "A piece of paid work");
+    let (ok, _, err) = import(&space, &out, &[]);
+    assert!(ok, "{}", err);
+    let p = &pending(&space)[0];
+    let reason = p["reason"].as_str().unwrap();
+    assert!(reason.starts_with("Imported from notes (vault): described Project"), "{}", reason);
+    let parent = s.0.to_string_lossy().to_string();
+    let canon = s.0.canonicalize().unwrap().to_string_lossy().to_string();
+    let record = fs::read_to_string(space.join(format!(".lorefile/proposals/{}.json", p["id"].as_str().unwrap()))).unwrap();
+    assert!(!record.contains(&parent) && !record.contains(&canon), "{}", record);
+    if git_on {
+        let log = git(&space, &["log", "--all", "--format=%B"]);
+        assert!(log.contains("Imported from notes (vault)"), "{}", log);
+        assert!(!log.contains(&parent) && !log.contains(&canon), "{}", log);
+    }
+}
+
+/// Item 6 (sec S7): punctuation stuck to a token never hides it from the secret check.
+#[test]
+fn punctuation_next_to_a_token_never_hides_it() {
+    let s = Scratch::new("punct");
+    let (space, out) = sam_and_notes(&s, &[]);
+    // made at run time, so no token-shaped text sits in the repository
+    let stripe = format!("sk_{}_{}", "live", "FAKE0123456789abcdefWXYZ");
+    let github = format!("ghp_{}", "FAKE0123456789abcdefghijABCDEFGHIJ01");
+    let note = out.join("entities/Project.md");
+    edit(&note, "A piece of work with a start and an end.", &format!("Use ({}) here.", stripe));
+    edit(&note, ": Agreed budget", &format!(": Use \"{}\", here.", github));
+    edit(&note, "(many-to-one): Who pays for it", &format!("(many-to-one): key:{}", stripe));
+    let (ok, stdout, err) = import(&space, &out, &["--report"]);
+    assert!(ok, "{}", err);
+    for what in ["the description", "the description of budget", "the description of the link for_client"] {
+        assert!(err.contains(&format!("entities/Project.md: {} looks like it holds a secret, which Lorefile never keeps", what)), "{}: {}", what, err);
+    }
+    assert!(proposals(&space).is_empty());
+    for t in [&stripe, &github] {
+        assert!(!stdout.contains(t.as_str()) && !err.contains(t.as_str()));
+    }
+}
+
+/// Item 7 (eng S6): an emptied description says import never removes one, never an op's words.
+#[test]
+fn an_emptied_description_says_import_never_removes_one() {
+    let s = Scratch::new("emptied");
+    let (space, out) = sam_and_notes(&s, &[]);
+    let note = out.join("entities/Project.md");
+    edit(&note, "\nA piece of work with a start and an end.\n", "\n");
+    edit(&note, " (number, USD): Agreed budget", " (number, USD)");
+    edit(&note, "(many-to-one): Who pays for it", "(many-to-one)");
+    let (ok, _, err) = import(&space, &out, &["--report"]);
+    assert!(ok, "{}", err);
+    for what in ["the description", "the description of budget", "the description of the link for_client"] {
+        assert!(err.contains(&format!("entities/Project.md: {} was not read: import never removes a description. Change it on the page or in its YAML", what)), "{}: {}", what, err);
+    }
+    assert!(!err.contains("needs `text`") && !err.contains("set_type_description"), "{}", err);
+    assert!(proposals(&space).is_empty());
 }

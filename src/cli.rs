@@ -1760,7 +1760,9 @@ fn import_markdown(folder: &Path, into: &Path, by: Option<&str>, reason: Option<
         None => {
             let first: Vec<&str> = changes.iter().take(5).map(|s| s.as_str()).collect();
             let more = if changes.len() > 5 { format!(" and {} more", changes.len() - 5) } else { String::new() };
-            format!("Imported from notes ({}): {}{}", at.display(), first.join("; "), more)
+            // the notes folder by its own name: its full path (a home folder) never goes into a proposal or the history
+            let name = at.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "notes".into());
+            format!("Imported from notes ({}): {}{}", name, first.join("; "), more)
         }
     };
     let q = crate::bundle::queue(&ont, &before, spaces_root.unwrap_or(into), &files, &reason, &by_name, &summary, crate::bundle::IMPORT, true).map_err(|e| anyhow::anyhow!(scrub(&e)))?;

@@ -1053,7 +1053,7 @@ lorefile export --markdown --out ~/vault/Lorefile --dir spaces/sam-consulting
 lorefile import --from-markdown ~/vault/Lorefile --into spaces/sam-consulting
 ```
 
-Sam, a solo consultant, rewrites Project's first paragraph in the notes app and types "- job" under "Also called":
+Sam, a solo consultant, rewrites Project's description in the notes app and types "- job" under "Also called":
 
 ```
 $ lorefile import --from-markdown ~/vault/Lorefile --into spaces/sam-consulting
@@ -1070,18 +1070,20 @@ One entity note, in full:
 
 ```markdown
 ---
-lorefile: entity
-name: Project
-space: sam-consulting
-hash: "3f9a1c0b7d2e"
-area: Delivery
-base:
-  - description 5b1e09aa
-  - field project_id 0c2d4e6f
-  - field status 91bc22aa
-  - field budget 6a0c11d2
-  - link for_client 7a61f0d3
-  - link billed_to e3b0c442
+lorefile:
+  kind: entity
+  name: Project
+  space: sam-consulting
+  hash: "3f9a1c0b7d2e"
+  area: Delivery
+  base:
+    - description 5b1e09aa
+    - field project_id 0c2d4e6f
+    - field status 91bc22aa
+    - field budget 6a0c11d2
+    - link for_client 7a61f0d3
+    - link billed_to e3b0c442
+tags: [clients]
 ---
 
 # Project
@@ -1106,15 +1108,18 @@ A piece of work with a start and an end.
 ## Rules
 
 - PER-001 Invoices go to active projects only (block)
+- PER-002 A client with unpaid invoices takes no new project (block, on the link for_client)
 
 ## Actions
 
 - [[close_project (action)|close_project]]
 ```
 
-| Front-matter key | On | What it says |
+Lorefile's own keys sit under one `lorefile:` map, so they never meet a key of yours. Every other key in the front matter is yours (`tags: [clients]` above, the `aliases:` and properties a notes app adds): export keeps each one as you wrote it when it writes the note again, and import never reads them.
+
+| Key under `lorefile:` | On | What it says |
 |---|---|---|
-| `lorefile` | every note | `entity`, `action`, `word`, `site` or `index`. This key is the marker: a `.md` file without it is yours, and Lorefile never reads it, writes over it or deletes it |
+| `kind` | every note | `entity`, `action`, `word`, `site` or `index`. The `lorefile:` map is the marker: a `.md` file without it is yours, and Lorefile never reads it, writes over it or deletes it |
 | `name` | every note | the exact name of what the note is about |
 | `space` | every note | the space's name |
 | `hash` | every note | a short hash of the body as written, so export can tell whether you edited the note |
@@ -1123,17 +1128,19 @@ A piece of work with a start and an end.
 | `private` | a private definition | `true`, only in an export with `--include-private` |
 | `base` | an entity | a short hash of each description as it was written, so an old note never undoes a newer edit made on the page |
 
+A note's "Rules" lists what `lorefile rules` lists for the same name: an entity's own rules, its parents' and its links' (each saying where it sits, `on the link for_client`), then a count of the rules on the actions that take it; an action's, every rule its check runs.
+
 **File names.** An entity's note is `entities/Project.md`; the others carry their kind: `actions/close_project (action).md`, `words/gig (word).md`, `sites/client_portal (site).md`, and the index `sam-consulting (lorefile).md` at the top. Characters a disk can't hold become `-`. No two notes share a name, compared without case: a clash gets a number (`Order 2.md`), and so does a name a note of your own already has. A note is found by its front matter, never by its file name, so you can rename it or move it to another folder; export updates it where it is, and links follow its new name.
 
 **What import reads.** Import reads five kinds of edit, all on entity notes:
 
-- A changed first paragraph is the entity's new description.
+- The text between the title and the first heading is the entity's description: change it, and that is its new description.
 - Changed words after a field are that field's new description.
 - Changed words after a link are that link's new description.
 - A new line under "Also called" is a new word for the entity.
 - A new line under "Links" (`- **paid_by** → [[Account]]`) is a new link; it is many-to-one unless the line says otherwise in brackets.
 
-A description is proposed only when you changed it and the space did not. If both changed since the note was written, import skips it and says so: export again, then make the edit again. Text that looks like a secret (a token, a key, a password) is never kept. One import takes at most 100 changes, and the same changes already waiting are not queued twice.
+A description is proposed only when you changed it and the space did not. If both changed since the note was written, import skips it and says so: export again, then make the edit again. Text that looks like a secret (a token, a key, a password, with or without punctuation stuck to it) is never kept. Import never removes a description: emptied in a note, it is skipped with a sentence. The proposal names your notes folder by its own name (`Imported from notes (Lorefile): …`), never by its full path. One import takes at most 100 changes, and the same changes already waiting are not queued twice.
 
 **What import ignores.** Each note with edits import does not read gets one line (add `--report` to list them):
 
@@ -1146,14 +1153,14 @@ A description is proposed only when you changed it and the space did not. If bot
 | Edits under "Linked from", "Kind of", "Rules" or "Actions" | Those lines are views of other definitions. Edit the definition they show. |
 | Any edit to an action, word, website or index note | Those notes are read-only in this release. |
 | A changed word under "Also called" (other than a new one) | Import adds words; it never changes or removes one. |
-| Text of your own: new headings, paragraphs inside a section, anything after the last section | It stays in your note. It is never sent to the space. |
-| Any front-matter key | Front matter says which definition a note is about. It is never an instruction: `private:`, `area:` and the rest change nothing. |
-| A note with no `lorefile:` key | It is yours. Import never reads it and export never touches it. |
-| A new note you made by hand with a `lorefile:` key for a name the space does not have | Notes never add an entity, an action, a word or a website by themselves. |
+| Text of your own: a heading of your own and everything under it (until the next of Lorefile's headings), a paragraph inside a section | It stays in your note. It is never sent to the space. A heading of yours ends the section above it, wherever it is: above "## Fields", between two sections, or at the end. |
+| Any front-matter key | Your own keys are kept and never read. Lorefile's `lorefile:` map says which definition a note is about; it is never an instruction either: changing its `private:` or `area:` changes nothing. |
+| A note with no `lorefile:` map | It is yours. Import never reads it and export never touches it. |
+| A new note you made by hand with a `lorefile:` map for a name the space does not have | Notes never add an entity, an action, a word or a website by themselves. |
 
 **Private definitions.** Export leaves them out and counts them, as the other exports do; `--include-private` writes them with `private: true`, and then the folder holds private text, so keep it out of anything you share or sync. Without `--include-private`, import reads notes against the space as the public sees it, so a note about a private definition is treated like a note about a name that does not exist. A definition kept under `private/` is never changed from a note, with or without the flag: a proposal's branch is part of the history, and `private/` never is. Edit it on the page or in its YAML.
 
-**Lorefile never deletes or writes over your notes.** Export writes over a note only when nobody edited it, or when your edits are in the space already. A note you edited stays as you left it, and export names it; a note whose definition is gone is listed and left alone. Export refuses a folder inside the space (`--out` is yours, and Share pushes the space's folder), and never writes through a symbolic link. Notes for metrics, functions, field sets, guardrails, other sources and rows, and editing an action's, a word's or a website's description from a note, are not in this release.
+**Lorefile never deletes or writes over your notes.** Export writes over a note only when nobody edited it, or when your edits are in the space already, and then it keeps every front-matter key of yours. A note you edited stays as you left it, and export names it; a note whose definition is gone is listed and left alone. Export refuses a folder inside the space (`--out` is yours, and Share pushes the space's folder), and never writes through a symbolic link. A note holds the space's text as it is written, so a space someone else made can put Markdown or HTML (a remote image, say) into your notes app. Notes for metrics, functions, field sets, guardrails, other sources and rows, and editing an action's, a word's or a website's description from a note, are not in this release.
 
 ## Reference
 

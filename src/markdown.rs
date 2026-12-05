@@ -3,8 +3,10 @@
 //! notes app such as Obsidian; `lorefile import --from-markdown <folder> --into <space>` reads what
 //! a person edited back as **one proposal** (specs/issue-41.md in the 0.4.2 build notes).
 //!
-//! A note is generated when its front matter has the key `lorefile:`; any other `.md` file is the
-//! person's own, and Lorefile never reads it, writes over it or deletes it. A generated note is
+//! A note is generated when its front matter has a `lorefile:` map (Lorefile's own keys: `kind`,
+//! `name`, `space`, `hash` …); any other `.md` file is the person's own, and Lorefile never reads
+//! it, writes over it or deletes it. Every other front-matter key is the person's too (`tags:`,
+//! `aliases:`): kept as written when a note is written again, and never read. A generated note is
 //! found by its front matter, never by its file name, so a person may rename or move it. Export
 //! writes over a generated note only when nobody edited it (its body still hashes to its `hash`),
 //! or when what was edited is already in the space; it never deletes a file.
@@ -211,17 +213,31 @@ fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A front-matter value: plain when YAML reads it back as the same text, else double-quoted.
+/// A front-matter value: plain when YAML reads it back as the same text, else double-quoted with
+/// every line break, tab and other control character escaped, so no name can close the front
+/// matter or start a key of its own.
 fn yaml_value(s: &str) -> String {
     let plain = s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
         && s.chars().all(|c| c.is_ascii_alphanumeric() || " _.-".contains(c))
         && !s.ends_with(' ')
         && !["true", "false", "null", "yes", "no", "on", "off", "~"].contains(&s.to_lowercase().as_str());
     if plain {
-        s.to_string()
-    } else {
-        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+        return s.to_string();
     }
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}') => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 // ===========================================================================
@@ -243,28 +259,31 @@ pub struct Note {
 }
 
 impl Note {
-    /// The whole file: front matter, a blank line, the body and one newline.
-    pub fn text(&self, space: &str) -> String {
-        let mut fm = String::from("---\n");
-        fm.push_str(&format!("lorefile: {}\n", self.id.kind.word()));
-        fm.push_str(&format!("name: {}\n", yaml_value(&self.id.name)));
-        fm.push_str(&format!("space: {}\n", yaml_value(space)));
-        fm.push_str(&format!("hash: {}\n", yaml_value(&body_hash(&self.body))));
+    /// The whole file: front matter (Lorefile's own keys under one `lorefile:` map, then `kept`,
+    /// the keys a person or a notes app added, as written), a blank line, the body and one newline.
+    pub fn text(&self, space: &str, kept: &str) -> String {
+        let mut fm = String::from("---\nlorefile:\n");
+        let mut put = |k: &str, v: &str| fm.push_str(&format!("  {}: {}\n", k, yaml_value(v)));
+        put("kind", self.id.kind.word());
+        put("name", &self.id.name);
+        put("space", space);
+        put("hash", &body_hash(&self.body));
         if let Some(a) = self.area.as_deref().filter(|a| !a.trim().is_empty()) {
-            fm.push_str(&format!("area: {}\n", yaml_value(a.trim())));
+            put("area", a.trim());
         }
         if let Some(s) = &self.id.scope {
-            fm.push_str(&format!("in: {}\n", yaml_value(s)));
+            put("in", s);
         }
         if self.private {
-            fm.push_str("private: true\n");
+            fm.push_str("  private: true\n");
         }
         if self.id.kind == Kind::Entity {
-            fm.push_str("base:\n");
+            fm.push_str("  base:\n");
             for b in &self.base {
-                fm.push_str(&format!("  - {}\n", yaml_value(b)));
+                fm.push_str(&format!("    - {}\n", yaml_value(b)));
             }
         }
+        fm.push_str(kept);
         fm.push_str("---\n\n");
         fm.push_str(&self.body);
         fm.push('\n');
@@ -391,9 +410,29 @@ fn came_from(view: &Ontology, t: &crate::schema::TypeDef, field: &str) -> Option
     Some(if view.field_sets.keys().any(|k| k.eq_ignore_ascii_case(set)) { format!("set {}", set) } else { "a field set".to_string() })
 }
 
+/// One rule as a note lists it: `- PR-001 No promotion stacking (block, on the link discounted_by)`;
+/// where it sits is said when it is not written on `here` itself.
+fn rule_line(view: &Ontology, c: &crate::schema::Constraint, here: &str) -> String {
+    let on = c.applies_to.trim();
+    let place = if on == here {
+        String::new()
+    } else if let Some(e) = entity_named(view, on) {
+        format!(", on {}", e)
+    } else if view.actions.contains_key(on) {
+        format!(", on the action {}", on)
+    } else if view.field_sets.keys().any(|k| k.eq_ignore_ascii_case(on)) {
+        format!(", on the field set {}", on)
+    } else if !view.relationship(on).is_empty() {
+        format!(", on the link {}", on)
+    } else {
+        format!(", on {}", one_line(on))
+    };
+    format!("- {} {} ({}{})", c.id, one_line(&c.name), c.severity, place)
+}
+
 fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
     let Some(t) = view.types.get(name) else { return format!("# {}\n", name) };
-    let mut out = vec![format!("# {}", t.name), String::new(), description_lines(&t.description), String::new()];
+    let mut out = vec![format!("# {}", one_line(&t.name)), String::new(), description_lines(&t.description), String::new()];
     // fields
     let fields: Vec<String> = t
         .properties
@@ -419,7 +458,7 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
             if p.private {
                 words.push("private".into());
             }
-            let mut line = format!("- **{}**", f);
+            let mut line = format!("- **{}**", one_line(f));
             if !words.is_empty() {
                 line.push_str(&format!(" ({})", words.join(", ")));
             }
@@ -437,7 +476,7 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
         .iter()
         .filter(|r| r.from == t.name)
         .map(|r| {
-            let mut line = format!("- **{}** → {}", r.name, entity_link(view, names, &r.to));
+            let mut line = format!("- **{}** → {}", one_line(&r.name), entity_link(view, names, &r.to));
             if !r.cardinality.trim().is_empty() {
                 line.push_str(&format!(" ({})", r.cardinality.trim()));
             }
@@ -469,9 +508,16 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
     words.sort_by(|a, b| a.term.cmp(&b.term).then(a.scope.cmp(&b.scope)));
     let called: Vec<String> = words.iter().map(|g| format!("- {}", names.link(&Id { kind: Kind::Word, name: g.term.clone(), scope: g.scope.clone().filter(|s| !s.trim().is_empty()) }, &g.term))).collect();
     section(&mut out, "## Also called", called, true);
-    let mut rules: Vec<&crate::schema::Constraint> = view.constraints.values().filter(|c| c.applies_to.trim() == t.name).collect();
-    rules.sort_by(|a, b| a.id.cmp(&b.id));
-    section(&mut out, "## Rules", rules.iter().map(|c| format!("- {} {} ({})", c.id, one_line(&c.name), c.severity)).collect(), false);
+    // what `lorefile rules` lists: its own, its parents', its field sets' and its links' rules, and
+    // a count of those on the actions that take it
+    let mut rules: Vec<String> = view.constraints_for(&t.name).iter().map(|c| rule_line(view, c, &t.name)).collect();
+    let on_actions = view.rules_on_actions_taking(&t.name);
+    if !on_actions.is_empty() {
+        let n: usize = on_actions.iter().map(|(_, ids)| ids.len()).sum();
+        let list: Vec<String> = on_actions.iter().map(|(a, ids)| format!("{} ({})", one_line(a), ids.join(", "))).collect();
+        rules.push(format!("_And {} on the actions that take it: {}_", n, list.join(", ")));
+    }
+    section(&mut out, "## Rules", rules, false);
     let mut acts: Vec<&String> = view.actions.values().filter(|a| a.input_entities().iter().any(|(_, e)| entity_named(view, e).is_some_and(|e| *e == t.name))).map(|a| &a.name).collect();
     acts.sort();
     acts.dedup();
@@ -481,7 +527,7 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
 
 fn action_body(view: &Ontology, name: &str, names: &Names) -> String {
     let Some(a) = view.actions.get(name) else { return format!("# {}\n", name) };
-    let mut out = vec![format!("# {}", a.name), String::new(), description_lines(&a.description), String::new()];
+    let mut out = vec![format!("# {}", one_line(&a.name)), String::new(), description_lines(&a.description), String::new()];
     let takes: Vec<String> = a
         .inputs
         .iter()
@@ -496,21 +542,8 @@ fn action_body(view: &Ontology, name: &str, names: &Names) -> String {
         })
         .collect();
     section(&mut out, "## Takes", takes, false);
-    let mut rules: Vec<&crate::schema::Constraint> = view.constraints.values().filter(|c| c.applies_to.trim() == a.name).collect();
-    rules.sort_by(|x, y| x.id.cmp(&y.id));
-    let mut ids: Vec<String> = rules.iter().map(|c| c.id.clone()).collect();
-    for c in &a.checks {
-        if !ids.iter().any(|i| i == c.trim()) {
-            ids.push(c.trim().to_string());
-        }
-    }
-    let lines: Vec<String> = ids
-        .iter()
-        .map(|i| match view.constraints.get(i) {
-            Some(c) => format!("- {} {} ({})", c.id, one_line(&c.name), c.severity),
-            None => format!("- {}", i),
-        })
-        .collect();
+    // what `lorefile rules` lists: every rule its check runs, less what it skips
+    let lines: Vec<String> = view.constraints_for(&a.name).iter().map(|c| rule_line(view, c, &a.name)).collect();
     section(&mut out, "## Rules", lines, false);
     out.join("\n")
 }
@@ -525,7 +558,7 @@ fn word_body(view: &Ontology, id: &Id, names: &Names) -> String {
         g.means.trim().to_string()
     };
     let scope = id.scope.as_ref().map(|s| format!(" in {}", s)).unwrap_or_default();
-    let mut out = vec![format!("# {}", g.term), String::new(), format!("Means {}{}.", means, scope)];
+    let mut out = vec![format!("# {}", one_line(&g.term)), String::new(), format!("Means {}{}.", means, scope)];
     if !g.description.trim().is_empty() {
         out.push(String::new());
         out.push(description_lines(&g.description));
@@ -540,7 +573,7 @@ fn site_body(view: &Ontology, connection: &str, names: &Names) -> String {
     let Some(site) = crate::site::read(src) else { return format!("# {}\n", connection) };
     let block = crate::site::describe_block(view, &site);
     let text = |k: &str| block.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let mut out = vec![format!("# {}", connection), String::new()];
+    let mut out = vec![format!("# {}", one_line(connection)), String::new()];
     if !src.description.trim().is_empty() {
         out.push(description_lines(&src.description));
         out.push(String::new());
@@ -585,7 +618,7 @@ fn site_body(view: &Ontology, connection: &str, names: &Names) -> String {
 
 fn index_body(view: &Ontology, names: &Names) -> String {
     let mut out = vec![
-        format!("# {}", view.manifest.name),
+        format!("# {}", one_line(&view.manifest.name)),
         String::new(),
         format!("Notes written by `lorefile export --markdown` (notes format {}). One note per entity, action, word and website.", NOTES_VERSION),
         String::new(),
@@ -659,10 +692,31 @@ fn scalar_text(v: &Yaml) -> Option<String> {
     }
 }
 
-/// A note's front matter and body, when it is generated: its first line is `---`, another `---`
-/// closes it within the first 200 lines, what is between is a YAML mapping, and that mapping has a
-/// text under `lorefile`. Anything else is the person's own.
-pub fn parse_note(text: &str) -> Option<(Front, String)> {
+/// The front matter's keys that are not Lorefile's, as written: every top-level key but `lorefile`,
+/// with the lines under it (a comment or a blank line goes with the key above it), each line ending
+/// in a line break.
+fn foreign_keys(yaml: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut ours = false;
+    for line in yaml.split('\n') {
+        if line.chars().next().is_some_and(|c| !matches!(c, ' ' | '\t' | '#' | '-')) {
+            let key = line.split(':').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'');
+            ours = key == "lorefile";
+        }
+        if !ours {
+            lines.push(line);
+        }
+    }
+    let start = lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(lines.len());
+    let end = lines.iter().rposition(|l| !l.trim().is_empty()).map(|i| i + 1).unwrap_or(start);
+    lines[start..end].iter().map(|l| format!("{}\n", l)).collect()
+}
+
+/// A note's front matter, body and the front-matter keys that are not Lorefile's, when it is
+/// generated: its first line is `---`, another `---` closes it within the first 200 lines, what is
+/// between is a YAML mapping, and that mapping's `lorefile` is a map with a text `kind`. Anything
+/// else is the person's own.
+pub fn parse_note(text: &str) -> Option<(Front, String, String)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n");
     let mut lines = text.split('\n');
     if lines.next().map(|l| l.trim_end()) != Some("---") {
@@ -673,9 +727,9 @@ pub fn parse_note(text: &str) -> Option<(Front, String)> {
     let yaml = rest[..close].join("\n");
     let body = rest[close + 1..].join("\n");
     let doc: Yaml = serde_yaml::from_str(&yaml).ok()?;
-    let map = doc.as_mapping()?;
-    let get = |k: &str| map.get(Yaml::String(k.into()));
-    let kind = match get("lorefile")? {
+    let ours = doc.as_mapping()?.get(Yaml::String("lorefile".into()))?.as_mapping()?;
+    let get = |k: &str| ours.get(Yaml::String(k.into()));
+    let kind = match get("kind")? {
         Yaml::String(s) => s.clone(),
         _ => return None,
     };
@@ -687,7 +741,7 @@ pub fn parse_note(text: &str) -> Option<(Front, String)> {
         hash: get("hash").and_then(scalar_text).unwrap_or_default(),
         base: get("base").and_then(|b| b.as_sequence()).map(|s| s.iter().filter_map(scalar_text).collect()).unwrap_or_default(),
     };
-    Some((front, body))
+    Some((front, body, foreign_keys(&yaml)))
 }
 
 /// One item of a section: a field, a link or a word, as the reader finds it.
@@ -794,8 +848,21 @@ fn word_item(s: &str) -> Item {
     }
 }
 
-/// An entity note's body read: the title, the description (every line between the title and the
-/// first known heading), and each section's items.
+/// A Markdown heading: up to three spaces, one to six `#`, then a space or the line's end. (`#tag`
+/// is a tag, and `\## Fields` is a description line export escaped.)
+fn is_heading(line: &str) -> bool {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return false;
+    }
+    let hashes = t.chars().take_while(|&c| c == '#').count();
+    (1..=6).contains(&hashes) && t[hashes..].chars().next().is_none_or(|c| c == ' ' || c == '\t')
+}
+
+/// An entity note's body read: the title, the description (the text between the title and the
+/// first heading of any kind), and the items of each of the seven known sections. Any other heading
+/// is the person's own: it ends the section above it, and nothing under it is read until the next
+/// known heading (each of its lines counts as left over).
 pub fn read_entity(body: &str) -> Read {
     let body = normalise(body);
     let mut r = Read::default();
@@ -807,16 +874,36 @@ pub fn read_entity(body: &str) -> Read {
             lines.next();
         }
     }
+    /// Where a line is: the description, a known section, or text of the person's own.
+    enum At {
+        Description,
+        Section(&'static str),
+        Own,
+    }
     let mut desc: Vec<String> = Vec::new();
-    let mut heading: Option<&'static str> = None;
+    let mut at = At::Description;
     for line in lines {
         if let Some(h) = ENTITY_HEADINGS.iter().find(|h| line.trim_end() == **h) {
-            heading = Some(*h);
+            at = At::Section(h);
             continue;
         }
-        let Some(h) = heading else {
-            desc.push(line.strip_prefix('\\').filter(|l| l.trim_start().starts_with('#')).unwrap_or(line).to_string());
+        if is_heading(line) {
+            at = At::Own;
+            r.left_over += 1;
             continue;
+        }
+        let h = match at {
+            At::Description => {
+                desc.push(line.strip_prefix('\\').filter(|l| l.trim_start().starts_with('#')).unwrap_or(line).to_string());
+                continue;
+            }
+            At::Own => {
+                if !line.trim().is_empty() {
+                    r.left_over += 1;
+                }
+                continue;
+            }
+            At::Section(h) => h,
         };
         let t = line.trim();
         if t.is_empty() || (t.len() >= 2 && t.starts_with('_') && t.ends_with('_')) {
@@ -861,6 +948,9 @@ pub struct Found {
     pub body: String,
     /// The whole file as read.
     pub text: String,
+    /// The front-matter keys a person or a notes app added, as written: kept when export writes
+    /// the note again.
+    pub kept: String,
 }
 
 impl Found {
@@ -923,9 +1013,9 @@ pub fn scan(dir: &Path) -> Option<Scan> {
             continue;
         }
         let small = std::fs::symlink_metadata(&path).map(|m| m.is_file() && m.len() <= MAX_NOTE_BYTES).unwrap_or(false);
-        let parsed = if small { std::fs::read_to_string(&path).ok().and_then(|t| parse_note(&t).map(|(f, b)| (f, b, t))) } else { None };
+        let parsed = if small { std::fs::read_to_string(&path).ok().and_then(|t| parse_note(&t).map(|(f, b, k)| (f, b, k, t))) } else { None };
         match parsed {
-            Some((front, body, text)) => s.notes.push(Found { rel, front, body, text }),
+            Some((front, body, kept, text)) => s.notes.push(Found { rel, front, body, text, kept }),
             None => s.hand_written += 1,
         }
     }
@@ -1015,14 +1105,29 @@ fn through_link(out: &Path, rel: &str) -> bool {
     })
 }
 
-/// Write over a file by way of a temporary one beside it.
+/// Write over a file by way of a new temporary one beside it (made with `create_new`, so a file or
+/// a link already at that name is never written through).
 fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{}.lorefile-{}.tmp", name, std::process::id()));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    replace_via(path, &path.with_file_name(format!(".{}.lorefile-{}-{}.tmp", name, std::process::id(), nanos)), text)
+}
+
+/// `replace` through the temporary file `tmp`, which must not exist yet.
+fn replace_via(path: &Path, tmp: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp).and_then(|mut f| f.write_all(text.as_bytes()));
+    match written {
+        // something already at that name is someone else's: never written through, never removed
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(e) => {
+            let _ = std::fs::remove_file(tmp);
+            Err(e)
+        }
+        Ok(()) => std::fs::rename(tmp, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(tmp);
+        }),
+    }
 }
 
 /// Write a new file, never over one that appeared meanwhile.
@@ -1046,16 +1151,24 @@ pub fn export(view: &Ontology, out: &Path, scan: &Scan) -> Exported {
     for id in &ids {
         let rel = &lay.paths[id];
         let note = render(view, id, &lay.names);
-        let text = note.text(&space);
+        let existing = lay.existing.get(id).map(|&i| &scan.notes[i]);
+        // the keys a person or a notes app added (`tags:`, `aliases:` …) stay as they are
+        let kept = existing.map(|f| f.kept.as_str()).unwrap_or("");
+        let text = note.text(&space, kept);
         if through_link(out, rel) {
             done.skipped.push((rel.clone(), "a symbolic link".into()));
             continue;
         }
         let path = out.join(rel);
-        match lay.existing.get(id).map(|&i| &scan.notes[i]) {
+        match existing {
             Some(f) => {
                 if f.text == text {
                     done.unchanged += 1;
+                    continue;
+                }
+                // written again, the note must read back as the same note with the same keys of theirs
+                if !parse_note(&text).is_some_and(|(front, _, k)| front.id().as_ref() == Some(id) && k == kept) {
+                    done.skipped.push((rel.clone(), "its front matter can't be kept as it is written; left alone".into()));
                     continue;
                 }
                 let may = f.unedited() || normalise(&f.body) == note.body || same_as_space(view, f, &lay.names, &scan.notes);
@@ -1173,6 +1286,14 @@ fn three_way(n: &str, s: &str, b: Option<&str>) -> Way {
     }
 }
 
+/// The secret check the rest of Lorefile uses for a person's words (`run::looks_secret`: the whole
+/// text, each word without the quotes and brackets around it, a secret's name with its value), and
+/// each run of token characters, so punctuation stuck to a token (`key:sk_live_…`, `(ghp_…)`) never
+/// hides it.
+fn looks_secret(text: &str) -> bool {
+    crate::run::looks_secret(text) || text.split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=./".contains(c))).any(|piece| crate::sheets::secret_value(piece.trim_matches(['.', '/'])).is_some())
+}
+
 /// What is wrong with a text a note carries, in words after "<what>", or `None`.
 fn text_problem(text: &str, max: usize, newlines: bool) -> Option<String> {
     let n = text.chars().count();
@@ -1183,7 +1304,7 @@ fn text_problem(text: &str, max: usize, newlines: bool) -> Option<String> {
     if text.chars().any(odd) {
         return Some("has characters a description cannot hold".into());
     }
-    if crate::sheets::secret_value(text).is_some() || text.split_whitespace().any(|w| crate::sheets::secret_value(w).is_some()) {
+    if looks_secret(text) {
         return Some("looks like it holds a secret, which Lorefile never keeps".into());
     }
     None
@@ -1195,10 +1316,12 @@ pub fn diff_entity(file: &str, entity: &str, front: &Front, note: &Read, cur: &R
     let mut d = Diffed::default();
     let both = |what: &str| format!("{}: {} changed in the note and in the space since the note was written; not read. Run export again, then make the edit again", file, what);
     let t = view.types.get(entity);
+    let removed = |what: &str| format!("{}: {} was not read: import never removes a description. Change it on the page or in its YAML", file, what);
     // 1: the entity's description
     match three_way(&note.description, &cur.description, front.base_hash("description").as_deref()) {
         Way::Nothing => {}
         Way::Both => d.skipped.push(both("the description")),
+        Way::Propose if note.description.is_empty() => d.skipped.push(removed("the description")),
         Way::Propose => match text_problem(&note.description, MAX_ENTITY_TEXT, true) {
             Some(p) => d.skipped.push(format!("{}: the description {}", file, p)),
             None => d.changes.push(Change { file: file.into(), what: "the description".into(), op: json!({ "op": "set_type_description", "type": entity, "text": note.description }) }),
@@ -1217,6 +1340,7 @@ pub fn diff_entity(file: &str, entity: &str, front: &Front, note: &Read, cur: &R
         match three_way(&nf.description, &cf.description, front.base_hash(&format!("field {}", cf.name)).as_deref()) {
             Way::Nothing => {}
             Way::Both => d.skipped.push(both(&what)),
+            Way::Propose if nf.description.is_empty() => d.skipped.push(removed(&what)),
             Way::Propose => {
                 if let Some(from) = t.and_then(|t| came_from(view, t, &cf.name)) {
                     let from = from.strip_prefix("set ").map(|s| format!("the field set {}", s)).unwrap_or(from);
@@ -1245,6 +1369,7 @@ pub fn diff_entity(file: &str, entity: &str, front: &Front, note: &Read, cur: &R
         match three_way(&nl.description, &cl.description, front.base_hash(&format!("link {}", cl.name)).as_deref()) {
             Way::Nothing => {}
             Way::Both => d.skipped.push(both(&what)),
+            Way::Propose if nl.description.is_empty() => d.skipped.push(removed(&what)),
             Way::Propose => match text_problem(&nl.description, MAX_TEXT, false) {
                 Some(p) => d.skipped.push(format!("{}: {} {}", file, what, p)),
                 None => d.changes.push(Change { file: file.into(), what, op: json!({ "op": "set_relationship_description", "type": entity, "relationship": cl.name, "text": nl.description }) }),
@@ -1594,6 +1719,56 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_line_breaks_is_escaped_and_reads_back() {
+        for v in ["split\n---\nlorefile: entity", "tab\there", "cr\rhere", "bell\u{7}", "line\u{2028}sep", "bom\u{feff}"] {
+            let q = yaml_value(v);
+            assert!(!q.contains(['\n', '\r', '\t', '\u{7}', '\u{2028}', '\u{feff}']), "{:?}", q);
+            let back: Yaml = serde_yaml::from_str(&format!("k: {}", q)).unwrap();
+            assert_eq!(back.get("k").and_then(|x| x.as_str()), Some(v), "{:?}", q);
+        }
+        let note = Note { id: Id::new(Kind::Word, "split\n---\nlorefile: entity"), area: None, private: false, body: "# split".into(), base: vec![] };
+        let (front, body, kept) = parse_note(&note.text("s", "")).expect("reads back as a note");
+        assert_eq!((front.name.as_str(), body.trim(), kept.as_str()), ("split\n---\nlorefile: entity", "# split", ""));
+    }
+
+    #[test]
+    fn a_heading_is_one_to_six_hashes_and_a_space() {
+        for h in ["# Title", "## My notes", "###### Six", "   ## Indented three", "##", "## "] {
+            assert!(is_heading(h), "{:?}", h);
+        }
+        for not in ["#tag", "####### Seven", "    ## Four spaces", "\\## Fields", "text # here", "- ## item"] {
+            assert!(!is_heading(not), "{:?}", not);
+        }
+    }
+
+    #[test]
+    fn keys_of_the_persons_own_are_kept_as_written() {
+        let yaml = "# a comment first\nlorefile:\n  kind: entity\n  base:\n  - description 1\ntags:\n- a\n- b\n\"quoted key\": x\nlorefile_note: theirs\n";
+        assert_eq!(foreign_keys(yaml), "# a comment first\ntags:\n- a\n- b\n\"quoted key\": x\nlorefile_note: theirs\n");
+        assert_eq!(foreign_keys("lorefile: { kind: entity }\n"), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_a_note_again_never_goes_through_a_file_at_the_temporary_name() {
+        let d = scratch("tmp");
+        let (note, outside, tmp) = (d.join("Project.md"), d.join("outside.txt"), d.join(".Project.md.tmp"));
+        fs::write(&note, "old\n").unwrap();
+        fs::write(&outside, "keep me\n").unwrap();
+        std::os::unix::fs::symlink(&outside, &tmp).unwrap();
+        assert!(replace_via(&note, &tmp, "new\n").is_err());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep me\n");
+        assert_eq!(fs::read_to_string(&note).unwrap(), "old\n");
+        assert!(fs::symlink_metadata(&tmp).unwrap().file_type().is_symlink(), "someone else's file is left alone");
+        // and with nothing there, it writes
+        fs::remove_file(&tmp).unwrap();
+        replace_via(&note, &tmp, "new\n").unwrap();
+        assert_eq!(fs::read_to_string(&note).unwrap(), "new\n");
+        assert!(!tmp.exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn the_hash_ignores_line_endings_and_the_last_newline() {
         let a = "# Project\n\nA piece of work.\n";
         let b = "\u{feff}# Project  \r\n\r\nA piece of work.\r\n\r\n";
@@ -1755,7 +1930,7 @@ mod tests {
         assert!(index.body.contains("## Customers\n\n- [[Account]]\n- [[Customer]]"), "{}", index.body);
         assert!(!index.body.contains("## No area"), "{}", index.body);
         let customer = render(&ont, &Id::new(Kind::Entity, "Customer"), &lay.names);
-        assert!(customer.text("starter").contains("\narea: Customers\n"));
+        assert!(customer.text("starter", "").contains("\n  area: Customers\n"));
     }
 
     #[test]
