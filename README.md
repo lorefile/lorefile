@@ -1158,7 +1158,7 @@ A note's "Rules" lists what `lorefile rules` lists for the same name: an entity'
 
 **What import reads.** Import reads five kinds of edit, all on entity notes:
 
-- The text between the title and the first heading is the entity's description: change it, and that is its new description.
+- The text between the title and the first heading (or rule line) is the entity's description: change it, and that is its new description.
 - Changed words after a field are that field's new description.
 - Changed words after a link are that link's new description.
 - A new line under "Also called" is a new word for the entity.
@@ -1177,7 +1177,7 @@ A description is proposed only when you changed it and the space did not. If bot
 | Edits under "Linked from", "Kind of", "Rules" or "Actions" | Those lines are views of other definitions. Edit the definition they show. |
 | Any edit to an action, word, website or index note | Those notes are read-only in this release. |
 | A changed word under "Also called" (other than a new one) | Import adds words; it never changes or removes one. |
-| Text of your own: a heading of your own and everything under it (until the next of Lorefile's headings), a paragraph inside a section | It stays in your note. It is never sent to the space. A heading of yours ends the section above it, wherever it is: above "## Fields", between two sections, or at the end. |
+| Text of your own: a heading of your own and everything under it (until the next of Lorefile's headings), a rule line, a line inside a section that isn't one of its bullets | It stays in your note. It is never sent to the space. A heading of yours ends the section above it, wherever it is: above "## Fields", between two sections, or at the end. It may start with `#` or be underlined with `===` or `---`; a rule line (`---`, `***`) ends it the same way, and so does a line of your own inside a section (`**My notes**`, `My notes:`): the bullets after it are yours. |
 | Any front-matter key | Your own keys are kept and never read. Lorefile's `lorefile:` map says which definition a note is about; it is never an instruction either: changing its `private:` or `area:` changes nothing. |
 | A note with no `lorefile:` map | It is yours. Import never reads it and export never touches it. |
 | A new note you made by hand with a `lorefile:` map for a name the space does not have | Notes never add an entity, an action, a word or a website by themselves. |

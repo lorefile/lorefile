@@ -1040,6 +1040,76 @@ fn the_description_stops_at_the_first_heading() {
     assert!(!y.contains("To do") && !y.contains("warehouse"), "{}", y);
 }
 
+/// The re-check (R1): a heading of the person's own needn't start with `#`. An underlined heading
+/// (`===` or `---` under it), a rule line, and inside a known section any line that isn't one of
+/// its bullets (`**My notes**`, `My notes:`) end the section, so the bullets under them are never
+/// proposed as words or links.
+#[test]
+fn a_persons_own_section_ends_a_known_one_whatever_its_shape() {
+    let shapes = [
+        ("underlined-equals", "\nMy notes\n========\n\n"),
+        ("underlined-dashes", "\nMy notes\n--------\n\n"),
+        ("rule", "\n---\n\n"),
+        ("rule-stars", "\n* * *\n\n"),
+        ("bold-label", "\n**My notes**\n\n"),
+        ("plain-label", "\nMy notes:\n"),
+    ];
+    for (tag, head) in shapes {
+        let s = Scratch::new(&format!("own-shape-{}", tag));
+        let (space, out) = sam_and_notes(&s, &[]);
+        // Client's last section is "Also called": a person's bullets after it must stay theirs
+        let client = out.join("entities/Client.md");
+        let mut text = fs::read_to_string(&client).unwrap();
+        assert!(text.trim_end().ends_with("_None yet._"), "Also called is Client's last section");
+        text.push_str(head);
+        text.push_str("- ask Dana about the autumn range\n- see also the supplier call on Friday\n");
+        fs::write(&client, &text).unwrap();
+        // and between two sections of Project, with link-shaped bullets under it
+        edit(&out.join("entities/Project.md"), "\n## Links", &format!("{}- **for_client** → [[Account]] (one-to-one): not a link\n\n## Links", head));
+        let (ok, stdout, err) = import(&space, &out, &["--report", "--json"]);
+        assert!(ok, "{}: {}", tag, err);
+        let j: Json = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(j["changes"].as_array().unwrap().len(), 0, "{}: {}", tag, j);
+        assert!(proposals(&space).is_empty(), "{}", tag);
+        for words in ["ask Dana", "supplier call", "not a link"] {
+            assert!(!stdout.contains(words), "{}: {}: {}", tag, words, stdout);
+        }
+    }
+}
+
+/// The re-check (R1): the description ends at an underlined heading or a rule line too, and a
+/// description line that looks like one is written escaped, so it comes back as written.
+#[test]
+fn the_description_stops_at_an_underline_or_a_rule_and_a_dash_line_survives() {
+    let s = Scratch::new("desc-underline");
+    let (space, out) = sam_and_notes(&s, &[]);
+    edit(&out.join("entities/Account.md"), "Where invoices go.\n", "Where every invoice goes.\n\nTo do\n-----\n\nCheck these with the warehouse team.\n");
+    edit(&out.join("entities/Client.md"), "\n## Fields", "\n\n***\n\nMy own aside.\n\n## Fields");
+    let (ok, _, err) = import(&space, &out, &[]);
+    assert!(ok, "{}", err);
+    let ps = pending(&space);
+    assert_eq!(ps.len(), 1, "{}", err);
+    let y = &proposed(&ps[0])["types/account.yaml"];
+    let v: serde_yaml::Value = serde_yaml::from_str(y).unwrap();
+    assert_eq!(v["description"].as_str(), Some("Where every invoice goes."), "{}", y);
+    assert!(!y.contains("To do") && !y.contains("warehouse"), "{}", y);
+    assert!(!proposed(&ps[0]).values().any(|f| f.contains("My own aside")), "{:?}", proposed(&ps[0]));
+    // a description that holds a line of dashes: export escapes it, and import reads it back whole
+    let s2 = Scratch::new("desc-dashes");
+    let (space2, out2) = sam_and_notes(&s2, &[]);
+    let yaml = space2.join("types/account.yaml");
+    let before = fs::read_to_string(&yaml).unwrap();
+    fs::write(&yaml, before.replace("description: Where invoices go.", "description: \"Where invoices go.\\n---\\nAnd ===, too.\"")).unwrap();
+    let (ok, _, err) = export(&space2, &out2, &[]);
+    assert!(ok, "{}", err);
+    let note = fs::read_to_string(out2.join("entities/Account.md")).unwrap();
+    assert!(note.contains("\\---"), "{}", note);
+    let (ok, stdout, err) = import(&space2, &out2, &["--report", "--json"]);
+    assert!(ok, "{}", err);
+    let j: Json = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(j["changes"].as_array().unwrap().len(), 0, "an unedited note proposes nothing: {}", j);
+}
+
 /// Item 2 (ont S1, eng S5): keys a person or a notes app adds to a note's front matter survive an
 /// export that writes the note again, and an import ignores them; Lorefile's own keys sit under
 /// one `lorefile:` map, so a person's `area:` or `private:` never collides with them.
