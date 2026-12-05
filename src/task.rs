@@ -183,7 +183,9 @@ const NAMED: u32 = 3;
 const TAGGED: u32 = 2;
 
 /// One definition's texts, split into words once: its names (and also-called words), its tags,
-/// its descriptions.
+/// its descriptions. Each text as the caller reads it (`Ontology::seen`): on the public view a
+/// private name a description mentions is `(private)`, so a task that names it matches nothing
+/// there, as a made-up name matches nothing.
 struct Fields {
     names: Vec<String>,
     tags: Vec<String>,
@@ -191,8 +193,8 @@ struct Fields {
 }
 
 impl Fields {
-    fn new<'t>(names: impl IntoIterator<Item = &'t str>, tags: impl IntoIterator<Item = &'t str>, descs: impl IntoIterator<Item = &'t str>) -> Fields {
-        let split = |it: &mut dyn Iterator<Item = &'t str>| -> Vec<String> { it.flat_map(text_words).collect() };
+    fn new<'t>(ont: &Ontology, names: impl IntoIterator<Item = &'t str>, tags: impl IntoIterator<Item = &'t str>, descs: impl IntoIterator<Item = &'t str>) -> Fields {
+        let split = |it: &mut dyn Iterator<Item = &'t str>| -> Vec<String> { it.flat_map(|t| text_words(&ont.seen(t))).collect() };
         Fields { names: split(&mut names.into_iter()), tags: split(&mut tags.into_iter()), descs: split(&mut descs.into_iter()) }
     }
 
@@ -925,28 +927,28 @@ fn rank(sc: &Scope, words: &[String]) -> Ranked {
     };
     for a in &sc.actions {
         let names = std::iter::once(a.name.as_str()).chain(also_of(&a.name));
-        hit(Item::Action(a.name.clone()), Fields::new(names, a.tags.iter().map(|s| s.as_str()), [a.description.as_str()]));
+        hit(Item::Action(a.name.clone()), Fields::new(ont, names, a.tags.iter().map(|s| s.as_str()), [a.description.as_str()]));
     }
     for t in &sc.types {
         let names = std::iter::once(t.name.as_str()).chain(also_of(&t.name));
-        hit(Item::Entity(t.name.clone()), Fields::new(names, t.tags.iter().map(|s| s.as_str()), [t.description.as_str()]));
+        hit(Item::Entity(t.name.clone()), Fields::new(ont, names, t.tags.iter().map(|s| s.as_str()), [t.description.as_str()]));
     }
     for &i in &sc.words {
         let g = &ont.glossary[i];
-        hit(Item::Word(i), Fields::new([g.term.as_str()], [], [g.description.as_str()]));
+        hit(Item::Word(i), Fields::new(ont, [g.term.as_str()], [], [g.description.as_str()]));
     }
     for c in &sc.guards {
-        hit(Item::Guard(c.id.clone()), Fields::new([c.id.as_str(), c.name.as_str()], c.tags.iter().map(|s| s.as_str()), [c.description.as_str(), c.rationale.as_str()]));
+        hit(Item::Guard(c.id.clone()), Fields::new(ont, [c.id.as_str(), c.name.as_str()], c.tags.iter().map(|s| s.as_str()), [c.description.as_str(), c.rationale.as_str()]));
     }
     for m in &sc.metrics {
         let names = std::iter::once(m.name.as_str()).chain(also_of(&m.name));
-        hit(Item::Metric(m.name.clone()), Fields::new(names, m.tags.iter().map(|s| s.as_str()), [m.description.as_str()]));
+        hit(Item::Metric(m.name.clone()), Fields::new(ont, names, m.tags.iter().map(|s| s.as_str()), [m.description.as_str()]));
     }
     for f in &sc.functions {
-        hit(Item::Function(f.name.clone()), Fields::new([f.name.as_str()], f.tags.iter().map(|s| s.as_str()), [f.description.as_str()]));
+        hit(Item::Function(f.name.clone()), Fields::new(ont, [f.name.as_str()], f.tags.iter().map(|s| s.as_str()), [f.description.as_str()]));
     }
     for s in &sc.sources {
-        hit(Item::Source(s.connection.clone()), Fields::new([s.connection.as_str()], [], [s.description.as_str()]));
+        hit(Item::Source(s.connection.clone()), Fields::new(ont, [s.connection.as_str()], [], [s.description.as_str()]));
     }
     let unnamed: Vec<String> = words.iter().zip(&named_words).filter(|(_, n)| !**n).map(|(w, _)| w.clone()).collect();
     let best = hits.values().copied().max().unwrap_or(0);

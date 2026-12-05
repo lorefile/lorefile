@@ -1719,6 +1719,107 @@ fn a_right_private_guess_and_a_made_up_name_get_the_same_answer_from_every_read(
 }
 
 #[test]
+fn search_list_words_and_a_task_match_a_description_as_the_caller_reads_it() {
+    // 0.4.2's known issue, fixed: search, `list`'s `q` and a summary's `task` matched a word inside
+    // a shown definition's description before the last guard rewrote it, so Patron, which
+    // Preference's description names, found Preference (its text reading "Ask the (private)
+    // first.") where Matron found nothing. They match the description as the caller reads it.
+    let (_s, dir) = prose_space("prose-match");
+    let asks = |g: &str| -> Vec<(&'static str, Json)> {
+        vec![
+            ("search", json!({ "query": g })),
+            ("search", json!({ "query": g, "kind": "entity" })),
+            ("search", json!({ "query": format!("ask the {} first", g) })),
+            ("list", json!({ "kind": "entity", "q": g })),
+            ("summary", json!({ "task": g })),
+            ("summary", json!({ "task": g, "max_words": 40 })),
+        ]
+    };
+    let right = results(&dir, &asks("Patron"));
+    let wrong = results(&dir, &asks("Matron"));
+    for (((tool, args), r), w) in asks("Patron").iter().zip(&right).zip(&wrong) {
+        // the same bytes, but the caller's own word where the answer says it back
+        assert_eq!(r.to_string().replace("Patron", "Matron"), w.to_string(), "{} {}: a right guess and a made-up name differ", tool, args);
+    }
+    for r in [&right[0], &right[1], &right[3]] {
+        assert!(!r.to_string().contains("Preference"), "{}", r);
+    }
+    assert_eq!(right[0]["content"][0]["text"], "No matches for 'Patron'. Try `summary` to see what exists.");
+    assert_eq!(right[3]["content"][0]["text"], "No entities · words Patron.");
+    // a word the caller can read still finds it, and the text reads (private) there
+    let shown = results(&dir, &[("search", json!({ "query": "first" })), ("list", json!({ "kind": "entity", "q": "(private)" }))]);
+    assert!(shown[0].to_string().contains("Ask the (private) first.") && !shown[0].to_string().contains("Patron"), "{}", shown[0]);
+    assert!(shown[1]["content"][0]["text"].as_str().unwrap().contains("Preference"), "{}", shown[1]);
+    // asked with include_private, the whole space answers, Patron's own mention included
+    let all = results(&dir, &[("search", json!({ "query": "Patron", "include_private": true }))]);
+    let t = all[0]["content"][0]["text"].as_str().unwrap();
+    assert!(t.contains("\"name\": \"Preference\"") && t.contains("Ask the Patron first."), "{}", t);
+    let (out, _, ok) = cli_all(&dir, &["search", "Patron", "--include-private"]);
+    assert!(ok && out.contains("Preference"), "{}", out);
+}
+
+/// `renamed_twins`, with Preference's description naming the private entity in each: "Ask the
+/// Patron first." in A, "Ask the Dragon first." in B.
+fn prose_twins(tag: &str) -> (Scratch, PathBuf, PathBuf) {
+    let (s, a, b) = renamed_twins(tag);
+    for (dir, name) in [(&a, "Patron"), (&b, "Dragon")] {
+        let p = dir.join("types/preference.yaml");
+        let text = fs::read_to_string(&p).unwrap().replace("description: When calls can happen.", &format!("description: When calls can happen. Ask the {} first.", name));
+        assert!(text.contains(name), "{}", text);
+        fs::write(&p, text).unwrap();
+    }
+    (s, a, b)
+}
+
+#[test]
+fn a_renamed_twin_answers_search_list_words_and_a_task_byte_for_byte_alike() {
+    // A is the private fixture with Preference saying "Ask the Patron first."; B is A with every
+    // private name renamed, its prose mention too ("Ask the Dragon first."). Each of A's and B's
+    // private names is right in one and made up in the other: search, `list`'s `q` (every kind)
+    // and a summary's `task`, on MCP, the CLI and the library, answer A and B alike, and so does
+    // describe, whose "Closest:" (the CLI's "Did you mean") for a name it hasn't starts from search.
+    let (_s, a, b) = prose_twins("prose-twin");
+    let guesses = [
+        "Patron", "patron", "Dragon", "dragon", "hourly_secret", "nightly_cost", "Engagement.hourly_secret", "bill_quietly", "send_quietly", "margin_secret", "profit_hidden", "secret_quote", "price_hidden",
+        "school run", "park visit", "for_payer", "for_owner", "patrons must be vetted", "dragons must be vetted", "Patron.vetted",
+    ];
+    let mcp_calls = |g: &str| -> Vec<(&'static str, Json)> {
+        let mut c = vec![
+            ("search", json!({ "query": g })),
+            ("search", json!({ "query": format!("ask the {} first", g) })),
+            ("search", json!({ "query": g, "kind": "entity" })),
+            ("search", json!({ "query": g, "area": "Work" })),
+            ("search", json!({ "query": g, "limit": 1, "offset": 0 })),
+            // an unknown name's "Closest:" starts from search
+            ("describe", json!({ "name": g })),
+            ("summary", json!({ "task": g })),
+            ("summary", json!({ "task": format!("ask the {} first", g) })),
+            ("summary", json!({ "task": g, "max_words": 40 })),
+            ("summary", json!({ "task": g, "max_words": 200 })),
+        ];
+        for kind in ["entity", "link", "guardrail", "action", "metric", "function", "source", "word", "area", "decision"] {
+            c.push(("list", json!({ "kind": kind, "q": g })));
+        }
+        c
+    };
+    for g in guesses {
+        let calls = mcp_calls(g);
+        let (ra, rb) = (results(&a, &calls), results(&b, &calls));
+        assert_eq!(ra.len(), calls.len());
+        for ((tool, args), (x, y)) in calls.iter().zip(ra.iter().zip(&rb)) {
+            assert_eq!(x, y, "MCP {} {}: a right guess and a made-up name differ", tool, args);
+        }
+        for args in [vec!["search", g], vec!["search", g, "--json"], vec!["describe", g], vec!["summary", "--task", g], vec!["summary", "--max-words", "40", "--task", g]] {
+            assert_eq!(cli_all(&a, &args), cli_all(&b, &args), "CLI {:?}: a right guess and a made-up name differ", args);
+        }
+        let (sa, sb) = (lorefile::Space::load(&a).unwrap(), lorefile::Space::load(&b).unwrap());
+        for ask in [lorefile::SummaryAsk::new().task(g), lorefile::SummaryAsk::new().task(g).max_words(40)] {
+            assert_eq!(sa.summary(&ask).unwrap(), sb.summary(&ask).unwrap(), "library summary {:?}: a right guess and a made-up name differ", g);
+        }
+    }
+}
+
+#[test]
 fn a_change_to_a_private_definition_is_still_refused_by_name() {
     let s = Scratch::new("twin-change");
     let a = twin(&s, "a", true, true, 0);
