@@ -66,8 +66,8 @@ impl Space {
         // the data path `lorefile check` takes (a DuckDB opened for the check that needs one), not the
         // servers' shared one, which says on stderr when DuckDB won't open: the library prints nothing
         let loaded = crate::spaces::Loaded::open(dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
-        if let Some(message) = loaded.ont.newer_refusal() {
-            return Err(Error::NewerFormat { message });
+        if let Some(e) = refusal_of(&loaded) {
+            return Err(e);
         }
         Ok(Space { loaded: Arc::new(loaded), private: false })
     }
@@ -561,7 +561,8 @@ pub struct Approval {
 pub struct Caller {
     /// The caller's name.
     pub name: String,
-    /// How the name is known: `said` (taken as said) or `connection`.
+    /// How the name is known: `said` (the agent's own word, taken as said) or `connection` (a name a
+    /// person bound to the connection, which the agent can't change).
     pub known_by: String,
     /// Whether this caller may call the action (`may_be_called_by`).
     pub allowed: bool,
@@ -956,4 +957,344 @@ impl Error {
             _ => None,
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The server inside an app (#38, experimental): `Server` needs the `serve` feature; `McpSession`
+// needs none.
+// ---------------------------------------------------------------------------------------------
+
+/// \[experimental\] How [`Server::start`] runs the server: needs the `serve` feature.
+///
+/// The defaults: `127.0.0.1`, a port the system picks, edits off (the page shows and can't
+/// accept), OAuth off, and the tokens kept in `.lorefile/auth.toml` (made on the first start).
+#[cfg(feature = "serve")]
+#[derive(Clone, Default)]
+pub struct ServeOptions {
+    host: Option<String>,
+    port: u16,
+    allow_edit: bool,
+    oauth: bool,
+    public_url: Option<String>,
+    redirects: Vec<String>,
+    login_token: Option<String>,
+    agent_token: Option<String>,
+}
+
+/// It never prints a token.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for ServeOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let given = |t: &Option<String>| if t.is_some() { "given" } else { "from .lorefile/auth.toml" };
+        f.debug_struct("ServeOptions")
+            .field("host", &self.host.as_deref().unwrap_or("127.0.0.1"))
+            .field("port", &self.port)
+            .field("allow_edit", &self.allow_edit)
+            .field("oauth", &self.oauth)
+            .field("public_url", &self.public_url)
+            .field("redirects", &self.redirects)
+            .field("login_token", &given(&self.login_token))
+            .field("agent_token", &given(&self.agent_token))
+            .finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// \[experimental\] The defaults: needs the `serve` feature.
+    pub fn new() -> ServeOptions {
+        ServeOptions::default()
+    }
+
+    /// \[experimental\] The address to listen on (default `127.0.0.1`). Keep it on this machine
+    /// unless a proxy in front adds HTTPS. On any other address the login token must be at least
+    /// 16 characters, or [`Server::start`] refuses it.
+    pub fn host(mut self, host: &str) -> ServeOptions {
+        self.host = Some(host.to_string());
+        self
+    }
+
+    /// \[experimental\] The port (default 0: the system picks a free one; [`Server::addr`] says it).
+    pub fn port(mut self, port: u16) -> ServeOptions {
+        self.port = port;
+        self
+    }
+
+    /// \[experimental\] Let the page accept and edit, and a clean change be written, as `lorefile serve
+    /// --allow-edit` (default off). A space with a history of its own gets one commit per change.
+    pub fn allow_edit(mut self, allow: bool) -> ServeOptions {
+        self.allow_edit = allow;
+        self
+    }
+
+    /// \[experimental\] The OAuth sign-in ChatGPT's and Claude's connectors use (default off). It needs
+    /// an HTTPS address in front, which is the app's or the user's to set up.
+    pub fn oauth(mut self, on: bool) -> ServeOptions {
+        self.oauth = on;
+        self
+    }
+
+    /// \[experimental\] Answer OAuth sign-ins on this one address only, as `--public-url`.
+    pub fn public_url(mut self, url: &str) -> ServeOptions {
+        self.public_url = Some(url.to_string());
+        self
+    }
+
+    /// \[experimental\] One more OAuth return address, matched exactly, as `--oauth-redirect`.
+    pub fn oauth_redirect(mut self, url: &str) -> ServeOptions {
+        self.redirects.push(url.to_string());
+        self
+    }
+
+    /// \[experimental\] The login token: the page's password, where Accept is. Show it to the person
+    /// ([`Server::login_url`]) and never hand it to an agent. Without it, `.lorefile/auth.toml`'s.
+    pub fn login_token(mut self, token: &str) -> ServeOptions {
+        self.login_token = Some(token.to_string());
+        self
+    }
+
+    /// \[experimental\] The agent token: what agents send to `/mcp`. Without it, `.lorefile/auth.toml`'s.
+    pub fn agent_token(mut self, token: &str) -> ServeOptions {
+        self.agent_token = Some(token.to_string());
+        self
+    }
+}
+
+/// \[experimental\] A running server: the one `lorefile serve` runs, in this process, on threads of
+/// its own. Needs the `serve` feature.
+///
+/// Other AI apps reach the space over `/mcp` with [`Server::agent_token`]; the person reviews,
+/// accepts and edits on the page at [`Server::login_url`]. The login token is the page's password:
+/// whoever has it can accept, so show the link to the person and never give it to an agent.
+/// Dropping a `Server` without [`Server::stop`] stops accepting and does not wait. It prints
+/// nothing.
+#[cfg(feature = "serve")]
+pub struct Server {
+    running: crate::serve::Running,
+}
+
+/// It never prints a token.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server").field("addr", &self.running.addr).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Server {
+    /// \[experimental\] Start the server on `dir`: a space folder, or a folder of spaces, as
+    /// `lorefile serve --dir`. It returns once the port is bound. Needs the `serve` feature.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for a folder that isn't there (it is not made); [`Error::Refused`],
+    /// with the program's sentence, for a token the program refuses (characters it can't hold, an
+    /// agent token under 16 characters, the two tokens the same), a `public_url` or return address
+    /// it refuses, a login token under 16 characters on an address other than this machine's
+    /// (`0.0.0.0`, a network address), or OAuth with a login token under 32 characters;
+    /// [`Error::Io`] when the port can't be bound.
+    pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
+        let dir = dir.as_ref();
+        if !dir.is_dir() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        let refused = |message: String| Error::Refused { message };
+        let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;
+        let redirects = options.redirects.iter().map(|u| crate::oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(refused)?;
+        let login = crate::serve::resolve_login_given(dir, options.login_token.clone(), options.agent_token.clone()).map_err(|e| refused(format!("{:#}", e)))?;
+        if options.oauth && login.token.as_deref().is_some_and(|t| t.len() < crate::oauth::MIN_LOGIN) {
+            return Err(refused(format!("OAuth is off: the login token is shorter than {} characters, too easy to guess on an approval page the internet can reach (`openssl rand -base64 32` makes a good one)", crate::oauth::MIN_LOGIN)));
+        }
+        let host = options.host.as_deref().unwrap_or("127.0.0.1");
+        // the program warns about a short login token on stderr; the library prints nothing, so on
+        // an address other machines can reach it refuses one instead (review sec S3)
+        let short = login.token.as_deref().map(|t| t.chars().count()).filter(|n| *n < crate::serve::MIN_AGENT_TOKEN);
+        if let (Some(n), false) = (short, crate::serve::is_loopback(host)) {
+            return Err(refused(format!("the login token is {} characters, and on {}, an address other machines can reach, it must be at least {} so nobody can guess the page's password (`openssl rand -base64 32` makes a good one)", n, host, crate::serve::MIN_AGENT_TOKEN)));
+        }
+        let reg = crate::spaces::Registry::discover(dir, false, true).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
+        let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects };
+        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, crate::mcp::ToolSet::All).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        Ok(Server { running })
+    }
+
+    /// \[experimental\] The address it listens on, with the real port.
+    pub fn addr(&self) -> std::net::SocketAddr {
+        self.running.addr
+    }
+
+    /// \[experimental\] The page's address: `http://127.0.0.1:53121/`.
+    pub fn url(&self) -> String {
+        let a = self.running.addr;
+        let ip = match a.ip() {
+            std::net::IpAddr::V4(v) if v.is_unspecified() => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            std::net::IpAddr::V6(v) if v.is_unspecified() => std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+            ip => ip,
+        };
+        format!("http://{}/", std::net::SocketAddr::new(ip, a.port()))
+    }
+
+    /// \[experimental\] Where agents connect: `http://127.0.0.1:53121/mcp`, with
+    /// `Authorization: Bearer` and [`Server::agent_token`].
+    pub fn mcp_url(&self) -> String {
+        format!("{}mcp", self.url())
+    }
+
+    /// \[experimental\] The page, signed in: it ends `?token=` and the login token, the page's
+    /// password. Show it to the person; never give it to an agent.
+    pub fn login_url(&self) -> String {
+        format!("{}?token={}", self.url(), crate::serve::url_token(self.running.tokens().0.unwrap_or_default()))
+    }
+
+    /// \[experimental\] The agent token: what agents send to `/mcp`. It can't sign in to the page.
+    pub fn agent_token(&self) -> &str {
+        self.running.tokens().1.unwrap_or_default()
+    }
+
+    /// \[experimental\] Stop: accept nothing new, finish what is being answered (up to 30 seconds),
+    /// then return.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] saying how many requests were still being answered after 30 seconds; the
+    /// listener is closed either way.
+    pub fn stop(self) -> Result<(), Error> {
+        self.running.stop(std::time::Duration::from_secs(30)).map_err(|n| Error::Io { message: format!("{} request{} still being answered after 30 seconds; the server stopped listening", n, if n == 1 { " was" } else { "s were" }) })
+    }
+}
+
+/// \[experimental\] What an [`McpSession`]'s client may do. Needs no feature.
+#[derive(Debug, Clone, Default)]
+pub struct McpOptions {
+    allow_private: bool,
+    read_only: bool,
+}
+
+impl McpOptions {
+    /// \[experimental\] The defaults: the client may suggest (always queued for a person), and is
+    /// answered without private definitions.
+    pub fn new() -> McpOptions {
+        McpOptions::default()
+    }
+
+    /// \[experimental\] The client may pass `include_private: true` and see private definitions.
+    pub fn allow_private(mut self) -> McpOptions {
+        self.allow_private = true;
+        self
+    }
+
+    /// \[experimental\] No propose tool is listed or taken: the client only reads and checks.
+    pub fn read_only(mut self) -> McpOptions {
+        self.read_only = true;
+        self
+    }
+}
+
+/// \[experimental\] One MCP client's conversation with one space, answered in your process: the
+/// tools `lorefile mcp` answers, over any reader and writer, with no port and no thread. Needs no
+/// feature.
+///
+/// What the client suggests is always queued for a person (nothing is written and no git runs
+/// that writes), and private definitions are held back unless [`McpOptions::allow_private`].
+/// [`McpSession::run`] makes your program a helper command an MCP client starts, as `lorefile
+/// mcp` is. `handle` has no access check of its own: behind a port of yours, the token, Host and
+/// Origin checks are yours to write, so start a `Server` (the `serve` feature) instead.
+pub struct McpSession {
+    reg: std::sync::Mutex<crate::spaces::Registry>,
+    only: String,
+    options: McpOptions,
+    /// The client's name from `initialize`, and so the author of what it suggests.
+    client: Option<String>,
+    via: String,
+}
+
+impl std::fmt::Debug for McpSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpSession").field("space", &self.only).field("options", &self.options).field("client", &self.client).finish()
+    }
+}
+
+impl McpSession {
+    /// \[experimental\] Open a session on one space folder (the one holding `ontology.yaml`).
+    ///
+    /// # Errors
+    ///
+    /// What [`Space::load`] refuses: [`Error::NotFound`] when the folder holds no `ontology.yaml`
+    /// (nothing is made), [`Error::NewerFormat`], [`Error::Io`].
+    pub fn open(dir: impl AsRef<std::path::Path>, options: &McpOptions) -> Result<McpSession, Error> {
+        let dir = dir.as_ref();
+        if !dir.join("ontology.yaml").is_file() && !dir.join("ontology.yml").is_file() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        let io = |e: anyhow::Error| Error::Io { message: format!("{:#}", e) };
+        let mut reg = crate::spaces::Registry::discover(dir, false, false).map_err(io)?;
+        let only = reg.resolve(None).map_err(|message| Error::Refused { message })?;
+        let loaded = reg.get(&only).map_err(io)?;
+        if let Some(e) = refusal_of(&loaded) {
+            return Err(e);
+        }
+        Ok(McpSession { reg: std::sync::Mutex::new(reg), only, options: options.clone(), client: None, via: crate::mcp::VIA.to_string() })
+    }
+
+    /// A hub on this session's space: edits off, this space only, not a guest, no link, inside an app.
+    fn hub(&self) -> crate::mcp::Hub<'_> {
+        crate::mcp::Hub {
+            reg: &self.reg,
+            edit: crate::edit::EditConfig::default(),
+            only: Some(self.only.clone()),
+            can_propose: !self.options.read_only,
+            read_only: crate::mcp::EMBEDDED_READ_ONLY,
+            tools: crate::mcp::ToolSet::All,
+            tools_by: "",
+            via: self.via.clone(),
+            guest: false,
+            link_base: None,
+            client: self.client.clone(),
+            connection: None,
+            unnamed: None,
+            may_private: self.options.allow_private,
+            embedded: true,
+        }
+    }
+
+    /// \[experimental\] One JSON-RPC message (or a batch) in, the reply out, as HTTP `/mcp` answers a
+    /// body; `None` for a notification (or a batch of them).
+    pub fn handle(&mut self, message: &str) -> Option<String> {
+        let msg: Json = match serde_json::from_str(message) {
+            Ok(m) => m,
+            Err(e) => return Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {}", e) } }).to_string()),
+        };
+        let (reply, client, via) = {
+            let mut hub = self.hub();
+            let reply = hub.handle_body(&msg);
+            (reply, hub.client.clone(), hub.via.clone())
+        };
+        self.client = client;
+        self.via = via;
+        reply.map(|r| r.to_string())
+    }
+
+    /// \[experimental\] One message per line until the reader ends, each reply on its own line, as
+    /// `lorefile mcp` does on stdin and stdout. `Ok(())` when the reader ends.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the writer fails.
+    pub fn run(&mut self, reader: impl std::io::BufRead, writer: impl std::io::Write) -> Result<(), Error> {
+        let (done, client, via) = {
+            let mut hub = self.hub();
+            let done = crate::mcp::serve_lines(&mut hub, reader, writer);
+            (done, hub.client.clone(), hub.via.clone())
+        };
+        self.client = client;
+        self.via = via;
+        done.map_err(|e| Error::Io { message: e.to_string() })
+    }
+}
+
+/// What a space refuses to be read for, the same for [`Space::load`] and [`McpSession::open`].
+fn refusal_of(loaded: &crate::spaces::Loaded) -> Option<Error> {
+    loaded.ont.newer_refusal().map(|message| Error::NewerFormat { message })
 }

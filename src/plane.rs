@@ -441,8 +441,14 @@ fn activity_agent(via: &str) -> Option<(String, String)> {
     if !v.starts_with("agent") || v.contains("connection \"") {
         return None;
     }
-    let name = if v.contains("via API") { "the page's tool runner" } else { "an agent (MCP)" };
-    Some((format!("activity:{}", v), name.to_string()))
+    // a named token (#43): `agent via MCP (token "nightly", made 5 Dec)` is "nightly (token)"
+    let token = v.strip_prefix(&format!("{} (token \"", crate::mcp::VIA)).and_then(|r| r.split('"').next()).filter(|n| !n.trim().is_empty());
+    let name = match token {
+        Some(n) => format!("{} (token)", n.trim()),
+        None if v.contains("via API") => "the page's tool runner".to_string(),
+        None => "an agent (MCP)".to_string(),
+    };
+    Some((format!("activity:{}", v), name))
 }
 
 fn days_ago(at: &str, today: chrono::NaiveDate) -> Option<i64> {
@@ -1631,6 +1637,13 @@ pub fn found_rows(full: &Json, ont: &Ontology, marks: Option<&Marks>, hits: Vec<
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_named_tokens_activity_is_named_by_its_token() {
+        assert_eq!(super::activity_agent("agent via MCP (token \"nightly\", made 5 Dec)").map(|(_, n)| n).as_deref(), Some("nightly (token)"));
+        assert_eq!(super::activity_agent("agent via MCP (Claude Code)").map(|(_, n)| n).as_deref(), Some("an agent (MCP)"));
+        assert_eq!(super::activity_agent("agent via MCP (connection \"ChatGPT\", approved 27 Nov)"), None);
+    }
 
     #[test]
     fn each_area_is_placed_from_its_most_important_entity_out_along_its_links() {
