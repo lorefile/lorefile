@@ -801,8 +801,15 @@ impl<'c> Builder<'c> {
         Ok(())
     }
 
-    /// The ontology itself as tables, so SQL can join rules to rows.
+    /// The ontology itself as tables, so SQL can join rules to rows. Each text is written as the
+    /// caller reads it (`Ontology::seen`): on a caller's public view, a private name a shown
+    /// description mentions is `(private)` in the table already, so no query can match it, count it
+    /// or hand it back reshaped (the re-check of 0.4.2, R3). The whole space's tables are as written.
     fn ontology_tables(&self, ont: &Ontology) -> Result<()> {
+        let lit = |s: &str| self::lit(&ont.seen(s));
+        let lit_opt = |s: &str| self::lit_opt(&ont.seen(s));
+        let lit_list = |v: &[String]| self::lit_list(&v.iter().map(|x| ont.seen(x).into_owned()).collect::<Vec<_>>());
+        let json_lit = |v: &Json| self.json_lit(&seen_json(ont, v.clone()));
         let j = self.json_type();
         self.exec(&format!(
             "CREATE TABLE nodes (name VARCHAR, kind VARCHAR, domain VARCHAR, description VARCHAR, key_property VARCHAR, owner VARCHAR, tags VARCHAR[], connection VARCHAR, source_kind VARCHAR, source_table VARCHAR, readable_here BOOLEAN, inline_rows INTEGER, view_name VARCHAR, file VARCHAR, properties {j}, extends VARCHAR);
@@ -831,7 +838,7 @@ impl<'c> Builder<'c> {
                     lit_opt(first.map(|s| s.kind.as_str()).unwrap_or("")),
                     lit_opt(first.and_then(|s| s.reference.as_deref()).unwrap_or("")),
                     lit_opt(first.and_then(|s| s.link.as_deref()).unwrap_or("")),
-                    self.json_lit(&serde_json::to_value(&d.sources).unwrap_or(Json::Null)),
+                    json_lit(&serde_json::to_value(&d.sources).unwrap_or(Json::Null)),
                     lit_opt(d.supersedes.as_deref().unwrap_or("")),
                     lit(&d.file),
                 )
@@ -876,7 +883,7 @@ impl<'c> Builder<'c> {
                 t.instances.len(),
                 view.map(|v| lit(&v.view)).unwrap_or_else(|| "NULL".into()),
                 lit(&t.file),
-                self.json_lit(&Json::Array(plist)),
+                json_lit(&Json::Array(plist)),
                 t.parent.as_deref().map(lit).unwrap_or_else(|| "NULL".into()),
             ));
             for (n, p) in &t.properties {
@@ -891,7 +898,7 @@ impl<'c> Builder<'c> {
                     p.required,
                     lit(&p.description),
                     p.unit.as_deref().map(lit).unwrap_or_else(|| "NULL".into()),
-                    if p.values.is_empty() { "NULL".into() } else { self.json_lit(&serde_json::to_value(&p.values).unwrap_or(Json::Null)) },
+                    if p.values.is_empty() { "NULL".into() } else { json_lit(&serde_json::to_value(&p.values).unwrap_or(Json::Null)) },
                     lit(&col),
                     t.inherited.get(n).map(|x| lit(x)).unwrap_or_else(|| "NULL".into()),
                 ));
@@ -930,7 +937,7 @@ impl<'c> Builder<'c> {
                     tk,
                     self.views.get(&r.qualified()).map(|v| lit(&v.view)).unwrap_or_else(|| "NULL".into()),
                     lit_opt(&r.file),
-                    self.json_lit(&Json::Array(plist)),
+                    json_lit(&Json::Array(plist)),
                 )
             })
             .collect();
@@ -967,8 +974,8 @@ impl<'c> Builder<'c> {
                     "({}, {}, {}, {}, {}, {}, {}, {}, {})",
                     lit(&a.name),
                     lit(a.description.trim()),
-                    self.json_lit(&serde_json::to_value(&a.inputs).unwrap_or(Json::Null)),
-                    self.json_lit(&serde_json::to_value(&a.effects).unwrap_or(Json::Null)),
+                    json_lit(&serde_json::to_value(&a.inputs).unwrap_or(Json::Null)),
+                    json_lit(&serde_json::to_value(&a.effects).unwrap_or(Json::Null)),
                     lit_list(&a.checks),
                     lit_opt(&a.requires_approval_from),
                     lit_opt(&a.side_effects),
@@ -992,7 +999,7 @@ impl<'c> Builder<'c> {
                     crate::sources::masked(&s.path).as_deref().map(lit).unwrap_or_else(|| "NULL".into()),
                     lit(s.description.trim()),
                     is_duck_kind(&s.kind),
-                    self.json_lit(&Json::Object(crate::sources::safe_config(s))),
+                    json_lit(&Json::Object(crate::sources::safe_config(s))),
                     lit(&s.file),
                     opt(&crate::sources::masked(&s.server)),
                     opt(&s.owner),
@@ -1004,6 +1011,16 @@ impl<'c> Builder<'c> {
             .collect();
         self.insert_rows("sources", sources)?;
         Ok(())
+    }
+}
+
+/// A JSON value with each text in it as the caller reads it (`Ontology::seen`).
+fn seen_json(ont: &Ontology, v: Json) -> Json {
+    match v {
+        Json::String(t) => Json::String(ont.seen(&t).into_owned()),
+        Json::Array(a) => Json::Array(a.into_iter().map(|x| seen_json(ont, x)).collect()),
+        Json::Object(o) => Json::Object(o.into_iter().map(|(k, x)| (k, seen_json(ont, x))).collect()),
+        other => other,
     }
 }
 
