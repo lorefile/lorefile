@@ -1031,12 +1031,17 @@ pub fn main() -> Result<()> {
             if cli.json {
                 print_json(&cs)
             } else {
+                let none = cs.is_empty();
                 for c in cs {
                     println!("{:<8} {:<6} {} — {}  [{}]", c.id, c.severity, c.name, c.rule, c.applies_to);
                 }
                 // an entity: the rules on the actions that take it (0.3.0 review, O5)
-                if let Some(w) = ont.type_(&name).and_then(|t| ont.rules_on_actions_words(&t.name)) {
-                    println!("{}", w);
+                match ont.type_(&name).and_then(|t| ont.rules_on_actions_words(&t.name)) {
+                    Some(w) => println!("{}", w),
+                    // nothing at all: said, with the hint, the same for a private name, a name
+                    // that isn't there and one with no rules (#36); still a success
+                    None if none => println!("{}", private::with_hint(&format!("no rules for `{}`", name.trim()), hint)),
+                    None => {}
                 }
             }
         }

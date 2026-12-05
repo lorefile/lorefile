@@ -1479,8 +1479,16 @@ fn the_cli_gives_a_private_name_the_unknown_answer() {
         let all = format!("{}{}", x.0, x.1);
         assert!(!all.contains("is private here") && !all.contains("bill_client`. Known actions: bill_client") && !all.contains("Acme"), "{:?}: {}", args, all);
     }
-    // `rules` of a name the view hasn't: nothing, and success, as for a made-up one
-    assert_eq!(cli_all(&a, &["rules", "Client"]), (String::new(), String::new(), true));
+    // `rules` of a name the view hasn't says so, with the hint, and succeeds, as for a made-up one
+    // and for a shown name with no rules (the review of 0.4.2, #36 decision 10)
+    let none = |n: &str| (format!("no rules for `{}`. {}\n", n, MAYBE_PRIVATE_CLI), String::new(), true);
+    assert_eq!(cli_all(&a, &["rules", "Client"]), none("Client"));
+    assert_eq!(cli_all(&a, &["rules", "Dragon"]), none("Dragon"));
+    let (out, _, ok) = cli_all(&a, &["rules", "Client", "--json"]);
+    assert!(ok && out.trim() == "[]", "{}", out);
+    let plain = Scratch::new("rules-plain");
+    let c = twin(&plain, "c", false, false, 0);
+    assert_eq!(cli_all(&c, &["rules", "Dragon"]), ("no rules for `Dragon`\n".to_string(), String::new(), true));
     let (_, err, ok) = cli_all(&a, &["check", "bogus"]);
     assert!(!ok && !err.contains("bill_client") && err.contains("unknown action `bogus`. Known actions: log_hours. If it may be private, ask with --include-private."), "{}", err);
 }
