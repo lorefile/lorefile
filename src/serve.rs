@@ -3073,7 +3073,9 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         (Method::Get, "/api/git") => {
             let mut j = edit::git_info(&st.dir, &spaces_root);
             // Share: what stays on this computer, and which private definitions travel (format 5 spec, B5)
-            j["private"] = crate::private::share_json(ont, st.private_set());
+            // and the files under private/ git would carry, asked only when there is a remote (#34)
+            let carried = if j["remote"].is_null() { edit::Carried::default() } else { edit::private_carried(&st.dir) };
+            j["private"] = crate::private::share_json(ont, st.private_set(), &carried);
             json_response(200, &j)
         }
         (Method::Get, "/api/git/log") | (Method::Get, "/api/git/show") if space.builtin => json_response(403, &json!({ "error": SHIPPED_READ_ONLY, "builtin": true, "history": SHIPPED_HISTORY })),

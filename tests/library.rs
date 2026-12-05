@@ -135,8 +135,10 @@ fn summary_is_mcps_without_the_history_line_and_the_task_summary_is_word_for_wor
     let space = Space::load(root().join("examples/ecommerce")).unwrap();
     let mut a = Agent::start(&root().join("examples/ecommerce"));
     assert_eq!(space.summary(&SummaryAsk::new().area("Fulfilment")).unwrap().trim_end(), without_history(&a.summary(json!({ "area": "Fulfilment" }))));
+    // under 100 words answers (#37), the library's text MCP's
+    assert_eq!(space.summary(&SummaryAsk::new().max_words(50)).unwrap().trim_end(), without_history(&a.summary(json!({ "max_words": 50 }))));
     // refused in MCP's words
-    for (ask, args) in [(SummaryAsk::new().max_words(50), json!({ "max_words": 50 })), (SummaryAsk::new().area("Nowhere"), json!({ "area": "Nowhere" })), (SummaryAsk::new().task("  "), json!({ "task": "  " }))] {
+    for (ask, args) in [(SummaryAsk::new().area("Nowhere"), json!({ "area": "Nowhere" })), (SummaryAsk::new().task("  "), json!({ "task": "  " }))] {
         let (said, error) = a.call("summary", args.clone());
         assert!(error, "{}", args);
         match space.summary(&ask) {

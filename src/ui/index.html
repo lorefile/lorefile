@@ -4409,11 +4409,14 @@ const privateTag = (p) => p ? `<span class="tag plain small" title="${esc(typeof
 // the card under Settings › Share this space (B5): what a push carries, what stays here, and the
 // private definitions that travel with their files
 function privateShare(g){
-  const p = g.private; if (!p || (!(p.stay || []).length && !(p.travel || []).length)) return '';
+  const p = g.private, carried = p ? [...((p.carried || {}).tracked || []), ...((p.carried || {}).untracked || [])] : [];
+  if (!p || (!(p.stay || []).length && !(p.travel || []).length && !carried.length)) return '';
   const stay = (p.stay || []).length ? `<div>${plural(p.pushed_files || 0, 'file')} will be pushed · ${plural(p.stay.length, 'file')} stay on this computer (<code>private/</code>)</div>` : `<div>${plural(p.pushed_files || 0, 'file')} will be pushed</div>`;
+  // #34: files under private/ that git tracks or doesn't ignore travel with a push after all
+  const inGit = carried.length ? `<div class="need-line"><b>${plural(carried.length, 'file')} in <code>private/</code> ${carried.length === 1 ? 'is' : 'are'} not kept out of git and will be pushed:</b>${carried.map(f => `<div class="row"><span class="mono">${esc(f)}</span></div>`).join('')}<div class="hint">Add <code>/private/</code> to .gitignore; for a tracked file also run <code>git rm -r --cached private</code>.</div></div>` : '';
   const travel = (p.travel || []).length ? `<div class="need-line"><b>${plural(p.travel.length, 'private definition')} ${p.travel.length === 1 ? 'is' : 'are'} in files that will be pushed:</b>${p.travel.map(t => `<div class="row"><span class="mono">${esc(t.words)}</span><span class="hint mono">${esc(t.file)}</span></div>`).join('')}<div class="hint">They stay hidden from agents and exports. Anyone who can read the repository can read them. To keep a whole file on this computer, move it into <code>private/</code>.</div></div>` : '';
   const late = g.remote ? `<div class="hint">Something already pushed can't be unshared. Marking it private later hides it from agents and exports from now on.</div>` : '';
-  return `<div class="label mt-1">Private definitions</div>${stay}${travel}${late}`;
+  return `<div class="label mt-1">Private definitions</div>${stay}${inGit}${travel}${late}`;
 }
 // a name whose kind the page doesn't know (a retired definition's successor): describe says what it is, and it opens there
 async function goNamed(name){

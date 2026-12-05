@@ -161,8 +161,8 @@ impl Space {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`], with the sentence MCP says, for an area that isn't there, a
-    /// `max_words` under 100 or an empty task.
+    /// [`Error::Refused`], with the sentence MCP says, for an area that isn't there or an empty
+    /// task.
     pub fn summary(&self, ask: &SummaryAsk) -> Result<String, Error> {
         let mut args = json!({});
         if let Some(a) = &ask.area {
@@ -194,8 +194,8 @@ impl Space {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] for an action that isn't there, an input it doesn't take, or (without
-    /// [`Space::include_private`]) a private action.
+    /// [`Error::Refused`] for an action that isn't there, or an input it doesn't take. Without
+    /// [`Space::include_private`], a private action is answered as one that isn't there.
     pub fn check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error> {
         let mut args = json!({ "action": action, "inputs": inputs.values, "kinds": inputs.kinds, "metrics": inputs.metrics });
         if let Some(c) = &inputs.caller {
@@ -210,8 +210,8 @@ impl Space {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] for an entity that isn't there, or (without
-    /// [`Space::include_private`]) a private one.
+    /// [`Error::Refused`] for an entity that isn't there. Without [`Space::include_private`], a
+    /// private one is answered as one that isn't there.
     pub fn where_is(&self, entity: &str) -> Result<WhereIs, Error> {
         let text = self.call("where_is", json!({ "type": entity }), crate::mcp::LIBRARY_VIA)?;
         let j = parse(&text)?;
@@ -1104,7 +1104,7 @@ impl SummaryAsk {
         self
     }
 
-    /// At most this many words (100 or more).
+    /// At most this many words. Under 100 the answer is compact; under 40 is answered as 40.
     pub fn max_words(mut self, words: usize) -> SummaryAsk {
         self.max_words = Some(words);
         self
@@ -1538,9 +1538,9 @@ pub enum Error {
         /// E019's sentence.
         message: String,
     },
-    /// The ask was wrong or not allowed: an unknown action, entity or area; `max_words` under
-    /// 100; an op that doesn't plan; a private name asked without
-    /// [`Space::include_private`]; a change to a space in an older format (W157).
+    /// The ask was wrong or not allowed: an unknown action, entity or area; an op that doesn't
+    /// plan; a private name asked without [`Space::include_private`]; a change to a space in an
+    /// older format (W157).
     Refused {
         /// The sentence the CLI and MCP say.
         message: String,
