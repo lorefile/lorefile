@@ -348,6 +348,60 @@ fn oauth_on_registers_and_asks_a_person() {
     server.stop().unwrap();
 }
 
+/// A `lorefile serve` child on a port the system picked, stopped when dropped: a failing assertion
+/// unwinds through the drop, so the child never outlives its test.
+#[cfg(feature = "cli")]
+struct ServeChild(std::process::Child, SocketAddr);
+#[cfg(feature = "cli")]
+impl ServeChild {
+    fn start(dir: &Path) -> ServeChild {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_lorefile"))
+            .args(["serve", "--no-examples", "--no-oauth", "--port", &port.to_string(), "--token", LOGIN, "--agent-token", AGENT, "--dir"])
+            .arg(dir)
+            .env_remove("LOREFILE_TOKEN")
+            .env_remove("LOREFILE_AGENT_TOKEN")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // owned before the wait, so a start that never answers is stopped too
+        let child = ServeChild(child, format!("127.0.0.1:{}", port).parse().unwrap());
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline && TcpStream::connect(child.1).is_err() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        child
+    }
+}
+#[cfg(feature = "cli")]
+impl Drop for ServeChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The child is stopped when the test that started it fails: the panic unwinds through its drop,
+/// and the port no longer answers.
+#[cfg(feature = "cli")]
+#[test]
+fn a_serve_child_is_stopped_when_its_test_fails() {
+    let space = Copy::of("supply-chain");
+    let addr = std::sync::Mutex::new(None);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let child = ServeChild::start(&space.0);
+        *addr.lock().unwrap() = Some(child.1);
+        assert!(TcpStream::connect(child.1).is_ok(), "the child answers");
+        panic!("an assertion that fails, with the child running");
+    }));
+    assert!(failed.is_err());
+    let addr = addr.lock().unwrap().expect("the child started");
+    assert!(TcpStream::connect(addr).is_err(), "the child still answers on {} after its test failed", addr);
+}
+
 /// The same requests to a server in this process and to a `lorefile serve` child, on two copies of
 /// one space: the same bodies.
 #[cfg(feature = "cli")]
@@ -355,23 +409,8 @@ fn oauth_on_registers_and_asks_a_person() {
 fn it_answers_as_lorefile_serve() {
     let (a, b) = (Copy::of("ecommerce"), Copy::of("ecommerce"));
     let inside = Server::start(&a.0, &options()).unwrap();
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_lorefile"))
-        .args(["serve", "--no-examples", "--no-oauth", "--port", &port.to_string(), "--token", LOGIN, "--agent-token", AGENT, "--dir"])
-        .arg(&b.0)
-        .env_remove("LOREFILE_TOKEN")
-        .env_remove("LOREFILE_AGENT_TOKEN")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let outside: SocketAddr = format!("127.0.0.1:{}", port).parse().unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while std::time::Instant::now() < deadline && TcpStream::connect(outside).is_err() {
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let child = ServeChild::start(&b.0);
+    let outside = child.1;
     let bearer = format!("Bearer {}", AGENT);
     let same = |label: &str, f: &dyn Fn(SocketAddr) -> Resp| {
         let (x, y) = (f(inside.addr()), f(outside));
@@ -388,8 +427,7 @@ fn it_answers_as_lorefile_serve() {
     ] {
         same(&msg.to_string(), &|addr| mcp(addr, AGENT, &msg));
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
     inside.stop().unwrap();
 }
 
