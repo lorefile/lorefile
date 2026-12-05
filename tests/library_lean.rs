@@ -80,3 +80,46 @@ fn the_pack_folder_on_disk_still_loads() {
     let space = Space::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/stripe")).unwrap();
     assert!(space.validate().diagnostics().is_empty(), "{:?}", space.validate().diagnostics());
 }
+
+// ---------------- the same refusal for McpSession and Server (the combined 0.4.2, eng S7.1) ----------------
+
+#[test]
+fn an_mcp_session_refuses_a_space_whose_pack_was_left_out() {
+    let s = Scratch::new("mcp");
+    let dir = space_using(&s.0, "shop", "  - pack: stripe\n");
+    match lorefile::McpSession::open(&dir, &lorefile::McpOptions::new()) {
+        Err(Error::Refused { message }) => assert_eq!(message, left_out("stripe")),
+        Err(other) => panic!("{:?}", other),
+        Ok(_) => panic!("a session must not open on a space without a pack it uses"),
+    }
+    space_using(&s.0, "base", "  - pack: stripe\n");
+    let top = space_using(&s.0, "top", "  - space: base\n");
+    assert!(matches!(lorefile::McpSession::open(&top, &lorefile::McpOptions::new()), Err(Error::Refused { .. })), "through a used space too");
+    // a pack the build carries opens as before
+    let me = space_using(&s.0, "me", "  - pack: personal\n");
+    assert!(lorefile::McpSession::open(&me, &lorefile::McpOptions::new()).is_ok());
+}
+
+/// `cargo test --no-default-features --features choose-packs,pack-personal,serve --test library_lean`
+#[cfg(feature = "serve")]
+#[test]
+fn a_server_refuses_to_start_on_a_space_whose_pack_was_left_out() {
+    let s = Scratch::new("serve");
+    let dir = space_using(&s.0, "shop", "  - pack: stripe\n");
+    match lorefile::Server::start(&dir, &lorefile::ServeOptions::new()) {
+        Err(Error::Refused { message }) => assert_eq!(message, left_out("stripe")),
+        Err(other) => panic!("{:?}", other),
+        Ok(server) => {
+            let _ = server.stop();
+            panic!("a server must not start on a space without a pack it uses");
+        }
+    }
+    // a folder of spaces with one such space among them: refused as well
+    let root = s.0.join("spaces");
+    space_using(&root, "me", "  - pack: personal\n");
+    space_using(&root, "shop", "  - pack: stripe\n");
+    assert!(matches!(lorefile::Server::start(&root, &lorefile::ServeOptions::new()), Err(Error::Refused { .. })));
+    // and a space that uses a pack the build carries starts
+    let me = space_using(&s.0, "me", "  - pack: personal\n");
+    lorefile::Server::start(&me, &lorefile::ServeOptions::new()).unwrap().stop().unwrap();
+}

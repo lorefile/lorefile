@@ -66,6 +66,8 @@ jobs:
           cargo build --lib --locked --no-default-features --features choose-packs
           cargo clippy --lib --locked --no-default-features --features choose-packs -- -D warnings
           cargo test --locked --no-default-features --features choose-packs,pack-personal --test library_lean
+          # and with `serve`: Server::start refuses a space whose pack was left out, as Space::load does
+          cargo test --locked --no-default-features --features choose-packs,pack-personal,serve --test library_lean
       # The library with `serve` (#38): `lorefile::Server` brings tiny_http and getrandom, and
       # still none of the command line's dependencies nor DuckDB.
       - name: the library with the serve feature compiles, with only its two dependencies, and its server tests pass

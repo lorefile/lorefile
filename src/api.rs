@@ -72,11 +72,6 @@ impl Space {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        // a pack this build left out: its guardrails would be missing, so the space is not read
-        if let Some(p) = loaded.ont.load_problems.iter().find(|p| p.contains(crate::compose::PACK_LEFT_OUT)) {
-            let message = p.find("`uses: ").map(|i| p[i..].to_string()).unwrap_or_else(|| p.clone());
-            return Err(Error::Refused { message });
-        }
         Ok(Space { loaded: Arc::new(loaded), private: false })
     }
 
@@ -1712,8 +1707,9 @@ impl Server {
     /// with the program's sentence, for a token the program refuses (characters it can't hold, an
     /// agent token under 16 characters, the two tokens the same), a `public_url` or return address
     /// it refuses, a login token under 16 characters on an address other than this machine's
-    /// (`0.0.0.0`, a network address), or OAuth with a login token under 32 characters;
-    /// [`Error::Io`] when the port can't be bound.
+    /// (`0.0.0.0`, a network address), OAuth with a login token under 32 characters, or a space
+    /// in `dir` that uses a pack this build left out (the `choose-packs` feature), with the
+    /// sentence [`Space::load`] gives; [`Error::Io`] when the port can't be bound.
     pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
         let dir = dir.as_ref();
         if !dir.is_dir() {
@@ -1733,7 +1729,15 @@ impl Server {
         if let (Some(n), false) = (short, crate::serve::is_loopback(host)) {
             return Err(refused(format!("the login token is {} characters, and on {}, an address other machines can reach, it must be at least {} so nobody can guess the page's password (`openssl rand -base64 32` makes a good one)", n, host, crate::serve::MIN_AGENT_TOKEN)));
         }
-        let reg = crate::spaces::Registry::discover(dir, false, true).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        let mut reg = crate::spaces::Registry::discover(dir, false, true).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        // a space is never read without a pack it uses (#33): a space here that uses one this
+        // build left out stops the start, as `Space::load` refuses it
+        let ids: Vec<String> = reg.spaces.keys().cloned().collect();
+        for id in ids {
+            if let Some(e) = reg.get(&id).ok().and_then(|l| pack_left_out(&l)) {
+                return Err(e);
+            }
+        }
         let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
         let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects };
         let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, crate::mcp::ToolSet::All).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
@@ -1842,7 +1846,8 @@ impl McpSession {
     /// # Errors
     ///
     /// What [`Space::load`] refuses: [`Error::NotFound`] when the folder holds no `ontology.yaml`
-    /// (nothing is made), [`Error::NewerFormat`], [`Error::Io`].
+    /// (nothing is made), [`Error::NewerFormat`], [`Error::Io`], and [`Error::Refused`] for a
+    /// space that uses a pack this build left out (the `choose-packs` feature).
     pub fn open(dir: impl AsRef<std::path::Path>, options: &McpOptions) -> Result<McpSession, Error> {
         let dir = dir.as_ref();
         if !dir.join("ontology.yaml").is_file() && !dir.join("ontology.yml").is_file() {
@@ -1915,7 +1920,19 @@ impl McpSession {
     }
 }
 
-/// What a space refuses to be read for, the same for [`Space::load`] and [`McpSession::open`].
+/// What a space refuses to be read for, the same for [`Space::load`] and [`McpSession::open`]: a
+/// newer format, or a pack this build left out.
 fn refusal_of(loaded: &crate::spaces::Loaded) -> Option<Error> {
-    loaded.ont.newer_refusal().map(|message| Error::NewerFormat { message })
+    if let Some(message) = loaded.ont.newer_refusal() {
+        return Some(Error::NewerFormat { message });
+    }
+    pack_left_out(loaded)
+}
+
+/// A pack this build left out (the `choose-packs` feature, #33): its guardrails would be missing,
+/// so the space is not read, by `Space::load`, `McpSession::open` or `Server::start` alike.
+fn pack_left_out(loaded: &crate::spaces::Loaded) -> Option<Error> {
+    let p = loaded.ont.load_problems.iter().find(|p| p.contains(crate::compose::PACK_LEFT_OUT))?;
+    let message = p.find("`uses: ").map(|i| p[i..].to_string()).unwrap_or_else(|| p.clone());
+    Some(Error::Refused { message })
 }
