@@ -1216,7 +1216,7 @@ A space says which format it is written in, in `ontology.yaml` (`format: 5`), an
 
 ```
 $ lorefile --version
-lorefile 0.4.1 (file format 5)
+lorefile 0.4.2 (file format 5)
 ```
 
 **An older space** (format 4 or less, or no number at all) is read in memory as it would be in format 5 and its own definitions are checked exactly as 0.3.x checked them: an unchanged space gives the same verdicts. Two things reach it before the move. A pack it uses is the release's, so it gets the pack's 0.4.0 definitions at once, approvals chosen by input among them (a check may then answer unknown until the row carries the field the choice reads; W156 names each such action until the space moves, and the CHANGELOG lists the fields). And a `sensitivity` word 0.3.x couldn't read is read as `restricted`, so its values are masked from the first read. Lorefile saves nothing to it until a person moves it with `lorefile migrate` ([below](#moving-a-space-to-format-5)): `validate` says so with W157, and every save (the page, an agent's proposal, `trust accept`, an import into it) is refused with the same sentence. `serve` and `mcp` never move a space by themselves.
