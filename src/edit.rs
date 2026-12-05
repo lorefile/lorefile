@@ -2085,8 +2085,21 @@ fn git_cmd(repo: &Path) -> Command {
 /// program git runs to learn what changed, and a folder someone sent can carry a `.git/config`
 /// that names any program; `git ls-files` and `git status` honour it, so `lorefile validate` on
 /// such a folder would run it. The untracked cache is turned off with it: a question never needs
-/// it. Writes (add, commit) keep the folder's own settings, as its hooks run on a commit.
-pub(crate) const QUIET: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"];
+/// it. `log.showSignature` makes `git log` and `git show` check a signed commit's signature with
+/// the program `gpg.program` names, and a sent folder's commits can carry a signature, so the
+/// page's History would run it. Writes (add, commit) keep the folder's own settings, as its hooks
+/// run on a commit. The other ways a folder's settings start a program are turned off where they
+/// apply: `PLAIN_DIFF` for a diff a person reads, `filters_off` for `git status`.
+pub(crate) const QUIET: [&str; 6] = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "log.showSignature=false"];
+
+/// What every diff Lorefile shows a person adds to `git diff` and `git show`, so the folder's
+/// settings start no program. `--no-ext-diff`: `diff.external`, or a driver's `command`, would run
+/// a program for each file. `--no-textconv`: a `.gitattributes` line `*.yaml diff=x` and
+/// `diff.x.textconv` in the folder's `.git/config` would run a program on both sides of every
+/// YAML file. `--submodule=short`: `diff.submodule=diff` runs `git diff` inside a submodule, with
+/// that submodule's own config (and its textconv), whatever this diff was told. A diff of ordinary
+/// files reads as it did without them.
+pub(crate) const PLAIN_DIFF: [&str; 4] = ["--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short"];
 
 /// `git_cmd` for a read-only question or a plumbing step: `QUIET` first, so the folder's git
 /// config starts no program.
@@ -2248,6 +2261,38 @@ fn ask_output(repo: &Path, args: &[&str]) -> Result<std::process::Output, String
         }
         Err(Unanswered::Failed(e)) => Err(format!("git: {}", e)),
     }
+}
+
+/// The `-c` settings that turn off every filter git's config names for `repo`, for a read-only
+/// question that reads the folder's files (`git status`). A filter's `clean` (or `process`) is a
+/// program git runs on a file whose size and times don't match what the index saved, which is
+/// every file of a folder someone copied or unpacked; a sent folder's `.gitattributes` and
+/// `.git/config` can name one for any file. No one setting turns all filters off, so each name
+/// git's config knows (from any of its files) is blanked: `filter.<name>.clean=`, `.smudge=` and
+/// `.process=`, and `.required=false` so git does not stop at a filter it was not let run. A name
+/// with `=` in it can't be written as a `-c` setting, and one that is not UTF-8 can't be written
+/// back exactly: for those this is an `Err`, and the question is not asked.
+fn filters_off(repo: &Path) -> Result<Vec<String>, String> {
+    let out = ask_output(repo, &["config", "-z", "--name-only", "--get-regexp", r"^filter\."])?;
+    match out.status.code() {
+        Some(0) => {}
+        // exit code 1: no filter is set anywhere
+        Some(1) => return Ok(Vec::new()),
+        _ => return Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    }
+    let keys = String::from_utf8(out.stdout).map_err(|_| "a git filter's name is not UTF-8, so Lorefile can't turn it off".to_string())?;
+    let mut names: Vec<&str> = Vec::new();
+    for key in keys.split('\0') {
+        // filter.<name>.<key>: the name is everything between the first dot and the last
+        let Some((name, _)) = key.strip_prefix("filter.").and_then(|rest| rest.rsplit_once('.')) else { continue };
+        if name.contains('=') {
+            return Err(format!("the git filter `{}` has = in its name, so Lorefile can't turn it off", name));
+        }
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Ok(names.iter().flat_map(|n| ["clean=", "smudge=", "process=", "required=false"].map(|k| ["-c".to_string(), format!("filter.{}.{}", n, k)])).flatten().collect())
 }
 
 /// `ask_output` as text: stdout untrimmed, or git's error in words (`GIT_SILENT` when it did not answer).
@@ -2738,13 +2783,20 @@ fn commit_all_as(root: &Path, message: &str, via: &str) -> Result<Option<String>
 
 /// Uncommitted changes under the ontology folder, for the page footer.
 /// `None` when the folder is not in a git repository, or git did not answer (then `home` says
-/// the history is unknown).
+/// the history is unknown), or its git config names a filter Lorefile can't turn off.
+///
+/// `git status` runs with every filter turned off (`filters_off`) and without looking inside
+/// submodules (`--ignore-submodules=all`): a submodule's `git status` reads that submodule's own
+/// config, whose filters the folder's config doesn't list.
 pub fn git_status(root: &Path) -> Option<Json> {
     let repo = git_root(root).ok()??;
     let root_c = root.canonicalize().ok()?;
     let branch = ask(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
     let root_s = root_c.to_string_lossy().to_string();
-    let out = ask_raw(&repo, &["status", "--porcelain", "--untracked-files=all", "--", &root_s]).ok()?;
+    let off = filters_off(&repo).ok()?;
+    let mut args: Vec<&str> = off.iter().map(String::as_str).collect();
+    args.extend(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all", "--", &root_s]);
+    let out = ask_raw(&repo, &args).ok()?;
     if git_silent_about(&repo) {
         return None;
     }
@@ -2972,6 +3024,15 @@ pub fn git_show(root: &Path, hash: &str) -> Result<Json, String> {
     git_show_page(root, hash, 0, None)
 }
 
+/// A diff a person reads, from `git diff` or `git show` (`cmd`) in `here`, with `rest` after
+/// `PLAIN_DIFF`: the folder's settings start no program, and paths are not quoted.
+fn shown_diff(here: &Path, cmd: &str, rest: &[&str]) -> Result<String, String> {
+    let mut args = vec!["-c", "core.quotePath=false", cmd];
+    args.extend(PLAIN_DIFF);
+    args.extend(rest);
+    ask_raw(here, &args)
+}
+
 /// A diff cut to 400 KB at most, saying so.
 fn capped(mut diff: String) -> String {
     const MAX: usize = 400 * 1024;
@@ -3009,7 +3070,7 @@ pub fn git_show_page(root: &Path, hash: &str, offset: usize, file: Option<&str>)
             return Err(format!("`{}` is not a file of this space", f));
         }
         let spec = format!(":(literal){}", f);
-        let diff = ask_raw(&here, &["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--relative", &parent, &full, "--", &spec]).map_err(quiet)?;
+        let diff = shown_diff(&here, "diff", &["--relative", &parent, &full, "--", &spec]).map_err(quiet)?;
         j["file"] = json!(f);
         j["diff"] = json!(capped(diff));
         return Ok(j);
@@ -3023,9 +3084,9 @@ pub fn git_show_page(root: &Path, hash: &str, offset: usize, file: Option<&str>)
     if listed.len() <= SHOW_INLINE {
         // as before: the whole diff in one answer (a merge: what it brought in)
         let diff = if parents.len() > 1 {
-            ask_raw(&here, &["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--relative", &parent, &full, "--", "."])
+            shown_diff(&here, "diff", &["--relative", &parent, &full, "--", "."])
         } else {
-            ask_raw(&here, &["-c", "core.quotePath=false", "show", "--no-color", "--no-ext-diff", "--format=", "--relative", &full, "--", "."])
+            shown_diff(&here, "show", &["--format=", "--relative", &full, "--", "."])
         }
         .map_err(quiet)?;
         j["diff"] = json!(capped(diff));
@@ -4548,5 +4609,279 @@ mod tests {
         assert_eq!(c, Carried::default());
         assert!(!mark.exists(), "git was started for a space with no private folder");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -- a folder someone sent: its git settings start no program while the page reads it --
+
+    /// A space with its own history, as `init_space` starts it, and a scratch folder beside it for
+    /// the program a sent folder's git settings name.
+    #[cfg(unix)]
+    fn sent(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = starter(tag);
+        assert_eq!(init_space(&dir, &dir, PAGE), "on");
+        let bin = scratch(&format!("{}-bin", tag));
+        std::fs::create_dir_all(&bin).unwrap();
+        (dir, bin)
+    }
+
+    /// A program in `bin` that adds a line to `bin/MARK` each time it runs, then gives back what it
+    /// was given (the file named last, or its input), so git gets an answer and goes on.
+    #[cfg(unix)]
+    fn mark_program(bin: &Path) -> (String, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let mark = bin.join("MARK");
+        let prog = bin.join("mark.sh");
+        let script = format!("#!/bin/sh\necho \"ran $*\" >> '{}'\nlast=\nfor a in \"$@\"; do last=\"$a\"; done\nif [ -f \"$last\" ]; then cat \"$last\"; else cat; fi\n", mark.display());
+        std::fs::write(&prog, script).unwrap();
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (prog.to_string_lossy().to_string(), mark)
+    }
+
+    /// What the program wrote since the last look ("" when it did not run).
+    #[cfg(unix)]
+    fn ran(mark: &Path) -> String {
+        let s = std::fs::read_to_string(mark).unwrap_or_default();
+        let _ = std::fs::remove_file(mark);
+        s
+    }
+
+    /// Add `line` to a file and commit it with plain git; the commit's id.
+    #[cfg(unix)]
+    fn commit_line(dir: &Path, rel: &str, line: &str, message: &str) -> String {
+        let p = dir.join(rel);
+        std::fs::write(&p, format!("{}{}", std::fs::read_to_string(&p).unwrap(), line)).unwrap();
+        sh(dir, &["commit", "-q", "-a", "-m", message]);
+        sh(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// A submodule `inner` in the space, cloned from a repository in `bin` and committed; its folder.
+    #[cfg(unix)]
+    fn with_submodule(dir: &Path, bin: &Path) -> PathBuf {
+        let src = bin.join("inner-src");
+        outer_repo(&src);
+        std::fs::write(src.join("notes.yaml"), "a: 1\n").unwrap();
+        sh(&src, &["add", "-A"]);
+        sh(&src, &["commit", "-q", "-m", "notes"]);
+        // git 2.38.1 and later clone a submodule from a folder only when told, here for this command alone
+        sh(dir, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &src.to_string_lossy(), "inner"]);
+        sh(dir, &["commit", "-q", "-m", "Add inner"]);
+        let inner = dir.join("inner");
+        sh(&inner, &["config", "user.name", "Dev"]);
+        sh(&inner, &["config", "user.email", "dev@example.com"]);
+        inner
+    }
+
+    /// The folder as it arrives from someone: a copy, so no file's saved size and times match.
+    #[cfg(unix)]
+    fn copied(made: &Path, tag: &str) -> PathBuf {
+        let dir = scratch(tag);
+        let o = Command::new("cp").arg("-R").arg(made).arg(&dir).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        dir
+    }
+
+    /// Plain `git status`, as a person would run it, leaving the index as it was.
+    #[cfg(unix)]
+    fn plain_status(dir: &Path) {
+        let _ = Command::new("git").arg("-C").arg(dir).args(["status", "--porcelain"]).env("GIT_OPTIONAL_LOCKS", "0").output().unwrap();
+    }
+
+    /// A sent folder can give its YAML files a diff driver (`*.yaml diff=x`) whose
+    /// `diff.x.textconv` in its `.git/config` names any program; plain `git show` and `git diff`
+    /// run it on both sides of every file. The page's History (a change, one file of it, a merge,
+    /// a branch) never runs it, and reads as it did before the folder named it, as 0.4.1 read it.
+    #[cfg(unix)]
+    #[test]
+    fn the_history_runs_no_textconv_a_sent_folder_names() {
+        if !git_available() {
+            return;
+        }
+        let (dir, bin) = sent("textconv");
+        let (prog, mark) = mark_program(&bin);
+        let one = commit_line(&dir, "types/customer.yaml", "# who signs up\n", "Note who signs up");
+        sh(&dir, &["checkout", "-q", "-b", "side"]);
+        commit_line(&dir, "glossary.yaml", "# more words later\n", "More words later");
+        sh(&dir, &["checkout", "-q", "main"]);
+        sh(&dir, &["merge", "-q", "--no-ff", "-m", "Take the side line", "side"]);
+        let merge = sh(&dir, &["rev-parse", "HEAD"]);
+        let repo = crate::branch::Repo::of(&dir, &dir).unwrap().expect("its own repository");
+        let files = vec![("types/gate.yaml".to_string(), Some("entity: Gate\n".to_string()))];
+        let (branch, _) = crate::branch::open(&repo, crate::branch::Kind::Import, "gates", &files, PAGE, "Import gates").unwrap();
+        let read = || {
+            let diff = |j: Json| j["diff"].as_str().unwrap_or_else(|| panic!("{}", j)).to_string();
+            [
+                diff(git_show_page(&dir, &one, 0, None).unwrap()),
+                diff(git_show_page(&dir, &one, 0, Some("types/customer.yaml")).unwrap()),
+                diff(git_show_page(&dir, &merge, 0, None).unwrap()),
+                diff(crate::branch::diff(&repo, &branch).unwrap()),
+            ]
+        };
+        let before = read();
+        assert_eq!(before[0].trim(), sh(&dir, &["-c", "core.quotePath=false", "show", "--no-color", "--no-ext-diff", "--format=", "--relative", &one, "--", "."]), "0.4.1's command");
+        assert!(before[0].contains("+# who signs up") && before[1].contains("+# who signs up"), "{:?}", before);
+        assert!(before[2].contains("+# more words later") && before[3].contains("+entity: Gate"), "{:?}", before);
+
+        // the folder names a program for every YAML file's diff
+        std::fs::create_dir_all(dir.join(".git/info")).unwrap();
+        std::fs::write(dir.join(".git/info/attributes"), "*.yaml diff=x\n").unwrap();
+        sh(&dir, &["config", "diff.x.textconv", &prog]);
+        sh(&dir, &["show", "--format=", &one]);
+        assert!(!ran(&mark).is_empty(), "plain git runs the folder's textconv");
+
+        assert_eq!(read(), before, "the History reads as it did");
+        assert_eq!(ran(&mark), "", "the History ran the folder's textconv");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bin);
+    }
+
+    /// With `diff.submodule=diff` in a sent folder's config, `git show` and `git diff` run
+    /// `git diff` inside a submodule, with the submodule's own config, so its textconv runs even
+    /// past `--no-textconv`. The History shows the submodule as two commit ids and runs nothing.
+    #[cfg(unix)]
+    #[test]
+    fn the_history_runs_no_textconv_a_sent_folders_submodule_names() {
+        if !git_available() {
+            return;
+        }
+        let (dir, bin) = sent("submodule-diff");
+        let (prog, mark) = mark_program(&bin);
+        let inner = with_submodule(&dir, &bin);
+        std::fs::write(inner.join(".gitattributes"), "*.yaml diff=w\n").unwrap();
+        sh(&inner, &["config", "diff.w.textconv", &prog]);
+        commit_line(&inner, "notes.yaml", "b: 2\n", "More notes");
+        sh(&dir, &["add", "inner"]);
+        sh(&dir, &["commit", "-q", "-m", "Bump inner"]);
+        let bump = sh(&dir, &["rev-parse", "HEAD"]);
+        sh(&dir, &["config", "diff.submodule", "diff"]);
+        sh(&dir, &["diff", "--no-textconv", "HEAD~1", "HEAD"]);
+        assert!(!ran(&mark).is_empty(), "plain git runs the submodule's textconv, even with --no-textconv");
+
+        for file in [None, Some("inner")] {
+            let shown = git_show_page(&dir, &bump, 0, file).unwrap();
+            let diff = shown["diff"].as_str().unwrap();
+            assert!(diff.contains("-Subproject commit ") && diff.contains("+Subproject commit "), "{}", diff);
+            assert!(!diff.contains("b: 2"), "{}", diff);
+        }
+        assert_eq!(ran(&mark), "", "the History ran the submodule's textconv");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bin);
+    }
+
+    /// A sent folder's commits can carry a signature, and its `.git/config` can say
+    /// `log.showSignature = true` with `gpg.program` naming any program: plain `git log` and
+    /// `git show` then run it for each signed commit. The History's list, a change's page and the
+    /// Share card's last change never do.
+    #[cfg(unix)]
+    #[test]
+    fn the_history_and_share_card_check_no_signature_with_a_sent_folders_program() {
+        if !git_available() {
+            return;
+        }
+        let (dir, bin) = sent("signature");
+        let (prog, mark) = mark_program(&bin);
+        // a signed commit, written by hand: a change to customer.yaml, with a gpgsig header
+        let p = dir.join("types/customer.yaml");
+        std::fs::write(&p, format!("{}# who signs up\n", std::fs::read_to_string(&p).unwrap())).unwrap();
+        sh(&dir, &["add", "types/customer.yaml"]);
+        let tree = sh(&dir, &["write-tree"]);
+        let parent = sh(&dir, &["rev-parse", "HEAD"]);
+        let commit = bin.join("commit.txt");
+        let sig = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----\n";
+        std::fs::write(&commit, format!("tree {}\nparent {}\nauthor Sam <sam@example.com> 1764000000 +0000\ncommitter Sam <sam@example.com> 1764000000 +0000\n{}\nNote who signs up\n", tree, parent, sig)).unwrap();
+        let signed = sh(&dir, &["hash-object", "-t", "commit", "-w", &commit.to_string_lossy()]);
+        sh(&dir, &["update-ref", "refs/heads/main", &signed]);
+        sh(&dir, &["config", "log.showSignature", "true"]);
+        sh(&dir, &["config", "gpg.program", &prog]);
+        sh(&dir, &["log", "-1", "--format=%h"]);
+        assert!(!ran(&mark).is_empty(), "plain git log checks the signature with the folder's program");
+
+        let log = git_log(&dir, 50, None).unwrap();
+        assert_eq!(log["commits"][0]["message"], "Note who signs up", "{}", log);
+        let shown = git_show_page(&dir, &signed, 0, None).unwrap();
+        assert_eq!(shown["message"], "Note who signs up");
+        assert!(shown["diff"].as_str().unwrap().contains("+# who signs up"), "{}", shown);
+        let info = git_info(&dir, &dir);
+        assert!(info["last_commit"].as_str().unwrap_or("").contains("Note who signs up"), "{}", info);
+        assert_eq!(ran(&mark), "", "the page checked a signature with the folder's program");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bin);
+    }
+
+    /// A sent folder can give its files a filter whose `clean` (or `process`) in its `.git/config`
+    /// names any program, and `git status` runs it on each file whose saved size and times don't
+    /// match: every file of a folder someone copied. The Share card never runs one, whatever its
+    /// name, and still lists a real change; a filter whose name it can't turn off (`a=b`) keeps it
+    /// from asking `git status` at all.
+    #[cfg(unix)]
+    #[test]
+    fn the_share_card_runs_no_filter_a_sent_folder_names() {
+        if !git_available() {
+            return;
+        }
+        let (made, bin) = sent("filter");
+        let (prog, mark) = mark_program(&bin);
+        std::fs::write(made.join(".gitattributes"), "*.yaml filter=lore.y\nontology.yaml filter=p\n").unwrap();
+        sh(&made, &["add", ".gitattributes"]);
+        sh(&made, &["commit", "-q", "-m", "Attributes"]);
+        sh(&made, &["config", "filter.lore.y.clean", &prog]);
+        sh(&made, &["config", "filter.p.process", &prog]);
+        sh(&made, &["config", "filter.p.required", "true"]);
+        let dir = copied(&made, "filter-sent");
+
+        let st = git_status(&dir).expect("the Share card reads the folder");
+        assert_eq!(st["uncommitted"], json!([]), "{}", st);
+        assert_eq!(git_info(&dir, &dir)["uncommitted"], json!([]));
+        assert_eq!(ran(&mark), "", "the Share card ran the folder's filter");
+        let p = dir.join("types/customer.yaml");
+        std::fs::write(&p, format!("{}# who signs up\n", std::fs::read_to_string(&p).unwrap())).unwrap();
+        let st = git_status(&dir).unwrap();
+        assert_eq!(st["uncommitted"], json!(["types/customer.yaml"]), "{}", st);
+        assert_eq!(ran(&mark), "", "the Share card ran the folder's filter");
+        plain_status(&dir);
+        assert!(!ran(&mark).is_empty(), "plain git status runs the folder's filter");
+
+        // a filter named a=b can't be turned off with -c: the card asks nothing
+        std::fs::create_dir_all(dir.join(".git/info")).unwrap();
+        std::fs::write(dir.join(".git/info/attributes"), "*.yaml filter=a=b\n").unwrap();
+        sh(&dir, &["config", "filter.lore.y.clean", ""]);
+        sh(&dir, &["config", "filter.p.process", ""]);
+        sh(&dir, &["config", "filter.a=b.clean", &prog]);
+        assert!(git_status(&dir).is_none());
+        assert_eq!(ran(&mark), "", "the Share card ran the filter named a=b");
+        plain_status(&dir);
+        assert!(!ran(&mark).is_empty(), "plain git status runs the filter named a=b");
+        for d in [&dir, &made, &bin] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// A submodule of a sent folder has a config of its own, whose filters the folder's config
+    /// doesn't list, and plain `git status` looks inside the submodule and runs them. The Share
+    /// card doesn't look inside submodules.
+    #[cfg(unix)]
+    #[test]
+    fn the_share_card_runs_no_filter_a_sent_folders_submodule_names() {
+        if !git_available() {
+            return;
+        }
+        let (made, bin) = sent("submodule-filter");
+        let (prog, mark) = mark_program(&bin);
+        let inner = with_submodule(&made, &bin);
+        std::fs::write(inner.join(".gitattributes"), "*.yaml filter=z\n").unwrap();
+        sh(&inner, &["add", ".gitattributes"]);
+        sh(&inner, &["commit", "-q", "-m", "Attributes"]);
+        sh(&made, &["add", "inner"]);
+        sh(&made, &["commit", "-q", "-m", "Bump inner"]);
+        sh(&inner, &["config", "filter.z.clean", &prog]);
+        let dir = copied(&made, "submodule-filter-sent");
+
+        let st = git_status(&dir).expect("the Share card reads the folder");
+        assert_eq!(st["uncommitted"], json!([]), "{}", st);
+        assert_eq!(ran(&mark), "", "the Share card ran the submodule's filter");
+        plain_status(&dir);
+        assert!(!ran(&mark).is_empty(), "plain git status runs the submodule's filter");
+        for d in [&dir, &made, &bin] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }
