@@ -269,6 +269,11 @@ pub struct Ontology {
     /// Set by `private::public_view`: per entity, the keys its rows carry that hold a private
     /// field's values (the field and its column), which the SQL door leaves out.
     pub hidden_columns: HashMap<String, Vec<String>>,
+    /// Set by `private::public_view`: how a caller who may not see private definitions reads text,
+    /// every private name in it `(private)`, as the last guard writes the answer. Search, `list`'s
+    /// words and a summary's task match a shown definition's text as that caller reads it (`seen`),
+    /// so a private name its description mentions finds nothing there, as a made-up name does.
+    pub masked: Option<crate::private::Scrub>,
     /// Lookups `from_raw` builds once, so no question walks every link, area or entity.
     idx: Index,
     /// Everyone who owns, reviews or approves something (`people::answering`), worked out the
@@ -738,6 +743,7 @@ impl Ontology {
             declared_params: self.declared_params.clone(),
             applied: self.applied.clone(),
             hidden_columns: self.hidden_columns.clone(),
+            masked: self.masked.clone(),
             idx: Index::default(),
             answering: std::sync::OnceLock::new(),
         };
@@ -1933,6 +1939,22 @@ impl Ontology {
 
     // ---------- search ----------
 
+    /// Text as the caller this space answers reads it: on the public view, every private name in
+    /// it `(private)` (`masked`); anywhere else, as written. What search, `list`'s words and a
+    /// summary's task match.
+    pub fn seen<'s>(&self, text: &'s str) -> std::borrow::Cow<'s, str> {
+        match &self.masked {
+            Some(m) => m.seen(text),
+            None => std::borrow::Cow::Borrowed(text),
+        }
+    }
+
+    /// Texts joined by spaces, each as the caller reads it (`seen`): a private name is read in each
+    /// text, never across two, as the answer writes them.
+    fn seen_joined(&self, parts: &[&str]) -> String {
+        parts.iter().map(|p| self.seen(p)).collect::<Vec<_>>().join(" ")
+    }
+
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
         let mut hits = self.search_all(query, false);
         hits.truncate(limit.max(1));
@@ -1946,8 +1968,9 @@ impl Ontology {
             return vec![];
         }
         let words: Vec<&str> = q.split_whitespace().collect();
+        // each text as the caller reads it: on the public view a private name in it is `(private)`
         let score_text = |text: &str, weight: u32| -> u32 {
-            let t = text.to_lowercase();
+            let t = self.seen(text).to_lowercase();
             if t == q {
                 return weight + 40;
             }
@@ -3798,16 +3821,17 @@ impl Ontology {
             }
         }
         if let Some(q) = &m.q {
+            // each text as the caller reads it (`seen`)
             let text = match kind {
-                Listed::Entity => self.types.get(name).map(|t| format!("{} {}", t.name, t.description)),
-                Listed::Link => self.relationship(name).first().map(|r| format!("{} {} {}", r.qualified(), r.to, r.description)),
-                Listed::Guardrail => self.constraint(name).map(|c| format!("{} {} {} {} {} {}", c.id, c.name, c.applies_to, c.description, c.rule, c.rationale)),
-                Listed::Action => self.action(name).map(|a| format!("{} {}", a.name, a.description)),
-                Listed::Metric => self.metrics.get(name).map(|x| format!("{} {}", x.name, x.description)),
-                Listed::Function => self.functions.get(name).map(|x| format!("{} {}", x.name, x.description)),
-                Listed::Source => self.sources.get(name).map(|s| format!("{} {} {} {}", s.connection, s.kind, s.description, crate::sources::facts_words(s).unwrap_or_default())),
-                Listed::Word => self.word_entry(name).map(|g| format!("{} {} {}", g.term, g.means, g.description)),
-                Listed::Area => Some(format!("{} {}", name, self.area_description(name).unwrap_or(""))),
+                Listed::Entity => self.types.get(name).map(|t| self.seen_joined(&[&t.name, &t.description])),
+                Listed::Link => self.relationship(name).first().map(|r| self.seen_joined(&[&r.qualified(), &r.to, &r.description])),
+                Listed::Guardrail => self.constraint(name).map(|c| self.seen_joined(&[&c.id, &c.name, &c.applies_to, &c.description, &c.rule, &c.rationale])),
+                Listed::Action => self.action(name).map(|a| self.seen_joined(&[&a.name, &a.description])),
+                Listed::Metric => self.metrics.get(name).map(|x| self.seen_joined(&[&x.name, &x.description])),
+                Listed::Function => self.functions.get(name).map(|x| self.seen_joined(&[&x.name, &x.description])),
+                Listed::Source => self.sources.get(name).map(|s| self.seen_joined(&[&s.connection, &s.kind, &s.description, &crate::sources::facts_words(s).unwrap_or_default()])),
+                Listed::Word => self.word_entry(name).map(|g| self.seen_joined(&[&g.term, &g.means, &g.description])),
+                Listed::Area => Some(self.seen_joined(&[name, self.area_description(name).unwrap_or("")])),
             };
             if !text.map(|t| t.to_lowercase().contains(q.as_str())).unwrap_or(false) {
                 return false;
@@ -4029,7 +4053,7 @@ impl Ontology {
                     }
                 }
                 if let Some(q) = &m.q {
-                    let text = self.field_set(&h.name).map(|f| format!("{} {}", f.name, f.description)).unwrap_or_default();
+                    let text = self.field_set(&h.name).map(|f| self.seen_joined(&[&f.name, &f.description])).unwrap_or_default();
                     if !text.to_lowercase().contains(q.as_str()) {
                         return false;
                     }
@@ -4043,7 +4067,7 @@ impl Ontology {
                     }
                 }
                 if let Some(q) = &m.q {
-                    if !h.name.to_lowercase().contains(q.as_str()) {
+                    if !self.seen(&h.name).to_lowercase().contains(q.as_str()) {
                         return false;
                     }
                 }

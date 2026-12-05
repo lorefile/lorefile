@@ -1005,6 +1005,9 @@ pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
         }
         // the columns that hold a shown entity's private fields: the SQL door leaves them out
         o.hidden_columns = ont.types.keys().filter(|n| !hid(Kind::Entity, n)).map(|n| (n.clone(), hidden_columns(ont, set, n))).filter(|(_, c)| !c.is_empty()).collect();
+        // a private name a shown definition's text mentions reads `(private)` to this caller, and
+        // search, list's words and a summary's task match the text so (`Ontology::seen`)
+        o.masked = Some(Scrub::new(ont, set)).filter(|s| !s.is_empty());
         // the files under private/ are not named
         o.files.retain(|f| !under_private(f));
         o.logic_files.retain(|f| !under_private(f));
@@ -1171,6 +1174,17 @@ impl Scrub {
     /// is an everyday word in a person's prose (`generated` takes that out too).
     pub fn text(&self, s: &str) -> String {
         self.apply(s, false)
+    }
+
+    /// `text`, borrowed when no private name is in it: a shown definition's text as a caller who
+    /// may not see private definitions reads it, which search, `list`'s words and a summary's task
+    /// match (`Ontology::seen`).
+    pub fn seen<'s>(&self, s: &'s str) -> std::borrow::Cow<'s, str> {
+        if self.exact.iter().chain(self.any_case.iter()).any(|re| re.is_match(s)) {
+            std::borrow::Cow::Owned(self.apply(s, false))
+        } else {
+            std::borrow::Cow::Borrowed(s)
+        }
     }
 
     /// `text`, and a private field's or link's own name: for the text Lorefile writes itself about
@@ -2726,6 +2740,30 @@ mod tests {
         assert!(!s.visible(Kind::Field, "Note.note_id", false));
         assert!(s.visible(Kind::Entity, "Preference", false), "what the private word means stays shared");
         assert!(under_private("private/types/note.yaml") && !pushed("private/types/note.yaml") && pushed("types/preference.yaml") && !pushed("uses/pack-personal/types/x.yaml"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_public_view_matches_a_description_as_its_caller_reads_it() {
+        // a private name a shown description mentions reads `(private)` on the public view, and
+        // search, list's words and a task match it so: Client finds nothing there, nor does Dragon
+        let d = space(&[
+            ("ontology.yaml", MANIFEST),
+            ("types/engagement.yaml", "entity: Engagement\ndescription: One piece of paid work. Ask the Client first.\nproperties:\n  engagement_id: { type: string, key: true, description: id }\n"),
+            ("private/types/client.yaml", "entity: Client\ndescription: Someone who pays for work.\nproperties:\n  client_id: { type: string, key: true, description: id }\n"),
+        ]);
+        let ont = compile(&d);
+        let public = public_view(&ont, &PrivateSet::of(&ont));
+        assert_eq!(public.seen("Ask the Client first."), "Ask the (private) first.");
+        assert!(matches!(public.seen("Ask the Dragon first."), std::borrow::Cow::Borrowed(_)), "nothing private in it: no copy");
+        assert_eq!(ont.seen("Ask the Client first."), "Ask the Client first.", "the whole space reads it as written");
+        let names = |o: &Ontology, q: &str| o.search(q, 10).into_iter().map(|h| h.name).collect::<Vec<_>>();
+        assert!(names(&public, "Client").is_empty() && names(&public, "Dragon").is_empty());
+        assert_eq!(names(&public, "first"), ["Engagement"]);
+        assert!(names(&ont, "Client").contains(&"Engagement".to_string()));
+        let words = crate::ontology::Filter { q: Some("Client".into()), ..Default::default() };
+        assert!(public.select(crate::ontology::Listed::Entity, &words).unwrap().is_empty());
+        assert!(ont.select(crate::ontology::Listed::Entity, &words).unwrap().contains(&"Engagement".to_string()));
         let _ = std::fs::remove_dir_all(&d);
     }
 
