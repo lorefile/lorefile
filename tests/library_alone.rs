@@ -20,7 +20,10 @@ fn summary_has_no_history_line_and_refuses_what_mcp_refuses() {
     assert!(plain.starts_with("# ") && !plain.contains("History: "), "{}", plain);
     let task = space.summary(&SummaryAsk::new().task("refund an order").max_words(300)).unwrap();
     assert!(task.contains("refund_order") && task.contains("RT-005"), "{}", task);
-    for (ask, word) in [(SummaryAsk::new().max_words(50), "max_words"), (SummaryAsk::new().area("Nowhere"), "Nowhere"), (SummaryAsk::new().task("  "), "task")] {
+    // under 100 words answers, compact (#37)
+    let small = space.summary(&SummaryAsk::new().max_words(50)).unwrap();
+    assert!(small.lines().next().unwrap().ends_with(" of 50 words)"), "{}", small);
+    for (ask, word) in [(SummaryAsk::new().area("Nowhere"), "Nowhere"), (SummaryAsk::new().task("  "), "task")] {
         match space.summary(&ask) {
             Err(Error::Refused { message }) => assert!(message.contains(word), "{}", message),
             other => panic!("{}: {:?}", word, other),
@@ -233,17 +236,20 @@ fn private_definitions_reach_no_answer_unless_asked_for() {
     assert!(line.private && line.name.is_empty() && line.rule.is_empty(), "{:?}", line);
     assert!(shown.results.iter().find(|r| r.id == "EN-009").is_some_and(|r| !r.private && r.name == "rate stays under the cap"));
 
-    // a private action, a private entity: refused in MCP's words; answered when asked
-    let not_shown = |n: &str| format!("{} is private here. Ask with include_private: true on a local connection.", n);
-    match space.check("bill_quietly", &Inputs::new().set("engagement", "E-1")) {
-        Err(Error::Refused { message }) => assert_eq!(message, not_shown("bill_quietly")),
-        other => panic!("{:?}", other.map(|c| c.verdict)),
-    }
+    // a private action, a private entity: answered as ones that aren't there (#36), with MCP's
+    // words and its hint; answered when asked
+    let refused = |r: Result<(), Error>| match r {
+        Err(Error::Refused { message }) => message,
+        Err(other) => panic!("{:?}", other),
+        Ok(()) => panic!("answered"),
+    };
+    let quietly = refused(space.check("bill_quietly", &Inputs::new().set("engagement", "E-1")).map(|_| ()));
+    assert_eq!(quietly, refused(space.check("bill_loudly", &Inputs::new().set("engagement", "E-1")).map(|_| ())).replace("bill_loudly", "bill_quietly"));
+    assert!(quietly.starts_with("unknown action `bill_quietly`. Known actions: ") && quietly.ends_with(MAYBE_PRIVATE) && quietly.matches("bill_quietly").count() == 1, "{}", quietly);
     assert!(owner.check("bill_quietly", &Inputs::new().set("engagement", "E-1")).is_ok());
-    match space.where_is("Patron") {
-        Err(Error::Refused { message }) => assert_eq!(message, not_shown("Patron")),
-        other => panic!("{:?}", other.map(|w| w.entity)),
-    }
+    let patron = refused(space.where_is("Patron").map(|_| ()));
+    assert_eq!(patron, refused(space.where_is("Matron").map(|_| ())).replace("Matron", "Patron"));
+    assert!(patron.ends_with(MAYBE_PRIVATE) && !patron.contains("is private here"), "{}", patron);
     assert_eq!(owner.where_is("Patron").unwrap().entity, "Patron");
 
     // a change that touches a private definition is refused before anything is planned or queued
@@ -271,4 +277,51 @@ fn private_definitions_reach_no_answer_unless_asked_for() {
     let p = space.plan(&engagement).unwrap();
     assert!(p.files.iter().all(|f| f.held_back && f.before.is_empty() && f.after.is_empty()), "{:?}", p.files);
     assert!(owner.plan(&engagement).unwrap().files.iter().all(|f| !f.held_back && f.after.contains("hourly_secret")));
+}
+
+/// What an unknown-name answer ends with, in a space that keeps private definitions (#36).
+const MAYBE_PRIVATE: &str = "If it may be private, ask with include_private: true on a local connection.";
+
+/// Sam's space for the twin test (#36): A has the private entity Client and the private action
+/// bill_client, B has neither; both keep the private word "school run", so both keep private
+/// definitions.
+fn twin(s: &Scratch, name: &str, with_private: bool) -> std::path::PathBuf {
+    let dir = s.0.join(name);
+    let mut files: Vec<(&str, &str)> = vec![
+        ("ontology.yaml", "name: sam\nversion: 0.1.0\nformat: 5\ndescription: A consultant's space.\n"),
+        ("types/engagement.yaml", "entity: Engagement\ndescription: A piece of paid work.\nproperties:\n  engagement_id: { type: string, key: true, description: The engagement. }\ninstances:\n  - { engagement_id: E-1 }\n"),
+        ("actions/log_hours.yaml", "action: log_hours\ndescription: Log hours on an engagement.\ninputs:\n  engagement: Engagement\n"),
+        ("private/glossary.yaml", "terms:\n  - { term: school run, means: Engagement, description: The afternoon pick-up. }\n"),
+    ];
+    if with_private {
+        files.push(("private/types/client.yaml", "entity: Client\ndescription: Who pays.\nproperties:\n  client_id: { type: string, key: true, description: The client. }\ninstances:\n  - { client_id: C-1 }\n"));
+        files.push(("private/actions/bill_client.yaml", "action: bill_client\ndescription: Bill a client.\ninputs:\n  client: Client\n"));
+    }
+    for (rel, text) in files {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn the_library_gives_a_private_name_the_unknown_answer() {
+    let s = Scratch::new("twin");
+    let (a, b) = (Space::load(twin(&s, "a", true)).unwrap(), Space::load(twin(&s, "b", false)).unwrap());
+    let refused = |r: Result<(), Error>| match r {
+        Err(Error::Refused { message }) => message,
+        Err(other) => panic!("{:?}", other),
+        Ok(()) => panic!("answered"),
+    };
+    let inputs = Inputs::new().set("client", "C-1");
+    let (x, y) = (refused(a.check("bill_client", &inputs).map(|_| ())), refused(b.check("bill_client", &inputs).map(|_| ())));
+    assert_eq!(x, y);
+    assert_eq!(x, format!("unknown action `bill_client`. Known actions: log_hours. {}", MAYBE_PRIVATE));
+    let (x, y) = (refused(a.where_is("Client").map(|_| ())), refused(b.where_is("Client").map(|_| ())));
+    assert_eq!(x, y);
+    assert!(x.ends_with(MAYBE_PRIVATE) && !x.contains("is private here"), "{}", x);
+    // asked with include_private(), A answers
+    assert!(a.include_private().check("bill_client", &inputs).is_ok());
+    assert_eq!(a.include_private().where_is("Client").unwrap().entity, "Client");
 }

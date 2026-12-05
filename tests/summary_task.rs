@@ -159,12 +159,19 @@ fn a_task_alone_gets_600_words_and_one_with_no_hit_says_so() {
 }
 
 #[test]
-fn under_100_words_is_refused_in_words_and_an_area_scopes_the_task() {
+fn under_100_words_answers_compact_and_an_area_scopes_the_task() {
     let dir = root().join("examples/ecommerce");
     let mut a = Agent::start(&dir);
+    // under 100 words answers, compact (#37); under 40 is answered as 40
     let (text, error) = a.call("summary", json!({ "task": "refund an order", "max_words": 50 }));
-    assert!(error, "{}", text);
-    assert!(text.contains("at least 100 words"), "{}", text);
+    assert!(!error, "{}", text);
+    assert!(text.lines().next().unwrap().ends_with(" of 50 words)"), "{}", text);
+    let (text, error) = a.call("summary", json!({ "max_words": 39 }));
+    assert!(!error && text.lines().next().unwrap().ends_with(" of 40 words, the least)"), "{}", text);
+    for bad in [json!("forty"), json!(-1)] {
+        let (text, error) = a.call("summary", json!({ "max_words": bad }));
+        assert!(error && text == "max_words is a whole number of words", "{}: {}", bad, text);
+    }
     let (text, error) = a.call("summary", json!({ "area": "Nowhere", "task": "refund" }));
     assert!(error, "{}", text);
 }
@@ -189,7 +196,13 @@ fn the_cli_prints_what_the_tool_answers() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), tool.trim_end(), "{:?}", cli);
     }
+    // under 100 words answers (#37), and the tool says the same
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["summary", "--max-words", "50", "--no-examples", "--dir"]).arg(&dir).output().unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("at least 100 words"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let printed = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(printed.lines().next().unwrap().ends_with(" of 50 words)"), "{}", printed);
+    assert_eq!(printed.trim_end(), a.summary(json!({ "max_words": 50 })).trim_end());
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["summary", "--max-words", "10", "--no-examples", "--dir"]).arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).lines().next().unwrap().ends_with(" of 40 words, the least)"));
 }
