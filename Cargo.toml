@@ -108,6 +108,24 @@ duckdb = ["dep:duckdb"]
 rdf = ["cli", "dep:oxrdf", "dep:oxttl", "dep:oxrdfxml", "dep:oxjsonld"]
 # Sheets from an .xlsx workbook, for the program's `import --from-sheets`. Without it, a folder of CSV files only.
 xlsx = ["cli", "dep:calamine", "dep:zip"]
+# For an app that embeds the library and wants a small binary: with `choose-packs`, only the packs
+# named by a `pack-<name>` feature are compiled in (with none, no pack). Without it every pack is
+# in, and the `pack-<name>` features do nothing. The program (`cli`) always carries every pack.
+# Turn it on only in an application's own Cargo.toml: it applies to every crate in the build.
+choose-packs = []
+pack-agency-client-starter = []
+pack-airbyte = []
+pack-amplitude = []
+pack-crm = []
+pack-fivetran = []
+pack-gcp-billing-export = []
+pack-google-ads = []
+pack-google-sheets = []
+pack-meta-ads = []
+pack-personal = []
+pack-shopify = []
+pack-stripe = []
+pack-vercel = []
 
 # docs.rs builds the library alone: every public item exists with no feature on, and DuckDB is
 # never compiled there.

@@ -67,6 +67,15 @@ impl Agent {
         (text, r["result"]["isError"].as_bool().unwrap_or(false))
     }
 
+    /// Every `content` item's text of a tool's answer, in order (the answer first), and whether it
+    /// was an error.
+    pub fn contents(&mut self, name: &str, args: Json) -> (Vec<String>, bool) {
+        let r = self.rpc("tools/call", json!({ "name": name, "arguments": args }));
+        let items = r["result"]["content"].as_array().unwrap_or_else(|| panic!("no content: {}", r));
+        let texts = items.iter().map(|c| c["text"].as_str().unwrap_or_else(|| panic!("no text: {}", r)).to_string()).collect();
+        (texts, r["result"]["isError"].as_bool().unwrap_or(false))
+    }
+
     /// A tool's text, failing the test when it is an error.
     pub fn tool(&mut self, name: &str, args: Json) -> String {
         let (text, error) = self.call(name, args.clone());

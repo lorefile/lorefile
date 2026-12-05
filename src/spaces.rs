@@ -69,8 +69,12 @@ pub struct Loaded {
     pub dir: PathBuf,
     pub ont: Ontology,
     pub report: Report,
-    /// What the YAML files looked like when this was loaded (count, bytes, newest change).
+    /// What the YAML files looked like when this was loaded (count, bytes, a mix of every file's
+    /// path, size and time), over `watch`.
     pub fp: Fingerprint,
+    /// The folders this state was read from: the space's own first, then each sibling space it
+    /// uses (`compose::base_dirs`). A change to a YAML file in any of them is a change to it.
+    pub watch: Vec<PathBuf>,
     /// The space's DuckDB, opened by the first request that asks a question of the rows (not
     /// when the space loads: a load, or the reload after a save, opens no database nobody uses).
     #[cfg(feature = "duckdb")]
@@ -97,21 +101,24 @@ impl Loaded {
         // after it (readiness WP 10). Wait while one is writing; read again if one wrote meanwhile.
         for attempt in 0..4 {
             crate::edit::wait_for_writes(dir);
-            // the files as they were before reading them: a change made while they are read is seen next time
-            let fp = fingerprint(dir);
+            // the files as they were before reading them: a change made while they are read is seen
+            // next time. The spaces it uses are inside both fingerprints (a base edited mid-load too).
+            let watch = watch_dirs(dir);
+            let fp = fingerprint_all(&watch);
             let (ont, report) = load_ontology(dir)?;
-            if attempt < 3 && (crate::edit::being_written(dir) || fingerprint(dir) != fp) {
+            if attempt < 3 && (crate::edit::being_written(dir) || fingerprint_all(&watch) != fp) {
                 continue;
             }
-            return Ok(Loaded::of(dir, ont, report, fp, with_db));
+            return Ok(Loaded::of(dir, ont, report, fp, watch, with_db));
         }
         unreachable!("the last attempt always returns")
     }
 
-    fn of(dir: &Path, ont: Ontology, report: Report, fp: Fingerprint, with_db: bool) -> Loaded {
+    fn of(dir: &Path, ont: Ontology, report: Report, fp: Fingerprint, watch: Vec<PathBuf>, with_db: bool) -> Loaded {
         Loaded {
             dir: dir.to_path_buf(),
             fp,
+            watch,
             ont,
             report,
             #[cfg(feature = "duckdb")]
@@ -142,7 +149,7 @@ impl Loaded {
                     return None;
                 }
                 let ont = crate::private::public_view(&self.ont, set);
-                Some(Box::new(Loaded::of(&self.dir, ont, Report::default(), self.fp, self.with_db)))
+                Some(Box::new(Loaded::of(&self.dir, ont, Report::default(), self.fp, self.watch.clone(), self.with_db)))
             })
             .as_deref()
     }
@@ -155,7 +162,7 @@ impl Loaded {
     /// A person's draft laid over the space (`crate::branch`): what they see until Publish.
     /// `fp` is the space's with the draft's tip mixed in, so whatever caches by it sees each save.
     pub fn overlay(&self, ont: Ontology, report: Report, fp: Fingerprint) -> Loaded {
-        Loaded::of(&self.dir, ont, report, fp, self.with_db)
+        Loaded::of(&self.dir, ont, report, fp, self.watch.clone(), self.with_db)
     }
 
     pub fn data(&self) -> DataLayer<'_> {
@@ -176,7 +183,10 @@ impl Loaded {
     fn saved(&self, saved: Option<crate::edit::Kept>) -> Result<Loaded> {
         let Some(kept) = saved else { return Loaded::open(&self.dir, self.with_db) };
         let (ont, report) = *kept.0;
-        Ok(Loaded::of(&self.dir, ont, report, fingerprint(&self.dir), self.with_db))
+        // a save may have changed `uses:`: the folders are worked out again
+        let watch = watch_dirs(&self.dir);
+        let fp = fingerprint_all(&watch);
+        Ok(Loaded::of(&self.dir, ont, report, fp, watch, self.with_db))
     }
 
     /// The picker's line for this space: title, description, counts and validity.
@@ -228,10 +238,9 @@ impl Slot {
     /// Read the files again with the writer's lock held (`_one`), unless what is kept already
     /// matches them. A failed read keeps the old state, as a reload always has.
     fn reread(&self, _one: &MutexGuard<'_, ()>) -> Result<(Arc<Loaded>, bool)> {
-        let now = fingerprint(&self.dir);
         let kept = self.kept();
         if let Some(l) = &kept {
-            if l.fp == now {
+            if l.fp == fingerprint_all(&l.watch) {
                 return Ok((l.clone(), false));
             }
         }
@@ -251,7 +260,7 @@ impl Slot {
     pub fn read(&self) -> Result<(Arc<Loaded>, bool)> {
         let kept = self.kept();
         if let Some(l) = &kept {
-            if l.fp == fingerprint(&self.dir) {
+            if l.fp == fingerprint_all(&l.watch) {
                 return Ok((l.clone(), false));
             }
         }
@@ -323,40 +332,77 @@ pub struct Registry {
     with_db: bool,
 }
 
-/// (files, bytes, newest modification) over the YAML files of a folder. Cheap
-/// enough to compute per request: an ontology is a few dozen small files.
+/// (files, bytes, mix) over the YAML files of the folders a space is read from. `mix` adds up
+/// one 128-bit hash per file, of its folder's place in the list, its path inside the folder, its
+/// size and its modified time, so a change to any one file changes it: an edit that keeps the
+/// size, a time set back, two files that trade places, a rename. It reads no file's contents, so
+/// a file rewritten with the same name, the same size and the same modified time (to the file
+/// system's resolution) is not seen. Cheap enough to compute per request: one `stat` per file.
+/// The type is opaque outside this module: compared, and printed as a version.
 pub type Fingerprint = (usize, u64, u128);
 
+/// The folders a space at `dir` is read from: its own, then each sibling space it uses.
+pub fn watch_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![dir.to_path_buf()];
+    out.extend(crate::compose::base_dirs(dir));
+    out
+}
+
+/// `fingerprint_all` of one folder (the tests' shorthand: a space is fingerprinted with the
+/// spaces it uses, `watch_dirs`).
+#[cfg(test)]
 pub fn fingerprint(dir: &Path) -> Fingerprint {
+    fingerprint_all(&[dir.to_path_buf()])
+}
+
+/// 128-bit FNV-1a, over the parts in order.
+fn fnv1a_128(parts: &[&[u8]]) -> u128 {
+    const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
+    const PRIME: u128 = 0x0000000001000000000000000000013b;
+    let mut h = OFFSET;
+    for part in parts {
+        for b in part.iter() {
+            h ^= *b as u128;
+            h = h.wrapping_mul(PRIME);
+        }
+    }
+    h
+}
+
+/// The fingerprint over several folders (`watch_dirs`). Each file adds its own hash to `mix`, so
+/// the result is the same whatever order the walk gives.
+pub fn fingerprint_all(dirs: &[PathBuf]) -> Fingerprint {
     let mut n = 0usize;
     let mut bytes = 0u64;
-    let mut newest = 0u128;
-    for e in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_entry(|e| {
+    let mut mix = 0u128;
+    for (i, dir) in dirs.iter().enumerate() {
+        for e in walkdir::WalkDir::new(dir)
+            .into_iter()
+            .filter_entry(|e| {
+                let name = e.file_name().to_string_lossy();
+                !(name.starts_with('.') || name == "data" || name == "target")
+            })
+            .filter_map(|e| e.ok())
+        {
+            if !e.file_type().is_file() {
+                continue;
+            }
             let name = e.file_name().to_string_lossy();
-            !(name.starts_with('.') || name == "data" || name == "target")
-        })
-        .filter_map(|e| e.ok())
-    {
-        if !e.file_type().is_file() {
-            continue;
-        }
-        let name = e.file_name().to_string_lossy();
-        if !(name.ends_with(".yaml") || name.ends_with(".yml")) {
-            continue;
-        }
-        if let Ok(m) = e.metadata() {
-            n += 1;
-            bytes += m.len();
-            if let Ok(t) = m.modified() {
-                if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
-                    newest = newest.max(d.as_nanos());
-                }
+            if !(name.ends_with(".yaml") || name.ends_with(".yml")) {
+                continue;
+            }
+            if let Ok(m) = e.metadata() {
+                n += 1;
+                let len = m.len();
+                bytes += len;
+                let time = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+                let rel = e.path().strip_prefix(dir).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
+                let h = fnv1a_128(&[&(i as u64).to_le_bytes(), rel.as_bytes(), &[0u8], &len.to_le_bytes(), &time.to_le_bytes()]);
+                mix = mix.wrapping_add(h);
             }
         }
     }
-    (n, bytes, newest)
+    (n, bytes, mix)
 }
 
 fn has_manifest(dir: &Path) -> bool {
@@ -424,6 +470,12 @@ pub fn pack_files(name: &str) -> Vec<(String, String)> {
         .filter(|(g, rel, _)| *g == "pack" && rel.starts_with(&head) && (rel.ends_with(".yaml") || rel.ends_with(".yml")))
         .filter_map(|(_, rel, bytes)| std::str::from_utf8(bytes).ok().map(|t| (rel[head.len()..].to_string(), t.to_string())))
         .collect()
+}
+
+/// A pack this build left out (`choose-packs` without its `pack-<name>` feature): one of the
+/// release's packs, not compiled in. A name that is no pack at all is not left out.
+pub fn pack_left_out(name: &str) -> bool {
+    builtin::ALL_PACKS.contains(&name) && !pack_names().iter().any(|n| n == name)
 }
 
 /// The names of the shipped packs.
@@ -1006,6 +1058,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "cli")] // the examples are the program's
     fn an_empty_folder_holds_shipped_examples_and_grows_by_creating() {
         let root = scratch("multi");
         let mut reg = Registry::discover(&root, true, false).unwrap();
@@ -1050,6 +1103,161 @@ mod tests {
         // a second discovery sees the folders that were created
         let reg2 = Registry::discover(&root, false, false).unwrap();
         assert_eq!(reg2.user_spaces().len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ---------------- what a build carries (#33) ----------------
+
+    fn folders(of: &str) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(of)).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    #[cfg(feature = "cli")]
+    fn the_program_carries_every_example_and_pack() {
+        let mut carried: Vec<String> = builtin_names().into_iter().map(|(n, _)| n).collect();
+        carried.sort();
+        let mut all = folders("examples");
+        all.extend(folders("packs"));
+        all.sort();
+        assert_eq!(carried, all, "the program carries every example and every pack, choose-packs or not");
+        assert_eq!(builtin::ALL_PACKS, folders("packs").as_slice());
+        assert!(!pack_left_out("stripe") && !pack_left_out("nope"));
+    }
+
+    #[test]
+    #[cfg(not(feature = "cli"))]
+    fn the_library_alone_carries_no_example() {
+        let examples: Vec<(String, String)> = builtin_names().into_iter().filter(|(_, g)| g == "example").collect();
+        assert!(examples.is_empty(), "{:?}", examples);
+        assert_eq!(builtin::ALL_PACKS, folders("packs").as_slice(), "every pack is named, carried or not");
+    }
+
+    // ---------------- the fingerprint (#39) ----------------
+
+    /// What 0.4.1 compared: (files, bytes, newest modified time).
+    fn old_fingerprint(dir: &Path) -> (usize, u64, u128) {
+        let mut out = (0usize, 0u64, 0u128);
+        for e in walkdir::WalkDir::new(dir).into_iter().filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !(name.starts_with('.') || name == "data" || name == "target")
+        }) {
+            let e = e.unwrap();
+            let name = e.file_name().to_string_lossy();
+            if e.file_type().is_file() && (name.ends_with(".yaml") || name.ends_with(".yml")) {
+                let m = e.metadata().unwrap();
+                out.0 += 1;
+                out.1 += m.len();
+                out.2 = out.2.max(m.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+            }
+        }
+        out
+    }
+
+    fn set_time(path: &Path, t: std::time::SystemTime) {
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    fn write_at(path: &Path, text: &str, t: std::time::SystemTime) {
+        if let Some(p) = path.parent() {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        std::fs::write(path, text).unwrap();
+        set_time(path, t);
+    }
+
+    fn hours_ago(h: u64) -> std::time::SystemTime {
+        std::time::SystemTime::now() - std::time::Duration::from_secs(h * 3600)
+    }
+
+    #[test]
+    fn a_same_size_edit_with_an_older_time_changes_the_fingerprint() {
+        let d = scratch("fp-same-size");
+        write_at(&d.join("glossary.yaml"), "glossary:\n  - { term: drop, means: Product, description: A drop is a product launch. }\n", hours_ago(30));
+        write_at(&d.join("ontology.yaml"), "name: shop\nformat: 5\n", hours_ago(1));
+        let (old, before) = (old_fingerprint(&d), fingerprint(&d));
+        // the sync tool writes the same number of bytes, with yesterday's time
+        write_at(&d.join("glossary.yaml"), "glossary:\n  - { term: drop, means: Product, description: A drop is a timed discount. }\n", hours_ago(24));
+        assert_eq!(old_fingerprint(&d), old, "0.4.1's three numbers are all the same: it never saw this edit");
+        assert_ne!(fingerprint(&d), before, "the fingerprint sees it");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_rename_changes_the_fingerprint() {
+        let d = scratch("fp-rename");
+        let t = hours_ago(5);
+        write_at(&d.join("ontology.yaml"), "name: shop\nformat: 5\n", t);
+        write_at(&d.join("types/a.yaml"), "entity: A\n", t);
+        let before = fingerprint(&d);
+        std::fs::rename(d.join("types/a.yaml"), d.join("types/b.yaml")).unwrap();
+        set_time(&d.join("types/b.yaml"), t);
+        assert_eq!(old_fingerprint(&d).0, 2);
+        assert_ne!(fingerprint(&d), before);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn two_files_that_swap_sizes_and_times_change_the_fingerprint() {
+        let d = scratch("fp-swap");
+        let (ta, tb) = (hours_ago(10), hours_ago(20));
+        write_at(&d.join("a.yaml"), "name: a\n", ta);
+        write_at(&d.join("b.yaml"), "name: bbbbbb\n", tb);
+        let (old, before) = (old_fingerprint(&d), fingerprint(&d));
+        write_at(&d.join("a.yaml"), "name: bbbbbb\n", tb);
+        write_at(&d.join("b.yaml"), "name: a\n", ta);
+        assert_eq!(old_fingerprint(&d), old, "count, total and newest are the same");
+        assert_ne!(fingerprint(&d), before);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_untouched_folder_keeps_its_fingerprint() {
+        let d = scratch("fp-untouched");
+        write_at(&d.join("ontology.yaml"), "name: shop\nformat: 5\n", hours_ago(3));
+        write_at(&d.join("types/order.yaml"), "entity: Order\n", hours_ago(2));
+        assert_eq!(fingerprint(&d), fingerprint(&d));
+        assert_eq!(fingerprint(&d), fingerprint_all(&[d.clone()]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rows_notes_and_lorefile_state_do_not_count() {
+        let d = scratch("fp-ignored");
+        write_at(&d.join("ontology.yaml"), "name: shop\nformat: 5\n", hours_ago(3));
+        let before = fingerprint(&d);
+        write_at(&d.join("data/orders.yaml"), "rows: 1\n", hours_ago(1));
+        write_at(&d.join("data/orders.csv"), "id\n1\n", hours_ago(1));
+        write_at(&d.join(".lorefile/proposals/p-1.yaml"), "x: 1\n", hours_ago(1));
+        write_at(&d.join("NOTES.md"), "# notes\n", hours_ago(1));
+        write_at(&d.join("target/x.yaml"), "x: 1\n", hours_ago(1));
+        assert_eq!(fingerprint(&d), before, "rows, notes and Lorefile's own state are no change to the definitions");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_used_space_is_watched() {
+        let root = scratch("fp-used");
+        let thing = |text: &str| format!("entity: Thing\ndescription: {}\nproperties:\n  thing_id: {{ type: string, key: true, description: The id. }}\n", text);
+        write_at(&root.join("core/ontology.yaml"), "name: core\nformat: 5\n", hours_ago(9));
+        write_at(&root.join("core/types/thing.yaml"), &thing("A thing in the core."), hours_ago(9));
+        write_at(&root.join("base/ontology.yaml"), "name: base\nformat: 5\nuses:\n  - space: core\n", hours_ago(8));
+        write_at(&root.join("shop/ontology.yaml"), "name: shop\nformat: 5\nuses:\n  - space: base\n  - space: ../elsewhere\n  - space: /etc\n", hours_ago(7));
+        let shop = root.join("shop");
+        let l = Loaded::open(&shop, false).unwrap();
+        assert_eq!(l.watch, vec![shop.clone(), root.join("base"), root.join("core")], "its own folder, then each space it uses; `..` and an absolute path add none");
+        assert_eq!(l.ont.types["Thing"].description, "A thing in the core.");
+        let slot = Slot::new(&shop, false);
+        let (first, read) = slot.read().unwrap();
+        assert!(read && first.ont.types["Thing"].description == "A thing in the core.");
+        assert!(!slot.read().unwrap().1, "nothing changed: nothing is read");
+        // an edit two spaces down, same size, an older time
+        write_at(&root.join("core/types/thing.yaml"), &thing("A THING in the core."), hours_ago(20));
+        let (now, read) = slot.read().unwrap();
+        assert!(read, "a change in a used space is a change to the space");
+        assert_eq!(now.ont.types["Thing"].description, "A THING in the core.");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

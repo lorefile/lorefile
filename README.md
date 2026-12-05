@@ -209,6 +209,8 @@ Pick `ecommerce` in the picker. It is read-only, which the banner says, and a nu
 
 ### 4. Connect your AI tool
 
+Edit the files with anything (an editor, `git pull`, a sync tool): the next request reads them. Over stdio, the first answer after an outside change also says so, in a second note, so the agent knows to read the summary again.
+
 Claude Code, on the same machine (stdio; the agent starts its own Lorefile, no token needed):
 
 ```bash
@@ -1961,6 +1963,15 @@ lorefile = { version = "0.4", default-features = false }
 
 `default-features = false` leaves the program out (the command line, the servers, the sign-in) and skips compiling DuckDB; add `features = ["duckdb"]` to read parquet and duckdb rows in a check. Without it, a check that needs those rows answers `Unknown` where the program, built with DuckDB, answers: the library gives the program's verdict when both are built with the same features.
 
+The library carries every shipped pack, so `uses: [{ pack: stripe }]` loads, and none of the built-in examples (they are the program's). An app that uses one or two packs can leave the rest out, about 0.5 MB, with `choose-packs` and one `pack-<name>` feature per pack it keeps:
+
+```toml
+[dependencies]
+lorefile = { version = "0.4", default-features = false, features = ["choose-packs", "pack-personal"] }
+```
+
+Turn it on only in your application's own `Cargo.toml`: Cargo turns a feature on for every crate in the build, so a library that turned it on would shorten every other user's list. A space that uses a pack the build left out is refused at `Space::load`, never read without it: "`uses: {pack: stripe}`: this build of Lorefile left the pack `stripe` out (it was built with the `choose-packs` feature). Add the Cargo feature `pack-stripe`, or build without `choose-packs`. Packs in this build: personal." The program always carries every pack.
+
 **On Rust 1.87 or 1.88**, also say which Rust your app builds with, so Cargo picks dependencies that compile on it (an app has no `Cargo.lock` of Lorefile's, and the newest `uuid` needs Rust 1.89):
 
 ```toml
@@ -2007,10 +2018,50 @@ CUS-0103: Fail: refund_order is blocked by RT-005.
 | `check(action, &Inputs)` | `lorefile check`, MCP `validate` | the verdict, the guardrails, who approves; rows read where the program reads them, never from a remote system |
 | `where_is(entity)` | `lorefile where`, MCP `where_is` | where an entity's rows live |
 | `plan(&Change)` | | what a change would write, compiled and checked; writes nothing |
-| `propose(&Change, &Note)` | MCP `propose_patch` | queues the change under `.lorefile/proposals/` for a person to accept on the page; the proposal reads `agent via library (name)` |
+| `propose(&Change, &Note)` | MCP `propose_patch` | queues the change under `.lorefile/proposals/` for a person to accept on the page or in your app; the proposal reads `agent via library (name)` |
 | `include_private()` | `include_private: true` | the same space, answering with private definitions shown |
+| `is_stale()` | | whether a YAML file of the space, or of a space it uses, changed on disk since it was loaded (names, sizes and times only) |
+| `refresh()` | | the space as its files are now: the same space when nothing changed, else read again; the old one keeps its answers |
+| `learn_run(&Run)` | MCP `learn_run` | experimental; asks first, then queues one proposal with each claim beside its step |
+| `proposals()` | the page's Agents › To review | experimental; what waits for a person, each with what an accept would write today |
+| `accept(&Waiting, &Decider)` | the page's Accept | experimental; accepts it for a named person, through the page's own code |
+| `dismiss(&Waiting, &Decider)` | the page's Set aside | experimental; sets it aside, with the person's reason |
 
-**What it never does.** It never accepts a proposal (a person does, on the page, signed in), never writes a space's YAML files, never runs an action and never reads a credential; built with `default-features = false` the sign-in and token code isn't even compiled in. It reads rows inside the space's folder only. The one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. **Private definitions** stay out of every answer, exactly as MCP leaves them out for a caller who doesn't ask, unless the app calls `include_private()`; a check still runs every guardrail, and `plan` holds back the text of a file that holds or names one. That is what is shown by default, not a lock: the app can always ask, or read the folder. A value `validate` flags as a possible secret (W130) is never in an answer, asked either way: `plan` shows it as `(not shown)`, an address with `***` for its password, and holds back a file whose flagged setting is a list or a map. What is promised is rule 11 of [STABILITY.md](STABILITY.md), and [`stability/api.txt`](stability/api.txt) lists every public item. The design and its decisions are in [specs/2026-12-03-library-crate.md](specs/2026-12-03-library-crate.md).
+An app that runs its own agent saves what a run taught with `learn_run`, as an agent does over MCP (experimental, like the tool): the first call gives the questions to ask the person, the second, with their answers, queues one proposal.
+
+```rust
+let run = Run::new("weekly post, 4 Dec", "2026-12-04")
+    .step(2, "click new post", "composer opened under the drafts tab")
+    .claim(json!({ "op": "add_site_note", "connection": "social", "note": "New posts start in Drafts.", "evidence_step": 2 }));
+let asked = space.learn_run(&run)?;                        // asked.questions: ask the person
+let learned = space.learn_run(&run.answers("Sam", []))?;   // learned.queued: waiting on the page
+```
+
+An app with its own review screen lists what waits, shows it to the person, and accepts or sets it aside in their name (experimental):
+
+```rust
+for waiting in space.proposals()? {
+    show(&waiting.summary, &waiting.files);                 // before and after, held back as `plan` holds it back
+    if person_says_yes() {
+        let done = space.accept(&waiting, &Decider::person("Sam").app("assistant"))?;
+        println!("{} ({})", done.summary, done.commit.unwrap_or_default());
+    } else {
+        space.dismiss(&waiting, &Decider::person("Sam").reason("not how we say it"))?;
+    }
+}
+```
+
+**Who is deciding.** `accept` records the name your app gives it (`Sam via library (assistant)`, in the proposal's record, in `trust.yaml` and as the commit's committer) and can't see who pressed the button: putting a person in front of it is your app's job. A name that reads as an agent's or a stand-in (`Claude`, `admin`, `the user`) is refused, which stops the obvious mistakes, not a lie. An accept is the page's Accept, the same code: compiled again on today's files, refused if the space would have an error or changed since you listed it (list again and show the person the new text), written, and committed as one commit when the space's folder is its own git repository. To roll one back, `git revert` its `Accepted::commit`, or press Take it back on the page. **In a folder with no history of its own** (not a git repository, or a space inside your app's own repository) an accept writes the YAML and makes no commit: `Accepted::commit` is `None`, there is nothing to revert, and the page's Take it back restores the files only while nothing has changed them since; after that it can only be undone by hand. **An accept that commits runs git in the space's folder, so the folder's git hooks and config run inside your app: accept only in folders you trust.** A proposal that touches a private definition is listed without its text unless you ask with `include_private()`, and only a listing made that way can be accepted.
+
+A `Space` is a snapshot. An app that keeps one for a long time checks it before it answers:
+
+```rust
+if space.is_stale() {
+    space = space.refresh()?;
+}
+```
+
+**What it never does.** It never runs an action and never reads a credential; built with `default-features = false` the sign-in and token code isn't even compiled in. It writes a space's YAML files one way only: `accept`, for a named person, through the page's own Accept (since 0.4.2; until then it never accepted). No call writes a YAML file directly. It reads rows inside the space's folder only. Besides an accept's own save, which runs the `git` commands the page's save runs (and with them the folder's git hooks), the one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. **Private definitions** stay out of every answer, exactly as MCP leaves them out for a caller who doesn't ask, unless the app calls `include_private()`; a check still runs every guardrail, and `plan` holds back the text of a file that holds or names one. That is what is shown by default, not a lock: the app can always ask, or read the folder. A value `validate` flags as a possible secret (W130) is never in an answer, asked either way: `plan` shows it as `(not shown)`, an address with `***` for its password, and holds back a file whose flagged setting is a list or a map. What is promised is rule 11 of [STABILITY.md](STABILITY.md), and [`stability/api.txt`](stability/api.txt) lists every public item. The design and its decisions are in [specs/2026-12-03-library-crate.md](specs/2026-12-03-library-crate.md).
 
 ## Tests
 
@@ -2129,7 +2180,7 @@ CUS-0103: Fail: refund_order is blocked by RT-005.
 
 ## Packs
 
-An ontology pack is a ready-made folder for one data source an agent already has an MCP server for. The data MCP returns rows; the pack says what they mean, which rules apply, and what the rows cannot tell you. Load both in the same agent. Each pack has a `README.md` with the Claude Desktop config and three worked questions, a source naming the MCP server, or the warehouse it reads, and validates with zero errors and zero warnings.
+An ontology pack is a ready-made folder for one data source an agent already has an MCP server for. The data MCP returns rows; the pack says what they mean, which rules apply, and what the rows cannot tell you. Load both in the same agent. Every pack is compiled into the program and the library; an app that embeds the library can keep only the ones it uses ([Use it from Rust](#use-it-from-rust), `choose-packs`). Each pack has a `README.md` with the Claude Desktop config and three worked questions, a source naming the MCP server, or the warehouse it reads, and validates with zero errors and zero warnings.
 
 | Pack | Entities | Rules | Actions | What it fixes |
 |---|---|---|---|---|

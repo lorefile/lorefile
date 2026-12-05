@@ -46,9 +46,15 @@
 //!
 //! # What the library never does
 //!
-//! It never accepts a proposal (a person does, on the page), never writes a space's YAML files
-//! ([`Space::propose`] writes one proposal under `.lorefile/`), never runs an action and never
-//! reads a credential. It reads rows inside the space's folder only, and starts no process but
+//! It never runs an action and never reads a credential. It writes a space's YAML files in one
+//! way only: [`Space::accept`] accepts a proposal for a named person, and that accept is the
+//! page's Accept, the same code (compiled again on today's files, refused if the space would have
+//! an error or changed since the proposal was listed, written, committed when the space has its
+//! own history, recorded with who accepted). No call writes a YAML file directly, and none accepts
+//! without a person's name; [`Space::propose`] and [`Space::learn_run`] write one proposal under
+//! `.lorefile/`. It reads rows inside the space's folder only, and besides an accept's own save
+//! (which runs the `git` commands the page's save runs, and so the folder's git hooks: accept only
+//! in folders you trust) starts no process but
 //! two read-only `git` commands, as `lorefile validate` does: when a private definition sits in a
 //! file Share pushes, loading, planning and proposing ask git for the space's repository and its
 //! remote (`git rev-parse --show-toplevel`, `git remote get-url origin`) to say W161. For the same
@@ -75,6 +81,11 @@
 //! | `cli` | yes | the program: command line, MCP server, web page, sign-in. Leave it off for the library alone |
 //! | `duckdb` | yes | a check reads parquet and duckdb rows in the space (DuckDB compiles from source, minutes) |
 //! | `rdf`, `xlsx` | yes | commands of the program (export, import); they turn `cli` on and add nothing to the library |
+//! | `choose-packs` | no | compile in only the packs named by a `pack-<name>` feature; for an application's own `Cargo.toml` |
+//! | `pack-<name>` | no | with `choose-packs`, keeps that pack in (`pack-personal`, `pack-stripe`, …) |
+//!
+//! The built-in examples are in the program only. A space that uses a pack a `choose-packs` build
+//! left out is refused by [`Space::load`] in one sentence, never read without it.
 //!
 //! What may change, and what may not, is in
 //! [STABILITY.md](https://github.com/lorefile/lorefile/blob/main/STABILITY.md) (rule 11);
@@ -92,6 +103,7 @@ mod branch;
 mod bundle;
 mod compose;
 mod data;
+mod decide;
 mod decisions;
 #[cfg(feature = "duckdb")]
 mod duck;
