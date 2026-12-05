@@ -619,8 +619,11 @@ fn record(dir: &std::path::Path, id: &str) -> Json {
     serde_json::from_str(&fs::read_to_string(dir.join(".lorefile/proposals").join(format!("{}.json", id))).unwrap()).unwrap()
 }
 
+/// Every file of a space but `.lorefile/` and `.git/`, with its bytes; and each proposal's (id, status).
+type FilesAndDecisions = (std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>, Vec<(String, String)>);
+
 /// The space's YAML files and each proposal's status: what a refused decision must leave as it was.
-fn decisions_and_yaml(dir: &std::path::Path) -> (std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>, Vec<(String, String)>) {
+fn decisions_and_yaml(dir: &std::path::Path) -> FilesAndDecisions {
     let mut yaml = snapshot(dir);
     yaml.retain(|p, _| !p.starts_with(".lorefile") && !p.starts_with(".git"));
     let mut status: Vec<(String, String)> = fs::read_dir(dir.join(".lorefile/proposals")).map(|d| d.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).map(|e| { let j: Json = serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap(); (text(&j, "id"), text(&j, "status")) }).collect()).unwrap_or_default();
