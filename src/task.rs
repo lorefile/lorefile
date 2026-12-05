@@ -460,8 +460,11 @@ struct Frame {
     totals: Tally,
     /// Counted and never named (M7): private and retired definitions.
     counted: Vec<String>,
-    /// The compact footer (#37): one total under `Left out:`, one call under `More:`.
+    /// The compact footer (#37): one total under `Left out:`, the actions counted apart, and one
+    /// call under `More:`.
     compact: bool,
+    /// A compact task answer's top action: when no action fits, the footer says this one didn't.
+    top_action: Option<String>,
 }
 
 impl Frame {
@@ -469,11 +472,14 @@ impl Frame {
         let head_w = word_count(&format!("{}0{}", pre, post));
         let head_b = pre.len() + max.to_string().len() + post.len();
         let fields = sc.types.iter().any(|t| !t.properties.is_empty());
-        Frame { pre, post, head_w, head_b, more, fields, totals: sc.totals(), counted: sc.counted.clone(), compact: sc.compact }
+        Frame { pre, post, head_w, head_b, more, fields, totals: sc.totals(), counted: sc.counted.clone(), compact: sc.compact, top_action: None }
     }
 
     /// `Left out: …` and `More: …`, for what is shown so far. Compact: `Left out: N more.`, the
-    /// nine kinds' total left out (no fields, no private or retired counts), and the first call.
+    /// nine kinds' total left out (no fields, no private or retired counts), with the actions
+    /// said apart (`Left out: 2 actions, 61 more.`) so a short list of actions never reads as all
+    /// of them; `Actions: refund_order does not fit here.` first when a task's top action is left
+    /// out; and the first call.
     fn footer(&self, shown: &Tally) -> String {
         let t = &self.totals;
         if self.compact {
@@ -491,7 +497,17 @@ impl Frame {
             .iter()
             .map(|(all, seen)| all.saturating_sub(*seen))
             .sum();
-            return format!("Left out: {} more.\nMore: {}\n", n, self.more.first().map(String::as_str).unwrap_or(""));
+            let actions = t.actions.saturating_sub(shown.actions);
+            let left = match (actions, n - actions) {
+                (0, rest) => format!("{} more", rest),
+                (a, 0) => plural(a, "action"),
+                (a, rest) => format!("{}, {} more", plural(a, "action"), rest),
+            };
+            let top = match &self.top_action {
+                Some(a) if shown.actions == 0 => format!("Actions: {} does not fit here.\n", a),
+                _ => String::new(),
+            };
+            return format!("{}Left out: {}.\nMore: {}\n", top, left, self.more.first().map(String::as_str).unwrap_or(""));
         }
         let mut parts: Vec<String> = Vec::new();
         for (all, seen, word) in [
@@ -1076,7 +1092,11 @@ fn task_summary(sc: &Scope, task: &str, max: usize, ceiling: usize) -> String {
     let unnamed_list = if sc.compact { cap(&unnamed_list, UNNAMED_SHOWN_COMPACT, 40) } else { cap(&unnamed_list, TASK_SHOWN, 120) };
     let unnamed = if ranked.unnamed.is_empty() { String::new() } else { format!("Nothing here is named for: {}\n", unnamed_list) };
     let post = format!("{}\n{}\n", of_words(sc, max), unnamed);
-    let frame = fit_frame(Frame::new(sc, pre, post, max, more), max);
+    let mut frame = Frame::new(sc, pre, post, max, more);
+    if sc.compact {
+        frame.top_action = top_action.cloned();
+    }
+    let frame = fit_frame(frame, max);
     let secs = vec![
         Sec::new("Actions", false),
         Sec::new("Entities", false),
@@ -1397,8 +1417,13 @@ fn short_summary(sc: &Scope, lead: Option<(&str, &str)>, max: usize, ceiling: us
 /// A header and footer longer than the budget (only a space with a very long name, or areas with
 /// very long names, could do it) give up their calls for more, all but the first.
 fn fit_frame(mut frame: Frame, max: usize) -> Frame {
-    while frame.more.len() > 1 && frame.head_w + word_count(&frame.footer(&Tally::default())) > max {
+    let over = |f: &Frame| f.head_w + word_count(&f.footer(&Tally::default())) > max;
+    while frame.more.len() > 1 && over(&frame) {
         frame.more.pop();
+    }
+    // compact, the line about a top action that didn't fit goes before the frame passes the budget
+    if frame.top_action.is_some() && over(&frame) {
+        frame.top_action = None;
     }
     frame
 }
@@ -1808,9 +1833,21 @@ mod tests {
         assert_eq!(answer(&ont, None, Some("refund an order"), Some(100)), was);
         // one word less: the compact footer
         let text = answer(&ont, None, Some("refund an order"), Some(99));
-        let left = text.lines().rev().nth(1).unwrap();
-        let n = left.strip_prefix("Left out: ").and_then(|r| r.strip_suffix(" more.")).unwrap_or_else(|| panic!("{}", text));
-        assert!(n.parse::<usize>().is_ok(), "{}", text);
+        assert!(compact_left(text.lines().rev().nth(1).unwrap()).is_some(), "{}", text);
+    }
+
+    /// A compact `Left out:` line read back: (actions, the rest), from `Left out: 2 actions, 61
+    /// more.`, `Left out: 1 action.` or `Left out: 63 more.`.
+    fn compact_left(line: &str) -> Option<(usize, usize)> {
+        let rest = line.strip_prefix("Left out: ")?.strip_suffix('.')?;
+        let num = |s: &str| s.split_whitespace().next()?.parse::<usize>().ok();
+        let is_actions = |s: &str| s.ends_with(" action") || s.ends_with(" actions");
+        match rest.split_once(", ") {
+            Some((a, more)) if is_actions(a) && more.ends_with(" more") => Some((num(a)?, num(more)?)),
+            None if is_actions(rest) => Some((num(rest)?, 0)),
+            None if rest.ends_with(" more") => Some((0, num(rest)?)),
+            _ => None,
+        }
     }
 
     #[test]
@@ -1861,18 +1898,47 @@ mod tests {
         let ont = folder("examples/ecommerce");
         let text = answer(&ont, None, Some("refund an order"), Some(60));
         let tail: Vec<&str> = text.trim_end().lines().rev().take(2).collect();
-        assert!(tail[1].starts_with("Left out: ") && tail[1].ends_with(" more."), "{}", text);
+        assert!(compact_left(tail[1]).is_some(), "{}", text);
         assert_eq!(tail[0], "More: constraints_for(\"refund_order\")", "{}", text);
-        // the total is what the full line's nine counts add up to, for the same shown items
+        // the total is what the full line's nine counts add up to, for the same shown items, with
+        // the actions said apart (the review of 0.4.2, ont S3)
         let mut sc = Scope::new(&ont, None);
         let full = Frame::new(&sc, String::new(), String::new(), 60, vec!["a()".into(), "b()".into()]);
         sc.compact = true;
         let compact = Frame::new(&sc, String::new(), String::new(), 60, vec!["a()".into(), "b()".into()]);
-        for shown in [Tally::default(), Tally { entities: 2, actions: 1, blocking: 3, words: 1, ..Default::default() }] {
+        for shown in [Tally::default(), Tally { entities: 2, actions: 1, blocking: 3, words: 1, ..Default::default() }, Tally { actions: 5, ..Default::default() }] {
             let words = full.footer(&shown);
-            let sum: usize = words.lines().next().unwrap().trim_start_matches("Left out: ").split(", ").filter_map(|p| p.split_whitespace().next().and_then(|n| n.parse::<usize>().ok())).sum();
-            assert_eq!(compact.footer(&shown), format!("Left out: {} more.\nMore: a()\n", sum), "{}", words);
+            let parts: Vec<&str> = words.lines().next().unwrap().trim_start_matches("Left out: ").trim_end_matches('.').split(", ").collect();
+            let num = |p: &str| p.split_whitespace().next().and_then(|n| n.parse::<usize>().ok());
+            let sum: usize = parts.iter().filter_map(|p| num(p)).sum();
+            let actions: usize = parts.iter().filter(|p| p.ends_with(" action") || p.ends_with(" actions")).filter_map(|p| num(p)).sum();
+            let left = match (actions, sum - actions) {
+                (0, rest) => format!("{} more", rest),
+                (1, 0) => "1 action".to_string(),
+                (a, 0) => format!("{} actions", a),
+                (1, rest) => format!("1 action, {} more", rest),
+                (a, rest) => format!("{} actions, {} more", a, rest),
+            };
+            assert_eq!(compact.footer(&shown), format!("Left out: {}.\nMore: a()\n", left), "{}", words);
         }
+    }
+
+    #[test]
+    fn a_compact_answer_says_how_many_actions_it_left_out() {
+        let ont = folder("examples/ecommerce");
+        let all = ont.actions.len();
+        for (task, max) in [(None, 40), (None, 60), (Some("refund an order"), 60), (Some("refund an order"), 99)] {
+            let text = answer(&ont, None, task, Some(max));
+            assert_fits(&text, max, CEIL, &format!("{:?} at {}", task, max));
+            // an action line starts two spaces in with the action's name
+            let shown = ont.actions.keys().filter(|a| text.lines().any(|l| l.strip_prefix("  ").is_some_and(|l| l.starts_with(&format!("{}(", a)) || l.starts_with(&format!("{} (", a))))).count();
+            let foot = text.lines().rev().nth(1).unwrap();
+            let (left, _) = compact_left(foot).unwrap_or_else(|| panic!("{}", text));
+            assert_eq!(left, all - shown, "{:?} at {}: {} of {} actions shown:\n{}", task, max, shown, all, text);
+        }
+        // the review's case: 40 words, no task, three of the five actions shown
+        let text = answer(&ont, None, None, Some(40));
+        assert!(text.contains("\nLeft out: 2 actions, ") || !text.contains("Actions (approval)"), "{}", text);
     }
 
     #[test]
@@ -1912,7 +1978,8 @@ mod tests {
         let text = answer(&ont, None, Some("refund an order"), Some(40));
         assert_fits(&text, 40, CEIL, "40 words");
         assert!(!text.contains("refund_order(") && !text.contains("refund_note("), "no action stands in for the top one:\n{}", text);
-        assert!(text.ends_with("More: constraints_for(\"refund_order\")\n"), "{}", text);
+        // and the answer says the top one didn't fit, so no action list reads as none at all
+        assert!(text.ends_with("\nActions: refund_order does not fit here.\nLeft out: 2 actions, 1 more.\nMore: constraints_for(\"refund_order\")\n"), "{}", text);
         // from 100 words up, as before: the top action is there
         let text = answer(&ont, None, Some("refund an order"), Some(100));
         assert!(text.contains("\n  refund_order(order: Order)\n"), "{}", text);
