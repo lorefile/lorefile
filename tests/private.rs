@@ -1494,3 +1494,23 @@ fn a_change_to_a_private_definition_is_still_refused_by_name() {
         other => panic!("{:?}", other.map(|p| p.summary)),
     }
 }
+
+// ---------------- a summary under 100 words (#37) ----------------
+
+#[test]
+fn a_compact_summary_names_no_private_definition() {
+    let dir = root().join("tests/fixtures/private");
+    let calls: Vec<(&str, Json)> = vec![
+        ("summary", json!({ "max_words": 60 })),
+        ("summary", json!({ "max_words": 40 })),
+        ("summary", json!({ "task": "log hours for a payer and quote a secret rate", "max_words": 60 })),
+        ("summary", json!({ "task": "bill quietly", "max_words": 10 })),
+    ];
+    for ((_, args), r) in calls.iter().zip(tools(&dir, false, &calls)) {
+        let t = answer(&r);
+        assert_eq!(r["result"]["isError"], Json::Null, "{}: {}", args, t);
+        let said = without_own_words(&t, args);
+        assert!(leaks(&said).is_empty(), "{} shows {:?}:\n{}", args, leaks(&said), t);
+        assert!(!t.contains("private"), "under 100 words nothing private is counted either: {}", t);
+    }
+}

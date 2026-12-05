@@ -75,7 +75,7 @@ enum Cmd {
         /// What bears on this task only, in at most 600 words unless --max-words says: `--task "refund an order"`.
         #[arg(long)]
         task: Option<String>,
-        /// At most this many words (100 or more), cut by importance; the answer's header says how many it used.
+        /// At most this many words, cut by importance; the answer's header says how many it used. Under 100 the answer is compact; under 40 is answered as 40.
         #[arg(long = "max-words")]
         max_words: Option<usize>,
     },

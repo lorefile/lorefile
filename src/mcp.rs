@@ -314,7 +314,7 @@ fn tool_list() -> Json {
             "inputSchema": { "type": "object", "properties": {
                 "area": { "type": "string", "description": "One area (or a top area and its sub-areas) in full, instead of the whole space" },
                 "task": { "type": "string", "description": "What you are about to do, in a few words ('refund an order'): only what bears on it, matched word by word against names, also-called words, tags and descriptions, one hop out (an action's checks and approver, an entity's actions and rules), in at most 600 words unless `max_words` says. An action is never shown without its blocking guardrails, or their count and the call that lists them. A task that matches nothing says so and gives the short summary" },
-                "max_words": { "type": "integer", "minimum": 100, "description": "At most this many words (100 or more), header and footer included; what does not fit is counted under `Left out:` with the calls for more. Alone, a short summary of the whole space cut by importance: the counts, each action with its approver and how many blocking guardrails it has, the blocking guardrails, and the areas" }
+                "max_words": { "type": "integer", "description": "At most this many words, header and footer included; what does not fit is counted under `Left out:` with the calls for more. Under 100 the answer is compact: `Left out:` is one total and `More:` is one call. Under 40 is answered as 40, and the header says so. Alone, a short summary of the whole space cut by importance: the counts, each action with its approver and how many blocking guardrails it has, the blocking guardrails, and the areas" }
             } }
         },
         {
@@ -1863,7 +1863,7 @@ impl<'a> Server<'a> {
                     None => None,
                     Some(_) => match Self::arg_usize(args, "max_words") {
                         Some(n) => Some(n),
-                        None => return Self::text("max_words is a whole number of words, 100 or more", true),
+                        None => return Self::text("max_words is a whole number of words", true),
                     },
                 };
                 if let Some(answer) = crate::task::summary(ont, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words, left_out: &self.left_out }, CEILING) {

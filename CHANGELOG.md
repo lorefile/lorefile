@@ -4,11 +4,13 @@
 
 - **W161 now looks at `private/` itself** (#34). In a space whose history has a remote, `validate` asks git which files under `private/` it tracks or does not ignore, and warns once, with the fix. Before, files under `private/` were assumed to stay home, which was only true in a history Lorefile started. One more read-only git command runs for this: `git ls-files --cached --others --exclude-standard -t -z -- private`.
 - **A private name is answered like a name that isn't there** (#36). Without `include_private`, `describe`, `constraints_for`, `where_is`, `neighbors`, `path`, `instances` and a check answer a private name with the same words they give an unknown one, on MCP, the CLI and the library. "Known actions" lists only what is shown, and an answer says the caller's own words back as sent instead of `(private)`. In a space that keeps private definitions, each such answer ends "If it may be private, ask with include_private: true on a local connection." This fixes two of 0.4.0's known issues: a guessed name confirmed by its refusal, and one `(private)` per hidden action.
+- **`summary` answers a budget under 100 words** (#37) instead of refusing it. Under 100 the answer is compact: `Left out:` is one total ("Left out: 23 more."), `More:` is one call, an action's line names its inputs without their types, and once an action doesn't fit no lower one is shown in its place. The smallest budget is 40: a smaller `max_words` is answered as 40, and the header says "of 40 words, the least". From 100 words up nothing changes. On MCP, the CLI (`--max-words`) and the library (`SummaryAsk::max_words`).
 
 ### Upgrading from 0.4.1
 
 - A space whose `private/` folder is in git gets a new W161 warning. Follow its sentence once; nothing else changes.
 - An app or prompt that looks for "is private here" in a read's answer no longer finds it: a private name now reads as an unknown one. `lorefile rules <a private name>` exits 0 with nothing, as it does for an unknown name.
+- `summary` with `max_words` under 100 was an error and now answers. An app that relied on the error (the library's `Error::Refused`) should check the number itself.
 
 ### Known issues
 

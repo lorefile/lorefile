@@ -20,7 +20,10 @@ fn summary_has_no_history_line_and_refuses_what_mcp_refuses() {
     assert!(plain.starts_with("# ") && !plain.contains("History: "), "{}", plain);
     let task = space.summary(&SummaryAsk::new().task("refund an order").max_words(300)).unwrap();
     assert!(task.contains("refund_order") && task.contains("RT-005"), "{}", task);
-    for (ask, word) in [(SummaryAsk::new().max_words(50), "max_words"), (SummaryAsk::new().area("Nowhere"), "Nowhere"), (SummaryAsk::new().task("  "), "task")] {
+    // under 100 words answers, compact (#37)
+    let small = space.summary(&SummaryAsk::new().max_words(50)).unwrap();
+    assert!(small.lines().next().unwrap().ends_with(" of 50 words)"), "{}", small);
+    for (ask, word) in [(SummaryAsk::new().area("Nowhere"), "Nowhere"), (SummaryAsk::new().task("  "), "task")] {
         match space.summary(&ask) {
             Err(Error::Refused { message }) => assert!(message.contains(word), "{}", message),
             other => panic!("{}: {:?}", word, other),
