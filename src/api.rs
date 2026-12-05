@@ -1822,6 +1822,8 @@ impl McpOptions {
 ///
 /// What the client suggests is always queued for a person (nothing is written and no git runs
 /// that writes), and private definitions are held back unless [`McpOptions::allow_private`].
+/// As over `lorefile mcp`'s stdio, the first tool answer after the space's files changed outside
+/// the session carries a note saying so, as a second `content` item.
 /// [`McpSession::run`] makes your program a helper command an MCP client starts, as `lorefile
 /// mcp` is. `handle` has no access check of its own: behind a port of yours, the token, Host and
 /// Origin checks are yours to write, so start a `Server` (the `serve` feature) instead.
@@ -1832,6 +1834,9 @@ pub struct McpSession {
     /// The client's name from `initialize`, and so the author of what it suggests.
     client: Option<String>,
     via: String,
+    /// #39's "files changed" flag, kept across calls as stdio keeps it for its one client:
+    /// `Some(true)` once a call found the space changed outside, until an answer said so.
+    changed: Option<bool>,
 }
 
 impl std::fmt::Debug for McpSession {
@@ -1860,7 +1865,7 @@ impl McpSession {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(McpSession { reg: std::sync::Mutex::new(reg), only, options: options.clone(), client: None, via: crate::mcp::VIA.to_string() })
+        Ok(McpSession { reg: std::sync::Mutex::new(reg), only, options: options.clone(), client: None, via: crate::mcp::VIA.to_string(), changed: Some(false) })
     }
 
     /// A hub on this session's space: edits off, this space only, not a guest, no link, inside an app.
@@ -1881,7 +1886,7 @@ impl McpSession {
             unnamed: None,
             may_private: self.options.allow_private,
             embedded: true,
-            changed: None,
+            changed: self.changed,
         }
     }
 
@@ -1892,13 +1897,14 @@ impl McpSession {
             Ok(m) => m,
             Err(e) => return Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {}", e) } }).to_string()),
         };
-        let (reply, client, via) = {
+        let (reply, client, via, changed) = {
             let mut hub = self.hub();
             let reply = hub.handle_body(&msg);
-            (reply, hub.client.clone(), hub.via.clone())
+            (reply, hub.client.clone(), hub.via.clone(), hub.changed)
         };
         self.client = client;
         self.via = via;
+        self.changed = changed;
         reply.map(|r| r.to_string())
     }
 
@@ -1909,13 +1915,14 @@ impl McpSession {
     ///
     /// [`Error::Io`] when the writer fails.
     pub fn run(&mut self, reader: impl std::io::BufRead, writer: impl std::io::Write) -> Result<(), Error> {
-        let (done, client, via) = {
+        let (done, client, via, changed) = {
             let mut hub = self.hub();
             let done = crate::mcp::serve_lines(&mut hub, reader, writer);
-            (done, hub.client.clone(), hub.via.clone())
+            (done, hub.client.clone(), hub.via.clone(), hub.changed)
         };
         self.client = client;
         self.via = via;
+        self.changed = changed;
         done.map_err(|e| Error::Io { message: e.to_string() })
     }
 }

@@ -2696,9 +2696,10 @@ pub struct Hub<'r> {
     /// Whether this caller may pass `include_private` (format 5 spec, M2): stdio and the agent
     /// token may; an OAuth connection once a person switched it on in Settings › Connections.
     pub may_private: bool,
-    /// `Some` on a transport with one client (stdio): set to `Some(true)` when a request finds the
-    /// space's files changed outside this session, and back to `Some(false)` once a tool answer has
-    /// said so. `None` over HTTP, where no answer says it.
+    /// `Some` on a transport with one client (stdio, and `lorefile::McpSession`, which keeps it
+    /// across calls): set to `Some(true)` when a request finds the space's files changed outside
+    /// this session, and back to `Some(false)` once a tool answer has said so. `None` over HTTP,
+    /// where no answer says it.
     pub changed: Option<bool>,
 }
 

@@ -121,7 +121,7 @@ The default `tools/list` and `initialize` keep 0.4.1's tools, arguments and sche
 
 ### MCP
 
-- Over stdio, the first tool answer after the space's files changed outside the session carries a note as a second `content` item: "Note: this space's files changed on disk since your last call …", naming no file. The answer itself, the first item, is unchanged; a client that joins every `content` item will see the sentence. Lorefile's own saves give no note. `listChanged` stays `false` for tools and resources: the tool list never depends on a space's files, `resources/list` answers from the files as they are, and HTTP has no stream to send a notification on (#39).
+- Over stdio, the first tool answer after the space's files changed outside the session carries a note as a second `content` item: "Note: this space's files changed on disk since your last call …", naming no file. The answer itself, the first item, is unchanged; a client that joins every `content` item will see the sentence. Lorefile's own saves give no note. `lorefile::McpSession` gives it too, keeping the flag across its `handle` and `run` calls, as stdio does for its one client. `listChanged` stays `false` for tools and resources: the tool list never depends on a space's files, `resources/list` answers from the files as they are, and HTTP has no stream to send a notification on (#39).
 
 ### Known issues
 

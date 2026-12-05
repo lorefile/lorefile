@@ -451,6 +451,39 @@ fn run_answers_line_by_line_and_ends_with_its_input() {
     assert!(session.handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string()).is_none());
 }
 
+/// Spec #38 and the combined 0.4.2 (eng S7.4): a session keeps #39's "files changed" across
+/// calls, as stdio does for its one client, so the first answer after an outside edit says so,
+/// once; its own proposals are no outside change.
+#[test]
+fn a_session_says_once_that_the_files_changed_outside() {
+    const CHANGED_OUTSIDE: &str = "Note: this space's files changed on disk since your last call (they were edited outside this session). This answer reads the files as they are now. What you read earlier, such as a summary or a description, may be out of date: call `summary` again if you rely on it.";
+    let (_s, dir) = Scratch::copy("session-changed", "examples/supply-chain", "shop");
+    let mut session = McpSession::open(&dir, &McpOptions::new()).unwrap();
+    session_initialize(&mut session);
+    let (error, first) = session_tool(&mut session, "summary", json!({}));
+    assert!(!error && first.len() == 1, "a first read is no change: {:?}", first);
+    let (error, own) = session_tool(&mut session, "propose_patch", json!({ "op": "add_term", "term": "parts-house", "means": "Supplier", "description": "A supplier of parts.", "reason": "r" }));
+    assert!(!error && own.len() == 1, "{:?}", own);
+    assert_eq!(session_tool(&mut session, "summary", json!({})).1.len(), 1, "the session's own proposal is not outside");
+    // an edit from outside: the next answer reads it and says so, once
+    let manifest = fs::read_to_string(dir.join("ontology.yaml")).unwrap();
+    fs::write(dir.join("ontology.yaml"), format!("{}\n# edited outside the session\n", manifest.trim_end())).unwrap();
+    let (error, next) = session_tool(&mut session, "summary", json!({}));
+    assert!(!error, "{:?}", next);
+    assert_eq!(next.len(), 2, "{:?}", next);
+    assert_eq!(next[1], CHANGED_OUTSIDE);
+    assert_eq!(session_tool(&mut session, "summary", json!({})).1.len(), 1, "said once");
+    // `run` keeps the same flag: an edit between two calls is said by the next one
+    fs::write(dir.join("ontology.yaml"), &manifest).unwrap();
+    let mut out = Vec::new();
+    let input = format!("{}\n", json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "summary", "arguments": {} } }));
+    session.run(std::io::Cursor::new(input), &mut out).unwrap();
+    let reply: Json = serde_json::from_str(String::from_utf8(out).unwrap().trim()).unwrap();
+    let items = reply["result"]["content"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{}", reply);
+    assert_eq!(items[1]["text"], json!(CHANGED_OUTSIDE));
+}
+
 #[test]
 fn open_refuses_what_load_refuses_and_makes_no_folder() {
     let s = Scratch::new("session-open");
