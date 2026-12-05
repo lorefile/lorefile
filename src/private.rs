@@ -1291,6 +1291,34 @@ impl Scrub {
         }
         self.json_in(j, true, keep, true)
     }
+
+    /// An export's document as the last guard writes an answer (`json_with`): each text in it as
+    /// a caller who may not see private definitions reads it, so a private name that a shown
+    /// description mentions reads `(private)` ("Ask the (private) first."). An inline row's values
+    /// (under `instances`) are data and stay as they are (S5), and so do the keys, which name what
+    /// is shown. What `ossie::export` and `rdf::export` write from the public view
+    /// (`Ontology::masked`), so an export a person shares says what MCP says.
+    pub fn export_json(&self, j: serde_json::Value) -> serde_json::Value {
+        if self.is_empty() {
+            return j;
+        }
+        self.export_in(j, false)
+    }
+
+    /// `export_json` over a value: `generated` under one of `GENERATED_KEYS`, as `json_in`.
+    fn export_in(&self, j: serde_json::Value, generated: bool) -> serde_json::Value {
+        use serde_json::Value as J;
+        match j {
+            J::String(s) => J::String(self.apply(&s, generated)),
+            J::Array(a) => J::Array(a.into_iter().map(|x| self.export_in(x, generated)).collect()),
+            J::Object(o) => J::Object(
+                o.into_iter()
+                    .map(|(k, x)| if k == "instances" { (k, x) } else { let g = generated || GENERATED_KEYS.contains(&k.as_str()); let x = self.export_in(x, g); (k, x) })
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
 }
 
 /// The keys of an answer whose values are data, never a definition's name: a row's values (an
@@ -1432,6 +1460,24 @@ pub fn quoted(word: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The caller's own words a task summary says back (#36): the task (as written, and as its first
+/// line shows it, cut when long), and the task words it found nothing named for. MCP's `summary`
+/// and the CLI's `summary --task` keep them as written.
+pub fn task_slots(task: &str, text: &str) -> Vec<String> {
+    let mut keep = quoted(task);
+    for line in text.lines() {
+        if let Some((_, rest)) = line.split_once(" · for: \"") {
+            if let Some(end) = rest.rfind("\"   (") {
+                keep.extend(quoted(&rest[..end]));
+            }
+        }
+        if line.starts_with("Nothing here is named for: ") {
+            keep.push(line.to_string());
+        }
+    }
+    keep
 }
 
 /// Where a check says the caller's words back (#36): the action's name, quoted; each input's
@@ -1944,10 +1990,12 @@ pub fn removed_private(before: &Ontology, after: &Ontology) -> Vec<Item> {
 
 /// What an export writes (format 5 spec, B5), with the notes to add to the export's own. Without
 /// `include_private`: the space as a caller who may not see private definitions reads it, with
-/// every action that takes a private entity left out too; the notes count what was left out
-/// (numbers only) and name those actions. With it: the whole space with every private definition
-/// marked `private: true`, so an import makes each private again. `None` when nothing is private:
-/// the export writes the space itself.
+/// every action that takes a private entity left out too, and each text read as that caller reads
+/// it (the view's `masked`, which `ossie::export` and `rdf::export` apply to what they write: a
+/// private name a shown description mentions reads `(private)`, as on MCP); the notes count what
+/// was left out (numbers only) and name those actions. With it: the whole space with every
+/// private definition marked `private: true`, so an import makes each private again. `None` when
+/// nothing is private: the export writes the space itself.
 pub fn for_export(ont: &Ontology, include_private: bool) -> Option<(Ontology, Vec<String>)> {
     let set = PrivateSet::of(ont);
     let counted = counted(&set)?;

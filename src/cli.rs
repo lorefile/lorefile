@@ -448,6 +448,26 @@ fn print_json<T: serde::Serialize>(v: &T) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
+/// A read's text as MCP's last guard writes it (`Server::scrubbed`): on the public view
+/// (`Ontology::masked`, without --include-private) a private name that a shown definition's text
+/// mentions reads `(private)`, but each of `keep`, the caller's own words where the answer says
+/// them back (quoted, or a summary's task, as MCP's `said_slots` keeps them). Anywhere else, as
+/// written.
+fn seen_text(ont: &Ontology, text: &str, keep: &[String]) -> String {
+    match &ont.masked {
+        Some(m) => m.text_keeping(text, keep),
+        None => text.to_string(),
+    }
+}
+
+/// `print_json`, each text in it read as `seen_text` reads it (as MCP's `Scrub::json_with` does).
+fn print_seen_json<T: serde::Serialize>(ont: &Ontology, v: &T, keep: &[String]) {
+    match &ont.masked {
+        Some(m) => print_json(&m.json_with(serde_json::to_value(v).unwrap_or(Json::Null), true, keep)),
+        None => print_json(v),
+    }
+}
+
 /// The report as `validate` shows it: with `--layout`, the layout warnings (W124) after the rest.
 pub(crate) fn with_layout(ont: &Ontology, report: &validate::Report, layout: bool) -> validate::Report {
     let mut diags = report.diags.clone();
@@ -960,8 +980,8 @@ pub fn main() -> Result<()> {
         }
         // with neither flag, exactly as before; with one, the words MCP `summary` answers (0.3.6, #12)
         Cmd::Summary { task, max_words } => match crate::task::summary(ont, &crate::task::Ask { area: None, task: task.as_deref(), max_words, left_out: &private::left_out(public.map(|_| loaded.private_set())) }, crate::mcp::CEILING) {
-            None => print!("{}{}", ont.summary_markdown(), not_shown),
-            Some(Ok(text)) => print!("{}", text),
+            None => print!("{}", seen_text(ont, &format!("{}{}", ont.summary_markdown(), not_shown), &[])),
+            Some(Ok(text)) => print!("{}", seen_text(ont, &text, &task.as_deref().map(|t| private::task_slots(t, &text)).unwrap_or_default())),
             Some(Err(why)) => bail!(why),
         },
         Cmd::Describe { name } => match (ont.describe(&name), ont.describe_markdown(&name)) {
@@ -981,12 +1001,12 @@ pub fn main() -> Result<()> {
                 } else if let Some(w) = j["waiting"].as_array().filter(|w| !w.is_empty()) {
                     md.push_str(&format!("\n## Waiting for review\n\n{}\n", w.iter().map(|x| format!("- {} ({})", x["words"].as_str().unwrap_or(""), x["id"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")));
                 }
-                if cli.json { print_json(&j) } else { print!("{}", md) }
+                if cli.json { print_seen_json(ont, &j, &private::quoted(&name)) } else { print!("{}", seen_text(ont, &md, &private::quoted(&name))) }
             }
             // an area by its name, when nothing else has it, as MCP describe answers (screen-gaps batch 4)
             _ => match areas::card(ont, &name, &proposals::activity(&ont.root, 2000)).filter(|j| j["name"].as_str().map(|n| n.eq_ignore_ascii_case(name.trim())).unwrap_or(false)) {
-                Some(j) if cli.json => print_json(&j),
-                Some(j) => print!("```json\n{}\n```\n", serde_json::to_string_pretty(&j).unwrap_or_default()),
+                Some(j) if cli.json => print_seen_json(ont, &j, &private::quoted(&name)),
+                Some(j) => print!("```json\n{}\n```\n", seen_text(ont, &serde_json::to_string_pretty(&j).unwrap_or_default(), &private::quoted(&name))),
                 None => {
                     let hits = ont.search(&name, 5);
                     let said = if hits.is_empty() { format!("nothing named `{}`", name) } else { format!("nothing named `{}`. Did you mean: {}", name, hits.iter().map(|h| h.name.clone()).collect::<Vec<_>>().join(", ")) };
@@ -995,19 +1015,21 @@ pub fn main() -> Result<()> {
             },
         },
         Cmd::Search { query, limit } => {
-            let hits = ont.search(&query.join(" "), limit);
+            let query = query.join(" ");
+            let hits = ont.search(&query, limit);
+            let keep = private::quoted(&query);
             if cli.json {
-                print_json(&hits)
+                print_seen_json(ont, &hits, &keep)
             } else {
                 for h in hits {
-                    println!("{:<12} {:<28} {}", serde_json::to_value(h.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(), h.name, h.snippet);
+                    println!("{:<12} {:<28} {}", serde_json::to_value(h.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(), seen_text(ont, &h.name, &keep), seen_text(ont, &h.snippet, &keep));
                 }
             }
         }
         Cmd::Neighbors { name, depth } => {
             let Some(sg) = ont.neighbors(&name, depth) else { bail!(private::with_hint(&format!("unknown type `{}`", name), hint)) };
             if cli.json {
-                print_json(&sg)
+                print_seen_json(ont, &sg, &private::quoted(&name))
             } else {
                 for e in &sg.edges {
                     println!("{} ─{}→ {}  ({})", e.from, e.relationship, e.to, e.cardinality);
@@ -1028,16 +1050,17 @@ pub fn main() -> Result<()> {
         },
         Cmd::Rules { name } => {
             let cs = ont.constraints_for(&name);
+            let keep = private::quoted(&name);
             if cli.json {
-                print_json(&cs)
+                print_seen_json(ont, &cs, &keep)
             } else {
                 let none = cs.is_empty();
                 for c in cs {
-                    println!("{:<8} {:<6} {} — {}  [{}]", c.id, c.severity, c.name, c.rule, c.applies_to);
+                    println!("{}", seen_text(ont, &format!("{:<8} {:<6} {} — {}  [{}]", c.id, c.severity, c.name, c.rule, c.applies_to), &keep));
                 }
                 // an entity: the rules on the actions that take it (0.3.0 review, O5)
                 match ont.type_(&name).and_then(|t| ont.rules_on_actions_words(&t.name)) {
-                    Some(w) => println!("{}", w),
+                    Some(w) => println!("{}", seen_text(ont, &w, &keep)),
                     // nothing at all: said, with the hint, the same for a private name, a name
                     // that isn't there and one with no rules (#36); still a success
                     None if none => println!("{}", private::with_hint(&format!("no rules for `{}`", name.trim()), hint)),
@@ -1047,7 +1070,7 @@ pub fn main() -> Result<()> {
         }
         Cmd::Where { name } => {
             let data = DataLayer::new(ont);
-            print_json(&data.where_is(&name).map_err(|e| unknown_type_hint(e, hint))?);
+            print_seen_json(ont, &data.where_is(&name).map_err(|e| unknown_type_hint(e, hint))?, &private::quoted(&name));
         }
         Cmd::Instances { name, limit } => {
             let data = DataLayer::new(ont);

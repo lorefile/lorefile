@@ -1758,6 +1758,117 @@ fn search_list_words_and_a_task_match_a_description_as_the_caller_reads_it() {
     assert!(ok && out.contains("Preference"), "{}", out);
 }
 
+/// The page `an_export_and_the_cli_write_a_shown_description_as_mcp_does` asks for its export.
+const PORT_PROSE: u16 = 7754;
+
+#[test]
+fn an_export_and_the_cli_write_a_shown_description_as_mcp_does() {
+    // 0.4.2's known issue, fixed: without --include-private an export and the CLI's reads wrote a
+    // shown definition's description as written, so "Ask the Patron first." named the private
+    // entity in a file people share, where MCP says "Ask the (private) first.". Both now write
+    // it as MCP does; with --include-private everything is as written, as before.
+    let (s, dir) = prose_space("prose-export");
+    let said = "Ask the (private) first.";
+    let written = "Ask the Patron first.";
+    let read = |p: &Path| -> String {
+        if p.is_dir() {
+            let mut files: Vec<PathBuf> = fs::read_dir(p).unwrap().map(|e| e.unwrap().path()).collect();
+            files.sort();
+            files.iter().map(|f| fs::read_to_string(f).unwrap()).collect()
+        } else {
+            fs::read_to_string(p).unwrap()
+        }
+    };
+    // Ossie: printed (YAML and the JSON bundle), one file, a folder of YAML and one of JSON
+    let mut exports: Vec<(String, String)> = Vec::new();
+    for (tag, more) in [("ossie printed", vec![]), ("ossie printed --json", vec!["--json"])] {
+        let o = run(&dir, &[&["export", "--ossie"][..], &more[..]].concat());
+        assert!(o.status.success(), "{}: {}", tag, out_text(&o));
+        exports.push((tag.to_string(), String::from_utf8_lossy(&o.stdout).to_string()));
+    }
+    for (tag, out, more) in [("ossie one file", "one.ossie.json", vec![]), ("ossie folder", "folder", vec![]), ("ossie folder --json", "folder-json", vec!["--json"])] {
+        let p = s.0.join(out);
+        let o = run(&dir, &[&["export", "--ossie", "--out", p.to_str().unwrap()][..], &more[..]].concat());
+        assert!(o.status.success(), "{}: {}", tag, out_text(&o));
+        exports.push((tag.to_string(), read(&p)));
+    }
+    // RDF: each format, printed, and Turtle written to a file
+    if cfg!(feature = "rdf") {
+        for f in ["turtle", "jsonld", "ntriples", "rdfxml"] {
+            let o = run(&dir, &["export", "--rdf", "--format", f]);
+            assert!(o.status.success(), "{}: {}", f, out_text(&o));
+            exports.push((format!("rdf {}", f), String::from_utf8_lossy(&o.stdout).to_string()));
+        }
+        let p = s.0.join("plain.ttl");
+        assert!(run(&dir, &["export", "--rdf", "--out", p.to_str().unwrap()]).status.success());
+        exports.push(("rdf file".into(), read(&p)));
+    }
+    // and the page's Export, which writes the same file
+    {
+        let _srv = serve(&dir, PORT_PROSE);
+        let auth = format!("Bearer {}", TOKEN);
+        let mut asks = vec!["/api/export?format=ossie"];
+        if cfg!(feature = "rdf") {
+            asks.extend(["/api/export?format=turtle", "/api/export?format=jsonld"]);
+        }
+        for ask in asks {
+            let r = http(PORT_PROSE, "GET", ask, &[("Authorization", &auth)], "");
+            assert_eq!(r.status, 200, "{}: {}", ask, r.body);
+            exports.push((format!("page {}", ask), r.body));
+            let r = http(PORT_PROSE, "GET", &format!("{}&include_private=1", ask), &[("Authorization", &auth)], "");
+            assert!(r.status == 200 && r.body.contains(written) && !r.body.contains(said), "{} with include_private: {}", ask, r.body);
+        }
+    }
+    for (tag, text) in &exports {
+        assert!(leaks(text).is_empty(), "{} shows {:?}", tag, leaks(text));
+        assert!(text.contains(said), "{} does not say {:?}:\n{}", tag, said, text);
+    }
+    // the CLI's reads that write a shown definition's text
+    let reads: Vec<Vec<&str>> = vec![
+        vec!["summary"],
+        vec!["summary", "--task", "ask before calls"],
+        vec!["summary", "--task", "ask before calls", "--max-words", "200"],
+        vec!["describe", "Preference"],
+        vec!["describe", "Preference", "--json"],
+        vec!["describe", "Work"],
+        vec!["search", "first"],
+        vec!["search", "first", "--json"],
+        vec!["search", "calls", "happen"],
+        vec!["neighbors", "Preference", "--json"],
+        vec!["where", "Preference"],
+    ];
+    for args in &reads {
+        let (out, err, ok) = cli_all(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        let all = format!("{}{}", out, err);
+        assert!(leaks(&all).is_empty(), "{:?} shows {:?}:\n{}", args, leaks(&all), all);
+    }
+    for args in [vec!["summary"], vec!["describe", "Preference"], vec!["describe", "Preference", "--json"], vec!["search", "first"], vec!["search", "first", "--json"], vec!["neighbors", "Preference", "--json"]] {
+        let (out, _, _) = cli_all(&dir, &args);
+        assert!(out.contains(said), "{:?} does not say {:?}:\n{}", args, said, out);
+    }
+    // the caller's word is said back where the answer repeats it, as on MCP
+    let (_, err, ok) = cli_all(&dir, &["describe", "Patron"]);
+    assert!(!ok && err.contains("nothing named `Patron`"), "{}", err);
+    let (out, _, _) = cli_all(&dir, &["summary", "--task", "ask the Patron first"]);
+    assert!(out.contains("\"ask the Patron first\"") && !out.contains(written), "{}", out);
+    // with --include-private, everything as written
+    let o = run(&dir, &["export", "--ossie", "--json", "--include-private"]);
+    assert!(String::from_utf8_lossy(&o.stdout).contains(written), "{}", out_text(&o));
+    if cfg!(feature = "rdf") {
+        for f in ["turtle", "jsonld", "ntriples", "rdfxml"] {
+            let o = run(&dir, &["export", "--rdf", "--format", f, "--include-private"]);
+            let text = String::from_utf8_lossy(&o.stdout).to_string();
+            assert!(text.contains(written) && !text.contains(said), "rdf {} --include-private: {}", f, text);
+        }
+    }
+    for args in [vec!["summary"], vec!["describe", "Preference"], vec!["describe", "Preference", "--json"], vec!["search", "first"], vec!["search", "first", "--json"], vec!["neighbors", "Preference", "--json"]] {
+        let args: Vec<&str> = args.into_iter().chain(["--include-private"]).collect();
+        let (out, _, ok) = cli_all(&dir, &args);
+        assert!(ok && out.contains(written) && !out.contains(said), "{:?}: {}", args, out);
+    }
+}
+
 /// `renamed_twins`, with Preference's description naming the private entity in each: "Ask the
 /// Patron first." in A, "Ask the Dragon first." in B.
 fn prose_twins(tag: &str) -> (Scratch, PathBuf, PathBuf) {
@@ -1817,6 +1928,54 @@ fn a_renamed_twin_answers_search_list_words_and_a_task_byte_for_byte_alike() {
             assert_eq!(sa.summary(&ask).unwrap(), sb.summary(&ask).unwrap(), "library summary {:?}: a right guess and a made-up name differ", g);
         }
     }
+}
+
+#[test]
+fn a_renamed_twin_prints_a_shown_description_and_exports_byte_for_byte_alike() {
+    // A's Preference says "Ask the Patron first.", B's "Ask the Dragon first.", each naming its
+    // own private entity. Without --include-private the CLI's reads and the exports write that
+    // text as MCP does, so A and B print the same bytes: for each guess the twin tests send, and
+    // for the reads and exports that send none.
+    let (s, a, b) = prose_twins("prose-twin-print");
+    let guesses = [
+        "Patron", "patron", "Dragon", "dragon", "hourly_secret", "nightly_cost", "Engagement.hourly_secret", "bill_quietly", "send_quietly", "margin_secret", "profit_hidden", "secret_quote", "price_hidden",
+        "school run", "park visit", "for_payer", "for_owner", "patrons must be vetted", "dragons must be vetted", "Patron.vetted",
+    ];
+    for g in guesses {
+        let asked = format!("ask the {} first", g);
+        for args in [vec!["search", asked.as_str()], vec!["search", asked.as_str(), "--json"], vec!["summary", "--task", asked.as_str()], vec!["summary", "--task", asked.as_str(), "--max-words", "200"], vec!["describe", g, "--json"], vec!["rules", g, "--json"], vec!["neighbors", g, "--json"]] {
+            assert_eq!(cli_all(&a, &args), cli_all(&b, &args), "CLI {:?}: a right guess and a made-up name differ", args);
+        }
+    }
+    let reads: Vec<Vec<&str>> = vec![
+        vec!["summary"],
+        vec!["describe", "Preference"],
+        vec!["describe", "Preference", "--json"],
+        vec!["describe", "Work"],
+        vec!["search", "first"],
+        vec!["search", "first", "--json"],
+        vec!["neighbors", "Preference", "--json"],
+        vec!["where", "Preference"],
+        vec!["rules", "Engagement", "--json"],
+        vec!["export", "--ossie"],
+        vec!["export", "--ossie", "--json"],
+    ];
+    let rdf: Vec<Vec<&str>> = if cfg!(feature = "rdf") { ["turtle", "jsonld", "ntriples", "rdfxml"].iter().map(|f| vec!["export", "--rdf", "--format", f]).collect() } else { vec![] };
+    for args in reads.iter().chain(&rdf) {
+        let (x, y) = (cli_all(&a, args), cli_all(&b, args));
+        assert_eq!(x, y, "CLI {:?}: A and B differ", args);
+        assert!(x.2 && !x.0.contains("Patron") && !x.0.contains("Dragon"), "{:?}: {:?}", args, x);
+    }
+    // and an export written to a folder: the same files, byte for byte
+    let (fa, fb) = (s.0.join("export-a"), s.0.join("export-b"));
+    assert!(run(&a, &["export", "--ossie", "--out", fa.to_str().unwrap()]).status.success());
+    assert!(run(&b, &["export", "--ossie", "--out", fb.to_str().unwrap()]).status.success());
+    let files = |d: &Path| -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = fs::read_dir(d).unwrap().map(|e| e.unwrap().path()).map(|p| (p.file_name().unwrap().to_string_lossy().to_string(), fs::read_to_string(&p).unwrap())).collect();
+        out.sort();
+        out
+    };
+    assert_eq!(files(&fa), files(&fb));
 }
 
 #[test]
