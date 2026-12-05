@@ -1068,6 +1068,124 @@ Coming in from another tool's file, classes become entities, datatype properties
 
 An import starts with every definition ungraded, whatever grades the file claims: a grade is a statement by this team about this copy. The report says how many arrived with a grade, and how many claims it could not read. An object in the file that asks to be written as `trust.yaml` is never written there. `--keep-grades` brings back the grades of a team's own export where each still matches its definition, and lists the ones dropped.
 
+## Your space as notes (Markdown)
+
+**Experimental in 0.4.2.** Many people keep their notes in a Markdown app such as Obsidian. Lorefile can write a space there as one note per entity, action, word and website, linked with `[[links]]` so the app's graph view shows how they connect. When you fix a description in the notes app, the fix comes back as one proposal, and the agents learn it only after you accept it.
+
+```bash
+lorefile export --markdown --out ~/vault/Lorefile --dir spaces/sam-consulting
+lorefile import --from-markdown ~/vault/Lorefile --into spaces/sam-consulting
+```
+
+Sam, a solo consultant, rewrites Project's description in the notes app and types "- job" under "Also called":
+
+```
+$ lorefile import --from-markdown ~/vault/Lorefile --into spaces/sam-consulting
+read 7 notes in /home/sam/vault/Lorefile (6 unchanged, 1 edited)
+  ~ described Project
+  + added the word "job" for Project
+✓ checked as one with spaces/sam-consulting: 0 new errors · 0 new warnings
+Queued as one proposal, p-20261205-101500-3 (2 files) …
+```
+
+Nothing in the space changed. Sam opens the page, reads the proposal under Agents › To review, and clicks Accept. Then `lorefile export --markdown` again refreshes the notes.
+
+One entity note, in full:
+
+```markdown
+---
+lorefile:
+  kind: entity
+  name: Project
+  space: sam-consulting
+  hash: "3f9a1c0b7d2e"
+  area: Delivery
+  base:
+    - description 5b1e09aa
+    - field project_id 0c2d4e6f
+    - field status 91bc22aa
+    - field budget 6a0c11d2
+    - link for_client 7a61f0d3
+    - link billed_to e3b0c442
+tags: [clients]
+---
+
+# Project
+
+A piece of work with a start and an end.
+
+## Fields
+
+- **project_id** (string, key): Internal id, e.g. P-001
+- **status** (enum: open, done)
+- **budget** (number, USD): Agreed budget
+
+## Links
+
+- **for_client** → [[Client]] (many-to-one): Who pays for it
+- **billed_to** → [[Account]] (many-to-one)
+
+## Also called
+
+- [[gig (word)|gig]]
+
+## Rules
+
+- PER-001 Invoices go to active projects only (block)
+- PER-002 A client with unpaid invoices takes no new project (block, on the link for_client)
+
+## Actions
+
+- [[close_project (action)|close_project]]
+```
+
+Lorefile's own keys sit under one `lorefile:` map, so they never meet a key of yours. Every other key in the front matter is yours (`tags: [clients]` above, the `aliases:` and properties a notes app adds): export keeps each one as you wrote it when it writes the note again, and import never reads them.
+
+| Key under `lorefile:` | On | What it says |
+|---|---|---|
+| `kind` | every note | `entity`, `action`, `word`, `site` or `index`. The `lorefile:` map is the marker: a `.md` file without it is yours, and Lorefile never reads it, writes over it or deletes it |
+| `name` | every note | the exact name of what the note is about |
+| `space` | every note | the space's name |
+| `hash` | every note | a short hash of the body as written, so export can tell whether you edited the note |
+| `area` | an entity in an area | its area |
+| `in` | a word with a scope | where the word means this |
+| `private` | a private definition | `true`, only in an export with `--include-private` |
+| `base` | an entity | a short hash of each description as it was written, so an old note never undoes a newer edit made on the page |
+
+A note's "Rules" lists what `lorefile rules` lists for the same name: an entity's own rules, its parents' and its links' (each saying where it sits, `on the link for_client`), then a count of the rules on the actions that take it; an action's, every rule its check runs.
+
+**File names.** An entity's note is `entities/Project.md`; the others carry their kind: `actions/close_project (action).md`, `words/gig (word).md`, `sites/client_portal (site).md`, and the index `sam-consulting (lorefile).md` at the top. Characters a disk can't hold become `-`. No two notes share a name, compared without case: a clash gets a number (`Order 2.md`), and so does a name a note of your own already has. A note is found by its front matter, never by its file name, so you can rename it or move it to another folder; export updates it where it is, and links follow its new name.
+
+**What import reads.** Import reads five kinds of edit, all on entity notes:
+
+- The text between the title and the first heading is the entity's description: change it, and that is its new description.
+- Changed words after a field are that field's new description.
+- Changed words after a link are that link's new description.
+- A new line under "Also called" is a new word for the entity.
+- A new line under "Links" (`- **paid_by** → [[Account]]`) is a new link; it is many-to-one unless the line says otherwise in brackets.
+
+A description is proposed only when you changed it and the space did not. If both changed since the note was written, import skips it and says so: export again, then make the edit again. Text that looks like a secret (a token, a key, a password, with or without punctuation stuck to it) is never kept. Import never removes a description: emptied in a note, it is skipped with a sentence. The proposal names your notes folder by its own name (`Imported from notes (Lorefile): …`), never by its full path. One import takes at most 100 changes, and the same changes already waiting are not queued twice.
+
+**What import ignores.** Each note with edits import does not read gets one line (add `--report` to list them):
+
+| Ignored | Why |
+|---|---|
+| A removed line, or a deleted note | Import never removes a field, a link, a word or a definition. |
+| A changed title, file name or `name:` | Import never renames. A note is matched by `name:` in its front matter; a name the space does not have is skipped. |
+| A new field line, or a changed field name or type | Import never adds or retypes a field. Add fields on the page or in the YAML. |
+| A changed target or cardinality on a link that exists | Import never moves a link. |
+| Edits under "Linked from", "Kind of", "Rules" or "Actions" | Those lines are views of other definitions. Edit the definition they show. |
+| Any edit to an action, word, website or index note | Those notes are read-only in this release. |
+| A changed word under "Also called" (other than a new one) | Import adds words; it never changes or removes one. |
+| Text of your own: a heading of your own and everything under it (until the next of Lorefile's headings), a paragraph inside a section | It stays in your note. It is never sent to the space. A heading of yours ends the section above it, wherever it is: above "## Fields", between two sections, or at the end. |
+| Any front-matter key | Your own keys are kept and never read. Lorefile's `lorefile:` map says which definition a note is about; it is never an instruction either: changing its `private:` or `area:` changes nothing. |
+| A note with no `lorefile:` map | It is yours. Import never reads it and export never touches it. |
+| A new note you made by hand with a `lorefile:` map for a name the space does not have | Notes never add an entity, an action, a word or a website by themselves. |
+
+**Private definitions.** Export leaves them out and counts them, as the other exports do; `--include-private` writes them with `private: true`, and then the folder holds private text, so keep it out of anything you share or sync. Without `--include-private`, import reads notes against the space as the public sees it, so a note about a private definition is treated like a note about a name that does not exist. A definition kept under `private/` is never changed from a note, with or without the flag: a proposal's branch is part of the history, and `private/` never is. Edit it on the page or in its YAML.
+
+**Lorefile never deletes or writes over your notes.** Export writes over a note only when nobody edited it, or when your edits are in the space already, and then it keeps every front-matter key of yours. A note you edited stays as you left it, and export names it; a note whose definition is gone is listed and left alone. Export refuses a folder inside the space (`--out` is yours, and Share pushes the space's folder), and never writes through a symbolic link. A note holds the space's text as it is written, so a space someone else made can put Markdown or HTML (a remote image, say) into your notes app. Notes for metrics, functions, field sets, guardrails, other sources and rows, and editing an action's, a word's or a website's description from a note, are not in this release.
+
 ## Reference
 
 ## The file format
@@ -1728,7 +1846,7 @@ terms:
 - **Who may ask.** Every tool that shows definitions takes `include_private: true`. stdio, the CLI (`--include-private`), the agent token and a named token made with `--private` may pass it. An OAuth connection (ChatGPT, Claude) may only once a person ticks "May read private definitions" for it in Settings › Connections; until then it gets the answer without them and a note saying `include_private` is not allowed on this connection.
 - **What an agent reads without it.** `summary` leaves private things out and counts them ("Not shown: 1 private entity (4 fields), 1 private word"), and the summary on a budget counts them under `Left out:`, numbers only. `search` and `list` never return one. `describe`, `instances`, `constraints_for`, `where_is`, `neighbors`, `path` and a check (its `kinds` too) answer a private name exactly as they answer a name that isn't there, so a guess is never confirmed; in a space that keeps private definitions each such answer ends "If it may be private, ask with include_private: true on a local connection." An answer says your word back only where it repeats it ("Nothing named 'Client'"); anywhere else a private name reads `(private)`, whatever you sent. One gap is left (0.4.2's known issues): `search`, `list`'s `q` and a summary's `task` still match a word inside a shown definition's description. The SQL door (`query`, `tables`) holds no private definition, view or column, and the `ontology://` resources never hold one. `where_is(url)` never names a private source or what it holds.
 - **What an agent may change.** `propose_patch` refuses an op on a private definition by name ("Client is private here. Ask with include_private: true on a local connection."), and so do `learn_run` (before a claim is compared with anything, so `already_known` is never said about one) and `learn_file`. `propose_change` refuses a file that holds a private definition ("use propose_patch"). The op `set_private {kind, name, field|link, on}` marks one; turning private **off** always waits for a person, even on a server that writes clean changes, and so does a `propose_change` that takes the key out, a file moved out of `private/`, a `uses:` line losing `private: true`, or removing or renaming a private definition. A rule, `when`, metric `sql`, `filter` or `measure`, kind `where` or field `column` an agent writes that names a private field is refused the same way. And on a space that keeps any private definition, every change from a connection that may not read private definitions (an OAuth connection with "May read private definitions" off) waits for a person, whatever it touches, even when that connection may write straight in: a change nobody writes can't be read back. For a caller that may read private definitions (stdio, the CLI, the agent token), private is what is shown by default, not a lock.
-- **Exports** (Ossie, Turtle and its SHACL shapes) leave private definitions out, with a count in the export's notes; an action that takes a private entity is left out too and named. `lorefile export --include-private` writes them each marked private, so an import makes them private again (Turtle carries the mark on entities, fields, links, guardrails and words).
+- **Exports** (Ossie, Turtle and its SHACL shapes) leave private definitions out, with a count in the export's notes; an action that takes a private entity is left out too and named. `lorefile export --include-private` writes them each marked private, so an import makes them private again (Turtle carries the mark on entities, fields, links, guardrails and words). The Markdown export (`export --markdown`) follows the same rule: private definitions are left out and counted, or with `--include-private` written with `private: true` in their front matter.
 - **`private/`** may hold any file, in the usual folders (`private/types/`, `private/glossary.yaml`). A new history's `.gitignore` lists `/private/`. In a repository you made yourself, add that line too: `validate` warns (W161) when git tracks a file under `private/` or would add one. The grades of private definitions live in `private/trust.yaml`, never in `trust.yaml`. A shared file may not need a file in `private/` (E041): `validate` compiles the space a second time without that folder, since a teammate opens the shared copy without it.
 - **The page** shows everything, each private definition tagged "private". Settings › Share this space says how many files a push carries, which stay on this computer, and which `private: true` definitions will travel with their files. Something already pushed can't be unshared: marking it private later hides it from now on.
 
