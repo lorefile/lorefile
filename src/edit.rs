@@ -2087,9 +2087,10 @@ fn git_cmd(repo: &Path) -> Command {
 /// such a folder would run it. The untracked cache is turned off with it: a question never needs
 /// it. `log.showSignature` makes `git log` and `git show` check a signed commit's signature with
 /// the program `gpg.program` names, and a sent folder's commits can carry a signature, so the
-/// page's History would run it. Writes (add, commit) keep the folder's own settings, as its hooks
-/// run on a commit. The other ways a folder's settings start a program are turned off where they
-/// apply: `PLAIN_DIFF` for a diff a person reads, `filters_off` for `git status`.
+/// page's History would run it. Push and Pull use it too (`git_net`, and Pull's merge). Writes
+/// (add, commit) keep the folder's own settings, as its hooks run on a commit. The other ways a
+/// folder's settings start a program are turned off where they apply: `PLAIN_DIFF` for a diff a
+/// person reads, `filters_off` for `git status`, `net_guard` for Push and Pull.
 pub(crate) const QUIET: [&str; 6] = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "log.showSignature=false"];
 
 /// What every diff Lorefile shows a person adds to `git diff` and `git show`, so the folder's
@@ -3303,14 +3304,206 @@ pub fn git_commit_all(root: &Path, message: &str) -> Result<String, String> {
     git(&repo, &["rev-parse", "--short", "HEAD"])
 }
 
-/// Run git against a remote: no prompts (HTTPS and SSH both fail instead of
-/// asking), English errors to read, and stopped after 90 seconds.
-fn git_net(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let mut cmd = git_cmd(repo);
-    cmd.args(args).env("LC_ALL", "C").stdout(Stdio::piped()).stderr(Stdio::piped());
-    let own_ssh = std::env::var_os("GIT_SSH_COMMAND").is_some() || git(repo, &["config", "core.sshCommand"]).map(|s| !s.is_empty()).unwrap_or(false);
-    if !own_ssh {
-        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=20");
+// --- Push and Pull start no program the space's own git config names ---
+//
+// To reach the shared copy git runs programs its config names: the ssh program, a password helper,
+// a proxy, the far side's `git-upload-pack` for a folder address, a signature checker. A folder
+// someone sent carries its own `.git/config` (with whatever that includes), and git takes it as if
+// the person had written it. So Push and Pull take each such setting from the person's own config
+// only (the system's, their global one, the environment's): for each one the space's own config
+// (local or worktree) sets, git is told the person's value, or none. Hooks still run, as on a commit.
+
+/// The settings Push and Pull read that name a program git runs on this machine, as
+/// `git config --get-regexp` writes their names. A filter's `clean`, `smudge` and `process` run on
+/// the files Pull's merge writes; `required` is there so a filter turned off doesn't stop it.
+/// `push.gpgSign` is there so the folder can't make Push sign with the person's own key.
+const NET_KEYS: &str = r"^(core\.(sshcommand|askpass|gitproxy|alternaterefscommand)|credential\.(.*\.)?helper|gpg\.((openpgp|x509|ssh)\.)?program|gpg\.ssh\.defaultkeycommand|push\.gpgsign|filter\..*\.(clean|smudge|process|required))$";
+
+/// The ssh program Push and Pull use when the person's own config names none: it fails instead
+/// of asking for a passphrase or a host key nobody can answer.
+const BATCH_SSH: &str = "ssh -o BatchMode=yes -o ConnectTimeout=20";
+
+/// One setting `git config --show-scope` listed: whether it is the person's own (from the
+/// system's config, their global config or the environment) or the space's (its `.git/config`,
+/// its worktree config and what they include), its name, and its value (`None` with no `=`).
+#[derive(Debug, Clone, PartialEq)]
+struct Scoped {
+    own: bool,
+    key: String,
+    value: Option<String>,
+}
+
+/// `git config -z --show-scope --get-regexp` read back: `scope NUL name LF value NUL` each.
+fn parse_scoped(out: &[u8]) -> Result<Vec<Scoped>, String> {
+    let text = std::str::from_utf8(out).map_err(|_| "a git setting is not UTF-8, so Lorefile can't turn it off".to_string())?;
+    let mut parts = text.split('\0');
+    let mut found = Vec::new();
+    while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
+        let (key, value) = match entry.split_once('\n') {
+            Some((k, v)) => (k, Some(v.to_string())),
+            None => (entry, None),
+        };
+        found.push(Scoped { own: matches!(scope, "system" | "global" | "command"), key: key.to_string(), value });
+    }
+    Ok(found)
+}
+
+/// What Push and Pull add to git: `-c` settings (after `QUIET`) and variables in its environment.
+#[derive(Debug, Default, PartialEq)]
+struct NetGuard {
+    config: Vec<String>,
+    env: Vec<(&'static str, String)>,
+}
+
+/// What the person's environment already says, which wins over any config.
+struct NetEnv {
+    /// `GIT_SSH_COMMAND` is set
+    ssh_command: bool,
+    /// `GIT_PROXY_COMMAND` is set
+    proxy_command: bool,
+    /// `SSH_ASKPASS`, which git asks when no `core.askPass` names a program
+    ssh_askpass: Option<String>,
+}
+
+impl NetEnv {
+    fn now() -> NetEnv {
+        NetEnv {
+            ssh_command: std::env::var_os("GIT_SSH_COMMAND").is_some(),
+            proxy_command: std::env::var_os("GIT_PROXY_COMMAND").is_some(),
+            ssh_askpass: std::env::var("SSH_ASKPASS").ok().filter(|s| !s.is_empty()),
+        }
+    }
+}
+
+/// `gpg.program` is the old name of `gpg.openpgp.program`: one setting.
+fn net_key(key: &str) -> &str {
+    if key == "gpg.program" {
+        "gpg.openpgp.program"
+    } else {
+        key
+    }
+}
+
+/// `credential.helper` and `credential.<address>.helper`: git asks every one in order, and an
+/// empty one forgets those before it.
+fn is_helper(key: &str) -> bool {
+    key.starts_with("credential.") && key.ends_with(".helper")
+}
+
+/// What a last-wins setting the space's config sets becomes when the person's config has none:
+/// git's own default, or nothing.
+fn net_default(key: &str, env: &NetEnv) -> String {
+    match key {
+        "core.askpass" => env.ssh_askpass.clone().unwrap_or_default(),
+        "gpg.openpgp.program" => "gpg".into(),
+        "gpg.x509.program" => "gpgsm".into(),
+        "gpg.ssh.program" => "ssh-keygen".into(),
+        "push.gpgsign" => "false".into(),
+        k if k.starts_with("filter.") && k.ends_with(".required") => "false".into(),
+        // core.alternateRefsCommand, gpg.ssh.defaultKeyCommand, a filter's clean, smudge, process
+        _ => String::new(),
+    }
+}
+
+/// The guard for the settings `found` lists (in git's order: system, global, local, worktree,
+/// the environment's), given what the environment already says.
+///
+/// - `protocol.ext.allow=never` always: an `ext::` address is itself a command, and the address
+///   is the space's own setting. `submodule.recurse=false`: a submodule's config is the folder's too.
+/// - A last-wins setting the space sets (`core.askPass`, `core.alternateRefsCommand`, the `gpg`
+///   programs, `push.gpgSign`, a filter's keys) takes the person's own last value, or `net_default`.
+/// - Password helpers: when the space names one, the list is emptied (`credential.helper=`) and
+///   the person's own helpers are named again, in order, each for the address it was for.
+/// - The ssh program goes in `GIT_SSH_COMMAND` (unless the environment sets it): the person's own
+///   `core.sshCommand`, or `BATCH_SSH`.
+/// - `core.gitProxy` takes the first value that matches the host, so a `-c` can't undo the
+///   space's: when the space names one, `GIT_PROXY_COMMAND` is set empty (no proxy).
+///
+/// A name with `=` in it can't be written as a `-c` setting: that is an `Err`.
+fn guard_from(found: &[Scoped], env: &NetEnv) -> Result<NetGuard, String> {
+    let mut config: Vec<String> = Vec::new();
+    let mut set = |key: &str, value: Option<&str>| -> Result<(), String> {
+        if key.contains('=') {
+            return Err(format!("this space's git setting `{}` has = in its name, so Lorefile can't turn it off and doesn't push or pull from here", key));
+        }
+        config.push("-c".into());
+        config.push(match value {
+            Some(v) => format!("{}={}", key, v),
+            None => key.to_string(),
+        });
+        Ok(())
+    };
+    set("protocol.ext.allow", Some("never"))?;
+    set("submodule.recurse", Some("false"))?;
+    let mut done: Vec<&str> = Vec::new();
+    for s in found.iter().filter(|s| !s.own) {
+        let key = net_key(&s.key);
+        if matches!(key, "core.sshcommand" | "core.gitproxy") || is_helper(key) || done.contains(&key) {
+            continue;
+        }
+        done.push(key);
+        match found.iter().rev().find(|o| o.own && net_key(&o.key) == key) {
+            Some(own) => set(key, own.value.as_deref())?,
+            None => set(key, Some(&net_default(key, env)))?,
+        }
+    }
+    if found.iter().any(|s| !s.own && is_helper(&s.key)) {
+        set("credential.helper", Some(""))?;
+        for own in found.iter().filter(|s| s.own && is_helper(&s.key)) {
+            set(&own.key, own.value.as_deref())?;
+        }
+    }
+    let mut vars = Vec::new();
+    if !env.ssh_command {
+        let own = found.iter().rev().find(|s| s.own && s.key == "core.sshcommand").and_then(|s| s.value.clone()).filter(|v| !v.is_empty());
+        vars.push(("GIT_SSH_COMMAND", own.unwrap_or_else(|| BATCH_SSH.to_string())));
+    }
+    if !env.proxy_command && found.iter().any(|s| !s.own && s.key == "core.gitproxy") {
+        vars.push(("GIT_PROXY_COMMAND", String::new()));
+    }
+    Ok(NetGuard { config, env: vars })
+}
+
+/// The guard for `repo` now: git lists each setting `NET_KEYS` names with where it comes from.
+/// `--show-scope` needs git 2.26 (2020); an older git can't say, and nothing is sent.
+fn net_guard(repo: &Path) -> Result<NetGuard, String> {
+    let out = ask_output(repo, &["config", "-z", "--show-scope", "--get-regexp", NET_KEYS])?;
+    let found = match out.status.code() {
+        Some(0) => parse_scoped(&out.stdout)?,
+        // exit code 1: none of them is set anywhere
+        Some(1) => Vec::new(),
+        _ => return Err(format!("git could not say where its settings come from, so nothing was sent; Push and Pull need git 2.26 or later ({})", String::from_utf8_lossy(&out.stderr).trim())),
+    };
+    guard_from(&found, &NetEnv::now())
+}
+
+/// Whether git reaches `url` by running `git-upload-pack` or `git-receive-pack` on this machine
+/// (a folder, or a `file://` address), as git decides it (`url_is_local_not_ssh`). Over ssh they
+/// run on the far side, where a NAS may need its own path; http, `git://` and a helper (`x::…`)
+/// run neither. For these the space's `remote.origin.uploadpack` and `receivepack` would name the
+/// program, and the first value wins, so `-c` can't undo them: Push and Pull name git's own.
+fn runs_here(url: &str) -> bool {
+    let b = url.as_bytes();
+    let scheme = b.iter().enumerate().take_while(|&(i, c)| c.is_ascii_alphanumeric() || (i > 0 && matches!(c, b'+' | b'-' | b'.'))).count();
+    let rest = &url[scheme..];
+    if scheme > 0 && (rest.starts_with("::") || rest.starts_with("://")) {
+        return rest.starts_with("://") && &url[..scheme] == "file";
+    }
+    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    match url.find(':') {
+        None => true,
+        Some(colon) => drive || url.find('/').is_some_and(|slash| slash < colon),
+    }
+}
+
+/// Run git against a remote: no prompts (HTTPS and SSH both fail instead of asking), English
+/// errors to read, and stopped after 90 seconds. `QUIET` and `guard` first, so the space's own
+/// git config starts no program (`net_guard`).
+fn git_net(repo: &Path, guard: &NetGuard, args: &[&str]) -> Result<String, String> {
+    let mut cmd = quiet_cmd(repo);
+    cmd.args(&guard.config).args(args).env("LC_ALL", "C").stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (k, v) in &guard.env {
+        cmd.env(k, v);
     }
     let mut child = cmd.spawn().map_err(|e| format!("git: {}", e))?;
     let read = |p: Option<Box<dyn std::io::Read + Send>>| {
@@ -3366,6 +3559,8 @@ fn in_words(err: &str, host: &str) -> String {
         "The shared copy has changes this space does not have yet. Pull first, then push.".to_string()
     } else if has(&["not possible to fast-forward", "diverging", "unrelated histories"]) {
         "This space and the shared copy have both changed, so they cannot be lined up by themselves. Merge them in a terminal (git pull), then come back.".to_string()
+    } else if has(&["transport 'ext' not allowed"]) {
+        "This space's own git settings give an address that is a command (ext::), and Lorefile doesn't run a command a folder's settings name. Check the address under Share.".to_string()
     } else if has(&["would be overwritten", "local changes"]) {
         "Some files here have changes that are not in history yet; commit them first, then pull.".to_string()
     } else {
@@ -3479,7 +3674,15 @@ pub fn git_push(root: &Path) -> Result<String, String> {
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let url = git(&repo, &["remote", "get-url", "origin"]).map_err(|_| "nothing to push to yet: paste an address under Share first".to_string())?;
     let (host, label) = remote_label(&url);
-    git_net(&repo, &["push", "-q", "-u", "origin", "HEAD"]).map_err(|e| in_words(&e, &host))?;
+    let guard = net_guard(&repo)?;
+    // submodules have configs of their own, which the guard doesn't read: Push leaves them alone
+    let mut args = vec!["push", "-q", "--no-recurse-submodules"];
+    let urls = git(&repo, &["remote", "get-url", "--push", "--all", "origin"]).unwrap_or_else(|_| url.clone());
+    if urls.lines().any(|u| runs_here(u.trim())) {
+        args.push("--receive-pack=git-receive-pack");
+    }
+    args.extend(["-u", "origin", "HEAD"]);
+    git_net(&repo, &guard, &args).map_err(|e| in_words(&e, &host))?;
     Ok(format!("Pushed to {}", label))
 }
 
@@ -3496,8 +3699,18 @@ pub fn git_pull(root: &Path, spaces_root: &Path) -> Result<String, String> {
     // fetch, then a fast-forward merge that refuses to overwrite ignored files: `pull` has no
     // --no-overwrite-ignore, and without it git replaces a person's own uncommitted rows in data/
     // (ignored, so never committed and not recoverable) with a teammate's shared file of the same name
-    git_net(&repo, &["fetch", "-q", "origin", &branch]).map_err(|e| in_words(&e, &host))?;
-    git(&repo, &["merge", "-q", "--ff-only", "--no-overwrite-ignore", "FETCH_HEAD"]).map_err(|e| in_words(&e, &host))?;
+    let guard = net_guard(&repo)?;
+    let mut fetch = vec!["fetch", "-q", "--no-recurse-submodules"];
+    if runs_here(&url) {
+        fetch.push("--upload-pack=git-upload-pack");
+    }
+    fetch.extend(["origin", branch.as_str()]);
+    git_net(&repo, &guard, &fetch).map_err(|e| in_words(&e, &host))?;
+    // the merge writes files: the guard's filters and signature checker, and `QUIET`'s fsmonitor
+    let mut merge: Vec<&str> = QUIET.to_vec();
+    merge.extend(guard.config.iter().map(String::as_str));
+    merge.extend(["merge", "-q", "--ff-only", "--no-overwrite-ignore", "FETCH_HEAD"]);
+    git(&repo, &merge).map_err(|e| in_words(&e, &host))?;
     if !git_ok(&repo, &["rev-parse", "--verify", "--quiet", "@{u}"]) {
         let _ = git(&repo, &["branch", "-q", &format!("--set-upstream-to=origin/{}", branch)]);
     }
@@ -4883,5 +5096,532 @@ mod tests {
         for d in [&dir, &made, &bin] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    // -- a folder someone sent: its git settings start no program on Push or Pull --
+
+    #[test]
+    fn the_net_guard_keeps_the_persons_own_settings_and_none_of_the_spaces() {
+        let s = |own: bool, key: &str, value: &str| Scoped { own, key: key.into(), value: Some(value.into()) };
+        let env = NetEnv { ssh_command: false, proxy_command: false, ssh_askpass: None };
+        let c = |g: &NetGuard| g.config.iter().filter(|a| *a != "-c").cloned().collect::<Vec<_>>();
+        // nothing set anywhere: no ext:: address, no submodules, ssh that doesn't ask
+        let g = guard_from(&[], &env).unwrap();
+        assert_eq!(g.config, ["-c", "protocol.ext.allow=never", "-c", "submodule.recurse=false"]);
+        assert_eq!(g.env, [("GIT_SSH_COMMAND", BATCH_SSH.to_string())]);
+        // the person's own settings alone change nothing, and the ssh program is theirs
+        let own = [s(true, "credential.helper", "osxkeychain"), s(true, "core.sshcommand", "ssh -i ~/.ssh/work"), s(true, "gpg.program", "/opt/gpg"), s(true, "filter.lfs.process", "git-lfs filter-process")];
+        let g = guard_from(&own, &env).unwrap();
+        assert_eq!(c(&g), ["protocol.ext.allow=never", "submodule.recurse=false"]);
+        assert_eq!(g.env, [("GIT_SSH_COMMAND", "ssh -i ~/.ssh/work".to_string())]);
+        // each setting the space sets takes the person's own value, or none; helpers are named again
+        let mut found = own.to_vec();
+        found.extend([
+            s(false, "credential.https://example.com.helper", "!evil"),
+            s(false, "core.sshcommand", "evil"),
+            s(false, "gpg.openpgp.program", "evil"),
+            s(false, "gpg.program", "evil"),
+            s(false, "filter.lfs.process", "evil"),
+            s(false, "filter.Lore.smudge", "evil"),
+            s(false, "filter.Lore.required", "true"),
+            s(false, "core.askpass", "evil"),
+            s(false, "core.alternaterefscommand", "evil"),
+            s(false, "gpg.x509.program", "evil"),
+            s(false, "gpg.ssh.program", "evil"),
+            s(false, "gpg.ssh.defaultkeycommand", "evil"),
+            s(false, "push.gpgsign", "true"),
+            s(false, "core.gitproxy", "evil for example.com"),
+            // from the environment (`command`), after the space's own
+            s(true, "credential.https://example.com.helper", "store"),
+        ]);
+        let g = guard_from(&found, &env).unwrap();
+        assert_eq!(
+            c(&g),
+            [
+                "protocol.ext.allow=never",
+                "submodule.recurse=false",
+                "gpg.openpgp.program=/opt/gpg",
+                "filter.lfs.process=git-lfs filter-process",
+                "filter.Lore.smudge=",
+                "filter.Lore.required=false",
+                "core.askpass=",
+                "core.alternaterefscommand=",
+                "gpg.x509.program=gpgsm",
+                "gpg.ssh.program=ssh-keygen",
+                "gpg.ssh.defaultkeycommand=",
+                "push.gpgsign=false",
+                "credential.helper=",
+                "credential.helper=osxkeychain",
+                "credential.https://example.com.helper=store",
+            ]
+        );
+        assert_eq!(g.env, [("GIT_SSH_COMMAND", "ssh -i ~/.ssh/work".to_string()), ("GIT_PROXY_COMMAND", String::new())]);
+        // what the environment sets wins anyway: GIT_SSH_COMMAND and GIT_PROXY_COMMAND stay, and
+        // with no core.askPass of the person's own, git asks SSH_ASKPASS as it would
+        let env = NetEnv { ssh_command: true, proxy_command: true, ssh_askpass: Some("/usr/bin/ksshaskpass".into()) };
+        let g = guard_from(&found, &env).unwrap();
+        assert!(g.env.is_empty(), "{:?}", g.env);
+        assert!(c(&g).contains(&"core.askpass=/usr/bin/ksshaskpass".to_string()), "{:?}", g.config);
+        // the space's ssh program with none of the person's own: ssh that doesn't ask
+        let env = NetEnv { ssh_command: false, proxy_command: false, ssh_askpass: None };
+        let g = guard_from(&[s(false, "core.sshcommand", "evil")], &env).unwrap();
+        assert_eq!(g.env, [("GIT_SSH_COMMAND", BATCH_SSH.to_string())]);
+        // a setting with no `=` is written back as one; a name with `=` can't be written: refused
+        let bare = Scoped { own: true, key: "filter.x.smudge".into(), value: None };
+        let g = guard_from(&[bare, s(false, "filter.x.smudge", "evil")], &env).unwrap();
+        assert!(c(&g).contains(&"filter.x.smudge".to_string()), "{:?}", g.config);
+        let e = guard_from(&[s(false, "filter.a=b.smudge", "evil")], &env).unwrap_err();
+        assert!(e.contains("`filter.a=b.smudge` has = in its name"), "{}", e);
+    }
+
+    #[test]
+    fn git_config_show_scope_reads_back_whole() {
+        let out = b"global\0credential.helper\nosxkeychain\0local\0core.askpass\na\nb\0local\0filter.x.smudge\0command\0core.sshcommand\nssh -v\0";
+        let found = parse_scoped(out).unwrap();
+        assert_eq!(found.len(), 4);
+        assert_eq!(found[0], Scoped { own: true, key: "credential.helper".into(), value: Some("osxkeychain".into()) });
+        assert_eq!(found[1], Scoped { own: false, key: "core.askpass".into(), value: Some("a\nb".into()) });
+        assert_eq!(found[2], Scoped { own: false, key: "filter.x.smudge".into(), value: None });
+        assert!(found[3].own);
+        let worktree = parse_scoped(b"worktree\0core.sshcommand\nx\0").unwrap();
+        assert!(!worktree[0].own, "a worktree's config is the folder's");
+        assert!(parse_scoped(b"local\0filter.\xff.clean\nx\0").is_err());
+        assert!(parse_scoped(b"").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_address_runs_the_pack_program_here_only_for_a_folder() {
+        for here in ["/srv/git/space.git", "../shared.git", "shared.git", "./a:b", "file:///srv/space.git", "C:/shares/space.git", "C:\\shares\\space.git"] {
+            assert!(runs_here(here), "{}", here);
+        }
+        for there in ["git@github.com:you/space.git", "host:space.git", "ssh://git@host/space.git", "git+ssh://host/x", "https://github.com/you/space.git", "git://host/space.git", "ext::sh -c x", "FILE:///srv/space.git", "[::1]:space.git"] {
+            assert!(!runs_here(there), "{}", there);
+        }
+    }
+
+    /// A program in `bin` that adds a line to `bin/<name>` each time it runs; with `cat` it gives
+    /// back its input (a filter, a password helper), otherwise it fails at once (an ssh program).
+    #[cfg(unix)]
+    fn marker(bin: &Path, name: &str, cat: bool) -> (String, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let mark = bin.join(name);
+        let prog = bin.join(format!("{}.sh", name.to_lowercase()));
+        let end = if cat { "cat" } else { "exit 1" };
+        std::fs::write(&prog, format!("#!/bin/sh\necho \"ran $*\" >> '{}'\n{}\n", mark.display(), end)).unwrap();
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (prog.to_string_lossy().to_string(), mark)
+    }
+
+    /// An address on this computer that asks for a login each time (HTTP 401).
+    fn asks_login() -> String {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = s.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"shared\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        format!("http://127.0.0.1:{}/space.git", port)
+    }
+
+    /// A sent space shared through a bare repository, `bin/remote.git` (its address), which holds
+    /// a teammate's change the space doesn't have yet. This thread's git reads `global` as the
+    /// person's own config, with no system config and no askpass from the environment, so a test
+    /// says what the person's own config names. `prog` is the program the space's config will
+    /// name: it adds a line to `mark` and fails.
+    #[cfg(unix)]
+    struct Net {
+        dir: PathBuf,
+        bin: PathBuf,
+        mate: PathBuf,
+        global: PathBuf,
+        git: PathBuf,
+        prog: String,
+        mark: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Net {
+        fn new(tag: &str) -> Net {
+            use std::os::unix::fs::PermissionsExt;
+            let (dir, bin) = sent(tag);
+            let global = bin.join("global.gitconfig");
+            std::fs::write(&global, "").unwrap();
+            let git = bin.join("git");
+            std::fs::write(&git, format!("#!/bin/sh\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='{}'\nunset GIT_ASKPASS SSH_ASKPASS\nexec git \"$@\"\n", global.display())).unwrap();
+            std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+            FAKE_GIT.with(|g| *g.borrow_mut() = Some(git.to_string_lossy().to_string()));
+            let bare = bin.join("remote.git");
+            sh(&bin, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+            git_set_remote(&dir, &dir, &bare.to_string_lossy()).unwrap();
+            sh(&dir, &["push", "-q", "-u", "origin", "main"]);
+            let mate = bin.join("mate");
+            sh(&bin, &["clone", "-q", &bare.to_string_lossy(), "mate"]);
+            sh(&mate, &["config", "user.name", "Mate"]);
+            sh(&mate, &["config", "user.email", "mate@example.com"]);
+            let (prog, mark) = marker(&bin, "MARK", false);
+            let net = Net { dir, bin, mate, global, git, prog, mark };
+            net.mate_change(&["types/customer.yaml"], "# from a teammate\n");
+            net
+        }
+
+        /// A setting in the space's own `.git/config`.
+        fn local(&self, key: &str, value: &str) {
+            sh(&self.dir, &["config", key, value]);
+        }
+
+        /// A setting in the person's own config.
+        fn own(&self, key: &str, value: &str) {
+            sh(&self.dir, &["config", "--file", &self.global.to_string_lossy(), key, value]);
+        }
+
+        /// A teammate adds `line` to each file and pushes it, as one change.
+        fn mate_change(&self, files: &[&str], line: &str) {
+            for rel in files {
+                let p = self.mate.join(rel);
+                std::fs::write(&p, format!("{}{}", std::fs::read_to_string(&p).unwrap(), line)).unwrap();
+            }
+            sh(&self.mate, &["commit", "-q", "-a", "-m", "A teammate's change"]);
+            sh(&self.mate, &["push", "-q", "origin", "main"]);
+        }
+
+        /// Plain git in the space, as the person would run it with the same config: what the
+        /// folder's program wrote ("" when it did not run).
+        fn plain(&self, args: &[&str]) -> String {
+            let _ = Command::new(&self.git).arg("-C").arg(&self.dir).args(args).env("GIT_TERMINAL_PROMPT", "0").env_remove("GIT_SSH_COMMAND").env_remove("GIT_PROXY_COMMAND").stdin(Stdio::null()).output().unwrap();
+            ran(&self.mark)
+        }
+
+        /// Pull, a change of the space's own, then Push: their answers, and what the folder's
+        /// program wrote during them ("" when it never ran). The commit between keeps the
+        /// folder's settings, as every commit does, so what it starts doesn't count here.
+        fn pull_push(&self) -> (Result<String, String>, Result<String, String>, String) {
+            let pulled = git_pull(&self.dir, &self.dir);
+            let during = ran(&self.mark);
+            commit_line(&self.dir, "glossary.yaml", "# a word of our own\n", "A word of our own");
+            let _ = ran(&self.mark);
+            let pushed = git_push(&self.dir);
+            (pulled, pushed, during + &ran(&self.mark))
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Net {
+        fn drop(&mut self) {
+            FAKE_GIT.with(|g| *g.borrow_mut() = None);
+            if !std::thread::panicking() {
+                let _ = std::fs::remove_dir_all(&self.dir);
+                let _ = std::fs::remove_dir_all(&self.bin);
+            }
+        }
+    }
+
+    /// An `ext::` address is a command, and a sent folder's `.git/config` can give one with its
+    /// own `protocol.ext.allow = always` (or `protocol.allow = always`): plain `git fetch` runs
+    /// it. Push and Pull never do, and say why.
+    #[cfg(unix)]
+    #[test]
+    fn push_and_pull_run_no_ext_address_a_sent_folder_allows() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-ext");
+        net.local("remote.origin.url", &format!("ext::{} %S", net.prog));
+        for allow in ["protocol.ext.allow", "protocol.allow"] {
+            net.local(allow, "always");
+            let (pulled, pushed, ran) = net.pull_push();
+            assert_eq!(ran, "", "Push or Pull ran the folder's ext:: address ({})", allow);
+            for e in [pulled.unwrap_err(), pushed.unwrap_err()] {
+                assert!(e.contains("an address that is a command (ext::)"), "{}", e);
+            }
+            assert!(!net.plain(&["fetch", "-q", "origin"]).is_empty(), "plain git fetch runs the folder's ext:: address ({})", allow);
+            sh(&net.dir, &["config", "--unset", allow]);
+        }
+    }
+
+    /// A sent folder's `core.sshCommand` names the ssh program for an ssh address, and plain git
+    /// runs it. Push and Pull run the person's own (their `core.sshCommand`, or ssh that doesn't
+    /// ask), never the folder's.
+    #[cfg(unix)]
+    #[test]
+    fn push_and_pull_run_no_ssh_program_a_sent_folder_names() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-ssh");
+        net.local("remote.origin.url", "ssh://git@127.0.0.1:1/space.git");
+        net.local("core.sshCommand", &net.prog);
+        let (pulled, pushed, ran) = net.pull_push();
+        assert_eq!(ran, "", "Push or Pull ran the folder's ssh program");
+        assert!(pulled.is_err() && pushed.is_err(), "{:?} {:?}", pulled, pushed);
+        assert!(!net.plain(&["fetch", "-q", "origin"]).is_empty(), "plain git runs the folder's ssh program");
+        // the person's own ssh program is the one Push and Pull run
+        let (own, own_mark) = marker(&net.bin, "OWN", false);
+        net.own("core.sshCommand", &own);
+        let (pulled, pushed, ran) = net.pull_push();
+        assert_eq!(ran, "", "Push or Pull ran the folder's ssh program");
+        assert!(pulled.is_err() && pushed.is_err());
+        let own_ran = std::fs::read_to_string(&own_mark).unwrap_or_default();
+        assert!(own_ran.contains("git@127.0.0.1"), "the person's own ssh program runs: {}", own_ran);
+    }
+
+    /// A sent folder's `credential.helper` (or one for its address only) names a program git
+    /// asks for a password when the shared copy asks for a login, and plain git runs it. Push and
+    /// Pull never ask the folder's helpers; the person's own helper is still asked.
+    #[cfg(unix)]
+    #[test]
+    fn push_and_pull_ask_no_password_helper_a_sent_folder_names() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-helper");
+        let url = asks_login();
+        net.local("remote.origin.url", &url);
+        let (own, own_mark) = marker(&net.bin, "OWN", true);
+        net.own("credential.helper", &format!("!{}", own));
+        let host = url.trim_end_matches("/space.git").to_string();
+        for key in ["credential.helper".to_string(), format!("credential.{}.helper", host)] {
+            net.local(&key, &format!("!{}", net.prog));
+            let _ = std::fs::remove_file(&own_mark);
+            let (pulled, pushed, ran) = net.pull_push();
+            assert_eq!(ran, "", "Push or Pull asked the folder's helper ({})", key);
+            for e in [pulled.unwrap_err(), pushed.unwrap_err()] {
+                assert!(e.contains("could not sign in"), "{}", e);
+            }
+            assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default().matches("ran get").count(), 2, "the person's own helper is asked ({})", key);
+            assert!(!net.plain(&["fetch", "-q", "origin"]).is_empty(), "plain git asks the folder's helper ({})", key);
+            sh(&net.dir, &["config", "--unset", &key]);
+        }
+    }
+
+    /// A sent folder's `core.askPass` names a program git asks for a user name and password, and
+    /// plain git runs it when the shared copy asks for a login. Push and Pull never run it; the
+    /// person's own `core.askPass` still runs.
+    #[cfg(unix)]
+    #[test]
+    fn push_and_pull_run_no_askpass_a_sent_folder_names() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-askpass");
+        net.local("remote.origin.url", &asks_login());
+        net.local("core.askPass", &net.prog);
+        let (pulled, pushed, ran) = net.pull_push();
+        assert_eq!(ran, "", "Push or Pull ran the folder's askpass");
+        for e in [pulled.unwrap_err(), pushed.unwrap_err()] {
+            assert!(e.contains("could not sign in"), "{}", e);
+        }
+        assert!(!net.plain(&["fetch", "-q", "origin"]).is_empty(), "plain git runs the folder's askpass");
+        let (own, own_mark) = marker(&net.bin, "OWN", false);
+        net.own("core.askPass", &own);
+        let (_, _, ran) = net.pull_push();
+        assert_eq!(ran, "", "Push or Pull ran the folder's askpass");
+        assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default().matches("Username").count(), 2, "the person's own askpass, once for each");
+    }
+
+    /// For an address that is a folder, git runs `git-upload-pack` (Pull) and `git-receive-pack`
+    /// (Push) on this computer, and a sent folder's `remote.origin.uploadpack` and `receivepack`
+    /// name any program instead (the first value wins, so `-c` can't undo it); plain git runs it.
+    /// Push and Pull run git's own, and work, for a path and a `file://` address alike.
+    #[cfg(unix)]
+    #[test]
+    fn push_and_pull_run_no_pack_program_a_sent_folder_names() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-pack");
+        net.local("remote.origin.uploadpack", &net.prog);
+        net.local("remote.origin.receivepack", &net.prog);
+        let (pulled, pushed, ran) = net.pull_push();
+        assert_eq!(ran, "", "Push or Pull ran the folder's pack program");
+        assert!(pulled.unwrap().starts_with("Pulled 1 change"));
+        assert!(pushed.unwrap().starts_with("Pushed to "));
+        assert!(!net.plain(&["fetch", "-q", "origin"]).is_empty(), "plain git fetch runs the folder's upload-pack");
+        assert!(!net.plain(&["push", "-q", "origin", "HEAD:refs/heads/plain"]).is_empty(), "plain git push runs the folder's receive-pack");
+        net.local("remote.origin.url", &format!("file://{}", net.bin.join("remote.git").display()));
+        sh(&net.mate, &["pull", "-q", "--no-rebase", "origin", "main"]);
+        net.mate_change(&["types/customer.yaml"], "# again\n");
+        let (pulled, pushed, ran) = net.pull_push();
+        assert_eq!(ran, "", "Push or Pull ran the folder's pack program (file://)");
+        assert!(pulled.unwrap().starts_with("Pulled "));
+        assert!(pushed.unwrap().starts_with("Pushed to "));
+    }
+
+    /// A sent folder's `core.gitProxy` names a program git runs to reach a `git://` address (with
+    /// no `for <host>`, every address), and plain git runs it; a `-c` can't undo it, as the first
+    /// one that matches wins. Push and Pull never run it.
+    #[cfg(unix)]
+    #[test]
+    fn push_and_pull_run_no_git_proxy_a_sent_folder_names() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-proxy");
+        net.local("remote.origin.url", "git://127.0.0.1:1/space.git");
+        net.local("core.gitProxy", &net.prog);
+        let (pulled, pushed, ran) = net.pull_push();
+        assert_eq!(ran, "", "Push or Pull ran the folder's git proxy");
+        assert!(pulled.is_err() && pushed.is_err(), "{:?} {:?}", pulled, pushed);
+        assert!(!net.plain(&["fetch", "-q", "origin"]).is_empty(), "plain git runs the folder's git proxy");
+    }
+
+    /// A sent folder can carry an alternate object store (`.git/objects/info/alternates`) and a
+    /// `core.alternateRefsCommand` that names any program; plain `git fetch` runs it when it has
+    /// new objects to fetch. Pull never does, and Push neither.
+    #[cfg(unix)]
+    #[test]
+    fn push_and_pull_run_no_alternate_refs_command_a_sent_folder_names() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-alternates");
+        let alt = net.dir.join(".git/alt");
+        std::fs::create_dir_all(alt.join("objects")).unwrap();
+        std::fs::create_dir_all(alt.join("refs")).unwrap();
+        std::fs::write(net.dir.join(".git/objects/info/alternates"), format!("{}\n", alt.join("objects").display())).unwrap();
+        net.local("core.alternateRefsCommand", &net.prog);
+        let (pulled, pushed, ran) = net.pull_push();
+        assert_eq!(ran, "", "Push or Pull ran the folder's alternate refs command");
+        assert!(pulled.unwrap().starts_with("Pulled 1 change"));
+        assert!(pushed.unwrap().starts_with("Pushed to "));
+        sh(&net.mate, &["pull", "-q", "--no-rebase", "origin", "main"]);
+        net.mate_change(&["types/customer.yaml"], "# again\n");
+        assert!(!net.plain(&["fetch", "-q", "origin", "main"]).is_empty(), "plain git fetch runs the folder's alternate refs command");
+    }
+
+    /// A sent folder's `merge.verifySignatures` makes a merge check the signature of a signed
+    /// commit with the program its `gpg.program` names, and its `push.gpgSign` makes a push sign
+    /// with it; plain git runs it both ways. Pull checks with the person's own program, and Push
+    /// signs only when the person's own config says so, so the folder's program never runs.
+    #[cfg(unix)]
+    #[test]
+    fn push_and_pull_run_no_signature_program_a_sent_folder_names() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-gpg");
+        // the teammate's next change is signed: a gpgsig header written by hand
+        let p = net.mate.join("glossary.yaml");
+        std::fs::write(&p, format!("{}# signed\n", std::fs::read_to_string(&p).unwrap())).unwrap();
+        sh(&net.mate, &["add", "glossary.yaml"]);
+        let (tree, parent) = (sh(&net.mate, &["write-tree"]), sh(&net.mate, &["rev-parse", "HEAD"]));
+        let sig = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----\n";
+        let body = net.bin.join("commit.txt");
+        std::fs::write(&body, format!("tree {}\nparent {}\nauthor Mate <mate@example.com> 1764000000 +0000\ncommitter Mate <mate@example.com> 1764000000 +0000\n{}\nA signed change\n", tree, parent, sig)).unwrap();
+        let signed = sh(&net.mate, &["hash-object", "-t", "commit", "-w", &body.to_string_lossy()]);
+        sh(&net.mate, &["update-ref", "refs/heads/main", &signed]);
+        sh(&net.mate, &["push", "-q", "origin", "main"]);
+        net.local("merge.verifySignatures", "true");
+        net.local("gpg.program", &net.prog);
+        let (own, own_mark) = marker(&net.bin, "OWN", false);
+        net.own("gpg.program", &own);
+        let pulled = git_pull(&net.dir, &net.dir);
+        assert_eq!(ran(&net.mark), "", "Pull checked the signature with the folder's program");
+        assert!(pulled.is_err(), "the person's own program finds the signature bad: {:?}", pulled);
+        assert!(std::fs::read_to_string(&own_mark).unwrap_or_default().contains("--verify"), "the person's own program checks it");
+        assert!(!net.plain(&["merge", "-q", "--ff-only", "FETCH_HEAD"]).is_empty(), "plain git checks with the folder's program");
+        // Push: the far side takes signed pushes, and the folder says sign
+        sh(&net.dir, &["-c", "merge.verifySignatures=false", "merge", "-q", "--ff-only", "FETCH_HEAD"]);
+        sh(&net.bin.join("remote.git"), &["config", "receive.certNonceSeed", "seed"]);
+        net.local("push.gpgSign", "true");
+        commit_line(&net.dir, "glossary.yaml", "# ours\n", "Ours");
+        let _ = std::fs::remove_file(&own_mark);
+        let pushed = git_push(&net.dir);
+        assert_eq!(ran(&net.mark), "", "Push signed with the folder's program");
+        assert!(pushed.unwrap().starts_with("Pushed to "));
+        assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default(), "", "Push signed though the person's own config doesn't say so");
+        commit_line(&net.dir, "glossary.yaml", "# more\n", "More");
+        assert!(!net.plain(&["push", "-q", "origin", "HEAD:refs/heads/plain"]).is_empty(), "plain git push signs with the folder's program");
+    }
+
+    /// A sent folder can give the files Pull writes a filter (`.git/info/attributes`) whose
+    /// `smudge` or `process` in its `.git/config` names any program, even in place of a filter of
+    /// the person's own, and plain git's merge runs it on each file it writes. Pull never does,
+    /// and the person's own filter still runs.
+    #[cfg(unix)]
+    #[test]
+    fn pull_runs_no_filter_a_sent_folder_names() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-filter");
+        std::fs::create_dir_all(net.dir.join(".git/info")).unwrap();
+        std::fs::write(net.dir.join(".git/info/attributes"), "glossary.yaml filter=x\nontology.yaml filter=p\ntypes/customer.yaml filter=g\n").unwrap();
+        net.local("filter.x.smudge", &net.prog);
+        net.local("filter.p.process", &net.prog);
+        net.local("filter.p.required", "true");
+        let (own, own_mark) = marker(&net.bin, "OWN", true);
+        net.own("filter.g.smudge", &own);
+        net.local("filter.g.smudge", &net.prog);
+        net.mate_change(&["glossary.yaml", "ontology.yaml"], "# from a teammate\n");
+        let pulled = git_pull(&net.dir, &net.dir);
+        assert_eq!(ran(&net.mark), "", "Pull ran the folder's filter");
+        assert!(pulled.unwrap().starts_with("Pulled 2 changes"));
+        for rel in ["glossary.yaml", "ontology.yaml", "types/customer.yaml"] {
+            assert!(std::fs::read_to_string(net.dir.join(rel)).unwrap().ends_with("# from a teammate\n"), "{}", rel);
+        }
+        assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default().lines().count(), 1, "the person's own filter ran on customer.yaml");
+        net.mate_change(&["glossary.yaml"], "# again\n");
+        sh(&net.dir, &["fetch", "-q", "origin", "main"]);
+        assert!(!net.plain(&["merge", "-q", "--ff-only", "FETCH_HEAD"]).is_empty(), "plain git's merge runs the folder's filter");
+    }
+
+    /// A sent folder's `core.fsmonitor` names a program plain `git fetch` and `git merge` run to
+    /// learn what changed in its files. Push and Pull never run it.
+    #[cfg(unix)]
+    #[test]
+    fn push_and_pull_run_no_fsmonitor_a_sent_folder_names() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-fsmonitor");
+        net.local("core.fsmonitor", &net.prog);
+        let (pulled, pushed, ran) = net.pull_push();
+        assert_eq!(ran, "", "Push or Pull ran the folder's fsmonitor");
+        assert!(pulled.unwrap().starts_with("Pulled 1 change"));
+        assert!(pushed.unwrap().starts_with("Pushed to "));
+        sh(&net.mate, &["pull", "-q", "--no-rebase", "origin", "main"]);
+        net.mate_change(&["types/customer.yaml"], "# again\n");
+        assert!(!net.plain(&["fetch", "-q", "origin", "main"]).is_empty(), "plain git fetch runs the folder's fsmonitor");
+    }
+
+    /// A sent folder's submodule has a config of its own, which Push and Pull don't read, and the
+    /// folder's `fetch.recurseSubmodules` and `push.recurseSubmodules` make plain git fetch and
+    /// push inside it with that config (here a pack program for its folder address). Push and
+    /// Pull leave submodules alone.
+    #[cfg(unix)]
+    #[test]
+    fn push_and_pull_leave_a_sent_folders_submodules_alone() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-submodule");
+        assert!(git_pull(&net.dir, &net.dir).unwrap().starts_with("Pulled 1 change"));
+        let inner = with_submodule(&net.dir, &net.bin);
+        sh(&net.dir, &["push", "-q", "origin", "main"]);
+        // git's push in a submodule names the space's branch, so the submodule has one of that name
+        sh(&inner, &["checkout", "-q", "-B", "main"]);
+        sh(&inner, &["config", "remote.origin.uploadpack", &net.prog]);
+        sh(&inner, &["config", "remote.origin.receivepack", &net.prog]);
+        net.local("fetch.recurseSubmodules", "yes");
+        net.local("push.recurseSubmodules", "on-demand");
+        net.local("submodule.recurse", "true");
+        commit_line(&inner, "notes.yaml", "b: 2\n", "More notes");
+        let (pulled, pushed, ran) = net.pull_push();
+        assert_eq!(ran, "", "Push or Pull ran the submodule's pack program");
+        assert!(pulled.unwrap().starts_with("Already up to date"));
+        assert!(pushed.unwrap().starts_with("Pushed to "));
+        assert!(!net.plain(&["fetch", "-q", "origin"]).is_empty(), "plain git fetch looks inside the submodule");
+        commit_line(&inner, "notes.yaml", "c: 3\n", "Still more notes");
+        sh(&net.dir, &["commit", "-q", "-a", "-m", "Bump inner"]);
+        assert!(!net.plain(&["push", "-q", "origin"]).is_empty(), "plain git push pushes the submodule first");
     }
 }
