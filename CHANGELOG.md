@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.2 (unreleased)
+## 0.4.2 (2026-12-05)
 
 An OAuth connection no longer passes a caller check under a name the app chose for itself (#42). Tools that connect with a bearer token can each have their own named token, with its own level (#43). `--tools core` sends a small model five tools in about 900 tokens (#40). An app that embeds the library can run Lorefile's own server, its page included, inside itself, or answer an MCP client with no port at all (#38); it can list, accept and set aside what waits for a person (#31: a promise changes, below), save what a run taught (#32), see that a space's files changed (#39) and leave packs out (#33). A private name is answered like a name that isn't there (#36), W161 asks git what it tracks under `private/` (#34), `summary` answers a budget under 100 words (#37), and `migrate --nobody-words` writes `none` and `n/a` as `nobody` (#35). A space can be written out as Markdown notes for a notes app, and the notes you edit come back as one proposal (#41, experimental). The file format is still 5.
 
