@@ -423,6 +423,8 @@ impl Space {
     /// ([`Accepted::commit`] is `None`), so there is nothing to `git revert`. The page's "Take it
     /// back" can restore the files from the record while nothing has changed them since; after
     /// that, an accept can only be undone by hand. Check `commit` if your app promises an undo.
+    /// `commit` is `None` too when git was asked to commit and did not (a hook said no, signing
+    /// failed): then [`Accepted::commit_error`] says why, and the change is written and staged.
     ///
     /// **Git runs.** An accept that commits runs `git commit` in the space's folder, so the
     /// folder's git hooks and git config (a `core.fsmonitor` program, say) run, inside your app's
@@ -496,7 +498,13 @@ impl Space {
             if files.is_empty() && !text_of(j, "file").is_empty() {
                 files.push(text_of(j, "file"));
             }
-            return Ok(Accepted { id: p.id.clone(), summary: text_of(j, "summary"), files, commit: opt_text(j, "commit"), by, notes: d.notes });
+            // a commit git refused: the page says so (`git_error`), and so does the library (R5)
+            let commit_error = opt_text(j, "git_error");
+            let mut notes = d.notes;
+            if let Some(e) = &commit_error {
+                notes.push(format!("saved, but git did not commit it: {}", e));
+            }
+            return Ok(Accepted { id: p.id.clone(), summary: text_of(j, "summary"), files, commit: opt_text(j, "commit"), commit_error, by, notes });
         }
         let errors = j.get("diagnostics").and_then(|v| v.as_array()).is_some_and(|ds| ds.iter().any(|d| d["level"].as_str() == Some("error")));
         if j.get("stale").is_none() && j.get("error").is_none() && errors {
@@ -1452,8 +1460,13 @@ pub struct Accepted {
     pub summary: String,
     /// \[experimental\] The files written.
     pub files: Vec<String>,
-    /// \[experimental\] The commit, when the space's folder is its own git repository.
+    /// \[experimental\] The commit, when the space's folder is its own git repository and git
+    /// made it.
     pub commit: Option<String>,
+    /// \[experimental\] Why git did not commit an accept it was asked to commit (a `pre-commit`
+    /// hook said no, signing failed): the YAML is written and staged, `commit` is `None`, and
+    /// nothing else undoes it. `None` when the commit was made, or none was due.
+    pub commit_error: Option<String>,
     /// \[experimental\] Who accepted, as recorded: `"Sam via library"`.
     pub by: String,
     /// \[experimental\] Anything else worth saying: a merged branch that could not be removed.

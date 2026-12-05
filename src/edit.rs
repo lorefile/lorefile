@@ -2343,10 +2343,10 @@ pub(crate) fn plumb(repo: &Path, args: &[&str], input: Option<Vec<u8>>, env: &[(
         Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            Err(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err })
+            Err(if err.is_empty() { format!("git {} failed", subcommand(args)) } else { err })
         }
         Err(Unanswered::TimedOut) => {
-            crate::notice(&format!("warn  git did not answer `git {}` in {} within {}; nothing was changed, and Lorefile does not ask about that folder for {}", args.first().unwrap_or(&""), repo.display(), secs_words(git_wait()), secs_words(git_retry())));
+            crate::notice(&format!("warn  git did not answer `git {}` in {} within {}; nothing was changed, and Lorefile does not ask about that folder for {}", subcommand(args), repo.display(), secs_words(git_wait()), secs_words(git_retry())));
             mark_silent(repo);
             Err(GIT_SILENT.into())
         }
@@ -2387,8 +2387,18 @@ fn git_raw(repo: &Path, args: &[&str]) -> Result<String, String> {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err })
+        Err(if err.is_empty() { format!("git {} failed", subcommand(args)) } else { err })
     }
+}
+
+/// The git command in `args`, past any `-c name=value` and `-C dir` before it: `commit` for
+/// `-c user.name=… commit -m …`, as a person would name it.
+fn subcommand<'a>(args: &[&'a str]) -> &'a str {
+    let mut i = 0;
+    while i < args.len() && matches!(args[i], "-c" | "-C") {
+        i += 2;
+    }
+    args.get(i).copied().unwrap_or("")
 }
 
 pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
