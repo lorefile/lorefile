@@ -620,23 +620,33 @@ fn write_store(file: &Path, store: &Store) -> std::io::Result<()> {
 
 pub(crate) fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = file.with_extension("tmp");
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    // a temporary name of this process's and this call's own, so two writers never share one
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = file.with_file_name(format!("{}.{}.{}.tmp", name, std::process::id(), n));
+    let written = (|| {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, file)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    let mut f = opts.open(&tmp)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    }
-    std::fs::rename(&tmp, file)
+    written
 }
 
 // ---------------------------------------------------------------------------
@@ -1398,8 +1408,9 @@ impl Server {
         let client_name = st.pending.get(&id).and_then(|p| st.client(&p.client)).map(|c| c.name).unwrap_or_default();
         // only a person signed in on the page approves (0.3.6): `serve` says so from the page's cookie
         // and an Origin that matches; a token typed into the form or sent in a header never does
+        // nor does it give back an "Acts as" it was sent: only the signed-in page's own form keeps it
         let Some(approved_with) = r.approver else {
-            return self.approval_page(&st.pending[&id], &id, &client_name, Some((401, NOT_SIGNED_IN)), f("acts_as"), now);
+            return self.approval_page(&st.pending[&id], &id, &client_name, Some((401, NOT_SIGNED_IN)), "", now);
         };
         // "Acts as" (#42): only the person approving names the caller; a bad name keeps the request
         let acts_as = match crate::approvals::acts_as(f("acts_as")) {

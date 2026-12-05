@@ -490,10 +490,10 @@ fn a_tokens_own_set_wins_over_the_servers() {
     let small = token_add(&dir, "small-model", &["--tools", "core"]);
     let plain = token_add(&dir, "script", &[]);
     let srv = serve(&dir, 7814, &[]);
-    assert_eq!(tools_list(7814, &small), ["summary", "where_is", "validate"], "core, less propose_patch for a read token");
+    assert_eq!(tools_list(7814, &small), ["summary", "where_is", "constraints_for", "validate"], "core, less propose_patch for a read token");
     let (err, texts) = tool(7814, &small, "search", json!({ "query": "supplier" }));
     assert!(err, "{:?}", texts);
-    assert_eq!(texts, ["`search` is not offered here: this token was made with --tools core. It offers: summary, where_is, validate."]);
+    assert_eq!(texts, ["`search` is not offered here: this token was made with --tools core. It offers: summary, where_is, constraints_for, validate."]);
     let every = tools_list(7814, AGENT);
     assert!(every.len() >= 18, "{:?}", every);
     assert_eq!(tools_list(7814, &plain), every.iter().filter(|t| !PROPOSE_TOOLS.contains(&t.as_str())).cloned().collect::<Vec<_>>(), "a token with no set takes the server's");
@@ -502,8 +502,8 @@ fn a_tokens_own_set_wins_over_the_servers() {
     let wide = token_add(&dir, "nightly", &["--level", "propose", "--tools", "all"]);
     let _srv = serve(&dir, 7814, &["--tools", "core"]);
     assert_eq!(tools_list(7814, &wide), every, "its own set wins");
-    assert_eq!(tools_list(7814, AGENT), ["summary", "where_is", "validate", "propose_patch"]);
-    assert_eq!(tools_list(7814, &plain), ["summary", "where_is", "validate"]);
+    assert_eq!(tools_list(7814, AGENT), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
+    assert_eq!(tools_list(7814, &plain), ["summary", "where_is", "constraints_for", "validate"]);
 }
 
 #[test]

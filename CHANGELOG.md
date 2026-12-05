@@ -2,18 +2,26 @@
 
 ## 0.4.2 (unreleased)
 
-An OAuth connection no longer passes a caller check under a name the app chose for itself (#42). Tools that connect with a bearer token can each have their own named token, with its own level (#43). `--tools core` sends a small model four tools in about 600 tokens (#40). An app that embeds the library can run Lorefile's own server, its page included, inside itself, or answer an MCP client with no port at all (#38). The file format is still 5.
+An OAuth connection no longer passes a caller check under a name the app chose for itself (#42). Tools that connect with a bearer token can each have their own named token, with its own level (#43). `--tools core` sends a small model five tools in about 900 tokens (#40). An app that embeds the library can run Lorefile's own server, its page included, inside itself, or answer an MCP client with no port at all (#38). The file format is still 5.
 
 ### Upgrading from 0.4.1
 
 - If an action or a function in your space says `may_be_called_by` and an agent reaches it over OAuth (ChatGPT, Claude): open Settings › Connections and set **Acts as** for that connection. Until you do, its checks of those actions fail and say so. Connections made before 0.4.2 start with none.
 - Named tokens: nothing to do. The agent token works as before.
-- `--tools`: nothing to do. Without it, agents get what they got.
+- `--tools`: nothing to do. Without it, agents get the same tools, arguments and schemas as in 0.4.1; three description sentences are reworded (below).
 - The library: nothing to do. The `cli` feature now turns on a new `serve` feature, so every program build is as before; docs.rs shows the `serve` items.
 
 ### Checks whose answer changes
 
 - **Over an OAuth connection a check's caller is the name a person set for it (Acts as), never the name the app gave itself: a connection with none fails an action limited by `may_be_called_by`.** 0.4.1 read the name the app gave itself when it registered, so an app that registered as "support-agent" passed `may_be_called_by: [support-agent]`. 0.4.2 reads "Acts as", which only a person sets, on the Allow page or in Settings › Connections. A connection with no "Acts as" (every one made before 0.4.2 among them) acts as no caller: its `caller` argument is ignored with a note, a check of a limited action fails and says where to set the name, and the answer has no `caller`. A check of an action with no limit passes as before. Stricter. Found at check time only: the check's answer says the connection acts as no caller, since who a connection is isn't in a space's files. A pin can't hold a connection, so the new pin `callers/send_report/said-on-the-list` holds the rule's other side (over the CLI a caller on the list, as said, still passes); `tests/approvals.rs` and `tests/oauth_http.rs` hold the connection's cases.
+
+### Sentences agents read that changed
+
+The default `tools/list` and `initialize` keep 0.4.1's tools, arguments and schemas. Three description sentences are reworded, for #42 and #43:
+
+- `initialize`'s caller sentence: "Pass `caller` with your own name to `validate`: an action may limit…" is now "Pass `caller` with your own name to `validate`, unless this connection was given one: an action may limit…", and its private sentence says "which stdio, the agent token and a named token made with --private may" where it said "which stdio and the agent token may".
+- `validate`'s `caller` argument: "Who is asking: your agent's name, as an action's `may_be_called_by` lists it (e.g. "support-agent"). Taken as said; over an OAuth connection the connection's own name is the caller instead, and a different `caller` is ignored with a note" is now "Who is asking: your agent's name, as an action's may_be_called_by lists it (e.g. "support-agent"). Taken as said, unless a person bound a name to this connection (an OAuth connection's "Acts as", lorefile mcp --as): then that name is the caller and a different caller is ignored with a note. A connection a person gave no name can't ask for a limited action."
+- `include_private`, on every tool that takes it: "Allowed on stdio, the CLI and the agent token" is now "Allowed on stdio, the CLI, the agent token and a named token made with --private".
 
 ### Who is asking (#42)
 
@@ -32,31 +40,33 @@ An OAuth connection no longer passes a caller check under a name the app chose f
 - A named token is a guest, like an OAuth connection: answers name no folder on the machine. It opens `/mcp` and nothing else: not the page, not `/api/*`, not the page's sign-in.
 - A proposal says which token sent it: `agent via MCP (token "nightly", made 5 Dec)`, in proposals, the activity log, commits and `trust.yaml`; History names it "nightly".
 - **Settings › Connections** lists the named tokens under the OAuth connections, each with Revoke. To change one, revoke it and make it again.
+- Two `lorefile token` commands at once take turns under `.lorefile/tokens.lock`, so neither loses the other's token. `lorefile token list` shows each level as the flag's word and what it means: `direct (writes straight in when the server allows edits)`.
 - Lorefile keeps only each token's SHA-256, in `.lorefile/tokens.json` (mode 0600), and each one's last use in `.lorefile/tokens-used.json`. A `tokens.json` that can't be read turns every named token off, and the server says so once. With `--no-auth` named tokens are not used, and the start-up line says so.
-- The agent token is unchanged: `--agent-token`, `LOREFILE_AGENT_TOKEN` and `auth.toml`, full rights, `caller` as said. `initialize` and `tools/list` over it give the same bytes as before.
+- The agent token is unchanged: `--agent-token`, `LOREFILE_AGENT_TOKEN` and `auth.toml`, full rights, `caller` as said. `initialize` and `tools/list` over it give the same tools, arguments and schemas as before, with the three sentences above reworded.
 - Wording: the notes about private definitions say how to allow a named token (make it with `--private`); the 401 on `/mcp` names a named token as one more way in.
 
 ### A small tool set (#40)
 
-- **`--tools <set>`** [experimental] on `lorefile mcp`, `lorefile serve` and `lorefile token add`: `all` (the default, byte for byte what 0.4.1 sends), `stable` (the tools STABILITY.md calls stable, in full), `core`, or tool names with commas between them (`summary,validate`, in that order). A word and names can't be mixed. Written wrong, the command exits 2 before it runs.
-- **`core`** is `summary`, `where_is`, `validate` and `propose_patch`, with short descriptions; `propose_patch` describes four ops (`add_term`, `set_type_description`, `set_property_description`, `add_site_note`). Every op and every argument of the four still works when sent: the short list changes what a model is told, not what a tool does. `core` gets its own short `initialize` text; `stable` and a list keep today's text, plus one sentence naming what is offered.
-- **Measured** over stdio on `examples/ecommerce` with `--no-examples`: every tool, 18 tools, 46,448 characters of `tools/list` and 4,038 of `initialize` text; `--tools stable`, 10 tools, 35,461 and 4,184; `--tools core`, 4 tools, 2,410 and 606 (about 750 tokens in all). A test holds `core` under 3,000 and 800.
-- A tool left out of the set is refused before anything of it runs, in one sentence that names the set (`` `search` is not offered here: this server was started with --tools core. It offers: summary, where_is, validate, propose_patch. ``), so a launch whose set has no propose tool can't propose. A caller that may only read still loses the propose tools: a set is narrowed, never widened.
-- A named token made with `--tools` gets its own set, whatever the server's; `lorefile token list` shows it. A stored set that a later release can't read turns that one token off and never widens it.
-- The serve start-up says the set: `Tools   core: summary, where_is, validate, propose_patch (--tools)`.
+- **`--tools <set>`** [experimental] on `lorefile mcp`, `lorefile serve` and `lorefile token add`: `all` (the default: 0.4.1's tools, arguments and schemas, with the three sentences above reworded), `stable` (the tools STABILITY.md calls stable, in full), `core`, or tool names with commas between them (`summary,validate`, in that order). A word and names can't be mixed. Written wrong, the command exits 2 before it runs.
+- **`core`** is `summary`, `where_is`, `constraints_for`, `validate` and `propose_patch`, with short descriptions (`constraints_for` because `summary` points at it for an action's rules); `propose_patch` describes four ops (`add_term`, `set_type_description`, `set_property_description`, `add_site_note`). Every op and every argument of the five still works when sent: the short list changes what a model is told, not what a tool does. `core` gets its own short `initialize` text; `stable` and a list keep today's text, plus one sentence naming what is offered.
+- **Measured** over stdio on `examples/ecommerce` with `--no-examples`: every tool, 18 tools, 46,448 characters of `tools/list` and 4,033 of `initialize` text; `--tools stable`, 10 tools, 35,461 and 4,179; `--tools core`, 5 tools, 2,858 and 670, 3,528 characters in all: about 900 tokens, at four characters a token. A test holds `core` under 3,000 and 800.
+- A tool left out of the set is refused before anything of it runs, in one sentence that names the set (`` `search` is not offered here: this server was started with --tools core. It offers: summary, where_is, constraints_for, validate, propose_patch. ``), so a launch whose set has no propose tool can't propose. A caller that may only read still loses the propose tools: a set is narrowed, never widened.
+- A named token made with `--tools` gets its own set instead of the server's, wider or narrower: `serve --tools` is the default for the rest, not a limit. `lorefile token list` shows it. A stored set that a later release can't read turns that one token off and never widens it.
+- The serve start-up says the set: `Tools   core: summary, where_is, constraints_for, validate, propose_patch (--tools)`.
 
 ### The server inside an app (#38)
 
 - **The promise about credentials** (STABILITY.md, rule 11; it follows #31's change to what the library may accept). With the `serve` feature an app runs the page itself, so "the library never reads a credential" now means "none but its own server's sign-in, which it makes and keeps under `.lorefile/`". It reads no credential of any other system and nothing from the environment.
 - **`lorefile::Server`** [experimental, the `serve` feature]: `Server::start(dir, &ServeOptions)` starts the server `lorefile serve` runs, in the app's process, on threads of its own: the page, `/mcp` with the agent token, the sign-in, and OAuth with `oauth(true)`. It binds `127.0.0.1` on a port the system picks unless told otherwise, with edits off unless `allow_edit(true)`. `addr()`, `url()`, `mcp_url()`, `login_url()` (the page, signed in: the person's, never an agent's) and `agent_token()` say where; `stop()` stops accepting, finishes what it is answering (up to 30 seconds) and returns. The tokens come from `ServeOptions` or `.lorefile/auth.toml`, never from `LOREFILE_TOKEN`. It prints nothing. Built-in examples and example downloads stay the program's.
 - **`lorefile::McpSession`** [experimental, no feature]: one MCP client's conversation with one space, over any reader and writer (`run`) or one message at a time (`handle`): what `lorefile mcp` answers, so an app can be a helper command an MCP client starts. What the client suggests is always queued for a person, it runs no git that writes, and private definitions are held back unless `McpOptions::allow_private()`; `read_only()` takes the propose tools away.
+- On an address other than this machine's (`0.0.0.0`, a network address), `Server::start` refuses a login token under 16 characters with `Error::Refused`: `lorefile serve` warns about one on stderr, and the library prints nothing.
 - **The `serve` feature** brings `tiny_http` and `getrandom` and none of the command line's dependencies; `cli` turns it on. A server built with `serve` alone sends its answers without gzip (that needs the program's `flate2`).
 - `stability/api.txt` gains the two types and their options, each line marked `cfg(feature = "serve")` where it needs the feature and `[experimental]`. Two demos: `cargo run --example mcp_helper` and `--example serve_inprocess`.
 - Inside: `serve::run` is now `serve::start` (bind, answer on its own threads, return) and the program's wrapper (print the start-up lines, wait); the start-up lines are the same. Lines Lorefile wrote to stderr outside the program's start-up (a failed reload, a branch git kept, the OAuth `Seen` lines) go through one function that writes only when the process is the program.
 
 ### Known issues
 
-- With `--tools stable` or a list, the text an agent gets when it connects still mentions tools it isn't offered. An OAuth connection takes the server's set; only a named token has its own.
+- With `--tools stable` or a list, the text an agent gets when it connects still mentions tools it isn't offered. With `--tools core`, `summary`'s answer still points at `describe`, which `core` doesn't offer; a call to it is refused by name. An OAuth connection takes the server's set; only a named token has its own.
 - A named token reaches every space the server holds. The page lists and revokes named tokens; it doesn't make or change one.
 - 0.4.1's known issues stand.
 

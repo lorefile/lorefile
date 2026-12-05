@@ -394,7 +394,7 @@ fn serve_tools_core_is_what_every_caller_gets() {
     assert_eq!(over_http.0, over_stdio[0]["result"], "initialize: the same over HTTP and stdio");
     assert_eq!(over_http.1, over_stdio[1]["result"], "tools/list: the same over HTTP and stdio");
     let names: Vec<&str> = over_http.1["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["summary", "where_is", "validate", "propose_patch"]);
+    assert_eq!(names, ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
     // refused over HTTP too, before it runs
     let r = rpc(srv.port, serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"query","arguments":{"sql":"select 1"}}}));
     assert_eq!(r["result"]["isError"], true);
@@ -402,7 +402,7 @@ fn serve_tools_core_is_what_every_caller_gets() {
 }
 
 #[test]
-fn a_read_only_caller_in_core_gets_three_tools() {
+fn a_read_only_caller_in_core_gets_no_propose_tool() {
     let dir = scratch_copy("ecommerce", 7118);
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["token", "add", "open-webui", "--level", "read", "--json", "--dir"]).arg(&dir).output().unwrap();
     let token = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["token"].as_str().unwrap().to_string();
@@ -413,5 +413,5 @@ fn a_read_only_caller_in_core_gets_three_tools() {
     assert_eq!(status, 200, "{}", body);
     let reply: serde_json::Value = serde_json::from_str(&body).unwrap_or_else(|e| panic!("not JSON ({}): {}", e, body));
     let names: Vec<&str> = reply["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["summary", "where_is", "validate"], "a set is narrowed by what the caller may do, never widened");
+    assert_eq!(names, ["summary", "where_is", "constraints_for", "validate"], "a set is narrowed by what the caller may do, never widened");
 }

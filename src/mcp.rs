@@ -169,14 +169,14 @@ const READ_TOOLS: [&str; 15] = ["spaces", "search", "list", "describe", "neighbo
 pub const STABLE_TOOLS: [&str; 11] = ["spaces", "summary", "search", "list", "describe", "constraints_for", "validate", "where_is", "match_file", "learn_file", "propose_patch"];
 
 /// The tools `--tools core` offers, in this order (#40): what is in the space, where something
-/// lives, may I do this, and save what I learned.
-pub const CORE_TOOLS: [&str; 4] = ["summary", "where_is", "validate", "propose_patch"];
+/// lives, which rules apply (what `summary` points at), may I do this, and save what I learned.
+pub const CORE_TOOLS: [&str; 5] = ["summary", "where_is", "constraints_for", "validate", "propose_patch"];
 
 /// The `propose_patch` ops `--tools core` describes. Every op still works when sent.
 pub const CORE_OPS: [&str; 4] = ["add_term", "set_type_description", "set_property_description", "add_site_note"];
 
 /// Which tools a caller is offered (`--tools`, #40, experimental): every one (the default), the
-/// stable ones, the four `core` ones with short descriptions, or the ones named. A set changes what
+/// stable ones, the five `core` ones with short descriptions, or the ones named. A set changes what
 /// a caller is offered and may call, never what a tool does or answers.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ToolSet {
@@ -251,7 +251,7 @@ impl ToolSet {
     }
 }
 
-/// The four `core` tools with short descriptions (#40), for a small local model: each keeps its
+/// The five `core` tools with short descriptions (#40), for a small local model: each keeps its
 /// annotations and level, and takes every argument the full tool takes; the schema only lists fewer.
 pub fn core_tool_definitions() -> Json {
     let full = tool_list();
@@ -272,6 +272,13 @@ pub fn core_tool_definitions() -> Json {
             "inputSchema": { "type": "object", "properties": {
                 "type": { "type": "string", "description": "An entity's name, e.g. Order" },
                 "url": { "type": "string", "description": "Or the address of a page you are on" }
+            } }
+        }),
+        json!({
+            "name": "constraints_for",
+            "description": "The rules on an action or an entity, by name, most serious first (block, warn, info): what summary points at. validate then checks them against real rows.",
+            "inputSchema": { "type": "object", "properties": {
+                "name": { "type": "string", "description": "An action's or entity's name, e.g. refund_order" }
             } }
         }),
         json!({
@@ -302,11 +309,11 @@ pub fn core_tool_definitions() -> Json {
     Json::Array(tools)
 }
 
-/// The text a `core` caller gets at `initialize` (#40): the scope sentence, then four tools in a few
+/// The text a `core` caller gets at `initialize` (#40): the scope sentence, then five tools in a few
 /// sentences. A caller that may not propose is not told to save.
 fn core_instructions(scope: &str, can_propose: bool) -> String {
     format!(
-        "{} Call `summary` first: it says what this business's words, rules and actions are. Before you say an action is possible, call `validate` with the action and its inputs: it answers pass, warn, fail or unknown, and who must approve first. `where_is` says where an entity's rows live; read them with your own tools. {}If a definition is marked proposed or UNVERIFIED, say so before you rely on it.",
+        "{} Call `summary` first: it says what this business's words, rules and actions are. Before you say an action is possible, call `validate` with the action and its inputs: it answers pass, warn, fail or unknown, and who must approve first. `constraints_for` lists the rules on an action or an entity by name. `where_is` says where an entity's rows live; read them with your own tools. {}If a definition is marked proposed or UNVERIFIED, say so before you rely on it.",
         scope,
         if can_propose { "When the user settles what something means, save it with `propose_patch`. " } else { "" }
     )
@@ -3141,7 +3148,7 @@ mod tests {
     }
 
     #[test]
-    fn core_is_four_tools_and_four_ops_that_exist() {
+    fn core_is_five_tools_and_four_ops_that_exist() {
         let full = tool_list();
         let full = full.as_array().unwrap();
         for t in CORE_TOOLS {
@@ -3163,10 +3170,12 @@ mod tests {
             assert_eq!(t["_meta"], json!({ "lorefile/level": "stable" }));
             assert_eq!(t["annotations"], super::annotations_for(t["name"].as_str().unwrap()));
         }
-        assert_eq!(core[3]["inputSchema"]["properties"]["op"]["enum"], json!(CORE_OPS));
+        assert_eq!(core[4]["inputSchema"]["properties"]["op"]["enum"], json!(CORE_OPS));
         // what a small model reads still says a person reviews and who approves
-        assert!(core[2]["description"].as_str().unwrap().contains("who must approve first"));
-        assert!(core[3]["description"].as_str().unwrap().contains("for a person to review"));
+        assert!(core[3]["description"].as_str().unwrap().contains("who must approve first"));
+        assert!(core[4]["description"].as_str().unwrap().contains("for a person to review"));
+        // `summary` points at `constraints_for` for an action's rules, so core offers it (review ont S4)
+        assert!(CORE_TOOLS.contains(&"constraints_for") && core[2]["description"].as_str().unwrap().contains("what summary points at"));
     }
 
     /// The pin for #40's decision 4: on one space, `core`'s whole `tools/list` result is at most
@@ -3184,15 +3193,15 @@ mod tests {
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
-        assert!(text.contains("propose_patch") && text.contains("UNVERIFIED"), "{}", text);
+        assert!(text.contains("propose_patch") && text.contains("constraints_for") && text.contains("UNVERIFIED"), "{}", text);
         let listed = hub.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
-        assert_eq!(serde_json::to_string(&listed["result"]).unwrap(), list, "tools/list is exactly the four");
-        // a caller that may not propose is not told to save, and gets three tools
+        assert_eq!(serde_json::to_string(&listed["result"]).unwrap(), list, "tools/list is exactly the five");
+        // a caller that may not propose is not told to save, and gets four tools
         hub.can_propose = false;
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {} })).unwrap();
         assert!(!reply["result"]["instructions"].as_str().unwrap().contains("propose_patch"));
         let listed = hub.handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" })).unwrap();
-        assert_eq!(listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["summary", "where_is", "validate"]);
+        assert_eq!(listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["summary", "where_is", "constraints_for", "validate"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -252,6 +252,41 @@ fn start_says_why_it_cannot() {
     assert!(refused(ServeOptions::new().login_token("short-login-token-0123").agent_token(AGENT).oauth(true)).contains("shorter than 32 characters"));
 }
 
+/// Review sec S3: on an address other machines can reach, a login token under 16 characters (the
+/// length the program warns about) is refused before anything is bound, whether the app passed it
+/// or it was saved in `auth.toml`. On this machine a short one still starts, as in the program.
+#[test]
+fn a_short_page_password_is_refused_off_this_machine() {
+    let space = Copy::of("supply-chain");
+    for host in ["0.0.0.0", "::", "192.0.2.10"] {
+        for login in ["a", "eight-ch", "fifteen-chars-x"] {
+            match Server::start(&space.0, &ServeOptions::new().host(host).login_token(login).agent_token(AGENT).allow_edit(true)) {
+                Err(Error::Refused { message }) => {
+                    assert!(message.contains(&format!("the login token is {} characters, and on {}, an address other machines can reach, it must be at least 16", login.chars().count(), host)), "{}", message);
+                    // (a one-letter token is in every sentence; the longer ones never are)
+                    assert!(login.len() == 1 || !message.contains(login), "the refusal never repeats the token: {}", message);
+                }
+                other => panic!("{} on {}: {:?}", login, host, other.map(|s| s.addr())),
+            }
+        }
+    }
+    // one a person saved in auth.toml is held to the same rule
+    fs::create_dir_all(space.0.join(".lorefile")).unwrap();
+    fs::write(space.0.join(".lorefile/auth.toml"), format!("token = \"eight-ch\"\nagent_token = \"{}\"\n", AGENT)).unwrap();
+    match Server::start(&space.0, &ServeOptions::new().host("0.0.0.0")) {
+        Err(Error::Refused { message }) => assert!(message.contains("the login token is 8 characters"), "{}", message),
+        other => panic!("{:?}", other.map(|s| s.addr())),
+    }
+    // on this machine a short one starts
+    Server::start(&space.0, &ServeOptions::new().host("127.0.0.1").login_token("a").agent_token(AGENT)).unwrap().stop().unwrap();
+    // 16 characters pass the rule anywhere: on an address this machine doesn't have, it gets as far
+    // as binding (without listening on a network here)
+    match Server::start(&space.0, &ServeOptions::new().host("192.0.2.10").login_token("sixteen-chars-xx").agent_token(AGENT)) {
+        Err(Error::Io { message }) => assert!(message.starts_with("cannot bind 192.0.2.10:"), "{}", message),
+        other => panic!("{:?}", other.map(|s| s.addr())),
+    }
+}
+
 #[test]
 fn two_servers_in_one_process_do_not_share_anything() {
     let (a, b) = (Copy::of("supply-chain"), Copy::of("ecommerce"));

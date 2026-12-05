@@ -149,7 +149,11 @@ fn mcp_as_with_a_bad_name_exits_2() {
         assert_eq!(out.status.code(), Some(2), "--as {:?}: {}", bad, err);
         assert!(err.contains(said), "--as {:?}: {}", bad, err);
         assert!(!err.contains("ready on stdio"), "no server started: {}", err);
+        // the command line's words, never the page's "Acts as" field (review ont S9)
+        assert!(!err.contains("Acts as"), "--as {:?}: {}", bad, err);
     }
+    let out = bin().args(["mcp", "--no-examples", "--as", "nobody", "--dir"]).arg(&sc).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("`nobody` means no agent at all. Leave out --as to act as no caller."), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// #43: `lorefile token add`, `list` and `revoke` on a folder: the printed token is the only copy,
@@ -163,15 +167,15 @@ fn token_add_list_revoke() {
     let out = run(&["add", "nightly", "--level", "propose", "--as", "words-bot"]);
     let shown = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(shown.starts_with("Made the token nightly: may suggest · acts as words-bot · private definitions off\n"), "{}", shown);
+    assert!(shown.starts_with("Made the token nightly: propose (may suggest) · acts as words-bot · private definitions off\n"), "{}", shown);
     let token = shown.lines().map(str::trim).find(|l| l.starts_with("lft_")).unwrap().to_string();
     assert_eq!(token.len(), 47);
     assert!(shown.contains("Shown once: Lorefile keeps only its hash") && shown.contains("A server already running on this folder takes it from its next request."), "{}", shown);
     let out = run(&["add", "open-webui", "--tools", "core"]);
-    assert!(String::from_utf8_lossy(&out.stdout).contains("open-webui: read only · acts as no caller · private definitions off · tools: core\n"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("open-webui: read (read only) · acts as no caller · private definitions off · tools: core\n"), "{}", String::from_utf8_lossy(&out.stdout));
     // the list: a table, and JSON, never a token or a hash
     let table = String::from_utf8_lossy(&run(&["list"]).stdout).to_string();
-    assert!(table.starts_with("Name") && table.contains("Tools") && table.contains("nightly") && table.contains("may suggest") && table.contains("words-bot") && table.contains("core") && table.contains("never"), "{}", table);
+    assert!(table.starts_with("Name") && table.contains("Tools") && table.contains("nightly") && table.contains("propose (may suggest)") && table.contains("words-bot") && table.contains("core") && table.contains("never"), "{}", table);
     let listed = String::from_utf8_lossy(&bin().args(["token", "list", "--json", "--dir"]).arg(&dir).output().unwrap().stdout).to_string();
     let j: serde_json::Value = serde_json::from_str(&listed).unwrap();
     assert_eq!(j["tokens"].as_array().unwrap().len(), 2);
@@ -191,6 +195,13 @@ fn token_add_list_revoke() {
         let out = run(&args);
         assert_eq!(out.status.code(), Some(2), "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
     }
+    let err = String::from_utf8_lossy(&run(&["add", "x", "--as", "nobody"]).stderr).to_string();
+    assert!(err.contains("Leave out --as to act as no caller.") && !err.contains("Acts as"), "{}", err);
+    // `direct` writes only on a server with edits on, and says so (review ont S9)
+    let out = run(&["add", "editor", "--level", "direct"]);
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("Made the token editor: direct (writes straight in when the server allows edits) · "), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&run(&["list"]).stdout).contains("direct (writes straight in when the server allows edits)"));
+    assert!(run(&["revoke", "editor"]).status.success());
     let out = run(&["revoke", "nightly"]);
     assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Revoked nightly."));
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&bin().args(["token", "list", "--json", "--dir"]).arg(&dir).output().unwrap().stdout).unwrap()["tokens"].as_array().unwrap().len(), 1);
@@ -198,6 +209,33 @@ fn token_add_list_revoke() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     assert!(String::from_utf8_lossy(&run(&["list"]).stdout).contains("No named tokens. Make one: lorefile token add <name> --level read"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review eng S3: `token add` and `revoke` read, change and write `tokens.json` under a lock, so
+/// eight adds and a revoke at once lose nothing: every token printed is stored, and the revoked
+/// one doesn't come back.
+#[test]
+fn tokens_made_at_once_are_all_kept() {
+    let dir = std::env::temp_dir().join(format!("lorefile-cli-token-race-{}", std::process::id()));
+    for round in 0..3 {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(bin().args(["token", "add", "old"]).arg("--dir").arg(&dir).output().unwrap().status.success());
+        let mut kids: Vec<std::process::Child> = (0..8).map(|i| bin().args(["token", "add", &format!("t{}", i)]).arg("--dir").arg(&dir).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()).collect();
+        kids.push(bin().args(["token", "revoke", "old"]).arg("--dir").arg(&dir).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap());
+        let mut made = 0;
+        for k in kids {
+            let out = k.wait_with_output().unwrap();
+            assert!(out.status.success(), "round {}: {}", round, String::from_utf8_lossy(&out.stderr));
+            made += String::from_utf8_lossy(&out.stdout).matches("Made the token").count();
+        }
+        let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".lorefile/tokens.json")).unwrap()).unwrap();
+        let names: Vec<&str> = stored["tokens"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!((made, names.len()), (8, 8), "round {}: {:?}", round, names);
+        assert!(!names.contains(&"old"), "round {}: the revoked token came back: {:?}", round, names);
+        assert!(!dir.join(".lorefile/tokens.lock").exists(), "round {}: the lock was left behind", round);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

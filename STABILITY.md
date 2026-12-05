@@ -145,9 +145,10 @@ MCP tools
   optional argument required, or adds a required one. Every tool says its level in
   `tools/list` as `_meta: {"lorefile/level": …}`.
 
-  `--tools` (experimental) offers an agent fewer of them, or the four
+  `--tools` (experimental) offers an agent fewer of them, or the five
   `core` ones with shorter descriptions; it never changes what a tool does
-  or answers.
+  or answers. `serve --tools` is the default, not a limit: a named token
+  made with its own `--tools` gets that set instead, wider or narrower.
 
   validate arguments   space, action, inputs, kinds, metrics, caller,
                        include_private (below)

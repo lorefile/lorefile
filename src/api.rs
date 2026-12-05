@@ -1007,7 +1007,8 @@ impl ServeOptions {
     }
 
     /// \[experimental\] The address to listen on (default `127.0.0.1`). Keep it on this machine
-    /// unless a proxy in front adds HTTPS.
+    /// unless a proxy in front adds HTTPS. On any other address the login token must be at least
+    /// 16 characters, or [`Server::start`] refuses it.
     pub fn host(mut self, host: &str) -> ServeOptions {
         self.host = Some(host.to_string());
         self
@@ -1090,8 +1091,9 @@ impl Server {
     /// [`Error::NotFound`] for a folder that isn't there (it is not made); [`Error::Refused`],
     /// with the program's sentence, for a token the program refuses (characters it can't hold, an
     /// agent token under 16 characters, the two tokens the same), a `public_url` or return address
-    /// it refuses, or OAuth with a login token under 32 characters; [`Error::Io`] when the port
-    /// can't be bound.
+    /// it refuses, a login token under 16 characters on an address other than this machine's
+    /// (`0.0.0.0`, a network address), or OAuth with a login token under 32 characters;
+    /// [`Error::Io`] when the port can't be bound.
     pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
         let dir = dir.as_ref();
         if !dir.is_dir() {
@@ -1104,10 +1106,16 @@ impl Server {
         if options.oauth && login.token.as_deref().is_some_and(|t| t.len() < crate::oauth::MIN_LOGIN) {
             return Err(refused(format!("OAuth is off: the login token is shorter than {} characters, too easy to guess on an approval page the internet can reach (`openssl rand -base64 32` makes a good one)", crate::oauth::MIN_LOGIN)));
         }
+        let host = options.host.as_deref().unwrap_or("127.0.0.1");
+        // the program warns about a short login token on stderr; the library prints nothing, so on
+        // an address other machines can reach it refuses one instead (review sec S3)
+        let short = login.token.as_deref().map(|t| t.chars().count()).filter(|n| *n < crate::serve::MIN_AGENT_TOKEN);
+        if let (Some(n), false) = (short, crate::serve::is_loopback(host)) {
+            return Err(refused(format!("the login token is {} characters, and on {}, an address other machines can reach, it must be at least {} so nobody can guess the page's password (`openssl rand -base64 32` makes a good one)", n, host, crate::serve::MIN_AGENT_TOKEN)));
+        }
         let reg = crate::spaces::Registry::discover(dir, false, true).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
         let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects };
-        let host = options.host.as_deref().unwrap_or("127.0.0.1");
         let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, crate::mcp::ToolSet::All).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         Ok(Server { running })
     }

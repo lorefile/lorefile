@@ -223,13 +223,13 @@ claude mcp add --transport http lorefile http://127.0.0.1:7070/mcp --header "Aut
 
 Settings and Agents › Connect show the HTTP command with the agent token masked. Press **Show the agent token** to put the real one in it, then Copy; the page never reads it by itself (`GET /api/auth` says only whether you are signed in), and never hands out the login token.
 
-**A small local model** (LM Studio, Ollama, Open WebUI; 0.4.2, experimental). Every tool with its full description is about 46,000 characters, more than a small model's whole context. `--tools core` sends four, `summary`, `where_is`, `validate` and `propose_patch`, with short descriptions, in about 2,400 characters plus a 600-character `initialize` text:
+**A small local model** (LM Studio, Ollama, Open WebUI; 0.4.2, experimental). Every tool with its full description is about 46,000 characters, more than a small model's whole context. `--tools core` sends five, `summary`, `where_is`, `constraints_for`, `validate` and `propose_patch`, with short descriptions, in about 2,900 characters plus a 670-character `initialize` text (about 900 tokens):
 
 ```json
 { "mcpServers": { "lorefile": { "command": "lorefile", "args": ["mcp", "--dir", "spaces", "--tools", "core"] } } }
 ```
 
-`lorefile serve --tools core` does the same for every agent over HTTP, and a named token can have its own set whatever the server's: `lorefile token add open-webui --level read --tools core`. `--tools stable` sends the stable tools in full, and `--tools summary,validate` exactly those. A tool left out is refused when called; every op and argument of the four still works when sent.
+`lorefile serve --tools core` does the same for every agent over HTTP. A named token can have its own set: `lorefile token add open-webui --level read --tools core`. A token's own set wins over the server's, wider or narrower, so `serve --tools` is the default for the rest, not a limit. `--tools stable` sends the stable tools in full, and `--tools summary,validate` exactly those. A tool left out is refused when called; every op and argument of the five still works when sent.
 
 **One token per tool** (0.4.2, experimental). The agent token is yours: full rights, and every tool that uses it is the same caller. For Open WebUI, LM Studio or a script, make each its own named token, with its own level:
 
@@ -238,7 +238,7 @@ lorefile token add open-webui --level read
 lorefile token add nightly --level propose --as words-bot
 ```
 
-Each prints its token once (`lft_…`); send it to `/mcp` as `Authorization: Bearer lft_…`. `read` gets no propose tools, `propose` suggests and always waits for a person, `direct` is written when the server runs with `--allow-edit`, marked unverified. `--as` is the caller its checks carry (without it the token acts as no caller, as an OAuth connection with no "Acts as" does); `--private` lets it pass `include_private`. A proposal says which token sent it: `agent via MCP (token "nightly", made 5 Dec)`. `lorefile token list` shows them, and `lorefile token revoke open-webui` cuts one off from its next request, the others untouched; Settings › Connections lists them with Revoke. A named token opens `/mcp` and nothing else: not the page, not `/api/*`. Lorefile keeps only each token's hash, in `.lorefile/tokens.json` in the folder the server runs on. Anyone who can run `lorefile` on that folder can make one, as they can read `auth.toml` already: keep agents you don't trust out of that folder.
+Each prints its token once (`lft_…`); send it to `/mcp` as `Authorization: Bearer lft_…`. `read` gets no propose tools, `propose` suggests and always waits for a person, `direct` is written when the server runs with `--allow-edit`, marked unverified (without it, `direct` suggests as `propose` does). Two `lorefile token` commands at once take turns (`.lorefile/tokens.lock`), so neither loses the other's token. `--as` is the caller its checks carry (without it the token acts as no caller, as an OAuth connection with no "Acts as" does); `--private` lets it pass `include_private`. A proposal says which token sent it: `agent via MCP (token "nightly", made 5 Dec)`. `lorefile token list` shows them, and `lorefile token revoke open-webui` cuts one off from its next request, the others untouched; Settings › Connections lists them with Revoke. A named token opens `/mcp` and nothing else: not the page, not `/api/*`. Lorefile keeps only each token's hash, in `.lorefile/tokens.json` in the folder the server runs on. Anyone who can run `lorefile` on that folder can make one, as they can read `auth.toml` already: keep agents you don't trust out of that folder.
 
 Claude Desktop, in `claude_desktop_config.json`, with absolute paths:
 
@@ -2082,7 +2082,7 @@ As a helper command, in Claude Desktop's `claude_desktop_config.json`:
 
 **Keep it safe.** The login token is the page's password, and whoever has it can accept: show `login_url()` to the person and never hand it to an agent. Give agents `agent_token()`. Keep the host at `127.0.0.1` unless a proxy in front adds HTTPS. Putting `McpSession::handle` behind a port of your own means the token, Host and Origin checks are yours to write; use `Server` instead.
 
-`Server` is the server `lorefile serve` runs, with its sign-in always on: the tokens come from `ServeOptions` or `.lorefile/auth.toml` (made on the first start), never from the environment. It prints nothing. `McpSession` queues what the client suggests, runs no git that writes, and holds private definitions back unless `McpOptions::allow_private()`. `cargo run --example mcp_helper -- examples/ecommerce` and `cargo run --example serve_inprocess --no-default-features --features serve` show each.
+`Server` is the server `lorefile serve` runs, with its sign-in always on: the tokens come from `ServeOptions` or `.lorefile/auth.toml` (made on the first start), never from the environment. It prints nothing, so where the program would warn it refuses instead: on an address other than this machine's (`0.0.0.0`, a network address) a login token under 16 characters is an `Error::Refused`. `McpSession` queues what the client suggests, runs no git that writes, and holds private definitions back unless `McpOptions::allow_private()`. `cargo run --example mcp_helper -- examples/ecommerce` and `cargo run --example serve_inprocess --no-default-features --features serve` show each.
 
 ## Tests
 

@@ -1430,6 +1430,18 @@ fn allow_refuses_a_bad_acts_as_and_keeps_the_request() {
     }
     let r = decide(port, OTTER, &id, &format!("decision=allow&acts_as={}", enc("\"><script>alert(1)</script>")));
     assert!(r.body.contains("value=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\""), "{}", r.body);
+    // a POST that isn't signed in (no cookie, no Origin) gets the page back without what it typed
+    // (review sec Notes, #44): the field is empty, and the request is still pending
+    for origin in [None, Some(format!("https://{}", OTTER))] {
+        let mut h = vec![("Content-Type", "application/x-www-form-urlencoded")];
+        if let Some(o) = &origin {
+            h.push(("Origin", o.as_str()));
+        }
+        let r = http(port, "POST", "/oauth/authorize", &with(&tunnel(OTTER), &h), &format!("request={}&decision=allow&acts_as={}", id, enc("typed-in-elsewhere-zq")));
+        assert_eq!(r.status, 401, "{:?}: {}", origin, r.body);
+        assert!(!r.body.contains("typed-in-elsewhere-zq"), "{:?}: the 401 page gives back the typed name: {}", origin, r.body);
+        assert!(r.body.contains("name=\"acts_as\"") && r.body.contains(&format!("name=\"request\" value=\"{}\"", id)), "{}", r.body);
+    }
     // a good value on the same request goes through
     let r = decide(port, OTTER, &id, "decision=allow&acts_as=support-agent");
     assert_eq!(r.status, 302, "{}", r.body);

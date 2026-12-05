@@ -308,6 +308,18 @@ pub fn acts_as(text: &str) -> Result<Option<String>, String> {
     Ok(Some(t.to_string()))
 }
 
+/// `--as`, as `lorefile mcp` and `lorefile token add` take it: `acts_as`, with the command line's
+/// words for `nobody` (the page's say to leave a field empty).
+pub fn acts_as_flag(text: &str) -> Result<Option<String>, String> {
+    if is_nobody(text.trim()) {
+        return Err(NOBODY_AS_FLAG.into());
+    }
+    acts_as(text)
+}
+
+/// What `--as nobody` is told.
+pub const NOBODY_AS_FLAG: &str = "`nobody` means no agent at all. Leave out --as to act as no caller.";
+
 /// A caller's name, as `set_callers` takes it (spec A5: it follows the rule for an owner's name, and
 /// an agent's name is what it is): at most 60 characters of letters, digits, spaces and `. - ' _ &
 /// /`, never an address.

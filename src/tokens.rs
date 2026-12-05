@@ -58,12 +58,13 @@ impl Level {
         }
     }
 
-    /// What a person reads: `read only`, `may suggest`, `writes straight in`.
+    /// What a person reads: the flag's word first, then what it means (`direct (writes straight in
+    /// when the server allows edits)`): `direct` only suggests on a server without `--allow-edit`.
     pub fn words(self) -> &'static str {
         match self {
-            Level::Read => "read only",
-            Level::Propose => "may suggest",
-            Level::Direct => "writes straight in",
+            Level::Read => "read (read only)",
+            Level::Propose => "propose (may suggest)",
+            Level::Direct => "direct (writes straight in when the server allows edits)",
         }
     }
 }
@@ -192,24 +193,37 @@ pub fn name_ok(name: &str) -> Result<(), String> {
     }
 }
 
+/// The lock file around a change to `tokens.json` (`lorefile token add` and `revoke`, the page's
+/// revoke): two at once would each read the file and the second write would lose the first's token.
+const LOCK: &str = "tokens.lock";
+
+/// Read `tokens.json`, change it and write it back, under `tokens.lock`.
+fn change<T>(root: &Path, how: impl FnOnce(&mut Vec<Stored>) -> Result<T, String>) -> Result<T, String> {
+    let _lock = crate::edit::SpaceLock::take(root, LOCK)?;
+    let mut tokens = read(root).map_err(|why| format!("{} could not be read ({}): fix or delete it first", file_of(root).display(), why))?;
+    let out = how(&mut tokens)?;
+    write(root, &tokens)?;
+    Ok(out)
+}
+
 /// Make a token and keep its hash: the token, to be shown once. `tools` is its own set (#40).
 pub fn add(root: &Path, name: &str, level: Level, private: bool, acts_as: Option<&str>, tools: Option<&ToolSet>) -> Result<String, String> {
     name_ok(name)?;
     let acts_as = match acts_as {
-        Some(a) => crate::approvals::acts_as(a)?,
+        Some(a) => crate::approvals::acts_as_flag(a)?,
         None => None,
     };
-    let mut tokens = read(root).map_err(|why| format!("{} could not be read ({}): fix or delete it first", file_of(root).display(), why))?;
-    if tokens.iter().any(|t| t.name == name) {
-        return Err(format!("a token named {} exists. Revoke it first: lorefile token revoke {}", name, name));
-    }
-    if tokens.len() >= MAX {
-        return Err(format!("{} named tokens is the most. Revoke one first.", MAX));
-    }
-    let token = format!("{}{}", PREFIX, random(32).ok_or("the operating system gave no random bytes for the token")?);
-    tokens.push(Stored { name: name.to_string(), hash: hash(&token), level, private, acts_as, created: stamp(chrono::Utc::now().timestamp()), tools: tools.map(|t| t.flag()) });
-    write(root, &tokens)?;
-    Ok(token)
+    change(root, |tokens| {
+        if tokens.iter().any(|t| t.name == name) {
+            return Err(format!("a token named {} exists. Revoke it first: lorefile token revoke {}", name, name));
+        }
+        if tokens.len() >= MAX {
+            return Err(format!("{} named tokens is the most. Revoke one first.", MAX));
+        }
+        let token = format!("{}{}", PREFIX, random(32).ok_or("the operating system gave no random bytes for the token")?);
+        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level, private, acts_as, created: stamp(chrono::Utc::now().timestamp()), tools: tools.map(|t| t.flag()) });
+        Ok(token)
+    })
 }
 
 /// Every token, as a list shows it (`GET /api/tokens`, `lorefile token list --json`): never a hash.
@@ -221,13 +235,14 @@ pub fn list(root: &Path) -> Result<Vec<Json>, String> {
 
 /// Take a token out of the file: the server refuses it from its next request.
 pub fn revoke(root: &Path, name: &str) -> Result<(), String> {
-    let mut tokens = read(root).map_err(|why| format!("{} could not be read ({}): fix or delete it first", file_of(root).display(), why))?;
-    let before = tokens.len();
-    tokens.retain(|t| t.name != name);
-    if tokens.len() == before {
-        return Err(format!("no token named {}. lorefile token list shows them.", name));
-    }
-    write(root, &tokens)
+    change(root, |tokens| {
+        let before = tokens.len();
+        tokens.retain(|t| t.name != name);
+        if tokens.len() == before {
+            return Err(format!("no token named {}. lorefile token list shows them.", name));
+        }
+        Ok(())
+    })
 }
 
 /// What the server knows of the file.

@@ -153,9 +153,10 @@ enum Cmd {
         /// ignored with a note. Without it, `caller` is taken as the agent says it.
         #[arg(long = "as", value_name = "CALLER", value_parser = caller_arg)]
         acts_as: Option<String>,
-        /// [experimental] Which tools agents are offered: all (the default), stable, core (four tools with
-        /// short descriptions, for a small local model: summary, where_is, validate, propose_patch), or
-        /// tool names with commas between them. A tool left out is refused when called.
+        /// [experimental] Which tools agents are offered: all (the default), stable, core (five tools
+        /// with short descriptions, for a small local model: summary, where_is, constraints_for,
+        /// validate, propose_patch), or tool names with commas between them. A tool left out is
+        /// refused when called.
         #[arg(long, value_name = "SET", value_parser = tools_arg)]
         tools: Option<mcp::ToolSet>,
     },
@@ -211,9 +212,11 @@ enum Cmd {
         /// and this machine's loopback addresses are always allowed.
         #[arg(long = "oauth-redirect", value_name = "URL")]
         oauth_redirect: Vec<String>,
-        /// [experimental] Which tools agents are offered: all (the default), stable, core (four tools with
-        /// short descriptions, for a small local model: summary, where_is, validate, propose_patch), or
-        /// tool names with commas between them. A tool left out is refused when called.
+        /// [experimental] Which tools agents are offered: all (the default), stable, core (five tools
+        /// with short descriptions, for a small local model: summary, where_is, constraints_for,
+        /// validate, propose_patch), or tool names with commas between them. A tool left out is
+        /// refused when called. It is the default, not a limit: a named token made with its own
+        /// --tools gets that set instead, wider or narrower.
         #[arg(long, value_name = "SET", value_parser = tools_arg)]
         tools: Option<mcp::ToolSet>,
     },
@@ -397,8 +400,8 @@ enum TokenCmd {
         /// space that keeps some its changes wait for a person.
         #[arg(long)]
         private: bool,
-        /// [experimental] The tools this token is offered, whatever the server's --tools says: all,
-        /// stable, core, or names.
+        /// [experimental] The tools this token is offered: all, stable, core, or names. It wins over
+        /// the server's --tools, wider or narrower; without it the token gets the server's set.
         #[arg(long, value_name = "SET", value_parser = tools_arg)]
         tools: Option<mcp::ToolSet>,
     },
@@ -1804,7 +1807,7 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
 /// `lorefile mcp --as`: a caller's name, as "Acts as" takes it (#42). Empty is refused here: a
 /// launch that binds no caller leaves the flag out.
 fn caller_arg(text: &str) -> Result<String, String> {
-    approvals::acts_as(text)?.ok_or_else(|| "--as needs a name, like support-agent".to_string())
+    approvals::acts_as_flag(text)?.ok_or_else(|| "--as needs a name, like support-agent".to_string())
 }
 
 fn edit_config(allow: bool, commit: bool, no_commit: bool) -> EditConfig {

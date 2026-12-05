@@ -172,7 +172,7 @@ fn one_token(root: &Path, flag: Option<String>, env: Option<&str>, flag_name: &s
 }
 
 /// The shortest agent token `serve` takes; a login token this short only gets a warning.
-const MIN_AGENT_TOKEN: usize = 16;
+pub(crate) const MIN_AGENT_TOKEN: usize = 16;
 
 /// The two tokens (0.3.6): the login token (`--token`, `LOREFILE_TOKEN`, `auth.toml`'s `token`) and
 /// the agent token (`--agent-token`, `LOREFILE_AGENT_TOKEN`, `auth.toml`'s `agent_token`), each made
