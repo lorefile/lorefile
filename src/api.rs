@@ -435,6 +435,10 @@ impl Space {
     /// private definition is accepted only from a listing made through
     /// [`Space::include_private`]: listed without it, it showed no text.
     ///
+    /// An import (`lorefile import --from-markdown`, `--from-sheets`), a bundle and a large proposal
+    /// are accepted on the page, area by area: `accept` refuses them, and [`Waiting::blocked`] says
+    /// which it is.
+    ///
     /// ```
     /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-accept-{}", std::process::id()));
     /// # let _ = std::fs::remove_dir_all(&tmp);
@@ -478,7 +482,7 @@ impl Space {
             }
         }
         if large(&now, &p) {
-            return Err(Error::Refused { message: format!("{} is a large proposal, which the page accepts area by area. Accept it on the page (lorefile serve, Agents › To review).", p.id) });
+            return Err(Error::Refused { message: accepted_on_the_page(&p) });
         }
         let edit = accept_edit(dir);
         if let (Some(b), false) = (&p.branch, edit.commit && edit.own) {
@@ -567,7 +571,7 @@ impl Space {
         let by_shape = crate::review::big::large_by_shape(p);
         let mut detail = if by_shape { crate::review::big::slim(p) } else { crate::review::review(&now.ont, &now.report, p, ctx) };
         if by_shape || detail["changes"].as_array().is_some_and(|c| c.len() >= crate::review::big::LARGE_CHANGES) {
-            blocked = blocked.or(Some(format!("{} is a large proposal, which the page accepts area by area. Accept it on the page (lorefile serve, Agents › To review).", p.id)));
+            blocked = blocked.or(Some(accepted_on_the_page(p)));
         }
         if detail["can"]["accept"] == json!(false) {
             if let Some(why) = detail["can"]["why_not"].as_str() {
@@ -655,6 +659,19 @@ fn file_touches_private(now: &crate::spaces::Loaded, path: &str, after: &str) ->
 }
 
 /// A proposal the page accepts by group: large by its shape, or with 50 changes or more.
+/// Why `accept` leaves a proposal to the page: an import (from notes or sheets) and a bundle are
+/// accepted there area by area, and so is a proposal large enough to be reviewed that way.
+fn accepted_on_the_page(p: &crate::proposals::Proposal) -> String {
+    let what = if p.kind == crate::bundle::IMPORT {
+        "an import"
+    } else if p.kind == crate::bundle::BUNDLE {
+        "a bundle"
+    } else {
+        "a large proposal"
+    };
+    format!("{} is {}, which the page accepts area by area. Accept it on the page (lorefile serve, Agents › To review).", p.id, what)
+}
+
 fn large(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> bool {
     if crate::review::big::large_by_shape(p) {
         return true;

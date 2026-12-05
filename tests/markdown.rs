@@ -1110,6 +1110,27 @@ fn the_description_stops_at_an_underline_or_a_rule_and_a_dash_line_survives() {
     assert_eq!(j["changes"].as_array().unwrap().len(), 0, "an unedited note proposes nothing: {}", j);
 }
 
+/// The re-check (R2): the library leaves a notes import to the page and calls it an import, not "a
+/// large proposal", however few lines it holds.
+#[test]
+fn the_library_calls_a_notes_import_an_import() {
+    let s = Scratch::new("lib-import");
+    let (space, out) = sam_and_notes(&s, &[]);
+    edit(&out.join("entities/Account.md"), "Where invoices go.\n", "Where every invoice goes.\n");
+    let (ok, _, err) = import(&space, &out, &[]);
+    assert!(ok, "{}", err);
+    let lib = lorefile::Space::load(&space).unwrap();
+    let waiting = lib.proposals().unwrap();
+    assert_eq!(waiting.len(), 1);
+    let w = &waiting[0];
+    let blocked = w.blocked.clone().unwrap_or_default();
+    assert!(!w.acceptable && blocked.contains("is an import, which the page accepts") && !blocked.contains("large"), "{:?}", w.blocked);
+    match lib.accept(w, &lorefile::Decider::person("Sam")) {
+        Err(lorefile::Error::Refused { message }) => assert_eq!(message, blocked),
+        other => panic!("{:?}", other.map(|a| a.summary)),
+    }
+}
+
 /// Item 2 (ont S1, eng S5): keys a person or a notes app adds to a note's front matter survive an
 /// export that writes the note again, and an import ignores them; Lorefile's own keys sit under
 /// one `lorefile:` map, so a person's `area:` or `private:` never collides with them.
