@@ -251,7 +251,7 @@ fn the_page_lists_approvers_that_read_as_no_one_and_never_rewrites_them() {
     let (status, j) = http(port, "GET", "/api/migrate", &[], "");
     assert_eq!(status, 200, "{}", j);
     let words = j["words"].as_str().unwrap();
-    assert!(words.contains("Approvers that read as \"no one\"") && words.contains("Run with --nobody-words"), "{}", words);
+    assert!(words.contains("Approvers written as none, n/a or no one") && words.contains("Run with --nobody-words"), "{}", words);
     let (status, j) = page_post(port, "/api/migrate", json!({}));
     assert_eq!(status, 200, "{}", j);
     assert!(sp.read("actions/tag.yaml").ends_with("approvals:\n  - by: none\n"), "{}", sp.read("actions/tag.yaml"));

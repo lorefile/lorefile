@@ -373,7 +373,7 @@ fn a_format_4_space_still_names_none_before_the_move() {
     let before = snapshot(&d.0);
     let (code, out, err) = migrate(&d.0, &["--nobody-words", "--dry-run"]);
     assert_eq!(code, 0, "{}{}", out, err);
-    assert!(out.contains("Approvers that read as \"no one\", written as nobody"), "{}", out);
+    assert!(out.contains("Approvers written as none, n/a or no one, now written as nobody"), "{}", out);
     assert_eq!(snapshot(&d.0), before, "a dry run writes nothing");
     let (_, out, _) = migrate(&d.0, &["--dry-run"]);
     assert!(out.contains("Run with --nobody-words to write each as `by: nobody`"), "{}", out);

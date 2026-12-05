@@ -1436,7 +1436,8 @@ pub fn dry_run_words(plan: &Plan, all: bool) -> String {
     if !no_one.is_empty() {
         let by = |c: &Change| if plan.nobody_words { format!("by: {} -> by: {}", flat(&c.from), flat(&c.to)) } else { format!("by: {}", flat(&c.from)) };
         let (at_w, by_w) = no_one.iter().fold((0, 0), |(a, b), c| (a.max(c.at.chars().count()), b.max(by(c).chars().count())));
-        let title = if plan.nobody_words { "Approvers that read as \"no one\", written as nobody" } else { "Approvers that read as \"no one\"" };
+        // named by the words themselves, as the W160 lines under it are (the review of 0.4.2, ont S8)
+        let title = if plan.nobody_words { "Approvers written as none, n/a or no one, now written as nobody" } else { "Approvers written as none, n/a or no one" };
         o.push_str(&format!("{:<64}{}\n", title, count(no_one.len(), "approver", "approvers")));
         for c in no_one.iter().take(shown) {
             o.push_str(&format!("  {:<aw$}{:<bw$}{}\n", c.at, by(c), c.file, aw = at_w + 4, bw = by_w + 4));
@@ -2157,7 +2158,7 @@ mod tests {
         let plan = shop_plan(false);
         assert_eq!(plan.no_one().len(), 7);
         let words = dry_run_words(&plan, false);
-        assert!(words.contains(&format!("{:<64}7 approvers\n", "Approvers that read as \"no one\"")), "{}", words);
+        assert!(words.contains(&format!("{:<64}7 approvers\n", "Approvers written as none, n/a or no one")), "{}", words);
         assert!(words.contains("\n  act_1    by: none      actions/act_1.yaml\n  act_2    by: None      actions/act_2.yaml\n  act_3    by: N/A       actions/act_3.yaml\n  … 4 more (use --all)\n"), "{}", words);
         assert!(words.contains("  Not changed: each stays as written, its check names it as the approver, and validate warns (W160).\n  Run with --nobody-words to write each as `by: nobody`: its check then names no approver.\n"), "{}", words);
         assert!(words.contains("W160  act_1: `by` says `none`, which reads as someone's name."), "{}", words);
@@ -2177,7 +2178,7 @@ mod tests {
     fn with_the_flag_the_dry_run_says_what_it_will_write() {
         let plan = shop_plan(true);
         let words = dry_run_words(&plan, false);
-        assert!(words.contains(&format!("{:<64}7 approvers\n", "Approvers that read as \"no one\", written as nobody")), "{}", words);
+        assert!(words.contains(&format!("{:<64}7 approvers\n", "Approvers written as none, n/a or no one, now written as nobody")), "{}", words);
         assert!(words.contains("\n  act_1    by: none -> by: nobody      actions/act_1.yaml\n"), "{}", words);
         assert!(words.contains("  Each check names that word as the approver today, and no approver after the move.\n"), "{}", words);
         assert!(!words.contains("reads as someone's name"), "{}", words);
