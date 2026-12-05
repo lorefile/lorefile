@@ -1,6 +1,6 @@
 //! Approvals by input and who may call an action (format 5 spec, part A; build step 8; #14), end to
 //! end: the entry that applies and its answer fields, the caller check over the CLI, stdio and HTTP
-//! (an OAuth connection's own name wins, amendment M1), a function's list honoured only in a space
+//! (a name a person bound to an OAuth connection, "Acts as", wins, amendment M1 and #42), a function's list honoured only in a space
 //! that is format 5 on disk, E040/W159/W160 in `validate`, `describe` and `summary`, the ops and
 //! what always waits for a person (amendments M3, M4), people, sheets and both exports. Every space
 //! here is made up. Ports 7730 to 7739 are this file's own.
@@ -233,7 +233,7 @@ fn a_functions_list_behind_does_is_honoured_in_format_5_and_not_in_format_4() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Over HTTP: the agent token says; an OAuth connection's own name wins (M1)
+// Over HTTP: the agent token says; a name a person bound to an OAuth connection ("Acts as") wins (M1, #42)
 // ---------------------------------------------------------------------------------------------
 
 struct Server(Child);
@@ -306,8 +306,9 @@ fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect()
 }
 
-/// An OAuth connection named `client_name`, approved by a person signed in on the page: its token.
-fn connect(port: u16, client_name: &str) -> String {
+/// An OAuth connection named `client_name`, approved by a person signed in on the page with "Acts
+/// as" set to `acts_as` (empty: none): its token.
+fn connect(port: u16, client_name: &str, acts_as: &str) -> String {
     let tunnel = |more: &[(&'static str, String)]| -> Vec<(&'static str, String)> {
         let mut v = vec![("Host", PUBLIC.to_string()), ("X-Forwarded-Proto", "https".to_string())];
         v.extend_from_slice(more);
@@ -327,7 +328,7 @@ fn connect(port: u16, client_name: &str) -> String {
     let id = page.split("name=\"request\" value=\"").nth(1).map(|s| s.split('"').next().unwrap().to_string()).unwrap_or_else(|| panic!("{}", page));
     let (_, head, _) = http(port, "POST", "/api/login", &[("Content-Type", "application/json")], &json!({ "token": TOKEN }).to_string());
     let cookie = head.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).map(|l| l.split_once(':').unwrap().1.split(';').next().unwrap().trim().to_string()).unwrap();
-    let (status, head, r) = req("POST", "/oauth/authorize", tunnel(&[("Content-Type", "application/x-www-form-urlencoded".into()), ("Origin", format!("https://{}", PUBLIC)), ("Cookie", cookie)]), &format!("request={}&decision=allow", id));
+    let (status, head, r) = req("POST", "/oauth/authorize", tunnel(&[("Content-Type", "application/x-www-form-urlencoded".into()), ("Origin", format!("https://{}", PUBLIC)), ("Cookie", cookie)]), &format!("request={}&decision=allow&acts_as={}", id, enc(acts_as)));
     assert_eq!(status, 302, "{}", r);
     let loc = head.lines().find(|l| l.to_ascii_lowercase().starts_with("location:")).unwrap().split_once(':').unwrap().1.trim().to_string();
     let code = loc.split_once('?').unwrap().1.split('&').find_map(|p| p.strip_prefix("code=")).unwrap().to_string();
@@ -351,8 +352,13 @@ fn validate_over_http(port: u16, bearer: &str, oauth: bool, args: Json) -> Json 
     json_of(reply["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{}", reply)))
 }
 
+const UNNAMED: &str = "This connection acts as no caller: a person sets \"Acts as\" for it in Settings › Connections.";
+
+/// #42, the issue's own case: an app that registers under a caller's name, allowed with "Acts as"
+/// left empty, does not pass as that caller, whether or not it says the name. The agent token keeps
+/// taking `caller` as said.
 #[test]
-fn an_oauth_connections_name_wins_over_the_caller_argument_with_a_note() {
+fn an_app_that_names_itself_after_a_caller_does_not_pass_as_it() {
     let sp = shop("oauth");
     let port = 7730;
     let _srv = serve(&sp.0, port);
@@ -361,18 +367,40 @@ fn an_oauth_connections_name_wins_over_the_caller_argument_with_a_note() {
     let j = validate_over_http(port, AGENT_TOKEN, false, args.clone());
     assert_eq!(j["verdict"], "pass", "{}", j);
     assert_eq!(j["caller"], json!({ "name": "support-agent", "known_by": "said", "allowed": true }));
-    // an OAuth connection is its approved name, whatever `caller` says
-    let token = connect(port, "ChatGPT");
+    // an app that called itself "support-agent", and a person left "Acts as" empty
+    let token = connect(port, "support-agent", "");
     let j = validate_over_http(port, &token, true, args.clone());
-    assert_eq!(j["caller"], json!({ "name": "ChatGPT", "known_by": "connection", "allowed": false }), "{}", j);
     assert_eq!(j["verdict"], "fail", "{}", j);
-    assert!(j["notes"].as_array().unwrap().iter().any(|n| n == "caller \"support-agent\" ignored: this connection is ChatGPT"), "{}", j);
-    // with no argument it is still the connection that asks: no note
+    assert!(j.get("caller").is_none(), "nobody Lorefile can name is asking: {}", j);
+    assert!(j["summary"].as_str().unwrap().contains(&format!("refund_order is limited to [support-agent]. {}", UNNAMED)), "{}", j);
+    assert!(j["notes"].as_array().unwrap().iter().any(|n| n.as_str() == Some(&format!("caller \"support-agent\" ignored. {}", UNNAMED))), "{}", j);
+    // without the argument: the same fail, and no note about it
     let mut none = args.clone();
     none.as_object_mut().unwrap().remove("caller");
     let j = validate_over_http(port, &token, true, none);
-    assert_eq!((j["caller"]["name"].as_str(), j["verdict"].as_str()), (Some("ChatGPT"), Some("fail")), "{}", j);
+    assert_eq!(j["verdict"], "fail", "{}", j);
+    assert!(j.get("caller").is_none(), "{}", j);
+    assert!(j["summary"].as_str().unwrap().contains("Settings › Connections"), "{}", j);
     assert!(!j["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap_or("").contains("ignored")), "{}", j);
+}
+
+/// #42: the caller is the name a person set at Allow, whatever the app is called and whatever it
+/// says; a different `caller` is ignored with a note.
+#[test]
+fn a_connection_asks_as_the_name_a_person_set_at_allow() {
+    let sp = shop("acts-as");
+    let port = 7732;
+    let _srv = serve(&sp.0, port);
+    let token = connect(port, "ChatGPT", "support-agent");
+    let mut args = json!({ "action": "refund_order", "inputs": { "order": { "order_id": "1042", "total": 412 }, "amount": 300 } });
+    let j = validate_over_http(port, &token, true, args.clone());
+    assert_eq!(j["verdict"], "pass", "{}", j);
+    assert_eq!(j["caller"], json!({ "name": "support-agent", "known_by": "connection", "allowed": true }), "{}", j);
+    args["caller"] = json!("billing-agent");
+    let j = validate_over_http(port, &token, true, args);
+    assert_eq!(j["verdict"], "pass", "{}", j);
+    assert_eq!(j["caller"], json!({ "name": "support-agent", "known_by": "connection", "allowed": true }), "{}", j);
+    assert!(j["notes"].as_array().unwrap().iter().any(|n| n == "caller \"billing-agent\" ignored: this connection is support-agent"), "{}", j);
 }
 
 // ---------------------------------------------------------------------------------------------

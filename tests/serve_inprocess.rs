@@ -1,0 +1,418 @@
+//! The server inside an app (#38): `lorefile::Server` starts `lorefile serve`'s own server in the
+//! test's process, on a port the system picks, and stops it. It needs the `serve` feature (not the
+//! command line); the one test that compares it with a `lorefile serve` child needs `cli` too.
+//! Every space here is a copy of a shipped example, in a folder of its own.
+#![cfg(feature = "serve")]
+
+use lorefile::{Error, ServeOptions, Server};
+use serde_json::{json, Value as Json};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+const LOGIN: &str = "inprocess-login-token-0123456789abcdefghijklmn";
+const AGENT: &str = "inprocess-agent-token-0123456789abcdefghijklmn";
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for e in fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if e.path().is_dir() { copy_dir(&e.path(), &dst.join(&name)); } else { fs::copy(e.path(), dst.join(&name)).unwrap(); }
+    }
+}
+
+/// A scratch copy of a shipped example at `<a folder of its own>/shop`, removed when dropped:
+/// every copy is the space `shop`, so two copies answer alike.
+struct Copy(PathBuf, PathBuf);
+impl Copy {
+    fn of(example: &str) -> Copy {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let top = std::env::temp_dir().join(format!("lorefile-inprocess-{}-{}-{}", example, std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&top);
+        let d = top.join("shop");
+        copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(example), &d);
+        Copy(d, top)
+    }
+}
+impl Drop for Copy {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.1);
+    }
+}
+
+fn options() -> ServeOptions {
+    ServeOptions::new().login_token(LOGIN).agent_token(AGENT)
+}
+
+struct Resp {
+    status: u16,
+    head: String,
+    body: String,
+}
+impl Resp {
+    fn header(&self, name: &str) -> Option<String> {
+        self.head.lines().skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        })
+    }
+    fn json(&self) -> Json {
+        serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("not JSON ({}): {} {}", e, self.status, self.body))
+    }
+}
+
+/// One raw HTTP/1.1 request to `addr` (a chunked body put back together).
+fn http(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Resp {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let mut req = format!("{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {}\r\n", method, path, addr.port(), body.len());
+    for (k, v) in headers {
+        req.push_str(&format!("{}: {}\r\n", k, v));
+    }
+    req.push_str("\r\n");
+    req.push_str(body);
+    s.write_all(req.as_bytes()).unwrap();
+    read_reply(s)
+}
+
+fn read_reply(mut s: TcpStream) -> Resp {
+    let mut bytes = Vec::new();
+    let _ = s.read_to_end(&mut bytes);
+    let at = bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4).unwrap_or(bytes.len());
+    let head = String::from_utf8_lossy(&bytes[..at]).to_string();
+    let mut body = bytes[at..].to_vec();
+    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        let (mut out, mut rest) = (Vec::new(), &body[..]);
+        while let Some(i) = rest.windows(2).position(|w| w == b"\r\n") {
+            let n = usize::from_str_radix(String::from_utf8_lossy(&rest[..i]).trim(), 16).unwrap_or(0);
+            let after = &rest[i + 2..];
+            if n == 0 || after.len() < n {
+                break;
+            }
+            out.extend_from_slice(&after[..n]);
+            rest = after[n..].strip_prefix(b"\r\n").unwrap_or(&after[n..]);
+        }
+        body = out;
+    }
+    let status = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    Resp { status, head, body: String::from_utf8_lossy(&body).into_owned() }
+}
+
+fn mcp(addr: SocketAddr, bearer: &str, msg: &Json) -> Resp {
+    let auth = format!("Bearer {}", bearer);
+    http(addr, "POST", "/mcp", &[("Authorization", &auth), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string())
+}
+
+fn tool(addr: SocketAddr, name: &str, args: Json) -> Json {
+    let r = mcp(addr, AGENT, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": args } }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()
+}
+
+/// The page's cookie, from following `login_url()` as a browser does.
+fn cookie_from(server: &Server) -> String {
+    let path = server.login_url().splitn(4, '/').nth(3).map(|p| format!("/{}", p)).unwrap();
+    let r = http(server.addr(), "GET", &path, &[], "");
+    assert_eq!(r.status, 303, "{}", r.head);
+    r.header("Set-Cookie").unwrap().split(';').next().unwrap().trim().to_string()
+}
+
+#[test]
+fn start_gives_an_address_and_the_page_and_mcp_answer() {
+    let space = Copy::of("supply-chain");
+    let server = Server::start(&space.0, &options()).unwrap();
+    let addr = server.addr();
+    assert_ne!(addr.port(), 0, "the real port");
+    assert!(addr.ip().is_loopback(), "127.0.0.1 by default: {}", addr);
+    assert_eq!(server.url(), format!("http://127.0.0.1:{}/", addr.port()));
+    assert_eq!(server.mcp_url(), format!("http://127.0.0.1:{}/mcp", addr.port()));
+    assert!(server.login_url().starts_with(&server.url()) && server.login_url().contains("?token="));
+    assert_eq!(server.agent_token(), AGENT);
+    // the page asks for the sign-in, and the login link signs in
+    let page = http(addr, "GET", "/", &[], "");
+    assert_eq!(page.status, 401, "{}", page.head);
+    assert!(page.body.contains("token"), "the sign-in page");
+    let cookie = cookie_from(&server);
+    assert_eq!(http(addr, "GET", "/", &[("Cookie", &cookie)], "").status, 200);
+    // MCP with the agent token
+    let r = mcp(addr, AGENT, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["result"]["serverInfo"]["name"], "lorefile");
+    assert!(format!("{:?}", server).contains(&addr.to_string()) && !format!("{:?}", server).contains(AGENT), "Debug names the address and no token");
+    server.stop().unwrap();
+}
+
+#[test]
+fn nobody_gets_in_without_a_token() {
+    let space = Copy::of("supply-chain");
+    let server = Server::start(&space.0, &options()).unwrap();
+    let addr = server.addr();
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    // /mcp: no token, a wrong one, and the login token (the page's password) are refused, as the program refuses each
+    let none = http(addr, "POST", "/mcp", &[("Content-Type", "application/json")], &ping.to_string());
+    assert_eq!(none.status, 401);
+    assert_eq!(mcp(addr, "not-the-token-0123456789", &ping).status, 401);
+    let login = mcp(addr, LOGIN, &ping);
+    assert_eq!(login.status, 401);
+    assert!(login.body.contains("That is the login token"), "{}", login.body);
+    // the page's API: no sign-in, a wrong bearer
+    assert_eq!(http(addr, "GET", "/api/summary", &[], "").status, 401);
+    assert_eq!(http(addr, "GET", "/api/summary", &[("Authorization", "Bearer wrong-wrong-wrong-wrong")], "").status, 401);
+    // a write with a bearer token is refused, whichever token
+    for t in [AGENT, LOGIN] {
+        let auth = format!("Bearer {}", t);
+        let r = http(addr, "POST", "/api/proposals/accept", &[("Authorization", &auth), ("X-Lorefile", "write"), ("Content-Type", "application/json")], &json!({ "id": "p-1", "by": "Sam" }).to_string());
+        assert!(r.status == 401 || r.status == 403, "{}: {}", r.status, r.body);
+    }
+    // the agent token can't sign in to the page
+    let r = http(addr, "GET", &format!("/?token={}", AGENT), &[], "");
+    assert!(r.header("Set-Cookie").is_none(), "{}", r.head);
+    server.stop().unwrap();
+}
+
+#[test]
+fn edits_are_off_unless_asked() {
+    let space = Copy::of("supply-chain");
+    let glossary = fs::read_to_string(space.0.join("glossary.yaml")).unwrap();
+    let server = Server::start(&space.0, &options()).unwrap();
+    let saved = tool(server.addr(), "propose_patch", json!({ "op": "add_term", "term": "parts-house", "means": "Supplier", "reason": "Sam said so." }));
+    let answer: Json = serde_json::from_str(saved["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let id = answer["queued"].as_str().unwrap_or_else(|| panic!("queued: {}", answer)).to_string();
+    assert_eq!(fs::read_to_string(space.0.join("glossary.yaml")).unwrap(), glossary, "queued, not written");
+    let cookie = cookie_from(&server);
+    let accept = |addr: SocketAddr, cookie: &str, id: &str| http(addr, "POST", "/api/proposals/accept", &[("Cookie", cookie), ("X-Lorefile", "page"), ("Content-Type", "application/json")], &json!({ "id": id, "by": "Sam" }).to_string());
+    let r = accept(server.addr(), &cookie, &id);
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert!(r.body.contains("This Lorefile server is read-only"), "{}", r.body);
+    server.stop().unwrap();
+    // with edits on, a person's Accept on the page writes
+    let server = Server::start(&space.0, &options().allow_edit(true)).unwrap();
+    let cookie = cookie_from(&server);
+    let r = accept(server.addr(), &cookie, &id);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(fs::read_to_string(space.0.join("glossary.yaml")).unwrap().contains("parts-house"), "written");
+    server.stop().unwrap();
+}
+
+#[test]
+fn stop_finishes_a_request_in_flight_and_then_refuses() {
+    let space = Copy::of("supply-chain");
+    let server = Server::start(&space.0, &options()).unwrap();
+    let addr = server.addr();
+    // half a request: the headers aren't finished
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
+    let head = format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", addr.port(), AGENT, body.len());
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    s.write_all(head.as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let stopping = std::thread::spawn(move || server.stop());
+    std::thread::sleep(Duration::from_millis(150));
+    // a new connection is refused at once
+    assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err(), "the listener is closed while it stops");
+    // the rest of the request: its answer arrives whole
+    s.write_all(format!("\r\n{}", body).as_bytes()).unwrap();
+    let r = read_reply(s);
+    assert_eq!(r.status, 200, "{} {}", r.head, r.body);
+    assert_eq!(r.json()["result"], json!({}));
+    assert!(stopping.join().unwrap().is_ok());
+    assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err(), "and after");
+}
+
+#[test]
+fn start_says_why_it_cannot() {
+    let space = Copy::of("supply-chain");
+    // a port in use
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    match Server::start(&space.0, &options().port(port)) {
+        Err(Error::Io { message }) => assert!(message.starts_with(&format!("cannot bind 127.0.0.1:{}", port)), "{}", message),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    drop(taken);
+    // a folder that isn't there is not made
+    let gone = space.0.join("not-here");
+    assert!(matches!(Server::start(&gone, &options()), Err(Error::NotFound { .. })));
+    assert!(!gone.exists());
+    let refused = |o: ServeOptions| match Server::start(&space.0, &o) {
+        Err(Error::Refused { message }) => message,
+        other => panic!("{:?}", other.map(|_| ())),
+    };
+    assert!(refused(ServeOptions::new().login_token(LOGIN).agent_token("short")).contains("must be at least 16"));
+    assert!(refused(ServeOptions::new().login_token(LOGIN).agent_token(LOGIN)).contains("the agent token must differ from the login token"));
+    assert!(refused(ServeOptions::new().login_token("has space in it 0123456789").agent_token(AGENT)).contains("use letters, digits"));
+    assert!(!refused(options().public_url("ftp://example.com")).is_empty());
+    assert!(refused(ServeOptions::new().login_token("short-login-token-0123").agent_token(AGENT).oauth(true)).contains("shorter than 32 characters"));
+}
+
+/// Review sec S3: on an address other machines can reach, a login token under 16 characters (the
+/// length the program warns about) is refused before anything is bound, whether the app passed it
+/// or it was saved in `auth.toml`. On this machine a short one still starts, as in the program.
+#[test]
+fn a_short_page_password_is_refused_off_this_machine() {
+    let space = Copy::of("supply-chain");
+    for host in ["0.0.0.0", "::", "192.0.2.10"] {
+        for login in ["a", "eight-ch", "fifteen-chars-x"] {
+            match Server::start(&space.0, &ServeOptions::new().host(host).login_token(login).agent_token(AGENT).allow_edit(true)) {
+                Err(Error::Refused { message }) => {
+                    assert!(message.contains(&format!("the login token is {} characters, and on {}, an address other machines can reach, it must be at least 16", login.chars().count(), host)), "{}", message);
+                    // (a one-letter token is in every sentence; the longer ones never are)
+                    assert!(login.len() == 1 || !message.contains(login), "the refusal never repeats the token: {}", message);
+                }
+                other => panic!("{} on {}: {:?}", login, host, other.map(|s| s.addr())),
+            }
+        }
+    }
+    // one a person saved in auth.toml is held to the same rule
+    fs::create_dir_all(space.0.join(".lorefile")).unwrap();
+    fs::write(space.0.join(".lorefile/auth.toml"), format!("token = \"eight-ch\"\nagent_token = \"{}\"\n", AGENT)).unwrap();
+    match Server::start(&space.0, &ServeOptions::new().host("0.0.0.0")) {
+        Err(Error::Refused { message }) => assert!(message.contains("the login token is 8 characters"), "{}", message),
+        other => panic!("{:?}", other.map(|s| s.addr())),
+    }
+    // on this machine a short one starts
+    Server::start(&space.0, &ServeOptions::new().host("127.0.0.1").login_token("a").agent_token(AGENT)).unwrap().stop().unwrap();
+    // 16 characters pass the rule anywhere: on an address this machine doesn't have, it gets as far
+    // as binding (without listening on a network here)
+    match Server::start(&space.0, &ServeOptions::new().host("192.0.2.10").login_token("sixteen-chars-xx").agent_token(AGENT)) {
+        Err(Error::Io { message }) => assert!(message.starts_with("cannot bind 192.0.2.10:"), "{}", message),
+        other => panic!("{:?}", other.map(|s| s.addr())),
+    }
+}
+
+#[test]
+fn two_servers_in_one_process_do_not_share_anything() {
+    let (a, b) = (Copy::of("supply-chain"), Copy::of("ecommerce"));
+    let one = Server::start(&a.0, &options()).unwrap();
+    let two = Server::start(&b.0, &ServeOptions::new().login_token("second-login-token-0123456789abcdefghijk").agent_token("second-agent-token-0123456789abcdefghijk")).unwrap();
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    assert_eq!(mcp(two.addr(), AGENT, &ping).status, 401, "one's token is not two's");
+    assert_eq!(mcp(two.addr(), two.agent_token(), &ping).status, 200);
+    let one_addr = one.addr();
+    one.stop().unwrap();
+    assert!(TcpStream::connect_timeout(&one_addr, Duration::from_secs(2)).is_err());
+    assert_eq!(mcp(two.addr(), two.agent_token(), &ping).status, 200, "stopping one leaves the other answering");
+    two.stop().unwrap();
+}
+
+#[test]
+fn tokens_last_between_starts_and_the_environment_is_not_read() {
+    let space = Copy::of("supply-chain");
+    let first = Server::start(&space.0, &ServeOptions::new()).unwrap();
+    let (agent, login) = (first.agent_token().to_string(), first.login_url().split("?token=").nth(1).unwrap().to_string());
+    assert!(agent.len() >= 16 && !login.is_empty() && agent != login);
+    first.stop().unwrap();
+    let saved = fs::read_to_string(space.0.join(".lorefile/auth.toml")).unwrap();
+    assert!(saved.contains(&agent), "kept in .lorefile/auth.toml");
+    // the environment is the app's, not Lorefile's to read
+    std::env::set_var("LOREFILE_TOKEN", "from-the-environment-0123456789abcdefghij");
+    std::env::set_var("LOREFILE_AGENT_TOKEN", "agent-from-the-environment-0123456789abc");
+    let again = Server::start(&space.0, &ServeOptions::new()).unwrap();
+    std::env::remove_var("LOREFILE_TOKEN");
+    std::env::remove_var("LOREFILE_AGENT_TOKEN");
+    assert_eq!(again.agent_token(), agent);
+    assert_eq!(again.login_url().split("?token=").nth(1).unwrap(), login);
+    again.stop().unwrap();
+}
+
+#[test]
+fn oauth_on_registers_and_asks_a_person() {
+    let space = Copy::of("supply-chain");
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let origin = format!("http://127.0.0.1:{}", port);
+    let server = Server::start(&space.0, &options().port(port).oauth(true).public_url(&origin)).unwrap();
+    let addr = server.addr();
+    let meta = http(addr, "GET", "/.well-known/oauth-authorization-server", &[], "");
+    assert_eq!(meta.status, 200, "{}", meta.body);
+    assert_eq!(meta.json()["issuer"], origin.as_str());
+    let reg = http(addr, "POST", "/oauth/register", &[("Content-Type", "application/json")], &json!({ "client_name": "Desktop app", "redirect_uris": ["http://127.0.0.1:33418/callback"], "token_endpoint_auth_method": "none" }).to_string());
+    assert_eq!(reg.status, 201, "{}", reg.body);
+    let client = reg.json()["client_id"].as_str().unwrap().to_string();
+    let q = format!("/oauth/authorize?response_type=code&client_id={}&redirect_uri=http%3A%2F%2F127.0.0.1%3A33418%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=s&scope=lorefile%3Aread&resource={}", client, format!("{}/mcp", origin).replace(':', "%3A").replace('/', "%2F"));
+    let page = http(addr, "GET", &q, &[], "");
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.body.contains("Connect “Desktop app” to Lorefile?") && page.body.contains("name=\"acts_as\""), "the Allow page");
+    server.stop().unwrap();
+    // with OAuth off, as the program's --no-oauth
+    let server = Server::start(&space.0, &options()).unwrap();
+    assert_eq!(http(server.addr(), "GET", "/.well-known/oauth-authorization-server", &[], "").status, 404);
+    server.stop().unwrap();
+}
+
+/// The same requests to a server in this process and to a `lorefile serve` child, on two copies of
+/// one space: the same bodies.
+#[cfg(feature = "cli")]
+#[test]
+fn it_answers_as_lorefile_serve() {
+    let (a, b) = (Copy::of("ecommerce"), Copy::of("ecommerce"));
+    let inside = Server::start(&a.0, &options()).unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_lorefile"))
+        .args(["serve", "--no-examples", "--no-oauth", "--port", &port.to_string(), "--token", LOGIN, "--agent-token", AGENT, "--dir"])
+        .arg(&b.0)
+        .env_remove("LOREFILE_TOKEN")
+        .env_remove("LOREFILE_AGENT_TOKEN")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let outside: SocketAddr = format!("127.0.0.1:{}", port).parse().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline && TcpStream::connect(outside).is_err() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let bearer = format!("Bearer {}", AGENT);
+    let same = |label: &str, f: &dyn Fn(SocketAddr) -> Resp| {
+        let (x, y) = (f(inside.addr()), f(outside));
+        assert_eq!(x.status, y.status, "{}", label);
+        let norm = |r: &Resp, dir: &Path| r.body.replace(dir.to_str().unwrap(), "<dir>").replace(&fs::canonicalize(dir).unwrap().display().to_string(), "<dir>");
+        assert_eq!(norm(&x, &a.0), norm(&y, &b.0), "{}", label);
+    };
+    same("/api/summary", &|addr| http(addr, "GET", "/api/summary", &[("Authorization", &bearer)], ""));
+    same("/api/proposals", &|addr| http(addr, "GET", "/api/proposals", &[("Authorization", &bearer)], ""));
+    for msg in [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "describe", "arguments": { "name": "Order" } } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "validate", "arguments": { "action": "cancel_order", "inputs": { "order": "ORD-1001" } } } }),
+    ] {
+        same(&msg.to_string(), &|addr| mcp(addr, AGENT, &msg));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    inside.stop().unwrap();
+}
+
+/// The library prints nothing (#38, decision 9): this test runs itself again as a child that starts
+/// a server, answers a request, makes a reload fail and stops, and reads the child's stderr.
+#[test]
+fn it_says_nothing_on_stderr() {
+    if std::env::var("LOREFILE_INPROCESS_CHILD").is_ok() {
+        let space = Copy::of("supply-chain");
+        let server = Server::start(&space.0, &options()).unwrap();
+        assert_eq!(tool(server.addr(), "summary", json!({}))["result"]["isError"], Json::Null);
+        // a reload that fails: the program says so on stderr; the library doesn't
+        fs::write(space.0.join("ontology.yaml"), "name: [not closed\n").unwrap();
+        let _ = tool(server.addr(), "summary", json!({}));
+        let _ = mcp(server.addr(), "wrong-token-wrong-token-wrong", &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }));
+        server.stop().unwrap();
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "it_says_nothing_on_stderr", "--nocapture", "--test-threads", "1"])
+        .env("LOREFILE_INPROCESS_CHILD", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "", "the library printed on stderr");
+}

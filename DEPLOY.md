@@ -2,6 +2,9 @@
 
 Two ways to run it today, on a laptop and in your own cloud, a note on a hosted version later, and how data access and approvals work. Plain English, with the honest status of each path.
 
+
+> A server an app starts inside itself (`lorefile::Server`, the `serve` feature, 0.4.2) is this same server, and the same advice holds: keep it on `127.0.0.1` unless a proxy in front adds HTTPS, and give agents the agent token, never the login token.
+
 ---
 
 ## 1. The mental model first
