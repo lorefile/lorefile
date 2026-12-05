@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use regex::Regex;
 
 const PROTOCOL: &str = "2025-06-18";
@@ -2591,7 +2591,16 @@ pub struct Hub<'r> {
     /// Whether this caller may pass `include_private` (format 5 spec, M2): stdio and the agent
     /// token may; an OAuth connection once a person switched it on in Settings › Connections.
     pub may_private: bool,
+    /// `Some` on a transport with one client (stdio): set to `Some(true)` when a request finds the
+    /// space's files changed outside this session, and back to `Some(false)` once a tool answer has
+    /// said so. `None` over HTTP, where no answer says it.
+    pub changed: Option<bool>,
 }
+
+/// What the first tool answer after an outside change says over stdio, as a second `content`
+/// item (the answer itself is unchanged). It names no file: a file's name can be a private
+/// definition's.
+pub const CHANGED_OUTSIDE: &str = "Note: this space's files changed on disk since your last call (they were edited outside this session). This answer reads the files as they are now. What you read earlier, such as a summary or a description, may be out of date: call `summary` again if you rely on it.";
 
 /// An agent's own name from `initialize` (`clientInfo.name`), fit to stand in history: letters,
 /// digits, spaces and `. - _ +`, at most 40 characters. `None` for anything else.
@@ -2799,7 +2808,13 @@ impl Hub<'_> {
             Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private).with_embedded(embedded)
         }
         if write {
+            let before = slot.kept();
             let mut w = slot.write().map_err(|e| format!("{:#}", e))?;
+            // read again because the files changed outside this session (before the tool runs, so this
+            // session's own save, published after it, is never counted)
+            if before.is_some_and(|b| !Arc::ptr_eq(&b, &w.shared())) && self.changed.is_some() {
+                self.changed = Some(true);
+            }
             // a space in a newer format is neither read nor written by this one (E019)
             if let Some(sentence) = w.ont.newer_refusal() {
                 return Err(sentence);
@@ -2816,9 +2831,14 @@ impl Hub<'_> {
             }
             return Ok(out);
         }
+        let had = slot.kept().is_some();
         let (l, reread) = slot.read().map_err(|e| format!("{:#}", e))?;
         if reread {
             self.reg().touched(id);
+            // a first read is no change; a reload is
+            if had && self.changed.is_some() {
+                self.changed = Some(true);
+            }
         }
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
@@ -2899,8 +2919,20 @@ impl Hub<'_> {
                 if PROPOSE_TOOLS.contains(&name) && self.reg().info(&space).map(|s| s.builtin).unwrap_or(false) {
                     return ok(Server::text(format!("{} is a shipped example and stays read-only. Create a space of your own (or copy the example) and propose the change there.", space), true));
                 }
-                match self.with_space(&space, PROPOSE_TOOLS.contains(&name), want.clone(), |srv| srv.call_tool(name, &args)) {
-                    Ok(mut r) => {
+                let answer = self.with_space(&space, PROPOSE_TOOLS.contains(&name), want.clone(), |srv| srv.call_tool(name, &args));
+                // over stdio, the first tool answer after an outside change says so, beside the answer
+                let note = |hub: &mut Self, mut r: Json| {
+                    if hub.changed == Some(true) {
+                        if let Some(c) = r["content"].as_array_mut() {
+                            c.push(json!({ "type": "text", "text": CHANGED_OUTSIDE }));
+                        }
+                        hub.changed = Some(false);
+                    }
+                    r
+                };
+                match answer {
+                    Ok(r) => {
+                        let mut r = note(self, r);
                         // a miss in the implied space: say where we looked and where else to look
                         let reg = self.reg();
                         if want.is_none() && reg.spaces.len() > 1 && r["isError"].as_bool().unwrap_or(false) {
@@ -2912,7 +2944,7 @@ impl Hub<'_> {
                         }
                         ok(r)
                     }
-                    Err(e) => ok(Server::text(e, true)),
+                    Err(e) => ok(note(self, Server::text(e, true))),
                 }
             }
             "resources/list" => {
@@ -3006,7 +3038,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
         if tools == ToolSet::All { String::new() } else { format!(", tools: {}", tools.words()) }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true, embedded: false };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true, embedded: false, changed: Some(false) };
     serve_lines(&mut hub, stdin.lock(), out)?;
     Ok(())
 }
@@ -3189,7 +3221,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, embedded: false };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, embedded: false, changed: None };
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);

@@ -47,6 +47,9 @@ CHANGELOG section.
    - Does `stability/api.txt` change? A new line is fine (say it in the CHANGELOG). A line gone or
      changed breaks a program that uses the library: it waits for the next 0.x minor (0.5), with
      a line under "Library API changes", and `stability/api-0.4.txt` never changes in 0.4.x.
+   - Does anything in the library accept a proposal or write a space's YAML without going through
+     `decide::accept` (rule 11)? `Space::accept` is the one way, and it builds its edit settings
+     in one place (`accept_edit`).
 4. **A dry run** of `release.yml` (Actions › release › Run workflow) on the branch.
 5. **The owner's yes**, then a rebase merge into `main`: no merge commits.
 
