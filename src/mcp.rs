@@ -1581,6 +1581,13 @@ impl<'a> Server<'a> {
         if scrub.is_empty() || (name == "instances" && out["isError"].as_bool() != Some(true)) {
             return out;
         }
+        // the SQL door answers from tables filled with each text as the caller reads it (the
+        // public view's, `duck::ontology_tables`): nothing hidden is in the database, so what comes
+        // back is the database's or the caller's own, and rewriting it would only tell a right
+        // guess from a made-up one (the re-check of 0.4.2, R3)
+        if matches!(name, "query" | "sql") {
+            return out;
+        }
         let keep = match name {
             // a file the caller describes is matched against what is shown only: its name and its
             // columns are the caller's own words, said back as sent
@@ -1601,6 +1608,10 @@ impl<'a> Server<'a> {
                 if let ("summary", Some(task)) = (name, args.get("task").and_then(|t| t.as_str())) {
                     k.extend(Self::task_words(task, out["content"][0]["text"].as_str().unwrap_or("")));
                 }
+                // a tool that isn't there: its name is the caller's own word, said back as sent
+                if out["content"][0]["text"].as_str() == Some(format!("Unknown tool '{}'", name).as_str()) {
+                    k.extend(crate::private::quoted(name));
+                }
                 k
             }
         };
@@ -1611,7 +1622,16 @@ impl<'a> Server<'a> {
             for item in c.iter_mut() {
                 if let Some(t) = item.get("text").and_then(|t| t.as_str()) {
                     let fixed = match serde_json::from_str::<Json>(t) {
-                        Ok(j @ (Json::Object(_) | Json::Array(_))) => Self::pretty(&scrub.json_with(j, data, &keep)),
+                        Ok(j @ (Json::Object(_) | Json::Array(_))) => {
+                            // a search's answer says its query back in a field of its own: the
+                            // caller's argument, never a name from the space, so as sent (R3)
+                            let query = (name == "search").then(|| j.get("query").cloned()).flatten();
+                            let mut fixed = scrub.json_with(j, data, &keep);
+                            if let (Some(q), Some(o)) = (query, fixed.as_object_mut()) {
+                                o.insert("query".to_string(), q);
+                            }
+                            Self::pretty(&fixed)
+                        }
                         _ => scrub.text_keeping(t, &keep),
                     };
                     item["text"] = json!(fixed);

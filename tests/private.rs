@@ -1820,6 +1820,74 @@ fn a_renamed_twin_answers_search_list_words_and_a_task_byte_for_byte_alike() {
 }
 
 #[test]
+fn a_tool_name_a_search_query_and_the_sql_door_tell_no_right_guess_from_a_made_up_one() {
+    // the re-check of 0.4.2 (R3, sec N1): a call to a tool named the guess said a private name back
+    // as `(private)`; a filtered search rewrote its own `query` field; and the SQL door rewrote a
+    // literal the caller sent, and read out a private name a shown description mentions through
+    // `reverse()`. A is the private fixture with Preference saying "Ask the Patron first."; B is A
+    // with every private name renamed. Each guess is right in one and made up in the other.
+    let (_s, a, b) = prose_twins("tool-query-sql-twin");
+    let guesses = ["Patron", "Dragon", "bill_quietly", "send_quietly", "hourly_secret", "nightly_cost", "school run", "park visit", "margin_secret", "profit_hidden"];
+    for g in guesses {
+        // a tool named the guess
+        let (ta, tb) = (results(&a, &[(g, json!({}))]), results(&b, &[(g, json!({}))]));
+        assert_eq!(ta, tb, "tools/call {:?}: a right guess and a made-up name differ", g);
+        assert_eq!(ta[0]["content"][0]["text"], format!("Unknown tool '{}'", g), "said back as sent");
+        let mut calls: Vec<(&str, Json)> = vec![
+            ("search", json!({ "query": format!("{} work", g), "kind": "entity" })),
+            ("search", json!({ "query": format!("{} hours", g), "area": "Work" })),
+            ("search", json!({ "query": format!("{} calls", g), "offset": 0, "limit": 5 })),
+        ];
+        if cfg!(feature = "duckdb") {
+            calls.extend([
+                ("query", json!({ "sql": format!("select '{}' as v from nodes limit 1", g) })),
+                ("query", json!({ "sql": format!("select '{}' as v, 'hourly_secret' as w, 'bill_quietly' as x from nodes limit 1", g) })),
+                ("query", json!({ "sql": format!("select count(*) as n from nodes where description like '%{}%'", g) })),
+                ("query", json!({ "sql": format!("select count(*) as n from properties where description ilike '%{}%'", g) })),
+                ("query", json!({ "sql": format!("select '{}'", g) })),
+                ("query", json!({ "sql": "select reverse(description) as r from nodes where name = 'Preference'" })),
+                ("query", json!({ "sql": "select substr(description, 22) as s from nodes where name = 'Preference'" })),
+                ("query", json!({ "sql": "select string_agg(description, ' ') as all_text from nodes" })),
+            ]);
+        }
+        // a query's answer says how long it took: that is not the answer
+        let timeless = |r: &Json| -> Json {
+            let mut r = r.clone();
+            if let Some(mut j) = r["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
+                if let Some(o) = j.as_object_mut() {
+                    o.remove("elapsed_ms");
+                }
+                r["content"][0]["text"] = json!(j.to_string());
+            }
+            r
+        };
+        let (ra, rb) = (results(&a, &calls), results(&b, &calls));
+        assert_eq!(ra.len(), calls.len());
+        for ((tool, args), (x, y)) in calls.iter().zip(ra.iter().zip(&rb)) {
+            assert_eq!(timeless(x), timeless(y), "MCP {} {}: a right guess and a made-up name differ", tool, args);
+        }
+        // the search's own query field is what the caller sent
+        let j: Json = serde_json::from_str(ra[0]["content"][0]["text"].as_str().unwrap()).unwrap_or(Json::Null);
+        if j.is_object() {
+            assert_eq!(j["query"], format!("{} work", g), "{}", j);
+        }
+    }
+    if cfg!(feature = "duckdb") {
+        // with no guess at all, the SQL door reads the shown description as the caller reads it
+        let r = results(&a, &[("query", json!({ "sql": "select reverse(description) as r, description as d from nodes where name = 'Preference'" }))]);
+        let t = r[0]["content"][0]["text"].as_str().unwrap();
+        assert!(!t.contains("nortaP") && !t.contains("Patron") && t.contains("Ask the (private) first."), "{}", t);
+        // a caller's literal is said back as sent, private name or not
+        let r = results(&a, &[("query", json!({ "sql": "select 'Patron' as v, 'school run' as w from nodes limit 1" }))]);
+        let t = r[0]["content"][0]["text"].as_str().unwrap();
+        assert!(t.contains("\"v\": \"Patron\"") && t.contains("\"w\": \"school run\""), "{}", t);
+        // asked with include_private, the tables hold the text as written
+        let r = results(&a, &[("query", json!({ "sql": "select description as d from nodes where name = 'Preference'", "include_private": true }))]);
+        assert!(r[0]["content"][0]["text"].as_str().unwrap().contains("Ask the Patron first."), "{}", r[0]);
+    }
+}
+
+#[test]
 fn a_change_to_a_private_definition_is_still_refused_by_name() {
     let s = Scratch::new("twin-change");
     let a = twin(&s, "a", true, true, 0);
