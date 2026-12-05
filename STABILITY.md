@@ -101,25 +101,39 @@ Three levels:
    made without `--private`) has every change it
    sends wait for a person on a space that keeps private definitions.
 11. **The library does less than the program, on purpose.** The `lorefile`
-   crate's Rust API (since 0.4.1) never runs an action and never reads a
-   credential, in any release. It never writes a space's YAML files but in
-   one way: since 0.4.2 it can accept a proposal for a named person
-   (`Space::accept`), and an accept is the page's Accept, the same code: the
-   change is compiled again on today's files, refused if the space would have
-   an error or has changed since the proposal was listed, written, committed
-   as one commit when the space has its own history, and recorded with who
-   accepted. No call writes a YAML file directly, and none accepts without a
-   person's name. `Space::dismiss` sets a proposal aside the same way.
-   `propose` writes one proposal under `.lorefile/`. Until 0.4.2 this rule
-   said the library never accepts a proposal and never writes a space's YAML
-   files; that changed on the owner's decision, so that an app with its own
-   review screen need not send its user to Lorefile's page. An accept in a
-   folder with no history of its own writes and makes no commit, so it can't
+   crate's Rust API (since 0.4.1) never runs an action, in any release, and
+   reads no credential but the sign-in of a server it starts (below). Since
+   0.4.2 it writes a space's YAML files in these three ways only, each
+   through the page's save gate (the change compiled again on today's files,
+   refused if the space would have an error, written, committed as one commit
+   when the space's folder has its own history, and recorded):
+   - `Space::accept` accepts a proposal for a named person, and is the page's
+     Accept, the same code: refused also if the space has changed since the
+     proposal was listed, and recorded with who accepted. None accepts
+     without a person's name. `Space::dismiss` sets a proposal aside the same
+     way.
+   - The page of a server the library starts (`lorefile::Server`, the
+     `serve` feature: the program's server in the app's process), with
+     `ServeOptions::allow_edit(true)`: it accepts and edits under the
+     server's own sign-in, as `lorefile serve --allow-edit`'s page does.
+   - That server's agents, with `allow_edit(true)`: an agent's clean change
+     is written straight in, marked unverified, as `lorefile serve
+     --allow-edit` writes it.
+
+   With edits off (the default) a server the library starts writes no YAML
+   file: its page reads, and every change an agent sends waits for a person.
+
+   No other call writes a YAML file: `propose` and `learn_run` write one
+   proposal under `.lorefile/`, and an `McpSession` only queues. Until 0.4.2
+   this rule said the library never accepts a proposal and never writes a
+   space's YAML files; that changed on the owner's decision, so that an app
+   with its own review screen need not send its user to Lorefile's page. A
+   write in a folder with no history of its own makes no commit, so it can't
    be reverted with git (the page's Take it back works while nothing has
-   changed the files since). Besides an accept's own save (which runs the
-   `git` commands the page's save runs, and so the folder's git hooks and
-   config: accept only in folders you trust), the one process it starts is
-   `git`, read-only, as `lorefile validate` does
+   changed the files since); the library never starts a history. Besides a
+   save's own `git` commands (the ones the page's save runs, and so the
+   folder's git hooks and config: accept only in folders you trust), the one
+   process it starts is `git`, read-only, as `lorefile validate` does
    to say W161: `git rev-parse --show-toplevel` and
    `git remote get-url origin` in the space's folder, when a private
    definition sits in a file Share pushes or the space has a `private/`
@@ -141,10 +155,8 @@ Three levels:
    item with the names its answer serializes to, generated from the code, and
    making it fails on a public item it can't say; `stability/api-0.4.txt` is
    the list 0.4.1 shipped, and a test fails if a later 0.4.x list loses or
-   changes one of its lines. A server the library starts (`lorefile::Server`,
-   the `serve` feature) is the program's server in the app's process: its
-   page accepts and edits under its own sign-in, as `lorefile serve` does. It
-   keeps that sign-in (the login token, the agent token, OAuth grants) under
+   changes one of its lines. A server the library starts keeps its sign-in
+   (the login token, the agent token, OAuth grants, named tokens) under
    `.lorefile/`, and reads no credential of any other system and nothing from
    the environment.
 

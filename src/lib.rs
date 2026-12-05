@@ -46,22 +46,26 @@
 //!
 //! # What the library never does
 //!
-//! It never runs an action and never reads a credential. It writes a space's YAML files in one
-//! way only: [`Space::accept`] accepts a proposal for a named person, and that accept is the
-//! page's Accept, the same code (compiled again on today's files, refused if the space would have
-//! an error or changed since the proposal was listed, written, committed when the space has its
-//! own history, recorded with who accepted). No call writes a YAML file directly, and none accepts
+//! It never runs an action, and reads no credential but the sign-in of a server it starts. It
+//! writes a space's YAML files in three ways only, each through the page's save gate (compiled
+//! again on today's files, refused if the space would have an error, written, committed when the
+//! space has its own history, recorded): [`Space::accept`] accepts a proposal for a named person,
+//! and that accept is the page's Accept, the same code (refused also if the space changed since the
+//! proposal was listed, and recorded with who accepted); and a `lorefile::Server` you start with
+//! edits on (the `serve` feature, below; `ServeOptions::allow_edit(true)`) writes as `lorefile
+//! serve --allow-edit` does: its page accepts and edits under its own sign-in, and an agent's clean
+//! change is written straight in. No other call writes a YAML file, and `Space::accept` takes none
 //! without a person's name; [`Space::propose`] and [`Space::learn_run`] write one proposal under
-//! `.lorefile/`. It reads rows inside the space's folder only, and besides an accept's own save
-//! (which runs the `git` commands the page's save runs, and so the folder's git hooks: accept only
-//! in folders you trust) starts no process but three read-only `git` commands, as `lorefile
-//! validate` does to say W161: when a private definition sits in a file Share pushes or the space
-//! has a `private/` folder, loading, planning and proposing ask git for the space's repository and
-//! its remote (`git rev-parse --show-toplevel`, `git remote get-url origin`); and for a space with
-//! a `private/` folder and a remote, which files in that folder git tracks or would add (`git -c
-//! core.fsmonitor=false -c core.untrackedCache=false ls-files --cached --others --exclude-standard
-//! -t -z -- private`, so the folder's git config starts no program). For the same
-//! space and input, built with the same features, [`Space::check`] gives the verdict
+//! `.lorefile/`, and an [`McpSession`] only queues. It reads rows inside the space's folder only,
+//! and besides a save's own `git` commands (the ones the page's save runs, and so the folder's git
+//! hooks: accept only in folders you trust) starts no process but three read-only `git` commands,
+//! as `lorefile validate` does to say W161: when a private definition sits in a file Share pushes
+//! or the space has a `private/` folder, loading, planning and proposing ask git for the space's
+//! repository and its remote (`git rev-parse --show-toplevel`, `git remote get-url origin`); and
+//! for a space with a `private/` folder and a remote, which files in that folder git tracks or
+//! would add (`git -c core.fsmonitor=false -c core.untrackedCache=false ls-files --cached --others
+//! --exclude-standard -t -z -- private`, so the folder's git config starts no program). For the
+//! same space and input, built with the same features, [`Space::check`] gives the verdict
 //! `lorefile check` gives and [`Space::summary`] the text MCP `summary` gives. Without the
 //! `duckdb` feature, rows in parquet and duckdb files are not read, and a check that needs them
 //! answers `Unknown` where the program answers.
