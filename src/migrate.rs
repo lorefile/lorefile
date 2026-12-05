@@ -558,11 +558,12 @@ fn node_mut<'a>(v: &'a mut Yaml, path: &[Seg]) -> Option<&'a mut Yaml> {
 ///   nothing (0.4.0 review, O3). Each is listed for a person;
 /// - an approver written as the word nobody in other capitals (`Nobody`, `NOBODY`) is written as the
 ///   kept word, `nobody`: in format 5 it means no one approves, and the check names no approver
-///   (0.4.0 review, E7). Its `Approvals` change in `changes` says `nobody` as its new text.
-fn tidy(manifest: bool, v: &mut Yaml, changes: &mut [Change]) -> Vec<Change> {
+///   (0.4.0 review, E7). Its `Approvals` change in `changes` says `nobody` as its new text. With
+///   `--nobody-words` (#35), so is one written `none`, `n/a` or `no one` (W160's words).
+fn tidy(manifest: bool, v: &mut Yaml, changes: &mut [Change], opts: &Options) -> Vec<Change> {
     for c in changes.iter_mut().filter(|c| c.row == Row::Approvals) {
         let said = c.from.trim();
-        if said.eq_ignore_ascii_case(crate::schema::NOBODY) && c.from != crate::schema::NOBODY {
+        if (said.eq_ignore_ascii_case(crate::schema::NOBODY) && c.from != crate::schema::NOBODY) || (opts.nobody_words && crate::approvals::no_one_word(said)) {
             if let Some(Yaml::Mapping(entry)) = node_mut(v, &c.path).and_then(|a| a.get_mut("approvals")).and_then(|l| l.get_mut(0)) {
                 entry.insert(key("by"), key(crate::schema::NOBODY));
                 c.to = crate::schema::NOBODY.to_string();
@@ -639,7 +640,21 @@ pub struct Moved {
 /// `manifest` is the space's `ontology.yaml`, which also gets `format: 5`. The result, parsed, is
 /// checked against the same step run on the parsed file (`up`): where a line can't be moved as
 /// text, the file is written again in full from the parsed result, and `rewritten` says so.
+// the move itself calls `text_with`; the tests (here and in sheets) read the table through this
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn text(rel: &str, text: &str, manifest: bool) -> Result<Moved, String> {
+    text_with(rel, text, manifest, &Options::default())
+}
+
+/// What a person asked of the move beyond the table (#35).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    /// Write an approver given as none, n/a or no one (any capitals) as the kept word `nobody`.
+    pub nobody_words: bool,
+}
+
+/// `text`, with what the person asked of the move (`--nobody-words`).
+pub fn text_with(rel: &str, text: &str, manifest: bool, opts: &Options) -> Result<Moved, String> {
     // plain YAML (D7): an anchor's value is written out (the file is written again in full); a tag,
     // a merge key or a second document stops the move with its line, for a person to take out
     let found = crate::plainyaml::e043(rel, text);
@@ -654,7 +669,7 @@ pub fn text(rel: &str, text: &str, manifest: bool) -> Result<Moved, String> {
     let parsed: Yaml = serde_yaml::from_str(text).map_err(|e| format!("{}: invalid YAML: {}", rel, e))?;
     let mut want = parsed.clone();
     let mut changes = up(rel, &mut want);
-    let tidied = tidy(manifest, &mut want, &mut changes);
+    let tidied = tidy(manifest, &mut want, &mut changes, opts);
     changes.extend(tidied.into_iter().map(|mut c| {
         c.file = rel.to_string();
         c
@@ -1069,6 +1084,8 @@ mod locate {
 pub struct Plan {
     pub root: std::path::PathBuf,
     pub name: String,
+    /// The person asked for `--nobody-words` (#35).
+    pub nobody_words: bool,
     /// The format the space says now (1 when none).
     pub from: u32,
     /// Each file that changes: its path in the space, the text before, and the move.
@@ -1106,19 +1123,42 @@ impl Plan {
     pub fn wants_you(&self) -> Vec<String> {
         let mut out: Vec<String> = self.changes().filter(|c| c.row.wants_you()).map(|c| format!("{}: {}", c.file, c.words())).collect();
         out.extend(self.changes().filter(|c| c.row == Row::Approvals && reads_as_sentence(&c.from)).map(|c| format!("W160  {}: `by` reads as a sentence. Split it into entries with `when:` so the check can name the one that applies.", c.at)));
-        out.extend(self.changes().filter(|c| c.row == Row::Approvals && crate::approvals::no_one_word(&c.from)).map(|c| format!("W160  {}: `by` says `{}`, which reads as someone's name. Write `nobody` if no one approves.", c.at, c.from.trim())));
+        out.extend(self.changes().filter(|c| c.row == Row::Approvals && crate::approvals::no_one_word(&c.from) && c.to != crate::schema::NOBODY).map(|c| format!("W160  {}: `by` says `{}`, which reads as someone's name. Write `nobody` if no one approves.", c.at, c.from.trim())));
         out.extend(self.files.iter().filter(|(_, _, m)| m.rewritten).map(|(f, _, _)| format!("{}: written again in full (a line could not be moved as text); its comments and layout were not kept", f)));
         out
+    }
+
+    /// Every approver given as a word for no one (none, n/a, no one: W160's words), in file order:
+    /// `--nobody-words` writes each as `nobody` (#35).
+    pub fn no_one(&self) -> Vec<&Change> {
+        self.changes().filter(|c| c.row == Row::Approvals && crate::approvals::no_one_word(&c.from)).collect()
     }
 
     /// What a person reads after the move as well as before it (0.4.0 review, E4): the lines that
     /// want them, and the checks that may answer differently, as the dry run lists them.
     fn after_words(&self, o: &mut String) {
+        self.after_words_with(o, false);
+    }
+
+    /// `after_words`; `moved`, as the move's own report says it (#35): the approvers
+    /// `--nobody-words` wrote as nobody, every one, or, without it, that it would have.
+    fn after_words_with(&self, o: &mut String, moved: bool) {
+        let no_one = self.no_one();
+        if moved && self.nobody_words && !no_one.is_empty() {
+            o.push_str(&format!("{:<64}{}\n", "Approvers written as nobody", count(no_one.len(), "approver", "approvers")));
+            for c in &no_one {
+                o.push_str(&format!("  {}: by: {} -> by: {}\n", c.at, flat(&c.from), flat(&c.to)));
+            }
+            o.push('\n');
+        }
         let wants = self.wants_you();
         if !wants.is_empty() {
             o.push_str(&format!("{:<64}{}\n", "Wants you afterwards", count(wants.len(), "line", "lines")));
             for w in &wants {
                 o.push_str(&format!("  {}\n", w));
+            }
+            if moved && !self.nobody_words && wants.iter().any(|w| w.ends_with("which reads as someone's name. Write `nobody` if no one approves.")) {
+                o.push_str("  (lorefile migrate --nobody-words would have written these as nobody. Now, change each by hand.)\n");
             }
             o.push('\n');
         }
@@ -1231,6 +1271,11 @@ fn uncommitted(root: &std::path::Path, plan: &Plan) -> Vec<String> {
 
 /// Work out the move of one space to format 5, writing nothing.
 pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
+    plan_with(root, &Options::default())
+}
+
+/// `plan`, with what the person asked of the move (`--nobody-words`).
+pub fn plan_with(root: &std::path::Path, opts: &Options) -> Result<Plan, String> {
     let root = root.canonicalize().map_err(|e| format!("{}: {}", root.display(), e))?;
     let raw = crate::loader::load(&root).map_err(|e| format!("{:#}", e))?;
     let name = raw.manifest.as_ref().map(|m| m.name.clone()).unwrap_or_default();
@@ -1242,7 +1287,7 @@ pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
         return Err(sentence);
     }
     let Some(from) = older else {
-        let plan = Plan { root, name, from: TO, ..Default::default() };
+        let plan = Plan { root, name, from: TO, nobody_words: opts.nobody_words, ..Default::default() };
         if !spelled_4.is_empty() {
             return Err(half_moved(&plan.label(), &spelled_4));
         }
@@ -1250,7 +1295,7 @@ pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
     };
     let report_before = crate::validate::validate(&before);
     let manifest = crate::loader::manifest_rel(&root, &Default::default());
-    let mut plan = Plan { root: root.clone(), name, from, ..Default::default() };
+    let mut plan = Plan { root: root.clone(), name, from, nobody_words: opts.nobody_words, ..Default::default() };
     let mut ov: crate::loader::Overrides = Default::default();
     for rel in space_files(&root) {
         let text = std::fs::read_to_string(root.join(&rel)).map_err(|e| format!("reading {}: {}", rel, e))?;
@@ -1261,7 +1306,7 @@ pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
         if rel == crate::trust::FILE || rel == crate::people::FILE {
             continue;
         }
-        let m = text_of_file(&rel, &text, rel == manifest)?;
+        let m = text_of_file(&rel, &text, rel == manifest, opts)?;
         if m.text != text {
             ov.insert(rel.clone(), Some(m.text.clone()));
             plan.files.push((rel, text, m));
@@ -1326,8 +1371,8 @@ pub fn plan(root: &std::path::Path) -> Result<Plan, String> {
 }
 
 /// `text`, with the file's own path in the error.
-fn text_of_file(rel: &str, t: &str, manifest: bool) -> Result<Moved, String> {
-    text(rel, t, manifest)
+fn text_of_file(rel: &str, t: &str, manifest: bool, opts: &Options) -> Result<Moved, String> {
+    text_with(rel, t, manifest, opts)
 }
 
 /// The dry run in words (spec E9): the first few files of each kind of change, or every one with
@@ -1386,6 +1431,27 @@ pub fn dry_run_words(plan: &Plan, all: bool) -> String {
     };
     group(&mut o, "Renamed", &[Row::Format, Row::Renamed]);
     group(&mut o, "Approvals", &[Row::Approvals]);
+    // the approvers given as a word for no one, with or without --nobody-words (#35)
+    let no_one = plan.no_one();
+    if !no_one.is_empty() {
+        let by = |c: &Change| if plan.nobody_words { format!("by: {} -> by: {}", flat(&c.from), flat(&c.to)) } else { format!("by: {}", flat(&c.from)) };
+        let (at_w, by_w) = no_one.iter().fold((0, 0), |(a, b), c| (a.max(c.at.chars().count()), b.max(by(c).chars().count())));
+        let title = if plan.nobody_words { "Approvers that read as \"no one\", written as nobody" } else { "Approvers that read as \"no one\"" };
+        o.push_str(&format!("{:<64}{}\n", title, count(no_one.len(), "approver", "approvers")));
+        for c in no_one.iter().take(shown) {
+            o.push_str(&format!("  {:<aw$}{:<bw$}{}\n", c.at, by(c), c.file, aw = at_w + 4, bw = by_w + 4));
+        }
+        if no_one.len() > shown {
+            o.push_str(&format!("  … {} more (use --all)\n", no_one.len() - shown));
+        }
+        if plan.nobody_words {
+            o.push_str("  Each check names that word as the approver today, and no approver after the move.\n");
+        } else {
+            o.push_str("  Not changed: each stays as written, its check names it as the approver, and validate warns (W160).\n");
+            o.push_str("  Run with --nobody-words to write each as `by: nobody`: its check then names no approver.\n");
+        }
+        o.push('\n');
+    }
     group(&mut o, "Closed words", &[Row::Cardinality, Row::CardinalityKept, Row::Sensitivity, Row::SensitivityUnread]);
     group(&mut o, "Source settings", &[Row::SourceSetting]);
     group(&mut o, "Keys Lorefile never read, taken out (W165)", &[Row::Unread]);
@@ -1594,7 +1660,7 @@ pub fn write(plan: &Plan, leave_waiting: bool, via: &str, spaces_root: &std::pat
     }
     // what the dry run would have said a person should look at, said again (0.4.0 review, E4)
     let mut after = String::new();
-    plan.after_words(&mut after);
+    plan.after_words_with(&mut after, true);
     if !after.is_empty() {
         words.push_str("\n\n");
         words.push_str(after.trim_end());
@@ -2016,6 +2082,115 @@ mod tests {
         let mut v = y("action: tag_order\nrequires_approval_from: Nobody\n");
         up("actions/tag.yaml", &mut v);
         assert_eq!(v["approvals"][0]["by"], y("Nobody"));
+    }
+
+    // --- --nobody-words (#35) ---
+
+    const WORDS: [&str; 7] = ["none", "None", "N/A", "n/a", "no one", "No-One", "noone"];
+
+    fn with_flag(rel: &str, t: &str) -> Moved {
+        text_with(rel, t, false, &Options { nobody_words: true }).unwrap()
+    }
+
+    #[test]
+    fn nobody_words_writes_each_no_one_word_as_nobody() {
+        for w in WORDS {
+            let m = with_flag("actions/a.yaml", &format!("action: a\nrequires_approval_from: {}\n", w));
+            assert!(!m.rewritten, "{}", m.text);
+            assert_eq!(m.text, "action: a\napprovals:\n  - by: nobody\n", "{}", w);
+            assert_eq!(m.changes[0].to, crate::schema::NOBODY, "{}", w);
+            assert_eq!(m.changes[0].from, w);
+        }
+    }
+
+    #[test]
+    fn without_the_flag_a_no_one_word_stays_as_written() {
+        for w in WORDS {
+            let m = moved("actions/a.yaml", &format!("action: a\nrequires_approval_from: {}\n", w));
+            assert_eq!(m.text, format!("action: a\napprovals:\n  - by: {}\n", w), "{}", w);
+            assert_eq!(m.changes[0].to, w);
+        }
+    }
+
+    #[test]
+    fn nobody_words_leaves_names_and_sentences_alone() {
+        for w in ["Store manager", "Nona", "None of the above", "no one but Sam", "Nobody under $50; Store manager above"] {
+            let m = with_flag("actions/a.yaml", &format!("action: a\nrequires_approval_from: {}\n", w));
+            assert_eq!(m.text, format!("action: a\napprovals:\n  - by: {}\n", w), "{}", w);
+            assert_eq!(m.changes[0].to, w);
+        }
+    }
+
+    #[test]
+    fn nobody_words_keeps_comments_and_layout() {
+        let m = with_flag("actions/a.yaml", "action: a\nrequires_approval_from: none   # read-only\n");
+        assert!(!m.rewritten, "{}", m.text);
+        assert_eq!(m.text, "action: a\napprovals:   # read-only\n  - by: nobody\n");
+        let m = with_flag("actions/all.yaml", "actions:\n  - { action: a, requires_approval_from: \"N/A\" }\n  - action: b\n    requires_approval_from: >\n      none\n");
+        assert!(!m.rewritten, "{}", m.text);
+        assert_eq!(m.text, "actions:\n  - { action: a, approvals: [{ by: nobody }] }\n  - action: b\n    approvals:\n      - by: nobody\n");
+    }
+
+    /// A planned move of ten actions, as the spec's shop: seven words for no one, `Nobody`, a
+    /// name and a sentence.
+    fn shop_plan(nobody_words: bool) -> Plan {
+        let said = ["none", "None", "N/A", "n/a", "no one", "No-One", "noone", "Nobody", "Store manager", "Owner above $500; Clerk otherwise"];
+        let files = said
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let rel = format!("actions/act_{}.yaml", i + 1);
+                let m = text_with(&rel, &format!("action: act_{}\nrequires_approval_from: {}\n", i + 1, w), false, &Options { nobody_words }).unwrap();
+                let changes = m.changes.into_iter().map(|mut c| {
+                    c.file = rel.clone();
+                    c.at = format!("act_{}", i + 1);
+                    c
+                });
+                (rel.clone(), String::new(), Moved { text: m.text, changes: changes.collect(), rewritten: false })
+            })
+            .collect();
+        Plan { name: "shop".into(), from: 4, nobody_words, files, ..Default::default() }
+    }
+
+    #[test]
+    fn the_dry_run_lists_no_one_words_and_names_the_flag() {
+        let plan = shop_plan(false);
+        assert_eq!(plan.no_one().len(), 7);
+        let words = dry_run_words(&plan, false);
+        assert!(words.contains(&format!("{:<64}7 approvers\n", "Approvers that read as \"no one\"")), "{}", words);
+        assert!(words.contains("\n  act_1    by: none      actions/act_1.yaml\n  act_2    by: None      actions/act_2.yaml\n  act_3    by: N/A       actions/act_3.yaml\n  … 4 more (use --all)\n"), "{}", words);
+        assert!(words.contains("  Not changed: each stays as written, its check names it as the approver, and validate warns (W160).\n  Run with --nobody-words to write each as `by: nobody`: its check then names no approver.\n"), "{}", words);
+        assert!(words.contains("W160  act_1: `by` says `none`, which reads as someone's name."), "{}", words);
+        assert!(!words.contains("would have written these"), "only the move's own report says that: {}", words);
+        let all = dry_run_words(&plan, true);
+        for i in 1..=7 {
+            assert!(all.contains(&format!("\n  act_{}    by: ", i)), "{}", all);
+        }
+        assert!(!all.contains("act_8    by:"), "Nobody is not a word for no one here: {}", all);
+        // the move's report: every line, and what the flag would have done
+        let mut after = String::new();
+        plan.after_words_with(&mut after, true);
+        assert!(after.contains("  (lorefile migrate --nobody-words would have written these as nobody. Now, change each by hand.)\n") && !after.contains("Approvers written as nobody"), "{}", after);
+    }
+
+    #[test]
+    fn with_the_flag_the_dry_run_says_what_it_will_write() {
+        let plan = shop_plan(true);
+        let words = dry_run_words(&plan, false);
+        assert!(words.contains(&format!("{:<64}7 approvers\n", "Approvers that read as \"no one\", written as nobody")), "{}", words);
+        assert!(words.contains("\n  act_1    by: none -> by: nobody      actions/act_1.yaml\n"), "{}", words);
+        assert!(words.contains("  Each check names that word as the approver today, and no approver after the move.\n"), "{}", words);
+        assert!(!words.contains("reads as someone's name"), "{}", words);
+        assert!(words.contains("W160  act_10: `by` reads as a sentence."), "{}", words);
+        assert!(words.contains("        - by: nobody\n"), "the Approvals group shows the new entry: {}", words);
+        let mut after = String::new();
+        plan.after_words_with(&mut after, true);
+        assert!(after.starts_with(&format!("{:<64}7 approvers\n  act_1: by: none -> by: nobody\n", "Approvers written as nobody")), "{}", after);
+        assert!(after.contains("  act_7: by: noone -> by: nobody\n") && !after.contains("would have written"), "{}", after);
+        // the dry run's own after-words carry neither
+        let mut dry_after = String::new();
+        plan.after_words(&mut dry_after);
+        assert!(!dry_after.contains("Approvers written as nobody"), "{}", dry_after);
     }
 
     #[test]

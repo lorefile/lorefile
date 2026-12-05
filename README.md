@@ -1161,6 +1161,7 @@ Moved lumen-ecommerce to format 5: 14 files written. Committed as d6b2c3c ("Migr
 - **A result that doesn't compile is refused**, with nothing written, and the dry run then doesn't offer to write it. A move that stops half way puts back what it already wrote (`ontology.yaml` is written last), so the space stays as it was and the move can run again.
 - **A key format 4 kept but never read** (W165, beside `divide_by` or in a param) is taken out and listed under "Wants you afterwards": it did nothing, so the space means the same.
 - **`requires_approval_from: Nobody`** becomes the kept word, `approvals: [{ by: nobody }]`: afterwards its check answers that no one approves, where format 4 answered `Nobody`.
+- **`none`, `n/a` and `no one`** stay as written unless you pass `--nobody-words`: then each becomes `by: nobody` too, and its check names no approver. The dry run lists them under "Approvers that read as "no one"". Without the flag `validate` warns (W160) and the check names the word as the approver.
 - **Proposals waiting for review and people's drafts** hold text in the old spelling, so `migrate` refuses while any wait. Accept or set aside each proposal and publish or discard each draft first, or pass `--leave-waiting`, which sets them aside ("written for format 4; propose it again"; a draft left so can't be published after the move).
 - **Uncommitted hand edits** to a file the move changes would go into its commit, so the dry run lists them and the move refuses until they are committed.
 - **A space with no history** gets the files it changes copied to `.lorefile/migrate-backup/format-<N>-<date>/` first, and the answer says where.
@@ -1902,7 +1903,7 @@ lorefile validate [--layout] [--all] [--rows] [--area A] [--path P] [--seen]   c
                                --area and --path show only what is about one area (its sub-areas too) or in files under
                                one path, and exit 1 only on an error there; --seen says you have read every announced
                                change to what a check answers, up to this version: it writes `checked_with:` (W156)
-lorefile migrate [--dry-run [--all]] [--leave-waiting] [--to N] [--preview NAME]   move a space (each space of a folder,
+lorefile migrate [--dry-run [--all]] [--leave-waiting] [--nobody-words] [--to N] [--preview NAME]   move a space (each space of a folder,
                                a base first) to format 5 as one commit; --dry-run lists every change and writes nothing,
                                --all lists every file; --to 4 --dry-run reports what format 4 can't hold
 lorefile preview [list | on <name> | off <name>]   the previews this copy has (none in 0.4.0), and turning one on or off
@@ -2119,7 +2120,7 @@ CUS-0103: Fail: refund_order is blocked by RT-005.
 | W157 | The space is in an older format (4 or less, or no number): Lorefile reads it as it would be in format 5, with the verdicts 0.3.x gave, and refuses every save to it until `lorefile migrate` moves it ([Moving a space to format 5](#moving-a-space-to-format-5)) |
 | W158 | A website source (`kind: website`) that is not shaped right: no `url` or one that is not an http(s) address, `pages` that is not a map of name to pattern or a pattern with regex characters, a binding whose `table:` names no page, `notes` that is not a list of one-line texts, or an `account` with an `@`, a `?` or a `#` in it (an account is the name the site shows, not a login) |
 | W159 | An action's `approvals:` that doesn't say what happens otherwise (its last entry has a `when`), or has an entry that can never apply (it follows one with no `when`) |
-| W160 | An approver (`by`) that reads as a sentence, an address or an agent's name, or a caller name that is an address. `lorefile migrate --dry-run` lists an approver that reads as a sentence under "Wants you afterwards" too |
+| W160 | An approver (`by`) that reads as a sentence, an address or an agent's name, or a caller name that is an address. `lorefile migrate --dry-run` lists an approver that reads as a sentence under "Wants you afterwards" too; `lorefile migrate --nobody-words` writes `none`, `n/a` and `no one` as `nobody` during the move |
 | W161 | Something private travels with a push, in a space whose history has a remote: a `private: true` definition in a file Share pushes, or a file under `private/` that git tracks or does not ignore. Anyone who can read the repository can read it |
 | W162 | Something visible that leans on a private definition and would show `(private)` in its place (an action's input, a `does:`) |
 | W163 | `retired:` that doesn't add up: `use:` names nothing or something retired, or a definition not retired still points at a retired one, such as a word that means a retired entity ([Retired definitions](#retired-definitions)) |

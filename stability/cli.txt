@@ -60,6 +60,7 @@ lorefile migrate                             command
 lorefile migrate --all                       flag
 lorefile migrate --dry-run                   flag
 lorefile migrate --leave-waiting             flag
+lorefile migrate --nobody-words              flag
 lorefile migrate --preview                   a value
 lorefile migrate --to                        a value
 lorefile neighbors                           command

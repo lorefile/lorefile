@@ -241,3 +241,18 @@ fn the_page_has_the_format_5_screens() {
         assert!(PAGE.contains(text), "the page has {} (`{}`)", what, text);
     }
 }
+
+#[test]
+fn the_page_lists_approvers_that_read_as_no_one_and_never_rewrites_them() {
+    // #35: the page's dry run shares the words; only `lorefile migrate --nobody-words` rewrites
+    let sp = Space::new("no-one", &[("ontology.yaml", MANIFEST4), ("types/order.yaml", ORDER4), ("actions/tag.yaml", "action: tag_order\ndescription: Tag an order.\ninputs: { order: Order }\nrequires_approval_from: none\n")]);
+    let port = 7961;
+    let _srv = serve(&sp.0, port);
+    let (status, j) = http(port, "GET", "/api/migrate", &[], "");
+    assert_eq!(status, 200, "{}", j);
+    let words = j["words"].as_str().unwrap();
+    assert!(words.contains("Approvers that read as \"no one\"") && words.contains("Run with --nobody-words"), "{}", words);
+    let (status, j) = page_post(port, "/api/migrate", json!({}));
+    assert_eq!(status, 200, "{}", j);
+    assert!(sp.read("actions/tag.yaml").ends_with("approvals:\n  - by: none\n"), "{}", sp.read("actions/tag.yaml"));
+}

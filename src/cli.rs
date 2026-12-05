@@ -237,6 +237,10 @@ enum Cmd {
         /// Move the space from one revision of a preview to the next.
         #[arg(long, value_name = "NAME")]
         preview: Option<String>,
+        /// Write an approver given as `none`, `n/a` or `no one` as `nobody`, so its check names no
+        /// approver. Without it each stays as written, with W160. --dry-run lists them either way.
+        #[arg(long)]
+        nobody_words: bool,
     },
     /// Make a space built on another (format 5): `lorefile new acme --from client-base --param
     /// business_model=d2c --param time_zone=America/New_York`. It is written beside the base (in
@@ -667,6 +671,8 @@ struct MigrateAsk<'a> {
     leave_waiting: bool,
     preview: Option<&'a str>,
     json: bool,
+    /// `--nobody-words` (#35).
+    nobody_words: bool,
 }
 
 /// A command written wrong: its sentence, and exit 2, as a flag clap doesn't know exits (spec E1).
@@ -676,7 +682,7 @@ fn written_wrong(sentence: impl std::fmt::Display) -> ! {
 }
 
 fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) -> Result<()> {
-    let MigrateAsk { to, dry_run, all, leave_waiting, preview, json } = ask;
+    let MigrateAsk { to, dry_run, all, leave_waiting, preview, json, nobody_words } = ask;
     if let Some(p) = preview {
         written_wrong(format!("this Lorefile has no preview `{}` to move between revisions (no preview ships in {})", p, env!("CARGO_PKG_VERSION")));
     }
@@ -699,7 +705,7 @@ fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) 
             }
             continue;
         }
-        let plan = match migrate::plan(dir) {
+        let plan = match migrate::plan_with(dir, &migrate::Options { nobody_words }) {
             Ok(p) => p,
             Err(e) => {
                 refused = true;
@@ -711,7 +717,13 @@ fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) 
                 continue;
             }
         };
-        let result = if dry_run { Ok(migrate::dry_run_words(&plan, all)) } else { migrate::write(&plan, leave_waiting, "person via CLI", spaces_root) };
+        let mut result = if dry_run { Ok(migrate::dry_run_words(&plan, all)) } else { migrate::write(&plan, leave_waiting, "person via CLI", spaces_root) };
+        // a space already moved: the flag has nothing to do (#35)
+        if nobody_words && plan.from >= schema::FORMAT {
+            if let Ok(w) = result.as_mut() {
+                *w = format!("{} --nobody-words only applies during the move: change `by:` to `nobody` in the file.\n", w.trim_end());
+            }
+        }
         refused |= result.is_err() || (dry_run && !plan.new_errors.is_empty());
         if json {
             let files: Vec<Json> = plan.files.iter().map(|(f, _, m)| json!({ "file": f, "rewritten": m.rewritten, "changes": m.changes.iter().map(|c| c.words()).collect::<Vec<_>>() })).collect();
@@ -720,6 +732,7 @@ fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) 
                 "files": files, "wants_you": plan.wants_you(), "may_change": plan.may_change, "waiting": plan.waiting.len(), "drafts": plan.drafts, "uncommitted": plan.uncommitted,
                 "errors_after": plan.errors_after, "warnings_after": plan.warnings_after, "new_errors": plan.new_errors,
                 "regraded": plan.regraded, "unmatched": plan.unmatched,
+                "nobody_words": { "asked": nobody_words, "approvers": plan.no_one().iter().map(|c| json!({ "action": c.at, "file": c.file, "from": c.from.trim(), "written": c.to.trim() })).collect::<Vec<_>>() },
                 "done": result.as_ref().ok(), "refused": result.as_ref().err(),
             }));
         } else {
@@ -834,7 +847,7 @@ pub fn main() -> Result<()> {
     }
 
     // `migrate`: each space by its own number, a base before the spaces built on it
-    if let Cmd::Migrate { to, dry_run, all, leave_waiting, preview } = &cli.cmd {
+    if let Cmd::Migrate { to, dry_run, all, leave_waiting, preview, nobody_words } = &cli.cmd {
         let dirs: Vec<(String, PathBuf)> = match (&cli.space, reg.single) {
             (None, false) => migrate_order(&reg),
             _ => {
@@ -848,7 +861,7 @@ pub fn main() -> Result<()> {
             }
         };
         let spaces_root = reg.root.clone();
-        return migrate_cmd(&dirs, &spaces_root, MigrateAsk { to: *to, dry_run: *dry_run, all: *all, leave_waiting: *leave_waiting, preview: preview.as_deref(), json: cli.json });
+        return migrate_cmd(&dirs, &spaces_root, MigrateAsk { to: *to, dry_run: *dry_run, all: *all, leave_waiting: *leave_waiting, preview: preview.as_deref(), json: cli.json, nobody_words: *nobody_words });
     }
 
     // `validate` on a folder of spaces checks each of them
