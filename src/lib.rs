@@ -64,11 +64,12 @@
 //! repository and its remote (`git rev-parse --show-toplevel`, `git remote get-url origin`); and
 //! for a space with a `private/` folder and a remote, which files in that folder git tracks or
 //! would add (`git -c core.fsmonitor=false -c core.untrackedCache=false -c log.showSignature=false
-//! ls-files --cached --others --exclude-standard -t -z -- private`, so the folder's git config
-//! starts no program). For the same space and input, built with the same features, [`Space::check`]
-//! gives the verdict `lorefile check` gives and [`Space::summary`] the text MCP `summary` gives.
-//! Without the `duckdb` feature, rows in parquet and duckdb files are not read, and a check that
-//! needs them answers `Unknown` where the program answers.
+//! -c protocol.allow=never ls-files --cached --others --exclude-standard -t -z -- private`, with no
+//! transport allowed, so the folder's git config starts no program and fetches nothing). For the
+//! same space and input, built with the same features, [`Space::check`] gives the verdict `lorefile
+//! check` gives and [`Space::summary`] the text MCP `summary` gives. Without the `duckdb` feature,
+//! rows in parquet and duckdb files are not read, and a check that needs them answers `Unknown`
+//! where the program answers.
 //!
 //! # Other AI apps, and the review page, in your app
 //!

@@ -2087,10 +2087,14 @@ fn git_cmd(repo: &Path) -> Command {
 /// such a folder would run it. The untracked cache is turned off with it: a question never needs
 /// it. `log.showSignature` makes `git log` and `git show` check a signed commit's signature with
 /// the program `gpg.program` names, and a sent folder's commits can carry a signature, so the
-/// page's History would run it. Writes (add, commit) keep the folder's own settings, as its hooks
-/// run on a commit. The other ways a folder's settings start a program are turned off where they
-/// apply: `PLAIN_DIFF` for a diff a person reads, `filters_off` for `git status`.
-pub(crate) const QUIET: [&str; 6] = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "log.showSignature=false"];
+/// page's History would run it. `protocol.allow=never`: a folder that says it is a partial clone
+/// makes git fetch a missing old tree by itself during a plain read, through the program its
+/// `remote.origin.uploadpack` names, an `ext::` address, `core.sshCommand` or a credential helper;
+/// a question never needs a transport (`quiet_cmd` also forbids them through the environment, which
+/// the folder's own `protocol.<name>.allow` can't undo). Writes (add, commit) keep the folder's own
+/// settings, as its hooks run on a commit. The other ways a folder's settings start a program are
+/// turned off where they apply: `PLAIN_DIFF` for a diff a person reads, `filters_off` for `git status`.
+pub(crate) const QUIET: [&str; 8] = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "log.showSignature=false", "-c", "protocol.allow=never"];
 
 /// What every diff Lorefile shows a person adds to `git diff` and `git show`, so the folder's
 /// settings start no program. `--no-ext-diff`: `diff.external`, or a driver's `command`, would run
@@ -2102,10 +2106,12 @@ pub(crate) const QUIET: [&str; 6] = ["-c", "core.fsmonitor=false", "-c", "core.u
 pub(crate) const PLAIN_DIFF: [&str; 4] = ["--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short"];
 
 /// `git_cmd` for a read-only question or a plumbing step: `QUIET` first, so the folder's git
-/// config starts no program.
+/// config starts no program. No transport either: `GIT_ALLOW_PROTOCOL` set to no protocol wins
+/// over any `protocol.<name>.allow` the folder's config says (git reads it before the config), and
+/// `GIT_NO_LAZY_FETCH` stops a partial clone's fetch on a git that knows it (2.45 and later).
 fn quiet_cmd(repo: &Path) -> Command {
     let mut c = git_cmd(repo);
-    c.args(QUIET);
+    c.args(QUIET).env("GIT_ALLOW_PROTOCOL", "none").env("GIT_NO_LAZY_FETCH", "1");
     c
 }
 
@@ -4882,6 +4888,62 @@ mod tests {
         assert!(!ran(&mark).is_empty(), "plain git status runs the submodule's filter");
         for d in [&dir, &made, &bin] {
             let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// A sent folder can say it is a partial clone (`extensions.partialClone`, a promisor remote)
+    /// with old trees missing; plain `git log` and `git show` then fetch them by themselves, through
+    /// the program `remote.origin.uploadpack` names, or an `ext::` address the folder allows. The
+    /// History, the Share card and `lorefile mcp`'s History line fetch nothing and start nothing
+    /// (the re-check of 0.4.2, R4), even when the folder allows `file` and `ext` itself.
+    #[cfg(unix)]
+    #[test]
+    fn the_history_and_share_card_fetch_nothing_for_a_sent_partial_clone() {
+        if !git_available() {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        for shape in ["uploadpack", "ext"] {
+            let (dir, bin) = sent(&format!("partial-{}", shape));
+            // a marker that answers nothing and stops, so a fetch through it ends at once
+            let (mark, prog) = (bin.join("MARK"), bin.join("fetch.sh"));
+            std::fs::write(&prog, format!("#!/bin/sh\necho \"ran $*\" >> '{}'\nexit 1\n", mark.display())).unwrap();
+            std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let prog = prog.to_string_lossy().to_string();
+            let one = commit_line(&dir, "types/customer.yaml", "# one\n", "One");
+            let two = commit_line(&dir, "types/customer.yaml", "# two\n", "Two");
+            commit_line(&dir, "types/customer.yaml", "# three\n", "Three");
+            // what a partial clone hasn't fetched yet: the older commits' trees and the file's old texts
+            let ids: Vec<String> = [&one, &two].iter().flat_map(|c| [format!("{}^{{tree}}", c), format!("{}:./types", c), format!("{}:./types/customer.yaml", c)]).map(|o| sh(&dir, &["rev-parse", &o])).collect();
+            for id in ids {
+                let _ = std::fs::remove_file(dir.join(".git/objects").join(&id[..2]).join(&id[2..]));
+            }
+            let origin = bin.join("origin.git");
+            sh(&bin, &["init", "-q", "--bare", &origin.to_string_lossy()]);
+            sh(&dir, &["config", "core.repositoryformatversion", "1"]);
+            sh(&dir, &["config", "extensions.partialClone", "origin"]);
+            if shape == "uploadpack" {
+                sh(&dir, &["remote", "add", "origin", &origin.to_string_lossy()]);
+                sh(&dir, &["config", "remote.origin.uploadpack", &format!("{} uploadpack", prog)]);
+                sh(&dir, &["config", "protocol.file.allow", "always"]);
+            } else {
+                sh(&dir, &["remote", "add", "origin", &format!("ext::{} ext-remote %S", prog)]);
+                sh(&dir, &["config", "protocol.ext.allow", "always"]);
+            }
+            sh(&dir, &["config", "remote.origin.promisor", "true"]);
+            // plain git fetches, and so runs the program
+            let _ = Command::new("git").arg("-C").arg(&dir).args(["show", "--format=", &one]).output().unwrap();
+            assert!(!ran(&mark).is_empty(), "{}: plain git show fetches through the folder's program", shape);
+
+            let _ = git_log(&dir, 20, None);
+            let _ = git_log(&dir, 20, Some("types/customer.yaml"));
+            let _ = git_show_page(&dir, &one, 0, None);
+            let _ = git_show_page(&dir, &two, 0, Some("types/customer.yaml"));
+            let _ = git_status(&dir);
+            let _ = history_line(&dir, &dir);
+            assert_eq!(ran(&mark), "", "{}: the History, the Share card or the History line fetched through the folder's program", shape);
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(&bin);
         }
     }
 }
