@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use regex::Regex;
 
 const PROTOCOL: &str = "2025-06-18";
@@ -37,7 +37,7 @@ const LARGE_SPACE: &str = "In a large space `summary` is a map: follow its point
 /// What every agent reads (specs/2026-11-28-history-branches-identity.md, decision 4).
 const READS_MAIN: &str = "You always read `main`, the state people have reviewed: a person's unpublished draft and proposals still waiting (yours too) are not in it until a person publishes or accepts them.";
 /// What agents are told at connect time about format 5's two arguments (format 5 spec, step 14).
-const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`: an action may limit who may ask for it (`may_be_called_by`), and the answer says who approves (`requires_approval_from`, with the entry that applied in `approval`). Some definitions are private to a space: every answer leaves them out unless you pass `include_private: true`, which stdio and the agent token may, and an OAuth connection only once a person allows it; a check's verdict is the same either way.";
+const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`, unless this connection was given one: an action may limit who may ask for it (`may_be_called_by`), and the answer says who approves (`requires_approval_from`, with the entry that applied in `approval`). Some definitions are private to a space: every answer leaves them out unless you pass `include_private: true`, which stdio, the agent token and a named token made with --private may, and an OAuth connection only once a person allows it; a check's verdict is the same either way.";
 const KINDS_RULE: &str = "Entities can be kinds of others (`extends`). Don't create a parent entity until three entities share the same fields; two similar entities are usually one entity, or two that stay separate. Use `extends` when the user asks for it or `match_file` suggests it.";
 /// What agents are told about saving what a run taught (0.3.6, #11).
 const RUN_RECIPE: &str = "After a run of your own (a task you carried out with tools), offer to save what it taught that the ontology lacks, with `learn_run`: each claim beside the step that showed it, queued for a person to accept.";
@@ -168,6 +168,157 @@ const READ_TOOLS: [&str; 15] = ["spaces", "search", "list", "describe", "neighbo
 /// experimental, the same way a tool nobody put in `READ_TOOLS` is a write.
 pub const STABLE_TOOLS: [&str; 11] = ["spaces", "summary", "search", "list", "describe", "constraints_for", "validate", "where_is", "match_file", "learn_file", "propose_patch"];
 
+/// The tools `--tools core` offers, in this order (#40): what is in the space, where something
+/// lives, which rules apply (what `summary` points at), may I do this, and save what I learned.
+pub const CORE_TOOLS: [&str; 5] = ["summary", "where_is", "constraints_for", "validate", "propose_patch"];
+
+/// The `propose_patch` ops `--tools core` describes. Every op still works when sent.
+pub const CORE_OPS: [&str; 4] = ["add_term", "set_type_description", "set_property_description", "add_site_note"];
+
+/// Which tools a caller is offered (`--tools`, #40, experimental): every one (the default), the
+/// stable ones, the five `core` ones with short descriptions, or the ones named. A set changes what
+/// a caller is offered and may call, never what a tool does or answers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ToolSet {
+    #[default]
+    All,
+    Stable,
+    Core,
+    Only(Vec<String>),
+}
+
+/// Every tool a set may name: `spaces`, then the tools in the order `tools/list` gives them.
+fn every_tool_name() -> Vec<String> {
+    std::iter::once("spaces".to_string()).chain(tool_list().as_array().into_iter().flatten().filter_map(|t| t["name"].as_str().map(String::from))).collect()
+}
+
+impl ToolSet {
+    /// `all`, `stable`, `core`, or tool names with commas between them.
+    pub fn parse(text: &str) -> Result<ToolSet, String> {
+        let t = text.trim();
+        let words = ["all", "stable", "core"];
+        if t.is_empty() {
+            return Err("--tools needs a set: all, stable, core, or tool names with commas between them (summary,validate)".into());
+        }
+        match t {
+            "all" => return Ok(ToolSet::All),
+            "stable" => return Ok(ToolSet::Stable),
+            "core" => return Ok(ToolSet::Core),
+            _ => {}
+        }
+        let known = every_tool_name();
+        let mut names: Vec<String> = Vec::new();
+        for n in t.split(',').map(str::trim) {
+            if words.contains(&n) {
+                return Err(format!("--tools: `{}` is a whole set. Give it alone, or give tool names only.", n));
+            }
+            if !known.iter().any(|k| k == n) {
+                return Err(format!("--tools: no tool is called `{}`. The tools are: {}. The sets are: all, stable, core.", n, known.join(", ")));
+            }
+            if !names.iter().any(|x| x == n) {
+                names.push(n.to_string());
+            }
+        }
+        Ok(ToolSet::Only(names))
+    }
+
+    /// Whether this set offers a tool.
+    pub fn has(&self, tool: &str) -> bool {
+        match self {
+            ToolSet::All => true,
+            ToolSet::Stable => STABLE_TOOLS.contains(&tool),
+            ToolSet::Core => CORE_TOOLS.contains(&tool),
+            ToolSet::Only(names) => names.iter().any(|n| n == tool),
+        }
+    }
+
+    /// `all`, `stable`, `core`, or the names joined with `, `.
+    pub fn words(&self) -> String {
+        match self {
+            ToolSet::Only(names) => names.join(", "),
+            _ => self.flag(),
+        }
+    }
+
+    /// As `--tools` takes it, and `tokens.json` keeps it: `core`, or `summary,validate`.
+    pub fn flag(&self) -> String {
+        match self {
+            ToolSet::All => "all".into(),
+            ToolSet::Stable => "stable".into(),
+            ToolSet::Core => "core".into(),
+            ToolSet::Only(names) => names.join(","),
+        }
+    }
+}
+
+/// The five `core` tools with short descriptions (#40), for a small local model: each keeps its
+/// annotations and level, and takes every argument the full tool takes; the schema only lists fewer.
+pub fn core_tool_definitions() -> Json {
+    let full = tool_list();
+    let required = |name: &str| full.as_array().into_iter().flatten().find(|t| t["name"] == name).and_then(|t| t["inputSchema"].get("required").cloned());
+    let mut tools = vec![
+        json!({
+            "name": "summary",
+            "description": "Overview of this business's definitions: entities, rules, actions, metrics, data sources and words. Call it first. With little room, pass task and max_words.",
+            "inputSchema": { "type": "object", "properties": {
+                "task": { "type": "string", "description": "What you are about to do, in a few words" },
+                "max_words": { "type": "integer", "description": "Under 100 the answer is compact; the least is 40" },
+                "area": { "type": "string", "description": "One area in full" }
+            } }
+        }),
+        json!({
+            "name": "where_is",
+            "description": "Where an entity's rows live and how to read them: the source, its kind, the table and the key. Lorefile does not fetch the rows; use your own tools.",
+            "inputSchema": { "type": "object", "properties": {
+                "type": { "type": "string", "description": "An entity's name, e.g. Order" },
+                "url": { "type": "string", "description": "Or the address of a page you are on" }
+            } }
+        }),
+        json!({
+            "name": "constraints_for",
+            "description": "The rules on an action or an entity, by name, most serious first (block, warn, info): what summary points at. validate then checks them against real rows.",
+            "inputSchema": { "type": "object", "properties": {
+                "name": { "type": "string", "description": "An action's or entity's name, e.g. refund_order" }
+            } }
+        }),
+        json!({
+            "name": "validate",
+            "description": "Check whether an action may be taken with these inputs. Answers pass, warn, fail or unknown with reasons, and who must approve first (requires_approval_from). Always call it before you say an action is possible.",
+            "inputSchema": { "type": "object", "properties": {
+                "action": { "type": "string" },
+                "inputs": { "type": "object", "additionalProperties": true, "description": "Input name to a row's key, or the row itself as an object" },
+                "caller": { "type": "string", "description": "Your agent's name, when an action limits who may ask" }
+            } }
+        }),
+        json!({
+            "name": "propose_patch",
+            "description": "Save one thing you learned, for a person to review. Ops: add_term {term, means (an entity), description}: a word people use. set_type_description {type, text}: what an entity is. set_property_description {type, property, text}: what a field is. add_site_note {connection, note}: one quirk of a website source. Always add reason.",
+            "inputSchema": { "type": "object", "properties": {
+                "op": { "type": "string", "enum": CORE_OPS },
+                "reason": { "type": "string", "description": "One sentence on why" }
+            }, "additionalProperties": true }
+        }),
+    ];
+    for t in tools.iter_mut() {
+        // a call's required arguments are the full tool's: a short schema never asks for more or less
+        if let Some(r) = required(t["name"].as_str().unwrap_or("")) {
+            t["inputSchema"]["required"] = r;
+        }
+        with_level(t);
+    }
+    Json::Array(tools)
+}
+
+/// The text a `core` caller gets at `initialize` (#40): the scope sentence, then five tools in a few
+/// sentences. A caller that may not propose is not told to save.
+fn core_instructions(scope: &str, can_propose: bool) -> String {
+    format!(
+        "{} Call `summary` first: it says what this business's words, rules and actions are. Before you say an action is possible, call `validate` with the action and its inputs: it answers pass, warn, fail or unknown, and who must approve first. `constraints_for` lists the rules on an action or an entity by name. `where_is` says where an entity's rows live; read them with your own tools. {}If a definition is marked proposed or UNVERIFIED, say so before you rely on it.",
+        scope,
+        if can_propose { "When the user settles what something means, save it with `propose_patch`. " } else { "" }
+    )
+}
+
 /// A tool's level: `stable` or `experimental`.
 pub fn level(tool: &str) -> &'static str {
     if STABLE_TOOLS.contains(&tool) {
@@ -287,7 +438,7 @@ fn tool_list() -> Json {
                 "inputs": { "type": "object", "description": "input name → key value (e.g. \"V-10422\") or an inline record (e.g. {\"tier\": 3}) when the data is not readable here; a value input (string, integer, number, boolean, date, datetime, enum) takes the value itself (e.g. \"won\"), and an optional one may be left out", "additionalProperties": true },
                 "kinds": { "type": "object", "description": "input name → the kind of entity this input is, when it is a kind of the type the action takes (e.g. {\"sale\": \"PromoSale\"}); its guardrails apply too. For an input that takes one of several entities (`EmailThread | SlackThread`), the one it is, when the key or the row's fields can't tell", "additionalProperties": { "type": "string" } },
                 "metrics": { "type": "object", "description": "metric name → its value, read by you with the metric's recipe, for a rule that says metric(\"name\") (e.g. {\"managed_starts\": 7}); Lorefile never computes a metric", "additionalProperties": true },
-                "caller": { "type": "string", "description": "Who is asking: your agent's name, as an action's `may_be_called_by` lists it (e.g. \"support-agent\"). Taken as said; over an OAuth connection the connection's own name is the caller instead, and a different `caller` is ignored with a note" }
+                "caller": { "type": "string", "description": "Who is asking: your agent's name, as an action's may_be_called_by lists it (e.g. \"support-agent\"). Taken as said, unless a person bound a name to this connection (an OAuth connection's \"Acts as\", lorefile mcp --as): then that name is the caller and a different caller is ignored with a note. A connection a person gave no name can't ask for a limited action." }
             }, "required": ["action", "inputs"] }
         },
         {
@@ -314,7 +465,7 @@ fn tool_list() -> Json {
             "inputSchema": { "type": "object", "properties": {
                 "area": { "type": "string", "description": "One area (or a top area and its sub-areas) in full, instead of the whole space" },
                 "task": { "type": "string", "description": "What you are about to do, in a few words ('refund an order'): only what bears on it, matched word by word against names, also-called words, tags and descriptions, one hop out (an action's checks and approver, an entity's actions and rules), in at most 600 words unless `max_words` says. An action is never shown without its blocking guardrails, or their count and the call that lists them. A task that matches nothing says so and gives the short summary" },
-                "max_words": { "type": "integer", "minimum": 100, "description": "At most this many words (100 or more), header and footer included; what does not fit is counted under `Left out:` with the calls for more. Alone, a short summary of the whole space cut by importance: the counts, each action with its approver and how many blocking guardrails it has, the blocking guardrails, and the areas" }
+                "max_words": { "type": "integer", "description": "At most this many words, header and footer included; what does not fit is counted under `Left out:` with the calls for more. Under 100 the answer is compact: `Left out:` is one total, with the actions counted apart, and `More:` is one call. Under 40 is answered as 40, and the header says so. Alone, a short summary of the whole space cut by importance: the counts, each action with its approver and how many blocking guardrails it has, the blocking guardrails, and the areas" }
             } }
         },
         {
@@ -403,9 +554,12 @@ pub struct Server<'a> {
     pub via: String,
     /// An OAuth connection: answers leave out where things are on this machine.
     pub guest: bool,
-    /// An OAuth connection's own name (the client name a person approved): the caller a check
-    /// names, whatever `caller` says (format 5, amendment M1).
+    /// A name a person bound to this connection (an OAuth connection's "Acts as", `lorefile mcp
+    /// --as`): the caller a check names, whatever `caller` says (format 5, amendment M1; #42).
     pub connection: Option<String>,
+    /// Set for a connection a person approved without a caller name (#42): its `caller` is never
+    /// taken, and a check of a limited action fails with these words.
+    pub unnamed: Option<String>,
     /// The page's Agents screen for this space, when the server knows its address (HTTP only).
     pub link: Option<String>,
     /// The space the caller named, so every "Next:" call names it too.
@@ -426,6 +580,11 @@ pub struct Server<'a> {
     tagging: Cell<bool>,
     /// An answer kept whole, never cut to `CEILING` (the Rust library's answers; `with_whole`).
     whole: bool,
+    /// Answering inside an app (`lorefile::McpSession`, #38): its notes name the app, not Settings.
+    embedded: bool,
+    /// Said after an unknown-name answer: `MAYBE_PRIVATE` on the public view a caller who may not
+    /// see private definitions is answered from, else nothing (#36).
+    hint: &'static str,
 }
 
 /// What a space keeps private, for answering a caller who may not see it (format 5 spec, B5):
@@ -440,8 +599,13 @@ pub struct Private<'a> {
 /// The note on an answer to a caller who asked with `include_private` and may not (M2).
 /// Said with every change from a caller whose changes wait for a person because it may not read
 /// the space's private definitions (review of #27, R1).
-pub const PRIVATE_HELD: &str = "This connection may not read private definitions, so on this space, which keeps some, every change it sends waits for a person to accept in the web page. A person can allow it to read them in Settings › Connections (\"May read private definitions\").";
-pub const PRIVATE_REFUSED: &str = "include_private is not allowed on this connection: this is the answer without private definitions. A person can allow it in Settings › Connections (\"May read private definitions\").";
+pub const PRIVATE_HELD: &str = "This connection may not read private definitions, so on this space, which keeps some, every change it sends waits for a person to accept in the web page. A person can allow it: for an OAuth connection in Settings › Connections (\"May read private definitions\"), for a named token by making it with --private.";
+/// What an MCP session inside an app says instead (`lorefile::McpSession`, #38): there is no
+/// Settings page there, only the app.
+pub const EMBEDDED_PRIVATE_REFUSED: &str = "include_private is not allowed here: the app that runs this server did not allow it. This is the answer without private definitions.";
+pub const EMBEDDED_PRIVATE_HELD: &str = "This server may not read private definitions, so on this space, which keeps some, every change it sends waits for a person to accept.";
+pub const EMBEDDED_READ_ONLY: &str = "this server only reads: the app that runs it turned suggestions off";
+pub const PRIVATE_REFUSED: &str = "include_private is not allowed on this connection: this is the answer without private definitions. A person can allow it: for an OAuth connection in Settings › Connections (\"May read private definitions\"), for a named token by making it with --private.";
 
 /// The `include_private` argument, as each tool that takes it describes it.
 /// The sentence for a file a proposal sends that nests brackets past `plainyaml::MAX_NESTING`
@@ -460,7 +624,7 @@ fn too_deep_in(name: &str, args: &Json) -> Option<String> {
 }
 
 fn include_private_arg() -> Json {
-    json!({ "type": "boolean", "default": false, "description": "Also show definitions the space keeps private (format 5). Allowed on stdio, the CLI and the agent token; an OAuth connection only once a person allows it in Settings › Connections. Without it, private definitions are left out and a check holds back a private rule's name and words, never its result" })
+    json!({ "type": "boolean", "default": false, "description": "Also show definitions the space keeps private (format 5). Allowed on stdio, the CLI, the agent token and a named token made with --private; an OAuth connection only once a person allows it in Settings › Connections. Without it, private definitions are left out and a check holds back a private rule's name and words, never its result" })
 }
 
 /// The tools that take `include_private` (format 5 spec, B5). `query` and `tables` don't: the SQL
@@ -470,7 +634,7 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false, embedded: false, hint: "" }
     }
 
     /// Answer a caller who does not ask with `include_private` from the space as such a caller
@@ -497,7 +661,14 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole, embedded: self.embedded, hint: "" }
+    }
+
+    /// Answer inside an app (`lorefile::McpSession`, #38): the notes about private definitions
+    /// name the app that runs it, which has no Settings page.
+    pub fn with_embedded(mut self, embedded: bool) -> Self {
+        self.embedded = embedded;
+        self
     }
 
     /// Keep every answer whole: the Rust library's answers are never cut to MCP's size ceiling
@@ -540,6 +711,12 @@ impl<'a> Server<'a> {
 
     pub fn with_connection(mut self, connection: Option<String>) -> Self {
         self.connection = connection;
+        self
+    }
+
+    /// A connection a person approved without a caller name: the words its checks end with (#42).
+    pub fn with_unnamed(mut self, unnamed: Option<String>) -> Self {
+        self.unnamed = unnamed;
         self
     }
 
@@ -868,6 +1045,35 @@ impl<'a> Server<'a> {
         nearest(wanted, names.map(|s| s.as_str()), n)
     }
 
+    /// What a check says for an action this view hasn't: the nearest names in a space of many
+    /// actions, else every action's name, then the hint (#36). On the public view, a private action
+    /// is neither listed nor counted.
+    fn unknown_action(&self, action: &str) -> String {
+        let ont = self.ont;
+        let said = if ont.actions.len() > 8 {
+            let near = nearest(action, ont.actions.keys().map(|k| k.as_str()), 8);
+            format!("unknown action `{}`. Nearest of the {} actions: {}. list(kind=\"action\", q=\"…\") finds others.", action, ont.actions.len(), near.join(", "))
+        } else {
+            rules::unknown_action(ont, action)
+        };
+        crate::private::with_hint(&said, self.hint)
+    }
+
+    /// An unknown-name answer with the hint after it, as an error (#36).
+    fn unknown(&self, said: String) -> Json {
+        Self::text(crate::private::with_hint(&said, self.hint), true)
+    }
+
+    /// The data layer's "unknown type X" with the hint after it; any other error as it is.
+    fn data_error(&self, e: anyhow::Error) -> Json {
+        let said = e.to_string();
+        if said.starts_with("unknown type ") {
+            self.unknown(said)
+        } else {
+            Self::text(said, true)
+        }
+    }
+
     /// ". Nearest: A, B, C" for a name that is no entity, or nothing when the space has none.
     fn nearest_entities(&self, wanted: &str) -> String {
         let near = nearest(wanted, self.ont.types.keys().map(|s| s.as_str()), 8);
@@ -1130,7 +1336,7 @@ impl<'a> Server<'a> {
         };
         let link = Self::arg_str(args, &["link"]).filter(|l| !l.trim().is_empty());
         let Some(rings) = ont.rings(name, depth) else {
-            return Err(format!("Unknown type '{}'{}", name, self.nearest_entities(name)));
+            return Err(crate::private::with_hint(&format!("Unknown type '{}'{}", name, self.nearest_entities(name)), self.hint));
         };
         let root = rings[0][0].clone();
         let chain = ont.self_and_ancestors(&root);
@@ -1313,13 +1519,13 @@ impl<'a> Server<'a> {
         };
         if asked && !self.may_private {
             if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
-                c.push(json!({ "type": "text", "text": PRIVATE_REFUSED }));
+                c.push(json!({ "type": "text", "text": if self.embedded { EMBEDDED_PRIVATE_REFUSED } else { PRIVATE_REFUSED } }));
             }
         }
         let queued = || out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).is_some_and(|j| j["queued"].as_str().is_some_and(|q| !q.is_empty()));
         if self.private_held && matches!(name, "propose_patch" | "propose_change" | "propose_bundle" | "learn_file" | "learn_run") && queued() {
             if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
-                c.push(json!({ "type": "text", "text": PRIVATE_HELD }));
+                c.push(json!({ "type": "text", "text": if self.embedded { EMBEDDED_PRIVATE_HELD } else { PRIVATE_HELD } }));
             }
         }
         if self.whole {
@@ -1369,23 +1575,34 @@ impl<'a> Server<'a> {
     /// A tool's result with every private name in its text read as `(private)`, but what is data
     /// or the caller's own words (S5, N1): the rows `instances` answers (read from the space as
     /// the caller reads it, with no private column), a row's values anywhere (`DATA_KEYS`), and
-    /// the task a task summary says back, as the CLI says it.
+    /// what the caller sent where the answer repeats it (#36, `said_slots`): rewriting a word the
+    /// caller chose would tell them it is a private name, and keeping it anywhere else would too.
     fn scrubbed(name: &str, args: &Json, mut out: Json, scrub: &crate::private::Scrub) -> Json {
         if scrub.is_empty() || (name == "instances" && out["isError"].as_bool() != Some(true)) {
             return out;
         }
-        let keep = match (name, args.get("task").and_then(|t| t.as_str())) {
-            ("summary", Some(task)) => Self::task_words(task, out["content"][0]["text"].as_str().unwrap_or("")),
+        let keep = match name {
             // a file the caller describes is matched against what is shown only: its name and its
             // columns are the caller's own words, said back as sent
-            ("match_file" | "learn_file", _) => {
+            "match_file" | "learn_file" => {
                 let mut k: Vec<String> = args.get("columns").and_then(|c| c.as_array()).into_iter().flatten().filter_map(|c| c["name"].as_str().or(c.as_str()).map(str::to_string)).collect();
                 k.extend(["file_name", "entity"].iter().filter_map(|f| args.get(*f).and_then(|v| v.as_str()).map(str::to_string)));
+                // the name a new entity's draft takes from the file's name is the caller's word too
+                // (`patron.csv` drafts `Patron`)
+                if let Some(d) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).and_then(|j| j["draft"]["entity"].as_str().map(str::to_string)) {
+                    k.push(d);
+                }
                 k
             }
-            // the caller's own name, said back in a check's sentence ("whale is not in may_be_called_by")
-            ("validate" | "check", _) => args.get("caller").and_then(|c| c.as_str()).map(|c| vec![c.trim().to_string()]).unwrap_or_default(),
-            _ => Vec::new(),
+            // a change names what it writes: a private name in it is refused by name (M9)
+            "propose_patch" | "propose_change" | "propose_bundle" | "learn_run" => Vec::new(),
+            _ => {
+                let mut k = Self::said_slots(name, args);
+                if let ("summary", Some(task)) = (name, args.get("task").and_then(|t| t.as_str())) {
+                    k.extend(Self::task_words(task, out["content"][0]["text"].as_str().unwrap_or("")));
+                }
+                k
+            }
         };
         // a statement that reads the ontology's own tables gets definitions back as rows: those are
         // names in their places, not data
@@ -1404,18 +1621,81 @@ impl<'a> Server<'a> {
         out
     }
 
+    /// Where a tool says the caller's words back (#36): each argument it repeats, as it writes it
+    /// (quoted, or after its filter's name: `owner X`, `words X`, `unknown type X`), a check's
+    /// inputs, kinds and caller (`check_slots`), and a statement with the names in it the database
+    /// says back. The last guard keeps a word there only: a word sent in a spare argument, or a
+    /// private name an answer writes itself, reads `(private)` whatever the caller sent (sec B2).
+    fn said_slots(name: &str, args: &Json) -> Vec<String> {
+        use crate::private::quoted;
+        let text = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::to_string).filter(|v| !v.trim().is_empty());
+        let pairs = |k: &str| -> Vec<(String, String)> { args.get(k).and_then(|m| m.as_object()).into_iter().flatten().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect() };
+        let mut out: Vec<String> = Vec::new();
+        // a filter is said back after its name, as sent or in small letters (`owner school run`)
+        let after = |label: &str, v: &str, out: &mut Vec<String>| {
+            out.extend(quoted(v));
+            out.push(format!("{} {}", label, v.trim()));
+            out.push(format!("{} {}", label, v.trim().to_lowercase()));
+        };
+        match name {
+            "validate" | "check" => return crate::private::check_slots(&text("action").unwrap_or_default(), &pairs("inputs"), &pairs("kinds"), text("caller").as_deref()),
+            "search" => {
+                for (k, label) in [("query", ""), ("q", ""), ("kind", "kind"), ("area", "area"), ("owner", "owner"), ("grade", "grade"), ("severity", "severity")] {
+                    if let Some(v) = text(k) {
+                        if label.is_empty() { out.extend(quoted(&v)) } else { after(label, &v, &mut out) }
+                    }
+                }
+            }
+            "list" => {
+                if let Some(v) = text("kind") {
+                    out.extend(quoted(&v));
+                }
+                for (k, label) in [("coverage", "coverage"), ("area", "area"), ("kind_of", "kind of"), ("owner", "owner"), ("approver", "approver"), ("basis", "basis"), ("grain", "grain"), ("grade", "grade"), ("severity", "severity"), ("about", "about"), ("entity", "about"), ("q", "words"), ("status", "status"), ("by", "by"), ("source_kind", "source")] {
+                    if let Some(v) = text(k) {
+                        after(label, &v, &mut out);
+                    }
+                }
+            }
+            "where_is" | "instances" => {
+                for k in ["type", "name"] {
+                    if let Some(v) = text(k) {
+                        after("unknown type", &v, &mut out);
+                    }
+                }
+                out.extend(text("key").map(|v| quoted(&v)).unwrap_or_default());
+            }
+            "query" | "sql" => {
+                // the statement as sent, and each name in it as the database's errors say it back
+                if let Some(sql) = text("sql").or_else(|| text("query")) {
+                    out.push(sql.trim().to_string());
+                    let names = |dot: bool| sql.split(move |c: char| !(c.is_alphanumeric() || c == '_' || (dot && c == '.'))).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+                    for w in names(false).into_iter().chain(names(true)) {
+                        out.extend(quoted(&w));
+                        out.push(format!("with name {} does", w));
+                    }
+                }
+            }
+            _ => {
+                for k in ["name", "type", "from", "to", "area", "link", "action"] {
+                    out.extend(text(k).map(|v| quoted(&v)).unwrap_or_default());
+                }
+            }
+        }
+        out
+    }
+
     /// The caller's own words a task summary says back: the task (as written, and as its first
     /// line shows it, cut when long), and the task words it found nothing named for.
     fn task_words(task: &str, text: &str) -> Vec<String> {
-        let mut keep = vec![task.trim().to_string()];
+        let mut keep = crate::private::quoted(task);
         for line in text.lines() {
             if let Some((_, rest)) = line.split_once(" · for: \"") {
                 if let Some(end) = rest.rfind("\"   (") {
-                    keep.push(rest[..end].to_string());
+                    keep.extend(crate::private::quoted(&rest[..end]));
                 }
             }
-            if let Some(rest) = line.strip_prefix("Nothing here is named for: ") {
-                keep.push(rest.to_string());
+            if line.starts_with("Nothing here is named for: ") {
+                keep.push(line.to_string());
             }
         }
         keep
@@ -1427,19 +1707,30 @@ impl<'a> Server<'a> {
     /// A change that touches a private definition is refused before anything is compared or
     /// planned (B5, M9); any other is planned on the whole space.
     fn call_hidden(&self, p: &Private<'_>, name: &str, args: &Json) -> Json {
-        use crate::private::{names_private, not_shown};
+        use crate::private::not_shown;
         let refuse = |n: String| Self::text(not_shown(&n), true);
-        let asked_name = |keys: &[&str]| Self::arg_str(args, keys).and_then(|n| names_private(self.ont, p.set, &n));
+        // the public view, where a private name isn't: asked for one, it answers as for a name
+        // that isn't there, with the hint after it (#36)
+        let view = || {
+            let mut v = self.on(p.public);
+            v.hint = crate::private::MAYBE_PRIVATE;
+            v
+        };
         match name {
             "validate" | "check" => {
                 let action = Self::arg_str(args, &["action"]).unwrap_or_default();
-                if p.set.is_private(crate::private::Kind::Action, action.trim()) {
-                    return refuse(action.trim().to_string());
+                if p.public.ont.action(action.trim()).is_none() {
+                    return Self::text(view().unknown_action(&action), true);
+                }
+                // `kinds` read against the public view: a private entity is no entity here (#36)
+                let kinds: IndexMap<String, String> = args.get("kinds").and_then(|m| m.as_object()).into_iter().flatten().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.trim().to_string()))).collect();
+                if let Some(said) = rules::kinds_not_shown(&p.public.ont, &action, &kinds) {
+                    return view().unknown(said);
                 }
                 let mut out = self.call_tool_inner(name, args);
                 if out["isError"].as_bool() != Some(true) {
                     if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
-                        crate::private::hold_back_check(&mut j, self.ont, p.set, p.scrub);
+                        crate::private::hold_back_check(&mut j, self.ont, p.set, p.scrub, &Self::said_slots(name, args));
                         out["content"][0]["text"] = json!(Self::pretty(&j));
                     }
                 }
@@ -1488,45 +1779,28 @@ impl<'a> Server<'a> {
                 }
                 Self::diags_held_back(self.learn_file_hidden(p, args), p)
             }
-            "describe" => match asked_name(&["name", "type"]) {
-                Some(n) => refuse(n),
-                None => self.on(p.public).call_tool_inner(name, args),
-            },
-            "instances" => match asked_name(&["type", "name"]) {
-                Some(n) => refuse(n),
-                None => {
-                    let mut out = self.on(p.public).call_tool_inner(name, args);
-                    let entity = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
-                    if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
-                        let hidden = crate::private::hidden_keys(self.ont, p.set, &entity);
-                        if !hidden.is_empty() {
-                            let strip = |r: &mut Json| {
-                                if let Some(o) = r.as_object_mut() {
-                                    o.retain(|k, _| !hidden.iter().any(|h| h.eq_ignore_ascii_case(k)));
-                                }
-                            };
-                            match j.get_mut("rows").and_then(|r| r.as_array_mut()) {
-                                Some(rows) => rows.iter_mut().for_each(strip),
-                                None => strip(&mut j),
+            "describe" | "constraints_for" | "neighbors" | "path" => view().call_tool_inner(name, args),
+            "where_is" if args.get("url").is_none_or(|u| u.is_null()) => view().call_tool_inner(name, args),
+            "instances" => {
+                let mut out = view().call_tool_inner(name, args);
+                let entity = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
+                if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
+                    let hidden = crate::private::hidden_keys(self.ont, p.set, &entity);
+                    if !hidden.is_empty() {
+                        let strip = |r: &mut Json| {
+                            if let Some(o) = r.as_object_mut() {
+                                o.retain(|k, _| !hidden.iter().any(|h| h.eq_ignore_ascii_case(k)));
                             }
-                            out["content"][0]["text"] = json!(Self::pretty(&j));
+                        };
+                        match j.get_mut("rows").and_then(|r| r.as_array_mut()) {
+                            Some(rows) => rows.iter_mut().for_each(strip),
+                            None => strip(&mut j),
                         }
+                        out["content"][0]["text"] = json!(Self::pretty(&j));
                     }
-                    out
                 }
-            },
-            "constraints_for" | "neighbors" => match asked_name(&["name", "type", "action"]) {
-                Some(n) => refuse(n),
-                None => self.on(p.public).call_tool_inner(name, args),
-            },
-            "path" => match asked_name(&["from"]).or_else(|| asked_name(&["to"])) {
-                Some(n) => refuse(n),
-                None => self.on(p.public).call_tool_inner(name, args),
-            },
-            "where_is" if args.get("url").is_none_or(|u| u.is_null()) => match asked_name(&["type", "name"]) {
-                Some(n) => refuse(n),
-                None => self.on(p.public).call_tool_inner(name, args),
-            },
+                out
+            }
             "summary" => {
                 let mut view = self.on(p.public);
                 view.left_out = crate::private::left_out(Some(p.set));
@@ -1634,14 +1908,18 @@ impl<'a> Server<'a> {
                     // an area, by its name, when nothing else has it (screen-gaps batch 4: the area card's twin)
                     None if ont.resolve_area(&n).map(|a| a.eq_ignore_ascii_case(n.trim())).unwrap_or(false) => match crate::areas::card(ont, &n, &crate::proposals::activity(&ont.root, 2000)) {
                         Some(j) => Self::text(Self::pretty(&j), false),
-                        None => Self::text(format!("Nothing named '{}'.", n), true),
+                        None => self.unknown(format!("Nothing named '{}'.", n)),
                     },
                     None => {
                         let mut hints: Vec<String> = ont.search(&n, 5).into_iter().map(|h| h.name).collect();
                         if hints.is_empty() {
                             hints = self.nearest_names(&n, 5);
                         }
-                        Self::text(format!("Nothing named '{}'. Closest: {}", n, hints.join(", ")), true)
+                        if hints.is_empty() {
+                            self.unknown(format!("Nothing named '{}'.", n))
+                        } else {
+                            self.unknown(format!("Nothing named '{}'. Closest: {}", n, hints.join(", ")))
+                        }
                     }
                 }
             }
@@ -1668,7 +1946,7 @@ impl<'a> Server<'a> {
                         }
                         Self::text(text, false)
                     }
-                    None => Self::text(format!("Unknown type '{}'{}", n, self.nearest_entities(&n)), true),
+                    None => self.unknown(format!("Unknown type '{}'{}", n, self.nearest_entities(&n))),
                 }
             }
             "path" => {
@@ -1679,7 +1957,9 @@ impl<'a> Server<'a> {
                     None => {
                         let unknown: Vec<&String> = [&f, &t].into_iter().filter(|n| ont.type_(n).is_none()).collect();
                         let near = unknown.iter().map(|n| format!(" '{}' is not a type{}.", n, self.nearest_entities(n))).collect::<String>();
-                        Self::text(format!("No path between '{}' and '{}' (or one is not a type){}", f, t, near), true)
+                        let said = format!("No path between '{}' and '{}' (or one is not a type){}", f, t, near);
+                        // the hint only when an end is not there (#36)
+                        if unknown.is_empty() { Self::text(said, true) } else { self.unknown(said) }
                     }
                 }
             }
@@ -1687,7 +1967,7 @@ impl<'a> Server<'a> {
                 let n = Self::arg_str(args, &["name", "type", "action"]).unwrap_or_default();
                 if ont.kind_of(&n).is_none() {
                     let near = self.nearest_names(&n, 8);
-                    return Self::text(format!("Nothing named '{}'{}", n, if near.is_empty() { String::new() } else { format!(". Nearest: {}", near.join(", ")) }), true);
+                    return self.unknown(format!("Nothing named '{}'{}", n, if near.is_empty() { String::new() } else { format!(". Nearest: {}", near.join(", ")) }));
                 }
                 let cs = ont.constraints_for(&n);
                 let paged = Self::given(args, "offset") || Self::given(args, "limit");
@@ -1715,10 +1995,9 @@ impl<'a> Server<'a> {
             }
             "validate" | "check" => {
                 let action = Self::arg_str(args, &["action"]).unwrap_or_default();
-                // a wrong name in a space of many actions: the nearest names, not all of them
-                if ont.action(&action).is_none() && ont.actions.len() > 8 {
-                    let near = nearest(&action, ont.actions.keys().map(|k| k.as_str()), 8);
-                    return Self::text(format!("unknown action `{}`. Nearest of the {} actions: {}. list(kind=\"action\", q=\"…\") finds others.", action, ont.actions.len(), near.join(", ")), true);
+                // a wrong name: the nearest names in a space of many actions, else all of them (#36)
+                if ont.action(&action).is_none() {
+                    return Self::text(self.unknown_action(&action), true);
                 }
                 let inputs: IndexMap<String, Json> = match args.get("inputs") {
                     Some(Json::Object(o)) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
@@ -1733,8 +2012,9 @@ impl<'a> Server<'a> {
                     Some(Json::Object(o)) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
                     _ => IndexMap::new(),
                 };
-                // who is asking (format 5, M1): the argument, taken as said; an OAuth connection's own name wins
-                let who = crate::approvals::Asker { said: Self::arg_str(args, &["caller"]), connection: self.connection.clone() };
+                // who is asking (format 5, M1; #42): the argument, taken as said; a name a person bound to
+                // the connection wins, and a connection a person gave no name is never taken at its word
+                let who = crate::approvals::Asker { said: Self::arg_str(args, &["caller"]), connection: self.connection.clone(), unnamed: self.unnamed.clone() };
                 match rules::check_action_full(ont, &self.data, &action, &inputs, &kinds, &metrics, &who) {
                     Ok(rep) => Self::text(Self::pretty(&json!(rep)), false),
                     Err(e) => Self::text(e.to_string(), true),
@@ -1751,7 +2031,7 @@ impl<'a> Server<'a> {
                 let n = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
                 match self.data.where_is(&n) {
                     Ok(j) => Self::text(Self::pretty(&j), false),
-                    Err(e) => Self::text(e.to_string(), true),
+                    Err(e) => self.data_error(e),
                 }
             }
             "instances" => {
@@ -1770,7 +2050,7 @@ impl<'a> Server<'a> {
                             Self::text(Self::pretty(&json!(one[0])), false)
                         }
                         Ok(None) => Self::text(format!("No {} with key '{}'", n, key), true),
-                        Err(e) => Self::text(e.to_string(), true),
+                        Err(e) => self.data_error(e),
                     };
                 }
                 let rows = if ont.type_(&n).is_none() && !ont.relationship(&n).is_empty() { self.data.edges(&n) } else { self.data.instances(&n) };
@@ -1796,7 +2076,7 @@ impl<'a> Server<'a> {
                         }
                         Self::text(Self::pretty(&j), false)
                     }
-                    Err(e) => Self::text(e.to_string(), true),
+                    Err(e) => self.data_error(e),
                 }
             }
             "summary" => {
@@ -1813,7 +2093,7 @@ impl<'a> Server<'a> {
                     None => None,
                     Some(_) => match Self::arg_usize(args, "max_words") {
                         Some(n) => Some(n),
-                        None => return Self::text("max_words is a whole number of words, 100 or more", true),
+                        None => return Self::text("max_words is a whole number of words", true),
                     },
                 };
                 if let Some(answer) = crate::task::summary(ont, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words, left_out: &self.left_out }, CEILING) {
@@ -2385,9 +2665,19 @@ pub struct Hub<'r> {
     pub edit: EditConfig,
     /// `--space` (or `/s/<id>/mcp` over HTTP): serve one space only, and hide the `space` argument.
     pub only: Option<String>,
-    /// `false` for an OAuth connection without `lorefile:propose`: the propose tools are left
-    /// out of `tools/list` and refused in `tools/call`.
+    /// `false` for an OAuth connection without `lorefile:propose`, or a named token made with
+    /// `--level read`: the propose tools are left out of `tools/list` and refused in `tools/call`.
     pub can_propose: bool,
+    /// What a caller that may not propose is told when it calls a propose tool: OAuth's sentence,
+    /// or a named token's (#43). Stdio can always propose, so its is never said.
+    pub read_only: &'static str,
+    /// Which tools this caller is offered (`--tools`, #40); a tool left out is refused when called.
+    pub tools: ToolSet,
+    /// Who chose the set, for the refusal: "this server was started with" or "this token was made with".
+    pub tools_by: &'static str,
+    /// Answering inside an app (`lorefile::McpSession`, #38): no history folder, so no git branch for
+    /// a proposal and no History line, and the notes name the app.
+    pub embedded: bool,
     /// The author of what this caller proposes: `VIA`, or a named connection.
     pub via: String,
     /// An OAuth connection (a guest): `spaces` leaves out the folders, and errors name no other space.
@@ -2397,12 +2687,26 @@ pub struct Hub<'r> {
     /// The name the agent gave when it connected (`initialize`'s `clientInfo.name`): "Claude Code".
     /// A caller on the agent token is then `agent via MCP (Claude Code)` in proposals and history.
     pub client: Option<String>,
-    /// An OAuth connection's own name (`oauth::Grant.name`): the caller every check names (M1).
+    /// A name a person bound to this connection (`oauth::Grant.acts_as`, `lorefile mcp --as`): the
+    /// caller every check names (M1, #42). Never the name an app gave itself.
     pub connection: Option<String>,
+    /// Set for a connection a person approved without a caller name (#42): the words its checks
+    /// end with, and its `caller` argument is never taken.
+    pub unnamed: Option<String>,
     /// Whether this caller may pass `include_private` (format 5 spec, M2): stdio and the agent
     /// token may; an OAuth connection once a person switched it on in Settings › Connections.
     pub may_private: bool,
+    /// `Some` on a transport with one client (stdio, and `lorefile::McpSession`, which keeps it
+    /// across calls): set to `Some(true)` when a request finds the space's files changed outside
+    /// this session, and back to `Some(false)` once a tool answer has said so. `None` over HTTP,
+    /// where no answer says it.
+    pub changed: Option<bool>,
 }
+
+/// What the first tool answer after an outside change says over stdio, as a second `content`
+/// item (the answer itself is unchanged). It names no file: a file's name can be a private
+/// definition's.
+pub const CHANGED_OUTSIDE: &str = "Note: this space's files changed on disk since your last call (they were edited outside this session). This answer reads the files as they are now. What you read earlier, such as a summary or a description, may be out of date: call `summary` again if you rely on it.";
 
 /// An agent's own name from `initialize` (`clientInfo.name`), fit to stand in history: letters,
 /// digits, spaces and `. - _ +`, at most 40 characters. `None` for anything else.
@@ -2484,6 +2788,53 @@ impl Hub<'_> {
         Server::pretty(&j)
     }
 
+    /// The tools this caller is offered (`tools/list`): its set (#40), less the propose tools for a
+    /// caller that may only read. A set is narrowed, never widened, by what the caller may do.
+    fn tools_for(&self, r: &Registry) -> Json {
+        let mut tools = match &self.tools {
+            // exactly what 0.4.1 sends
+            ToolSet::All => tool_definitions_for(r, self.only.as_deref()),
+            ToolSet::Core => {
+                let mut t = core_tool_definitions();
+                if self.only.is_none() && r.spaces.len() > 1 {
+                    let ids: Vec<String> = r.spaces.keys().cloned().collect();
+                    for one in t.as_array_mut().into_iter().flatten() {
+                        one["inputSchema"]["properties"]["space"] = json!({ "type": "string", "description": format!("Which space: one of {}.", ids.join(", ")), "enum": ids });
+                    }
+                }
+                t
+            }
+            ToolSet::Stable => {
+                let mut t = tool_definitions_for(r, self.only.as_deref());
+                if let Some(a) = t.as_array_mut() {
+                    a.retain(|x| self.tools.has(x["name"].as_str().unwrap_or("")));
+                }
+                t
+            }
+            // in the order the list gives them
+            ToolSet::Only(names) => {
+                let all = tool_definitions_for(r, self.only.as_deref());
+                let all = all.as_array().cloned().unwrap_or_default();
+                Json::Array(names.iter().filter_map(|n| all.iter().find(|t| t["name"] == n.as_str()).cloned()).collect())
+            }
+        };
+        if !self.can_propose {
+            if let Some(a) = tools.as_array_mut() {
+                a.retain(|t| !PROPOSE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
+            }
+        }
+        tools
+    }
+
+    /// The names of the tools this caller is offered, as `tools/list` gives them.
+    fn offered(&self) -> Vec<String> {
+        let tools = {
+            let r = self.reg();
+            self.tools_for(&r)
+        };
+        tools.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str().map(String::from)).collect()
+    }
+
     fn instructions(&self) -> String {
         let r = self.reg();
         let mine = r.user_spaces();
@@ -2495,6 +2846,16 @@ impl Hub<'_> {
             (None, n) => format!("This Lorefile server holds {} ontology spaces: {}. Every tool takes `space`; ask the user which business or brand they mean when it is not obvious, or call `spaces`.", n, mine.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", ")),
         };
         drop(r);
+        // a small set (#40): `core` has its own short text; `stable` or a list says what it offers
+        match &self.tools {
+            ToolSet::All => self.full_instructions(scope),
+            ToolSet::Core => core_instructions(&scope, self.can_propose),
+            _ => format!("{} This server offers only these tools: {}.", self.full_instructions(scope), self.offered().join(", ")),
+        }
+    }
+
+    /// The text every agent gets at `initialize` with every tool on offer.
+    fn full_instructions(&self, scope: String) -> String {
         if !self.can_propose {
             return format!(
                 "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated) are shown side by side, never added, unless a metric says it `combines:` them, with the decision behind it. {} {}",
@@ -2539,24 +2900,33 @@ impl Hub<'_> {
         let (history, slot) = {
             let mut r = self.reg();
             let history = match r.info(id) {
-                Some(s) if !s.builtin => Some(r.root.clone()),
+                // inside an app no git runs that writes: a proposal opens no branch (#38)
+                Some(s) if !s.builtin && !self.embedded => Some(r.root.clone()),
                 _ => None,
             };
             (history, r.slot(id).map_err(|e| format!("{:#}", e))?)
         };
         let link = self.link_base.as_ref().map(|b| format!("{}/s/{}/", b.trim_end_matches('/'), id));
         #[allow(clippy::too_many_arguments)] // the server's settings, one call per kind of request
-        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, connection: Option<String>, link: Option<String>, asked: Option<String>, may_private: bool) -> Server<'l> {
-            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private)
+        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, who: (Option<String>, Option<String>), link: Option<String>, asked: Option<String>, may: (bool, bool)) -> Server<'l> {
+            let (connection, unnamed) = who;
+            let (may_private, embedded) = may;
+            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private).with_embedded(embedded)
         }
         if write {
+            let before = slot.kept();
             let mut w = slot.write().map_err(|e| format!("{:#}", e))?;
+            // read again because the files changed outside this session (before the tool runs, so this
+            // session's own save, published after it, is never counted)
+            if before.is_some_and(|b| !Arc::ptr_eq(&b, &w.shared())) && self.changed.is_some() {
+                self.changed = Some(true);
+            }
             // a space in a newer format is neither read nor written by this one (E019)
             if let Some(sentence) = w.ont.newer_refusal() {
                 return Err(sentence);
             }
             let (out, reload, saved) = {
-                let srv = build(&w, edit, history, &self.via, self.guest, self.connection.clone(), link, asked, self.may_private);
+                let srv = build(&w, edit, history, &self.via, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
                 let out = f(&srv);
                 (out, srv.reload_needed.get(), srv.saved.take())
             };
@@ -2567,14 +2937,19 @@ impl Hub<'_> {
             }
             return Ok(out);
         }
+        let had = slot.kept().is_some();
         let (l, reread) = slot.read().map_err(|e| format!("{:#}", e))?;
         if reread {
             self.reg().touched(id);
+            // a first read is no change; a reload is
+            if had && self.changed.is_some() {
+                self.changed = Some(true);
+            }
         }
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
-        let srv = build(&l, edit, history, &self.via, self.guest, self.connection.clone(), link, asked, self.may_private);
+        let srv = build(&l, edit, history, &self.via, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
         Ok(f(&srv))
     }
 
@@ -2610,31 +2985,27 @@ impl Hub<'_> {
             }
             "ping" => ok(json!({})),
             "tools/list" => {
-                let mut tools = {
+                let tools = {
                     let mut r = self.reg();
                     r.rescan();
-                    tool_definitions_for(&r, self.only.as_deref())
+                    self.tools_for(&r)
                 };
-                if !self.can_propose {
-                    if let Some(a) = tools.as_array_mut() {
-                        a.retain(|t| !PROPOSE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
-                    }
-                }
                 ok(json!({ "tools": tools }))
             }
             "tools/call" => {
                 let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
                 let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
+                // a tool left out of this caller's set (#40) is refused before anything of it runs
+                if !self.tools.has(name) {
+                    return ok(Server::text(format!("`{}` is not offered here: {} --tools {}. It offers: {}.", name, self.tools_by, self.tools.flag(), self.offered().join(", ")), true));
+                }
                 if name == "spaces" {
                     return ok(Server::text(self.spaces_text(), false));
                 }
-                // a read-only connection exists only with the program's OAuth sign-in (`cli`). Without
-                // `cli` this refusal is compiled out, so a `Hub` built there would take a propose tool
-                // from anyone: the library builds no `Hub` (it calls `Server::call_tool`), and one that
-                // ever does must refuse here itself
-                #[cfg(feature = "cli")]
+                // a caller that may only read (a read-only OAuth connection, a `--level read` named
+                // token) is refused every propose tool, in the words its own kind of credential uses
                 if !self.can_propose && PROPOSE_TOOLS.contains(&name) {
-                    return ok(Server::text(crate::oauth::read_only_refusal(), true));
+                    return ok(Server::text(self.read_only, true));
                 }
                 let want = args.get("space").and_then(|v| v.as_str()).map(|s| s.to_string());
                 if let Some(o) = args.as_object_mut() {
@@ -2654,8 +3025,20 @@ impl Hub<'_> {
                 if PROPOSE_TOOLS.contains(&name) && self.reg().info(&space).map(|s| s.builtin).unwrap_or(false) {
                     return ok(Server::text(format!("{} is a shipped example and stays read-only. Create a space of your own (or copy the example) and propose the change there.", space), true));
                 }
-                match self.with_space(&space, PROPOSE_TOOLS.contains(&name), want.clone(), |srv| srv.call_tool(name, &args)) {
-                    Ok(mut r) => {
+                let answer = self.with_space(&space, PROPOSE_TOOLS.contains(&name), want.clone(), |srv| srv.call_tool(name, &args));
+                // over stdio, the first tool answer after an outside change says so, beside the answer
+                let note = |hub: &mut Self, mut r: Json| {
+                    if hub.changed == Some(true) {
+                        if let Some(c) = r["content"].as_array_mut() {
+                            c.push(json!({ "type": "text", "text": CHANGED_OUTSIDE }));
+                        }
+                        hub.changed = Some(false);
+                    }
+                    r
+                };
+                match answer {
+                    Ok(r) => {
+                        let mut r = note(self, r);
                         // a miss in the implied space: say where we looked and where else to look
                         let reg = self.reg();
                         if want.is_none() && reg.spaces.len() > 1 && r["isError"].as_bool().unwrap_or(false) {
@@ -2667,7 +3050,7 @@ impl Hub<'_> {
                         }
                         ok(r)
                     }
-                    Err(e) => ok(Server::text(e, true)),
+                    Err(e) => ok(note(self, Server::text(e, true))),
                 }
             }
             "resources/list" => {
@@ -2738,26 +3121,38 @@ impl Hub<'_> {
     }
 }
 
-pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>) -> Result<()> {
+/// The MCP server over stdio. `acts_as` (`lorefile mcp --as`, #42) binds the caller every check
+/// from this launch carries: the agent's own `caller` is then ignored, with a note.
+/// `tools` (`lorefile mcp --tools`, #40) is the set of tools the agent is offered.
+pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as: Option<String>, tools: ToolSet) -> Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut out = stdout.lock();
+    let out = stdout.lock();
     let only = match only {
         Some(o) => Some(reg.resolve(Some(&o)).map_err(|e| anyhow::anyhow!(e))?),
         None => None,
     };
     let mine = reg.user_spaces().len();
     eprintln!(
-        "lorefile MCP server ready on stdio ({} space{} of yours, {} shipped{}{})",
+        "lorefile MCP server ready on stdio ({} space{} of yours, {} shipped{}{}{}{})",
         mine,
         if mine == 1 { "" } else { "s" },
         reg.spaces.len() - mine,
         only.as_ref().map(|o| format!(", serving only {}", o)).unwrap_or_default(),
-        if edit.allow { ", edit mode on" } else { "" }
+        if edit.allow { ", edit mode on" } else { "" },
+        acts_as.as_ref().map(|a| format!(", acting as {}", a)).unwrap_or_default(),
+        if tools == ToolSet::All { String::new() } else { format!(", tools: {}", tools.words()) }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, via: VIA.to_string(), guest: false, link_base: None, client: None, connection: None, may_private: true };
-    for line in stdin.lock().lines() {
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true, embedded: false, changed: Some(false) };
+    serve_lines(&mut hub, stdin.lock(), out)?;
+    Ok(())
+}
+
+/// One JSON-RPC message (or a batch) per line until the reader ends, each reply on its own line:
+/// `lorefile mcp` on stdin and stdout, and `lorefile::McpSession::run` on any reader and writer.
+pub(crate) fn serve_lines(hub: &mut Hub<'_>, reader: impl BufRead, mut out: impl Write) -> io::Result<()> {
+    for line in reader.lines() {
         let line = match line {
             Ok(l) => l,
             Err(_) => break,
@@ -2857,6 +3252,106 @@ fn longest_list(j: &Json, at: &mut Vec<String>) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::guest_blocked_sql;
+    use super::{core_tool_definitions, every_tool_name, tool_list, ToolSet, CORE_OPS, CORE_TOOLS, STABLE_TOOLS};
+    use serde_json::json;
+
+    #[test]
+    fn a_tool_set_parses_its_three_words_and_a_list() {
+        assert_eq!(ToolSet::parse("all"), Ok(ToolSet::All));
+        assert_eq!(ToolSet::parse(" stable "), Ok(ToolSet::Stable));
+        assert_eq!(ToolSet::parse("core"), Ok(ToolSet::Core));
+        assert_eq!(ToolSet::parse(" summary , validate "), Ok(ToolSet::Only(vec!["summary".into(), "validate".into()])));
+        // a duplicate dropped, the order kept
+        let set = ToolSet::parse("validate,summary,validate").unwrap();
+        assert_eq!(set, ToolSet::Only(vec!["validate".into(), "summary".into()]));
+        assert_eq!((set.words(), set.flag()), ("validate, summary".to_string(), "validate,summary".to_string()));
+        assert_eq!((ToolSet::Core.words(), ToolSet::Core.flag()), ("core".to_string(), "core".to_string()));
+        assert_eq!(ToolSet::default(), ToolSet::All);
+        assert!(set.has("summary") && !set.has("search") && ToolSet::All.has("anything"));
+        assert!(ToolSet::parse("spaces").unwrap().has("spaces"));
+    }
+
+    #[test]
+    fn a_tool_set_refuses_nothing_an_unknown_name_and_a_word_among_names() {
+        let empty = "--tools needs a set: all, stable, core, or tool names with commas between them (summary,validate)".to_string();
+        assert_eq!(ToolSet::parse(""), Err(empty.clone()));
+        assert_eq!(ToolSet::parse("  "), Err(empty));
+        let unknown = ToolSet::parse("serch").unwrap_err();
+        assert!(unknown.starts_with("--tools: no tool is called `serch`. The tools are: spaces, search, "), "{}", unknown);
+        assert!(unknown.ends_with(". The sets are: all, stable, core."), "{}", unknown);
+        assert_eq!(unknown.matches(", ").count(), every_tool_name().len() - 1 + 2, "19 names and the three sets: {}", unknown);
+        assert_eq!(ToolSet::parse("core,search"), Err("--tools: `core` is a whole set. Give it alone, or give tool names only.".to_string()));
+        assert_eq!(ToolSet::parse("summary,all"), Err("--tools: `all` is a whole set. Give it alone, or give tool names only.".to_string()));
+        assert!(ToolSet::parse("summary,,validate").is_err(), "an empty name is no tool");
+    }
+
+    #[test]
+    fn core_is_five_tools_and_four_ops_that_exist() {
+        let full = tool_list();
+        let full = full.as_array().unwrap();
+        for t in CORE_TOOLS {
+            assert!(STABLE_TOOLS.contains(&t), "{} is a stable tool", t);
+            assert!(full.iter().any(|x| x["name"] == t), "{} is a tool", t);
+        }
+        for op in CORE_OPS {
+            assert!(crate::patch::OPS.contains(&op) && !crate::patch::EXPERIMENTAL_OPS.contains(&op), "{}", op);
+        }
+        let core = core_tool_definitions();
+        let core = core.as_array().unwrap();
+        assert_eq!(core.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), CORE_TOOLS);
+        for t in core {
+            let whole = full.iter().find(|x| x["name"] == t["name"]).unwrap();
+            for arg in t["inputSchema"]["properties"].as_object().unwrap().keys() {
+                assert!(whole["inputSchema"]["properties"].get(arg).is_some(), "{} takes {} in full", t["name"], arg);
+            }
+            assert_eq!(t["inputSchema"].get("required"), whole["inputSchema"].get("required"), "{}'s required is the full tool's", t["name"]);
+            assert_eq!(t["_meta"], json!({ "lorefile/level": "stable" }));
+            assert_eq!(t["annotations"], super::annotations_for(t["name"].as_str().unwrap()));
+        }
+        assert_eq!(core[4]["inputSchema"]["properties"]["op"]["enum"], json!(CORE_OPS));
+        // what a small model reads still says a person reviews and who approves
+        assert!(core[3]["description"].as_str().unwrap().contains("who must approve first"));
+        assert!(core[4]["description"].as_str().unwrap().contains("for a person to review"));
+        // `summary` points at `constraints_for` for an action's rules, so core offers it (review ont S4)
+        assert!(CORE_TOOLS.contains(&"constraints_for") && core[2]["description"].as_str().unwrap().contains("what summary points at"));
+    }
+
+    /// The pin for #40's decision 4: on one space, `core`'s whole `tools/list` result is at most
+    /// 3,000 characters and its `initialize` text at most 800, together under 1,000 tokens.
+    #[test]
+    fn core_stays_small() {
+        let list = serde_json::to_string(&json!({ "tools": core_tool_definitions() })).unwrap();
+        assert!(list.len() <= 3000, "core's tools/list is {} characters", list.len());
+        let dir = std::env::temp_dir().join(format!("lorefile-core-small-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
+        let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, embedded: false, changed: None };
+        let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
+        let text = reply["result"]["instructions"].as_str().unwrap().to_string();
+        assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
+        assert!(text.contains("propose_patch") && text.contains("constraints_for") && text.contains("UNVERIFIED"), "{}", text);
+        let listed = hub.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+        assert_eq!(serde_json::to_string(&listed["result"]).unwrap(), list, "tools/list is exactly the five");
+        // a caller that may not propose is not told to save, and gets four tools
+        hub.can_propose = false;
+        let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {} })).unwrap();
+        assert!(!reply["result"]["instructions"].as_str().unwrap().contains("propose_patch"));
+        let listed = hub.handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" })).unwrap();
+        assert_eq!(listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["summary", "where_is", "constraints_for", "validate"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stable_is_stability_mds_list() {
+        let offered: Vec<String> = every_tool_name().into_iter().filter(|t| ToolSet::Stable.has(t)).collect();
+        let mut want: Vec<String> = STABLE_TOOLS.iter().map(|t| t.to_string()).collect();
+        let mut got = offered.clone();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want);
+    }
 
     #[test]
     fn s2_a_connection_reads_no_catalogue_copy_of_a_views_text() {

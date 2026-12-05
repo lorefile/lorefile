@@ -1,17 +1,18 @@
 //! The library's whole public API (`specs/2026-12-03-library-crate.md`). Every public item of the
 //! crate is defined here, and `stability/api.txt` lists them, generated from this file.
 //!
-//! Each function wraps what the program does today. `check`, `summary`, `where_is` and `propose`
-//! go through MCP's own tool path (`mcp::Server::call_tool`), so a private definition is held
-//! back by the same code that holds it back for MCP; `plan` and `validate` call the internals
-//! with the same guards. The answers are the library's own types, filled from those answers, so
-//! the internal types can keep changing.
+//! Each function wraps what the program does today. `check`, `summary`, `where_is`, `propose` and
+//! `learn_run` go through MCP's own tool path (`mcp::Server::call_tool`), so a private definition
+//! is held back by the same code that holds it back for MCP; `plan` and `validate` call the internals
+//! with the same guards; `accept` and `dismiss` call `decide`, the page's own Accept and Set aside.
+//! The answers are the library's own types, filled from those answers, so the internal types can
+//! keep changing.
 
 use serde::Serialize;
 use serde_json::{json, Value as Json};
 use std::sync::Arc;
 
-/// The version of this copy of Lorefile (`"0.4.1"`), and so of the packs compiled into it.
+/// The version of this copy of Lorefile (`"0.4.2"`), and so of the packs compiled into it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The file format this copy reads and writes: 5 in every 0.4.x release.
@@ -20,9 +21,9 @@ pub const FORMAT: u32 = crate::schema::FORMAT;
 /// One compiled space: a folder holding `ontology.yaml`, read and checked once.
 ///
 /// Load it once, share it across threads (it is cheap to clone), and ask it many times. Its
-/// definitions are a snapshot: to see a changed YAML file, load it again. Rows are read from the
-/// space's files at each check, and [`Space::plan`] and [`Space::propose`] read a file's text when
-/// they are called.
+/// definitions are a snapshot: to see a changed YAML file, call [`Space::refresh`] (or load it
+/// again). Rows are read from the space's files at each check, and [`Space::plan`] and
+/// [`Space::propose`] read a file's text when they are called.
 ///
 /// By default every answer reads the space as an agent does: private definitions (format 5) are
 /// left out, and a check holds back a private guardrail's name and words, never its result.
@@ -57,7 +58,9 @@ impl Space {
     /// # Errors
     ///
     /// [`Error::NotFound`] when the folder holds no `ontology.yaml`, [`Error::NewerFormat`] when
-    /// the space (or a base it uses) needs a newer Lorefile, [`Error::Io`] when it can't be read.
+    /// the space (or a base it uses) needs a newer Lorefile, [`Error::Io`] when it can't be read,
+    /// [`Error::Refused`] when it uses a pack this build left out (the `choose-packs` feature):
+    /// a space is never read without a pack it uses.
     pub fn load(dir: impl AsRef<std::path::Path>) -> Result<Space, Error> {
         let dir = dir.as_ref();
         if !dir.join("ontology.yaml").is_file() && !dir.join("ontology.yml").is_file() {
@@ -66,8 +69,8 @@ impl Space {
         // the data path `lorefile check` takes (a DuckDB opened for the check that needs one), not the
         // servers' shared one, which says on stderr when DuckDB won't open: the library prints nothing
         let loaded = crate::spaces::Loaded::open(dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
-        if let Some(message) = loaded.ont.newer_refusal() {
-            return Err(Error::NewerFormat { message });
+        if let Some(e) = refusal_of(&loaded) {
+            return Err(e);
         }
         Ok(Space { loaded: Arc::new(loaded), private: false })
     }
@@ -86,6 +89,43 @@ impl Space {
     /// The folder it was read from.
     pub fn dir(&self) -> &std::path::Path {
         &self.loaded.dir
+    }
+
+    /// Whether a file this space was read from looks different on disk now: a YAML file of its
+    /// folder, or of a space it uses, was added, removed, renamed, or changed in size or in
+    /// modified time. Reads no file's contents and starts no process. Rows (`data/`) and
+    /// `.lorefile/` don't count: rows are read at each check, and a proposal changes no
+    /// definition. It can say `true` when no answer would change (a file saved again as it was),
+    /// and it does not see a file rewritten with the same name, size and modified time.
+    pub fn is_stale(&self) -> bool {
+        self.loaded.fp != crate::spaces::fingerprint_all(&self.loaded.watch)
+    }
+
+    /// This space as its files are now. When nothing changed ([`Space::is_stale`] is false) it
+    /// reads nothing and returns this same space. Otherwise it reads the folder again, as
+    /// [`Space::load`] does, and answers with private definitions shown only if this one does.
+    /// This space is not changed: it keeps answering from what it read.
+    ///
+    /// ```
+    /// let mut space = lorefile::Space::load(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ecommerce"))?;
+    /// if space.is_stale() {
+    ///     space = space.refresh()?;
+    /// }
+    /// # assert!(!space.is_stale());
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`Space::load`]: [`Error::NotFound`] when the folder or its `ontology.yaml` is gone,
+    /// [`Error::NewerFormat`] when it now needs a newer Lorefile, [`Error::Io`] when a file can't
+    /// be read.
+    pub fn refresh(&self) -> Result<Space, Error> {
+        if !self.is_stale() {
+            return Ok(self.clone());
+        }
+        let fresh = Space::load(&self.loaded.dir)?;
+        Ok(Space { loaded: fresh.loaded, private: self.private })
     }
 
     /// Every E and W code, as `lorefile validate` gives them. Without
@@ -116,8 +156,8 @@ impl Space {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`], with the sentence MCP says, for an area that isn't there, a
-    /// `max_words` under 100 or an empty task.
+    /// [`Error::Refused`], with the sentence MCP says, for an area that isn't there or an empty
+    /// task.
     pub fn summary(&self, ask: &SummaryAsk) -> Result<String, Error> {
         let mut args = json!({});
         if let Some(a) = &ask.area {
@@ -149,8 +189,8 @@ impl Space {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] for an action that isn't there, an input it doesn't take, or (without
-    /// [`Space::include_private`]) a private action.
+    /// [`Error::Refused`] for an action that isn't there, or an input it doesn't take. Without
+    /// [`Space::include_private`], a private action is answered as one that isn't there.
     pub fn check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error> {
         let mut args = json!({ "action": action, "inputs": inputs.values, "kinds": inputs.kinds, "metrics": inputs.metrics });
         if let Some(c) = &inputs.caller {
@@ -165,8 +205,8 @@ impl Space {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] for an entity that isn't there, or (without
-    /// [`Space::include_private`]) a private one.
+    /// [`Error::Refused`] for an entity that isn't there. Without [`Space::include_private`], a
+    /// private one is answered as one that isn't there.
     pub fn where_is(&self, entity: &str) -> Result<WhereIs, Error> {
         let text = self.call("where_is", json!({ "type": entity }), crate::mcp::LIBRARY_VIA)?;
         let j = parse(&text)?;
@@ -217,36 +257,12 @@ impl Space {
             crate::private::hold_back_diags(&mut j, l.private_set(), l.scrub());
             j["diagnostics"] = l.scrub().json_generated(j["diagnostics"].take(), &[]);
         }
-        let files = plan
-            .files
-            .iter()
-            .map(|(path, after)| {
-                let before = std::fs::read_to_string(ont.root.join(path)).unwrap_or_default();
-                // a file that holds a private definition, or names one anywhere (a comment, an input's
-                // type), shows no text to a caller who may not see it
-                let names_private = |t: &str| l.scrub().generated(t) != t;
-                let private = !self.private && (crate::private::under_private(path) || !crate::private::in_file(l.private_set(), path).is_empty() || names_private(&before) || names_private(after));
-                // and a value W130 flags never shows, to anyone: Lorefile never shows a secret
-                let secrets = crate::sources::secret_values(&before).zip(crate::sources::secret_values(after)).map(|(mut b, a)| {
-                    b.extend(a);
-                    b
-                });
-                let masked = match secrets {
-                    Some(secrets) if !private => crate::sources::mask_secrets(&before, &secrets).zip(crate::sources::mask_secrets(after, &secrets)),
-                    _ => None,
-                };
-                let path = if self.private { path.clone() } else { l.scrub().text(path) };
-                match masked {
-                    Some((before, after)) => PlannedFile { path, before, after, held_back: false },
-                    None => PlannedFile { path, before: String::new(), after: String::new(), held_back: true },
-                }
-            })
-            .collect();
+        let files = plan.files.iter().map(|(path, after)| planned_file(l, self.private, path, after)).collect();
         Ok(Plan { ok: out.ok, summary: if self.private { summary } else { l.scrub().text(&summary) }, files, diagnostics: diagnostics(&j["diagnostics"]) })
     }
 
     /// Queue the change for a person to accept on the page (`lorefile serve`, Agents › To
-    /// review). Writes one proposal under `.lorefile/proposals/`, one line in
+    /// review) or in your app ([`Space::accept`]). Writes one proposal under `.lorefile/proposals/`, one line in
     /// `.lorefile/activity.jsonl`, and never the space's YAML files. The proposal is an agent's:
     /// it reads `agent via library`, with the name [`Note::from_agent`] gave in brackets.
     ///
@@ -275,13 +291,7 @@ impl Space {
     /// [`Note::from_agent`] can't take, or (without [`Space::include_private`]) an op that
     /// touches a private definition.
     pub fn propose(&self, change: &Change, note: &Note) -> Result<Queued, Error> {
-        let via = match &note.agent {
-            None => crate::mcp::LIBRARY_VIA.to_string(),
-            Some(name) => match crate::mcp::client_name(&json!({ "clientInfo": { "name": name } })) {
-                Some(n) => format!("{} ({})", crate::mcp::LIBRARY_VIA, n),
-                None => return Err(Error::Refused { message: format!("`{}` can't name an agent: at most 40 letters, digits, spaces and . - _ +, and not the word \"connection\"", name) }),
-            },
-        };
+        let via = via_of(&note.agent)?;
         let text = self.call("propose_patch", json!({ "ops": change.ops, "reason": note.reason }), &via)?;
         let j = parse(&text)?;
         let s = |k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -296,6 +306,295 @@ impl Space {
             return Err(Error::Invalid { diagnostics: diagnostics(&j["diagnostics"]) });
         }
         Err(Error::Refused { message: s("note") })
+    }
+
+    /// \[experimental\] Save what a run of your app's own agent taught, as MCP `learn_run` does,
+    /// through the tool's own code: each claim beside the step that showed it, checked and queued
+    /// as one proposal for a person to accept on the page (`lorefile serve`, Agents › To review).
+    ///
+    /// Without [`Run::answers`] nothing is saved: the answer's [`Learned::questions`] are what to
+    /// ask the person (whose run it was, and a yes for each claim that changes what agents may
+    /// do). With them, one proposal is queued under `.lorefile/proposals/`, with the cited steps
+    /// in its record only, never in a YAML file. It is always queued, never written. A run of the
+    /// same name still waiting is replaced by a changed one ([`Learned::replaced`]); sent again
+    /// unchanged, nothing new is queued. The proposal is an agent's: it reads `agent via
+    /// library`, with the name [`Run::from_agent`] gave in brackets. Claims are checked against
+    /// this space as it was loaded ([`Space::refresh`] reads it again).
+    ///
+    /// ```
+    /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-learn-run-{}", std::process::id()));
+    /// # let _ = std::fs::remove_dir_all(&tmp);
+    /// # std::fs::create_dir_all(tmp.join("types")).unwrap();
+    /// # std::fs::write(tmp.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+    /// # std::fs::write(tmp.join("types/post.yaml"), "entity: Post\ndescription: One post on the social page.\nproperties:\n  post_id: { type: string, key: true, description: The post's id. }\n").unwrap();
+    /// use lorefile::{Run, Space};
+    /// let space = Space::load(&tmp)?;
+    /// let run = Run::new("weekly post, 4 Dec", "2026-12-04")
+    ///     .step(2, "click new post", "composer opened under the drafts tab")
+    ///     .claim(serde_json::json!({ "op": "set_type_description", "type": "Post",
+    ///         "text": "One post on the social page. A new post starts as a draft.", "evidence_step": 2 }))
+    ///     .from_agent("shop-assistant");
+    /// let asked = space.learn_run(&run)?;
+    /// assert!(!asked.saved && asked.questions[0].starts_with("Who was this run for?"));
+    /// // ask the person, then send their answers
+    /// let learned = space.learn_run(&run.answers("Sam", []))?;
+    /// assert!(learned.saved && learned.path.as_ref().is_some_and(|p| p.is_file()));
+    /// # std::fs::remove_dir_all(&tmp).unwrap();
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`], with the sentence MCP says, for a call the tool refuses whole (its
+    /// sentence ends "(nothing was saved)"): a step with an address or a secret, a run day after
+    /// today, more than 20 claims, a space in an older format (W157) once answers are sent, a name
+    /// [`Run::from_agent`] can't take, or (without [`Space::include_private`]) a claim that
+    /// touches a private definition. [`Error::Invalid`] when the change would leave the space with
+    /// errors (nothing is queued). A single claim the tool refuses is not an error: it is in
+    /// [`Learned::refused`].
+    pub fn learn_run(&self, run: &Run) -> Result<Learned, Error> {
+        let via = via_of(&run.agent)?;
+        let mut args = json!({ "run_name": run.name, "run_at": run.at, "steps": run.steps, "claims": run.claims });
+        if let Some(r) = &run.reason {
+            args["reason"] = json!(r);
+        }
+        if let Some((by, confirmed)) = &run.answers {
+            args["answers"] = json!({ "by": by, "confirmed": confirmed });
+        }
+        let text = self.call("learn_run", args, &via)?;
+        let j = parse(&text)?;
+        let saved = j.get("saved").and_then(|v| v.as_bool()).unwrap_or(false);
+        // the change would leave the space with errors: nothing was queued, as `propose` says it
+        if !saved && j.get("ok").and_then(|o| o.as_bool()) == Some(false) && j.get("diagnostics").is_some() {
+            return Err(Error::Invalid { diagnostics: diagnostics(&j["diagnostics"]) });
+        }
+        let claims = |k: &str| -> Vec<LearnedClaim> { j.get(k).and_then(|v| v.as_array()).into_iter().flatten().map(LearnedClaim::of).collect() };
+        let queued = opt_text(&j, "queued").filter(|q| !q.is_empty());
+        Ok(Learned {
+            saved,
+            path: queued.as_ref().map(|id| self.loaded.dir.join(".lorefile").join("proposals").join(format!("{}.json", id))),
+            queued,
+            replaced: opt_text(&j, "replaced"),
+            questions: texts(&j, "questions"),
+            would_save: claims("would_save"),
+            claims: claims("claims"),
+            already_known: claims("already_known"),
+            refused: j.get("refused").and_then(|v| v.as_array()).into_iter().flatten().map(|r| RefusedClaim { n: r.get("n").and_then(|n| n.as_u64()).unwrap_or(0) as usize, why: text_of(r, "why") }).collect(),
+            ask: opt_text(&j, "ask"),
+            notes: texts(&j, "notes"),
+            say: opt_text(&j, "say").or_else(|| opt_text(&j, "next")).unwrap_or_default(),
+            detail: j,
+        })
+    }
+
+    /// \[experimental\] The proposals waiting for a person, oldest first, each as the page shows it:
+    /// what it would write today, who proposed it and why, and whether [`Space::accept`] can take
+    /// it. The folder is read again for it, whatever this `Space` holds. Without
+    /// [`Space::include_private`], a file that holds or names a private definition shows no text,
+    /// as [`Space::plan`] holds it back, and such a proposal can't be accepted here. A value
+    /// `validate` flags as a possible secret (W130) never shows.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NewerFormat`] when the space now needs a newer Lorefile, [`Error::Io`] when it
+    /// can't be read.
+    pub fn proposals(&self) -> Result<Vec<Waiting>, Error> {
+        let dir = &self.loaded.dir;
+        let now = crate::spaces::Loaded::open(dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        if let Some(message) = now.ont.newer_refusal() {
+            return Err(Error::NewerFormat { message });
+        }
+        let all = crate::proposals::list(dir);
+        let space = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let ctx = crate::review::Ctx { editable: true, history_on: accept_edit(dir).commit, space: &space, all: &all };
+        // the list is newest first
+        Ok(all.iter().rev().filter(|p| p.status == "pending").map(|p| self.waiting(&now, p, &ctx)).collect())
+    }
+
+    /// \[experimental\] Accept a proposal for a named person, as the page's Accept does, through the
+    /// same code (`decide::accept`): on today's files, one decision at a time, the change compiled
+    /// again and refused if the space would have an error, written, committed as one commit when
+    /// the space's folder is its own git repository (the agent as author, the person as
+    /// committer), and recorded with who accepted (`Sam via library`). This `Space` is not
+    /// changed ([`Space::is_stale`] says so afterwards).
+    ///
+    /// **A folder with no history of its own** (not a git repository, or one inside a larger
+    /// repository such as your app's): the accept writes the YAML and makes no commit
+    /// ([`Accepted::commit`] is `None`), so there is nothing to `git revert`. The page's "Take it
+    /// back" can restore the files from the record while nothing has changed them since; after
+    /// that, an accept can only be undone by hand. Check `commit` if your app promises an undo.
+    ///
+    /// **Git runs.** An accept that commits runs `git commit` in the space's folder, so the
+    /// folder's git hooks and git config (a `core.fsmonitor` program, say) run, inside your app's
+    /// process, as they do for the page's Accept. Accept only in folders you trust.
+    ///
+    /// Lorefile records the name it is given and can't see who pressed the button: putting a
+    /// person in front of `accept` is your app's job. Take `waiting` from [`Space::proposals`]: if
+    /// the space changed since, in a way that changes what the proposal writes, the accept is
+    /// refused, and you list again and show the person the new text. A proposal that touches a
+    /// private definition is accepted only from a listing made through
+    /// [`Space::include_private`]: listed without it, it showed no text.
+    ///
+    /// ```
+    /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-accept-{}", std::process::id()));
+    /// # let _ = std::fs::remove_dir_all(&tmp);
+    /// # std::fs::create_dir_all(tmp.join("types")).unwrap();
+    /// # std::fs::write(tmp.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+    /// # std::fs::write(tmp.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+    /// use lorefile::{Change, Decider, Note, Space};
+    /// let space = Space::load(&tmp)?;
+    /// let change = Change::ops([serde_json::json!({ "op": "add_term", "term": "purchase", "means": "Order", "description": "What Support calls an order." })]);
+    /// space.propose(&change, &Note::new("Support says purchase").from_agent("shop-assistant"))?;
+    /// let waiting = space.proposals()?;
+    /// // show waiting[0].files to the person; they press Accept
+    /// let accepted = space.accept(&waiting[0], &Decider::person("Sam").app("shop-assistant"))?;
+    /// assert_eq!(accepted.by, "Sam via library (shop-assistant)");
+    /// assert!(std::fs::read_to_string(tmp.join("glossary.yaml")).unwrap().contains("purchase"));
+    /// # std::fs::remove_dir_all(&tmp).unwrap();
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`], with the sentence the page says, and nothing written: a name that reads
+    /// as an agent's or a stand-in; a proposal that is gone, already decided, or changed since it
+    /// was listed; one that touches a private definition, without [`Space::include_private`]; one
+    /// the page accepts by group, or that waits on a branch of a history this folder doesn't own
+    /// (accept those on the page); a space in an older format (W157). [`Error::Invalid`] when the
+    /// space would have an error with it. [`Error::NewerFormat`] when the space now needs a newer
+    /// Lorefile.
+    pub fn accept(&self, waiting: &Waiting, decider: &Decider) -> Result<Accepted, Error> {
+        let (by, name) = decider.by()?;
+        let dir = &self.loaded.dir;
+        let (_lock, now, p) = self.decision(&waiting.id)?;
+        let parts: Vec<(String, String)> = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
+        if touches_private(&now, &p, &parts) {
+            if !self.private {
+                return Err(Error::Refused { message: private_sentence(&p.id) });
+            }
+            // a person can't approve what they were not shown: a listing without private showed no text
+            if !waiting.shown_private {
+                return Err(Error::Refused { message: format!("{} touches a private definition and was listed without private definitions, so the person was not shown it. List it again through include_private(), show it, and accept that.", p.id) });
+            }
+        }
+        if large(&now, &p) {
+            return Err(Error::Refused { message: format!("{} is a large proposal, which the page accepts area by area. Accept it on the page (lorefile serve, Agents › To review).", p.id) });
+        }
+        let edit = accept_edit(dir);
+        if let (Some(b), false) = (&p.branch, edit.commit && edit.own) {
+            return Err(Error::Refused { message: format!("{} waits on its own branch ({}) in a history this space's folder doesn't hold, so the library can't merge it. Accept it on the page (lorefile serve, Agents › To review).", p.id, b) });
+        }
+        let ask = crate::decide::AcceptAsk { seen: &waiting.seen, ..Default::default() };
+        let d = crate::decide::accept(&now, edit, dir, &p, &ask, &by, &name);
+        let j = &d.body;
+        if d.written {
+            let mut files: Vec<String> = texts(j, "files");
+            if files.is_empty() && !text_of(j, "file").is_empty() {
+                files.push(text_of(j, "file"));
+            }
+            return Ok(Accepted { id: p.id.clone(), summary: text_of(j, "summary"), files, commit: opt_text(j, "commit"), by, notes: d.notes });
+        }
+        let errors = j.get("diagnostics").and_then(|v| v.as_array()).is_some_and(|ds| ds.iter().any(|d| d["level"].as_str() == Some("error")));
+        if j.get("stale").is_none() && j.get("error").is_none() && errors {
+            return Err(Error::Invalid { diagnostics: diagnostics(&j["diagnostics"]) });
+        }
+        Err(Error::Refused { message: opt_text(j, "error").unwrap_or_else(|| format!("{} was not accepted.", p.id)) })
+    }
+
+    /// \[experimental\] Set a proposal aside for a named person, as the page's "Set aside" does
+    /// ([`Decider::reason`] is why). No file of the space is written; the proposal waits no more.
+    /// It works with or without [`Space::include_private`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name that reads as an agent's or a stand-in, a proposal that is
+    /// gone or already decided, or a space in an older format (W157); [`Error::NewerFormat`] as
+    /// [`Space::accept`].
+    pub fn dismiss(&self, waiting: &Waiting, decider: &Decider) -> Result<(), Error> {
+        let (by, name) = decider.by()?;
+        let (_lock, now, p) = self.decision(&waiting.id)?;
+        let d = crate::decide::set_aside(&now, &p, &by, &name, decider.reason.as_deref().unwrap_or(""));
+        if d.status == 200 {
+            return Ok(());
+        }
+        Err(Error::Refused { message: opt_text(&d.body, "error").map(|e| format!("{}.", e)).unwrap_or_else(|| format!("{} was not set aside.", p.id)) })
+    }
+
+    /// A decision's first steps, the page's: the space's decision lock, today's files, the
+    /// proposal read again.
+    fn decision(&self, id: &str) -> Result<(crate::edit::SpaceLock, crate::spaces::Loaded, crate::proposals::Proposal), Error> {
+        let dir = &self.loaded.dir;
+        let lock = crate::edit::SpaceLock::take(dir, crate::edit::DECIDE_LOCK).map_err(|message| Error::Refused { message })?;
+        let now = crate::spaces::Loaded::open(dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        if let Some(message) = now.ont.newer_refusal() {
+            return Err(Error::NewerFormat { message });
+        }
+        if let Some(message) = now.ont.older_refusal() {
+            return Err(Error::Refused { message });
+        }
+        let p = crate::proposals::get(dir, id).ok_or_else(|| Error::Refused { message: format!("There is no proposal {} in this space.", id) })?;
+        Ok((lock, now, p))
+    }
+
+    /// One waiting proposal as the page reviews it, with what this caller may see.
+    fn waiting(&self, now: &crate::spaces::Loaded, p: &crate::proposals::Proposal, ctx: &crate::review::Ctx) -> Waiting {
+        // a proposal that touches a private definition, for a caller who may not see one: held back
+        // whole, before anything is reviewed (a review or a stale sentence quotes the private text)
+        if !self.private {
+            let mut parts: Vec<(String, String)> = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
+            if let crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } = crate::review::prepare(&now.ont, p) {
+                parts.extend(files);
+            }
+            if touches_private(now, p, &parts) {
+                return held_back(now, p);
+            }
+        }
+        let mut blocked = now.ont.older_refusal();
+        let (prepared, seen) = match &p.check {
+            Some(_) => (Vec::new(), String::new()),
+            None => match crate::review::prepare(&now.ont, p) {
+                crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } => {
+                    let seen = if p.run.is_some() { crate::review::run_fingerprint(&now.dir, &files) } else { crate::review::fingerprint(&files) };
+                    (files, seen)
+                }
+                crate::review::Prepared::Stale { why } => {
+                    blocked = blocked.or(Some(why));
+                    (Vec::new(), String::new())
+                }
+            },
+        };
+        let files: Vec<PlannedFile> = prepared.iter().map(|(path, after)| planned_file(now, self.private, path, after)).collect();
+        let by_shape = crate::review::big::large_by_shape(p);
+        let mut detail = if by_shape { crate::review::big::slim(p) } else { crate::review::review(&now.ont, &now.report, p, ctx) };
+        if by_shape || detail["changes"].as_array().is_some_and(|c| c.len() >= crate::review::big::LARGE_CHANGES) {
+            blocked = blocked.or(Some(format!("{} is a large proposal, which the page accepts area by area. Accept it on the page (lorefile serve, Agents › To review).", p.id)));
+        }
+        if detail["can"]["accept"] == json!(false) {
+            if let Some(why) = detail["can"]["why_not"].as_str() {
+                blocked = blocked.or(Some(why.to_string()));
+            }
+        }
+        // the review's file texts are what `files` shows: held back, and a secret never shown
+        for f in detail.get_mut("files").and_then(|v| v.as_array_mut()).into_iter().flatten() {
+            let shown = prepared.iter().zip(&files).find(|((path, _), _)| Some(path.as_str()) == f["file"].as_str()).map(|(_, pf)| pf);
+            match shown {
+                Some(pf) if !pf.held_back => {
+                    f["before"] = json!(pf.before);
+                    f["after"] = json!(pf.after);
+                }
+                _ => {
+                    f["before"] = json!("");
+                    f["after"] = json!("");
+                    f["held_back"] = json!(true);
+                }
+            }
+            if !self.private {
+                f["file"] = json!(now.scrub().text(f["file"].as_str().unwrap_or("")));
+            }
+        }
+        let summary = detail["headline"].as_str().map(str::to_string).unwrap_or_else(|| p.summary.clone());
+        let (summary, reason, detail) = if self.private { (summary, p.reason.clone(), detail) } else { (now.scrub().generated(&summary), now.scrub().text(&p.reason), now.scrub().json_generated(detail, &[])) };
+        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, seen, shown_private: self.private }
     }
 
     /// One tool of MCP's own path, answered for this library: a local caller (it may ask for
@@ -313,6 +612,92 @@ impl Space {
             return Err(Error::Refused { message: text });
         }
         Ok(text)
+    }
+}
+
+/// The edit settings an accept saves with: edits on, committed when the space's folder is its own
+/// git repository (its top is this folder), never into a repository around it. Built here only.
+fn accept_edit(dir: &std::path::Path) -> crate::edit::EditConfig {
+    crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, dir)
+}
+
+/// The refusal for a proposal that touches a private definition, asked without `include_private()`.
+fn private_sentence(id: &str) -> String {
+    format!("{} touches a private definition. Show it to the person through include_private() and accept it there.", id)
+}
+
+/// A proposal that touches a private definition, as a caller who may not see one lists it: who
+/// proposed it and when, and nothing of what it says (no text, no reason, no review, no sentence
+/// that quotes it). It can't be accepted here; it can be set aside.
+fn held_back(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> Waiting {
+    let why = private_sentence(&p.id);
+    // a file that holds or names a private definition goes unnamed too: its path may be one
+    let files = p.parts().iter().map(|(f, t, _)| PlannedFile { path: if file_touches_private(now, f, t) { "(private)".into() } else { now.scrub().text(f) }, before: String::new(), after: String::new(), held_back: true }).collect();
+    let detail = json!({ "id": p.id, "status": p.status, "held_back": true, "context": { "via": p.via, "at": p.created_at }, "can": { "accept": false, "dismiss": true, "why_not": why } });
+    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, seen: String::new(), shown_private: false }
+}
+
+/// Whether a proposal holds or names a private definition: a file under `private/`, a file that
+/// holds one, a text that names one (the test `plan` holds a file back by), or a check of one.
+fn touches_private(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal, files: &[(String, String)]) -> bool {
+    let names = |t: &str| now.scrub().generated(t) != t;
+    if let Some(c) = &p.check {
+        return names(&c.name);
+    }
+    files.iter().any(|(path, after)| file_touches_private(now, path, after))
+}
+
+/// Whether one file of a change holds or names a private definition, today or after it.
+fn file_touches_private(now: &crate::spaces::Loaded, path: &str, after: &str) -> bool {
+    let names = |t: &str| now.scrub().generated(t) != t;
+    let before = std::fs::read_to_string(now.dir.join(path)).unwrap_or_default();
+    crate::private::under_private(path) || !crate::private::in_file(now.private_set(), path).is_empty() || names(path) || names(&before) || names(after)
+}
+
+/// A proposal the page accepts by group: large by its shape, or with 50 changes or more.
+fn large(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> bool {
+    if crate::review::big::large_by_shape(p) {
+        return true;
+    }
+    let files = match crate::review::prepare(&now.ont, p) {
+        crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } => files,
+        crate::review::Prepared::Stale { .. } => return false,
+    };
+    let ov: Vec<(String, Option<String>)> = files.into_iter().map(|(f, t)| (f, Some(t))).collect();
+    crate::review::overlay(&now.dir, &ov).is_some_and(|(after, _)| crate::review::compare(&now.ont, &after).len() >= crate::review::big::LARGE_CHANGES)
+}
+
+/// One file a change would write, as a caller sees it: without `private` (include_private), a
+/// file that holds a private definition, or names one anywhere (a comment, an input's type),
+/// shows no text; and a value W130 flags never shows, to anyone: Lorefile never shows a secret.
+fn planned_file(l: &crate::spaces::Loaded, private: bool, path: &str, after: &str) -> PlannedFile {
+    let before = std::fs::read_to_string(l.ont.root.join(path)).unwrap_or_default();
+    let names_private = |t: &str| l.scrub().generated(t) != t;
+    let held = !private && (crate::private::under_private(path) || !crate::private::in_file(l.private_set(), path).is_empty() || names_private(&before) || names_private(after));
+    let secrets = crate::sources::secret_values(&before).zip(crate::sources::secret_values(after)).map(|(mut b, a)| {
+        b.extend(a);
+        b
+    });
+    let masked = match secrets {
+        Some(secrets) if !held => crate::sources::mask_secrets(&before, &secrets).zip(crate::sources::mask_secrets(after, &secrets)),
+        _ => None,
+    };
+    let path = if private { path.to_string() } else { l.scrub().text(path) };
+    match masked {
+        Some((before, after)) => PlannedFile { path, before, after, held_back: false },
+        None => PlannedFile { path, before: String::new(), after: String::new(), held_back: true },
+    }
+}
+
+/// Who a proposal is from: `agent via library`, with the agent's name in brackets when one was
+/// given. A name outside the rule is refused, so a proposal never reads as a person's.
+fn via_of(agent: &Option<String>) -> Result<String, Error> {
+    match agent {
+        None => Ok(crate::mcp::LIBRARY_VIA.to_string()),
+        Some(name) => match crate::mcp::client_name(&json!({ "clientInfo": { "name": name } })) {
+            Some(n) => Ok(format!("{} ({})", crate::mcp::LIBRARY_VIA, n)),
+            None => Err(Error::Refused { message: format!("`{}` can't name an agent: at most 40 letters, digits, spaces and . - _ +, and not the word \"connection\"", name) }),
+        },
     }
 }
 
@@ -561,7 +946,8 @@ pub struct Approval {
 pub struct Caller {
     /// The caller's name.
     pub name: String,
-    /// How the name is known: `said` (taken as said) or `connection`.
+    /// How the name is known: `said` (the agent's own word, taken as said) or `connection` (a name a
+    /// person bound to the connection, which the agent can't change).
     pub known_by: String,
     /// Whether this caller may call the action (`may_be_called_by`).
     pub allowed: bool,
@@ -713,7 +1099,7 @@ impl SummaryAsk {
         self
     }
 
-    /// At most this many words (100 or more).
+    /// At most this many words. Under 100 the answer is compact; under 40 is answered as 40.
     pub fn max_words(mut self, words: usize) -> SummaryAsk {
         self.max_words = Some(words);
         self
@@ -827,6 +1213,236 @@ pub struct Queued {
     pub path: std::path::PathBuf,
 }
 
+/// \[experimental\] One run of your app's own agent: a short step log and what the run taught,
+/// for [`Space::learn_run`].
+#[derive(Debug, Clone)]
+pub struct Run {
+    name: String,
+    at: String,
+    steps: Vec<Json>,
+    claims: Vec<Json>,
+    reason: Option<String>,
+    answers: Option<(String, Vec<usize>)>,
+    agent: Option<String>,
+}
+
+impl Run {
+    /// \[experimental\] `name`: one line, at most 80 characters (`"weekly post, 4 Dec"`); each
+    /// decision points at `<name>#<step>`. `at`: the run's day, `"2026-12-04"`.
+    pub fn new(name: &str, at: &str) -> Run {
+        Run { name: name.to_string(), at: at.to_string(), steps: Vec::new(), claims: Vec::new(), reason: None, answers: None, agent: None }
+    }
+
+    /// \[experimental\] One step: its number, what the agent did (at most 80 characters), what
+    /// came back (at most 300). No address and nothing secret. Only the steps a claim cites are
+    /// kept.
+    pub fn step(mut self, n: u64, action: &str, result: &str) -> Run {
+        self.steps.push(json!({ "n": n, "action": action, "result": result }));
+        self
+    }
+
+    /// \[experimental\] One claim: a `propose_patch` op that describes how things are, with
+    /// `evidence_step` (a step's number, or a list of up to three) and optionally `statement`
+    /// (one line in your own words), as MCP `learn_run` takes it. At most 20.
+    pub fn claim(mut self, op: serde_json::Value) -> Run {
+        self.claims.push(op);
+        self
+    }
+
+    /// \[experimental\] One sentence for the person who reviews it.
+    pub fn reason(mut self, reason: &str) -> Run {
+        self.reason = Some(reason.to_string());
+        self
+    }
+
+    /// \[experimental\] What the person said: who the run was for (a name or a role, never an
+    /// agent) and the numbers of the claims they said yes to, for those that change what agents
+    /// may do.
+    pub fn answers(mut self, by: &str, confirmed: impl IntoIterator<Item = usize>) -> Run {
+        self.answers = Some((by.to_string(), confirmed.into_iter().collect()));
+        self
+    }
+
+    /// \[experimental\] The agent's name, shown on the proposal: `"shop-assistant"`, as
+    /// [`Note::from_agent`] takes it. The proposal reads `agent via library (shop-assistant)`.
+    pub fn from_agent(mut self, name: &str) -> Run {
+        self.agent = Some(name.to_string());
+        self
+    }
+}
+
+/// \[experimental\] What [`Space::learn_run`] answered. Ask the person [`Learned::questions`] when
+/// there are any; a proposal is waiting when [`Learned::queued`] is set.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Learned {
+    /// \[experimental\] A new proposal was queued by this call.
+    pub saved: bool,
+    /// \[experimental\] The proposal's id: the new one, or the same run already waiting.
+    pub queued: Option<String>,
+    /// \[experimental\] Where it is: `.lorefile/proposals/<id>.json`, when [`Learned::queued`] is
+    /// set.
+    pub path: Option<std::path::PathBuf>,
+    /// \[experimental\] The earlier waiting proposal of the same run this one replaced.
+    pub replaced: Option<String>,
+    /// \[experimental\] What to ask the person, then call again with [`Run::answers`].
+    pub questions: Vec<String>,
+    /// \[experimental\] Before the answers: what would be saved.
+    pub would_save: Vec<LearnedClaim>,
+    /// \[experimental\] What was saved.
+    pub claims: Vec<LearnedClaim>,
+    /// \[experimental\] Claims the space already says.
+    pub already_known: Vec<LearnedClaim>,
+    /// \[experimental\] Claims not saved, each with why.
+    pub refused: Vec<RefusedClaim>,
+    /// \[experimental\] The claims that still wait for the person's yes, in words.
+    pub ask: Option<String>,
+    /// \[experimental\] Notes for the person who reviews it.
+    pub notes: Vec<String>,
+    /// \[experimental\] What to tell the person, or what to do next.
+    pub say: String,
+    /// \[experimental\] The whole answer, as MCP `learn_run` gives it.
+    pub detail: serde_json::Value,
+}
+
+/// \[experimental\] One claim in a [`Learned`] answer.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct LearnedClaim {
+    /// \[experimental\] Its place in the claims sent, from 1.
+    pub n: usize,
+    /// \[experimental\] What it saves, in words.
+    pub saves: String,
+    /// \[experimental\] The steps it cites.
+    pub steps: Vec<u64>,
+    /// \[experimental\] It changes what agents may do: the person says yes first.
+    pub needs_yes: bool,
+    /// \[experimental\] For a claim the space already says: where its wording differs.
+    pub note: Option<String>,
+}
+
+impl LearnedClaim {
+    fn of(c: &Json) -> LearnedClaim {
+        let steps = match c.get("step") {
+            Some(Json::Array(a)) => a.iter().filter_map(|s| s.as_u64()).collect(),
+            Some(s) => s.as_u64().into_iter().collect(),
+            None => Vec::new(),
+        };
+        LearnedClaim { n: c.get("n").and_then(|n| n.as_u64()).unwrap_or(0) as usize, saves: text_of(c, "saves"), steps, needs_yes: c.get("needs").is_some(), note: opt_text(c, "note") }
+    }
+}
+
+/// \[experimental\] A claim [`Space::learn_run`] did not save.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct RefusedClaim {
+    /// \[experimental\] Its place in the claims sent, from 1.
+    pub n: usize,
+    /// \[experimental\] Why, in the tool's words.
+    pub why: String,
+}
+
+/// \[experimental\] Who decides on a proposal: a person or a team, by name, never an agent. The
+/// name is your app's word: Lorefile records it and can't see who pressed the button.
+#[derive(Debug, Clone)]
+pub struct Decider {
+    name: String,
+    app: Option<String>,
+    reason: Option<String>,
+}
+
+impl Decider {
+    /// \[experimental\] The person (or team) who decides: `"Sam"`. A name that reads as an agent's
+    /// (`"Claude"`) or a stand-in (`"admin"`, `"the user"`) is refused when it is used.
+    pub fn person(name: &str) -> Decider {
+        Decider { name: name.to_string(), app: None, reason: None }
+    }
+
+    /// \[experimental\] Your app's name, shown in the record: `Sam via library (assistant)`. At
+    /// most 40 letters, digits, spaces and `. - _ +`; another name is left out of the record.
+    pub fn app(mut self, name: &str) -> Decider {
+        self.app = Some(name.to_string());
+        self
+    }
+
+    /// \[experimental\] For [`Space::dismiss`]: why, in the person's words.
+    pub fn reason(mut self, why: &str) -> Decider {
+        self.reason = Some(why.to_string());
+        self
+    }
+
+    /// The `by` words a decision records (`Sam via library (assistant)`) and the name its log line
+    /// says, or the refusal for a name that is not a person's.
+    fn by(&self) -> Result<(String, String), Error> {
+        let name = self.name.trim();
+        let channel = match self.app.as_ref().and_then(|a| crate::mcp::client_name(&json!({ "clientInfo": { "name": a } }))) {
+            Some(app) => format!("library ({})", app),
+            None => "library".to_string(),
+        };
+        let by = crate::trust::by_words(Some(name), &channel);
+        if crate::trust::who_said(&by) != name || crate::run::person_ok(name).is_err() {
+            return Err(Error::Refused { message: format!("\"{}\" reads as an agent's name or a stand-in, and a decision names the person who makes it. Nothing was changed.", name) });
+        }
+        let said = crate::edit::sentence(&crate::trust::who_said(&by));
+        Ok((by, said))
+    }
+}
+
+/// \[experimental\] A proposal waiting for a person, as [`Space::proposals`] lists it: what to
+/// show them before they decide.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Waiting {
+    /// \[experimental\] The proposal's id: `"p-20261205-101502-1"`.
+    pub id: String,
+    /// \[experimental\] The headline the page shows. For a proposal held back because it touches a
+    /// private definition, only that it is held back.
+    pub summary: String,
+    /// \[experimental\] The proposer's sentence; empty when the proposal is held back.
+    pub reason: String,
+    /// \[experimental\] Who proposed it: `"agent via library (shop-assistant)"`.
+    pub via: String,
+    /// \[experimental\] When it was proposed.
+    pub created_at: String,
+    /// \[experimental\] What an accept would write today, each file before and after; text held
+    /// back as [`Space::plan`] holds it back.
+    pub files: Vec<PlannedFile>,
+    /// \[experimental\] [`Space::accept`] can take it; when false, [`Waiting::blocked`] says why.
+    pub acceptable: bool,
+    /// \[experimental\] Why it can't be accepted here.
+    pub blocked: Option<String>,
+    /// \[experimental\] The page's review of it, private parts held back; for a proposal that
+    /// touches a private definition, listed without [`Space::include_private`], only who proposed
+    /// it and when. Its fields may change in any 0.4.x release.
+    pub detail: serde_json::Value,
+    /// What the person was shown, as the page's fingerprint of it: the accept is refused when the
+    /// space has since changed what the proposal writes. Never serialized: list again.
+    #[serde(skip)]
+    seen: String,
+    /// Listed through [`Space::include_private`]: a proposal that touches a private definition,
+    /// listed without it, showed no text, and no accept takes it.
+    #[serde(skip)]
+    shown_private: bool,
+}
+
+/// \[experimental\] What [`Space::accept`] did.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Accepted {
+    /// \[experimental\] The proposal's id.
+    pub id: String,
+    /// \[experimental\] The change in words: `"Accepted: the word standup"`.
+    pub summary: String,
+    /// \[experimental\] The files written.
+    pub files: Vec<String>,
+    /// \[experimental\] The commit, when the space's folder is its own git repository.
+    pub commit: Option<String>,
+    /// \[experimental\] Who accepted, as recorded: `"Sam via library"`.
+    pub by: String,
+    /// \[experimental\] Anything else worth saying: a merged branch that could not be removed.
+    pub notes: Vec<String>,
+}
+
 /// Whether a diagnostic is an error or a warning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -917,9 +1533,9 @@ pub enum Error {
         /// E019's sentence.
         message: String,
     },
-    /// The ask was wrong or not allowed: an unknown action, entity or area; `max_words` under
-    /// 100; an op that doesn't plan; a private name asked without
-    /// [`Space::include_private`]; a change to a space in an older format (W157).
+    /// The ask was wrong or not allowed: an unknown action, entity or area; an op that doesn't
+    /// plan; a private name asked without [`Space::include_private`]; a change to a space in an
+    /// older format (W157).
     Refused {
         /// The sentence the CLI and MCP say.
         message: String,
@@ -956,4 +1572,374 @@ impl Error {
             _ => None,
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The server inside an app (#38, experimental): `Server` needs the `serve` feature; `McpSession`
+// needs none.
+// ---------------------------------------------------------------------------------------------
+
+/// \[experimental\] How [`Server::start`] runs the server: needs the `serve` feature.
+///
+/// The defaults: `127.0.0.1`, a port the system picks, edits off (the page shows and can't
+/// accept), OAuth off, and the tokens kept in `.lorefile/auth.toml` (made on the first start).
+#[cfg(feature = "serve")]
+#[derive(Clone, Default)]
+pub struct ServeOptions {
+    host: Option<String>,
+    port: u16,
+    allow_edit: bool,
+    oauth: bool,
+    public_url: Option<String>,
+    redirects: Vec<String>,
+    login_token: Option<String>,
+    agent_token: Option<String>,
+}
+
+/// It never prints a token.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for ServeOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let given = |t: &Option<String>| if t.is_some() { "given" } else { "from .lorefile/auth.toml" };
+        f.debug_struct("ServeOptions")
+            .field("host", &self.host.as_deref().unwrap_or("127.0.0.1"))
+            .field("port", &self.port)
+            .field("allow_edit", &self.allow_edit)
+            .field("oauth", &self.oauth)
+            .field("public_url", &self.public_url)
+            .field("redirects", &self.redirects)
+            .field("login_token", &given(&self.login_token))
+            .field("agent_token", &given(&self.agent_token))
+            .finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// \[experimental\] The defaults: needs the `serve` feature.
+    pub fn new() -> ServeOptions {
+        ServeOptions::default()
+    }
+
+    /// \[experimental\] The address to listen on (default `127.0.0.1`). Keep it on this machine
+    /// unless a proxy in front adds HTTPS. On any other address the login token must be at least
+    /// 16 characters, or [`Server::start`] refuses it.
+    pub fn host(mut self, host: &str) -> ServeOptions {
+        self.host = Some(host.to_string());
+        self
+    }
+
+    /// \[experimental\] The port (default 0: the system picks a free one; [`Server::addr`] says it).
+    pub fn port(mut self, port: u16) -> ServeOptions {
+        self.port = port;
+        self
+    }
+
+    /// \[experimental\] Let the page accept and edit, and a clean change be written, as `lorefile serve
+    /// --allow-edit` (default off). A space with a history of its own gets one commit per change.
+    pub fn allow_edit(mut self, allow: bool) -> ServeOptions {
+        self.allow_edit = allow;
+        self
+    }
+
+    /// \[experimental\] The OAuth sign-in ChatGPT's and Claude's connectors use (default off). It needs
+    /// an HTTPS address in front, which is the app's or the user's to set up.
+    pub fn oauth(mut self, on: bool) -> ServeOptions {
+        self.oauth = on;
+        self
+    }
+
+    /// \[experimental\] Answer OAuth sign-ins on this one address only, as `--public-url`.
+    pub fn public_url(mut self, url: &str) -> ServeOptions {
+        self.public_url = Some(url.to_string());
+        self
+    }
+
+    /// \[experimental\] One more OAuth return address, matched exactly, as `--oauth-redirect`.
+    pub fn oauth_redirect(mut self, url: &str) -> ServeOptions {
+        self.redirects.push(url.to_string());
+        self
+    }
+
+    /// \[experimental\] The login token: the page's password, where Accept is. Show it to the person
+    /// ([`Server::login_url`]) and never hand it to an agent. Without it, `.lorefile/auth.toml`'s.
+    pub fn login_token(mut self, token: &str) -> ServeOptions {
+        self.login_token = Some(token.to_string());
+        self
+    }
+
+    /// \[experimental\] The agent token: what agents send to `/mcp`. Without it, `.lorefile/auth.toml`'s.
+    pub fn agent_token(mut self, token: &str) -> ServeOptions {
+        self.agent_token = Some(token.to_string());
+        self
+    }
+}
+
+/// \[experimental\] A running server: the one `lorefile serve` runs, in this process, on threads of
+/// its own. Needs the `serve` feature.
+///
+/// Other AI apps reach the space over `/mcp` with [`Server::agent_token`]; the person reviews,
+/// accepts and edits on the page at [`Server::login_url`]. The login token is the page's password:
+/// whoever has it can accept, so show the link to the person and never give it to an agent.
+/// Dropping a `Server` without [`Server::stop`] stops accepting and does not wait. It prints
+/// nothing.
+#[cfg(feature = "serve")]
+pub struct Server {
+    running: crate::serve::Running,
+}
+
+/// It never prints a token.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server").field("addr", &self.running.addr).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Server {
+    /// \[experimental\] Start the server on `dir`: a space folder, or a folder of spaces, as
+    /// `lorefile serve --dir`. It returns once the port is bound. Needs the `serve` feature.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for a folder that isn't there (it is not made); [`Error::Refused`],
+    /// with the program's sentence, for a token the program refuses (characters it can't hold, an
+    /// agent token under 16 characters, the two tokens the same), a `public_url` or return address
+    /// it refuses, a login token under 16 characters on an address other than this machine's
+    /// (`0.0.0.0`, a network address), OAuth with a login token under 32 characters, or a space
+    /// in `dir` that uses a pack this build left out (the `choose-packs` feature), with the
+    /// sentence [`Space::load`] gives; [`Error::Io`] when the port can't be bound.
+    pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
+        let dir = dir.as_ref();
+        if !dir.is_dir() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        let refused = |message: String| Error::Refused { message };
+        let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;
+        let redirects = options.redirects.iter().map(|u| crate::oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(refused)?;
+        let login = crate::serve::resolve_login_given(dir, options.login_token.clone(), options.agent_token.clone()).map_err(|e| refused(format!("{:#}", e)))?;
+        if options.oauth && login.token.as_deref().is_some_and(|t| t.len() < crate::oauth::MIN_LOGIN) {
+            return Err(refused(format!("OAuth is off: the login token is shorter than {} characters, too easy to guess on an approval page the internet can reach (`openssl rand -base64 32` makes a good one)", crate::oauth::MIN_LOGIN)));
+        }
+        let host = options.host.as_deref().unwrap_or("127.0.0.1");
+        // the program warns about a short login token on stderr; the library prints nothing, so on
+        // an address other machines can reach it refuses one instead (review sec S3)
+        let short = login.token.as_deref().map(|t| t.chars().count()).filter(|n| *n < crate::serve::MIN_AGENT_TOKEN);
+        if let (Some(n), false) = (short, crate::serve::is_loopback(host)) {
+            return Err(refused(format!("the login token is {} characters, and on {}, an address other machines can reach, it must be at least {} so nobody can guess the page's password (`openssl rand -base64 32` makes a good one)", n, host, crate::serve::MIN_AGENT_TOKEN)));
+        }
+        let mut reg = crate::spaces::Registry::discover(dir, false, true).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        // a space is never read without a pack it uses (#33): a space here that uses one this
+        // build left out stops the start, as `Space::load` refuses it
+        let ids: Vec<String> = reg.spaces.keys().cloned().collect();
+        for id in ids {
+            if let Some(e) = reg.get(&id).ok().and_then(|l| pack_left_out(&l)) {
+                return Err(e);
+            }
+        }
+        let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
+        let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects };
+        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, crate::mcp::ToolSet::All).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        Ok(Server { running })
+    }
+
+    /// \[experimental\] The address it listens on, with the real port.
+    pub fn addr(&self) -> std::net::SocketAddr {
+        self.running.addr
+    }
+
+    /// \[experimental\] The page's address: `http://127.0.0.1:53121/`.
+    pub fn url(&self) -> String {
+        let a = self.running.addr;
+        let ip = match a.ip() {
+            std::net::IpAddr::V4(v) if v.is_unspecified() => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            std::net::IpAddr::V6(v) if v.is_unspecified() => std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+            ip => ip,
+        };
+        format!("http://{}/", std::net::SocketAddr::new(ip, a.port()))
+    }
+
+    /// \[experimental\] Where agents connect: `http://127.0.0.1:53121/mcp`, with
+    /// `Authorization: Bearer` and [`Server::agent_token`].
+    pub fn mcp_url(&self) -> String {
+        format!("{}mcp", self.url())
+    }
+
+    /// \[experimental\] The page, signed in: it ends `?token=` and the login token, the page's
+    /// password. Show it to the person; never give it to an agent.
+    pub fn login_url(&self) -> String {
+        format!("{}?token={}", self.url(), crate::serve::url_token(self.running.tokens().0.unwrap_or_default()))
+    }
+
+    /// \[experimental\] The agent token: what agents send to `/mcp`. It can't sign in to the page.
+    pub fn agent_token(&self) -> &str {
+        self.running.tokens().1.unwrap_or_default()
+    }
+
+    /// \[experimental\] Stop: accept nothing new, finish what is being answered (up to 30 seconds),
+    /// then return.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] saying how many requests were still being answered after 30 seconds; the
+    /// listener is closed either way.
+    pub fn stop(self) -> Result<(), Error> {
+        self.running.stop(std::time::Duration::from_secs(30)).map_err(|n| Error::Io { message: format!("{} request{} still being answered after 30 seconds; the server stopped listening", n, if n == 1 { " was" } else { "s were" }) })
+    }
+}
+
+/// \[experimental\] What an [`McpSession`]'s client may do. Needs no feature.
+#[derive(Debug, Clone, Default)]
+pub struct McpOptions {
+    allow_private: bool,
+    read_only: bool,
+}
+
+impl McpOptions {
+    /// \[experimental\] The defaults: the client may suggest (always queued for a person), and is
+    /// answered without private definitions.
+    pub fn new() -> McpOptions {
+        McpOptions::default()
+    }
+
+    /// \[experimental\] The client may pass `include_private: true` and see private definitions.
+    pub fn allow_private(mut self) -> McpOptions {
+        self.allow_private = true;
+        self
+    }
+
+    /// \[experimental\] No propose tool is listed or taken: the client only reads and checks.
+    pub fn read_only(mut self) -> McpOptions {
+        self.read_only = true;
+        self
+    }
+}
+
+/// \[experimental\] One MCP client's conversation with one space, answered in your process: the
+/// tools `lorefile mcp` answers, over any reader and writer, with no port and no thread. Needs no
+/// feature.
+///
+/// What the client suggests is always queued for a person (nothing is written and no git runs
+/// that writes), and private definitions are held back unless [`McpOptions::allow_private`].
+/// As over `lorefile mcp`'s stdio, the first tool answer after the space's files changed outside
+/// the session carries a note saying so, as a second `content` item.
+/// [`McpSession::run`] makes your program a helper command an MCP client starts, as `lorefile
+/// mcp` is. `handle` has no access check of its own: behind a port of yours, the token, Host and
+/// Origin checks are yours to write, so start a `Server` (the `serve` feature) instead.
+pub struct McpSession {
+    reg: std::sync::Mutex<crate::spaces::Registry>,
+    only: String,
+    options: McpOptions,
+    /// The client's name from `initialize`, and so the author of what it suggests.
+    client: Option<String>,
+    via: String,
+    /// #39's "files changed" flag, kept across calls as stdio keeps it for its one client:
+    /// `Some(true)` once a call found the space changed outside, until an answer said so.
+    changed: Option<bool>,
+}
+
+impl std::fmt::Debug for McpSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpSession").field("space", &self.only).field("options", &self.options).field("client", &self.client).finish()
+    }
+}
+
+impl McpSession {
+    /// \[experimental\] Open a session on one space folder (the one holding `ontology.yaml`).
+    ///
+    /// # Errors
+    ///
+    /// What [`Space::load`] refuses: [`Error::NotFound`] when the folder holds no `ontology.yaml`
+    /// (nothing is made), [`Error::NewerFormat`], [`Error::Io`], and [`Error::Refused`] for a
+    /// space that uses a pack this build left out (the `choose-packs` feature).
+    pub fn open(dir: impl AsRef<std::path::Path>, options: &McpOptions) -> Result<McpSession, Error> {
+        let dir = dir.as_ref();
+        if !dir.join("ontology.yaml").is_file() && !dir.join("ontology.yml").is_file() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        let io = |e: anyhow::Error| Error::Io { message: format!("{:#}", e) };
+        let mut reg = crate::spaces::Registry::discover(dir, false, false).map_err(io)?;
+        let only = reg.resolve(None).map_err(|message| Error::Refused { message })?;
+        let loaded = reg.get(&only).map_err(io)?;
+        if let Some(e) = refusal_of(&loaded) {
+            return Err(e);
+        }
+        Ok(McpSession { reg: std::sync::Mutex::new(reg), only, options: options.clone(), client: None, via: crate::mcp::VIA.to_string(), changed: Some(false) })
+    }
+
+    /// A hub on this session's space: edits off, this space only, not a guest, no link, inside an app.
+    fn hub(&self) -> crate::mcp::Hub<'_> {
+        crate::mcp::Hub {
+            reg: &self.reg,
+            edit: crate::edit::EditConfig::default(),
+            only: Some(self.only.clone()),
+            can_propose: !self.options.read_only,
+            read_only: crate::mcp::EMBEDDED_READ_ONLY,
+            tools: crate::mcp::ToolSet::All,
+            tools_by: "",
+            via: self.via.clone(),
+            guest: false,
+            link_base: None,
+            client: self.client.clone(),
+            connection: None,
+            unnamed: None,
+            may_private: self.options.allow_private,
+            embedded: true,
+            changed: self.changed,
+        }
+    }
+
+    /// \[experimental\] One JSON-RPC message (or a batch) in, the reply out, as HTTP `/mcp` answers a
+    /// body; `None` for a notification (or a batch of them).
+    pub fn handle(&mut self, message: &str) -> Option<String> {
+        let msg: Json = match serde_json::from_str(message) {
+            Ok(m) => m,
+            Err(e) => return Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {}", e) } }).to_string()),
+        };
+        let (reply, client, via, changed) = {
+            let mut hub = self.hub();
+            let reply = hub.handle_body(&msg);
+            (reply, hub.client.clone(), hub.via.clone(), hub.changed)
+        };
+        self.client = client;
+        self.via = via;
+        self.changed = changed;
+        reply.map(|r| r.to_string())
+    }
+
+    /// \[experimental\] One message per line until the reader ends, each reply on its own line, as
+    /// `lorefile mcp` does on stdin and stdout. `Ok(())` when the reader ends.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the writer fails.
+    pub fn run(&mut self, reader: impl std::io::BufRead, writer: impl std::io::Write) -> Result<(), Error> {
+        let (done, client, via, changed) = {
+            let mut hub = self.hub();
+            let done = crate::mcp::serve_lines(&mut hub, reader, writer);
+            (done, hub.client.clone(), hub.via.clone(), hub.changed)
+        };
+        self.client = client;
+        self.via = via;
+        self.changed = changed;
+        done.map_err(|e| Error::Io { message: e.to_string() })
+    }
+}
+
+/// What a space refuses to be read for, the same for [`Space::load`] and [`McpSession::open`]: a
+/// newer format, or a pack this build left out.
+fn refusal_of(loaded: &crate::spaces::Loaded) -> Option<Error> {
+    if let Some(message) = loaded.ont.newer_refusal() {
+        return Some(Error::NewerFormat { message });
+    }
+    pack_left_out(loaded)
+}
+
+/// A pack this build left out (the `choose-packs` feature, #33): its guardrails would be missing,
+/// so the space is not read, by `Space::load`, `McpSession::open` or `Server::start` alike.
+fn pack_left_out(loaded: &crate::spaces::Loaded) -> Option<Error> {
+    let p = loaded.ont.load_problems.iter().find(|p| p.contains(crate::compose::PACK_LEFT_OUT))?;
+    let message = p.find("`uses: ").map(|i| p[i..].to_string()).unwrap_or_else(|| p.clone());
+    Some(Error::Refused { message })
 }

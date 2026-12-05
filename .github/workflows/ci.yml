@@ -62,6 +62,28 @@ jobs:
           cargo test --locked --no-default-features --no-run
           cargo test --locked --no-default-features --doc
           cargo test --locked --no-default-features --test library_alone --test library_pins
+          # the short-list build: no pack, then one pack, and its own tests
+          cargo build --lib --locked --no-default-features --features choose-packs
+          cargo clippy --lib --locked --no-default-features --features choose-packs -- -D warnings
+          cargo test --locked --no-default-features --features choose-packs,pack-personal --test library_lean
+          # and with `serve`: Server::start refuses a space whose pack was left out, as Space::load does
+          cargo test --locked --no-default-features --features choose-packs,pack-personal,serve --test library_lean
+      # The library with `serve` (#38): `lorefile::Server` brings tiny_http and getrandom, and
+      # still none of the command line's dependencies nor DuckDB.
+      - name: the library with the serve feature compiles, with only its two dependencies, and its server tests pass
+        run: |
+          cargo build --lib --locked --no-default-features --features serve
+          cargo clippy --lib --locked --no-default-features --features serve -- -D warnings
+          cargo tree --locked --no-default-features --features serve -e normal --prefix none > "$RUNNER_TEMP/serve-tree.txt"
+          for want in tiny_http getrandom; do
+            if ! grep -qE "^$want " "$RUNNER_TEMP/serve-tree.txt"; then
+              echo "::error::the serve feature lacks $want"; exit 1
+            fi
+          done
+          if grep -E '^(clap|flate2|tar|duckdb) ' "$RUNNER_TEMP/serve-tree.txt"; then
+            echo "::error::the serve feature pulls in a dependency of the command line"; exit 1
+          fi
+          cargo test --locked --no-default-features --features serve --test serve_inprocess
       - name: every shipped folder compiles clean
         run: |
           for d in examples/* packs/*; do

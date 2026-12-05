@@ -75,7 +75,7 @@ enum Cmd {
         /// What bears on this task only, in at most 600 words unless --max-words says: `--task "refund an order"`.
         #[arg(long)]
         task: Option<String>,
-        /// At most this many words (100 or more), cut by importance; the answer's header says how many it used.
+        /// At most this many words, cut by importance; the answer's header says how many it used. Under 100 the answer is compact; under 40 is answered as 40.
         #[arg(long = "max-words")]
         max_words: Option<usize>,
     },
@@ -148,6 +148,17 @@ enum Cmd {
         /// at start-up with --allow-edit; the History page keeps its Start history button).
         #[arg(long)]
         no_history: bool,
+        /// [experimental] The caller every check from this launch carries (an action's `may_be_called_by`).
+        /// Set it in the client's config file: the agent can't change it, and a `caller` it passes is
+        /// ignored with a note. Without it, `caller` is taken as the agent says it.
+        #[arg(long = "as", value_name = "CALLER", value_parser = caller_arg)]
+        acts_as: Option<String>,
+        /// [experimental] Which tools agents are offered: all (the default), stable, core (five tools
+        /// with short descriptions, for a small local model: summary, where_is, constraints_for,
+        /// validate, propose_patch), or tool names with commas between them. A tool left out is
+        /// refused when called.
+        #[arg(long, value_name = "SET", value_parser = tools_arg)]
+        tools: Option<mcp::ToolSet>,
     },
     /// Serve the web UI and JSON API.
     Serve {
@@ -201,6 +212,13 @@ enum Cmd {
         /// and this machine's loopback addresses are always allowed.
         #[arg(long = "oauth-redirect", value_name = "URL")]
         oauth_redirect: Vec<String>,
+        /// [experimental] Which tools agents are offered: all (the default), stable, core (five tools
+        /// with short descriptions, for a small local model: summary, where_is, constraints_for,
+        /// validate, propose_patch), or tool names with commas between them. A tool left out is
+        /// refused when called. It is the default, not a limit: a named token made with its own
+        /// --tools gets that set instead, wider or narrower.
+        #[arg(long, value_name = "SET", value_parser = tools_arg)]
+        tools: Option<mcp::ToolSet>,
     },
     /// Who stands behind each definition: list the grades, accept, or record a check.
     Trust {
@@ -237,6 +255,10 @@ enum Cmd {
         /// Move the space from one revision of a preview to the next.
         #[arg(long, value_name = "NAME")]
         preview: Option<String>,
+        /// Write an approver given as `none`, `n/a` or `no one` as `nobody`, so its check names no
+        /// approver. Without it each stays as written, with W160. --dry-run lists them either way.
+        #[arg(long)]
+        nobody_words: bool,
     },
     /// Make a space built on another (format 5): `lorefile new acme --from client-base --param
     /// business_model=d2c --param time_zone=America/New_York`. It is written beside the base (in
@@ -256,7 +278,12 @@ enum Cmd {
         #[command(subcommand)]
         op: Option<ExamplesCmd>,
     },
-    /// Write the space for other tools: `--ossie` (Apache Ossie) or `--rdf` (OWL, SKOS and SHACL).
+    /// [experimental] Named agent tokens for tools that don't sign in with OAuth: each has its own level.
+    Token {
+        #[command(subcommand)]
+        op: Option<TokenCmd>,
+    },
+    /// Write the space for other tools: `--ossie` (Apache Ossie), `--rdf` (OWL, SKOS and SHACL) or `--markdown` (notes for a notes app).
     Export {
         /// Apache Ossie (draft 0.3.0.dev0), the format dbt, Snowflake, Cube and NVIDIA's Auto Ontology read.
         #[arg(long, conflicts_with = "rdf")]
@@ -264,11 +291,16 @@ enum Cmd {
         /// One RDF graph: OWL classes and properties, SKOS labels, SHACL shapes, for Protégé, GraphDB, Stardog, TopBraid.
         #[arg(long)]
         rdf: bool,
+        /// Markdown notes for a notes app such as Obsidian [experimental]: one note per entity, action,
+        /// word and website under --out, with front matter and [[links]]. A note you edited, and any
+        /// note of your own, is never written over or deleted.
+        #[arg(long, conflicts_with_all = ["ossie", "rdf"])]
+        markdown: bool,
         /// With --rdf: turtle (default), jsonld, ntriples or rdfxml.
         #[arg(long, requires = "rdf")]
         format: Option<String>,
         /// Ossie: a folder for the three files (YAML, or JSON with --json), or a `.json` file for all three in one.
-        /// RDF: the file to write. Without it the export is printed.
+        /// RDF: the file to write. Without it the export is printed. Markdown: the folder for the notes (required).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -276,23 +308,29 @@ enum Cmd {
     /// database's column list, Apache Ossie documents or an RDF file (OWL, RDFS, SKOS, SHACL).
     /// Nothing is written unless the result compiles. Onto a space that already has content, a
     /// sheets or schema import is one proposal on its own imports/<id> branch, for a person to accept.
+    /// Notes from `export --markdown` come back as one proposal too.
     Import {
         /// The Ossie semantic model (YAML or JSON).
-        #[arg(long, value_name = "SEMANTIC_MODEL", required_unless_present_any = ["from_rdf", "from_sheets", "from_schema", "template"], conflicts_with_all = ["from_rdf", "from_sheets", "from_schema", "template"])]
+        #[arg(long, value_name = "SEMANTIC_MODEL", required_unless_present_any = ["from_rdf", "from_sheets", "from_schema", "from_markdown", "template"], conflicts_with_all = ["from_rdf", "from_sheets", "from_schema", "from_markdown", "template"])]
         from_ossie: Option<PathBuf>,
         /// An RDF file: Turtle, N-Triples, RDF/XML or JSON-LD (OWL classes become entities, SHACL shapes guardrails).
-        #[arg(long, value_name = "FILE", conflicts_with_all = ["from_sheets", "from_schema", "template"])]
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["from_sheets", "from_schema", "from_markdown", "template"])]
         from_rdf: Option<PathBuf>,
         /// Sheets: a folder of CSV files (entities.csv, fields.csv, links.csv, guardrails.csv,
         /// actions.csv, words.csv, metrics.csv, functions.csv, sources.csv, field_sets.csv,
         /// areas.csv …), or one sub-folder of them per area, or an .xlsx workbook with one tab per sheet.
-        #[arg(long, value_name = "FOLDER_OR_XLSX", conflicts_with_all = ["from_schema", "template"])]
+        #[arg(long, value_name = "FOLDER_OR_XLSX", conflicts_with_all = ["from_schema", "from_markdown", "template"])]
         from_sheets: Option<PathBuf>,
         /// A database's column list as a CSV (table, column, type, is_key, comment), as
         /// information_schema.columns exports it: one entity per table, bound to it. Lorefile never
         /// connects to the database.
-        #[arg(long, value_name = "CSV", conflicts_with = "template")]
+        #[arg(long, value_name = "CSV", conflicts_with_all = ["from_markdown", "template"])]
         from_schema: Option<PathBuf>,
+        /// Markdown notes written by `export --markdown` and edited in a notes app [experimental]:
+        /// changed descriptions, new words and new links come back as one proposal for a person to
+        /// accept. Nothing is written to the space. Needs --into <space>.
+        #[arg(long, value_name = "FOLDER", conflicts_with_all = ["from_rdf", "from_sheets", "from_schema", "template"])]
+        from_markdown: Option<PathBuf>,
         /// Write the empty sheets, one example row each: `--template sheets` (into ./sheets, or --into).
         #[arg(long, value_name = "WHAT")]
         template: Option<String>,
@@ -305,10 +343,10 @@ enum Cmd {
         /// With --from-schema: the area every entity goes in.
         #[arg(long, requires = "from_schema")]
         area: Option<String>,
-        /// With --from-sheets or --from-schema: who made it, shown on the proposal, the branch and the grades.
+        /// With --from-sheets, --from-schema or --from-markdown: who made it, shown on the proposal, the branch and the grades.
         #[arg(long)]
         by: Option<String>,
-        /// With --from-sheets or --from-schema: one sentence for the person who reviews it.
+        /// With --from-sheets, --from-schema or --from-markdown: one sentence for the person who reviews it.
         #[arg(long)]
         reason: Option<String>,
         /// Ossie: the ontology document (concepts become entities, relationships links).
@@ -354,6 +392,36 @@ enum ExamplesCmd {
     },
     /// Take an added example out of this folder (the download stays in the cache).
     Remove { id: String },
+}
+
+#[derive(Subcommand)]
+enum TokenCmd {
+    /// Every named token: its level, private definitions, who it acts as, when it was made and
+    /// last used (the default). Never a token or a hash.
+    List,
+    /// Make a token and print it once. Lorefile keeps only its hash.
+    Add {
+        /// The token's name: 1 to 40 of a-z, 0-9, - _ . (`open-webui`).
+        #[arg(value_parser = token_name_arg)]
+        name: String,
+        /// read: it can't suggest. propose: what it suggests waits for a person. direct: written
+        /// when the server runs with --allow-edit, marked unverified.
+        #[arg(long, value_enum, default_value_t = tokens::Level::Read)]
+        level: tokens::Level,
+        /// The caller its checks carry (an action's may_be_called_by). Without it the token acts as no caller.
+        #[arg(long = "as", value_name = "CALLER", value_parser = caller_arg)]
+        acts_as: Option<String>,
+        /// It may pass include_private. Without it, private definitions are left out, and on a
+        /// space that keeps some its changes wait for a person.
+        #[arg(long)]
+        private: bool,
+        /// [experimental] The tools this token is offered: all, stable, core, or names. It wins over
+        /// the server's --tools, wider or narrower; without it the token gets the server's set.
+        #[arg(long, value_name = "SET", value_parser = tools_arg)]
+        tools: Option<mcp::ToolSet>,
+    },
+    /// Revoke a token: a server running on this folder refuses it from its next request.
+    Revoke { name: String },
 }
 
 #[derive(Subcommand)]
@@ -428,6 +496,16 @@ fn resolve_dir(explicit: Option<PathBuf>) -> PathBuf {
         }
     }
     PathBuf::from(".")
+}
+
+/// The data layer's "unknown type X" with the hint after it (#36); any other error as it is.
+fn unknown_type_hint(e: anyhow::Error, hint: &str) -> anyhow::Error {
+    let said = e.to_string();
+    if said.starts_with("unknown type ") {
+        anyhow::anyhow!(private::with_hint(&said, hint))
+    } else {
+        e
+    }
 }
 
 fn print_json<T: serde::Serialize>(v: &T) {
@@ -657,6 +735,8 @@ struct MigrateAsk<'a> {
     leave_waiting: bool,
     preview: Option<&'a str>,
     json: bool,
+    /// `--nobody-words` (#35).
+    nobody_words: bool,
 }
 
 /// A command written wrong: its sentence, and exit 2, as a flag clap doesn't know exits (spec E1).
@@ -666,7 +746,7 @@ fn written_wrong(sentence: impl std::fmt::Display) -> ! {
 }
 
 fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) -> Result<()> {
-    let MigrateAsk { to, dry_run, all, leave_waiting, preview, json } = ask;
+    let MigrateAsk { to, dry_run, all, leave_waiting, preview, json, nobody_words } = ask;
     if let Some(p) = preview {
         written_wrong(format!("this Lorefile has no preview `{}` to move between revisions (no preview ships in {})", p, env!("CARGO_PKG_VERSION")));
     }
@@ -689,7 +769,7 @@ fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) 
             }
             continue;
         }
-        let plan = match migrate::plan(dir) {
+        let plan = match migrate::plan_with(dir, &migrate::Options { nobody_words }) {
             Ok(p) => p,
             Err(e) => {
                 refused = true;
@@ -701,7 +781,13 @@ fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) 
                 continue;
             }
         };
-        let result = if dry_run { Ok(migrate::dry_run_words(&plan, all)) } else { migrate::write(&plan, leave_waiting, "person via CLI", spaces_root) };
+        let mut result = if dry_run { Ok(migrate::dry_run_words(&plan, all)) } else { migrate::write(&plan, leave_waiting, "person via CLI", spaces_root) };
+        // a space already moved: the flag has nothing to do (#35)
+        if nobody_words && plan.from >= schema::FORMAT {
+            if let Ok(w) = result.as_mut() {
+                *w = format!("{} --nobody-words only applies during the move: change `by:` to `nobody` in the file.\n", w.trim_end());
+            }
+        }
         refused |= result.is_err() || (dry_run && !plan.new_errors.is_empty());
         if json {
             let files: Vec<Json> = plan.files.iter().map(|(f, _, m)| json!({ "file": f, "rewritten": m.rewritten, "changes": m.changes.iter().map(|c| c.words()).collect::<Vec<_>>() })).collect();
@@ -710,6 +796,7 @@ fn migrate_cmd(dirs: &[(String, PathBuf)], spaces_root: &Path, ask: MigrateAsk) 
                 "files": files, "wants_you": plan.wants_you(), "may_change": plan.may_change, "waiting": plan.waiting.len(), "drafts": plan.drafts, "uncommitted": plan.uncommitted,
                 "errors_after": plan.errors_after, "warnings_after": plan.warnings_after, "new_errors": plan.new_errors,
                 "regraded": plan.regraded, "unmatched": plan.unmatched,
+                "nobody_words": { "asked": nobody_words, "approvers": plan.no_one().iter().map(|c| json!({ "action": c.at, "file": c.file, "from": c.from.trim(), "written": c.to.trim() })).collect::<Vec<_>>() },
                 "done": result.as_ref().ok(), "refused": result.as_ref().err(),
             }));
         } else {
@@ -757,9 +844,21 @@ pub fn main() -> Result<()> {
     if let Cmd::Examples { op } = &cli.cmd {
         return examples_cmd(op.as_ref().unwrap_or(&ExamplesCmd::List), &resolve_dir(cli.dir.clone()), cli.json);
     }
-    if let Cmd::Import { from_ossie, from_rdf, from_sheets, from_schema, template, connection, kind, area, by, reason, ontology, mapping, into, only, depth, report, keep_grades, no_parents } = &cli.cmd {
+    // named agent tokens (#43): the folder's own file, before any space is loaded or example written
+    if let Cmd::Token { op } = &cli.cmd {
+        let dir = resolve_dir(cli.dir.clone());
+        if !dir.exists() {
+            bail!("folder not found: {}", dir.display());
+        }
+        return token_cmd(op.as_ref().unwrap_or(&TokenCmd::List), &dir, cli.json);
+    }
+    if let Cmd::Import { from_ossie, from_rdf, from_sheets, from_schema, from_markdown, template, connection, kind, area, by, reason, ontology, mapping, into, only, depth, report, keep_grades, no_parents } = &cli.cmd {
         if let Some(what) = template {
             return import_template(what, into.as_deref(), cli.json);
+        }
+        if let Some(folder) = from_markdown {
+            let Some(into) = into else { bail!("--into <folder> says which space the notes belong to") };
+            return import_markdown(folder, into, by.as_deref(), reason.as_deref(), cli.dir.as_deref(), cli.include_private, *report, cli.json);
         }
         if from_sheets.is_some() || from_schema.is_some() {
             let Some(into) = into else { bail!("--into <folder> says which space to create or extend") };
@@ -802,12 +901,12 @@ pub fn main() -> Result<()> {
 
     // the long-running servers take the whole registry
     match cli.cmd {
-        Cmd::Mcp { allow_edit, commit_edits, no_commit_edits, no_history } => {
+        Cmd::Mcp { allow_edit, commit_edits, no_commit_edits, no_history, acts_as, tools } => {
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return mcp::run_stdio(reg, edit, cli.space);
+            return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default());
         }
-        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, .. } => {
+        Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, .. } => {
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
             let flags = serve::OAuthFlags {
                 off: no_oauth,
@@ -818,13 +917,13 @@ pub fn main() -> Result<()> {
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return serve::run(reg, &host, port, edit, login, flags, None);
+            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default());
         }
         _ => {}
     }
 
     // `migrate`: each space by its own number, a base before the spaces built on it
-    if let Cmd::Migrate { to, dry_run, all, leave_waiting, preview } = &cli.cmd {
+    if let Cmd::Migrate { to, dry_run, all, leave_waiting, preview, nobody_words } = &cli.cmd {
         let dirs: Vec<(String, PathBuf)> = match (&cli.space, reg.single) {
             (None, false) => migrate_order(&reg),
             _ => {
@@ -838,7 +937,7 @@ pub fn main() -> Result<()> {
             }
         };
         let spaces_root = reg.root.clone();
-        return migrate_cmd(&dirs, &spaces_root, MigrateAsk { to: *to, dry_run: *dry_run, all: *all, leave_waiting: *leave_waiting, preview: preview.as_deref(), json: cli.json });
+        return migrate_cmd(&dirs, &spaces_root, MigrateAsk { to: *to, dry_run: *dry_run, all: *all, leave_waiting: *leave_waiting, preview: preview.as_deref(), json: cli.json, nobody_words: *nobody_words });
     }
 
     // `validate` on a folder of spaces checks each of them
@@ -908,18 +1007,9 @@ pub fn main() -> Result<()> {
     // --include-private; `validate` (the space's own errors) names them, since its reader is the owner
     let reads = matches!(cli.cmd, Cmd::Summary { .. } | Cmd::Describe { .. } | Cmd::Search { .. } | Cmd::Neighbors { .. } | Cmd::Path { .. } | Cmd::Rules { .. } | Cmd::Where { .. } | Cmd::Instances { .. } | Cmd::Query { .. } | Cmd::Tables);
     let public = if reads && !cli.include_private { loaded.public() } else { None };
-    if public.is_some() {
-        let asked: Vec<&String> = match &cli.cmd {
-            Cmd::Describe { name } | Cmd::Rules { name } | Cmd::Where { name } | Cmd::Instances { name, .. } | Cmd::Neighbors { name, .. } => vec![name],
-            Cmd::Path { from, to } => vec![from, to],
-            _ => vec![],
-        };
-        for n in asked {
-            if let Some(p) = private::names_private(&loaded.ont, loaded.private_set(), n) {
-                bail!("{} is private here. Ask with --include-private.", p);
-            }
-        }
-    }
+    // a private name is asked of the public view, where it isn't, so it is answered as a name
+    // that isn't there; each such answer ends with one hint, the same for both (#36)
+    let hint = if public.is_some() { private::MAYBE_PRIVATE_CLI } else { "" };
     let (ont, report) = (public.map(|p| &p.ont).unwrap_or(&loaded.ont), &loaded.report);
     let not_shown = public.map(|_| private::not_shown_footer(loaded.private_set())).unwrap_or_default();
 
@@ -975,7 +1065,8 @@ pub fn main() -> Result<()> {
                 Some(j) => print!("```json\n{}\n```\n", serde_json::to_string_pretty(&j).unwrap_or_default()),
                 None => {
                     let hits = ont.search(&name, 5);
-                    bail!("nothing named `{}`. Did you mean: {}", name, hits.iter().map(|h| h.name.clone()).collect::<Vec<_>>().join(", "));
+                    let said = if hits.is_empty() { format!("nothing named `{}`", name) } else { format!("nothing named `{}`. Did you mean: {}", name, hits.iter().map(|h| h.name.clone()).collect::<Vec<_>>().join(", ")) };
+                    bail!(private::with_hint(&said, hint));
                 }
             },
         },
@@ -990,7 +1081,7 @@ pub fn main() -> Result<()> {
             }
         }
         Cmd::Neighbors { name, depth } => {
-            let Some(sg) = ont.neighbors(&name, depth) else { bail!("unknown type `{}`", name) };
+            let Some(sg) = ont.neighbors(&name, depth) else { bail!(private::with_hint(&format!("unknown type `{}`", name), hint)) };
             if cli.json {
                 print_json(&sg)
             } else {
@@ -1007,6 +1098,8 @@ pub fn main() -> Result<()> {
                     println!("{} ─{}→ {}", e.from, e.relationship, e.to);
                 }
             }
+            // the hint only when an end is not there (#36)
+            None if ont.type_(&from).is_none() || ont.type_(&to).is_none() => bail!(private::with_hint(&format!("no path between `{}` and `{}`", from, to), hint)),
             None => bail!("no path between `{}` and `{}`", from, to),
         },
         Cmd::Rules { name } => {
@@ -1014,18 +1107,23 @@ pub fn main() -> Result<()> {
             if cli.json {
                 print_json(&cs)
             } else {
+                let none = cs.is_empty();
                 for c in cs {
                     println!("{:<8} {:<6} {} — {}  [{}]", c.id, c.severity, c.name, c.rule, c.applies_to);
                 }
                 // an entity: the rules on the actions that take it (0.3.0 review, O5)
-                if let Some(w) = ont.type_(&name).and_then(|t| ont.rules_on_actions_words(&t.name)) {
-                    println!("{}", w);
+                match ont.type_(&name).and_then(|t| ont.rules_on_actions_words(&t.name)) {
+                    Some(w) => println!("{}", w),
+                    // nothing at all: said, with the hint, the same for a private name, a name
+                    // that isn't there and one with no rules (#36); still a success
+                    None if none => println!("{}", private::with_hint(&format!("no rules for `{}`", name.trim()), hint)),
+                    None => {}
                 }
             }
         }
         Cmd::Where { name } => {
             let data = DataLayer::new(ont);
-            print_json(&data.where_is(&name)?);
+            print_json(&data.where_is(&name).map_err(|e| unknown_type_hint(e, hint))?);
         }
         Cmd::Instances { name, limit } => {
             let data = DataLayer::new(ont);
@@ -1038,7 +1136,7 @@ pub fn main() -> Result<()> {
                 }
                 return Ok(());
             }
-            let rows = if ont.type_(&name).is_none() && !ont.relationship(&name).is_empty() { data.edges(&name)? } else { data.instances(&name)? };
+            let rows = if ont.type_(&name).is_none() && !ont.relationship(&name).is_empty() { data.edges(&name)? } else { data.instances(&name).map_err(|e| unknown_type_hint(e, hint))? };
             let total = rows.len();
             let mut shown: Vec<_> = rows.into_iter().take(limit).collect();
             // without --include-private, a row read from a file loses the columns that hold a
@@ -1077,23 +1175,40 @@ pub fn main() -> Result<()> {
             }
             // `--metric managed_starts=7`: a number when it reads as one
             let metric_values = parse_inputs(&metrics)?;
-            let who = approvals::Asker { said: caller, connection: None };
+            let who = approvals::Asker { said: caller, ..Default::default() };
             // a check runs everything, private guardrails too; without --include-private a private
             // rule's line holds back its name and words, never its result (format 5 spec, B4)
             let hold = !cli.include_private && !loaded.private_set().is_empty();
-            if hold && loaded.private_set().is_private(private::Kind::Action, action.trim()) {
-                bail!("{} is private here. Ask with --include-private.", action.trim());
+            // an action the public view hasn't (a private one, or one that isn't there) is answered
+            // from the public view's actions, the same either way (#36)
+            if let Some(p) = loaded.public().filter(|_| hold) {
+                if p.ont.action(action.trim()).is_none() {
+                    bail!(private::with_hint(&rules::unknown_action(&p.ont, &action), private::MAYBE_PRIVATE_CLI));
+                }
+                // `--kind` read against the public view: a private entity is no entity here (#36)
+                if let Some(e) = rules::kinds_not_shown(&p.ont, &action, &said) {
+                    bail!(private::with_hint(&e, private::MAYBE_PRIVATE_CLI));
+                }
             }
-            let mut rep = rules::check_action_full(ont, &data, &action, &raw, &said, &metric_values, &who)?;
+            // the words the person sent are said back where the answer repeats them, and only
+            // there (#36): `missing input payer (a Patron)` names no private entity (sec S2)
+            let inputs: Vec<(String, String)> = raw.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect();
+            let kinds: Vec<(String, String)> = said.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let slots = private::check_slots(&action, &inputs, &kinds, who.said.as_deref());
+            let mut rep = match rules::check_action_full(ont, &data, &action, &raw, &said, &metric_values, &who) {
+                Ok(rep) => rep,
+                Err(e) if hold => bail!(loaded.scrub().generated_keeping(&e.to_string(), &slots)),
+                Err(e) => return Err(e),
+            };
             if cli.json && hold {
                 let mut j = json!(rep);
-                private::hold_back_check(&mut j, ont, loaded.private_set(), loaded.scrub());
+                private::hold_back_check(&mut j, ont, loaded.private_set(), loaded.scrub(), &slots);
                 print_json(&j);
             } else if cli.json {
                 print_json(&rep);
             } else {
                 if hold {
-                    private::hold_back_report(&mut rep, ont, loaded.private_set(), loaded.scrub());
+                    private::hold_back_report(&mut rep, ont, loaded.private_set(), loaded.scrub(), &slots);
                 }
                 let mark = match rep.verdict.as_str() { "pass" => "✓", "warn" => "⚠", "unknown" => "?", _ => "✗" };
                 println!("{} {}", mark, rep.summary);
@@ -1164,9 +1279,10 @@ pub fn main() -> Result<()> {
             let data = DataLayer::new(ont);
             print_json(&data.sql_catalog()?);
         }
-        Cmd::Export { ossie: false, rdf: true, format, out } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
+        Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
+        Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Examples { .. } | Cmd::Migrate { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -1359,7 +1475,7 @@ fn print_area_plan(plan: &trust::AreaPlan, by: Option<&str>) {
 /// `lorefile export --ossie`: three documents, printed or written.
 fn export_ossie(ont: &Ontology, report: &validate::Report, ossie: bool, out: Option<PathBuf>, as_json: bool, include_private: bool) -> Result<()> {
     if !ossie {
-        bail!("say which format: --ossie (Apache Ossie) or --rdf (OWL, SKOS and SHACL)");
+        bail!("say which format: --ossie (Apache Ossie), --rdf (OWL, SKOS and SHACL) or --markdown (notes for a notes app)");
     }
     // private definitions are left out and counted, or written marked (format 5 spec, B5)
     let shown = private::for_export(ont, include_private);
@@ -1437,6 +1553,87 @@ fn export_rdf(ont: &Ontology, report: &validate::Report, format: Option<&str>, o
 #[cfg(not(feature = "rdf"))]
 fn export_rdf(_: &Ontology, _: &validate::Report, _: Option<&str>, _: Option<PathBuf>, _: bool) -> Result<()> {
     bail!("this lorefile was built without RDF support (the `rdf` feature); use a full or slim release build, or `cargo build --features rdf`")
+}
+
+/// A path made absolute with every folder that exists resolved (symbolic links and all), so two
+/// spellings of one folder compare equal.
+fn resolved(p: &Path) -> PathBuf {
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf()) };
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = abs.clone();
+    loop {
+        if let Ok(c) = at.canonicalize() {
+            return tail.into_iter().rev().fold(c, |acc, part| acc.join(part));
+        }
+        match (at.file_name().map(|n| n.to_os_string()), at.parent().map(|x| x.to_path_buf())) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                at = parent;
+            }
+            _ => return abs,
+        }
+    }
+}
+
+/// `lorefile export --markdown --out <folder>`: one note per entity, action, word and website
+/// (#41, experimental). A note a person edited, or wrote, is never written over; nothing is deleted.
+fn export_markdown(ont: &Ontology, report: &validate::Report, out: Option<PathBuf>, as_json: bool, include_private: bool) -> Result<()> {
+    let Some(out) = out else { bail!("--markdown writes many files: say where with --out <folder>") };
+    if out.is_file() {
+        bail!("{} is a file; --out takes a folder for the notes", out.display());
+    }
+    let root = ont.root.canonicalize().unwrap_or_else(|_| ont.root.clone());
+    let at = resolved(&out);
+    if at.starts_with(&root) {
+        bail!("write the notes outside the space's folder ({}): a notes folder is yours, and Share pushes the space's", root.display());
+    }
+    if !report.ok() {
+        eprintln!("note: this space has {} compile errors; the export shows it as it is", report.errors().len());
+    }
+    // private definitions are left out and counted, or written marked (as the other exports do)
+    let shown = private::for_export(ont, include_private);
+    let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
+    let scan = if at.exists() {
+        markdown::scan(&at).ok_or_else(|| anyhow::anyhow!("more than {} notes under {}; export into a folder of its own", ontology::grouped(markdown::MAX_NOTES), at.display()))?
+    } else {
+        markdown::Scan::default()
+    };
+    std::fs::create_dir_all(&at).map_err(|e| anyhow::anyhow!("making {}: {}", at.display(), e))?;
+    let done = markdown::export(view, &at, &scan);
+    let mut notes: Vec<String> = shown.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
+    if include_private && shown.is_some() {
+        notes.push("these notes hold private definitions. Keep this folder out of anything you share or sync.".into());
+    }
+    if as_json {
+        print_json(&json!({
+            "into": at, "notes_format": markdown::NOTES_VERSION,
+            "written": done.written, "unchanged": done.unchanged, "kept": done.kept, "not_in_export": done.not_in_export,
+            "skipped": done.skipped.iter().map(|(f, why)| json!({ "file": f, "why": why })).collect::<Vec<_>>(),
+            "notes": notes,
+        }));
+        return Ok(());
+    }
+    let plural = |n: usize, one: &str, many: &str| if n == 1 { one.to_string() } else { many.to_string() };
+    let n = done.written.len();
+    let unchanged = if done.unchanged > 0 { format!(" ({} unchanged)", done.unchanged) } else { String::new() };
+    eprintln!("wrote {} {} into {}{}", n, plural(n, "note", "notes"), at.display(), unchanged);
+    if !done.kept.is_empty() {
+        let k = done.kept.len();
+        eprintln!("kept {} {} you edited: {}", k, plural(k, "note", "notes"), done.kept.join(", "));
+        eprintln!("  Run `lorefile import --from-markdown {} --into <space>` to send {} edits, or delete {} for a fresh copy.", at.display(), plural(k, "its", "their"), plural(k, "it", "them"));
+    }
+    if !done.not_in_export.is_empty() {
+        let k = done.not_in_export.len();
+        eprintln!("{} {} here {} no longer in the export (removed, renamed or private now): {}", k, plural(k, "note", "notes"), plural(k, "is", "are"), done.not_in_export.join(", "));
+        eprintln!("  Lorefile never deletes a note. Delete {} yourself if you no longer want {}.", plural(k, "it", "them"), plural(k, "it", "them"));
+    }
+    for (f, why) in &done.skipped {
+        eprintln!("skipped {}: {}", f, why);
+    }
+    for n in &notes {
+        eprintln!("note: {}", n);
+    }
+    Ok(())
 }
 
 /// `lorefile import --from-rdf`: read the graph, build the files, compile, write only if clean.
@@ -1561,6 +1758,128 @@ fn import_sheets(source: SheetsSource, into: &Path, by: Option<&str>, reason: Op
     Ok(())
 }
 
+/// `lorefile import --from-markdown <folder> --into <space>` (#41, experimental): the edits in notes
+/// `export --markdown` wrote come back as one proposal; nothing is written to the space.
+#[allow(clippy::too_many_arguments)]
+fn import_markdown(folder: &Path, into: &Path, by: Option<&str>, reason: Option<&str>, spaces_root: Option<&Path>, include_private: bool, report: bool, as_json: bool) -> Result<()> {
+    if !folder.is_dir() {
+        bail!("{} is not a folder of notes", folder.display());
+    }
+    if !into.join("ontology.yaml").is_file() && !into.join("ontology.yml").is_file() {
+        bail!("{} is not a space (no ontology.yaml). Notes change a space that exists; they never make one", into.display());
+    }
+    let ont = Ontology::from_raw(crate::loader::load(into)?);
+    let before = validate::validate(&ont);
+    let set = private::PrivateSet::of(&ont);
+    let scrub = |s: &str| if include_private { s.to_string() } else { private::Scrub::new(&ont, &set).generated(s) };
+    // the view export would write: without --include-private, no private definition is in it
+    let shown = private::for_export(&ont, include_private);
+    let view = shown.as_ref().map(|(o, _)| o).unwrap_or(&ont);
+    let at = resolved(folder);
+    let scan = markdown::scan(&at).ok_or_else(|| anyhow::anyhow!("more than {} notes under {}; import one sub-folder at a time. Nothing was queued", ontology::grouped(markdown::MAX_NOTES), at.display()))?;
+    let reading = markdown::read_notes(&ont, view, &scan);
+    if reading.changes.len() > markdown::MAX_CHANGES {
+        bail!("these notes carry {} changes; one import takes at most {}. Import one sub-folder at a time. Nothing was queued", reading.changes.len(), markdown::MAX_CHANGES);
+    }
+    let planned = markdown::plan_changes(&ont, &reading.changes, include_private);
+    let mut not_read = reading.not_read.clone();
+    not_read.extend(planned.not_read.iter().cloned());
+    not_read.sort_by(|a, b| a.0.cmp(&b.0));
+    let files = planned.files;
+    if files.iter().any(|(f, _)| private::under_private(f)) {
+        bail!("a change here would write under private/, which never enters a proposal. Nothing was queued");
+    }
+    let changes: Vec<String> = planned.done.iter().map(|(_, s)| s.clone()).collect();
+    let edited = reading.read - reading.unchanged;
+    let read_line = if edited == 0 {
+        format!("read {} {} in {} ({} unchanged)", reading.read, if reading.read == 1 { "note" } else { "notes" }, at.display(), reading.unchanged)
+    } else {
+        format!("read {} {} in {} ({} unchanged, {} edited)", reading.read, if reading.read == 1 { "note" } else { "notes" }, at.display(), reading.unchanged, edited)
+    };
+    let not_read_json: Vec<Json> = not_read.iter().map(|(f, why)| json!({ "file": f, "why": why })).collect();
+    let print_head = |changes: &[(String, String)]| {
+        eprintln!("{}", read_line);
+        for (op, said) in changes {
+            eprintln!("  {} {}", if op.starts_with("add_") { "+" } else { "~" }, said);
+        }
+        if report {
+            for (f, why) in &not_read {
+                eprintln!("  not read: {}: {}", f, why);
+            }
+        } else if !not_read.is_empty() {
+            let n = not_read.iter().map(|(f, _)| f).collect::<std::collections::HashSet<_>>().len();
+            eprintln!("{} {} edits that were not read; add --report to list them", n, if n == 1 { "note has" } else { "notes have" });
+        }
+    };
+    let landed = |queued: Option<&str>, branch: Option<&str>, n: usize| json!({ "written": false, "queued": queued, "branch": branch, "files": n });
+    if files.is_empty() {
+        if as_json {
+            print_json(&json!({ "from": at, "into": into, "read": reading.read, "unchanged": reading.unchanged, "hand_written": reading.hand_written, "changes": changes, "not_read": not_read_json, "landed": landed(None, None, 0), "warnings": 0 }));
+            return Ok(());
+        }
+        print_head(&planned.done);
+        if not_read.is_empty() {
+            eprintln!("Nothing to propose: the space already has everything these notes say.");
+        } else {
+            eprintln!("Nothing to propose: none of the edits in these notes could be read.");
+        }
+        return Ok(());
+    }
+    // the same changes already waiting: nothing new
+    let mut mine: Vec<(String, String)> = files.clone();
+    mine.sort();
+    let waiting = proposals::list(&ont.root).into_iter().find(|p| p.status == "pending" && p.kind == crate::bundle::IMPORT && {
+        let mut theirs: Vec<(String, String)> = p.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect();
+        theirs.sort();
+        theirs == mine
+    });
+    if let Some(w) = waiting {
+        if as_json {
+            print_json(&json!({ "from": at, "into": into, "read": reading.read, "unchanged": reading.unchanged, "hand_written": reading.hand_written, "changes": changes, "not_read": not_read_json, "landed": landed(None, None, 0), "already_waiting": w.id, "warnings": 0 }));
+            return Ok(());
+        }
+        print_head(&planned.done);
+        eprintln!("Already waiting as {}, exactly as these notes say: nothing new was queued.", w.id);
+        return Ok(());
+    }
+    let (by_name, kept) = trust::import_by_words(by);
+    if !kept {
+        eprintln!("note  --by {:?} is not a short plain name (letters, digits, spaces and . - ' _, at most 60, without \"via\"), so the import is graded as a person's", by.unwrap_or(""));
+    }
+    let count = |op: &str| planned.done.iter().filter(|(o, _)| o == op || (op == "set_description" && o.starts_with("set_"))).count();
+    let parts: Vec<String> = [("set_description", "description", "descriptions"), ("add_term", "word", "words"), ("add_relationship", "link", "links")]
+        .iter()
+        .filter_map(|(op, one, many)| {
+            let n = count(op);
+            (n > 0).then(|| format!("{} {}", n, if n == 1 { one } else { many }))
+        })
+        .collect();
+    let summary = format!("Import from notes: {}", parts.join(" · "));
+    let reason = match reason.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => r.to_string(),
+        None => {
+            let first: Vec<&str> = changes.iter().take(5).map(|s| s.as_str()).collect();
+            let more = if changes.len() > 5 { format!(" and {} more", changes.len() - 5) } else { String::new() };
+            // the notes folder by its own name: its full path (a home folder) never goes into a proposal or the history
+            let name = at.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "notes".into());
+            format!("Imported from notes ({}): {}{}", name, first.join("; "), more)
+        }
+    };
+    let q = crate::bundle::queue(&ont, &before, spaces_root.unwrap_or(into), &files, &reason, &by_name, &summary, crate::bundle::IMPORT, true).map_err(|e| anyhow::anyhow!(scrub(&e)))?;
+    if as_json {
+        print_json(&json!({ "from": at, "into": into, "read": reading.read, "unchanged": reading.unchanged, "hand_written": reading.hand_written, "changes": changes, "not_read": not_read_json, "landed": landed(Some(&q.proposal.id), q.proposal.branch.as_deref(), q.files), "warnings": q.warnings }));
+        return Ok(());
+    }
+    print_head(&planned.done);
+    eprintln!("✓ checked as one with {}: 0 new errors · {} new warnings", into.display(), q.warnings);
+    match &q.proposal.branch {
+        Some(b) => eprintln!("Queued as one proposal, {} ({} files), on its own branch {}. main and the folder are untouched until a person accepts it in the page (Agents › To review, or History › Branches); Accept merges it.", q.proposal.id, q.files, b),
+        None => eprintln!("Queued as one proposal, {} ({} files). Nothing was written; a person accepts it in the page (Agents › To review). (No branch: the space's history is not its own repository.)", q.proposal.id, q.files),
+    }
+    eprintln!("Next: after you accept it, run `lorefile export --markdown --out {} --dir {}` so the notes match the space.", at.display(), into.display());
+    Ok(())
+}
+
 /// `lorefile import --from-ossie`: build the files, compile, write only if clean.
 #[allow(clippy::too_many_arguments)]
 fn import_ossie(sm: &Path, ontology: Option<&Path>, mapping: Option<&Path>, into: &Path, report: bool, keep_grades: bool, as_json: bool) -> Result<()> {
@@ -1658,6 +1977,97 @@ fn start_histories(reg: &Registry, edit: EditConfig, no_history: bool) {
 
 /// The flags as one config. A space commits by default when its history is its own;
 /// `--commit-edits` commits everywhere, `--no-commit-edits` nowhere.
+/// `--tools`: a set of tools, as `mcp::ToolSet::parse` takes it (#40). Written wrong, the command
+/// exits 2 before anything runs.
+fn tools_arg(text: &str) -> Result<mcp::ToolSet, String> {
+    mcp::ToolSet::parse(text)
+}
+
+/// `lorefile token add <name>`: a token's name (#43).
+fn token_name_arg(text: &str) -> Result<String, String> {
+    tokens::name_ok(text).map(|()| text.to_string())
+}
+
+/// When a token was made or last used, as `lorefile token list` shows it: "5 Dec", "today 10:02".
+fn token_day(at: Option<&str>, today_too: bool) -> String {
+    let Some(t) = at.and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok()) else { return if today_too { "never".into() } else { "-".into() } };
+    let local = t.with_timezone(&chrono::Local);
+    if today_too && local.date_naive() == chrono::Local::now().date_naive() {
+        return local.format("today %H:%M").to_string();
+    }
+    local.format("%-d %b").to_string()
+}
+
+/// `lorefile token add | list | revoke` (#43, experimental).
+fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
+    match op {
+        TokenCmd::Add { name, level, acts_as, private, tools } => {
+            let token = tokens::add(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref()).map_err(|e| anyhow::anyhow!(e))?;
+            if json_out {
+                print_json(&json!({ "name": name, "token": token, "level": level.word(), "private": private, "acts_as": acts_as, "tools": tools.as_ref().map(|t| t.flag()) }));
+                return Ok(());
+            }
+            let who = acts_as.as_ref().map(|a| format!("acts as {}", a)).unwrap_or_else(|| "acts as no caller".into());
+            let set = tools.as_ref().map(|t| format!(" · tools: {}", t.words())).unwrap_or_default();
+            println!("Made the token {}: {} · {} · private definitions {}{}", name, level.words(), who, if *private { "on" } else { "off" }, set);
+            println!();
+            println!("  {}", token);
+            println!();
+            println!("Shown once: Lorefile keeps only its hash, in {}.", dir.join(".lorefile").join("tokens.json").display());
+            println!("Send it to the server's /mcp as  Authorization: Bearer {}…", tokens::PREFIX);
+            println!("A server already running on this folder takes it from its next request.");
+        }
+        TokenCmd::List => {
+            let list = tokens::list(dir).map_err(|e| anyhow::anyhow!(e))?;
+            if json_out {
+                print_json(&json!({ "tokens": list }));
+                return Ok(());
+            }
+            if list.is_empty() {
+                println!("No named tokens. Make one: lorefile token add <name> --level read");
+                return Ok(());
+            }
+            let level_words = |w: &str| match w {
+                "propose" => tokens::Level::Propose.words(),
+                "direct" => tokens::Level::Direct.words(),
+                _ => tokens::Level::Read.words(),
+            };
+            let mut rows = vec![["Name".to_string(), "Level".into(), "Private".into(), "Acts as".into(), "Tools".into(), "Made".into(), "Last used".into()]];
+            for t in &list {
+                rows.push([
+                    t["name"].as_str().unwrap_or("").to_string(),
+                    level_words(t["level"].as_str().unwrap_or("")).to_string(),
+                    if t["private"].as_bool().unwrap_or(false) { "on" } else { "off" }.to_string(),
+                    t["acts_as"].as_str().unwrap_or("-").to_string(),
+                    t["tools"].as_str().unwrap_or("-").to_string(),
+                    token_day(t["created"].as_str(), false),
+                    token_day(t["last_used"].as_str(), true),
+                ]);
+            }
+            let widths: Vec<usize> = (0..7).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
+            for r in &rows {
+                let line: Vec<String> = r.iter().enumerate().map(|(i, c)| format!("{:<w$}", c, w = widths[i])).collect();
+                println!("{}", line.join("  ").trim_end());
+            }
+        }
+        TokenCmd::Revoke { name } => {
+            tokens::revoke(dir, name).map_err(|e| anyhow::anyhow!(e))?;
+            if json_out {
+                print_json(&json!({ "revoked": name }));
+            } else {
+                println!("Revoked {}. A running server refuses it from its next request.", name);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `lorefile mcp --as`: a caller's name, as "Acts as" takes it (#42). Empty is refused here: a
+/// launch that binds no caller leaves the flag out.
+fn caller_arg(text: &str) -> Result<String, String> {
+    approvals::acts_as_flag(text)?.ok_or_else(|| "--as needs a name, like support-agent".to_string())
+}
+
 fn edit_config(allow: bool, commit: bool, no_commit: bool) -> EditConfig {
     let policy = if no_commit {
         edit::CommitPolicy::Never
@@ -1756,7 +2166,7 @@ fn first_run() -> Result<()> {
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
     let login = serve::resolve_login(&reg.root, None, None, false)?;
-    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open))
+    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All)
 }
 
 /// `lorefile examples`: list, add, remove.

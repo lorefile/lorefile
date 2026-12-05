@@ -1232,7 +1232,11 @@ mod tests {
 /// Every public item of the library, one sorted line each, read from `src/api.rs` (which holds the
 /// whole API by rule; `api_exports_only_the_api` checks `src/lib.rs`): constants, structs with
 /// their derives and `[non_exhaustive]`, public fields, enums and their cases, public functions
-/// with their signatures (`[experimental]` when their docs start so), and trait impls.
+/// with their signatures, `cfg(feature = ..)` on an item compiled only with a feature, and trait
+/// impls. A function, struct or enum whose docs start with `\[experimental\]` has the mark
+/// `[experimental]` at the end of its line, and so does each field or case of an experimental
+/// struct or enum. Docs write the mark escaped, so rustdoc doesn't take it for a link, and only
+/// that form marks an item.
 pub fn api_lines() -> Vec<String> {
     api_lines_of(include_str!("api.rs"))
 }
@@ -1283,6 +1287,14 @@ fn api_lines_of(src: &str) -> Vec<String> {
         derives.sort();
         format!("{}{}{}", if closed_off { " [non_exhaustive]" } else { "" }, if derives.is_empty() { String::new() } else { format!(" {}", derives.join(", ")) }, serde_of(attrs))
     };
+    // an item compiled only with a feature says so on its line (`cfg(feature = "serve")`, #38): the
+    // list holds every item whatever the build
+    let cfg_of = |attrs: &[syn::Attribute]| -> String {
+        attrs.iter().filter(|a| a.path().is_ident("cfg")).map(|a| format!(" {}", tidy(&a.meta).replacen("cfg (", "cfg(", 1).replace(" = ", "=").replace('=', " = "))).collect()
+    };
+    // the mark at the end of an experimental item's line (and of each field or case of one); docs
+    // write it `\[experimental\]`, so rustdoc doesn't take it for a link
+    let experimental = |attrs: &[syn::Attribute]| if doc_of(attrs).starts_with("\\[experimental\\]") { "   [experimental]" } else { "" };
     // a function's signature as the list writes it: `mut self` is the function's own business
     let sig_of = |sig: &syn::Signature| -> String {
         let s = tidy(sig);
@@ -1294,21 +1306,23 @@ fn api_lines_of(src: &str) -> Vec<String> {
             syn::Item::Const(c) if public(&c.vis) => out.push(format!("const {}: {}", c.ident, tidy(&c.ty))),
             syn::Item::Static(st) if public(&st.vis) => out.push(format!("static {}{}: {}", if matches!(st.mutability, syn::StaticMutability::Mut(_)) { "mut " } else { "" }, st.ident, tidy(&st.ty))),
             syn::Item::Type(t) if public(&t.vis) => out.push(format!("type {}{} = {}", t.ident, tidy(&t.generics), tidy(&t.ty))),
-            syn::Item::Fn(f) if public(&f.vis) => out.push(format!("fn {}{}", sig_of(&f.sig), if doc_of(&f.attrs).starts_with("[experimental]") { "   [experimental]" } else { "" })),
+            syn::Item::Fn(f) if public(&f.vis) => out.push(format!("fn {}{}{}", sig_of(&f.sig), cfg_of(&f.attrs), experimental(&f.attrs))),
             syn::Item::Struct(s) if public(&s.vis) => {
                 let head = header(&s.attrs);
-                out.push(format!("struct {}{}", s.ident, head));
+                let mark = experimental(&s.attrs);
+                out.push(format!("struct {}{}{}{}", s.ident, head, cfg_of(&s.attrs), mark));
                 // a private field of an answer that serializes is in its JSON all the same
                 let serialized = head.split("; ").next().unwrap_or("").split([',', ' ']).any(|d| d == "Serialize");
                 for f in s.fields.iter().filter(|f| public(&f.vis) || serialized) {
-                    out.push(format!("struct {}.{}: {}{}{}", s.ident, f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), tidy(&f.ty), serde_of(&f.attrs), if public(&f.vis) { "" } else { "   [serialized, not public]" }));
+                    out.push(format!("struct {}.{}: {}{}{}{}", s.ident, f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), tidy(&f.ty), serde_of(&f.attrs), if public(&f.vis) { "" } else { "   [serialized, not public]" }, mark));
                 }
             }
             syn::Item::Enum(e) if public(&e.vis) => {
-                out.push(format!("enum {}{}", e.ident, header(&e.attrs)));
+                let mark = experimental(&e.attrs);
+                out.push(format!("enum {}{}{}", e.ident, header(&e.attrs), mark));
                 for v in &e.variants {
                     let fields: Vec<String> = v.fields.iter().map(|f| format!("{}: {}{}", f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), tidy(&f.ty), serde_of(&f.attrs))).collect();
-                    out.push(format!("enum {}::{}{}{}", e.ident, v.ident, if fields.is_empty() { String::new() } else { format!(" {{ {} }}", fields.join(", ")) }, serde_of(&v.attrs)));
+                    out.push(format!("enum {}::{}{}{}{}", e.ident, v.ident, if fields.is_empty() { String::new() } else { format!(" {{ {} }}", fields.join(", ")) }, serde_of(&v.attrs), mark));
                 }
             }
             syn::Item::Trait(t) if public(&t.vis) => {
@@ -1324,13 +1338,14 @@ fn api_lines_of(src: &str) -> Vec<String> {
             }
             syn::Item::Impl(i) => {
                 let ty = tidy(&i.self_ty);
+                let cfg = cfg_of(&i.attrs);
                 if let Some((_, tr, _)) = &i.trait_ {
-                    out.push(format!("impl {} for {}", tidy(tr), ty));
+                    out.push(format!("impl {} for {}{}", tidy(tr), ty, cfg));
                     continue;
                 }
                 for it in &i.items {
                     match it {
-                        syn::ImplItem::Fn(f) if public(&f.vis) => out.push(format!("fn {}::{}{}", ty, sig_of(&f.sig), if doc_of(&f.attrs).starts_with("[experimental]") { "   [experimental]" } else { "" })),
+                        syn::ImplItem::Fn(f) if public(&f.vis) => out.push(format!("fn {}::{}{}{}", ty, sig_of(&f.sig), cfg, experimental(&f.attrs))),
                         syn::ImplItem::Const(c) if public(&c.vis) => out.push(format!("const {}::{}: {}", ty, c.ident, tidy(&c.ty))),
                         syn::ImplItem::Type(t) if public(&t.vis) => panic!("src/api.rs: `pub type {}::{}` in an inherent impl: the API list can't say it", ty, t.ident),
                         _ => {}
@@ -1391,6 +1406,7 @@ pub fn api_lost(baseline: &[String], now: &[String]) -> Vec<String> {
     let (was, is) = (lines(baseline), lines(now));
     // `struct X [non_exhaustive] A, B; serde(..)` → (X, closed off, derives, what serde says)
     let head = |l: &str| -> Option<(String, bool, BTreeSet<String>, String)> {
+        let l = l.trim_end_matches("   [experimental]");
         let rest = l.strip_prefix("struct ").or_else(|| l.strip_prefix("enum "))?;
         let (name, tail) = rest.split_once(' ').unwrap_or((rest, ""));
         if name.contains('.') || name.contains("::") {
@@ -1431,7 +1447,7 @@ pub fn api_lost(baseline: &[String], now: &[String]) -> Vec<String> {
         }
     }
     // a new case of an enum the baseline had closed (a caller's `match` stops compiling)
-    for l in is.iter().filter(|l| !was.contains(l)) {
+    for l in is.iter().filter(|l| !was.contains(l) && !l.ends_with("[experimental]")) {
         let Some((en, _)) = l.strip_prefix("enum ").and_then(|r| r.split_once("::")) else { continue };
         if was.iter().filter_map(|w| head(w)).any(|(n, closed_off, ..)| n == format!("enum {}", en) && !closed_off) {
             out.push(format!("`{}` is a new case of the closed enum {}", l, en));
@@ -1443,6 +1459,18 @@ pub fn api_lost(baseline: &[String], now: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod api_tests {
     use super::*;
+
+    /// The combined 0.4.2 (eng S7.5): lanes A and C wrote the experimental mark two ways. Only
+    /// `\[experimental\]` marks an item, so a doc in `src/api.rs` that starts with the unescaped
+    /// form would make an experimental item stable without a word: none does, and the guard's
+    /// reading of the unescaped form marks nothing.
+    #[test]
+    fn the_experimental_mark_is_written_one_way() {
+        let unescaped: Vec<&str> = include_str!("api.rs").lines().filter(|l| l.trim_start().starts_with("/// [experimental]")).collect();
+        assert!(unescaped.is_empty(), "write it `/// \\[experimental\\]`: {:?}", unescaped);
+        assert_eq!(api_lines_of("/// [experimental] Not marked.\npub fn f() {}\n"), ["fn f()"]);
+        assert_eq!(api_lines_of("/// \\[experimental\\] Marked.\npub fn f() {}\n"), ["fn f()   [experimental]"]);
+    }
 
     /// What a text of `src/lib.rs` makes public, by any kind of item: a `pub use`'s path, `fn name`
     /// for a `#[doc(hidden)]` function (`(not #[doc(hidden)])` when it isn't), and the kind and
@@ -1589,7 +1617,7 @@ mod api_tests {
                 _ => {}
             }
         }
-        let builtin = ["String", "Vec", "Option", "Result", "bool", "u32", "u64", "usize", "str", "Self", "AsRef", "Into", "IntoIterator", "Iterator", "serde_json::Value"];
+        let builtin = ["String", "Vec", "Option", "Result", "bool", "u16", "u32", "u64", "usize", "str", "Self", "AsRef", "Into", "IntoIterator", "Iterator", "serde_json::Value"];
         let leaks: BTreeSet<String> = names.0.into_iter().filter(|n| !own.contains(n) && !builtin.contains(&n.as_str()) && !n.starts_with("std::")).collect();
         assert!(leaks.is_empty(), "a public signature or field in src/api.rs names a type that is not the library's own, std's or serde_json::Value: {:?}", leaks);
         // the list says it too: no `crate::` anywhere
@@ -1614,6 +1642,18 @@ mod api_tests {
             assert!(now.iter().any(|l| l == line), "{} -> no line {:?}", added, line);
             assert!(!base.iter().any(|l| l == line));
         }
+        // an experimental struct or enum: its line and each of its field or case lines carry the
+        // mark, and a later list may change or drop any of them
+        let added = "/// \\[experimental\\] A thing being tried.\n#[derive(Debug, Clone, Serialize)]\n#[non_exhaustive]\npub struct Tried {\n    /// \\[experimental\\] One.\n    pub one: String,\n    two: u32,\n}\n/// \\[experimental\\] A choice being tried.\n#[derive(Debug, Clone, Copy)]\npub enum Pick {\n    /// A.\n    A,\n}\n";
+        let now = api_lines_of(&format!("{}\n{}", src, added));
+        let new: Vec<&String> = now.iter().filter(|l| !base.contains(l)).collect();
+        assert_eq!(new, ["enum Pick Clone, Copy, Debug   [experimental]", "enum Pick::A   [experimental]", "struct Tried [non_exhaustive] Clone, Debug, Serialize   [experimental]", "struct Tried.one: String   [experimental]", "struct Tried.two: u32   [serialized, not public]   [experimental]"], "{:?}", new);
+        let mut changed = now.clone();
+        changed.retain(|l| !l.starts_with("struct Tried.one") && !l.starts_with("enum Pick "));
+        changed.extend(["struct Tried.one: u64   [experimental]".to_string(), "enum Pick::B   [experimental]".to_string(), "enum Pick Clone, Debug   [experimental]".to_string()]);
+        assert!(api_lost(&now, &changed).is_empty(), "an experimental line may change or go: {:?}", api_lost(&now, &changed));
+        changed.retain(|l| !l.contains("Tried"));
+        assert!(api_lost(&now, &changed).is_empty(), "or the whole type: {:?}", api_lost(&now, &changed));
         // an item defined elsewhere, a module, an exported macro: the list can't be made
         for added in ["pub use crate::spaces::Loaded as UnlistedInternal;", "pub mod unlisted {}", "#[macro_export] macro_rules! unlisted { () => {}; }", "sneak!();", "macro_rules! sneak { () => { pub fn sneaked() {} }; }", "#[cfg_attr(all(), derive(Default))]\npub struct Unlisted;"] {
             let text = format!("{}\n{}\n", src, added);

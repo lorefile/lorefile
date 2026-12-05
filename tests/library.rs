@@ -15,7 +15,7 @@ mod common;
 
 use agent::Agent;
 use common::*;
-use lorefile::{Change, Error, Inputs, Note, Space, SummaryAsk, Verdict};
+use lorefile::{Change, Decider, Error, Inputs, Note, Space, SummaryAsk, Verdict};
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -135,8 +135,10 @@ fn summary_is_mcps_without_the_history_line_and_the_task_summary_is_word_for_wor
     let space = Space::load(root().join("examples/ecommerce")).unwrap();
     let mut a = Agent::start(&root().join("examples/ecommerce"));
     assert_eq!(space.summary(&SummaryAsk::new().area("Fulfilment")).unwrap().trim_end(), without_history(&a.summary(json!({ "area": "Fulfilment" }))));
+    // under 100 words answers (#37), the library's text MCP's
+    assert_eq!(space.summary(&SummaryAsk::new().max_words(50)).unwrap().trim_end(), without_history(&a.summary(json!({ "max_words": 50 }))));
     // refused in MCP's words
-    for (ask, args) in [(SummaryAsk::new().max_words(50), json!({ "max_words": 50 })), (SummaryAsk::new().area("Nowhere"), json!({ "area": "Nowhere" })), (SummaryAsk::new().task("  "), json!({ "task": "  " }))] {
+    for (ask, args) in [(SummaryAsk::new().area("Nowhere"), json!({ "area": "Nowhere" })), (SummaryAsk::new().task("  "), json!({ "task": "  " }))] {
         let (said, error) = a.call("summary", args.clone());
         assert!(error, "{}", args);
         match space.summary(&ask) {
@@ -424,4 +426,313 @@ fn the_demo_program_runs_and_says_nothing_on_stderr() {
     let o = Command::new(&exe).arg(&flagged).output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("CUS-0107: Pass") && out.contains("ask first: Risk") && !out.contains("the app may refund now"), "{}", out);
+}
+
+/// #38: an MCP session inside an app answers as `lorefile mcp --no-examples --dir <space> --space
+/// <id>` does, byte for byte, for the tools an agent reads with.
+#[test]
+fn a_session_answers_as_lorefile_mcp() {
+    use lorefile::{McpOptions, McpSession};
+    let (_s, dir) = Scratch::copy("session-vs-mcp", "examples/ecommerce", "shop");
+    let lines: Vec<Json> = vec![
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "Test Client", "version": "1" }, "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "describe", "arguments": { "name": "Order" } } }),
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "search", "arguments": { "query": "refund" } } }),
+        json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "validate", "arguments": { "action": "cancel_order", "inputs": { "order": "ORD-1001" } } } }),
+        json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "where_is", "arguments": { "type": "Order" } } }),
+    ];
+    let input: String = lines.iter().map(|l| format!("{}\n", l)).collect();
+    let mut child = bin().args(["mcp", "--no-examples", "--space", "shop", "--dir"]).arg(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let program = child.wait_with_output().unwrap().stdout;
+    let mut session = McpSession::open(&dir, &McpOptions::new()).unwrap();
+    let mut inside = Vec::new();
+    session.run(std::io::Cursor::new(input), &mut inside).unwrap();
+    assert_eq!(String::from_utf8(inside).unwrap(), String::from_utf8(program).unwrap());
+}
+
+// ---------------- learn_run (#32) ----------------
+
+/// A newsletter space (tests/learn_run.rs): a Draft, and the action that sends it.
+fn newsletter(tag: &str) -> (Scratch, PathBuf) {
+    let s = Scratch::new(tag);
+    let dir = s.0.join("newsletter");
+    for (rel, text) in [
+        ("ontology.yaml", "name: newsletter\nversion: 0.1.0\nformat: 5\ndescription: A weekly newsletter.\n"),
+        ("types/draft.yaml", "entity: Draft\ndescription: A newsletter being written.\nproperties:\n  draft_id: { type: string, key: true }\n  list_size: integer\n"),
+        ("actions/send_newsletter.yaml", "# who may send, and when\naction: send_newsletter\ndescription: Send the week's newsletter.\ninputs:\n  draft: Draft\napprovals: [{ by: Editor }]\n"),
+    ] {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    (s, dir)
+}
+
+/// tests/learn_run.rs's example call, as the tool's arguments and as a `Run`.
+fn weekly(answers: Option<(&str, Vec<usize>)>) -> (Json, lorefile::Run) {
+    let steps = [(14, "send_newsletter", "Refused: lists over 500 need approval"), (22, "observe", "Draft saved automatically (every 30s)"), (30, "observe", "Nothing cites this step, so it is never kept")];
+    let claims = [
+        json!({ "op": "add_constraint", "applies_to": "send_newsletter", "name": "Large lists need approval", "rule": "draft.list_size <= 500", "severity": "block", "rationale": "Big sends go to the manager first.", "evidence_step": 14 }),
+        json!({ "op": "set_type_description", "type": "Draft", "text": "A newsletter being written. It autosaves every 30 seconds.", "evidence_step": 22 }),
+    ];
+    let mut args = json!({ "run_name": "weekly newsletter, 5 Dec", "run_at": "2026-11-28", "steps": steps.iter().map(|(n, a, r)| json!({ "n": n, "action": a, "result": r })).collect::<Vec<_>>(), "claims": claims, "reason": "Learned during the weekly newsletter run." });
+    let mut run = lorefile::Run::new("weekly newsletter, 5 Dec", "2026-11-28");
+    for (n, a, r) in steps {
+        run = run.step(n, a, r);
+    }
+    for c in claims {
+        run = run.claim(c);
+    }
+    run = run.reason("Learned during the weekly newsletter run.");
+    if let Some((by, confirmed)) = answers {
+        args["answers"] = json!({ "by": by, "confirmed": confirmed });
+        run = run.answers(by, confirmed);
+    }
+    (args, run)
+}
+
+#[test]
+fn learn_run_answers_as_mcp_learn_run() {
+    let (_a, lib_dir) = newsletter("learn-lib");
+    let (_b, mcp_dir) = newsletter("learn-mcp");
+    let space = Space::load(&lib_dir).unwrap();
+    let mut agent = Agent::start(&mcp_dir);
+    // the dry run: the whole answer, exactly
+    let (args, run) = weekly(None);
+    let asked = space.learn_run(&run).unwrap();
+    let said: Json = serde_json::from_str(&agent.tool("learn_run", args)).unwrap();
+    assert_eq!(asked.detail, said);
+    // saved: the same once the ids (they carry the time) are taken out
+    let (args, run) = weekly(Some(("Dana", vec![1])));
+    let mut learned = space.learn_run(&run).unwrap().detail;
+    let mut saved: Json = serde_json::from_str(&agent.tool("learn_run", args)).unwrap();
+    assert!(learned["queued"].is_string() && saved["queued"].is_string(), "{} {}", learned, saved);
+    learned.as_object_mut().unwrap().remove("queued");
+    saved.as_object_mut().unwrap().remove("queued");
+    assert_eq!(learned, saved);
+    // refused whole: the same sentence
+    let (mut args, _) = weekly(Some(("Dana", vec![1])));
+    args["run_at"] = json!("2099-01-01");
+    let (text, error) = agent.call("learn_run", args);
+    assert!(error, "{}", text);
+    let future = lorefile::Run::new("weekly newsletter, 5 Dec", "2099-01-01").step(14, "send_newsletter", "Refused: lists over 500 need approval").step(22, "observe", "Draft saved automatically (every 30s)").step(30, "observe", "Nothing cites this step, so it is never kept");
+    let (full, _) = weekly(None);
+    let future = full["claims"].as_array().unwrap().iter().fold(future, |r, c| r.claim(c.clone())).reason("Learned during the weekly newsletter run.").answers("Dana", [1]);
+    match space.learn_run(&future) {
+        Err(Error::Refused { message }) => assert_eq!(message, text),
+        other => panic!("{:?}", other),
+    }
+}
+
+#[test]
+fn a_run_the_library_queued_reaches_a_person_and_only_a_person_accepts_it() {
+    let (_s, dir) = newsletter("learn-accept");
+    let space = Space::load(&dir).unwrap();
+    let (_, run) = weekly(Some(("Dana", vec![1])));
+    let learned = space.learn_run(&run.from_agent("shop-assistant")).unwrap();
+    let id = learned.queued.expect("queued");
+    assert!(!fs::read_to_string(dir.join("actions/send_newsletter.yaml")).unwrap().contains("Large lists"));
+
+    let port = 7973;
+    let srv = serve(&dir, port);
+    let (status, head, body) = http(port, "POST", "/api/login", &[("Content-Type", "application/json")], &json!({ "token": TOKEN }).to_string());
+    assert_eq!(status, 200, "{}", body);
+    let cookie = head.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).unwrap().split_once(':').unwrap().1.trim().split(';').next().unwrap().to_string();
+    // pending, with its claims and the steps they cite
+    let (status, _, review) = http(port, "GET", &format!("/api/proposals/{}/review", id), &[("Cookie", &cookie)], "");
+    assert_eq!(status, 200, "{}", review);
+    let rv: Json = serde_json::from_str(&review).unwrap();
+    assert_eq!(rv["run"]["by"], "Dana", "{}", rv);
+    assert_eq!(rv["run"]["claims"][0]["steps"][0]["result"], "Refused: lists over 500 need approval", "{}", rv);
+    let accept = json!({ "id": id, "by": "Sam", "seen": rv["fingerprint"] }).to_string();
+    // the agent's token never accepts; a person signed in does
+    let bearer = format!("Bearer {}", AGENT);
+    let (status, _, r) = http(port, "POST", "/api/proposals/accept", &[("Authorization", &bearer), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &accept);
+    assert_eq!(status, 403, "{}", r);
+    let (status, _, r) = http(port, "POST", "/api/proposals/accept", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &accept);
+    assert_eq!(status, 200, "{}", r);
+    drop(srv);
+    let mut all = String::new();
+    for (p, bytes) in snapshot(&dir) {
+        if p.extension().is_some_and(|x| x == "yaml") && !p.starts_with(".lorefile") {
+            all.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    assert!(all.contains("Large lists need approval") && all.contains("weekly newsletter, 5 Dec#14"), "the guardrail, with its decision pointing at step 14: {}", all);
+    assert!(!all.contains("Refused: lists over 500"), "no step text in a YAML file: {}", all);
+}
+
+#[test]
+fn learn_run_on_a_format_4_space_asks_but_does_not_save() {
+    let (_t, old) = Scratch::copy("learn-older", "tests/fixtures/format4-everything", "old");
+    let before = snapshot(&old);
+    let space = Space::load(&old).unwrap();
+    let args = |answers: bool| {
+        let mut j = json!({ "run_name": "audit, 2 Dec", "run_at": "2026-12-02", "steps": [{ "n": 1, "action": "observe", "result": "Projects open from the dashboard" }], "claims": [{ "op": "set_type_description", "type": "Project", "text": "A piece of work for a client, opened from the dashboard.", "evidence_step": 1 }] });
+        if answers {
+            j["answers"] = json!({ "by": "Sam", "confirmed": [] });
+        }
+        j
+    };
+    let run = lorefile::Run::new("audit, 2 Dec", "2026-12-02").step(1, "observe", "Projects open from the dashboard").claim(args(false)["claims"][0].clone());
+    let asked = space.learn_run(&run).unwrap();
+    assert!(!asked.saved && !asked.questions.is_empty(), "{:?}", asked);
+    let mut agent = Agent::start(&old);
+    let (said, error) = agent.call("learn_run", args(true));
+    assert!(error, "{}", said);
+    match space.learn_run(&run.answers("Sam", [])) {
+        Err(Error::Refused { message }) => {
+            assert_eq!(message, said, "MCP's sentence");
+            assert!(message.starts_with("This space is format 4."), "{}", message);
+        }
+        other => panic!("{:?}", other),
+    }
+    drop(agent);
+    let mut now = snapshot(&old);
+    now.retain(|p, _| !p.starts_with(".lorefile"));
+    assert_eq!(now, before, "nothing written to the format 4 space");
+}
+
+// ---------------- accept and dismiss (#31) ----------------
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// `lorefile serve` that commits each accept, as a space with its own history does.
+fn serve_with_history(dir: &Path, port: u16) -> Server {
+    let child = bin().args(["serve", "--dir", dir.to_str().unwrap(), "--port", &port.to_string(), "--no-examples", "--allow-edit", "--token", TOKEN, "--agent-token", AGENT]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Server(child)
+}
+
+/// Signed in to the page: the cookie.
+fn sign_in(port: u16) -> String {
+    let (status, head, body) = http(port, "POST", "/api/login", &[("Content-Type", "application/json")], &json!({ "token": TOKEN }).to_string());
+    assert_eq!(status, 200, "{}", body);
+    head.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).unwrap().split_once(':').unwrap().1.trim().split(';').next().unwrap().to_string()
+}
+
+/// The same three proposals in a space: a word (the library), a whole file (MCP `propose_change`)
+/// and what a run taught (the library's `learn_run`).
+fn three_proposals(dir: &Path) {
+    let space = Space::load(dir).unwrap();
+    space.propose(&Change::ops([json!({ "op": "add_term", "term": "issue", "means": "Draft", "description": "What the team calls a draft." })]), &Note::new("The team says issue").from_agent("shop-assistant")).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    let mut agent = Agent::start_with(dir, &["--no-commit-edits"]);
+    let (said, error) = agent.call("propose_change", json!({ "file": "types/subscriber.yaml", "content": "entity: Subscriber\ndescription: Someone the newsletter goes to.\nproperties:\n  subscriber_id: { type: string, key: true, description: The subscriber's id. }\n", "reason": "Lists are made of subscribers." }));
+    assert!(!error, "{}", said);
+    drop(agent);
+    std::thread::sleep(Duration::from_millis(1100));
+    let (_, run) = weekly(Some(("Dana", vec![1])));
+    assert!(space.learn_run(&run.from_agent("shop-assistant")).unwrap().saved);
+}
+
+/// Every YAML file of a space, `trust.yaml` included, by path.
+fn yaml_files(dir: &Path) -> BTreeMap<PathBuf, String> {
+    snapshot(dir).into_iter().filter(|(p, _)| p.extension().is_some_and(|x| x == "yaml") && !p.starts_with(".lorefile") && !p.starts_with(".git")).map(|(p, b)| (p, String::from_utf8(b).unwrap())).collect()
+}
+
+#[test]
+fn the_library_and_the_page_accept_alike() {
+    let (_a, page_dir) = newsletter("alike-page");
+    let (_b, lib_dir) = newsletter("alike-lib");
+    for dir in [&page_dir, &lib_dir] {
+        git(dir, &["init", "-q"]);
+        fs::write(dir.join(".gitignore"), ".lorefile/\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "first"]);
+        three_proposals(dir);
+    }
+    // copy B: the library, as Sam
+    let lib = Space::load(&lib_dir).unwrap();
+    let waiting = lib.proposals().unwrap();
+    assert_eq!(waiting.len(), 3, "{:?}", waiting.iter().map(|w| &w.summary).collect::<Vec<_>>());
+    for w in &waiting {
+        assert!(w.acceptable, "{:?}", w);
+        lib.accept(w, &Decider::person("Sam")).unwrap();
+    }
+    // copy A: the page, as Sam, in the same order
+    let port = 7974;
+    let srv = serve_with_history(&page_dir, port);
+    let cookie = sign_in(port);
+    let mut ids: Vec<(String, String)> = fs::read_dir(page_dir.join(".lorefile/proposals")).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).map(|e| { let j: Json = serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap(); (j["created_at"].as_str().unwrap().to_string(), j["id"].as_str().unwrap().to_string()) }).collect();
+    ids.sort();
+    assert_eq!(ids.len(), 3);
+    for (_, id) in &ids {
+        let (status, _, review) = http(port, "GET", &format!("/api/proposals/{}/review", id), &[("Cookie", &cookie)], "");
+        assert_eq!(status, 200, "{}", review);
+        let rv: Json = serde_json::from_str(&review).unwrap();
+        let (status, _, r) = http(port, "POST", "/api/proposals/accept", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": id, "by": "Sam", "seen": rv["fingerprint"] }).to_string());
+        assert_eq!(status, 200, "{}", r);
+    }
+    drop(srv);
+    // the same files, byte for byte; trust.yaml records who accepted each grade, so it differs only
+    // in "Sam via page" against "Sam via library", as the record and the committer do
+    let (page_files, lib_files) = (yaml_files(&page_dir), yaml_files(&lib_dir));
+    assert_eq!(page_files.keys().collect::<Vec<_>>(), lib_files.keys().collect::<Vec<_>>());
+    for (path, text) in &page_files {
+        if path == Path::new("trust.yaml") {
+            assert!(text.contains("by: \"Sam via page\"") && !text.contains("via library"), "{}", text);
+            assert_eq!(text.replace("Sam via page", "Sam via library"), lib_files[path], "trust.yaml differs in more than who accepted");
+            continue;
+        }
+        assert_eq!(text, &lib_files[path], "{} differs between the page's accept and the library's", path.display());
+    }
+    assert!(page_files.contains_key(Path::new("trust.yaml")));
+    // the same commits: message and author (a run's accept is the person's own, as on the page, so
+    // its author is the person too); the committer is the person, via page or via library
+    let log = |dir: &Path, f: &str| git(dir, &["log", &format!("--format={}", f), "-3"]);
+    assert_eq!(log(&page_dir, "%B%x00%an").replace("Sam via page", "Sam via library"), log(&lib_dir, "%B%x00%an"));
+    assert!(log(&lib_dir, "%an").contains("agent via library (shop-assistant)") && log(&lib_dir, "%an").contains("agent via MCP"), "{}", log(&lib_dir, "%an"));
+    assert_eq!(log(&page_dir, "%cn"), "Sam via page\nSam via page\nSam via page");
+    assert_eq!(log(&lib_dir, "%cn"), "Sam via library\nSam via library\nSam via library");
+    for (_, id) in &ids {
+        let r: Json = serde_json::from_str(&fs::read_to_string(page_dir.join(".lorefile/proposals").join(format!("{}.json", id))).unwrap()).unwrap();
+        assert_eq!(r["accepted_by"], "Sam via page");
+    }
+    for w in &waiting {
+        let r: Json = serde_json::from_str(&fs::read_to_string(lib_dir.join(".lorefile/proposals").join(format!("{}.json", w.id))).unwrap()).unwrap();
+        assert_eq!(r["accepted_by"], "Sam via library");
+    }
+}
+
+#[test]
+fn the_page_shows_and_can_take_back_what_the_library_accepted() {
+    let (_s, dir) = newsletter("take-back");
+    let space = Space::load(&dir).unwrap();
+    space.propose(&Change::ops([json!({ "op": "add_term", "term": "issue", "means": "Draft", "description": "What the team calls a draft." })]), &Note::new("The team says issue")).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    let accepted = space.accept(&w, &Decider::person("Sam")).unwrap();
+    assert_eq!(accepted.commit, None, "no history here");
+    assert!(fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("issue"));
+    let port = 7975;
+    let srv = serve(&dir, port);
+    let cookie = sign_in(port);
+    let (status, _, list) = http(port, "GET", "/api/proposals", &[("Cookie", &cookie)], "");
+    assert_eq!(status, 200, "{}", list);
+    let listed: Json = serde_json::from_str(&list).unwrap();
+    let mine = listed["proposals"].as_array().unwrap().iter().find(|p| p["id"] == w.id.as_str()).unwrap_or_else(|| panic!("{}", list)).clone();
+    assert_eq!((mine["status"].as_str(), mine["accepted_by"].as_str()), (Some("accepted"), Some("Sam via library")), "{}", mine);
+    let (status, _, r) = http(port, "POST", "/api/proposals/take_back", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": w.id, "by": "Sam" }).to_string());
+    assert_eq!(status, 200, "{}", r);
+    drop(srv);
+    assert!(fs::read_to_string(dir.join("glossary.yaml")).map(|g| !g.contains("issue")).unwrap_or(true), "Take it back restored the files");
+}
+
+#[test]
+fn mcp_still_has_no_accept() {
+    let (_s, dir) = newsletter("no-accept-tool");
+    let mut agent = Agent::start(&dir);
+    let tools = agent.rpc("tools/list", json!({}));
+    let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(!names.is_empty());
+    assert!(!names.iter().any(|n| n.contains("accept") || n.contains("dismiss")), "an agent over MCP can't accept: {:?}", names);
 }

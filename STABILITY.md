@@ -97,16 +97,51 @@ Three levels:
    result and holds back its name and words. For a caller that may ask with
    `include_private` (stdio, the CLI, the agent token), private is what is
    shown by default, not a lock. A connection that may not (an OAuth
-   connection with "May read private definitions" off) has every change it
+   connection with "May read private definitions" off, or a named token
+   made without `--private`) has every change it
    sends wait for a person on a space that keeps private definitions.
 11. **The library does less than the program, on purpose.** The `lorefile`
-   crate's Rust API (since 0.4.1) never accepts a proposal, never writes a
-   space's YAML files, never runs an action and never reads a credential, in
-   any release. `propose` writes one proposal under `.lorefile/` for a person
-   to accept on the page. The one process it starts is `git`, read-only, as
-   `lorefile validate` does to say W161: `git rev-parse --show-toplevel` and
+   crate's Rust API (since 0.4.1) never runs an action, in any release, and
+   reads no credential but the sign-in of a server it starts (below). Since
+   0.4.2 it writes a space's YAML files in these three ways only, each
+   through the page's save gate (the change compiled again on today's files,
+   refused if the space would have an error, written, committed as one commit
+   when the space's folder has its own history, and recorded):
+   - `Space::accept` accepts a proposal for a named person, and is the page's
+     Accept, the same code: refused also if the space has changed since the
+     proposal was listed, and recorded with who accepted. None accepts
+     without a person's name. `Space::dismiss` sets a proposal aside the same
+     way.
+   - The page of a server the library starts (`lorefile::Server`, the
+     `serve` feature: the program's server in the app's process), with
+     `ServeOptions::allow_edit(true)`: it accepts and edits under the
+     server's own sign-in, as `lorefile serve --allow-edit`'s page does.
+   - That server's agents, with `allow_edit(true)`: an agent's clean change
+     is written straight in, marked unverified, as `lorefile serve
+     --allow-edit` writes it.
+
+   With edits off (the default) a server the library starts writes no YAML
+   file: its page reads, and every change an agent sends waits for a person.
+
+   No other call writes a YAML file: `propose` and `learn_run` write one
+   proposal under `.lorefile/`, and an `McpSession` only queues. Until 0.4.2
+   this rule said the library never accepts a proposal and never writes a
+   space's YAML files; that changed on the owner's decision, so that an app
+   with its own review screen need not send its user to Lorefile's page. A
+   write in a folder with no history of its own makes no commit, so it can't
+   be reverted with git (the page's Take it back works while nothing has
+   changed the files since); the library never starts a history. Besides a
+   save's own `git` commands (the ones the page's save runs, and so the
+   folder's git hooks and config: accept only in folders you trust), the one
+   process it starts is `git`, read-only, as `lorefile validate` does
+   to say W161: `git rev-parse --show-toplevel` and
    `git remote get-url origin` in the space's folder, when a private
-   definition sits in a file Share pushes. For the same space and the same
+   definition sits in a file Share pushes or the space has a `private/`
+   folder; and then, for a space with a `private/` folder and a remote,
+   `git -c core.fsmonitor=false -c core.untrackedCache=false ls-files
+   --cached --others --exclude-standard -t -z -- private`, so the folder's
+   git config starts no program.
+   For the same space and the same
    input, `check` gives the verdict a `lorefile` built with the same features
    gives (without the `duckdb` feature, rows in parquet and duckdb files are
    not read, and a check that needs them answers unknown), and `summary` the
@@ -120,7 +155,10 @@ Three levels:
    item with the names its answer serializes to, generated from the code, and
    making it fails on a public item it can't say; `stability/api-0.4.txt` is
    the list 0.4.1 shipped, and a test fails if a later 0.4.x list loses or
-   changes one of its lines.
+   changes one of its lines. A server the library starts keeps its sign-in
+   (the login token, the agent token, OAuth grants, named tokens) under
+   `.lorefile/`, and reads no credential of any other system and nothing from
+   the environment.
 
 ## Stable
 
@@ -139,6 +177,11 @@ MCP tools
   optional argument required, or adds a required one. Every tool says its level in
   `tools/list` as `_meta: {"lorefile/level": …}`.
 
+  `--tools` (experimental) offers an agent fewer of them, or the five
+  `core` ones with shorter descriptions; it never changes what a tool does
+  or answers. `serve --tools` is the default, not a limit: a named token
+  made with its own `--tools` gets that set instead, wider or narrower.
+
   validate arguments   space, action, inputs, kinds, metrics, caller,
                        include_private (below)
   validate answer      verdict       one of: pass, warn, fail, unknown
@@ -151,6 +194,13 @@ MCP tools
                        approval      by[], entry, of, when
                        caller        name, known_by, allowed
                                      known_by one of: said, connection
+                                     said: the agent's own word.
+                                     connection: a name a person bound
+                                     to the connection (an OAuth
+                                     connection's "Acts as", a named
+                                     token's `--as`, `lorefile mcp
+                                     --as`), which the agent can't
+                                     change.
                        suggestions[] input, replace_with, label
                        unverified[]
                        notes[]
@@ -163,8 +213,9 @@ MCP tools
                        propose_patch (and on the experimental neighbors,
                        path, instances, propose_change and learn_run):
                        true shows private definitions, each tagged. stdio,
-                       the CLI (`--include-private`) and the agent token may
-                       pass it; an OAuth connection only once a person
+                       the CLI (`--include-private`), the agent token and a
+                       named token made with `--private` may pass it; an
+                       OAuth connection only once a person
                        allows it in Settings › Connections, and is otherwise
                        answered without them, with a note.
 
@@ -183,8 +234,8 @@ CLI
 
 Rust library
   Every item in `stability/api.txt` its docs don't call experimental:
-  Space (load, include_private, includes_private, dir, validate, summary,
-  check, where_is, plan, propose), Inputs, SummaryAsk, Change, Note, the
+  Space (load, include_private, includes_private, dir, is_stale, refresh,
+  validate, summary, check, where_is, plan, propose), Inputs, SummaryAsk, Change, Note, the
   answer types and their fields, Verdict, Level, Severity, Error, VERSION,
   FORMAT. An answer struct may gain fields and Error may gain cases in any
   0.4.x release (they are `#[non_exhaustive]`); Verdict, Level and Severity
@@ -206,13 +257,23 @@ Within stable tools
              later 0.4.x says "[experimental]" first, and is marked so in
              `stability/mcp.txt`, until a release lists it as stable.
 CLI          query, tables, instances, neighbors, path, trust, examples,
-             preview
+             preview, token, the flag `mcp --as`, and the flag `--tools`
+             on `mcp`, `serve` and `token add`, and what the sets `core`
+             and `stable` hold
+CLI flags    export --markdown, import --from-markdown, and the notes they
+             write and read (front matter, file names, what import
+             understands)
 Previews     every preview, and every key it adds
 Display      the names the web page reads from `extra:` (first: `icon`)
 Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an
              Ossie export. The portable parts follow their own standards.
 Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
-             takes that `stability/mcp.txt` marks experimental
+             takes that `stability/mcp.txt` marks experimental;
+             `Space::learn_run`, `Run`, `Learned`, `LearnedClaim`,
+             `RefusedClaim`; `Space::proposals`, `Space::accept`,
+             `Space::dismiss`, `Decider`, `Waiting`, `Accepted`; `Server`,
+             `ServeOptions`, `McpSession` and `McpOptions` (0.4.2; each
+             line of them in `stability/api.txt` ends `[experimental]`)
 
 ## Internal
 
@@ -225,7 +286,12 @@ door's views. The wording of every message and every tool description.
 
 Rows outside a space's folder read through the library (`--data-dir` is the
 program's), and every other function the program has that the library
-doesn't (`specs/2026-12-03-library-crate.md`, decision 1).
+doesn't (`specs/2026-12-03-library-crate.md`, decision 1). Cargo feature
+names (`cli`, `serve`, `duckdb`, `rdf`, `xlsx`).
+
+Cargo feature names, and which packs a build made with `choose-packs`
+carries: a space that uses a pack such a build left out is refused in one
+sentence.
 
 The plan, and why, is in `specs/2026-12-02-format-freeze.md` and
 `specs/2026-12-02-format-5.md`; the library's in

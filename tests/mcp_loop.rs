@@ -621,3 +621,284 @@ fn an_agent_walks_a_large_space_from_the_map_to_one_entity_in_few_tokens() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+// ---------------------------------------------------------------------------
+// Who is asking: `lorefile mcp --as` binds the caller for one launch (#42)
+// ---------------------------------------------------------------------------
+
+/// A scratch copy of the pinned `callers` space: send_report does a function only reporting-agent
+/// may call.
+fn callers_space() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("lorefile-e2e-callers-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&dir);
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/verdicts/spaces/callers"), &dir);
+    dir
+}
+
+/// `validate(send_report)` over one stdio launch with `extra` flags, once per `caller` given.
+fn send_report_checks(dir: &Path, extra: &[&str], callers: &[Option<&str>]) -> Vec<serde_json::Value> {
+    let mut flags = vec!["--no-examples"];
+    flags.extend_from_slice(extra);
+    let requests: Vec<serde_json::Value> = callers
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let mut args = serde_json::json!({ "action": "send_report", "inputs": { "report": { "report_id": "R-1", "status": "final" } } });
+            if let Some(c) = c {
+                args["caller"] = serde_json::json!(c);
+            }
+            call(i as u64 + 1, "validate", args)
+        })
+        .collect();
+    run(dir, &flags, &requests).iter().map(body).collect()
+}
+
+#[test]
+fn mcp_as_binds_the_caller_and_ignores_the_agents_own() {
+    let dir = callers_space();
+    let j = send_report_checks(&dir, &["--as", "reporting-agent"], &[None, Some("marketing-agent")]);
+    assert_eq!(j[0]["verdict"], "pass", "{}", j[0]);
+    assert_eq!(j[0]["caller"], serde_json::json!({ "name": "reporting-agent", "known_by": "connection", "allowed": true }));
+    assert_eq!(j[1]["verdict"], "pass", "{}", j[1]);
+    assert_eq!(j[1]["caller"]["name"], "reporting-agent");
+    assert!(j[1]["notes"].as_array().unwrap().iter().any(|n| n == "caller \"marketing-agent\" ignored: this connection is reporting-agent"), "{}", j[1]);
+    // bound to another name, it fails whatever the agent says
+    let j = send_report_checks(&dir, &["--as", "marketing-agent"], &[None, Some("reporting-agent")]);
+    for one in &j {
+        assert_eq!(one["verdict"], "fail", "{}", one);
+        assert_eq!(one["caller"], serde_json::json!({ "name": "marketing-agent", "known_by": "connection", "allowed": false }), "{}", one);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_without_as_takes_the_caller_as_said() {
+    let dir = callers_space();
+    let j = send_report_checks(&dir, &[], &[Some("reporting-agent"), Some("marketing-agent"), None]);
+    assert_eq!((j[0]["verdict"].as_str(), j[0]["caller"]["known_by"].as_str()), (Some("pass"), Some("said")), "{}", j[0]);
+    assert_eq!((j[1]["verdict"].as_str(), j[1]["caller"]["known_by"].as_str()), (Some("fail"), Some("said")), "{}", j[1]);
+    assert_eq!(j[2]["verdict"], "unknown", "nobody said who is asking: {}", j[2]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// A small tool set for small local models: `lorefile mcp --tools` (#40)
+// ---------------------------------------------------------------------------
+
+const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#;
+const LIST: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+
+/// `initialize` and `tools/list` over one launch: the instructions and the tools.
+fn offered(dir: &Path, extra: &[&str]) -> (String, Vec<serde_json::Value>) {
+    let r = run(dir, extra, &[serde_json::from_str(INIT).unwrap(), serde_json::from_str(LIST).unwrap()]);
+    (r[0]["result"]["instructions"].as_str().unwrap().to_string(), r[1]["result"]["tools"].as_array().unwrap().clone())
+}
+
+fn names_of(tools: &[serde_json::Value]) -> Vec<String> {
+    tools.iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// The tools a server with one space offers by default: 18, the checked-in list.
+const ALL_ON_ONE_SPACE: [&str; 18] = ["search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "match_file", "learn_file", "learn_run", "propose_patch", "propose_change", "propose_bundle"];
+
+#[test]
+fn tools_core_sends_five_short_tools() {
+    let dir = scratch_copy("ecommerce");
+    let r = run(&dir, &["--no-examples", "--tools", "core"], &[serde_json::from_str(INIT).unwrap(), serde_json::from_str(LIST).unwrap()]);
+    let tools = r[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(names_of(tools), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
+    for t in tools {
+        assert_eq!(t["_meta"]["lorefile/level"], "stable", "{}", t["name"]);
+    }
+    let list = serde_json::to_string(&r[1]["result"]).unwrap();
+    let text = r[0]["result"]["instructions"].as_str().unwrap();
+    assert!(list.len() <= 3000, "tools/list is {} characters", list.len());
+    assert!(text.len() <= 800, "the instructions are {} characters: {}", text.len(), text);
+    // the CHANGELOG gives one figure for it, twice, near what it measures at four characters a
+    // token (review ont S7)
+    let changelog = fs::read_to_string(env!("CARGO_MANIFEST_DIR").to_string() + "/CHANGELOG.md").unwrap();
+    let section = &changelog[changelog.find("## 0.4.2").unwrap()..changelog.find("## 0.4.1").unwrap()];
+    let figures: Vec<usize> = section.match_indices(" tokens").filter_map(|(i, _)| section[..i].rsplit("about ").next()?.replace(',', "").parse().ok()).collect();
+    assert_eq!(figures.len(), 2, "{:?}", figures);
+    assert_eq!(figures[0], figures[1], "one figure: {:?}", figures);
+    let measured = (list.chars().count() + text.chars().count()) / 4;
+    assert!(figures[0].abs_diff(measured) <= 50, "the CHANGELOG says about {} tokens; core measures {}", figures[0], measured);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Review eng S1: the default `tools/list` and `initialize` are 0.4.1's but for three reworded
+/// sentences, and the CHANGELOG quotes each one as it is sent (and not the 0.4.1 wording it replaced).
+#[test]
+fn the_changelog_quotes_the_three_reworded_sentences() {
+    let dir = scratch_copy("ecommerce");
+    let r = run(&dir, &["--no-examples"], &[serde_json::from_str(INIT).unwrap(), serde_json::from_str(LIST).unwrap()]);
+    let init = r[0]["result"]["instructions"].as_str().unwrap().to_string();
+    let tools = r[1]["result"]["tools"].as_array().unwrap();
+    let changelog = fs::read_to_string(env!("CARGO_MANIFEST_DIR").to_string() + "/CHANGELOG.md").unwrap();
+    let section = &changelog[changelog.find("## 0.4.2").unwrap()..changelog.find("## 0.4.1").unwrap()];
+    let caller = tools.iter().find(|t| t["name"] == "validate").unwrap()["inputSchema"]["properties"]["caller"]["description"].as_str().unwrap().to_string();
+    let private: Vec<&str> = tools.iter().filter_map(|t| t["inputSchema"]["properties"]["include_private"]["description"].as_str()).collect();
+    assert!(private.len() >= 15, "{}", private.len());
+    for (sent, quoted) in [
+        (init.as_str(), "Pass `caller` with your own name to `validate`, unless this connection was given one: an action may limit"),
+        (init.as_str(), "which stdio, the agent token and a named token made with --private may"),
+        (caller.as_str(), caller.as_str()),
+    ] {
+        assert!(sent.contains(quoted), "sent: {}", sent);
+        assert!(section.contains(&format!("\"{}\"", quoted)) || section.contains(quoted), "the CHANGELOG quotes {:?}", quoted);
+    }
+    for p in &private {
+        assert!(p.contains("Allowed on stdio, the CLI, the agent token and a named token made with --private;"), "{}", p);
+    }
+    assert!(section.contains("\"Allowed on stdio, the CLI, the agent token and a named token made with --private\""));
+    // the 0.4.1 wording is gone from what is sent, and the CHANGELOG makes no byte-for-byte claim
+    let everything = format!("{}{}", init, serde_json::to_string(tools).unwrap());
+    for old in ["Pass `caller` with your own name to `validate`: an action", "which stdio and the agent token may", "the connection's own name is the caller instead", "Allowed on stdio, the CLI and the agent token;"] {
+        assert!(!everything.contains(old), "still sent: {}", old);
+    }
+    assert!(!section.contains("byte for byte what 0.4.1") && !section.contains("same bytes as before"), "the CHANGELOG still claims the same bytes");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Review ont S4: what `summary` points a small model at in `core` is offered there: an action's
+/// rules come from `constraints_for`, answered as the full set answers it.
+#[test]
+fn core_answers_what_its_summary_points_at() {
+    let a = scratch_copy("ecommerce");
+    let b = scratch_copy("ecommerce");
+    let calls = vec![call(1, "summary", serde_json::json!({ "task": "refund an order", "max_words": 100 })), call(2, "constraints_for", serde_json::json!({ "name": "refund_order" }))];
+    let core = run(&a, &["--no-examples", "--tools", "core"], &calls);
+    let all = run(&b, &["--no-examples"], &calls);
+    assert!(text(&core[0]).contains("constraints_for(\"refund_order\")"), "{}", text(&core[0]));
+    assert_ne!(core[1]["result"]["isError"], true, "{}", core[1]);
+    assert_eq!(text(&core[1]).replace(a.to_str().unwrap(), "<dir>"), text(&all[1]).replace(b.to_str().unwrap(), "<dir>"));
+    assert!(text(&core[1]).contains("block"), "{}", text(&core[1]));
+    let _ = fs::remove_dir_all(&a);
+    let _ = fs::remove_dir_all(&b);
+}
+
+/// The combined 0.4.2 (eng S7.2, ont S5): `core`'s `summary` doesn't tell a small model the least
+/// is 100 words. Lane B answers from 40 (#37); the full list lost its `minimum: 100`, and so does
+/// `core`, whose short description says where the compact answer starts.
+#[test]
+fn core_lets_a_small_model_ask_for_fewer_than_100_words() {
+    let dir = scratch_copy("ecommerce");
+    let r = run(&dir, &["--no-examples", "--tools", "core"], &[serde_json::from_str(LIST).unwrap(), call(3, "summary", serde_json::json!({ "task": "refund an order", "max_words": 60 }))]);
+    let summary = r[0]["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "summary").unwrap().clone();
+    let max_words = &summary["inputSchema"]["properties"]["max_words"];
+    assert_eq!(max_words["type"], "integer", "{}", max_words);
+    assert!(max_words.get("minimum").is_none(), "core still sends a floor: {}", max_words);
+    assert!(max_words["description"].as_str().is_some_and(|d| d.contains("Under 100") && d.contains("40")), "{}", max_words);
+    assert_ne!(r[1]["result"]["isError"], true, "{}", r[1]);
+    assert!(text(&r[1]).lines().next().unwrap().ends_with(" of 60 words)"), "{}", text(&r[1]));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_tool_left_out_is_refused_by_name() {
+    let dir = scratch_copy("ecommerce");
+    let bundle = serde_json::json!({ "files": [{ "path": "glossary/extra.yaml", "content": "terms:\n  - term: zz-refused\n    means: Order\n" }], "reason": "r" });
+    let r = run(&dir, &["--no-examples", "--tools", "core", "--allow-edit"], &[call(1, "search", serde_json::json!({ "query": "order" })), call(2, "query", serde_json::json!({ "sql": "select 1" })), call(3, "propose_bundle", bundle)]);
+    for (one, name) in r.iter().zip(["search", "query", "propose_bundle"]) {
+        assert_eq!(one["result"]["isError"], true, "{}", one);
+        assert_eq!(text(one), format!("`{}` is not offered here: this server was started with --tools core. It offers: summary, where_is, constraints_for, validate, propose_patch.", name));
+    }
+    assert!(proposals_of(&dir).is_empty(), "nothing ran: nothing queued");
+    assert!(!fs::read_to_string(dir.join("glossary.yaml")).unwrap_or_default().contains("zz-refused") && !dir.join("glossary/extra.yaml").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn core_tools_take_every_argument_they_always_took() {
+    let a = scratch_copy("ecommerce");
+    let b = scratch_copy("ecommerce");
+    let calls = vec![
+        call(1, "validate", serde_json::json!({ "action": "cancel_order", "inputs": { "order": "ORD-1001" }, "kinds": {}, "metrics": { "managed_starts": 7 }, "caller": "support-agent" })),
+        call(2, "summary", serde_json::json!({ "area": "Fulfilment", "include_private": true })),
+        call(3, "where_is", serde_json::json!({ "type": "Order", "include_private": true })),
+        call(4, "constraints_for", serde_json::json!({ "name": "refund_order", "offset": 1, "limit": 2, "include_private": true })),
+        call(5, "propose_patch", serde_json::json!({ "op": "add_property", "type": "Order", "property": "gift_note", "datatype": "string", "description": "A note for a gift.", "reason": "The user said so.", "include_private": true })),
+    ];
+    let core = run(&a, &["--no-examples", "--tools", "core"], &calls);
+    let all = run(&b, &["--no-examples"], &calls);
+    for i in 0..4 {
+        // each copy answers with its own folder in it
+        let (one, two) = (text(&core[i]).replace(a.to_str().unwrap(), "<dir>"), text(&all[i]).replace(b.to_str().unwrap(), "<dir>"));
+        assert_eq!(one, two, "call {} answers the same in core", i + 1);
+    }
+    assert_eq!(core[4]["result"]["isError"], all[4]["result"]["isError"], "{}", core[4]);
+    let (pa, pb) = (proposals_of(&a), proposals_of(&b));
+    assert_eq!(pa.len(), 1, "an op outside core's four still works: {}", text(&core[4]));
+    assert_eq!((pa[0]["file"].clone(), pa[0]["summary"].clone()), (pb[0]["file"].clone(), pb[0]["summary"].clone()));
+    let _ = fs::remove_dir_all(&a);
+    let _ = fs::remove_dir_all(&b);
+}
+
+#[test]
+fn tools_stable_sends_the_stable_tools_in_full() {
+    let dir = scratch_copy("ecommerce");
+    let (_, every) = offered(&dir, &["--no-examples"]);
+    let (text_stable, stable) = offered(&dir, &["--no-examples", "--tools", "stable"]);
+    const STABLE: [&str; 11] = ["spaces", "summary", "search", "list", "describe", "constraints_for", "validate", "where_is", "match_file", "learn_file", "propose_patch"];
+    let want: Vec<String> = names_of(&every).into_iter().filter(|n| STABLE.contains(&n.as_str())).collect();
+    assert_eq!(names_of(&stable), want, "the stable tools, in the order the full list gives them");
+    assert_eq!(stable.len(), 10, "the 11 stable tools less `spaces`, on one space: {:?}", names_of(&stable));
+    for t in &stable {
+        assert_eq!(Some(t), every.iter().find(|x| x["name"] == t["name"]), "{} is sent in full", t["name"]);
+    }
+    assert!(text_stable.ends_with(&format!(" This server offers only these tools: {}.", names_of(&stable).join(", "))), "{}", text_stable);
+    // with the shipped examples beside it, `spaces` is one of them
+    let (_, two) = offered(&dir, &["--tools", "stable"]);
+    assert_eq!(two.len(), 11);
+    assert!(names_of(&two).contains(&"spaces".to_string()));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_list_sends_exactly_those_tools() {
+    let dir = scratch_copy("ecommerce");
+    let (_, tools) = offered(&dir, &["--no-examples", "--tools", "validate,summary"]);
+    assert_eq!(names_of(&tools), ["validate", "summary"], "in the order given");
+    let r = run(&dir, &["--no-examples", "--tools", "summary,validate"], &[call(1, "where_is", serde_json::json!({ "type": "Order" }))]);
+    assert_eq!(r[0]["result"]["isError"], true);
+    assert_eq!(text(&r[0]), "`where_is` is not offered here: this server was started with --tools summary,validate. It offers: summary, validate.");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_set_without_a_propose_tool_cannot_propose() {
+    let dir = scratch_copy("ecommerce");
+    let before = fs::read_to_string(dir.join("types/order.yaml")).ok();
+    let r = run(&dir, &["--no-examples", "--allow-edit", "--tools", "summary,where_is,validate"], &[call(1, "propose_patch", serde_json::json!({ "op": "add_term", "term": "zz-basket", "means": "Order", "reason": "r" }))]);
+    assert_eq!(r[0]["result"]["isError"], true, "{}", r[0]);
+    assert!(text(&r[0]).starts_with("`propose_patch` is not offered here"), "{}", text(&r[0]));
+    assert!(proposals_of(&dir).is_empty());
+    assert!(!fs::read_to_string(dir.join("glossary.yaml")).unwrap_or_default().contains("zz-basket"));
+    assert_eq!(fs::read_to_string(dir.join("types/order.yaml")).ok(), before);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn without_tools_nothing_changes() {
+    let dir = scratch_copy("ecommerce");
+    let plain = run(&dir, &["--no-examples"], &[serde_json::from_str(INIT).unwrap(), serde_json::from_str(LIST).unwrap()]);
+    let all = run(&dir, &["--no-examples", "--tools", "all"], &[serde_json::from_str(INIT).unwrap(), serde_json::from_str(LIST).unwrap()]);
+    assert_eq!(plain, all, "--tools all is the default, byte for byte");
+    let tools = plain[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(names_of(tools), ALL_ON_ONE_SPACE);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn core_on_two_spaces_takes_space_and_sends_no_spaces_tool() {
+    let dir = scratch_copy("ecommerce");
+    let (_, tools) = offered(&dir, &["--tools", "core"]);
+    assert_eq!(names_of(&tools), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
+    for t in &tools {
+        let space = &t["inputSchema"]["properties"]["space"];
+        assert!(space["enum"].as_array().is_some_and(|ids| ids.len() > 1), "{} takes `space`: {}", t["name"], t);
+        assert!(space["description"].as_str().unwrap().starts_with("Which space: one of "), "{}", space);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

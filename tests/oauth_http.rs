@@ -1251,3 +1251,214 @@ fn a_connection_waits_for_a_person_unless_its_approver_chose_straight_away() {
     let list = http(port, "GET", "/api/oauth/connections", &[("Authorization", &login)], "");
     assert!(list.json()["connections"].as_array().unwrap().iter().all(|c| c["writes"] == "wait"), "{}", list.body);
 }
+
+// ---------------------------------------------------------------------------
+// Who is asking: "Acts as", set only by a person (#42). Ports 7166 to 7170.
+// ---------------------------------------------------------------------------
+
+const RESOURCE: &str = "https://quiet-otter.example/mcp";
+const UNNAMED: &str = "This connection acts as no caller: a person sets \"Acts as\" for it in Settings › Connections.";
+
+/// An action limited to `callers`, added to the scratch copy of the supply-chain example.
+fn limit_to(folder: &Folder, file: &str, action: &str, callers: &str) {
+    let text = format!("action: {}\ndescription: Ask a supplier for a quote.\ninputs:\n  amount: number\nchecks: []\nmay_be_called_by: [{}]\nside_effects: Sends one e-mail to the supplier.\n", action, callers);
+    fs::write(folder.0.join("actions").join(file), text).unwrap();
+}
+
+/// `validate(ask_quote)` over a connection, with or without a `caller` argument: the check's answer.
+fn ask_quote(port: u16, access: &str, caller: Option<&str>) -> Json {
+    let mut args = json!({ "action": "ask_quote", "inputs": { "amount": 120 } });
+    if let Some(c) = caller {
+        args["caller"] = json!(c);
+    }
+    let r = mcp(port, OTTER, "/mcp", access, &json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "validate", "arguments": args } }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let j = r.json();
+    serde_json::from_str(j["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{}", j))).unwrap_or_else(|_| panic!("{}", j))
+}
+
+/// Register as `client_name`, Allow with "Acts as" set to `acts_as` (empty: none), exchange the
+/// code: (client, access token, refresh token).
+fn connect_as(port: u16, client_name: &str, acts_as: &str) -> (String, String, String) {
+    let client = register(port, OTTER, client_name);
+    let (page, id) = authorize(port, OTTER, &client, RESOURCE, "lorefile:read lorefile:propose");
+    assert_eq!(page.status, 200, "{}", page.body);
+    let r = decide(port, OTTER, &id, &format!("decision=allow&acts_as={}", enc(acts_as)));
+    assert_eq!(r.status, 302, "{}", r.body);
+    let code = param(&r.header("Location").unwrap(), "code").unwrap();
+    let t = exchange(port, OTTER, &client, &code, RESOURCE);
+    assert_eq!(t.status, 200, "{}", t.body);
+    let j = t.json();
+    (client, j["access_token"].as_str().unwrap().to_string(), j["refresh_token"].as_str().unwrap().to_string())
+}
+
+/// Settings › Connections, as the page reads it.
+fn connections(port: u16) -> Vec<Json> {
+    let login = format!("Bearer {}", TOKEN);
+    http(port, "GET", "/api/oauth/connections", &[("Authorization", &login)], "").json()["connections"].as_array().unwrap().clone()
+}
+
+/// POST `…/acts_as` with these headers: the response.
+fn set_acts_as(port: u16, id: &str, headers: &[(&str, &str)], acts_as: &str) -> Resp {
+    let mut h = vec![("Content-Type", "application/json")];
+    h.extend_from_slice(headers);
+    http(port, "POST", &format!("/api/oauth/connections/{}/acts_as", id), &h, &json!({ "acts_as": acts_as }).to_string())
+}
+
+#[test]
+fn acts_as_is_set_only_by_a_person_on_the_page() {
+    let folder = Folder::new(7166);
+    limit_to(&folder, "ask_quote.yaml", "ask_quote", "support-agent");
+    let port = 7166;
+    let _srv = start(&folder.0, port, &["--no-examples"], &[]);
+    let (client, access, rt) = connect_as(port, "ChatGPT", "");
+    let id = connections(port)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(connections(port)[0]["acts_as"], Json::Null, "Acts as starts empty");
+    // the agent token, the connection's own token, and no sign-in at all: refused, nothing changes
+    let agent = format!("Bearer {}", AGENT);
+    let own = format!("Bearer {}", access);
+    for (who, h) in [("the agent token", vec![("Authorization", agent.as_str()), ("X-Lorefile", "write")]), ("an OAuth access token", vec![("Authorization", own.as_str()), ("X-Lorefile", "write")]), ("no cookie", vec![("X-Lorefile", "write")])] {
+        let r = set_acts_as(port, &id, &h, "support-agent");
+        assert!(r.status == 401 || r.status == 403, "{}: {} {}", who, r.status, r.body);
+        assert_eq!(connections(port)[0]["acts_as"], Json::Null, "{} changed nothing", who);
+    }
+    assert_eq!(ask_quote(port, &access, Some("support-agent"))["verdict"], "fail");
+    // the page's cookie with its write header sets it
+    let cookie = page_cookie(port, TOKEN);
+    let page = [("Cookie", cookie.as_str()), ("X-Lorefile", "write")];
+    assert_eq!(set_acts_as(port, &id, &[("Cookie", cookie.as_str())], "support-agent").status, 403, "the write header is still needed");
+    let r = set_acts_as(port, &id, &page, " support-agent ");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!((r.json()["ok"].as_bool(), r.json()["connections"][0]["acts_as"].as_str()), (Some(true), Some("support-agent")));
+    let j = ask_quote(port, &access, None);
+    assert_eq!((j["verdict"].as_str(), &j["caller"]), (Some("pass"), &json!({ "name": "support-agent", "known_by": "connection", "allowed": true })), "{}", j);
+    // a bad name is refused in one sentence and changes nothing
+    let r = set_acts_as(port, &id, &page, "nobody");
+    assert_eq!((r.status, r.json()["error"].as_str()), (400, Some("`nobody` means no agent at all. Leave \"Acts as\" empty for a connection that acts as no caller.")));
+    assert_eq!(connections(port)[0]["acts_as"], "support-agent");
+    // a refresh keeps it: the token endpoint never changes it
+    let t = refresh(port, OTTER, &client, &rt);
+    assert_eq!(t.status, 200, "{}", t.body);
+    let fresh = t.json()["access_token"].as_str().unwrap().to_string();
+    assert_eq!(connections(port)[0]["acts_as"], "support-agent");
+    assert_eq!(ask_quote(port, &fresh, None)["verdict"], "pass");
+    // empty is none again
+    let r = set_acts_as(port, &id, &page, "");
+    assert_eq!((r.status, r.json()["connections"][0]["acts_as"].clone()), (200, Json::Null));
+    assert_eq!(ask_quote(port, &fresh, None)["verdict"], "fail");
+    // registering again under the same name is a new connection, with no name
+    set_acts_as(port, &id, &page, "support-agent");
+    let (_, again, _) = connect_as(port, "ChatGPT", "");
+    let list = connections(port);
+    assert_eq!(list.len(), 2);
+    assert_eq!(list.iter().find(|c| c["id"] != id.as_str()).unwrap()["acts_as"], Json::Null, "{:?}", list);
+    assert_eq!(ask_quote(port, &again, Some("support-agent"))["verdict"], "fail");
+}
+
+#[test]
+fn a_grant_from_0_4_1_acts_as_no_caller() {
+    let folder = Folder::new(7167);
+    limit_to(&folder, "ask_quote.yaml", "ask_quote", "ChatGPT");
+    let port = 7167;
+    let srv = start(&folder.0, port, &["--no-examples"], &[]);
+    let (_, access, _) = connect_as(port, "ChatGPT", "ChatGPT");
+    assert_eq!(ask_quote(port, &access, None)["verdict"], "pass");
+    drop(srv);
+    // a 0.4.1 oauth.json: no `acts_as` key on any connection
+    edit_store(&folder.0, |j| {
+        for c in j["connections"].as_array_mut().unwrap() {
+            c.as_object_mut().unwrap().remove("acts_as");
+        }
+    });
+    assert!(!fs::read_to_string(folder.0.join(".lorefile/oauth.json")).unwrap().contains("acts_as"));
+    let _srv = start(&folder.0, port, &["--no-examples"], &[]);
+    // the app's own name, "ChatGPT", is on the list, and it still fails: no name carries over
+    let j = ask_quote(port, &access, Some("ChatGPT"));
+    assert_eq!(j["verdict"], "fail", "{}", j);
+    assert!(j.get("caller").is_none(), "{}", j);
+    assert!(j["summary"].as_str().unwrap().contains(&format!("ask_quote is limited to [ChatGPT]. {}", UNNAMED)), "{}", j);
+    // until a person picks "ChatGPT" under Acts as
+    let id = connections(port)[0]["id"].as_str().unwrap().to_string();
+    let cookie = page_cookie(port, TOKEN);
+    assert_eq!(set_acts_as(port, &id, &[("Cookie", cookie.as_str()), ("X-Lorefile", "write")], "ChatGPT").status, 200);
+    let j = ask_quote(port, &access, None);
+    assert_eq!((j["verdict"].as_str(), j["caller"]["known_by"].as_str()), (Some("pass"), Some("connection")), "{}", j);
+}
+
+#[test]
+fn the_allow_page_shows_no_name_from_the_space_before_sign_in() {
+    let folder = Folder::new(7168);
+    limit_to(&folder, "ask_quote.yaml", "ask_quote", "quote-agent-zx, Billing Agent");
+    limit_to(&folder, "ask_price.yaml", "ask_price", "billingagent");
+    limit_to(&folder, "close_books.yaml", "close_books", "nobody");
+    let port = 7168;
+    // with the shipped examples: the ecommerce one lists growth_agent, which is not the user's
+    let _srv = start(&folder.0, port, &[], &[]);
+    let client = register(port, OTTER, "Some app");
+    let (page, _) = authorize(port, OTTER, &client, RESOURCE, "lorefile:read");
+    assert_eq!(page.status, 200, "{}", page.body);
+    for name in ["quote-agent-zx", "Billing Agent", "billingagent", "growth_agent"] {
+        assert!(!page.body.contains(name), "the page before sign-in names {}", name);
+    }
+    assert!(page.body.contains("name=\"acts_as\"") && page.body.contains("value=\"\""), "an empty field");
+    // the suggestions: never without the page's sign-in, never for an OAuth access token
+    assert_eq!(http(port, "GET", "/api/oauth/callers", &[], "").status, 401);
+    let (_, access, _) = connect_as(port, "Other app", "");
+    let own = format!("Bearer {}", access);
+    assert_eq!(http(port, "GET", "/api/oauth/callers", &[("Authorization", &own)], "").status, 401);
+    assert_eq!(http(port, "GET", "/api/oauth/callers", &with(&tunnel(OTTER), &[("Authorization", &own)]), "").status, 401);
+    let cookie = page_cookie(port, TOKEN);
+    let r = http(port, "GET", "/api/oauth/callers", &[("Cookie", &cookie)], "");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({ "callers": ["Billing Agent", "quote-agent-zx"] }), "sorted, one of each, no nobody, no shipped example's");
+}
+
+#[test]
+fn allow_refuses_a_bad_acts_as_and_keeps_the_request() {
+    let folder = Folder::new(7169);
+    let port = 7169;
+    let _srv = start(&folder.0, port, &["--no-examples"], &[]);
+    let client = register(port, OTTER, "ChatGPT");
+    let (_, id) = authorize(port, OTTER, &client, RESOURCE, "lorefile:read");
+    for (bad, said) in [("nobody", "Acts as: `nobody` means no agent at all."), ("maya@shop.example", "is an address"), (&"a".repeat(61)[..], "at most 60 characters"), ("\"><script>alert(1)</script>", "Acts as: ")] {
+        let r = decide(port, OTTER, &id, &format!("decision=allow&acts_as={}", enc(bad)));
+        assert_eq!(r.status, 400, "{}: {}", bad, r.body);
+        assert!(r.header("Location").is_none(), "no code for {}", bad);
+        assert!(r.body.contains(said), "{}: {}", bad, r.body);
+        assert!(r.body.contains(&format!("name=\"request\" value=\"{}\"", id)), "the same request, still pending");
+        assert!(!r.body.contains("<script>alert(1)"), "the typed value comes back escaped");
+    }
+    let r = decide(port, OTTER, &id, &format!("decision=allow&acts_as={}", enc("\"><script>alert(1)</script>")));
+    assert!(r.body.contains("value=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\""), "{}", r.body);
+    // a POST that isn't signed in (no cookie, no Origin) gets the page back without what it typed
+    // (review sec Notes, #44): the field is empty, and the request is still pending
+    for origin in [None, Some(format!("https://{}", OTTER))] {
+        let mut h = vec![("Content-Type", "application/x-www-form-urlencoded")];
+        if let Some(o) = &origin {
+            h.push(("Origin", o.as_str()));
+        }
+        let r = http(port, "POST", "/oauth/authorize", &with(&tunnel(OTTER), &h), &format!("request={}&decision=allow&acts_as={}", id, enc("typed-in-elsewhere-zq")));
+        assert_eq!(r.status, 401, "{:?}: {}", origin, r.body);
+        assert!(!r.body.contains("typed-in-elsewhere-zq"), "{:?}: the 401 page gives back the typed name: {}", origin, r.body);
+        assert!(r.body.contains("name=\"acts_as\"") && r.body.contains(&format!("name=\"request\" value=\"{}\"", id)), "{}", r.body);
+    }
+    // a good value on the same request goes through
+    let r = decide(port, OTTER, &id, "decision=allow&acts_as=support-agent");
+    assert_eq!(r.status, 302, "{}", r.body);
+    let code = param(&r.header("Location").unwrap(), "code").unwrap();
+    assert_eq!(exchange(port, OTTER, &client, &code, RESOURCE).status, 200);
+    assert_eq!(connections(port)[0]["acts_as"], "support-agent");
+}
+
+#[test]
+fn deny_reads_no_acts_as() {
+    let folder = Folder::new(7170);
+    let port = 7170;
+    let _srv = start(&folder.0, port, &["--no-examples"], &[]);
+    let client = register(port, OTTER, "ChatGPT");
+    let (_, id) = authorize(port, OTTER, &client, RESOURCE, "lorefile:read");
+    let r = decide(port, OTTER, &id, "decision=deny&acts_as=nobody");
+    assert_eq!(r.status, 302, "Deny goes back, whatever the field says: {}", r.body);
+    assert_eq!(param(&r.header("Location").unwrap(), "error").as_deref(), Some("access_denied"));
+    assert!(connections(port).is_empty());
+}

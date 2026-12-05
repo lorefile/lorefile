@@ -24,6 +24,7 @@ lorefile examples remove                     command
 lorefile examples remove <id>                a value, required
 lorefile export                              command
 lorefile export --format                     a value
+lorefile export --markdown                   flag
 lorefile export --ossie                      flag
 lorefile export --out                        a value
 lorefile export --rdf                        flag
@@ -32,6 +33,7 @@ lorefile import --area                       a value
 lorefile import --by                         a value
 lorefile import --connection                 a value
 lorefile import --depth                      a value
+lorefile import --from-markdown              a value
 lorefile import --from-ossie                 a value
 lorefile import --from-rdf                   a value
 lorefile import --from-schema                a value
@@ -53,13 +55,16 @@ lorefile instances --limit                   a value
 lorefile instances <name>                    a value, required
 lorefile mcp                                 command
 lorefile mcp --allow-edit                    flag
+lorefile mcp --as                            a value
 lorefile mcp --commit-edits                  flag
 lorefile mcp --no-commit-edits               flag
 lorefile mcp --no-history                    flag
+lorefile mcp --tools                         a value
 lorefile migrate                             command
 lorefile migrate --all                       flag
 lorefile migrate --dry-run                   flag
 lorefile migrate --leave-waiting             flag
+lorefile migrate --nobody-words              flag
 lorefile migrate --preview                   a value
 lorefile migrate --to                        a value
 lorefile neighbors                           command
@@ -101,10 +106,21 @@ lorefile serve --oauth-redirect              a value, repeatable
 lorefile serve --port                        a value
 lorefile serve --public-url                  a value
 lorefile serve --token                       a value
+lorefile serve --tools                       a value
 lorefile summary                             command
 lorefile summary --max-words                 a value
 lorefile summary --task                      a value
 lorefile tables                              command
+lorefile token                               command
+lorefile token add                           command
+lorefile token add --as                      a value
+lorefile token add --level                   one of: read, propose, direct
+lorefile token add --private                 flag
+lorefile token add --tools                   a value
+lorefile token add <name>                    a value, required
+lorefile token list                          command
+lorefile token revoke                        command
+lorefile token revoke <name>                 a value, required
 lorefile trust                               command
 lorefile trust accept                        command
 lorefile trust accept --all                  flag
