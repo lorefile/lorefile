@@ -1161,6 +1161,47 @@ fn an_accept_runs_the_folders_git_hooks_and_listing_runs_none() {
     assert!(marker.exists(), "an accept that commits runs the folder's hooks, as the docs say");
 }
 
+/// The re-check of 0.4.2 (R5): when git refuses the commit (a `pre-commit` hook says no), the
+/// accept is written and staged, and its answer says git didn't commit it, as the page's does.
+#[cfg(unix)]
+#[test]
+fn an_accept_says_when_git_refused_the_commit() {
+    use std::os::unix::fs::PermissionsExt;
+    if !git_here() {
+        return;
+    }
+    let (s, dir) = shop_with_a_proposal("accept-refused");
+    git(&dir, &["init", "-q"]);
+    fs::write(dir.join(".gitignore"), ".lorefile/\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "first"]);
+    let marker = s.0.join("hook-said-no");
+    let hook = dir.join(".git/hooks/pre-commit");
+    fs::write(&hook, format!("#!/bin/sh\necho no > '{}'\necho 'not on a Friday' >&2\nexit 1\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    let accepted = space.accept(&w, &Decider::person("Sam")).unwrap();
+    assert!(marker.exists(), "the hook ran");
+    assert!(accepted.commit.is_none(), "{:?}", accepted);
+    let why = accepted.commit_error.clone().unwrap_or_else(|| panic!("no commit_error: {:?}", accepted));
+    assert!(why.contains("not on a Friday"), "{}", why);
+    assert!(accepted.notes.iter().any(|n| n.starts_with("saved, but git did not commit it: ") && n.contains("not on a Friday")), "{:?}", accepted.notes);
+    assert!(!accepted.files.is_empty(), "{:?}", accepted);
+    assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]), "1", "nothing was committed");
+    // and an accept git commits has no commit_error
+    fs::remove_file(&hook).unwrap();
+    let (_s2, dir2) = shop_with_a_proposal("accept-committed");
+    git(&dir2, &["init", "-q"]);
+    fs::write(dir2.join(".gitignore"), ".lorefile/\n").unwrap();
+    git(&dir2, &["add", "-A"]);
+    git(&dir2, &["commit", "-q", "-m", "first"]);
+    let space2 = Space::load(&dir2).unwrap();
+    let w2 = space2.proposals().unwrap().remove(0);
+    let done = space2.accept(&w2, &Decider::person("Sam")).unwrap();
+    assert!(done.commit.is_some() && done.commit_error.is_none(), "{:?}", done);
+}
+
 /// What an unknown-name answer ends with, in a space that keeps private definitions (#36).
 const MAYBE_PRIVATE: &str = "If it may be private, ask with include_private: true on a local connection.";
 
