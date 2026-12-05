@@ -207,6 +207,9 @@ Within stable tools
              `stability/mcp.txt`, until a release lists it as stable.
 CLI          query, tables, instances, neighbors, path, trust, examples,
              preview
+CLI flags    export --markdown, import --from-markdown, and the notes they
+             write and read (front matter, file names, what import
+             understands)
 Previews     every preview, and every key it adds
 Display      the names the web page reads from `extra:` (first: `icon`)
 Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an

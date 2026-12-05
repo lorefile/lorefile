@@ -106,6 +106,8 @@ mod approvals;
 mod changes;
 mod extra;
 mod loader;
+#[cfg(feature = "cli")]
+mod markdown;
 mod migrate;
 mod plainyaml;
 mod preview;

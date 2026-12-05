@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.2 (unreleased)
+
+Your space as notes (#41, experimental). `lorefile export --markdown --out <folder>` writes one Markdown note per entity, action, word and website, with front matter and `[[links]]`, for a notes app such as Obsidian. `lorefile import --from-markdown <folder> --into <space>` reads what you edited (a description, a new word, a new link) back as one proposal. Nothing reaches the space until a person accepts it.
+
+- Import reads five edits, all on entity notes: the entity's description (the text between the title and the first heading), a field's, a link's, a new word under "Also called" and a new link under "Links". Each is an op `propose_patch` already has, checked as an agent's would be. A description is proposed only when the note changed and the space did not (the note's `base:` hashes), so an old note never undoes a newer edit, and an emptied one is never proposed: import never removes a description. Everything else (a removed or renamed line, a new field, edits to action, word, website and index notes, a heading of your own and everything under it, any front-matter key) is ignored, with one line a note; the README lists each.
+- Import never writes the space and never makes one: `--into` must be a space, and the edits wait as one proposal (on its own `imports/<id>` branch when the space's history is its own). At most 100 changes an import; text that looks like a secret is never kept (the check the rest of Lorefile uses, and punctuation stuck to a token doesn't hide it); the same changes already waiting are not queued twice. The proposal names the notes folder by its own name, never its full path.
+- Private definitions: export leaves them out and counts them, as the Ossie and RDF exports do; with `--include-private` they are written with `private: true`. Without `--include-private`, import reads notes against the public view only, so a note about a private definition reads like one about a name that doesn't exist, and front matter's `private:` is never read. A definition kept under `private/` is never changed from a note, with or without the flag.
+- A note's front matter keeps Lorefile's own keys under one `lorefile:` map (`kind`, `name`, `space`, `hash`, and `area`, `in`, `private`, `base` where they apply). Every other key is yours: `tags:`, `aliases:` and the properties a notes app adds are kept as written when export writes the note again, and import never reads them. A name with a line break is escaped, so it can't close the front matter.
+- A note's "Rules" lists what `lorefile rules` lists for the same name, each rule saying where it sits (`on the link discounted_by`), and an entity's ends with a count of the rules on the actions that take it.
+- Export never writes over a note you edited or a note of your own, and never deletes one. A note is found by its front matter (the `lorefile:` map's `kind`, `name` and `space`), so you can rename or move it; a note whose definition is gone is listed, and left alone. The notes folder must be outside the space's folder, and export never writes through a symbolic link. A website note is built from what `describe` shows, so no login or secret in a source's settings is written.
+- `stability/cli.txt` gains `export --markdown` and `import --from-markdown`, both experimental (STABILITY.md). No new tool, op, code, key or library item.
+
+### Checks whose answer changes
+
+- None from #41.
+
+### Known issues
+
+- A description changed both in a note and in the space is not merged: export again and redo the edit. Action, word and website notes are read-only.
+
 ## 0.4.1 (2026-12-04)
 
 Lorefile is now a Rust library as well as a program (#8): `lorefile = { version = "0.4", default-features = false }` in a `Cargo.toml` loads a space and asks it the same questions the CLI and MCP answer (`Space::load`, `check`, `summary`, `where_is`, `validate`), and queues a change for a person to accept (`plan`, `propose`), in the app's own process. The library never accepts a proposal, never writes a space's YAML, never runs an action and never reads a credential, and it shows private definitions only when asked (`include_private()`). The one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. STABILITY.md's new rule 11 says what it promises; `stability/api.txt` lists every public item. The file format is still 5: nothing here adds a key, a word, a kind of file or a rule function.

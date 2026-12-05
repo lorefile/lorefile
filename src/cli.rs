@@ -256,7 +256,7 @@ enum Cmd {
         #[command(subcommand)]
         op: Option<ExamplesCmd>,
     },
-    /// Write the space for other tools: `--ossie` (Apache Ossie) or `--rdf` (OWL, SKOS and SHACL).
+    /// Write the space for other tools: `--ossie` (Apache Ossie), `--rdf` (OWL, SKOS and SHACL) or `--markdown` (notes for a notes app).
     Export {
         /// Apache Ossie (draft 0.3.0.dev0), the format dbt, Snowflake, Cube and NVIDIA's Auto Ontology read.
         #[arg(long, conflicts_with = "rdf")]
@@ -264,11 +264,16 @@ enum Cmd {
         /// One RDF graph: OWL classes and properties, SKOS labels, SHACL shapes, for Protégé, GraphDB, Stardog, TopBraid.
         #[arg(long)]
         rdf: bool,
+        /// Markdown notes for a notes app such as Obsidian [experimental]: one note per entity, action,
+        /// word and website under --out, with front matter and [[links]]. A note you edited, and any
+        /// note of your own, is never written over or deleted.
+        #[arg(long, conflicts_with_all = ["ossie", "rdf"])]
+        markdown: bool,
         /// With --rdf: turtle (default), jsonld, ntriples or rdfxml.
         #[arg(long, requires = "rdf")]
         format: Option<String>,
         /// Ossie: a folder for the three files (YAML, or JSON with --json), or a `.json` file for all three in one.
-        /// RDF: the file to write. Without it the export is printed.
+        /// RDF: the file to write. Without it the export is printed. Markdown: the folder for the notes (required).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -276,23 +281,29 @@ enum Cmd {
     /// database's column list, Apache Ossie documents or an RDF file (OWL, RDFS, SKOS, SHACL).
     /// Nothing is written unless the result compiles. Onto a space that already has content, a
     /// sheets or schema import is one proposal on its own imports/<id> branch, for a person to accept.
+    /// Notes from `export --markdown` come back as one proposal too.
     Import {
         /// The Ossie semantic model (YAML or JSON).
-        #[arg(long, value_name = "SEMANTIC_MODEL", required_unless_present_any = ["from_rdf", "from_sheets", "from_schema", "template"], conflicts_with_all = ["from_rdf", "from_sheets", "from_schema", "template"])]
+        #[arg(long, value_name = "SEMANTIC_MODEL", required_unless_present_any = ["from_rdf", "from_sheets", "from_schema", "from_markdown", "template"], conflicts_with_all = ["from_rdf", "from_sheets", "from_schema", "from_markdown", "template"])]
         from_ossie: Option<PathBuf>,
         /// An RDF file: Turtle, N-Triples, RDF/XML or JSON-LD (OWL classes become entities, SHACL shapes guardrails).
-        #[arg(long, value_name = "FILE", conflicts_with_all = ["from_sheets", "from_schema", "template"])]
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["from_sheets", "from_schema", "from_markdown", "template"])]
         from_rdf: Option<PathBuf>,
         /// Sheets: a folder of CSV files (entities.csv, fields.csv, links.csv, guardrails.csv,
         /// actions.csv, words.csv, metrics.csv, functions.csv, sources.csv, field_sets.csv,
         /// areas.csv …), or one sub-folder of them per area, or an .xlsx workbook with one tab per sheet.
-        #[arg(long, value_name = "FOLDER_OR_XLSX", conflicts_with_all = ["from_schema", "template"])]
+        #[arg(long, value_name = "FOLDER_OR_XLSX", conflicts_with_all = ["from_schema", "from_markdown", "template"])]
         from_sheets: Option<PathBuf>,
         /// A database's column list as a CSV (table, column, type, is_key, comment), as
         /// information_schema.columns exports it: one entity per table, bound to it. Lorefile never
         /// connects to the database.
-        #[arg(long, value_name = "CSV", conflicts_with = "template")]
+        #[arg(long, value_name = "CSV", conflicts_with_all = ["from_markdown", "template"])]
         from_schema: Option<PathBuf>,
+        /// Markdown notes written by `export --markdown` and edited in a notes app [experimental]:
+        /// changed descriptions, new words and new links come back as one proposal for a person to
+        /// accept. Nothing is written to the space. Needs --into <space>.
+        #[arg(long, value_name = "FOLDER", conflicts_with_all = ["from_rdf", "from_sheets", "from_schema", "template"])]
+        from_markdown: Option<PathBuf>,
         /// Write the empty sheets, one example row each: `--template sheets` (into ./sheets, or --into).
         #[arg(long, value_name = "WHAT")]
         template: Option<String>,
@@ -305,10 +316,10 @@ enum Cmd {
         /// With --from-schema: the area every entity goes in.
         #[arg(long, requires = "from_schema")]
         area: Option<String>,
-        /// With --from-sheets or --from-schema: who made it, shown on the proposal, the branch and the grades.
+        /// With --from-sheets, --from-schema or --from-markdown: who made it, shown on the proposal, the branch and the grades.
         #[arg(long)]
         by: Option<String>,
-        /// With --from-sheets or --from-schema: one sentence for the person who reviews it.
+        /// With --from-sheets, --from-schema or --from-markdown: one sentence for the person who reviews it.
         #[arg(long)]
         reason: Option<String>,
         /// Ossie: the ontology document (concepts become entities, relationships links).
@@ -757,9 +768,13 @@ pub fn main() -> Result<()> {
     if let Cmd::Examples { op } = &cli.cmd {
         return examples_cmd(op.as_ref().unwrap_or(&ExamplesCmd::List), &resolve_dir(cli.dir.clone()), cli.json);
     }
-    if let Cmd::Import { from_ossie, from_rdf, from_sheets, from_schema, template, connection, kind, area, by, reason, ontology, mapping, into, only, depth, report, keep_grades, no_parents } = &cli.cmd {
+    if let Cmd::Import { from_ossie, from_rdf, from_sheets, from_schema, from_markdown, template, connection, kind, area, by, reason, ontology, mapping, into, only, depth, report, keep_grades, no_parents } = &cli.cmd {
         if let Some(what) = template {
             return import_template(what, into.as_deref(), cli.json);
+        }
+        if let Some(folder) = from_markdown {
+            let Some(into) = into else { bail!("--into <folder> says which space the notes belong to") };
+            return import_markdown(folder, into, by.as_deref(), reason.as_deref(), cli.dir.as_deref(), cli.include_private, *report, cli.json);
         }
         if from_sheets.is_some() || from_schema.is_some() {
             let Some(into) = into else { bail!("--into <folder> says which space to create or extend") };
@@ -1164,7 +1179,8 @@ pub fn main() -> Result<()> {
             let data = DataLayer::new(ont);
             print_json(&data.sql_catalog()?);
         }
-        Cmd::Export { ossie: false, rdf: true, format, out } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
+        Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
+        Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
         Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Examples { .. } | Cmd::Migrate { .. } => unreachable!(),
     }
@@ -1359,7 +1375,7 @@ fn print_area_plan(plan: &trust::AreaPlan, by: Option<&str>) {
 /// `lorefile export --ossie`: three documents, printed or written.
 fn export_ossie(ont: &Ontology, report: &validate::Report, ossie: bool, out: Option<PathBuf>, as_json: bool, include_private: bool) -> Result<()> {
     if !ossie {
-        bail!("say which format: --ossie (Apache Ossie) or --rdf (OWL, SKOS and SHACL)");
+        bail!("say which format: --ossie (Apache Ossie), --rdf (OWL, SKOS and SHACL) or --markdown (notes for a notes app)");
     }
     // private definitions are left out and counted, or written marked (format 5 spec, B5)
     let shown = private::for_export(ont, include_private);
@@ -1437,6 +1453,87 @@ fn export_rdf(ont: &Ontology, report: &validate::Report, format: Option<&str>, o
 #[cfg(not(feature = "rdf"))]
 fn export_rdf(_: &Ontology, _: &validate::Report, _: Option<&str>, _: Option<PathBuf>, _: bool) -> Result<()> {
     bail!("this lorefile was built without RDF support (the `rdf` feature); use a full or slim release build, or `cargo build --features rdf`")
+}
+
+/// A path made absolute with every folder that exists resolved (symbolic links and all), so two
+/// spellings of one folder compare equal.
+fn resolved(p: &Path) -> PathBuf {
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf()) };
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = abs.clone();
+    loop {
+        if let Ok(c) = at.canonicalize() {
+            return tail.into_iter().rev().fold(c, |acc, part| acc.join(part));
+        }
+        match (at.file_name().map(|n| n.to_os_string()), at.parent().map(|x| x.to_path_buf())) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                at = parent;
+            }
+            _ => return abs,
+        }
+    }
+}
+
+/// `lorefile export --markdown --out <folder>`: one note per entity, action, word and website
+/// (#41, experimental). A note a person edited, or wrote, is never written over; nothing is deleted.
+fn export_markdown(ont: &Ontology, report: &validate::Report, out: Option<PathBuf>, as_json: bool, include_private: bool) -> Result<()> {
+    let Some(out) = out else { bail!("--markdown writes many files: say where with --out <folder>") };
+    if out.is_file() {
+        bail!("{} is a file; --out takes a folder for the notes", out.display());
+    }
+    let root = ont.root.canonicalize().unwrap_or_else(|_| ont.root.clone());
+    let at = resolved(&out);
+    if at.starts_with(&root) {
+        bail!("write the notes outside the space's folder ({}): a notes folder is yours, and Share pushes the space's", root.display());
+    }
+    if !report.ok() {
+        eprintln!("note: this space has {} compile errors; the export shows it as it is", report.errors().len());
+    }
+    // private definitions are left out and counted, or written marked (as the other exports do)
+    let shown = private::for_export(ont, include_private);
+    let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
+    let scan = if at.exists() {
+        markdown::scan(&at).ok_or_else(|| anyhow::anyhow!("more than {} notes under {}; export into a folder of its own", ontology::grouped(markdown::MAX_NOTES), at.display()))?
+    } else {
+        markdown::Scan::default()
+    };
+    std::fs::create_dir_all(&at).map_err(|e| anyhow::anyhow!("making {}: {}", at.display(), e))?;
+    let done = markdown::export(view, &at, &scan);
+    let mut notes: Vec<String> = shown.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
+    if include_private && shown.is_some() {
+        notes.push("these notes hold private definitions. Keep this folder out of anything you share or sync.".into());
+    }
+    if as_json {
+        print_json(&json!({
+            "into": at, "notes_format": markdown::NOTES_VERSION,
+            "written": done.written, "unchanged": done.unchanged, "kept": done.kept, "not_in_export": done.not_in_export,
+            "skipped": done.skipped.iter().map(|(f, why)| json!({ "file": f, "why": why })).collect::<Vec<_>>(),
+            "notes": notes,
+        }));
+        return Ok(());
+    }
+    let plural = |n: usize, one: &str, many: &str| if n == 1 { one.to_string() } else { many.to_string() };
+    let n = done.written.len();
+    let unchanged = if done.unchanged > 0 { format!(" ({} unchanged)", done.unchanged) } else { String::new() };
+    eprintln!("wrote {} {} into {}{}", n, plural(n, "note", "notes"), at.display(), unchanged);
+    if !done.kept.is_empty() {
+        let k = done.kept.len();
+        eprintln!("kept {} {} you edited: {}", k, plural(k, "note", "notes"), done.kept.join(", "));
+        eprintln!("  Run `lorefile import --from-markdown {} --into <space>` to send {} edits, or delete {} for a fresh copy.", at.display(), plural(k, "its", "their"), plural(k, "it", "them"));
+    }
+    if !done.not_in_export.is_empty() {
+        let k = done.not_in_export.len();
+        eprintln!("{} {} here {} no longer in the export (removed, renamed or private now): {}", k, plural(k, "note", "notes"), plural(k, "is", "are"), done.not_in_export.join(", "));
+        eprintln!("  Lorefile never deletes a note. Delete {} yourself if you no longer want {}.", plural(k, "it", "them"), plural(k, "it", "them"));
+    }
+    for (f, why) in &done.skipped {
+        eprintln!("skipped {}: {}", f, why);
+    }
+    for n in &notes {
+        eprintln!("note: {}", n);
+    }
+    Ok(())
 }
 
 /// `lorefile import --from-rdf`: read the graph, build the files, compile, write only if clean.
@@ -1558,6 +1655,128 @@ fn import_sheets(source: SheetsSource, into: &Path, by: Option<&str>, reason: Op
     if matches!(done.landed, sheets::Landed::Written { .. }) {
         eprintln!("Next: lorefile validate --dir {} --layout", done.dir.display());
     }
+    Ok(())
+}
+
+/// `lorefile import --from-markdown <folder> --into <space>` (#41, experimental): the edits in notes
+/// `export --markdown` wrote come back as one proposal; nothing is written to the space.
+#[allow(clippy::too_many_arguments)]
+fn import_markdown(folder: &Path, into: &Path, by: Option<&str>, reason: Option<&str>, spaces_root: Option<&Path>, include_private: bool, report: bool, as_json: bool) -> Result<()> {
+    if !folder.is_dir() {
+        bail!("{} is not a folder of notes", folder.display());
+    }
+    if !into.join("ontology.yaml").is_file() && !into.join("ontology.yml").is_file() {
+        bail!("{} is not a space (no ontology.yaml). Notes change a space that exists; they never make one", into.display());
+    }
+    let ont = Ontology::from_raw(crate::loader::load(into)?);
+    let before = validate::validate(&ont);
+    let set = private::PrivateSet::of(&ont);
+    let scrub = |s: &str| if include_private { s.to_string() } else { private::Scrub::new(&ont, &set).generated(s) };
+    // the view export would write: without --include-private, no private definition is in it
+    let shown = private::for_export(&ont, include_private);
+    let view = shown.as_ref().map(|(o, _)| o).unwrap_or(&ont);
+    let at = resolved(folder);
+    let scan = markdown::scan(&at).ok_or_else(|| anyhow::anyhow!("more than {} notes under {}; import one sub-folder at a time. Nothing was queued", ontology::grouped(markdown::MAX_NOTES), at.display()))?;
+    let reading = markdown::read_notes(&ont, view, &scan);
+    if reading.changes.len() > markdown::MAX_CHANGES {
+        bail!("these notes carry {} changes; one import takes at most {}. Import one sub-folder at a time. Nothing was queued", reading.changes.len(), markdown::MAX_CHANGES);
+    }
+    let planned = markdown::plan_changes(&ont, &reading.changes, include_private);
+    let mut not_read = reading.not_read.clone();
+    not_read.extend(planned.not_read.iter().cloned());
+    not_read.sort_by(|a, b| a.0.cmp(&b.0));
+    let files = planned.files;
+    if files.iter().any(|(f, _)| private::under_private(f)) {
+        bail!("a change here would write under private/, which never enters a proposal. Nothing was queued");
+    }
+    let changes: Vec<String> = planned.done.iter().map(|(_, s)| s.clone()).collect();
+    let edited = reading.read - reading.unchanged;
+    let read_line = if edited == 0 {
+        format!("read {} {} in {} ({} unchanged)", reading.read, if reading.read == 1 { "note" } else { "notes" }, at.display(), reading.unchanged)
+    } else {
+        format!("read {} {} in {} ({} unchanged, {} edited)", reading.read, if reading.read == 1 { "note" } else { "notes" }, at.display(), reading.unchanged, edited)
+    };
+    let not_read_json: Vec<Json> = not_read.iter().map(|(f, why)| json!({ "file": f, "why": why })).collect();
+    let print_head = |changes: &[(String, String)]| {
+        eprintln!("{}", read_line);
+        for (op, said) in changes {
+            eprintln!("  {} {}", if op.starts_with("add_") { "+" } else { "~" }, said);
+        }
+        if report {
+            for (f, why) in &not_read {
+                eprintln!("  not read: {}: {}", f, why);
+            }
+        } else if !not_read.is_empty() {
+            let n = not_read.iter().map(|(f, _)| f).collect::<std::collections::HashSet<_>>().len();
+            eprintln!("{} {} edits that were not read; add --report to list them", n, if n == 1 { "note has" } else { "notes have" });
+        }
+    };
+    let landed = |queued: Option<&str>, branch: Option<&str>, n: usize| json!({ "written": false, "queued": queued, "branch": branch, "files": n });
+    if files.is_empty() {
+        if as_json {
+            print_json(&json!({ "from": at, "into": into, "read": reading.read, "unchanged": reading.unchanged, "hand_written": reading.hand_written, "changes": changes, "not_read": not_read_json, "landed": landed(None, None, 0), "warnings": 0 }));
+            return Ok(());
+        }
+        print_head(&planned.done);
+        if not_read.is_empty() {
+            eprintln!("Nothing to propose: the space already has everything these notes say.");
+        } else {
+            eprintln!("Nothing to propose: none of the edits in these notes could be read.");
+        }
+        return Ok(());
+    }
+    // the same changes already waiting: nothing new
+    let mut mine: Vec<(String, String)> = files.clone();
+    mine.sort();
+    let waiting = proposals::list(&ont.root).into_iter().find(|p| p.status == "pending" && p.kind == crate::bundle::IMPORT && {
+        let mut theirs: Vec<(String, String)> = p.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect();
+        theirs.sort();
+        theirs == mine
+    });
+    if let Some(w) = waiting {
+        if as_json {
+            print_json(&json!({ "from": at, "into": into, "read": reading.read, "unchanged": reading.unchanged, "hand_written": reading.hand_written, "changes": changes, "not_read": not_read_json, "landed": landed(None, None, 0), "already_waiting": w.id, "warnings": 0 }));
+            return Ok(());
+        }
+        print_head(&planned.done);
+        eprintln!("Already waiting as {}, exactly as these notes say: nothing new was queued.", w.id);
+        return Ok(());
+    }
+    let (by_name, kept) = trust::import_by_words(by);
+    if !kept {
+        eprintln!("note  --by {:?} is not a short plain name (letters, digits, spaces and . - ' _, at most 60, without \"via\"), so the import is graded as a person's", by.unwrap_or(""));
+    }
+    let count = |op: &str| planned.done.iter().filter(|(o, _)| o == op || (op == "set_description" && o.starts_with("set_"))).count();
+    let parts: Vec<String> = [("set_description", "description", "descriptions"), ("add_term", "word", "words"), ("add_relationship", "link", "links")]
+        .iter()
+        .filter_map(|(op, one, many)| {
+            let n = count(op);
+            (n > 0).then(|| format!("{} {}", n, if n == 1 { one } else { many }))
+        })
+        .collect();
+    let summary = format!("Import from notes: {}", parts.join(" · "));
+    let reason = match reason.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => r.to_string(),
+        None => {
+            let first: Vec<&str> = changes.iter().take(5).map(|s| s.as_str()).collect();
+            let more = if changes.len() > 5 { format!(" and {} more", changes.len() - 5) } else { String::new() };
+            // the notes folder by its own name: its full path (a home folder) never goes into a proposal or the history
+            let name = at.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "notes".into());
+            format!("Imported from notes ({}): {}{}", name, first.join("; "), more)
+        }
+    };
+    let q = crate::bundle::queue(&ont, &before, spaces_root.unwrap_or(into), &files, &reason, &by_name, &summary, crate::bundle::IMPORT, true).map_err(|e| anyhow::anyhow!(scrub(&e)))?;
+    if as_json {
+        print_json(&json!({ "from": at, "into": into, "read": reading.read, "unchanged": reading.unchanged, "hand_written": reading.hand_written, "changes": changes, "not_read": not_read_json, "landed": landed(Some(&q.proposal.id), q.proposal.branch.as_deref(), q.files), "warnings": q.warnings }));
+        return Ok(());
+    }
+    print_head(&planned.done);
+    eprintln!("✓ checked as one with {}: 0 new errors · {} new warnings", into.display(), q.warnings);
+    match &q.proposal.branch {
+        Some(b) => eprintln!("Queued as one proposal, {} ({} files), on its own branch {}. main and the folder are untouched until a person accepts it in the page (Agents › To review, or History › Branches); Accept merges it.", q.proposal.id, q.files, b),
+        None => eprintln!("Queued as one proposal, {} ({} files). Nothing was written; a person accepts it in the page (Agents › To review). (No branch: the space's history is not its own repository.)", q.proposal.id, q.files),
+    }
+    eprintln!("Next: after you accept it, run `lorefile export --markdown --out {} --dir {}` so the notes match the space.", at.display(), into.display());
     Ok(())
 }
 
