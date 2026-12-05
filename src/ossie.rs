@@ -1094,7 +1094,14 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
     let mapping = mapping_doc(ont, &space, &base, &dataset_names, &joined);
     notes.push(format!("each concept's iri is its entity's IRI: {}<Name>, or the entity's own `iri:`", ont.iris.namespace));
 
-    Ok(Exported { base, semantic_model: Json::Object(sm), ontology, mapping, notes })
+    // each text as the caller reads it: written from the public view (`private::for_export`), a
+    // private name a shown description mentions reads `(private)`, as MCP's last guard says it
+    let mut docs = [Json::Object(sm), ontology, mapping];
+    if let Some(m) = &ont.masked {
+        docs = docs.map(|d| m.export_json(d));
+    }
+    let [semantic_model, ontology, mapping] = docs;
+    Ok(Exported { base, semantic_model, ontology, mapping, notes })
 }
 
 /// The Ossie metric with its description, and our extension holding what the

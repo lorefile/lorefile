@@ -1117,7 +1117,52 @@ pub fn export(ont: &Ontology) -> Graph {
     for (p, base) in &ont.manifest.prefixes {
         prefixes.insert(p.clone(), base.clone());
     }
+    // each text as the caller reads it: written from the public view (`private::for_export`), a
+    // private name a shown description mentions reads `(private)`, as MCP's last guard says it
+    if let Some(m) = &ont.masked {
+        for b in blocks.iter_mut() {
+            for (p, o) in b.props.iter_mut() {
+                masked_obj(m, p, o);
+            }
+        }
+    }
     Graph { blocks, namespace: ns, prefixes, name: ont.manifest.name.clone(), notes }
+}
+
+/// A literal as a caller who may not see private definitions reads it (`private::Scrub`): a
+/// plain or language-tagged text, and each text inside a JSON literal (`Scrub::export_json`).
+/// An IRI names what is shown, a number or date is no text, and an entity's inline rows
+/// (`lorefile:instances`) are data, so each stays as it is (S5).
+fn masked_obj(m: &crate::private::Scrub, p: &str, o: &mut Obj) {
+    match o {
+        Obj::Lit(s, dt, _) => {
+            let json = dt.as_deref() == Some(v(RDF, "JSON").as_str());
+            if json && p == v(LF, "instances") {
+                return;
+            }
+            if json {
+                if let Ok(j) = serde_json::from_str::<Json>(s) {
+                    let seen = m.export_json(j.clone());
+                    if seen != j {
+                        *s = serde_json::to_string(&seen).unwrap_or_default();
+                    }
+                }
+            } else if dt.is_none() || dt.as_deref() == Some(v(XSD, "string").as_str()) {
+                *s = m.text(s);
+            }
+        }
+        Obj::Node(props) => {
+            for (q, x) in props.iter_mut() {
+                masked_obj(m, q, x);
+            }
+        }
+        Obj::List(items) => {
+            for x in items.iter_mut() {
+                masked_obj(m, p, x);
+            }
+        }
+        Obj::Iri(_) => {}
+    }
 }
 
 // ---- writers -------------------------------------------------------------------

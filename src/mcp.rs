@@ -1606,7 +1606,7 @@ impl<'a> Server<'a> {
             _ => {
                 let mut k = Self::said_slots(name, args);
                 if let ("summary", Some(task)) = (name, args.get("task").and_then(|t| t.as_str())) {
-                    k.extend(Self::task_words(task, out["content"][0]["text"].as_str().unwrap_or("")));
+                    k.extend(crate::private::task_slots(task, out["content"][0]["text"].as_str().unwrap_or("")));
                 }
                 // a tool that isn't there: its name is the caller's own word, said back as sent
                 if out["content"][0]["text"].as_str() == Some(format!("Unknown tool '{}'", name).as_str()) {
@@ -1702,23 +1702,6 @@ impl<'a> Server<'a> {
             }
         }
         out
-    }
-
-    /// The caller's own words a task summary says back: the task (as written, and as its first
-    /// line shows it, cut when long), and the task words it found nothing named for.
-    fn task_words(task: &str, text: &str) -> Vec<String> {
-        let mut keep = crate::private::quoted(task);
-        for line in text.lines() {
-            if let Some((_, rest)) = line.split_once(" · for: \"") {
-                if let Some(end) = rest.rfind("\"   (") {
-                    keep.extend(crate::private::quoted(&rest[..end]));
-                }
-            }
-            if line.starts_with("Nothing here is named for: ") {
-                keep.push(line.to_string());
-            }
-        }
-        keep
     }
 
     /// A tool's answer to a caller who may not see private definitions (format 5 spec, B5). Reads
