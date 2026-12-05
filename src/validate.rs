@@ -224,6 +224,17 @@ fn private_checks(ont: &Ontology, r: &mut Report) {
 }
 
 pub fn validate(ont: &Ontology) -> Report {
+    validate_with(ont, true)
+}
+
+/// `validate` without E041, W161 and W162: the second compile `needs_from_private` makes of the
+/// space without `private/` only needs its errors, and its private checks would ask git the same
+/// questions again, so each validate asks them once.
+pub(crate) fn validate_shared(ont: &Ontology) -> Report {
+    validate_with(ont, false)
+}
+
+fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
     let mut r = Report::default();
 
     if let Some(sentence) = ont.newer_refusal() {
@@ -1128,7 +1139,7 @@ pub fn validate(ont: &Ontology) -> Report {
     // private definitions (format 5 spec, part B): E041 when a shared file needs one kept in
     // private/ (the space compiled a second time without it), W161 when a `private: true`
     // definition sits in a file Share pushes to a remote, W162 when something shown leans on one
-    if ont.older_format.is_none() && ont.newer_refusal().is_none() {
+    if private_checks_too && ont.older_format.is_none() && ont.newer_refusal().is_none() {
         private_checks(ont, &mut r);
     }
 

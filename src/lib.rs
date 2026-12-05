@@ -53,8 +53,9 @@
 //! definition sits in a file Share pushes or the space has a `private/` folder, loading, planning
 //! and proposing ask git for the space's repository and its remote (`git rev-parse
 //! --show-toplevel`, `git remote get-url origin`); and for a space with a `private/` folder and a
-//! remote, which files in that folder git tracks or would add (`git ls-files --cached --others
-//! --exclude-standard -t -z -- private`). For the same
+//! remote, which files in that folder git tracks or would add (`git -c core.fsmonitor=false -c
+//! core.untrackedCache=false ls-files --cached --others --exclude-standard -t -z -- private`, so
+//! the folder's git config starts no program). For the same
 //! space and input, built with the same features, [`Space::check`] gives the verdict
 //! `lorefile check` gives and [`Space::summary`] the text MCP `summary` gives. Without the
 //! `duckdb` feature, rows in parquet and duckdb files are not read, and a check that needs them

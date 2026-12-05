@@ -2081,6 +2081,21 @@ fn git_cmd(repo: &Path) -> Command {
     c
 }
 
+/// The settings every read-only question and plumbing step turns off. `core.fsmonitor` names a
+/// program git runs to learn what changed, and a folder someone sent can carry a `.git/config`
+/// that names any program; `git ls-files` and `git status` honour it, so `lorefile validate` on
+/// such a folder would run it. The untracked cache is turned off with it: a question never needs
+/// it. Writes (add, commit) keep the folder's own settings, as its hooks run on a commit.
+pub(crate) const QUIET: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"];
+
+/// `git_cmd` for a read-only question or a plumbing step: `QUIET` first, so the folder's git
+/// config starts no program.
+fn quiet_cmd(repo: &Path) -> Command {
+    let mut c = git_cmd(repo);
+    c.args(QUIET);
+    c
+}
+
 // --- Asking git with a time limit (the git-freeze fix, option B) ---
 //
 // Every read-only git question gets `git_wait()` (5 s); then the child is stopped, the answer is
@@ -2222,7 +2237,7 @@ fn ask_output(repo: &Path, args: &[&str]) -> Result<std::process::Output, String
     if git_silent_about(repo) {
         return Err(GIT_SILENT.into());
     }
-    let mut cmd = git_cmd(repo);
+    let mut cmd = quiet_cmd(repo);
     cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
     match run_limited(cmd, git_wait()) {
         Ok(o) => Ok(o),
@@ -2268,7 +2283,7 @@ pub(crate) fn plumb(repo: &Path, args: &[&str], input: Option<Vec<u8>>, env: &[(
     if git_silent_about(repo) {
         return Err(GIT_SILENT.into());
     }
-    let mut cmd = git_cmd(repo);
+    let mut cmd = quiet_cmd(repo);
     cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
     for (k, v) in env {
         cmd.env(k, v);
@@ -2293,7 +2308,7 @@ pub(crate) fn plumb_bytes(repo: &Path, args: &[&str], input: Option<Vec<u8>>) ->
     if git_silent_about(repo) {
         return Err(GIT_SILENT.into());
     }
-    let mut cmd = git_cmd(repo);
+    let mut cmd = quiet_cmd(repo);
     cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
     match run_limited_in(cmd, git_wait(), input) {
         Ok(o) if o.status.success() => Ok(o.stdout),

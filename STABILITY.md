@@ -108,7 +108,9 @@ Three levels:
    `git remote get-url origin` in the space's folder, when a private
    definition sits in a file Share pushes or the space has a `private/`
    folder; and then, for a space with a `private/` folder and a remote,
-   `git ls-files --cached --others --exclude-standard -t -z -- private`.
+   `git -c core.fsmonitor=false -c core.untrackedCache=false ls-files
+   --cached --others --exclude-standard -t -z -- private`, so the folder's
+   git config starts no program.
    For the same space and the same
    input, `check` gives the verdict a `lorefile` built with the same features
    gives (without the `duckdb` feature, rows in parquet and duckdb files are

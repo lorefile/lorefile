@@ -2332,7 +2332,7 @@ pub fn needs_from_private(ont: &Ontology, overrides: &Overrides, first: &[Diag])
         ov.insert(f.clone(), None);
     }
     let shared = Ontology::from_raw(loader::load_with(&ont.root, &ov)?);
-    let report = crate::validate::validate(&shared);
+    let report = crate::validate::validate_shared(&shared);
     let before: HashSet<(&str, &str, &str)> = first.iter().filter(|d| d.level == Level::Error).map(|d| (d.code, d.file.as_str(), d.message.as_str())).collect();
     let before_on: HashSet<(&str, &str, Option<&str>)> = first.iter().filter(|d| d.level == Level::Error).map(|d| (d.code, d.file.as_str(), d.subject.as_ref().map(|s| s.name.as_str()))).collect();
     let kept = kept_in_private(ont);

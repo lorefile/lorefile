@@ -766,6 +766,59 @@ fn w161_private_folder_is_silent_for_format_4() {
     assert!(private_w161(&dir).is_empty(), "{:?}", private_w161(&dir));
 }
 
+/// A folder someone sent can carry a `.git/config` whose `core.fsmonitor` names a program, and
+/// `git ls-files` runs it. Here the program only writes a line to a marker file in the scratch
+/// folder. `validate` and `summary` must never run it, and each validate asks git about
+/// `private/` once (sec B1).
+#[cfg(unix)]
+#[test]
+fn w161_runs_no_program_the_folders_git_config_names_and_asks_git_once() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("w161-fsmonitor");
+    let dir = s.0.join("sam");
+    sam_space(&dir, 5);
+    hand_repo(&s, &dir, true);
+    commit(&dir, &["."]);
+    let marker = s.0.join("MARK");
+    let hook = s.0.join("mark.sh");
+    fs::write(&hook, format!("#!/bin/sh\necho \"ran $1\" >> '{}'\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&dir, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+    // the folder is set up as the review found it: plain git runs the program
+    git(&dir, &["ls-files", "--cached", "--others", "--exclude-standard", "--", "private"]);
+    assert!(marker.exists(), "plain git runs the folder's core.fsmonitor");
+    fs::remove_file(&marker).unwrap();
+
+    // a git in front of the real one that writes down each question, then asks the real git
+    let real = Command::new("sh").args(["-c", "command -v git"]).output().unwrap();
+    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    let shim = s.0.join("bin");
+    fs::create_dir_all(&shim).unwrap();
+    let log = s.0.join("asked.log");
+    fs::write(shim.join("git"), format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), real)).unwrap();
+    fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", shim.display(), std::env::var("PATH").unwrap_or_default());
+    let ls_files = || fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.contains("ls-files")).map(str::to_string).collect::<Vec<_>>();
+
+    let o = bin().args(["validate", "--json", "--no-examples", "--dir"]).arg(&dir).env("PATH", &path).output().unwrap();
+    let j: Json = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", out_text(&o)));
+    let w: Vec<&Json> = j["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "W161").collect();
+    assert_eq!(w.len(), 1, "W161 still names the files: {:?}", w);
+    assert!(w[0]["message"].as_str().unwrap().contains("(private/glossary.yaml, private/types/client.yaml)"), "{}", w[0]);
+    assert!(!marker.exists(), "validate ran the folder's program: {}", fs::read_to_string(&marker).unwrap_or_default());
+    let asked = ls_files();
+    assert_eq!(asked.len(), 1, "one question about private/ per validate: {:?}", asked);
+    assert!(asked[0].contains("-c core.fsmonitor=false -c core.untrackedCache=false"), "{}", asked[0]);
+
+    let o = bin().args(["summary", "--no-examples", "--dir"]).arg(&dir).env("PATH", &path).output().unwrap();
+    assert!(o.status.success(), "{}", out_text(&o));
+    assert!(!marker.exists(), "summary ran the folder's program: {}", fs::read_to_string(&marker).unwrap_or_default());
+    assert!(ls_files().iter().all(|l| l.contains("-c core.fsmonitor=false")), "{:?}", ls_files());
+}
+
 #[test]
 fn a_caller_who_does_not_see_private_gets_no_file_name() {
     if !has_git() {
