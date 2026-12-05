@@ -1381,8 +1381,9 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
     let fixes = body.get("fixes").and_then(|f| f.as_array()).map(|f| f.as_slice()).unwrap_or(&[]);
     let ask = crate::decide::AcceptAsk { seen: str_field(body, "seen"), fixes, leave_out: body.get("leave_out") };
     let d = crate::decide::accept(st, edit, spaces_root, p, &ask, by, name);
+    // a server inside an app prints nothing (#38): the note goes where the program's other notes go
     for note in &d.notes {
-        eprintln!("warn  {}", note);
+        crate::notice(&format!("warn  {}", note));
     }
     let mut j = d.body;
     if d.written {
@@ -3422,6 +3423,21 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
 
 #[cfg(test)]
 mod tests {
+    /// #38: a server an app starts prints nothing. Only the program's start-up lines (`run`, the
+    /// program's wrapper) write to stderr themselves; every other line goes through
+    /// `crate::notice`, which writes only in the program. The page's accept, which lane C moved to
+    /// `decide.rs` and wraps here, too (the combined 0.4.2, eng S7.3).
+    #[test]
+    fn only_the_programs_start_up_lines_print() {
+        let src = include_str!("serve.rs");
+        let code = src.split("#[cfg(test)]").next().unwrap();
+        let start = code.find("\npub fn run(").expect("serve::run");
+        let end = start + code[start..].find("\n}\n").expect("the end of serve::run");
+        let stray: Vec<&str> = code.match_indices("eprintln!").filter(|(i, _)| *i < start || *i > end).map(|(i, _)| code[i..].lines().next().unwrap_or("")).collect();
+        assert!(stray.is_empty(), "serve.rs prints outside the program's start-up lines: {:?}", stray);
+        assert!(code[start..end].contains("eprintln!"), "the start-up lines are in serve::run");
+    }
+
     /// #38, decision 4: a request that never finishes (its body never comes) makes `stop` give up
     /// after its wait and say how many were still being answered; the listener is closed anyway,
     /// and the stalled request's thread ends once the server lets go of its connection.
