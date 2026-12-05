@@ -308,7 +308,7 @@ impl Space {
         Err(Error::Refused { message: s("note") })
     }
 
-    /// [experimental] Save what a run of your app's own agent taught, as MCP `learn_run` does,
+    /// \[experimental\] Save what a run of your app's own agent taught, as MCP `learn_run` does,
     /// through the tool's own code: each claim beside the step that showed it, checked and queued
     /// as one proposal for a person to accept on the page (`lorefile serve`, Agents › To review).
     ///
@@ -387,7 +387,7 @@ impl Space {
         })
     }
 
-    /// [experimental] The proposals waiting for a person, oldest first, each as the page shows it:
+    /// \[experimental\] The proposals waiting for a person, oldest first, each as the page shows it:
     /// what it would write today, who proposed it and why, and whether [`Space::accept`] can take
     /// it. The folder is read again for it, whatever this `Space` holds. Without
     /// [`Space::include_private`], a file that holds or names a private definition shows no text,
@@ -411,7 +411,7 @@ impl Space {
         Ok(all.iter().rev().filter(|p| p.status == "pending").map(|p| self.waiting(&now, p, &ctx)).collect())
     }
 
-    /// [experimental] Accept a proposal for a named person, as the page's Accept does, through the
+    /// \[experimental\] Accept a proposal for a named person, as the page's Accept does, through the
     /// same code (`decide::accept`): on today's files, one decision at a time, the change compiled
     /// again and refused if the space would have an error, written, committed as one commit when
     /// the space's folder is its own git repository (the agent as author, the person as
@@ -501,7 +501,7 @@ impl Space {
         Err(Error::Refused { message: opt_text(j, "error").unwrap_or_else(|| format!("{} was not accepted.", p.id)) })
     }
 
-    /// [experimental] Set a proposal aside for a named person, as the page's "Set aside" does
+    /// \[experimental\] Set a proposal aside for a named person, as the page's "Set aside" does
     /// ([`Decider::reason`] is why). No file of the space is written; the proposal waits no more.
     /// It works with or without [`Space::include_private`].
     ///
@@ -1213,7 +1213,7 @@ pub struct Queued {
     pub path: std::path::PathBuf,
 }
 
-/// [experimental] One run of your app's own agent: a short step log and what the run taught,
+/// \[experimental\] One run of your app's own agent: a short step log and what the run taught,
 /// for [`Space::learn_run`].
 #[derive(Debug, Clone)]
 pub struct Run {
@@ -1227,13 +1227,13 @@ pub struct Run {
 }
 
 impl Run {
-    /// [experimental] `name`: one line, at most 80 characters (`"weekly post, 4 Dec"`); each
+    /// \[experimental\] `name`: one line, at most 80 characters (`"weekly post, 4 Dec"`); each
     /// decision points at `<name>#<step>`. `at`: the run's day, `"2026-12-04"`.
     pub fn new(name: &str, at: &str) -> Run {
         Run { name: name.to_string(), at: at.to_string(), steps: Vec::new(), claims: Vec::new(), reason: None, answers: None, agent: None }
     }
 
-    /// [experimental] One step: its number, what the agent did (at most 80 characters), what
+    /// \[experimental\] One step: its number, what the agent did (at most 80 characters), what
     /// came back (at most 300). No address and nothing secret. Only the steps a claim cites are
     /// kept.
     pub fn step(mut self, n: u64, action: &str, result: &str) -> Run {
@@ -1241,7 +1241,7 @@ impl Run {
         self
     }
 
-    /// [experimental] One claim: a `propose_patch` op that describes how things are, with
+    /// \[experimental\] One claim: a `propose_patch` op that describes how things are, with
     /// `evidence_step` (a step's number, or a list of up to three) and optionally `statement`
     /// (one line in your own words), as MCP `learn_run` takes it. At most 20.
     pub fn claim(mut self, op: serde_json::Value) -> Run {
@@ -1249,13 +1249,13 @@ impl Run {
         self
     }
 
-    /// [experimental] One sentence for the person who reviews it.
+    /// \[experimental\] One sentence for the person who reviews it.
     pub fn reason(mut self, reason: &str) -> Run {
         self.reason = Some(reason.to_string());
         self
     }
 
-    /// [experimental] What the person said: who the run was for (a name or a role, never an
+    /// \[experimental\] What the person said: who the run was for (a name or a role, never an
     /// agent) and the numbers of the claims they said yes to, for those that change what agents
     /// may do.
     pub fn answers(mut self, by: &str, confirmed: impl IntoIterator<Item = usize>) -> Run {
@@ -1263,7 +1263,7 @@ impl Run {
         self
     }
 
-    /// [experimental] The agent's name, shown on the proposal: `"shop-assistant"`, as
+    /// \[experimental\] The agent's name, shown on the proposal: `"shop-assistant"`, as
     /// [`Note::from_agent`] takes it. The proposal reads `agent via library (shop-assistant)`.
     pub fn from_agent(mut self, name: &str) -> Run {
         self.agent = Some(name.to_string());
@@ -1271,53 +1271,53 @@ impl Run {
     }
 }
 
-/// [experimental] What [`Space::learn_run`] answered. Ask the person [`Learned::questions`] when
+/// \[experimental\] What [`Space::learn_run`] answered. Ask the person [`Learned::questions`] when
 /// there are any; a proposal is waiting when [`Learned::queued`] is set.
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct Learned {
-    /// [experimental] A new proposal was queued by this call.
+    /// \[experimental\] A new proposal was queued by this call.
     pub saved: bool,
-    /// [experimental] The proposal's id: the new one, or the same run already waiting.
+    /// \[experimental\] The proposal's id: the new one, or the same run already waiting.
     pub queued: Option<String>,
-    /// [experimental] Where it is: `.lorefile/proposals/<id>.json`, when [`Learned::queued`] is
+    /// \[experimental\] Where it is: `.lorefile/proposals/<id>.json`, when [`Learned::queued`] is
     /// set.
     pub path: Option<std::path::PathBuf>,
-    /// [experimental] The earlier waiting proposal of the same run this one replaced.
+    /// \[experimental\] The earlier waiting proposal of the same run this one replaced.
     pub replaced: Option<String>,
-    /// [experimental] What to ask the person, then call again with [`Run::answers`].
+    /// \[experimental\] What to ask the person, then call again with [`Run::answers`].
     pub questions: Vec<String>,
-    /// [experimental] Before the answers: what would be saved.
+    /// \[experimental\] Before the answers: what would be saved.
     pub would_save: Vec<LearnedClaim>,
-    /// [experimental] What was saved.
+    /// \[experimental\] What was saved.
     pub claims: Vec<LearnedClaim>,
-    /// [experimental] Claims the space already says.
+    /// \[experimental\] Claims the space already says.
     pub already_known: Vec<LearnedClaim>,
-    /// [experimental] Claims not saved, each with why.
+    /// \[experimental\] Claims not saved, each with why.
     pub refused: Vec<RefusedClaim>,
-    /// [experimental] The claims that still wait for the person's yes, in words.
+    /// \[experimental\] The claims that still wait for the person's yes, in words.
     pub ask: Option<String>,
-    /// [experimental] Notes for the person who reviews it.
+    /// \[experimental\] Notes for the person who reviews it.
     pub notes: Vec<String>,
-    /// [experimental] What to tell the person, or what to do next.
+    /// \[experimental\] What to tell the person, or what to do next.
     pub say: String,
-    /// [experimental] The whole answer, as MCP `learn_run` gives it.
+    /// \[experimental\] The whole answer, as MCP `learn_run` gives it.
     pub detail: serde_json::Value,
 }
 
-/// [experimental] One claim in a [`Learned`] answer.
+/// \[experimental\] One claim in a [`Learned`] answer.
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct LearnedClaim {
-    /// [experimental] Its place in the claims sent, from 1.
+    /// \[experimental\] Its place in the claims sent, from 1.
     pub n: usize,
-    /// [experimental] What it saves, in words.
+    /// \[experimental\] What it saves, in words.
     pub saves: String,
-    /// [experimental] The steps it cites.
+    /// \[experimental\] The steps it cites.
     pub steps: Vec<u64>,
-    /// [experimental] It changes what agents may do: the person says yes first.
+    /// \[experimental\] It changes what agents may do: the person says yes first.
     pub needs_yes: bool,
-    /// [experimental] For a claim the space already says: where its wording differs.
+    /// \[experimental\] For a claim the space already says: where its wording differs.
     pub note: Option<String>,
 }
 
@@ -1332,17 +1332,17 @@ impl LearnedClaim {
     }
 }
 
-/// [experimental] A claim [`Space::learn_run`] did not save.
+/// \[experimental\] A claim [`Space::learn_run`] did not save.
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct RefusedClaim {
-    /// [experimental] Its place in the claims sent, from 1.
+    /// \[experimental\] Its place in the claims sent, from 1.
     pub n: usize,
-    /// [experimental] Why, in the tool's words.
+    /// \[experimental\] Why, in the tool's words.
     pub why: String,
 }
 
-/// [experimental] Who decides on a proposal: a person or a team, by name, never an agent. The
+/// \[experimental\] Who decides on a proposal: a person or a team, by name, never an agent. The
 /// name is your app's word: Lorefile records it and can't see who pressed the button.
 #[derive(Debug, Clone)]
 pub struct Decider {
@@ -1352,20 +1352,20 @@ pub struct Decider {
 }
 
 impl Decider {
-    /// [experimental] The person (or team) who decides: `"Sam"`. A name that reads as an agent's
+    /// \[experimental\] The person (or team) who decides: `"Sam"`. A name that reads as an agent's
     /// (`"Claude"`) or a stand-in (`"admin"`, `"the user"`) is refused when it is used.
     pub fn person(name: &str) -> Decider {
         Decider { name: name.to_string(), app: None, reason: None }
     }
 
-    /// [experimental] Your app's name, shown in the record: `Sam via library (assistant)`. At
+    /// \[experimental\] Your app's name, shown in the record: `Sam via library (assistant)`. At
     /// most 40 letters, digits, spaces and `. - _ +`; another name is left out of the record.
     pub fn app(mut self, name: &str) -> Decider {
         self.app = Some(name.to_string());
         self
     }
 
-    /// [experimental] For [`Space::dismiss`]: why, in the person's words.
+    /// \[experimental\] For [`Space::dismiss`]: why, in the person's words.
     pub fn reason(mut self, why: &str) -> Decider {
         self.reason = Some(why.to_string());
         self
@@ -1388,30 +1388,30 @@ impl Decider {
     }
 }
 
-/// [experimental] A proposal waiting for a person, as [`Space::proposals`] lists it: what to
+/// \[experimental\] A proposal waiting for a person, as [`Space::proposals`] lists it: what to
 /// show them before they decide.
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct Waiting {
-    /// [experimental] The proposal's id: `"p-20261205-101502-1"`.
+    /// \[experimental\] The proposal's id: `"p-20261205-101502-1"`.
     pub id: String,
-    /// [experimental] The headline the page shows. For a proposal held back because it touches a
+    /// \[experimental\] The headline the page shows. For a proposal held back because it touches a
     /// private definition, only that it is held back.
     pub summary: String,
-    /// [experimental] The proposer's sentence; empty when the proposal is held back.
+    /// \[experimental\] The proposer's sentence; empty when the proposal is held back.
     pub reason: String,
-    /// [experimental] Who proposed it: `"agent via library (shop-assistant)"`.
+    /// \[experimental\] Who proposed it: `"agent via library (shop-assistant)"`.
     pub via: String,
-    /// [experimental] When it was proposed.
+    /// \[experimental\] When it was proposed.
     pub created_at: String,
-    /// [experimental] What an accept would write today, each file before and after; text held
+    /// \[experimental\] What an accept would write today, each file before and after; text held
     /// back as [`Space::plan`] holds it back.
     pub files: Vec<PlannedFile>,
-    /// [experimental] [`Space::accept`] can take it; when false, [`Waiting::blocked`] says why.
+    /// \[experimental\] [`Space::accept`] can take it; when false, [`Waiting::blocked`] says why.
     pub acceptable: bool,
-    /// [experimental] Why it can't be accepted here.
+    /// \[experimental\] Why it can't be accepted here.
     pub blocked: Option<String>,
-    /// [experimental] The page's review of it, private parts held back; for a proposal that
+    /// \[experimental\] The page's review of it, private parts held back; for a proposal that
     /// touches a private definition, listed without [`Space::include_private`], only who proposed
     /// it and when. Its fields may change in any 0.4.x release.
     pub detail: serde_json::Value,
@@ -1425,21 +1425,21 @@ pub struct Waiting {
     shown_private: bool,
 }
 
-/// [experimental] What [`Space::accept`] did.
+/// \[experimental\] What [`Space::accept`] did.
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct Accepted {
-    /// [experimental] The proposal's id.
+    /// \[experimental\] The proposal's id.
     pub id: String,
-    /// [experimental] The change in words: `"Accepted: the word standup"`.
+    /// \[experimental\] The change in words: `"Accepted: the word standup"`.
     pub summary: String,
-    /// [experimental] The files written.
+    /// \[experimental\] The files written.
     pub files: Vec<String>,
-    /// [experimental] The commit, when the space's folder is its own git repository.
+    /// \[experimental\] The commit, when the space's folder is its own git repository.
     pub commit: Option<String>,
-    /// [experimental] Who accepted, as recorded: `"Sam via library"`.
+    /// \[experimental\] Who accepted, as recorded: `"Sam via library"`.
     pub by: String,
-    /// [experimental] Anything else worth saying: a merged branch that could not be removed.
+    /// \[experimental\] Anything else worth saying: a merged branch that could not be removed.
     pub notes: Vec<String>,
 }
 
