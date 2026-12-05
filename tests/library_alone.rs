@@ -272,3 +272,192 @@ fn private_definitions_reach_no_answer_unless_asked_for() {
     assert!(p.files.iter().all(|f| f.held_back && f.before.is_empty() && f.after.is_empty()), "{:?}", p.files);
     assert!(owner.plan(&engagement).unwrap().files.iter().all(|f| !f.held_back && f.after.contains("hourly_secret")));
 }
+
+// ---------------------------------------------------------------------------------------------
+// McpSession (#38, experimental): MCP over a reader and a writer, inside an app, with no port.
+// It needs no feature, so it is tested here, with the library alone.
+// ---------------------------------------------------------------------------------------------
+
+use lorefile::{McpOptions, McpSession};
+
+/// One `tools/call` through a session: whether it is an error, and the text of each part.
+fn session_tool(s: &mut McpSession, name: &str, args: Json) -> (bool, Vec<String>) {
+    let reply: Json = serde_json::from_str(&s.handle(&json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": name, "arguments": args } }).to_string()).unwrap()).unwrap();
+    let r = &reply["result"];
+    (r["isError"].as_bool().unwrap_or(false), r["content"].as_array().unwrap_or_else(|| panic!("{}", reply)).iter().map(|c| c["text"].as_str().unwrap_or("").to_string()).collect())
+}
+
+fn session_initialize(s: &mut McpSession) -> Json {
+    serde_json::from_str(&s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "Test Client", "version": "1" }, "capabilities": {} } }).to_string()).unwrap()).unwrap()
+}
+
+fn session_tools(s: &mut McpSession) -> Vec<Json> {
+    let reply: Json = serde_json::from_str(&s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string()).unwrap()).unwrap();
+    reply["result"]["tools"].as_array().unwrap().clone()
+}
+
+fn proposals_in(dir: &std::path::Path) -> usize {
+    fs::read_dir(dir.join(".lorefile/proposals")).map(|d| d.count()).unwrap_or(0)
+}
+
+#[test]
+fn a_session_answers_as_the_library_does() {
+    for top in ["examples", "packs"] {
+        for e in fs::read_dir(root().join(top)).unwrap() {
+            let p = e.unwrap().path();
+            if !p.join("ontology.yaml").is_file() {
+                continue;
+            }
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            let (_s, dir) = Scratch::copy(&format!("session-{}", name), &format!("{}/{}", top, name), &name);
+            let mut session = McpSession::open(&dir, &McpOptions::new()).unwrap();
+            let (error, text) = session_tool(&mut session, "summary", json!({}));
+            assert!(!error, "{}: {:?}", name, text);
+            let library = Space::load(&dir).unwrap().summary(&SummaryAsk::new()).unwrap();
+            assert_eq!(text[0], library, "{}: the session's summary is the library's, word for word", name);
+            assert!(session_tools(&mut session).iter().all(|t| t["inputSchema"]["properties"].get("space").is_none()), "{}: one space, no `space` argument", name);
+        }
+    }
+}
+
+#[test]
+fn a_session_proposes_and_never_writes() {
+    let (_s, dir) = Scratch::copy("session-propose", "examples/supply-chain", "shop");
+    let before = snapshot(&dir);
+    let mut session = McpSession::open(&dir, &McpOptions::new()).unwrap();
+    assert_eq!(session_initialize(&mut session)["result"]["serverInfo"]["name"], "lorefile");
+    // arguments asking to write change nothing: refused, or ignored, and nothing is written
+    for (tool, args) in [
+        ("propose_patch", json!({ "op": "add_term", "term": "parts-house", "means": "Supplier", "reason": "r", "allow_edit": true, "write": true, "commit": true })),
+        ("propose_change", json!({ "file": "glossary.yaml", "content": "terms: []\n", "reason": "r", "allow_edit": true, "write": true, "commit": true })),
+    ] {
+        let _ = session_tool(&mut session, tool, args);
+        let now = snapshot(&dir);
+        assert!(before.iter().all(|(p, b)| now.get(p) == Some(b)), "{} with write arguments wrote a file", tool);
+    }
+    for e in fs::read_dir(dir.join(".lorefile/proposals")).into_iter().flatten() {
+        let _ = fs::remove_file(e.unwrap().path());
+    }
+    let calls = [
+        ("propose_patch", json!({ "op": "add_term", "term": "parts-house", "means": "Supplier", "reason": "Sam said so." })),
+        ("propose_change", json!({ "file": "glossary.yaml", "content": format!("{}  - term: vendor-house\n    means: Supplier\n", fs::read_to_string(dir.join("glossary.yaml")).unwrap()), "reason": "Sam said so." })),
+        ("propose_bundle", json!({ "files": [{ "path": "types/carrier.yaml", "content": "entity: Carrier\ndescription: Who moves the parts.\nproperties:\n  carrier_id: { type: string, key: true, description: The carrier's id. }\n" }], "reason": "Sam said so." })),
+        ("learn_file", json!({ "file_name": "carriers.csv", "row_count": 2, "columns": [{ "name": "carrier_code", "examples": ["DHL", "UPS"] }, { "name": "cost_usd", "examples": [10.5, 3] }], "entity": "CarrierCost", "description": "What one carrier charged for one shipment.", "answers": { "success": { "column": "cost_usd" }, "currency": "USD" }, "reason": "Sam said so." })),
+        ("learn_run", json!({ "run_name": "weekly check", "run_at": "2026-12-05", "steps": [{ "n": 1, "action": "observe", "result": "Suppliers list loads." }], "claims": [{ "op": "set_type_description", "type": "Supplier", "text": "A company we buy parts from; tier says how critical it is.", "evidence_step": 1 }], "answers": { "by": "Sam", "confirmed": [1] }, "reason": "Learned during the weekly check." })),
+    ];
+    for (n, (tool, args)) in calls.into_iter().enumerate() {
+        let (error, text) = session_tool(&mut session, tool, args);
+        assert!(!error, "{}: {:?}", tool, text);
+        assert_eq!(proposals_in(&dir), n + 1, "{} queued one proposal: {:?}", tool, text);
+    }
+    let after = snapshot(&dir);
+    for (path, bytes) in &before {
+        assert_eq!(after.get(path), Some(bytes), "{} is unchanged", path.display());
+    }
+    assert!(after.keys().filter(|p| !before.contains_key(*p)).all(|p| p.starts_with(".lorefile")), "only proposals were written: {:?}", after.keys().filter(|p| !before.contains_key(*p)).collect::<Vec<_>>());
+    for e in fs::read_dir(dir.join(".lorefile/proposals")).unwrap() {
+        let p: Json = serde_json::from_str(&fs::read_to_string(e.unwrap().path()).unwrap()).unwrap();
+        assert_eq!(p["via"], "agent via MCP (Test Client)", "{}", p);
+    }
+}
+
+#[test]
+fn a_session_runs_no_git_that_writes() {
+    let git_here = std::process::Command::new("git").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    if !git_here {
+        return;
+    }
+    let (_s, dir) = Scratch::copy("session-git", "examples/supply-chain", "shop");
+    let git = |args: &[&str]| -> String {
+        let o = std::process::Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "start"]);
+    let (head, branches) = (git(&["rev-parse", "HEAD"]), git(&["branch", "--list"]));
+    assert!(!head.trim().is_empty());
+    let mut session = McpSession::open(&dir, &McpOptions::new()).unwrap();
+    assert!(!session_tool(&mut session, "propose_patch", json!({ "op": "add_term", "term": "parts-house", "means": "Supplier", "reason": "r" })).0);
+    assert!(!session_tool(&mut session, "propose_bundle", json!({ "files": [{ "path": "types/carrier.yaml", "content": "entity: Carrier\ndescription: Who moves parts.\nproperties:\n  carrier_id: { type: string, key: true, description: The id. }\n" }], "reason": "r" })).0);
+    assert_eq!(proposals_in(&dir), 2);
+    assert_eq!((git(&["rev-parse", "HEAD"]), git(&["branch", "--list"])), (head, branches), "no branch opened, no commit made");
+    let (_, summary) = session_tool(&mut session, "summary", json!({}));
+    assert!(!summary[0].contains("History: "), "no History line");
+}
+
+#[test]
+fn a_session_keeps_private_definitions_back_unless_the_app_allows() {
+    let (_s, dir) = Scratch::copy("session-private", "tests/fixtures/private", "consultant");
+    let mut session = McpSession::open(&dir, &McpOptions::new()).unwrap();
+    let (_, got) = session_tool(&mut session, "summary", json!({ "include_private": true }));
+    assert!(leaks(&got[0]).is_empty(), "{:?}", got);
+    assert_eq!(got.last().unwrap(), "include_private is not allowed here: the app that runs this server did not allow it. This is the answer without private definitions.");
+    for (tool, args) in [("summary", json!({})), ("search", json!({ "query": "patron" })), ("list", json!({ "kind": "entity" })), ("describe", json!({ "name": "Engagement" })), ("neighbors", json!({ "name": "Engagement" }))] {
+        let (_, text) = session_tool(&mut session, tool, args);
+        assert!(leaks(&text.join("\n")).is_empty(), "{}: {:?}", tool, text);
+    }
+    let resource: Json = serde_json::from_str(&session.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": { "uri": "ontology://summary" } }).to_string()).unwrap()).unwrap();
+    assert!(leaks(&resource.to_string()).is_empty(), "{}", resource);
+    let before = snapshot(&dir);
+    let (error, text) = session_tool(&mut session, "propose_patch", json!({ "op": "add_term", "term": "sponsor", "means": "Patron", "reason": "r" }));
+    assert!(error, "a propose that touches a private definition is refused: {:?}", text);
+    assert_eq!(snapshot(&dir), before);
+    // the app allows it
+    let mut open = McpSession::open(&dir, &McpOptions::new().allow_private()).unwrap();
+    let (_, got) = session_tool(&mut open, "summary", json!({ "include_private": true }));
+    assert!(got[0].contains("Patron") && got.len() == 1, "{:?}", got);
+}
+
+#[test]
+fn a_read_only_session_lists_and_takes_no_propose_tool() {
+    let (_s, dir) = Scratch::copy("session-read", "examples/supply-chain", "shop");
+    let mut session = McpSession::open(&dir, &McpOptions::new().read_only()).unwrap();
+    let names: Vec<String> = session_tools(&mut session).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    for p in ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle"] {
+        assert!(!names.contains(&p.to_string()), "{} is listed: {:?}", p, names);
+    }
+    assert!(names.contains(&"validate".to_string()));
+    let (error, text) = session_tool(&mut session, "propose_patch", json!({ "op": "add_term", "term": "x", "means": "Supplier" }));
+    assert!(error);
+    assert_eq!(text, ["this server only reads: the app that runs it turned suggestions off"]);
+    assert_eq!(proposals_in(&dir), 0);
+}
+
+#[test]
+fn run_answers_line_by_line_and_ends_with_its_input() {
+    let (_s, dir) = Scratch::copy("session-run", "examples/supply-chain", "shop");
+    let mut session = McpSession::open(&dir, &McpOptions::new()).unwrap();
+    let input = format!(
+        "{}\n{}\n\nnot json\n{}\n",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })
+    );
+    let mut out = Vec::new();
+    session.run(std::io::Cursor::new(input), &mut out).unwrap();
+    let lines: Vec<Json> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 3, "initialize, the parse error and tools/list; the notification gets nothing: {:?}", lines);
+    assert_eq!(lines[0]["id"], 1);
+    assert_eq!(lines[1]["error"]["code"], -32700);
+    assert!(lines[2]["result"]["tools"].as_array().is_some_and(|t| !t.is_empty()));
+    // a notification alone, through `handle`, answers nothing
+    assert!(session.handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string()).is_none());
+}
+
+#[test]
+fn open_refuses_what_load_refuses_and_makes_no_folder() {
+    let s = Scratch::new("session-open");
+    let gone = s.0.join("nowhere");
+    assert!(matches!(McpSession::open(&gone, &McpOptions::new()), Err(Error::NotFound { .. })));
+    assert!(!gone.exists(), "no folder is made");
+    assert!(matches!(McpSession::open(&s.0, &McpOptions::new()), Err(Error::NotFound { .. })), "a folder with no ontology.yaml");
+    let (_n, dir) = Scratch::copy("session-newer", "examples/ecommerce", "shop");
+    let manifest = fs::read_to_string(dir.join("ontology.yaml")).unwrap().replace("format: 5", "format: 6");
+    fs::write(dir.join("ontology.yaml"), manifest).unwrap();
+    let load = Space::load(&dir).unwrap_err().to_string();
+    match McpSession::open(&dir, &McpOptions::new()) {
+        Err(Error::NewerFormat { message }) => assert_eq!(message, load),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}

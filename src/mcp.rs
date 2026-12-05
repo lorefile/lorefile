@@ -573,6 +573,8 @@ pub struct Server<'a> {
     tagging: Cell<bool>,
     /// An answer kept whole, never cut to `CEILING` (the Rust library's answers; `with_whole`).
     whole: bool,
+    /// Answering inside an app (`lorefile::McpSession`, #38): its notes name the app, not Settings.
+    embedded: bool,
 }
 
 /// What a space keeps private, for answering a caller who may not see it (format 5 spec, B5):
@@ -588,6 +590,11 @@ pub struct Private<'a> {
 /// Said with every change from a caller whose changes wait for a person because it may not read
 /// the space's private definitions (review of #27, R1).
 pub const PRIVATE_HELD: &str = "This connection may not read private definitions, so on this space, which keeps some, every change it sends waits for a person to accept in the web page. A person can allow it: for an OAuth connection in Settings › Connections (\"May read private definitions\"), for a named token by making it with --private.";
+/// What an MCP session inside an app says instead (`lorefile::McpSession`, #38): there is no
+/// Settings page there, only the app.
+pub const EMBEDDED_PRIVATE_REFUSED: &str = "include_private is not allowed here: the app that runs this server did not allow it. This is the answer without private definitions.";
+pub const EMBEDDED_PRIVATE_HELD: &str = "This server may not read private definitions, so on this space, which keeps some, every change it sends waits for a person to accept.";
+pub const EMBEDDED_READ_ONLY: &str = "this server only reads: the app that runs it turned suggestions off";
 pub const PRIVATE_REFUSED: &str = "include_private is not allowed on this connection: this is the answer without private definitions. A person can allow it: for an OAuth connection in Settings › Connections (\"May read private definitions\"), for a named token by making it with --private.";
 
 /// The `include_private` argument, as each tool that takes it describes it.
@@ -617,7 +624,7 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false, embedded: false }
     }
 
     /// Answer a caller who does not ask with `include_private` from the space as such a caller
@@ -644,7 +651,14 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole, embedded: self.embedded }
+    }
+
+    /// Answer inside an app (`lorefile::McpSession`, #38): the notes about private definitions
+    /// name the app that runs it, which has no Settings page.
+    pub fn with_embedded(mut self, embedded: bool) -> Self {
+        self.embedded = embedded;
+        self
     }
 
     /// Keep every answer whole: the Rust library's answers are never cut to MCP's size ceiling
@@ -1466,13 +1480,13 @@ impl<'a> Server<'a> {
         };
         if asked && !self.may_private {
             if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
-                c.push(json!({ "type": "text", "text": PRIVATE_REFUSED }));
+                c.push(json!({ "type": "text", "text": if self.embedded { EMBEDDED_PRIVATE_REFUSED } else { PRIVATE_REFUSED } }));
             }
         }
         let queued = || out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).is_some_and(|j| j["queued"].as_str().is_some_and(|q| !q.is_empty()));
         if self.private_held && matches!(name, "propose_patch" | "propose_change" | "propose_bundle" | "learn_file" | "learn_run") && queued() {
             if let Some(c) = out.get_mut("content").and_then(|c| c.as_array_mut()) {
-                c.push(json!({ "type": "text", "text": PRIVATE_HELD }));
+                c.push(json!({ "type": "text", "text": if self.embedded { EMBEDDED_PRIVATE_HELD } else { PRIVATE_HELD } }));
             }
         }
         if self.whole {
@@ -2549,6 +2563,9 @@ pub struct Hub<'r> {
     pub tools: ToolSet,
     /// Who chose the set, for the refusal: "this server was started with" or "this token was made with".
     pub tools_by: &'static str,
+    /// Answering inside an app (`lorefile::McpSession`, #38): no history folder, so no git branch for
+    /// a proposal and no History line, and the notes name the app.
+    pub embedded: bool,
     /// The author of what this caller proposes: `VIA`, or a named connection.
     pub via: String,
     /// An OAuth connection (a guest): `spaces` leaves out the folders, and errors name no other space.
@@ -2761,16 +2778,18 @@ impl Hub<'_> {
         let (history, slot) = {
             let mut r = self.reg();
             let history = match r.info(id) {
-                Some(s) if !s.builtin => Some(r.root.clone()),
+                // inside an app no git runs that writes: a proposal opens no branch (#38)
+                Some(s) if !s.builtin && !self.embedded => Some(r.root.clone()),
                 _ => None,
             };
             (history, r.slot(id).map_err(|e| format!("{:#}", e))?)
         };
         let link = self.link_base.as_ref().map(|b| format!("{}/s/{}/", b.trim_end_matches('/'), id));
         #[allow(clippy::too_many_arguments)] // the server's settings, one call per kind of request
-        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, who: (Option<String>, Option<String>), link: Option<String>, asked: Option<String>, may_private: bool) -> Server<'l> {
+        fn build<'l>(l: &'l crate::spaces::Loaded, edit: EditConfig, history: Option<PathBuf>, via: &str, guest: bool, who: (Option<String>, Option<String>), link: Option<String>, asked: Option<String>, may: (bool, bool)) -> Server<'l> {
             let (connection, unnamed) = who;
-            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private)
+            let (may_private, embedded) = may;
+            Server::with_data(&l.ont, l.data()).with_edit(edit).with_history(history).with_via(via).with_guest(guest).with_connection(connection).with_unnamed(unnamed).with_link(link).with_asked(asked).with_private(l).with_may_private(may_private).with_embedded(embedded)
         }
         if write {
             let mut w = slot.write().map_err(|e| format!("{:#}", e))?;
@@ -2779,7 +2798,7 @@ impl Hub<'_> {
                 return Err(sentence);
             }
             let (out, reload, saved) = {
-                let srv = build(&w, edit, history, &self.via, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, self.may_private);
+                let srv = build(&w, edit, history, &self.via, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
                 let out = f(&srv);
                 (out, srv.reload_needed.get(), srv.saved.take())
             };
@@ -2797,7 +2816,7 @@ impl Hub<'_> {
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
-        let srv = build(&l, edit, history, &self.via, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, self.may_private);
+        let srv = build(&l, edit, history, &self.via, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
         Ok(f(&srv))
     }
 
@@ -2963,7 +2982,7 @@ impl Hub<'_> {
 pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as: Option<String>, tools: ToolSet) -> Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut out = stdout.lock();
+    let out = stdout.lock();
     let only = match only {
         Some(o) => Some(reg.resolve(Some(&o)).map_err(|e| anyhow::anyhow!(e))?),
         None => None,
@@ -2980,8 +2999,15 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
         if tools == ToolSet::All { String::new() } else { format!(", tools: {}", tools.words()) }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true };
-    for line in stdin.lock().lines() {
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true, embedded: false };
+    serve_lines(&mut hub, stdin.lock(), out)?;
+    Ok(())
+}
+
+/// One JSON-RPC message (or a batch) per line until the reader ends, each reply on its own line:
+/// `lorefile mcp` on stdin and stdout, and `lorefile::McpSession::run` on any reader and writer.
+pub(crate) fn serve_lines(hub: &mut Hub<'_>, reader: impl BufRead, mut out: impl Write) -> io::Result<()> {
+    for line in reader.lines() {
         let line = match line {
             Ok(l) => l,
             Err(_) => break,
@@ -3154,7 +3180,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, embedded: false };
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);

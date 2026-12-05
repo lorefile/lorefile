@@ -239,7 +239,7 @@ impl Slot {
             (Ok(l), _) => Ok((self.publish(l), true)),
             (Err(e), None) => Err(e),
             (Err(e), Some(old)) => {
-                eprintln!("warn  reload of {} failed: {:#}", self.dir.display(), e);
+                crate::notice(&format!("warn  reload of {} failed: {:#}", self.dir.display(), e));
                 Ok((old, false))
             }
         }
@@ -294,7 +294,7 @@ impl Writer<'_> {
     pub fn take_saved(&mut self, saved: Option<crate::edit::Kept>) {
         match self.st.saved(saved) {
             Ok(l) => self.st = self.slot.publish(l),
-            Err(e) => eprintln!("warn  reload of {} failed: {:#}", self.st.dir.display(), e),
+            Err(e) => crate::notice(&format!("warn  reload of {} failed: {:#}", self.st.dir.display(), e)),
         }
     }
 
@@ -307,7 +307,7 @@ impl Writer<'_> {
     pub fn reload(&mut self) {
         match Loaded::open(&self.st.dir, self.st.with_db) {
             Ok(l) => self.st = self.slot.publish(l),
-            Err(e) => eprintln!("warn  reload of {} failed: {:#}", self.st.dir.display(), e),
+            Err(e) => crate::notice(&format!("warn  reload of {} failed: {:#}", self.st.dir.display(), e)),
         }
     }
 }
@@ -508,7 +508,7 @@ impl Registry {
                         reg.spaces.insert(s.id.clone(), s);
                     }
                 }
-                Err(e) => eprintln!("warn  shipped examples are unavailable: {:#}", e),
+                Err(e) => crate::notice(&format!("warn  shipped examples are unavailable: {:#}", e)),
             }
             #[cfg(feature = "cli")]
             reg.list_downloaded();
@@ -940,7 +940,7 @@ pub fn validate_all(reg: &mut Registry, all: bool, layout: bool) -> Result<bool>
     let mut all_ok = true;
     for id in ids {
         let l = reg.get(&id)?;
-        eprintln!("── {} ({})", id, l.dir.display());
+        crate::notice(&format!("── {} ({})", id, l.dir.display()));
         crate::print_report(&l.ont, &crate::with_layout(&l.ont, &l.report, layout), all);
         all_ok &= l.report.ok();
     }

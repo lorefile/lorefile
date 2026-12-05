@@ -36,7 +36,8 @@ const USE_SAVE_EVERY: i64 = 300;
 const VERSION: u32 = 1;
 
 /// What a token may do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     /// It can't suggest: no propose tools.
@@ -283,7 +284,7 @@ impl Tokens {
                 st.broken = None;
             }
             Err(why) => {
-                eprintln!("Tokens  {} could not be read ({}): no named token works until it is fixed or deleted", file_of(&self.root).display(), why);
+                crate::notice(&format!("Tokens  {} could not be read ({}): no named token works until it is fixed or deleted", file_of(&self.root).display(), why));
                 st.tokens.clear();
                 st.broken = Some(why);
             }
@@ -313,7 +314,7 @@ impl Tokens {
             Ok(g) => g,
             Err(why) => {
                 if st.warned.insert(found.name.clone()) {
-                    eprintln!("Tokens  the token {} is off: its tools ({}) no longer read ({}). Revoke it and make it again.", found.name, found.tools.as_deref().unwrap_or(""), why);
+                    crate::notice(&format!("Tokens  the token {} is off: its tools ({}) no longer read ({}). Revoke it and make it again.", found.name, found.tools.as_deref().unwrap_or(""), why));
                 }
                 return None;
             }

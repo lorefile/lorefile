@@ -2227,7 +2227,7 @@ fn ask_output(repo: &Path, args: &[&str]) -> Result<std::process::Output, String
     match run_limited(cmd, git_wait()) {
         Ok(o) => Ok(o),
         Err(Unanswered::TimedOut) => {
-            eprintln!("warn  git did not answer `git {}` in {} within {}; not asking about that folder for {}", args.join(" "), repo.display(), secs_words(git_wait()), secs_words(git_retry()));
+            crate::notice(&format!("warn  git did not answer `git {}` in {} within {}; not asking about that folder for {}", args.join(" "), repo.display(), secs_words(git_wait()), secs_words(git_retry())));
             mark_silent(repo);
             Err(GIT_SILENT.into())
         }
@@ -2280,7 +2280,7 @@ pub(crate) fn plumb(repo: &Path, args: &[&str], input: Option<Vec<u8>>, env: &[(
             Err(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err })
         }
         Err(Unanswered::TimedOut) => {
-            eprintln!("warn  git did not answer `git {}` in {} within {}; nothing was changed, and Lorefile does not ask about that folder for {}", args.first().unwrap_or(&""), repo.display(), secs_words(git_wait()), secs_words(git_retry()));
+            crate::notice(&format!("warn  git did not answer `git {}` in {} within {}; nothing was changed, and Lorefile does not ask about that folder for {}", args.first().unwrap_or(&""), repo.display(), secs_words(git_wait()), secs_words(git_retry())));
             mark_silent(repo);
             Err(GIT_SILENT.into())
         }

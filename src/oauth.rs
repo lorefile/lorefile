@@ -965,7 +965,7 @@ impl Server {
 
     fn hint_once(&self, key: &'static str, text: String) {
         if self.log().hinted.insert(key) {
-            eprintln!("{}", text);
+            crate::notice(&text);
         }
     }
 
@@ -977,7 +977,7 @@ impl Server {
         }
         if log.seen.len() >= MAX_SEEN {
             if log.hinted.insert("seen-cap") {
-                eprintln!("Seen    more than {} addresses; not printing more", MAX_SEEN);
+                crate::notice(&format!("Seen    more than {} addresses; not printing more", MAX_SEEN));
             }
             return false;
         }
@@ -995,15 +995,15 @@ impl Server {
             None => format!("{}/?token={}", origin, url_token(&self.cfg.login)),
             Some(words) => format!("{}/   {}", origin, words),
         };
-        eprintln!("Seen    {}   connectors: {}/mcp (choose OAuth, leave the client ID empty)", origin, origin);
-        eprintln!("        sign in there: {}", link);
+        crate::notice(&format!("Seen    {}   connectors: {}/mcp (choose OAuth, leave the client ID empty)", origin, origin));
+        crate::notice(&format!("        sign in there: {}", link));
     }
 
     /// The first approval on an address read from requests. It took the login token, so the
     /// address is real; the line never carries the token.
     fn approved_on(&self, origin: &str) {
         if self.cfg.pinned.is_none() && self.first_sight(origin) {
-            eprintln!("Seen    {}   a connection was approved on this address; its connector URL is {}/mcp", origin, origin);
+            crate::notice(&format!("Seen    {}   a connection was approved on this address; its connector URL is {}/mcp", origin, origin));
         }
     }
 

@@ -121,7 +121,12 @@ Three levels:
    item with the names its answer serializes to, generated from the code, and
    making it fails on a public item it can't say; `stability/api-0.4.txt` is
    the list 0.4.1 shipped, and a test fails if a later 0.4.x list loses or
-   changes one of its lines.
+   changes one of its lines. A server the library starts (`lorefile::Server`,
+   the `serve` feature) is the program's server in the app's process: its
+   page accepts and edits under its own sign-in, as `lorefile serve` does. It
+   keeps that sign-in (the login token, the agent token, OAuth grants) under
+   `.lorefile/`, and reads no credential of any other system and nothing from
+   the environment.
 
 ## Stable
 
@@ -227,7 +232,8 @@ Display      the names the web page reads from `extra:` (first: `icon`)
 Exports      the `lorefile:` vocabulary in Turtle; the Lorefile part of an
              Ossie export. The portable parts follow their own standards.
 Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
-             takes that `stability/mcp.txt` marks experimental
+             takes that `stability/mcp.txt` marks experimental; `Server`,
+             `ServeOptions`, `McpSession` and `McpOptions` (0.4.2)
 
 ## Internal
 
@@ -240,7 +246,8 @@ door's views. The wording of every message and every tool description.
 
 Rows outside a space's folder read through the library (`--data-dir` is the
 program's), and every other function the program has that the library
-doesn't (`specs/2026-12-03-library-crate.md`, decision 1).
+doesn't (`specs/2026-12-03-library-crate.md`, decision 1). Cargo feature
+names (`cli`, `serve`, `duckdb`, `rdf`, `xlsx`).
 
 The plan, and why, is in `specs/2026-12-02-format-freeze.md` and
 `specs/2026-12-02-format-5.md`; the library's in

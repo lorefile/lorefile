@@ -2,13 +2,14 @@
 
 ## 0.4.2 (unreleased)
 
-An OAuth connection no longer passes a caller check under a name the app chose for itself (#42). Tools that connect with a bearer token can each have their own named token, with its own level (#43). `--tools core` sends a small model four tools in about 600 tokens (#40). The file format is still 5.
+An OAuth connection no longer passes a caller check under a name the app chose for itself (#42). Tools that connect with a bearer token can each have their own named token, with its own level (#43). `--tools core` sends a small model four tools in about 600 tokens (#40). An app that embeds the library can run Lorefile's own server, its page included, inside itself, or answer an MCP client with no port at all (#38). The file format is still 5.
 
 ### Upgrading from 0.4.1
 
 - If an action or a function in your space says `may_be_called_by` and an agent reaches it over OAuth (ChatGPT, Claude): open Settings › Connections and set **Acts as** for that connection. Until you do, its checks of those actions fail and say so. Connections made before 0.4.2 start with none.
 - Named tokens: nothing to do. The agent token works as before.
 - `--tools`: nothing to do. Without it, agents get what they got.
+- The library: nothing to do. The `cli` feature now turns on a new `serve` feature, so every program build is as before; docs.rs shows the `serve` items.
 
 ### Checks whose answer changes
 
@@ -43,6 +44,15 @@ An OAuth connection no longer passes a caller check under a name the app chose f
 - A tool left out of the set is refused before anything of it runs, in one sentence that names the set (`` `search` is not offered here: this server was started with --tools core. It offers: summary, where_is, validate, propose_patch. ``), so a launch whose set has no propose tool can't propose. A caller that may only read still loses the propose tools: a set is narrowed, never widened.
 - A named token made with `--tools` gets its own set, whatever the server's; `lorefile token list` shows it. A stored set that a later release can't read turns that one token off and never widens it.
 - The serve start-up says the set: `Tools   core: summary, where_is, validate, propose_patch (--tools)`.
+
+### The server inside an app (#38)
+
+- **The promise about credentials** (STABILITY.md, rule 11; it follows #31's change to what the library may accept). With the `serve` feature an app runs the page itself, so "the library never reads a credential" now means "none but its own server's sign-in, which it makes and keeps under `.lorefile/`". It reads no credential of any other system and nothing from the environment.
+- **`lorefile::Server`** [experimental, the `serve` feature]: `Server::start(dir, &ServeOptions)` starts the server `lorefile serve` runs, in the app's process, on threads of its own: the page, `/mcp` with the agent token, the sign-in, and OAuth with `oauth(true)`. It binds `127.0.0.1` on a port the system picks unless told otherwise, with edits off unless `allow_edit(true)`. `addr()`, `url()`, `mcp_url()`, `login_url()` (the page, signed in: the person's, never an agent's) and `agent_token()` say where; `stop()` stops accepting, finishes what it is answering (up to 30 seconds) and returns. The tokens come from `ServeOptions` or `.lorefile/auth.toml`, never from `LOREFILE_TOKEN`. It prints nothing. Built-in examples and example downloads stay the program's.
+- **`lorefile::McpSession`** [experimental, no feature]: one MCP client's conversation with one space, over any reader and writer (`run`) or one message at a time (`handle`): what `lorefile mcp` answers, so an app can be a helper command an MCP client starts. What the client suggests is always queued for a person, it runs no git that writes, and private definitions are held back unless `McpOptions::allow_private()`; `read_only()` takes the propose tools away.
+- **The `serve` feature** brings `tiny_http` and `getrandom` and none of the command line's dependencies; `cli` turns it on. A server built with `serve` alone sends its answers without gzip (that needs the program's `flate2`).
+- `stability/api.txt` gains the two types and their options, each line marked `cfg(feature = "serve")` where it needs the feature and `[experimental]`. Two demos: `cargo run --example mcp_helper` and `--example serve_inprocess`.
+- Inside: `serve::run` is now `serve::start` (bind, answer on its own threads, return) and the program's wrapper (print the start-up lines, wait); the start-up lines are the same. Lines Lorefile wrote to stderr outside the program's start-up (a failed reload, a branch git kept, the OAuth `Seen` lines) go through one function that writes only when the process is the program.
 
 ### Known issues
 

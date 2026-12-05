@@ -2035,7 +2035,54 @@ CUS-0103: Fail: refund_order is blocked by RT-005.
 | `propose(&Change, &Note)` | MCP `propose_patch` | queues the change under `.lorefile/proposals/` for a person to accept on the page; the proposal reads `agent via library (name)` |
 | `include_private()` | `include_private: true` | the same space, answering with private definitions shown |
 
-**What it never does.** It never accepts a proposal (a person does, on the page, signed in), never writes a space's YAML files, never runs an action and never reads a credential; built with `default-features = false` the sign-in and token code isn't even compiled in. It reads rows inside the space's folder only. The one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. **Private definitions** stay out of every answer, exactly as MCP leaves them out for a caller who doesn't ask, unless the app calls `include_private()`; a check still runs every guardrail, and `plan` holds back the text of a file that holds or names one. That is what is shown by default, not a lock: the app can always ask, or read the folder. A value `validate` flags as a possible secret (W130) is never in an answer, asked either way: `plan` shows it as `(not shown)`, an address with `***` for its password, and holds back a file whose flagged setting is a list or a map. What is promised is rule 11 of [STABILITY.md](STABILITY.md), and [`stability/api.txt`](stability/api.txt) lists every public item. The design and its decisions are in [specs/2026-12-03-library-crate.md](specs/2026-12-03-library-crate.md).
+**What it never does.** It never accepts a proposal (a person does, on the page, signed in; with the `serve` feature that page can run in your app, below), never writes a space's YAML files, never runs an action and never reads a credential; built with `default-features = false` the sign-in and token code isn't even compiled in. It reads rows inside the space's folder only. The one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. **Private definitions** stay out of every answer, exactly as MCP leaves them out for a caller who doesn't ask, unless the app calls `include_private()`; a check still runs every guardrail, and `plan` holds back the text of a file that holds or names one. That is what is shown by default, not a lock: the app can always ask, or read the folder. A value `validate` flags as a possible secret (W130) is never in an answer, asked either way: `plan` shows it as `(not shown)`, an address with `***` for its password, and holds back a file whose flagged setting is a list or a map. What is promised is rule 11 of [STABILITY.md](STABILITY.md), and [`stability/api.txt`](stability/api.txt) lists every public item. The design and its decisions are in [specs/2026-12-03-library-crate.md](specs/2026-12-03-library-crate.md).
+
+### Let other AI apps in, and review in your app
+
+0.4.2, experimental. Your app embeds the library and answers its own agent. To let Claude Desktop, ChatGPT or Open WebUI read the same space, and to give the person the review page, there are two ways, neither a second program beside yours:
+
+```toml
+[dependencies]
+lorefile = { version = "0.4", default-features = false, features = ["serve"] }   # for Server; McpSession needs no feature
+```
+
+```rust
+// Lorefile's own server, in your process, on a port the system picks
+let server = lorefile::Server::start("me/", &lorefile::ServeOptions::new().allow_edit(true))?;
+server.mcp_url();     // http://127.0.0.1:53121/mcp, for other AI apps, with server.agent_token()
+server.login_url();   // the review page, signed in: show it to the person
+server.stop()?;       // finishes what it is answering, then returns
+
+// or no port at all: your program is a helper command an MCP client starts
+lorefile::McpSession::open("me/", &lorefile::McpOptions::new())?.run(std::io::stdin().lock(), std::io::stdout().lock())?;
+```
+
+| | `Server` (`serve` feature) | `McpSession` (no feature) |
+|---|---|---|
+| Other AI apps read and check | yes, over HTTP `/mcp` with the agent token | yes, as a helper command over stdio |
+| They suggest changes | yes | yes (unless `read_only`) |
+| Changes are written | with `allow_edit(true)`, as the program | never: always queued |
+| A person accepts | on the page, in your app's process | not here: start a `Server`, or run the program |
+| Remote connectors (ChatGPT, claude.ai) | with `oauth(true)` and an HTTPS address your app provides | no |
+| A port | yes, `127.0.0.1` by default | no |
+| Cost | `tiny_http`, `getrandom`, the page's HTML | nothing |
+| Built-in examples, example downloads, DuckDB | no (DuckDB with the `duckdb` feature) | no |
+
+Connecting an agent, for each way. Over HTTP, as for `lorefile serve` (Claude Code; ChatGPT and claude.ai with `oauth(true)` and an HTTPS address):
+
+```bash
+claude mcp add --transport http my-space http://127.0.0.1:53121/mcp --header "Authorization: Bearer <agent token>"
+```
+
+As a helper command, in Claude Desktop's `claude_desktop_config.json`:
+
+```json
+{ "mcpServers": { "my-space": { "command": "/Applications/Assistant.app/Contents/MacOS/assistant", "args": ["mcp"] } } }
+```
+
+**Keep it safe.** The login token is the page's password, and whoever has it can accept: show `login_url()` to the person and never hand it to an agent. Give agents `agent_token()`. Keep the host at `127.0.0.1` unless a proxy in front adds HTTPS. Putting `McpSession::handle` behind a port of your own means the token, Host and Origin checks are yours to write; use `Server` instead.
+
+`Server` is the server `lorefile serve` runs, with its sign-in always on: the tokens come from `ServeOptions` or `.lorefile/auth.toml` (made on the first start), never from the environment. It prints nothing. `McpSession` queues what the client suggests, runs no git that writes, and holds private definitions back unless `McpOptions::allow_private()`. `cargo run --example mcp_helper -- examples/ecommerce` and `cargo run --example serve_inprocess --no-default-features --features serve` show each.
 
 ## Tests
 

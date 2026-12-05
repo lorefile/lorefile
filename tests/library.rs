@@ -425,3 +425,27 @@ fn the_demo_program_runs_and_says_nothing_on_stderr() {
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("CUS-0107: Pass") && out.contains("ask first: Risk") && !out.contains("the app may refund now"), "{}", out);
 }
+
+/// #38: an MCP session inside an app answers as `lorefile mcp --no-examples --dir <space> --space
+/// <id>` does, byte for byte, for the tools an agent reads with.
+#[test]
+fn a_session_answers_as_lorefile_mcp() {
+    use lorefile::{McpOptions, McpSession};
+    let (_s, dir) = Scratch::copy("session-vs-mcp", "examples/ecommerce", "shop");
+    let lines: Vec<Json> = vec![
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "Test Client", "version": "1" }, "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "describe", "arguments": { "name": "Order" } } }),
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "search", "arguments": { "query": "refund" } } }),
+        json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "validate", "arguments": { "action": "cancel_order", "inputs": { "order": "ORD-1001" } } } }),
+        json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "where_is", "arguments": { "type": "Order" } } }),
+    ];
+    let input: String = lines.iter().map(|l| format!("{}\n", l)).collect();
+    let mut child = bin().args(["mcp", "--no-examples", "--space", "shop", "--dir"]).arg(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let program = child.wait_with_output().unwrap().stdout;
+    let mut session = McpSession::open(&dir, &McpOptions::new()).unwrap();
+    let mut inside = Vec::new();
+    session.run(std::io::Cursor::new(input), &mut inside).unwrap();
+    assert_eq!(String::from_utf8(inside).unwrap(), String::from_utf8(program).unwrap());
+}

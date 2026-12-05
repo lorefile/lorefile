@@ -28,12 +28,34 @@ fn Inputs::kind(self, input: &str, entity: &str) -> Inputs
 fn Inputs::metric(self, name: &str, value: impl Into<serde_json::Value>) -> Inputs
 fn Inputs::new() -> Inputs
 fn Inputs::set(self, input: &str, value: impl Into<serde_json::Value>) -> Inputs
+fn McpOptions::allow_private(self) -> McpOptions   [experimental]
+fn McpOptions::new() -> McpOptions   [experimental]
+fn McpOptions::read_only(self) -> McpOptions   [experimental]
+fn McpSession::handle(&mut self, message: &str) -> Option<String>   [experimental]
+fn McpSession::open(dir: impl AsRef<std::path::Path>, options: &McpOptions) -> Result<McpSession, Error>   [experimental]
+fn McpSession::run(&mut self, reader: impl std::io::BufRead, writer: impl std::io::Write) -> Result<(), Error>   [experimental]
 fn Note::from_agent(self, name: &str) -> Note
 fn Note::new(reason: &str) -> Note
 fn Report::diagnostics(&self) -> &[Diagnostic]
 fn Report::errors(&self) -> impl Iterator<Item = &Diagnostic>
 fn Report::ok(&self) -> bool
 fn Report::warnings(&self) -> impl Iterator<Item = &Diagnostic>
+fn ServeOptions::agent_token(self, token: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::allow_edit(self, allow: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::host(self, host: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::login_token(self, token: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::new() -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::oauth(self, on: bool) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::oauth_redirect(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::port(self, port: u16) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::public_url(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn Server::addr(&self) -> std::net::SocketAddr cfg(feature = "serve")   [experimental]
+fn Server::agent_token(&self) -> &str cfg(feature = "serve")   [experimental]
+fn Server::login_url(&self) -> String cfg(feature = "serve")   [experimental]
+fn Server::mcp_url(&self) -> String cfg(feature = "serve")   [experimental]
+fn Server::start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> cfg(feature = "serve")   [experimental]
+fn Server::stop(self) -> Result<(), Error> cfg(feature = "serve")   [experimental]
+fn Server::url(&self) -> String cfg(feature = "serve")   [experimental]
 fn Space::check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error>
 fn Space::dir(&self) -> &std::path::Path
 fn Space::include_private(&self) -> Space
@@ -49,6 +71,9 @@ fn SummaryAsk::max_words(self, words: usize) -> SummaryAsk
 fn SummaryAsk::new() -> SummaryAsk
 fn SummaryAsk::task(self, task: &str) -> SummaryAsk
 impl std::error::Error for Error
+impl std::fmt::Debug for McpSession
+impl std::fmt::Debug for ServeOptions cfg(feature = "serve")
+impl std::fmt::Debug for Server cfg(feature = "serve")
 impl std::fmt::Debug for Space
 impl std::fmt::Display for Error
 struct Approval [non_exhaustive] Clone, Debug, Serialize
@@ -91,6 +116,8 @@ struct Diagnostic.message: String
 struct Diagnostic.pair: Option<[String; 2]>; serde(skip_serializing_if = "Option::is_none")
 struct Diagnostic.subject: Option<Subject>; serde(skip_serializing_if = "Option::is_none")
 struct Inputs Clone, Debug, Default
+struct McpOptions Clone, Debug, Default   [experimental]
+struct McpSession   [experimental]
 struct Note Clone, Debug
 struct Plan [non_exhaustive] Clone, Debug, Serialize
 struct Plan.diagnostics: Vec<Diagnostic>
@@ -126,6 +153,8 @@ struct RuleResult.rationale: String
 struct RuleResult.rule: String
 struct RuleResult.severity: Severity
 struct RuleResult.waived: Option<String>; serde(skip_serializing_if = "Option::is_none")
+struct ServeOptions Clone, Default cfg(feature = "serve")   [experimental]
+struct Server cfg(feature = "serve")   [experimental]
 struct SkippedRule [non_exhaustive] Clone, Debug, Serialize
 struct SkippedRule.decided: Option<String>; serde(skip_serializing_if = "Option::is_none")
 struct SkippedRule.id: String
