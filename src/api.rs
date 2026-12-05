@@ -964,7 +964,7 @@ impl Error {
 // needs none.
 // ---------------------------------------------------------------------------------------------
 
-/// [experimental] How [`Server::start`] runs the server: needs the `serve` feature.
+/// \[experimental\] How [`Server::start`] runs the server: needs the `serve` feature.
 ///
 /// The defaults: `127.0.0.1`, a port the system picks, edits off (the page shows and can't
 /// accept), OAuth off, and the tokens kept in `.lorefile/auth.toml` (made on the first start).
@@ -1001,65 +1001,65 @@ impl std::fmt::Debug for ServeOptions {
 
 #[cfg(feature = "serve")]
 impl ServeOptions {
-    /// [experimental] The defaults: needs the `serve` feature.
+    /// \[experimental\] The defaults: needs the `serve` feature.
     pub fn new() -> ServeOptions {
         ServeOptions::default()
     }
 
-    /// [experimental] The address to listen on (default `127.0.0.1`). Keep it on this machine
+    /// \[experimental\] The address to listen on (default `127.0.0.1`). Keep it on this machine
     /// unless a proxy in front adds HTTPS.
     pub fn host(mut self, host: &str) -> ServeOptions {
         self.host = Some(host.to_string());
         self
     }
 
-    /// [experimental] The port (default 0: the system picks a free one; [`Server::addr`] says it).
+    /// \[experimental\] The port (default 0: the system picks a free one; [`Server::addr`] says it).
     pub fn port(mut self, port: u16) -> ServeOptions {
         self.port = port;
         self
     }
 
-    /// [experimental] Let the page accept and edit, and a clean change be written, as `lorefile serve
+    /// \[experimental\] Let the page accept and edit, and a clean change be written, as `lorefile serve
     /// --allow-edit` (default off). A space with a history of its own gets one commit per change.
     pub fn allow_edit(mut self, allow: bool) -> ServeOptions {
         self.allow_edit = allow;
         self
     }
 
-    /// [experimental] The OAuth sign-in ChatGPT's and Claude's connectors use (default off). It needs
+    /// \[experimental\] The OAuth sign-in ChatGPT's and Claude's connectors use (default off). It needs
     /// an HTTPS address in front, which is the app's or the user's to set up.
     pub fn oauth(mut self, on: bool) -> ServeOptions {
         self.oauth = on;
         self
     }
 
-    /// [experimental] Answer OAuth sign-ins on this one address only, as `--public-url`.
+    /// \[experimental\] Answer OAuth sign-ins on this one address only, as `--public-url`.
     pub fn public_url(mut self, url: &str) -> ServeOptions {
         self.public_url = Some(url.to_string());
         self
     }
 
-    /// [experimental] One more OAuth return address, matched exactly, as `--oauth-redirect`.
+    /// \[experimental\] One more OAuth return address, matched exactly, as `--oauth-redirect`.
     pub fn oauth_redirect(mut self, url: &str) -> ServeOptions {
         self.redirects.push(url.to_string());
         self
     }
 
-    /// [experimental] The login token: the page's password, where Accept is. Show it to the person
+    /// \[experimental\] The login token: the page's password, where Accept is. Show it to the person
     /// ([`Server::login_url`]) and never hand it to an agent. Without it, `.lorefile/auth.toml`'s.
     pub fn login_token(mut self, token: &str) -> ServeOptions {
         self.login_token = Some(token.to_string());
         self
     }
 
-    /// [experimental] The agent token: what agents send to `/mcp`. Without it, `.lorefile/auth.toml`'s.
+    /// \[experimental\] The agent token: what agents send to `/mcp`. Without it, `.lorefile/auth.toml`'s.
     pub fn agent_token(mut self, token: &str) -> ServeOptions {
         self.agent_token = Some(token.to_string());
         self
     }
 }
 
-/// [experimental] A running server: the one `lorefile serve` runs, in this process, on threads of
+/// \[experimental\] A running server: the one `lorefile serve` runs, in this process, on threads of
 /// its own. Needs the `serve` feature.
 ///
 /// Other AI apps reach the space over `/mcp` with [`Server::agent_token`]; the person reviews,
@@ -1082,7 +1082,7 @@ impl std::fmt::Debug for Server {
 
 #[cfg(feature = "serve")]
 impl Server {
-    /// [experimental] Start the server on `dir`: a space folder, or a folder of spaces, as
+    /// \[experimental\] Start the server on `dir`: a space folder, or a folder of spaces, as
     /// `lorefile serve --dir`. It returns once the port is bound. Needs the `serve` feature.
     ///
     /// # Errors
@@ -1112,12 +1112,12 @@ impl Server {
         Ok(Server { running })
     }
 
-    /// [experimental] The address it listens on, with the real port.
+    /// \[experimental\] The address it listens on, with the real port.
     pub fn addr(&self) -> std::net::SocketAddr {
         self.running.addr
     }
 
-    /// [experimental] The page's address: `http://127.0.0.1:53121/`.
+    /// \[experimental\] The page's address: `http://127.0.0.1:53121/`.
     pub fn url(&self) -> String {
         let a = self.running.addr;
         let ip = match a.ip() {
@@ -1128,24 +1128,24 @@ impl Server {
         format!("http://{}/", std::net::SocketAddr::new(ip, a.port()))
     }
 
-    /// [experimental] Where agents connect: `http://127.0.0.1:53121/mcp`, with
+    /// \[experimental\] Where agents connect: `http://127.0.0.1:53121/mcp`, with
     /// `Authorization: Bearer` and [`Server::agent_token`].
     pub fn mcp_url(&self) -> String {
         format!("{}mcp", self.url())
     }
 
-    /// [experimental] The page, signed in: it ends `?token=` and the login token, the page's
+    /// \[experimental\] The page, signed in: it ends `?token=` and the login token, the page's
     /// password. Show it to the person; never give it to an agent.
     pub fn login_url(&self) -> String {
         format!("{}?token={}", self.url(), crate::serve::url_token(self.running.tokens().0.unwrap_or_default()))
     }
 
-    /// [experimental] The agent token: what agents send to `/mcp`. It can't sign in to the page.
+    /// \[experimental\] The agent token: what agents send to `/mcp`. It can't sign in to the page.
     pub fn agent_token(&self) -> &str {
         self.running.tokens().1.unwrap_or_default()
     }
 
-    /// [experimental] Stop: accept nothing new, finish what is being answered (up to 30 seconds),
+    /// \[experimental\] Stop: accept nothing new, finish what is being answered (up to 30 seconds),
     /// then return.
     ///
     /// # Errors
@@ -1157,7 +1157,7 @@ impl Server {
     }
 }
 
-/// [experimental] What an [`McpSession`]'s client may do. Needs no feature.
+/// \[experimental\] What an [`McpSession`]'s client may do. Needs no feature.
 #[derive(Debug, Clone, Default)]
 pub struct McpOptions {
     allow_private: bool,
@@ -1165,26 +1165,26 @@ pub struct McpOptions {
 }
 
 impl McpOptions {
-    /// [experimental] The defaults: the client may suggest (always queued for a person), and is
+    /// \[experimental\] The defaults: the client may suggest (always queued for a person), and is
     /// answered without private definitions.
     pub fn new() -> McpOptions {
         McpOptions::default()
     }
 
-    /// [experimental] The client may pass `include_private: true` and see private definitions.
+    /// \[experimental\] The client may pass `include_private: true` and see private definitions.
     pub fn allow_private(mut self) -> McpOptions {
         self.allow_private = true;
         self
     }
 
-    /// [experimental] No propose tool is listed or taken: the client only reads and checks.
+    /// \[experimental\] No propose tool is listed or taken: the client only reads and checks.
     pub fn read_only(mut self) -> McpOptions {
         self.read_only = true;
         self
     }
 }
 
-/// [experimental] One MCP client's conversation with one space, answered in your process: the
+/// \[experimental\] One MCP client's conversation with one space, answered in your process: the
 /// tools `lorefile mcp` answers, over any reader and writer, with no port and no thread. Needs no
 /// feature.
 ///
@@ -1209,7 +1209,7 @@ impl std::fmt::Debug for McpSession {
 }
 
 impl McpSession {
-    /// [experimental] Open a session on one space folder (the one holding `ontology.yaml`).
+    /// \[experimental\] Open a session on one space folder (the one holding `ontology.yaml`).
     ///
     /// # Errors
     ///
@@ -1251,7 +1251,7 @@ impl McpSession {
         }
     }
 
-    /// [experimental] One JSON-RPC message (or a batch) in, the reply out, as HTTP `/mcp` answers a
+    /// \[experimental\] One JSON-RPC message (or a batch) in, the reply out, as HTTP `/mcp` answers a
     /// body; `None` for a notification (or a batch of them).
     pub fn handle(&mut self, message: &str) -> Option<String> {
         let msg: Json = match serde_json::from_str(message) {
@@ -1268,7 +1268,7 @@ impl McpSession {
         reply.map(|r| r.to_string())
     }
 
-    /// [experimental] One message per line until the reader ends, each reply on its own line, as
+    /// \[experimental\] One message per line until the reader ends, each reply on its own line, as
     /// `lorefile mcp` does on stdin and stdout. `Ok(())` when the reader ends.
     ///
     /// # Errors

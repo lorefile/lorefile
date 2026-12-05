@@ -59,7 +59,7 @@
 //!
 //! # Other AI apps, and the review page, in your app
 //!
-//! [experimental] Two ways, neither a second program: with the `serve` feature, [`Server`] starts
+//! \[experimental\] Two ways, neither a second program: with the `serve` feature, [`Server`] starts
 //! the server `lorefile serve` runs, in your process (its page, `/mcp`, its sign-in; it prints
 //! nothing), and stops it; with no feature, [`McpSession`] answers one MCP client over any reader
 //! and writer, so your program can be a helper command an MCP client starts. A session queues what
@@ -82,7 +82,7 @@
 //! | Feature | Default | What it adds |
 //! |---|---|---|
 //! | `cli` | yes | the program: command line, MCP server, web page, sign-in. It turns `serve` on. Leave it off for the library alone |
-//! | `serve` | through `cli` | [experimental] [`Server`]: the web server, its page, OAuth and named tokens, started and stopped inside your app. Adds `tiny_http` and `getrandom` |
+//! | `serve` | through `cli` | \[experimental\] [`Server`]: the web server, its page, OAuth and named tokens, started and stopped inside your app. Adds `tiny_http` and `getrandom` |
 //! | `duckdb` | yes | a check reads parquet and duckdb rows in the space (DuckDB compiles from source, minutes) |
 //! | `rdf`, `xlsx` | yes | commands of the program (export, import); they turn `cli` on and add nothing to the library |
 //!

@@ -1232,7 +1232,7 @@ mod tests {
 /// Every public item of the library, one sorted line each, read from `src/api.rs` (which holds the
 /// whole API by rule; `api_exports_only_the_api` checks `src/lib.rs`): constants, structs with
 /// their derives and `[non_exhaustive]`, public fields, enums and their cases, public functions
-/// with their signatures (`[experimental]` when their docs start so), and trait impls.
+/// with their signatures (`[experimental]` when their docs start `\[experimental\]`), and trait impls.
 pub fn api_lines() -> Vec<String> {
     api_lines_of(include_str!("api.rs"))
 }
@@ -1288,7 +1288,8 @@ fn api_lines_of(src: &str) -> Vec<String> {
     let cfg_of = |attrs: &[syn::Attribute]| -> String {
         attrs.iter().filter(|a| a.path().is_ident("cfg")).map(|a| format!(" {}", tidy(&a.meta).replacen("cfg (", "cfg(", 1).replace(" = ", "=").replace('=', " = "))).collect()
     };
-    let exp_of = |attrs: &[syn::Attribute]| if doc_of(attrs).starts_with("[experimental]") { "   [experimental]" } else { "" };
+    // docs write it `\[experimental\]`, so rustdoc doesn't take it for a link
+    let exp_of = |attrs: &[syn::Attribute]| if doc_of(attrs).starts_with("\\[experimental\\]") { "   [experimental]" } else { "" };
     // a function's signature as the list writes it: `mut self` is the function's own business
     let sig_of = |sig: &syn::Signature| -> String {
         let s = tidy(sig);
