@@ -1524,6 +1524,192 @@ fn with_include_private_the_name_is_answered_and_tagged() {
     assert!(!ok && err.contains("Known actions: ") && err.contains("bill_client") && !err.contains("If it may be private"), "{}", err);
 }
 
+/// The private fixture, with Preference's description naming the private entity, as a shown
+/// definition's prose may.
+fn prose_space(tag: &str) -> (Scratch, PathBuf) {
+    let (s, dir) = Scratch::fixture(tag);
+    let p = dir.join("types/preference.yaml");
+    let text = fs::read_to_string(&p).unwrap().replace("description: When calls can happen.", "description: When calls can happen. Ask the Patron first.");
+    fs::write(&p, text).unwrap();
+    (s, dir)
+}
+
+#[test]
+fn a_guess_sent_in_a_spare_argument_never_brings_a_hidden_name_back() {
+    // the review of 0.4.2, sec B2: the last guard kept every word the caller sent, anywhere in
+    // the answer, so `note: "Patron"` un-hid Patron where `note: "Matron"` read (private)
+    let (_s, dir) = prose_space("spare-guess");
+    let calls = |g: &str| {
+        vec![
+            ("validate", json!({ "action": "log_hours", "inputs": { "engagement": "E-1" }, "note": g })),
+            ("validate", json!({ "action": "log_hours", "inputs": { "engagement": "E-1", "payer": "P-9" }, "caller": g })),
+            ("describe", json!({ "name": "Preference", "note": g })),
+            ("describe", json!({ "name": "log_hours", "note": g })),
+            ("summary", json!({ "task": "log hours", "note": g })),
+            ("list", json!({ "kind": "action", "note": g })),
+        ]
+    };
+    let right = results(&dir, &calls("Patron"));
+    let wrong = results(&dir, &calls("Matron"));
+    for (((tool, args), r), w) in calls("Patron").iter().zip(&right).zip(&wrong) {
+        // the same bytes, but the caller's own name where the answer says it back (`caller.name`)
+        let (r, w) = (r.to_string(), w.to_string());
+        assert_eq!(r.replace("Patron", "Matron"), w, "{} {}: a right guess and a wrong one differ", tool, args);
+        let said = if args.get("caller").is_some() { 1 } else { 0 };
+        assert_eq!(r.matches("Patron").count(), said, "{} {}: {}", tool, args, r);
+    }
+    let t = right[0]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(t, "missing input `payer` (a (private)). Inputs: engagement: Engagement, payer: (private)");
+    assert!(right[2].to_string().contains("Ask the (private) first"), "{}", right[2]);
+    // the caller's word is still said back where the answer repeats it
+    let r = results(&dir, &[("validate", json!({ "action": "log_hours", "inputs": { "engagement": "E-1", "payer": "Patron" } }))]);
+    let j: Json = serde_json::from_str(r[0]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(j["notes"][0], "`payer` = Patron was not found in (private) data; rules that need its fields will error", "{}", j);
+    assert!(j["summary"].as_str().unwrap().contains("`payer` = Patron was not found in (private) data"), "{}", j);
+}
+
+/// The private fixture twice: A as it is; B with every private name renamed (Patron → Dragon,
+/// hourly_secret → nightly_cost, bill_quietly → send_quietly …), file names too. A guess at one of
+/// A's private names is right in A and made up in B, and a caller who may not see private
+/// definitions must not tell the two apart.
+fn renamed_twins(tag: &str) -> (Scratch, PathBuf, PathBuf) {
+    let s = Scratch::new(tag);
+    let a = s.0.join("a");
+    let b = s.0.join("b");
+    copy_dir(&root().join("tests/fixtures/private"), &a);
+    copy_dir(&root().join("tests/fixtures/private"), &b);
+    let renames = [
+        ("patrons must be vetted", "dragons must be vetted"),
+        ("rate stays under the cap", "cost stays under the cap"),
+        ("hourly_secret", "nightly_cost"),
+        ("bill_quietly", "send_quietly"),
+        ("margin_secret", "profit_hidden"),
+        ("secret_quote", "price_hidden"),
+        ("school run", "park visit"),
+        ("for_payer", "for_owner"),
+        ("Patron", "Dragon"),
+        ("patron", "dragon"),
+    ];
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() { walk(&p, out) } else { out.push(p) }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&b, &mut files);
+    for f in files {
+        let text = renames.iter().fold(fs::read_to_string(&f).unwrap(), |t, (x, y)| t.replace(x, y));
+        fs::write(&f, text).unwrap();
+    }
+    fs::rename(b.join("types/patron.yaml"), b.join("types/dragon.yaml")).unwrap();
+    fs::rename(b.join("actions/bill_quietly.yaml"), b.join("actions/send_quietly.yaml")).unwrap();
+    (s, a, b)
+}
+
+#[test]
+fn a_right_private_guess_and_a_made_up_name_get_the_same_answer_from_every_read() {
+    // the review of 0.4.2 (eng S2, sec S1, sec S2): every CLI read and every MCP tool a caller who
+    // may not see private definitions reads with, asked with each of A's private names, answers
+    // byte for byte the same in A (where the name is private) and in B (where it is made up),
+    // with the same exit code or isError. Changes are left out: they still refuse a private name
+    // by name (#36 decision 7).
+    let (_s, a, b) = renamed_twins("right-or-made-up");
+    let guesses = ["Patron", "patron", "hourly_secret", "Engagement.hourly_secret", "bill_quietly", "margin_secret", "secret_quote", "school run", "School Run", "for_payer", "Engagement.for_payer", "patrons must be vetted", "Patron.vetted"];
+    let mcp_calls = |g: &str| -> Vec<(&'static str, Json)> {
+        let mut c = vec![
+            ("describe", json!({ "name": g })),
+            ("describe", json!({ "name": "log_hours", "note": g })),
+            ("constraints_for", json!({ "name": g })),
+            ("neighbors", json!({ "name": g })),
+            ("neighbors", json!({ "name": "Engagement", "link": g })),
+            ("neighbors", json!({ "name": "Engagement", "area": g })),
+            ("path", json!({ "from": g, "to": "Engagement" })),
+            ("path", json!({ "from": "Engagement", "to": g })),
+            ("where_is", json!({ "type": g })),
+            ("where_is", json!({ "url": format!("https://x.example/{}", g) })),
+            ("instances", json!({ "type": g })),
+            ("instances", json!({ "type": "Engagement", "key": g })),
+            ("search", json!({ "query": g })),
+            ("search", json!({ "query": "calls", "area": g })),
+            ("search", json!({ "query": "calls", "owner": g })),
+            ("list", json!({ "kind": "entity", "q": g })),
+            ("list", json!({ "kind": "entity", "owner": g })),
+            ("list", json!({ "kind": "entity", "about": g })),
+            ("list", json!({ "kind": "entity", "kind_of": g })),
+            ("list", json!({ "kind": "word", "q": g })),
+            ("summary", json!({ "area": g })),
+            ("summary", json!({ "task": g })),
+            ("summary", json!({ "task": format!("log hours for the {}", g) })),
+            ("summary", json!({ "max_words": 40, "task": g })),
+            ("validate", json!({ "action": g })),
+            ("validate", json!({ "action": "log_hours", "inputs": { "engagement": "E-1" }, "note": g })),
+            ("validate", json!({ "action": "log_hours", "inputs": { "engagement": "E-1", "payer": g } })),
+            ("validate", json!({ "action": "log_hours", "inputs": { "engagement": g, "payer": "P-1" } })),
+            ("validate", json!({ "action": "log_hours", "inputs": { "engagement": "E-1", "payer": "P-1" }, "kinds": { "engagement": g } })),
+            ("validate", json!({ "action": "log_hours", "inputs": { "engagement": "E-1", "payer": "P-1" }, "kinds": { "payer": g } })),
+            ("validate", json!({ "action": "log_hours", "inputs": { "engagement": "E-1", "payer": "P-9" }, "caller": g })),
+            ("validate", json!({ "action": "log_hours", "inputs": { "engagement": "E-1", "payer": "P-1" }, "metrics": { g: 5 } })),
+            ("match_file", json!({ "file_name": format!("{}.csv", g), "columns": [{ "name": g }, { "name": "hours" }] })),
+        ];
+        if cfg!(feature = "duckdb") {
+            c.push(("query", json!({ "sql": format!("select * from {}", g.replace(' ', "_")) })));
+            c.push(("query", json!({ "sql": format!("select {} from Engagement", g.replace(' ', "_")) })));
+        }
+        c
+    };
+    for g in guesses {
+        let calls = mcp_calls(g);
+        let (ra, rb) = (results(&a, &calls), results(&b, &calls));
+        assert_eq!(ra.len(), calls.len());
+        for ((tool, args), (x, y)) in calls.iter().zip(ra.iter().zip(&rb)) {
+            assert_eq!(x, y, "MCP {} {}: a right guess and a made-up name differ", tool, args);
+        }
+    }
+    let cli_calls = |g: &str| -> Vec<Vec<String>> {
+        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        vec![
+            v(&["describe", g]),
+            v(&["rules", g]),
+            v(&["where", g]),
+            v(&["instances", g]),
+            v(&["neighbors", g]),
+            v(&["path", g, "Engagement"]),
+            v(&["path", "Engagement", g]),
+            v(&["search", g]),
+            v(&["summary", "--task", g]),
+            v(&["summary", "--max-words", "40", "--task", g]),
+            v(&["check", g]),
+            v(&["check", "log_hours", "engagement=E-1", &format!("payer={}", g)]),
+            v(&["check", "log_hours", &format!("engagement={}", g), "payer=P-1"]),
+            v(&["check", "log_hours", "engagement=E-1", "payer=P-1", "--kind", &format!("engagement={}", g)]),
+            v(&["check", "log_hours", "engagement=E-1", "payer=P-1", "--kind", &format!("payer={}", g)]),
+            v(&["check", "log_hours", "engagement=E-1", "--caller", g]),
+            v(&["check", "log_hours", "engagement=E-1", "payer=P-9", "--caller", g]),
+            v(&["check", "log_hours", "engagement=E-1", &format!("payer={}", g), "--json"]),
+        ]
+    };
+    for g in ["Patron", "hourly_secret", "bill_quietly", "school run", "Engagement.for_payer"] {
+        for args in cli_calls(g) {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            assert_eq!(cli_all(&a, &args), cli_all(&b, &args), "CLI {:?}: a right guess and a made-up name differ", args);
+        }
+    }
+    // and a check with no guess at all names no private entity (sec S2)
+    for args in [vec!["check", "log_hours", "engagement=E-1"], vec!["check", "log_hours", "engagement=E-1", "--json"]] {
+        let (x, y) = (cli_all(&a, &args), cli_all(&b, &args));
+        assert_eq!(x, y, "{:?}", args);
+        let all = format!("{}{}", x.0, x.1);
+        assert!(!all.contains("Patron") && all.contains("missing input `payer` (a (private)). Inputs: engagement: Engagement, payer: (private)"), "{:?}: {}", args, all);
+    }
+    // `kinds` naming a private entity is no entity here, with the hint, as a made-up one is (sec S1)
+    let (_, err, ok) = cli_all(&a, &["check", "log_hours", "engagement=E-1", "payer=P-1", "--kind", "engagement=Patron"]);
+    assert!(!ok && err.contains(&format!("`kinds.engagement` names Patron, which is no entity here. {}", MAYBE_PRIVATE_CLI)), "{}", err);
+    let r = results(&a, &[("validate", json!({ "action": "log_hours", "inputs": { "engagement": "E-1", "payer": "P-1" }, "kinds": { "payer": "Patron" } }))]);
+    assert_eq!(r[0]["content"][0]["text"], format!("`kinds.payer` names Patron, which is no entity here. {}", MAYBE_PRIVATE));
+    assert_eq!(r[0]["isError"], true);
+}
+
 #[test]
 fn a_change_to_a_private_definition_is_still_refused_by_name() {
     let s = Scratch::new("twin-change");

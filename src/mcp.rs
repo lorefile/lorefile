@@ -1401,8 +1401,8 @@ impl<'a> Server<'a> {
     /// A tool's result with every private name in its text read as `(private)`, but what is data
     /// or the caller's own words (S5, N1): the rows `instances` answers (read from the space as
     /// the caller reads it, with no private column), a row's values anywhere (`DATA_KEYS`), and
-    /// what the caller sent, said back as sent (#36): rewriting a word the caller chose would tell
-    /// them it is a private name.
+    /// what the caller sent where the answer repeats it (#36, `said_slots`): rewriting a word the
+    /// caller chose would tell them it is a private name, and keeping it anywhere else would too.
     fn scrubbed(name: &str, args: &Json, mut out: Json, scrub: &crate::private::Scrub) -> Json {
         if scrub.is_empty() || (name == "instances" && out["isError"].as_bool() != Some(true)) {
             return out;
@@ -1413,12 +1413,17 @@ impl<'a> Server<'a> {
             "match_file" | "learn_file" => {
                 let mut k: Vec<String> = args.get("columns").and_then(|c| c.as_array()).into_iter().flatten().filter_map(|c| c["name"].as_str().or(c.as_str()).map(str::to_string)).collect();
                 k.extend(["file_name", "entity"].iter().filter_map(|f| args.get(*f).and_then(|v| v.as_str()).map(str::to_string)));
+                // the name a new entity's draft takes from the file's name is the caller's word too
+                // (`patron.csv` drafts `Patron`)
+                if let Some(d) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).and_then(|j| j["draft"]["entity"].as_str().map(str::to_string)) {
+                    k.push(d);
+                }
                 k
             }
             // a change names what it writes: a private name in it is refused by name (M9)
             "propose_patch" | "propose_change" | "propose_bundle" | "learn_run" => Vec::new(),
             _ => {
-                let mut k = Self::said_back(args);
+                let mut k = Self::said_slots(name, args);
                 if let ("summary", Some(task)) = (name, args.get("task").and_then(|t| t.as_str())) {
                     k.extend(Self::task_words(task, out["content"][0]["text"].as_str().unwrap_or("")));
                 }
@@ -1442,36 +1447,81 @@ impl<'a> Server<'a> {
         out
     }
 
-    /// What a caller sent that an answer may say back (#36): every top-level argument that is a
-    /// string, and every string one level inside `inputs`, `kinds` and `metrics`, each trimmed.
-    fn said_back(args: &Json) -> Vec<String> {
-        let mut k: Vec<String> = Vec::new();
-        for (key, v) in args.as_object().into_iter().flatten() {
-            if matches!(key.as_str(), "space" | "include_private") {
-                continue;
+    /// Where a tool says the caller's words back (#36): each argument it repeats, as it writes it
+    /// (quoted, or after its filter's name: `owner X`, `words X`, `unknown type X`), a check's
+    /// inputs, kinds and caller (`check_slots`), and a statement with the names in it the database
+    /// says back. The last guard keeps a word there only: a word sent in a spare argument, or a
+    /// private name an answer writes itself, reads `(private)` whatever the caller sent (sec B2).
+    fn said_slots(name: &str, args: &Json) -> Vec<String> {
+        use crate::private::quoted;
+        let text = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::to_string).filter(|v| !v.trim().is_empty());
+        let pairs = |k: &str| -> Vec<(String, String)> { args.get(k).and_then(|m| m.as_object()).into_iter().flatten().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect() };
+        let mut out: Vec<String> = Vec::new();
+        // a filter is said back after its name, as sent or in small letters (`owner school run`)
+        let after = |label: &str, v: &str, out: &mut Vec<String>| {
+            out.extend(quoted(v));
+            out.push(format!("{} {}", label, v.trim()));
+            out.push(format!("{} {}", label, v.trim().to_lowercase()));
+        };
+        match name {
+            "validate" | "check" => return crate::private::check_slots(&text("action").unwrap_or_default(), &pairs("inputs"), &pairs("kinds"), text("caller").as_deref()),
+            "search" => {
+                for (k, label) in [("query", ""), ("q", ""), ("kind", "kind"), ("area", "area"), ("owner", "owner"), ("grade", "grade"), ("severity", "severity")] {
+                    if let Some(v) = text(k) {
+                        if label.is_empty() { out.extend(quoted(&v)) } else { after(label, &v, &mut out) }
+                    }
+                }
             }
-            if let Some(s) = v.as_str() {
-                k.push(s.trim().to_string());
+            "list" => {
+                if let Some(v) = text("kind") {
+                    out.extend(quoted(&v));
+                }
+                for (k, label) in [("coverage", "coverage"), ("area", "area"), ("kind_of", "kind of"), ("owner", "owner"), ("approver", "approver"), ("basis", "basis"), ("grain", "grain"), ("grade", "grade"), ("severity", "severity"), ("about", "about"), ("entity", "about"), ("q", "words"), ("status", "status"), ("by", "by"), ("source_kind", "source")] {
+                    if let Some(v) = text(k) {
+                        after(label, &v, &mut out);
+                    }
+                }
             }
-            if matches!(key.as_str(), "inputs" | "kinds" | "metrics") {
-                k.extend(v.as_object().into_iter().flat_map(|m| m.values()).filter_map(|x| x.as_str()).map(|x| x.trim().to_string()));
+            "where_is" | "instances" => {
+                for k in ["type", "name"] {
+                    if let Some(v) = text(k) {
+                        after("unknown type", &v, &mut out);
+                    }
+                }
+                out.extend(text("key").map(|v| quoted(&v)).unwrap_or_default());
+            }
+            "query" | "sql" => {
+                // the statement as sent, and each name in it as the database's errors say it back
+                if let Some(sql) = text("sql").or_else(|| text("query")) {
+                    out.push(sql.trim().to_string());
+                    let names = |dot: bool| sql.split(move |c: char| !(c.is_alphanumeric() || c == '_' || (dot && c == '.'))).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+                    for w in names(false).into_iter().chain(names(true)) {
+                        out.extend(quoted(&w));
+                        out.push(format!("with name {} does", w));
+                    }
+                }
+            }
+            _ => {
+                for k in ["name", "type", "from", "to", "area", "link", "action"] {
+                    out.extend(text(k).map(|v| quoted(&v)).unwrap_or_default());
+                }
             }
         }
-        k
+        out
     }
 
     /// The caller's own words a task summary says back: the task (as written, and as its first
     /// line shows it, cut when long), and the task words it found nothing named for.
     fn task_words(task: &str, text: &str) -> Vec<String> {
-        let mut keep = vec![task.trim().to_string()];
+        let mut keep = crate::private::quoted(task);
         for line in text.lines() {
             if let Some((_, rest)) = line.split_once(" · for: \"") {
                 if let Some(end) = rest.rfind("\"   (") {
-                    keep.push(rest[..end].to_string());
+                    keep.extend(crate::private::quoted(&rest[..end]));
                 }
             }
-            if let Some(rest) = line.strip_prefix("Nothing here is named for: ") {
-                keep.push(rest.to_string());
+            if line.starts_with("Nothing here is named for: ") {
+                keep.push(line.to_string());
             }
         }
         keep
@@ -1498,10 +1548,15 @@ impl<'a> Server<'a> {
                 if p.public.ont.action(action.trim()).is_none() {
                     return Self::text(view().unknown_action(&action), true);
                 }
+                // `kinds` read against the public view: a private entity is no entity here (#36)
+                let kinds: IndexMap<String, String> = args.get("kinds").and_then(|m| m.as_object()).into_iter().flatten().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.trim().to_string()))).collect();
+                if let Some(said) = rules::kinds_not_shown(&p.public.ont, &action, &kinds) {
+                    return view().unknown(said);
+                }
                 let mut out = self.call_tool_inner(name, args);
                 if out["isError"].as_bool() != Some(true) {
                     if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
-                        crate::private::hold_back_check(&mut j, self.ont, p.set, p.scrub, &Self::said_back(args));
+                        crate::private::hold_back_check(&mut j, self.ont, p.set, p.scrub, &Self::said_slots(name, args));
                         out["content"][0]["text"] = json!(Self::pretty(&j));
                     }
                 }

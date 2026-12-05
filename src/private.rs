@@ -1307,7 +1307,7 @@ pub fn held_back(passed: bool, error: bool) -> &'static str {
 /// message and says `private: true`; an input that takes a private entity reads `(private)` and
 /// shows no row; a private field's value is not shown. Then every private name left reads
 /// `(private)` (`Scrub`). The verdict never changes.
-pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateSet, scrub: &Scrub, own: &[String]) {
+pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateSet, scrub: &Scrub, slots: &[String]) {
     use serde_json::json;
     if set.is_empty() {
         return;
@@ -1390,13 +1390,68 @@ pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateS
             }
         }
     }
-    // the caller's own name is said back as it was sent (S5), in `caller` and in the sentences, and
-    // so is every word it sent (`own`: the action, the inputs' values), as an unknown one would be
-    // (#36): rewriting a value the caller chose would tell them it is a private name
-    let mut keep: Vec<String> = j["caller"]["name"].as_str().map(|c| vec![c.to_string()]).unwrap_or_default();
-    keep.extend(own.iter().cloned());
+    // the caller's own name is said back as it was sent (S5), in `caller` and where a sentence
+    // names it, and so is each word it sent where the answer repeats it (`slots`: the action, an
+    // input's value, a `kinds` entity), as an unknown one would be (#36). Anywhere else a private
+    // name reads `(private)`, the caller's guess or not (sec B2).
+    let mut keep: Vec<String> = j["caller"]["name"].as_str().map(caller_slots).unwrap_or_default();
+    keep.extend(slots.iter().cloned());
     let whole = std::mem::take(j);
     *j = scrub.json_generated(whole, &keep);
+}
+
+/// A caller's word as the answers that say it back quote it: `'word'`, `"word"` and `` `word` ``,
+/// as sent and trimmed (#36). The last guard keeps a word only in its slots, so a guess sent in a
+/// spare argument, or one an answer repeats, never brings a hidden name back anywhere else in that
+/// answer (sec B2).
+pub fn quoted(word: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in [word, word.trim()] {
+        if w.trim().is_empty() {
+            continue;
+        }
+        for q in ['\'', '"', '`'] {
+            let s = format!("{}{}{}", q, w, q);
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// Where a check says the caller's words back (#36): the action's name, quoted; each input's
+/// value as `` `engagement` = E-1 ``, `engagement=E-1` and quoted; each `kinds` entity as
+/// `` `kinds.payer` names X ``; and the caller's name (`caller_slots`).
+pub fn check_slots(action: &str, inputs: &[(String, String)], kinds: &[(String, String)], caller: Option<&str>) -> Vec<String> {
+    let mut out = quoted(action);
+    for (k, v) in inputs {
+        for v in [v.as_str(), v.trim()] {
+            if v.trim().is_empty() {
+                continue;
+            }
+            out.push(format!("`{}` = {}", k, v));
+            out.push(format!("{}={}", k, v));
+            out.extend(quoted(v));
+        }
+    }
+    for (k, v) in kinds {
+        out.push(format!("`kinds.{}` names {}", k, v.trim()));
+    }
+    out.extend(caller.map(caller_slots).unwrap_or_default());
+    out
+}
+
+/// Where a check names the caller (S5): `caller "X"`, `` `X` ``, `X may call`, `X may not call`
+/// and `X is not in may_be_called_by`.
+pub fn caller_slots(name: &str) -> Vec<String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Vec::new();
+    }
+    let mut out = quoted(n);
+    out.extend([" may call", " may not call", " is not in may_be_called_by"].iter().map(|tail| format!("{}{}", n, tail)));
+    out
 }
 
 /// What a diagnostic about a private definition says in place of its words, to a caller who may
@@ -2176,7 +2231,7 @@ pub fn left_out(set: Option<&PrivateSet>) -> Vec<String> {
 /// its id and result and holds back its name, rule and words, in the summary and the notes too
 /// (B1); an input that takes a private entity reads `(private)` and shows no row, and a row shows
 /// no private column; then every private name left in the words reads `(private)`.
-pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set: &PrivateSet, scrub: &Scrub, own: &[String]) {
+pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set: &PrivateSet, scrub: &Scrub, slots: &[String]) {
     let mut held: Vec<(String, Option<String>)> = Vec::new();
     for (id, error) in rep.results.iter().map(|r| (&r.id, r.error.clone())).chain(rep.skipped.iter().map(|k| (&k.id, None))) {
         if set.is_private(Kind::Guardrail, id) && !held.iter().any(|(h, _)| h == id) {
@@ -2217,9 +2272,10 @@ pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set
         i.record.retain(|f, _| !set.is_private(Kind::Field, &format!("{}.{}", entity, f)) && !hidden.iter().any(|h| h.eq_ignore_ascii_case(f)));
     }
     // then every private name left in the words reads `(private)`, as the JSON answer's do
-    // (the caller's own name is said back as it was sent, S5, and every word it sent, #36)
-    let mut keep: Vec<String> = rep.caller.as_ref().map(|c| vec![c.name.clone()]).unwrap_or_default();
-    keep.extend(own.iter().cloned());
+    // (the caller's own name is said back as it was sent, S5, and each word it sent where the
+    // answer repeats it, #36)
+    let mut keep: Vec<String> = rep.caller.as_ref().map(|c| caller_slots(&c.name)).unwrap_or_default();
+    keep.extend(slots.iter().cloned());
     rep.summary = scrub.generated_keeping(&rep.summary, &keep);
     rep.notes = rep.notes.iter().map(|n| scrub.generated_keeping(n, &keep)).collect();
     rep.unverified = rep.unverified.iter().map(|n| scrub.generated(n)).collect();

@@ -2743,6 +2743,23 @@ pub fn unknown_action(ont: &Ontology, name: &str) -> String {
     format!("unknown action `{}`. Known actions: {}", name, ont.actions.keys().cloned().collect::<Vec<_>>().join(", "))
 }
 
+/// A check for a caller who may not see private definitions reads `kinds` against the public view
+/// (#36): an entity the view hasn't, private or made up, is no entity here, in the words the check
+/// itself uses, so a guess is never told apart. `None` when each entity `kinds` names for one of
+/// the action's inputs is shown, or when the view hasn't the action.
+pub fn kinds_not_shown(public: &Ontology, action: &str, kinds: &IndexMap<String, String>) -> Option<String> {
+    let a = public.action(action.trim())?;
+    for (input, written) in &a.inputs {
+        if InputSpec::parse(written).value.is_some() {
+            continue;
+        }
+        if let Some(k) = kinds.get(input).filter(|k| public.type_(k).is_none()) {
+            return Some(format!("`kinds.{}` names {}, which is no entity here", input, k));
+        }
+    }
+    None
+}
+
 /// The main entry point: can this action be taken with these inputs? `kinds`: input name → the
 /// kind of entity it is (a kind of the type the action takes, or which of several it takes);
 /// `metrics`: the values of metrics the agent read, what `metric("name")` in a rule reads; `who`:

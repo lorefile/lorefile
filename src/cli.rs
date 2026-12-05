@@ -1100,25 +1100,34 @@ pub fn main() -> Result<()> {
             let hold = !cli.include_private && !loaded.private_set().is_empty();
             // an action the public view hasn't (a private one, or one that isn't there) is answered
             // from the public view's actions, the same either way (#36)
-            if hold {
-                if let Some(p) = loaded.public().filter(|p| p.ont.action(action.trim()).is_none()) {
+            if let Some(p) = loaded.public().filter(|_| hold) {
+                if p.ont.action(action.trim()).is_none() {
                     bail!(private::with_hint(&rules::unknown_action(&p.ont, &action), private::MAYBE_PRIVATE_CLI));
                 }
+                // `--kind` read against the public view: a private entity is no entity here (#36)
+                if let Some(e) = rules::kinds_not_shown(&p.ont, &action, &said) {
+                    bail!(private::with_hint(&e, private::MAYBE_PRIVATE_CLI));
+                }
             }
-            let mut rep = rules::check_action_full(ont, &data, &action, &raw, &said, &metric_values, &who)?;
-            // the words the person sent are said back as sent (#36)
-            let mut own: Vec<String> = vec![action.trim().to_string()];
-            own.extend(raw.values().chain(metric_values.values()).filter_map(|v| v.as_str()).map(|v| v.trim().to_string()));
-            own.extend(said.values().map(|v| v.trim().to_string()));
+            // the words the person sent are said back where the answer repeats them, and only
+            // there (#36): `missing input payer (a Patron)` names no private entity (sec S2)
+            let inputs: Vec<(String, String)> = raw.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect();
+            let kinds: Vec<(String, String)> = said.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let slots = private::check_slots(&action, &inputs, &kinds, who.said.as_deref());
+            let mut rep = match rules::check_action_full(ont, &data, &action, &raw, &said, &metric_values, &who) {
+                Ok(rep) => rep,
+                Err(e) if hold => bail!(loaded.scrub().generated_keeping(&e.to_string(), &slots)),
+                Err(e) => return Err(e),
+            };
             if cli.json && hold {
                 let mut j = json!(rep);
-                private::hold_back_check(&mut j, ont, loaded.private_set(), loaded.scrub(), &own);
+                private::hold_back_check(&mut j, ont, loaded.private_set(), loaded.scrub(), &slots);
                 print_json(&j);
             } else if cli.json {
                 print_json(&rep);
             } else {
                 if hold {
-                    private::hold_back_report(&mut rep, ont, loaded.private_set(), loaded.scrub(), &own);
+                    private::hold_back_report(&mut rep, ont, loaded.private_set(), loaded.scrub(), &slots);
                 }
                 let mark = match rep.verdict.as_str() { "pass" => "✓", "warn" => "⚠", "unknown" => "?", _ => "✗" };
                 println!("{} {}", mark, rep.summary);
