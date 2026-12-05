@@ -420,14 +420,25 @@ impl Space {
     /// same code (`decide::accept`): on today's files, one decision at a time, the change compiled
     /// again and refused if the space would have an error, written, committed as one commit when
     /// the space's folder is its own git repository (the agent as author, the person as
-    /// committer), and recorded with who accepted (`Sam via library`). A space inside a larger
-    /// repository is written and not committed, and the record keeps what the page's "Take it
-    /// back" needs. This `Space` is not changed ([`Space::is_stale`] says so afterwards).
+    /// committer), and recorded with who accepted (`Sam via library`). This `Space` is not
+    /// changed ([`Space::is_stale`] says so afterwards).
+    ///
+    /// **A folder with no history of its own** (not a git repository, or one inside a larger
+    /// repository such as your app's): the accept writes the YAML and makes no commit
+    /// ([`Accepted::commit`] is `None`), so there is nothing to `git revert`. The page's "Take it
+    /// back" can restore the files from the record while nothing has changed them since; after
+    /// that, an accept can only be undone by hand. Check `commit` if your app promises an undo.
+    ///
+    /// **Git runs.** An accept that commits runs `git commit` in the space's folder, so the
+    /// folder's git hooks and git config (a `core.fsmonitor` program, say) run, inside your app's
+    /// process, as they do for the page's Accept. Accept only in folders you trust.
     ///
     /// Lorefile records the name it is given and can't see who pressed the button: putting a
     /// person in front of `accept` is your app's job. Take `waiting` from [`Space::proposals`]: if
     /// the space changed since, in a way that changes what the proposal writes, the accept is
-    /// refused, and you list again and show the person the new text.
+    /// refused, and you list again and show the person the new text. A proposal that touches a
+    /// private definition is accepted only from a listing made through
+    /// [`Space::include_private`]: listed without it, it showed no text.
     ///
     /// ```
     /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-accept-{}", std::process::id()));
@@ -462,8 +473,14 @@ impl Space {
         let dir = &self.loaded.dir;
         let (_lock, now, p) = self.decision(&waiting.id)?;
         let parts: Vec<(String, String)> = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
-        if !self.private && touches_private(&now, &p, &parts) {
-            return Err(Error::Refused { message: format!("{} touches a private definition. Show it to the person through include_private() and accept it there.", p.id) });
+        if touches_private(&now, &p, &parts) {
+            if !self.private {
+                return Err(Error::Refused { message: private_sentence(&p.id) });
+            }
+            // a person can't approve what they were not shown: a listing without private showed no text
+            if !waiting.shown_private {
+                return Err(Error::Refused { message: format!("{} touches a private definition and was listed without private definitions, so the person was not shown it. List it again through include_private(), show it, and accept that.", p.id) });
+            }
         }
         if large(&now, &p) {
             return Err(Error::Refused { message: format!("{} is a large proposal, which the page accepts area by area. Accept it on the page (lorefile serve, Agents › To review).", p.id) });
@@ -526,6 +543,17 @@ impl Space {
 
     /// One waiting proposal as the page reviews it, with what this caller may see.
     fn waiting(&self, now: &crate::spaces::Loaded, p: &crate::proposals::Proposal, ctx: &crate::review::Ctx) -> Waiting {
+        // a proposal that touches a private definition, for a caller who may not see one: held back
+        // whole, before anything is reviewed (a review or a stale sentence quotes the private text)
+        if !self.private {
+            let mut parts: Vec<(String, String)> = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
+            if let crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } = crate::review::prepare(&now.ont, p) {
+                parts.extend(files);
+            }
+            if touches_private(now, p, &parts) {
+                return held_back(now, p);
+            }
+        }
         let mut blocked = now.ont.older_refusal();
         let (prepared, seen) = match &p.check {
             Some(_) => (Vec::new(), String::new()),
@@ -545,10 +573,6 @@ impl Space {
         let mut detail = if by_shape { crate::review::big::slim(p) } else { crate::review::review(&now.ont, &now.report, p, ctx) };
         if by_shape || detail["changes"].as_array().is_some_and(|c| c.len() >= crate::review::big::LARGE_CHANGES) {
             blocked = blocked.or(Some(format!("{} is a large proposal, which the page accepts area by area. Accept it on the page (lorefile serve, Agents › To review).", p.id)));
-        }
-        let parts: Vec<(String, String)> = if prepared.is_empty() { p.parts().into_iter().map(|(f, t, _)| (f, t)).collect() } else { prepared.clone() };
-        if !self.private && touches_private(now, p, &parts) {
-            blocked = blocked.or(Some(format!("{} touches a private definition. Show it to the person through include_private() and accept it there.", p.id)));
         }
         if detail["can"]["accept"] == json!(false) {
             if let Some(why) = detail["can"]["why_not"].as_str() {
@@ -575,7 +599,7 @@ impl Space {
         }
         let summary = detail["headline"].as_str().map(str::to_string).unwrap_or_else(|| p.summary.clone());
         let (summary, reason, detail) = if self.private { (summary, p.reason.clone(), detail) } else { (now.scrub().generated(&summary), now.scrub().text(&p.reason), now.scrub().json_generated(detail, &[])) };
-        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, seen }
+        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, seen, shown_private: self.private }
     }
 
     /// One tool of MCP's own path, answered for this library: a local caller (it may ask for
@@ -602,6 +626,22 @@ fn accept_edit(dir: &std::path::Path) -> crate::edit::EditConfig {
     crate::edit::EditConfig { allow: true, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false }.for_space(dir, dir)
 }
 
+/// The refusal for a proposal that touches a private definition, asked without `include_private()`.
+fn private_sentence(id: &str) -> String {
+    format!("{} touches a private definition. Show it to the person through include_private() and accept it there.", id)
+}
+
+/// A proposal that touches a private definition, as a caller who may not see one lists it: who
+/// proposed it and when, and nothing of what it says (no text, no reason, no review, no sentence
+/// that quotes it). It can't be accepted here; it can be set aside.
+fn held_back(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> Waiting {
+    let why = private_sentence(&p.id);
+    // a file that holds or names a private definition goes unnamed too: its path may be one
+    let files = p.parts().iter().map(|(f, t, _)| PlannedFile { path: if file_touches_private(now, f, t) { "(private)".into() } else { now.scrub().text(f) }, before: String::new(), after: String::new(), held_back: true }).collect();
+    let detail = json!({ "id": p.id, "status": p.status, "held_back": true, "context": { "via": p.via, "at": p.created_at }, "can": { "accept": false, "dismiss": true, "why_not": why } });
+    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, seen: String::new(), shown_private: false }
+}
+
 /// Whether a proposal holds or names a private definition: a file under `private/`, a file that
 /// holds one, a text that names one (the test `plan` holds a file back by), or a check of one.
 fn touches_private(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal, files: &[(String, String)]) -> bool {
@@ -609,10 +649,14 @@ fn touches_private(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal, 
     if let Some(c) = &p.check {
         return names(&c.name);
     }
-    files.iter().any(|(path, after)| {
-        let before = std::fs::read_to_string(now.dir.join(path)).unwrap_or_default();
-        crate::private::under_private(path) || !crate::private::in_file(now.private_set(), path).is_empty() || names(&before) || names(after)
-    })
+    files.iter().any(|(path, after)| file_touches_private(now, path, after))
+}
+
+/// Whether one file of a change holds or names a private definition, today or after it.
+fn file_touches_private(now: &crate::spaces::Loaded, path: &str, after: &str) -> bool {
+    let names = |t: &str| now.scrub().generated(t) != t;
+    let before = std::fs::read_to_string(now.dir.join(path)).unwrap_or_default();
+    crate::private::under_private(path) || !crate::private::in_file(now.private_set(), path).is_empty() || names(path) || names(&before) || names(after)
 }
 
 /// A proposal the page accepts by group: large by its shape, or with 50 changes or more.
@@ -1355,9 +1399,10 @@ impl Decider {
 pub struct Waiting {
     /// [experimental] The proposal's id: `"p-20261205-101502-1"`.
     pub id: String,
-    /// [experimental] The headline the page shows.
+    /// [experimental] The headline the page shows. For a proposal held back because it touches a
+    /// private definition, only that it is held back.
     pub summary: String,
-    /// [experimental] The proposer's sentence.
+    /// [experimental] The proposer's sentence; empty when the proposal is held back.
     pub reason: String,
     /// [experimental] Who proposed it: `"agent via library (shop-assistant)"`.
     pub via: String,
@@ -1370,13 +1415,18 @@ pub struct Waiting {
     pub acceptable: bool,
     /// [experimental] Why it can't be accepted here.
     pub blocked: Option<String>,
-    /// [experimental] The page's review of it, private parts held back. Its fields may change in
-    /// any 0.4.x release.
+    /// [experimental] The page's review of it, private parts held back; for a proposal that
+    /// touches a private definition, listed without [`Space::include_private`], only who proposed
+    /// it and when. Its fields may change in any 0.4.x release.
     pub detail: serde_json::Value,
     /// What the person was shown, as the page's fingerprint of it: the accept is refused when the
     /// space has since changed what the proposal writes. Never serialized: list again.
     #[serde(skip)]
     seen: String,
+    /// Listed through [`Space::include_private`]: a proposal that touches a private definition,
+    /// listed without it, showed no text, and no accept takes it.
+    #[serde(skip)]
+    shown_private: bool,
 }
 
 /// [experimental] What [`Space::accept`] did.

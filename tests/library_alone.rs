@@ -778,6 +778,13 @@ fn a_person_cannot_accept_what_they_were_not_shown() {
         other => panic!("{:?}", other),
     }
     assert_eq!(decisions_and_yaml(&dir), before, "nothing written");
+    // the same held-back Waiting, given to a Space that shows private: still refused, since the
+    // person was shown none of it (review of #45, eng S4)
+    match owner.accept(w, &Decider::person("Sam")) {
+        Err(Error::Refused { message }) => assert!(message.contains("was listed without private definitions") && message.contains("List it again through include_private()"), "{}", message),
+        other => panic!("{:?}", other),
+    }
+    assert_eq!(decisions_and_yaml(&dir), before, "nothing written");
     space.dismiss(w, &Decider::person("Sam").reason("not now")).unwrap();
     // through include_private: shown in full, and accepted
     owner.propose(&touch, &Note::new("Who pays")).unwrap();
@@ -847,4 +854,81 @@ fn no_secret_in_what_is_listed() {
         assert!(!all.contains("MADEUP-"), "a W130 value in {}", all);
         assert!(w.files.iter().any(|f| f.after.contains("(not shown)")), "{:?}", w.files);
     }
+}
+
+/// What a proposal on a private definition must never show a caller who didn't ask for private:
+/// the private names, and the words of the fixture's private definitions and of the proposals.
+fn private_words(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = leaks(text).into_iter().map(str::to_string).collect();
+    for w in ["vetted", "never quote", "Checked out before", "patron.yaml", "WHISPERWORD", "GOSSIPWORD", "MURMURWORD"] {
+        if text.contains(w) {
+            found.push(w.to_string());
+        }
+    }
+    found
+}
+
+#[test]
+fn a_private_proposal_is_listed_with_none_of_its_words() {
+    // review of #45, sec B3: a field description, and a stale proposal's sentence, named private text
+    let (_s, dir) = Scratch::copy("held-private", "tests/fixtures/private", "consultant");
+    let space = Space::load(&dir).unwrap();
+    let owner = space.include_private();
+    owner.propose(&Change::ops([json!({ "op": "set_property_description", "type": "Engagement", "property": "hourly_secret", "text": "Quoted only to the partner WHISPERWORD." })]), &Note::new("Say who sees the rate GOSSIPWORD")).unwrap();
+    owner.propose(&Change::ops([json!({ "op": "set_property_description", "type": "Patron", "property": "vetted", "text": "Checked by the partner MURMURWORD." })]), &Note::new("Sharper wording")).unwrap();
+    let held = |listed: &[lorefile::Waiting]| {
+        for w in listed {
+            let (json, debug) = (serde_json::to_string(w).unwrap(), format!("{:?}", w));
+            assert!(private_words(&json).is_empty(), "{:?} in {}", private_words(&json), json);
+            assert!(private_words(&debug).is_empty(), "{:?} in {}", private_words(&debug), debug);
+            assert!(!w.acceptable, "{:?}", w);
+            assert_eq!(w.blocked.as_deref(), Some(format!("{} touches a private definition. Show it to the person through include_private() and accept it there.", w.id).as_str()));
+            assert!(w.reason.is_empty() && w.files.iter().all(|f| f.held_back && f.before.is_empty() && f.after.is_empty()), "{:?}", w);
+        }
+    };
+    let listed = space.proposals().unwrap();
+    assert_eq!(listed.len(), 2);
+    held(&listed);
+    // the owner sees both in full
+    let shown = owner.proposals().unwrap();
+    assert!(shown.iter().all(|w| w.acceptable), "{:?}", shown);
+    assert!(serde_json::to_string(&shown).unwrap().contains("WHISPERWORD"));
+    // stale: the private field is gone since, so the second can't be made again, and the sentence
+    // that says so names it; a caller who may not see private still reads only the private sentence
+    let patron = fs::read_to_string(dir.join("types/patron.yaml")).unwrap();
+    fs::write(dir.join("types/patron.yaml"), patron.lines().filter(|l| !l.contains("vetted")).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+    let stale = owner.proposals().unwrap().into_iter().find(|w| w.blocked.as_deref().is_some_and(|b| b.contains("vetted"))).unwrap_or_else(|| panic!("{:?}", owner.proposals().unwrap()));
+    assert!(!stale.acceptable);
+    let listed = space.proposals().unwrap();
+    assert_eq!(listed.len(), 2);
+    held(&listed);
+    // and it can still be set aside from there
+    space.dismiss(&listed[0], &Decider::person("Sam")).unwrap();
+}
+
+/// What the docs of `Space::accept` say (review of #45, sec S4): an accept that commits runs the
+/// folder's git hooks; listing, and the rest of the library's reads, run none.
+#[cfg(unix)]
+#[test]
+fn an_accept_runs_the_folders_git_hooks_and_listing_runs_none() {
+    use std::os::unix::fs::PermissionsExt;
+    if !git_here() {
+        return;
+    }
+    let (s, dir) = shop_with_a_proposal("accept-hooks");
+    git(&dir, &["init", "-q"]);
+    fs::write(dir.join(".gitignore"), ".lorefile/\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "first"]);
+    let marker = s.0.join("hook-ran");
+    let hook = dir.join(".git/hooks/post-commit");
+    fs::write(&hook, format!("#!/bin/sh\necho ran > '{}'\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    let _ = (space.is_stale(), space.summary(&SummaryAsk::default()), space.validate());
+    assert!(!marker.exists(), "listing and reading run no git hook");
+    let accepted = space.accept(&w, &Decider::person("Sam")).unwrap();
+    assert!(accepted.commit.is_some(), "{:?}", accepted);
+    assert!(marker.exists(), "an accept that commits runs the folder's hooks, as the docs say");
 }

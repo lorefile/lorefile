@@ -198,6 +198,7 @@ struct Waiting.files: Vec<PlannedFile>   [experimental]
 struct Waiting.id: String   [experimental]
 struct Waiting.reason: String   [experimental]
 struct Waiting.seen: String; serde(skip)   [serialized, not public]   [experimental]
+struct Waiting.shown_private: bool; serde(skip)   [serialized, not public]   [experimental]
 struct Waiting.summary: String   [experimental]
 struct Waiting.via: String   [experimental]
 struct WhereIs [non_exhaustive] Clone, Debug, Serialize
