@@ -10,10 +10,14 @@ use crate::ontology::snake;
 use crate::schema::{Manifest, UseSpec};
 use indexmap::IndexMap;
 use serde_yaml::{Mapping, Value as Yaml};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How deep `uses:` may go (a base that uses a base …).
 const MAX_DEPTH: usize = 4;
+
+/// The words of the sentence that says a build left a pack out (`choose-packs`): `Space::load`
+/// finds them among the load problems and refuses the space.
+pub const PACK_LEFT_OUT: &str = "this build of Lorefile left the pack";
 
 /// One definition this space overrides: what kind, its name, and what it came from.
 #[derive(Debug, Clone)]
@@ -116,12 +120,52 @@ pub fn fill(text: &str, values: &IndexMap<String, String>) -> String {
     out
 }
 
+/// The sibling space folders `root` is read with: each `uses: [{space: ..}]` of its manifest, and
+/// of those spaces' manifests, at most MAX_DEPTH deep, each folder once, in the order found.
+/// The same naming rule as `used_files`: no `..`, not absolute, `root.parent().join(name)`, and
+/// the folder holds `ontology.yaml` or `ontology.yml`. A pack is skipped. A manifest that does
+/// not parse gives no folders (the load says why).
+pub fn base_dirs(root: &Path) -> Vec<PathBuf> {
+    fn spaces_used(root: &Path) -> Vec<PathBuf> {
+        let text = std::fs::read_to_string(root.join("ontology.yaml")).or_else(|_| std::fs::read_to_string(root.join("ontology.yml")));
+        let Some(manifest) = text.ok().and_then(|t| serde_yaml::from_str::<Yaml>(&t).ok()) else { return vec![] };
+        let Some(uses) = manifest.get("uses").and_then(|u| u.as_sequence()) else { return vec![] };
+        uses.iter()
+            .filter(|u| u.get("pack").is_none())
+            .filter_map(|u| u.get("space").and_then(|s| s.as_str()).map(str::trim))
+            .filter(|s| !s.is_empty() && !s.contains("..") && !Path::new(s).is_absolute())
+            .filter_map(|s| root.parent().map(|p| p.join(s)))
+            .filter(|d| d.join("ontology.yaml").exists() || d.join("ontology.yml").exists())
+            .collect()
+    }
+    fn walk(root: &Path, depth: usize, out: &mut Vec<PathBuf>, top: &Path) {
+        if depth >= MAX_DEPTH {
+            return;
+        }
+        for d in spaces_used(root) {
+            if d == top || out.contains(&d) {
+                continue;
+            }
+            out.push(d.clone());
+            walk(&d, depth + 1, out, top);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, &mut out, root);
+    out
+}
+
 /// The files one `uses:` entry names, as (path inside it, text): a shipped pack by name, or a
 /// space beside this one (a folder in the same folder of spaces, or a path relative to it).
 fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>), String> {
     match (u.pack.as_deref(), u.space.as_deref()) {
         (Some(p), None) => {
             let files = crate::spaces::pack_files(p.trim());
+            if files.is_empty() && crate::spaces::pack_left_out(p.trim()) {
+                let names = crate::spaces::pack_names();
+                let p = p.trim();
+                return Err(format!("`uses: {{pack: {}}}`: {} `{}` out (it was built with the `choose-packs` feature). Add the Cargo feature `pack-{}`, or build without `choose-packs`. Packs in this build: {}.", p, PACK_LEFT_OUT, p, p, if names.is_empty() { "none".to_string() } else { names.join(", ") }));
+            }
             if files.is_empty() {
                 return Err(format!("`uses: {{pack: {}}}`: no pack of that name ships with this Lorefile (packs: {})", p, crate::spaces::pack_names().join(", ")));
             }
