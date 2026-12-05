@@ -141,7 +141,19 @@ Three levels:
    `git -c core.fsmonitor=false -c core.untrackedCache=false -c
    log.showSignature=false -c protocol.allow=never ls-files --cached
    --others --exclude-standard -t -z -- private`, with no transport allowed,
-   so the folder's git config starts no program and fetches nothing.
+   so the folder's git config starts no program and fetches nothing. A
+   server the library starts runs the git commands `lorefile serve` runs:
+   its page's History and Share card ask git read-only questions (`log`,
+   `show`, `diff`, `status`, with the same settings turned off), and with
+   edits on its page has Start history (`git init`) and Share's Push and
+   Pull. Three things run the folder's own git settings on purpose, in the
+   program as in such a server: a commit runs the folder's hooks; a
+   proposal that waits on its own branch (an agent's, or an import's)
+   runs its `reference-transaction` and `post-index-change` hooks; and
+   Push and Pull run what the folder's config says for a push or a pull,
+   the remote's programs among them. Read the `.git/config` of a folder
+   someone sent you before you serve it with edits on or press Push or
+   Pull.
    For the same space and the same
    input, `check` gives the verdict a `lorefile` built with the same features
    gives (without the `duckdb` feature, rows in parquet and duckdb files are
