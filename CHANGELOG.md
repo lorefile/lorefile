@@ -4,6 +4,12 @@
 
 An OAuth connection no longer passes a caller check under a name the app chose for itself (#42). Tools that connect with a bearer token can each have their own named token, with its own level (#43). `--tools core` sends a small model five tools in about 900 tokens (#40). An app that embeds the library can run Lorefile's own server, its page included, inside itself, or answer an MCP client with no port at all (#38). The file format is still 5.
 
+- **W161 now looks at `private/` itself** (#34). In a space whose history has a remote, `validate` asks git which files under `private/` it tracks or does not ignore, and warns once, with the fix. Before, files under `private/` were assumed to stay home, which was only true in a history Lorefile started. One more read-only git command runs for this, once per `validate`: `git -c core.fsmonitor=false -c core.untrackedCache=false ls-files --cached --others --exclude-standard -t -z -- private`.
+- **A read-only git question starts no program the folder names** (#34). A folder someone sent can carry a `.git/config` whose `core.fsmonitor` names a program, and `git ls-files` and `git status` run it. Every read-only question Lorefile asks git (and every step of the branch machinery) now turns `core.fsmonitor` and the untracked cache off, so `validate`, `summary` and the page's Share and History never run it. Commits keep the folder's own settings: its hooks run, as before.
+- **A private name is answered like a name that isn't there** (#36). Without `include_private`, `describe`, `constraints_for`, `where_is`, `neighbors`, `path`, `instances` and a check answer a private name with the same words they give an unknown one, on MCP, the CLI and the library. "Known actions" lists only what is shown; a check's `kinds` is read against what is shown, so a private entity "is no entity here"; and the CLI's `check` holds back a private entity in its errors too (``missing input `payer` (a (private))``), as MCP does. An answer says the caller's word back where it repeats it ("Nothing named 'Client'", "`payer` = Client") and nowhere else: anywhere else in that answer a private name reads `(private)`, whatever the caller sent, so a guess sent in a spare argument is never confirmed. `lorefile rules X` with nothing to list says "no rules for `X`". In a space that keeps private definitions, each such answer ends "If it may be private, ask with include_private: true on a local connection." (on the CLI, "…ask with --include-private."). This fixes two of 0.4.0's known issues: a guessed name confirmed by its refusal, and one `(private)` per hidden action.
+- **`summary` answers a budget under 100 words** (#37) instead of refusing it. Under 100 the answer is compact: `Left out:` is one total with the actions said apart ("Left out: 2 actions, 61 more."), `More:` is one call, an action's line names its inputs without their types, and once an action doesn't fit no lower one is shown in its place; when that is the task's top action, the answer says so ("Actions: refund_order does not fit here."). The smallest budget is 40: a smaller `max_words` is answered as 40, and the header says "of 40 words, the least". From 100 words up nothing changes. On MCP, the CLI (`--max-words`) and the library (`SummaryAsk::max_words`).
+- **`lorefile migrate --nobody-words`** (#35) writes an approver given as `none`, `n/a` or `no one` (also `no-one`, `noone`, any capitals) as the kept word `nobody`, as `Nobody` already is. Its check then names no approver, where it named the word before; the verdict is the same. Without the flag nothing changes: each stays as written, with W160. `migrate --dry-run` lists them in a block of their own, "Approvers written as none, n/a or no one", with or without the flag.
+
 ### A promise changes: the library can accept (STABILITY.md, rule 11)
 
 - **What 0.4.1 promised.** Rule 11 said the library "never accepts a proposal, never writes a space's YAML files, never runs an action and never reads a credential, in any release".
@@ -21,6 +27,15 @@ An OAuth connection no longer passes a caller check under a name the app chose f
 - `--tools`: nothing to do. Without it, agents get the same tools, arguments and schemas as in 0.4.1; three description sentences are reworded (below).
 - The library: nothing to do. The `cli` feature now turns on a new `serve` feature, so every program build is as before; docs.rs shows the `serve` items.
 - Nothing to do. `lorefile = { version = "0.4", default-features = false }` still carries every pack; only the built-in examples, which the library never read, are left out of it.
+- A space whose `private/` folder is in git gets a new W161 warning. Follow its sentence once; nothing else changes.
+- The default MCP `tools/list` changes in one place: `summary`'s `max_words` loses `"minimum": 100`, and its description is longer (it says what the compact answer is). A client that checks arguments against the schema now lets 1 to 99 through, and they answer.
+- `summary` with `max_words` under 100 was an error and now answers. An app that relied on the error (the library's `Error::Refused`) should check the number itself.
+- An app or prompt that looks for "is private here" in a read's answer no longer finds it: a private name now reads as an unknown one.
+- Answers whose words change:
+  - an unknown name with nothing close drops the empty list after it: `lorefile describe Zzyzx` says ``nothing named `Zzyzx` `` (it said ``nothing named `Zzyzx`. Did you mean: ``), and MCP `describe` says "Nothing named 'Zzyzx'." (it ended "Closest: ");
+  - a check of an unknown action in a space with no actions says ``unknown action `x`. There are no actions here`` (it said "Known actions: " with nothing after it);
+  - `lorefile rules X` with nothing to list printed nothing and now prints ``no rules for `X` `` (with the hint in a space that keeps private definitions), for a private name, a name that isn't there and one with no rules alike. It still exits 0, and `--json` still prints `[]`;
+  - `lorefile migrate --json` (and `--dry-run --json`) gains a `nobody_words` object on every space: `{"asked": false, "approvers": []}` without the flag. The dry run's text gains the block above when a space has such approvers.
 
 ### Checks whose answer changes
 
@@ -103,6 +118,8 @@ The default `tools/list` and `initialize` keep 0.4.1's tools, arguments and sche
 - A named token reaches every space the server holds. The page lists and revokes named tokens; it doesn't make or change one.
 - 0.4.1's known issues stand.
 - The name an accept records is the app's word: Lorefile can't see who pressed the button, and `Decider::person` refuses only names that read as an agent's or a stand-in (#31).
+- A change that names a private definition is still refused by name ("Client is private here…"): `propose_patch`, `propose_change`, `propose_bundle`, `learn_run`, `learn_file`, and the library's `plan` and `propose`.
+- Without `include_private`, `search`, `list`'s `q` and a summary's `task` still match a word inside a shown definition's description. So searching for a private name that a shown description mentions finds that shown definition (its text reads `(private)` there), where a made-up name finds nothing. 0.4.1 did the same.
 
 
 ## 0.4.1 (2026-12-04)

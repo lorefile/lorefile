@@ -28,8 +28,17 @@ pub struct Ask<'a> {
 
 /// The budget of a task asked with no `max_words` (decision 4).
 pub const DEFAULT_WORDS: usize = 600;
-/// The smallest budget: room for the header, what was left out and the calls for more (decision 7).
-pub const MIN_WORDS: usize = 100;
+/// The smallest budget (#37): a smaller ask is answered as this many words, and the header says so.
+pub const SMALLEST_WORDS: usize = 40;
+/// From this budget up the answer has the full `Left out:` line and every call for more (0.3.6's
+/// decision 7); under it the answer is compact: one total and one call (#37).
+pub const FULL_WORDS: usize = 100;
+/// In a compact answer: words of the space's name, of the area asked, of the task said back, and
+/// of "Nothing here is named for:".
+const NAME_SHOWN_COMPACT: usize = 3;
+const AREA_SHOWN_COMPACT: usize = 4;
+const TASK_SHOWN_COMPACT: usize = 4;
+const UNNAMED_SHOWN_COMPACT: usize = 3;
 
 /// Words a task's matching leaves out: they say nothing about what the task touches.
 const STOP: [&str; 16] = ["the", "and", "for", "with", "from", "into", "this", "that", "please", "need", "want", "how", "what", "can", "you", "our"];
@@ -48,16 +57,13 @@ const RULES_CONT: &str = "         ";
 // ---------- the public calls ----------
 
 /// `None` when neither `task` nor `max_words` is given: the caller answers exactly as today.
-/// `Some(Err(sentence))` for a refusal: max_words under 100, an area that isn't there (the same
-/// words `summary_area` uses), an empty task. `Some(Ok(text))` otherwise. `ceiling` is a byte limit
-/// on top (the MCP's ~6,000-token CEILING): the answer never passes either limit, and stays a whole
-/// answer (header, items, footer).
+/// `Some(Err(sentence))` for a refusal: an area that isn't there (the same words `summary_area`
+/// uses), an empty task. `Some(Ok(text))` otherwise: under 100 words in the compact shape, and a
+/// budget under 40 answered as 40 (#37). `ceiling` is a byte limit on top (the MCP's ~6,000-token
+/// CEILING): the answer never passes either limit, and stays a whole answer (header, items, footer).
 pub fn summary(ont: &Ontology, ask: &Ask, ceiling: usize) -> Option<Result<String, String>> {
     if ask.task.is_none() && ask.max_words.is_none() {
         return None;
-    }
-    if let Some(n) = ask.max_words.filter(|n| *n < MIN_WORDS) {
-        return Some(Err(format!("max_words is {}, and a summary needs at least {} words to say what it left out: ask for {} or more.", n, MIN_WORDS, MIN_WORDS)));
     }
     let task = ask.task.map(clean);
     let task = match task.as_deref().map(str::trim) {
@@ -71,8 +77,12 @@ pub fn summary(ont: &Ontology, ask: &Ask, ceiling: usize) -> Option<Result<Strin
         },
         None => None,
     };
-    let max = ask.max_words.unwrap_or(DEFAULT_WORDS);
+    // under 40 is answered as 40 and says so; under 100 is compact (#37)
+    let floor = ask.max_words.is_some_and(|n| n < SMALLEST_WORDS);
+    let max = ask.max_words.unwrap_or(DEFAULT_WORDS).max(SMALLEST_WORDS);
     let mut sc = Scope::new(ont, area);
+    sc.compact = max < FULL_WORDS;
+    sc.floor = floor;
     // what is left out and only counted (M7): the private definitions the caller may not see, and
     // the retired ones (D6), never by name
     sc.counted = ask.left_out.to_vec();
@@ -257,6 +267,10 @@ struct Scope<'a> {
     memo: Memo<'a>,
     /// What `Left out:` counts and never names: "1 private entity", "1 retired word" (M7).
     counted: Vec<String>,
+    /// A budget under 100 words: the compact shape (#37).
+    compact: bool,
+    /// A budget under 40, answered as 40: the header says so.
+    floor: bool,
 }
 
 /// The retired definitions in scope, counted by kind: "1 retired word", "2 retired metrics". A
@@ -370,7 +384,7 @@ impl<'a> Scope<'a> {
         has.extend(words.iter().map(|i| Item::Word(*i)));
         has.extend(sources.iter().map(|s| Item::Source(s.connection.clone())));
         has.extend(areas.iter().map(|(a, _)| Item::Area(a.clone())));
-        Scope { ont, area, types, actions, guards, metrics, functions, words, sources, areas, has, memo: Memo::new(ont), counted: Vec::new() }
+        Scope { ont, area, types, actions, guards, metrics, functions, words, sources, areas, has, memo: Memo::new(ont), counted: Vec::new(), compact: false, floor: false }
     }
 
     /// How much of each kind is in scope: what `Left out` counts against.
@@ -446,6 +460,11 @@ struct Frame {
     totals: Tally,
     /// Counted and never named (M7): private and retired definitions.
     counted: Vec<String>,
+    /// The compact footer (#37): one total under `Left out:`, the actions counted apart, and one
+    /// call under `More:`.
+    compact: bool,
+    /// A compact task answer's top action: when no action fits, the footer says this one didn't.
+    top_action: Option<String>,
 }
 
 impl Frame {
@@ -453,12 +472,43 @@ impl Frame {
         let head_w = word_count(&format!("{}0{}", pre, post));
         let head_b = pre.len() + max.to_string().len() + post.len();
         let fields = sc.types.iter().any(|t| !t.properties.is_empty());
-        Frame { pre, post, head_w, head_b, more, fields, totals: sc.totals(), counted: sc.counted.clone() }
+        Frame { pre, post, head_w, head_b, more, fields, totals: sc.totals(), counted: sc.counted.clone(), compact: sc.compact, top_action: None }
     }
 
-    /// `Left out: …` and `More: …`, for what is shown so far.
+    /// `Left out: …` and `More: …`, for what is shown so far. Compact: `Left out: N more.`, the
+    /// nine kinds' total left out (no fields, no private or retired counts), with the actions
+    /// said apart (`Left out: 2 actions, 61 more.`) so a short list of actions never reads as all
+    /// of them; `Actions: refund_order does not fit here.` first when a task's top action is left
+    /// out; and the first call.
     fn footer(&self, shown: &Tally) -> String {
         let t = &self.totals;
+        if self.compact {
+            let n: usize = [
+                (t.entities, shown.entities),
+                (t.actions, shown.actions),
+                (t.blocking, shown.blocking),
+                (t.other, shown.other),
+                (t.words, shown.words),
+                (t.metrics, shown.metrics),
+                (t.functions, shown.functions),
+                (t.sources, shown.sources),
+                (t.areas, shown.areas),
+            ]
+            .iter()
+            .map(|(all, seen)| all.saturating_sub(*seen))
+            .sum();
+            let actions = t.actions.saturating_sub(shown.actions);
+            let left = match (actions, n - actions) {
+                (0, rest) => format!("{} more", rest),
+                (a, 0) => plural(a, "action"),
+                (a, rest) => format!("{}, {} more", plural(a, "action"), rest),
+            };
+            let top = match &self.top_action {
+                Some(a) if shown.actions == 0 => format!("Actions: {} does not fit here.\n", a),
+                _ => String::new(),
+            };
+            return format!("{}Left out: {}.\nMore: {}\n", top, left, self.more.first().map(String::as_str).unwrap_or(""));
+        }
         let mut parts: Vec<String> = Vec::new();
         for (all, seen, word) in [
             (t.entities, shown.entities, "entity"),
@@ -500,12 +550,31 @@ impl Frame {
     }
 }
 
-/// The header's start for the space (and the area, when one was asked).
+/// The header's start for the space (and the area, when one was asked); shorter when compact.
 fn title(sc: &Scope) -> String {
-    let name = cap(&sc.ont.manifest.name, 6, 80);
+    let name = if sc.compact { cap(&sc.ont.manifest.name, NAME_SHOWN_COMPACT, 40) } else { cap(&sc.ont.manifest.name, 6, 80) };
     match &sc.area {
+        Some(a) if sc.compact => format!("# {} · {}", name, cap(a, AREA_SHOWN_COMPACT, 40)),
         Some(a) => format!("# {} · {}", name, a),
         None => format!("# {}", name),
+    }
+}
+
+/// The task as a header says it back: 12 words, 4 when compact (#37).
+fn shown_task(sc: &Scope, task: &str) -> String {
+    if sc.compact {
+        cap(task, TASK_SHOWN_COMPACT, 40)
+    } else {
+        cap(task, TASK_SHOWN, 120)
+    }
+}
+
+/// ` of 600 words)`, or ` of 40 words, the least)` for a budget under 40 answered as 40 (#37).
+fn of_words(sc: &Scope, max: usize) -> String {
+    if sc.floor {
+        format!(" of {} words, the least)", max)
+    } else {
+        format!(" of {} words)", max)
     }
 }
 
@@ -597,11 +666,14 @@ struct Draft<'s, 'a> {
     tally: Tally,
     max: usize,
     ceiling: usize,
+    /// A compact task answer tried an action that didn't fit: no later action is shown in its
+    /// place (#37, decision 7).
+    actions_stopped: bool,
 }
 
 impl<'s, 'a> Draft<'s, 'a> {
     fn new(sc: &'s Scope<'a>, frame: Frame, secs: Vec<Sec>, max: usize, ceiling: usize) -> Draft<'s, 'a> {
-        Draft { sc, frame, secs, shown: HashSet::new(), areas_shown: HashSet::new(), runs: HashMap::new(), tally: Tally::default(), max, ceiling }
+        Draft { sc, frame, secs, shown: HashSet::new(), areas_shown: HashSet::new(), runs: HashMap::new(), tally: Tally::default(), max, ceiling, actions_stopped: false }
     }
 
     /// What the tally would be with these items shown too, and the areas they would add.
@@ -1014,12 +1086,17 @@ fn task_summary(sc: &Scope, task: &str, max: usize, ceiling: usize) -> String {
     }
     more.extend(area_call(sc, top_entity));
 
-    let shown_task = cap(task, TASK_SHOWN, 120);
-    let pre = format!("{} · for: \"{}\"   (", title(sc), shown_task);
+    let pre = format!("{} · for: \"{}\"   (", title(sc), shown_task(sc, task));
     // a task word nothing is named for is said, so a confident list doesn't hide it
-    let unnamed = if ranked.unnamed.is_empty() { String::new() } else { format!("Nothing here is named for: {}\n", cap(&ranked.unnamed.join(", "), TASK_SHOWN, 120)) };
-    let post = format!(" of {} words)\n{}\n", max, unnamed);
-    let frame = fit_frame(Frame::new(sc, pre, post, max, more), max);
+    let unnamed_list = ranked.unnamed.join(", ");
+    let unnamed_list = if sc.compact { cap(&unnamed_list, UNNAMED_SHOWN_COMPACT, 40) } else { cap(&unnamed_list, TASK_SHOWN, 120) };
+    let unnamed = if ranked.unnamed.is_empty() { String::new() } else { format!("Nothing here is named for: {}\n", unnamed_list) };
+    let post = format!("{}\n{}\n", of_words(sc, max), unnamed);
+    let mut frame = Frame::new(sc, pre, post, max, more);
+    if sc.compact {
+        frame.top_action = top_action.cloned();
+    }
+    let frame = fit_frame(frame, max);
     let secs = vec![
         Sec::new("Actions", false),
         Sec::new("Entities", false),
@@ -1082,11 +1159,20 @@ impl Draft<'_, '_> {
             if misses >= MISSES || self.shown.contains(&c.item) {
                 continue;
             }
+            // compact: once an action doesn't fit, a lower one never stands in for it (#37)
+            let action = matches!(c.item, Item::Action(_));
+            if action && self.actions_stopped {
+                continue;
+            }
             if self.full() {
                 break;
             }
             self.add_item(&c.item);
-            misses = if self.shown.contains(&c.item) { 0 } else { misses + 1 };
+            let shown = self.shown.contains(&c.item);
+            if action && !shown && self.sc.compact {
+                self.actions_stopped = true;
+            }
+            misses = if shown { 0 } else { misses + 1 };
         }
     }
 }
@@ -1127,7 +1213,7 @@ impl Draft<'_, '_> {
         let (ont, sc) = (self.sc.ont, self.sc);
         let Some(a) = ont.action(name) else { return };
         let item = Item::Action(a.name.clone());
-        let head = action_head(a);
+        let head = action_head(a, sc.compact);
         // the least it can be, its head and `checks: 0 blocking`, before its check is planned
         let (hw, hb) = self.secs[ACT].entry_size(&head);
         if !self.could_fit(ACT, hw + 3, hb + 23, &item) {
@@ -1256,6 +1342,15 @@ fn short_summary(sc: &Scope, lead: Option<(&str, &str)>, max: usize, ceiling: us
     }
 
     let (pre, post) = match lead {
+        // compact (#37): no counts line, and one sentence for a task that matches nothing
+        None if sc.compact => (format!("{} · short summary   (", title(sc)), format!("{}\n\n", of_words(sc, max))),
+        Some((t, _)) if sc.compact => {
+            let whole = match &sc.area {
+                Some(a) => format!("all of {}", cap(a, AREA_SHOWN_COMPACT, 40)),
+                None => "the whole space".to_string(),
+            };
+            (format!("{} · for: \"{}\"   (", title(sc), shown_task(sc, t)), format!("{}\nNothing matches; this is {}.\n\n", of_words(sc, max), whole))
+        }
         None => (format!("{} · short summary   (", title(sc)), format!(" of {} words)\n{}\n\n", max, sc.counts_line())),
         Some((t, how)) => {
             let shown_task = cap(t, TASK_SHOWN, 120);
@@ -1322,8 +1417,13 @@ fn short_summary(sc: &Scope, lead: Option<(&str, &str)>, max: usize, ceiling: us
 /// A header and footer longer than the budget (only a space with a very long name, or areas with
 /// very long names, could do it) give up their calls for more, all but the first.
 fn fit_frame(mut frame: Frame, max: usize) -> Frame {
-    while frame.more.len() > 1 && frame.head_w + word_count(&frame.footer(&Tally::default())) > max {
+    let over = |f: &Frame| f.head_w + word_count(&f.footer(&Tally::default())) > max;
+    while frame.more.len() > 1 && over(&frame) {
         frame.more.pop();
+    }
+    // compact, the line about a top action that didn't fit goes before the frame passes the budget
+    if frame.top_action.is_some() && over(&frame) {
+        frame.top_action = None;
     }
     frame
 }
@@ -1353,9 +1453,10 @@ fn approval(a: &ActionDef) -> String {
     }
 }
 
-/// `refund_order(order: Order, rma: Return)` and `  approval: Support Lead`.
-fn action_head(a: &ActionDef) -> Vec<String> {
-    let inputs: Vec<String> = a.inputs.iter().map(|(k, v)| format!("{}: {}", k, v)).collect();
+/// `refund_order(order: Order, rma: Return)` and `  approval: Support Lead`; compact (#37), the
+/// inputs' names alone: `refund_order(order, rma)`.
+fn action_head(a: &ActionDef, compact: bool) -> Vec<String> {
+    let inputs: Vec<String> = a.inputs.iter().map(|(k, v)| if compact { k.to_string() } else { format!("{}: {}", k, v) }).collect();
     vec![format!("{}({})", a.name, inputs.join(", ")), format!("  approval: {}", approval(a))]
 }
 
@@ -1706,20 +1807,206 @@ mod tests {
     }
 
     #[test]
-    fn fifty_words_an_empty_task_and_an_unknown_area_are_refused_in_words() {
+    fn fifty_words_answer_and_an_empty_task_and_an_unknown_area_are_refused_in_words() {
         let ont = folder("examples/ecommerce");
         let refused = |a: Ask| match summary(&ont, &a, CEIL) {
             Some(Err(e)) => e,
             other => panic!("expected a refusal: {:?}", other),
         };
-        let e = refused(Ask { max_words: Some(50), ..Default::default() });
-        assert!(e.contains("a summary needs at least 100 words to say what it left out"), "{}", e);
-        assert!(e.starts_with("max_words is 50"), "{}", e);
-        assert!(refused(Ask { task: Some("refund"), max_words: Some(99), ..Default::default() }).contains("at least 100 words"));
+        // 50 and 99 words answer now, compact (#37)
+        assert_fits(&answer(&ont, None, None, Some(50)), 50, CEIL, "50 words");
+        assert_fits(&answer(&ont, None, Some("refund"), Some(99)), 99, CEIL, "99 words");
         assert!(refused(Ask { task: Some("   "), ..Default::default() }).starts_with("task is empty"));
+        assert!(refused(Ask { task: Some("   "), max_words: Some(50), ..Default::default() }).starts_with("task is empty"));
         assert_eq!(refused(Ask { area: Some("Nowhere"), task: Some("refund"), ..Default::default() }), ont.find_area("Nowhere").unwrap_err());
-        // 100 is the least it takes
-        assert_fits(&answer(&ont, None, None, Some(MIN_WORDS)), MIN_WORDS, CEIL, "100 words");
+        assert_eq!(refused(Ask { area: Some("Nowhere"), max_words: Some(10), ..Default::default() }), ont.find_area("Nowhere").unwrap_err());
+        assert_fits(&answer(&ont, None, None, Some(FULL_WORDS)), FULL_WORDS, CEIL, "100 words");
+    }
+
+    // --- a budget under 100 words (#37) ---
+
+    #[test]
+    fn a_budget_of_100_or_more_reads_as_before() {
+        let ont = folder("examples/ecommerce");
+        // 0.4.1's answer, byte for byte
+        let was = "# lumen-ecommerce · for: \"refund an order\"   (99 of 100 words)\n\nActions\n  refund_order(order: Order, rma: Return, payment_method: PaymentMethod, customer: Customer)\n    approval: Support Lead and Risk, Risk, Support Lead or nobody, by customer.fraud_flag and rma.refund_amount_usd\n    checks: 7 blocking, not shown: constraints_for(\"refund_order\")\n    +2 warnings: constraints_for(\"refund_order\")\n  cancel_order(order: Order)\n    approval: nobody or Support Lead, by order.total_usd\n    checks: EC-001 (block) Only unshipped orders can be cancelled\n    +1 warning: constraints_for(\"cancel_order\")\nWords\n  \"chargeback refund\" -> refund_order\n\nLeft out: 12 entities, 3 actions, 21 blocking rules, 4 other rules, 9 words, 2 metrics, 2 functions, 6 sources, 4 areas, every field.\nMore: constraints_for(\"refund_order\"), describe(\"Order\"), summary(area=\"Customers & orders\")\n";
+        assert_eq!(answer(&ont, None, Some("refund an order"), Some(100)), was);
+        // one word less: the compact footer
+        let text = answer(&ont, None, Some("refund an order"), Some(99));
+        assert!(compact_left(text.lines().rev().nth(1).unwrap()).is_some(), "{}", text);
+    }
+
+    /// A compact `Left out:` line read back: (actions, the rest), from `Left out: 2 actions, 61
+    /// more.`, `Left out: 1 action.` or `Left out: 63 more.`.
+    fn compact_left(line: &str) -> Option<(usize, usize)> {
+        let rest = line.strip_prefix("Left out: ")?.strip_suffix('.')?;
+        let num = |s: &str| s.split_whitespace().next()?.parse::<usize>().ok();
+        let is_actions = |s: &str| s.ends_with(" action") || s.ends_with(" actions");
+        match rest.split_once(", ") {
+            Some((a, more)) if is_actions(a) && more.ends_with(" more") => Some((num(a)?, num(more)?)),
+            None if is_actions(rest) => Some((num(rest)?, 0)),
+            None if rest.ends_with(" more") => Some((0, num(rest)?)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_budget_under_40_is_answered_as_40_and_says_so() {
+        let ont = folder("examples/ecommerce");
+        for task in [None, Some("refund an order"), Some("juggle penguins")] {
+            for max in [0, 1, 20, 39] {
+                let what = format!("{:?} at {}", task, max);
+                let text = answer(&ont, None, task, Some(max));
+                assert!(text.lines().next().unwrap().ends_with(" of 40 words, the least)"), "{}:\n{}", what, text);
+                assert_fits(&text, SMALLEST_WORDS, CEIL, &what);
+                assert_protected(&ont, &text);
+            }
+            let text = answer(&ont, None, task, Some(40));
+            assert!(text.lines().next().unwrap().ends_with(" of 40 words)"), "{}", text);
+        }
+    }
+
+    #[test]
+    fn the_compact_frame_alone_never_passes_40() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut folders: Vec<String> = Vec::new();
+        for top in ["examples", "packs"] {
+            folders.extend(std::fs::read_dir(root.join(top)).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().join("ontology.yaml").exists()).map(|e| format!("{}/{}", top, e.file_name().to_string_lossy())));
+        }
+        let twelve = "please refund the order and email the customer about their late parcel";
+        assert_eq!(word_count(twelve), 12);
+        for f in &folders {
+            let ont = folder(f);
+            let longest = ont.area_groups().keys().max_by_key(|a| (word_count(a), a.len())).cloned();
+            for area in [None, longest.as_deref()] {
+                for task in [None, Some(twelve), Some("juggle penguins")] {
+                    let what = format!("{} · area {:?} · task {:?}", f, area, task);
+                    let text = answer(&ont, area, task, Some(SMALLEST_WORDS));
+                    assert_fits(&text, SMALLEST_WORDS, CEIL, &what);
+                    // the header (up to the first blank line) and the two footer lines
+                    let lines: Vec<&str> = text.lines().collect();
+                    let head: usize = lines.iter().take_while(|l| !l.is_empty()).map(|l| word_count(l)).sum();
+                    let foot: usize = lines.iter().rev().take(2).map(|l| word_count(l)).sum();
+                    assert!(head + foot <= SMALLEST_WORDS, "{}: the frame is {} words:\n{}", what, head + foot, text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_compact_footer_is_one_total_and_one_call() {
+        let ont = folder("examples/ecommerce");
+        let text = answer(&ont, None, Some("refund an order"), Some(60));
+        let tail: Vec<&str> = text.trim_end().lines().rev().take(2).collect();
+        assert!(compact_left(tail[1]).is_some(), "{}", text);
+        assert_eq!(tail[0], "More: constraints_for(\"refund_order\")", "{}", text);
+        // the total is what the full line's nine counts add up to, for the same shown items, with
+        // the actions said apart (the review of 0.4.2, ont S3)
+        let mut sc = Scope::new(&ont, None);
+        let full = Frame::new(&sc, String::new(), String::new(), 60, vec!["a()".into(), "b()".into()]);
+        sc.compact = true;
+        let compact = Frame::new(&sc, String::new(), String::new(), 60, vec!["a()".into(), "b()".into()]);
+        for shown in [Tally::default(), Tally { entities: 2, actions: 1, blocking: 3, words: 1, ..Default::default() }, Tally { actions: 5, ..Default::default() }] {
+            let words = full.footer(&shown);
+            let parts: Vec<&str> = words.lines().next().unwrap().trim_start_matches("Left out: ").trim_end_matches('.').split(", ").collect();
+            let num = |p: &str| p.split_whitespace().next().and_then(|n| n.parse::<usize>().ok());
+            let sum: usize = parts.iter().filter_map(|p| num(p)).sum();
+            let actions: usize = parts.iter().filter(|p| p.ends_with(" action") || p.ends_with(" actions")).filter_map(|p| num(p)).sum();
+            let left = match (actions, sum - actions) {
+                (0, rest) => format!("{} more", rest),
+                (1, 0) => "1 action".to_string(),
+                (a, 0) => format!("{} actions", a),
+                (1, rest) => format!("1 action, {} more", rest),
+                (a, rest) => format!("{} actions, {} more", a, rest),
+            };
+            assert_eq!(compact.footer(&shown), format!("Left out: {}.\nMore: a()\n", left), "{}", words);
+        }
+    }
+
+    #[test]
+    fn a_compact_answer_says_how_many_actions_it_left_out() {
+        let ont = folder("examples/ecommerce");
+        let all = ont.actions.len();
+        for (task, max) in [(None, 40), (None, 60), (Some("refund an order"), 60), (Some("refund an order"), 99)] {
+            let text = answer(&ont, None, task, Some(max));
+            assert_fits(&text, max, CEIL, &format!("{:?} at {}", task, max));
+            // an action line starts two spaces in with the action's name
+            let shown = ont.actions.keys().filter(|a| text.lines().any(|l| l.strip_prefix("  ").is_some_and(|l| l.starts_with(&format!("{}(", a)) || l.starts_with(&format!("{} (", a))))).count();
+            let foot = text.lines().rev().nth(1).unwrap();
+            let (left, _) = compact_left(foot).unwrap_or_else(|| panic!("{}", text));
+            assert_eq!(left, all - shown, "{:?} at {}: {} of {} actions shown:\n{}", task, max, shown, all, text);
+        }
+        // the review's case: 40 words, no task, three of the five actions shown
+        let text = answer(&ont, None, None, Some(40));
+        assert!(text.contains("\nLeft out: 2 actions, ") || !text.contains("Actions (approval)"), "{}", text);
+    }
+
+    #[test]
+    fn compact_leaves_out_private_and_retired_counts() {
+        let ont = folder("examples/ecommerce");
+        let counted = vec!["1 private entity".to_string(), "2 retired words".to_string()];
+        let ask = |max: usize| summary(&ont, &Ask { task: Some("refund an order"), max_words: Some(max), left_out: &counted, ..Default::default() }, CEIL).unwrap().unwrap();
+        let text = ask(60);
+        assert!(!text.contains("private") && !text.contains("retired"), "{}", text);
+        let text = ask(100);
+        assert!(text.contains("1 private entity") && text.contains("2 retired words"), "{}", text);
+    }
+
+    #[test]
+    fn a_compact_action_names_its_inputs_without_types() {
+        let ont = folder("examples/ecommerce");
+        let text = answer(&ont, None, Some("refund an order"), Some(60));
+        assert!(text.contains("\n  refund_order(order, rma, payment_method, customer)\n"), "{}", text);
+        assert_protected(&ont, &text);
+        let text = answer(&ont, None, Some("refund an order"), Some(100));
+        assert!(text.contains("\n  refund_order(order: Order, rma: Return, payment_method: PaymentMethod, customer: Customer)\n"), "{}", text);
+    }
+
+    #[test]
+    fn a_lower_action_never_stands_in_for_the_top_one() {
+        // the top action's approver is a long name: it can't fit in 40 words; a small one could
+        let (d, ont) = space(
+            "stand-in",
+            &[
+                ("ontology.yaml", "name: shop\nformat: 5\n"),
+                ("types/order.yaml", "entity: Order\ndescription: An order.\nproperties: { order_id: { type: string, key: true, description: id }, total: { type: number, description: t } }\n"),
+                ("actions/refund_order.yaml", "action: refund_order\ndescription: Refund an order.\ninputs: { order: Order }\napprovals: [{ by: the store manager on duty together with the regional finance director and the owner of the whole shop }]\n"),
+                ("actions/refund_note.yaml", "action: refund_note\ndescription: Note a refund.\ninputs: { order: Order }\n"),
+                ("constraints/refunds.yaml", "constraints:\n  - { id: RF-1, name: Only orders that were paid can be refunded at all, applies_to: refund_order, rule: 'order.total > 0', severity: block }\n"),
+            ],
+        );
+        let text = answer(&ont, None, Some("refund an order"), Some(40));
+        assert_fits(&text, 40, CEIL, "40 words");
+        assert!(!text.contains("refund_order(") && !text.contains("refund_note("), "no action stands in for the top one:\n{}", text);
+        // and the answer says the top one didn't fit, so no action list reads as none at all
+        assert!(text.ends_with("\nActions: refund_order does not fit here.\nLeft out: 2 actions, 1 more.\nMore: constraints_for(\"refund_order\")\n"), "{}", text);
+        // from 100 words up, as before: the top action is there
+        let text = answer(&ont, None, Some("refund an order"), Some(100));
+        assert!(text.contains("\n  refund_order(order: Order)\n"), "{}", text);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_action_under_100_still_has_its_blocking_rules_or_their_count() {
+        let (d, ont) = depot();
+        let text = answer(&ont, None, Some("ship a parcel"), Some(60));
+        assert_fits(&text, 60, CEIL, "depot at 60");
+        assert_protected(&ont, &text);
+        if text.contains("ship_parcel(") {
+            assert!(text.contains("\n  ship_parcel(parcel)\n    approval: Depot lead\n    checks: 8 blocking, not shown: constraints_for(\"ship_parcel\")\n"), "{}", text);
+        }
+        assert!(!text.contains("S-1"), "{}", text);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_compact_no_match_says_so() {
+        let ont = folder("examples/ecommerce");
+        let text = answer(&ont, None, Some("juggle penguins"), Some(60));
+        assert_eq!(text.lines().nth(1), Some("Nothing matches; this is the whole space."), "{}", text);
+        let text = answer(&ont, Some("Fulfilment"), Some("juggle penguins"), Some(60));
+        assert_eq!(text.lines().nth(1), Some("Nothing matches; this is all of Fulfilment."), "{}", text);
+        assert_fits(&text, 60, CEIL, "no match in an area");
     }
 
     #[test]
@@ -1797,7 +2084,7 @@ mod tests {
             // across most spaces, and one that matches nothing
             let own = ont.actions.keys().next().map(|a| a.replace('_', " ")).unwrap_or_else(|| "customer".into());
             let first_area = ont.area_groups().keys().next().cloned();
-            for max in [100, 300, 600, 2000] {
+            for max in [40, 41, 60, 99, 100, 300, 600, 2000] {
                 for task in [None, Some(own.as_str()), Some("refund an order"), Some("juggle penguins")] {
                     for area in [None, first_area.as_deref()] {
                         let what = format!("{} · area {:?} · task {:?} · {} words", f, area, task, max);
@@ -1958,7 +2245,7 @@ mod tests {
         }
         ont.set_trust(Some(book));
         let smallest = |task: Option<&str>, shows: &dyn Fn(&str) -> bool| -> String {
-            (MIN_WORDS..=400).map(|max| answer(&ont, None, task, Some(max))).find(|t| shows(t)).unwrap_or_else(|| panic!("never shown:\n{}", answer(&ont, None, task, Some(400))))
+            (FULL_WORDS..=400).map(|max| answer(&ont, None, task, Some(max))).find(|t| shows(t)).unwrap_or_else(|| panic!("never shown:\n{}", answer(&ont, None, task, Some(400))))
         };
         let line_of = |text: &str, needle: &str| -> String { text.lines().find(|l| l.contains(needle)).unwrap_or_default().to_string() };
         let task = Some("ship a parcel");
