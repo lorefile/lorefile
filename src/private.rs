@@ -482,8 +482,9 @@ impl PrivateSet {
     }
 }
 
-/// What `describe` and `instances` answer for a private definition to a caller who may not see it
-/// (B5), and what `propose_patch`, `learn_run` and `learn_file` refuse with (M9).
+/// What a change that names a private definition is refused with, to a caller who may not see it
+/// (M9): `propose_patch`, `propose_change`, `propose_bundle`, `learn_run`, `learn_file`, and the
+/// library's `plan` and `propose`. A read answers such a name as one that isn't there (#36).
 pub fn not_shown(name: &str) -> String {
     format!("{}{}", name, NOT_SHOWN_TAIL)
 }
@@ -491,6 +492,23 @@ pub fn not_shown(name: &str) -> String {
 /// The end of `not_shown`'s sentence: an answer that is this refusal names what the caller asked
 /// for, and is left as it is.
 pub const NOT_SHOWN_TAIL: &str = " is private here. Ask with include_private: true on a local connection.";
+
+/// Said at the end of an unknown-name answer in a space that keeps private definitions, to a
+/// caller who didn't ask to see them (#36): the same for a private name and a made-up one, so it
+/// confirms nothing; `summary` already says the space keeps some.
+pub const MAYBE_PRIVATE: &str = "If it may be private, ask with include_private: true on a local connection.";
+/// `MAYBE_PRIVATE` as the command line says it.
+pub const MAYBE_PRIVATE_CLI: &str = "If it may be private, ask with --include-private.";
+
+/// `text` then `hint`, as one answer: the end of `text` trimmed, a `.` added when it doesn't end
+/// with one, a space, and the hint. An empty hint gives `text` unchanged.
+pub fn with_hint(text: &str, hint: &str) -> String {
+    if hint.is_empty() {
+        return text.to_string();
+    }
+    let t = text.trim_end();
+    format!("{}{} {}", t, if t.ends_with('.') { "" } else { "." }, hint)
+}
 
 /// `Clients/Billing`, ` Clients /  Billing ` → `Clients / Billing`.
 fn area_path(name: &str) -> String {
@@ -987,6 +1005,9 @@ pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
         }
         // the columns that hold a shown entity's private fields: the SQL door leaves them out
         o.hidden_columns = ont.types.keys().filter(|n| !hid(Kind::Entity, n)).map(|n| (n.clone(), hidden_columns(ont, set, n))).filter(|(_, c)| !c.is_empty()).collect();
+        // a private name a shown definition's text mentions reads `(private)` to this caller, and
+        // search, list's words and a summary's task match the text so (`Ontology::seen`)
+        o.masked = Some(Scrub::new(ont, set)).filter(|s| !s.is_empty());
         // the files under private/ are not named
         o.files.retain(|f| !under_private(f));
         o.logic_files.retain(|f| !under_private(f));
@@ -1155,6 +1176,17 @@ impl Scrub {
         self.apply(s, false)
     }
 
+    /// `text`, borrowed when no private name is in it: a shown definition's text as a caller who
+    /// may not see private definitions reads it, which search, `list`'s words and a summary's task
+    /// match (`Ontology::seen`).
+    pub fn seen<'s>(&self, s: &'s str) -> std::borrow::Cow<'s, str> {
+        if self.exact.iter().chain(self.any_case.iter()).any(|re| re.is_match(s)) {
+            std::borrow::Cow::Owned(self.apply(s, false))
+        } else {
+            std::borrow::Cow::Borrowed(s)
+        }
+    }
+
     /// `text`, and a private field's or link's own name: for the text Lorefile writes itself about
     /// a check (notes, its summary, diagnostics, a CEL error's "No such key: rate") and for names
     /// standing as names (keys, a rule's words).
@@ -1289,7 +1321,7 @@ pub fn held_back(passed: bool, error: bool) -> &'static str {
 /// message and says `private: true`; an input that takes a private entity reads `(private)` and
 /// shows no row; a private field's value is not shown. Then every private name left reads
 /// `(private)` (`Scrub`). The verdict never changes.
-pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateSet, scrub: &Scrub) {
+pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateSet, scrub: &Scrub, slots: &[String]) {
     use serde_json::json;
     if set.is_empty() {
         return;
@@ -1372,10 +1404,68 @@ pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateS
             }
         }
     }
-    // the caller's own name is said back as it was sent (S5), in `caller` and in the sentences
-    let keep: Vec<String> = j["caller"]["name"].as_str().map(|c| vec![c.to_string()]).unwrap_or_default();
+    // the caller's own name is said back as it was sent (S5), in `caller` and where a sentence
+    // names it, and so is each word it sent where the answer repeats it (`slots`: the action, an
+    // input's value, a `kinds` entity), as an unknown one would be (#36). Anywhere else a private
+    // name reads `(private)`, the caller's guess or not (sec B2).
+    let mut keep: Vec<String> = j["caller"]["name"].as_str().map(caller_slots).unwrap_or_default();
+    keep.extend(slots.iter().cloned());
     let whole = std::mem::take(j);
     *j = scrub.json_generated(whole, &keep);
+}
+
+/// A caller's word as the answers that say it back quote it: `'word'`, `"word"` and `` `word` ``,
+/// as sent and trimmed (#36). The last guard keeps a word only in its slots, so a guess sent in a
+/// spare argument, or one an answer repeats, never brings a hidden name back anywhere else in that
+/// answer (sec B2).
+pub fn quoted(word: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in [word, word.trim()] {
+        if w.trim().is_empty() {
+            continue;
+        }
+        for q in ['\'', '"', '`'] {
+            let s = format!("{}{}{}", q, w, q);
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// Where a check says the caller's words back (#36): the action's name, quoted; each input's
+/// value as `` `engagement` = E-1 ``, `engagement=E-1` and quoted; each `kinds` entity as
+/// `` `kinds.payer` names X ``; and the caller's name (`caller_slots`).
+pub fn check_slots(action: &str, inputs: &[(String, String)], kinds: &[(String, String)], caller: Option<&str>) -> Vec<String> {
+    let mut out = quoted(action);
+    for (k, v) in inputs {
+        for v in [v.as_str(), v.trim()] {
+            if v.trim().is_empty() {
+                continue;
+            }
+            out.push(format!("`{}` = {}", k, v));
+            out.push(format!("{}={}", k, v));
+            out.extend(quoted(v));
+        }
+    }
+    for (k, v) in kinds {
+        out.push(format!("`kinds.{}` names {}", k, v.trim()));
+    }
+    out.extend(caller.map(caller_slots).unwrap_or_default());
+    out
+}
+
+/// Where a check names the caller (S5): `caller "X"`, `` `X` ``, `X may call`, `X may not call`
+/// and `X is not in may_be_called_by`.
+pub fn caller_slots(name: &str) -> Vec<String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Vec::new();
+    }
+    let mut out = quoted(n);
+    out.extend([" may call", " may not call", " is not in may_be_called_by"].iter().map(|tail| format!("{}{}", n, tail)));
+    out
 }
 
 /// What a diagnostic about a private definition says in place of its words, to a caller who may
@@ -2033,15 +2123,21 @@ pub fn of_listed(kind: crate::ontology::Listed) -> Option<Kind> {
 /// space's files a push carries, the files that stay on this computer (`private/`), and the
 /// `private: true` definitions in files that will be pushed, each with its file (hidden from
 /// agents and exports, readable by anyone who can read the repository). A part whose definition
-/// is listed is not listed again.
-pub fn share_json(ont: &Ontology, set: &PrivateSet) -> serde_json::Value {
+/// is listed is not listed again. `carried` is what git tracks or doesn't ignore under `private/`
+/// (#34): those files are not said to stay, and are listed on their own.
+pub fn share_json(ont: &Ontology, set: &PrivateSet, carried: &crate::edit::Carried) -> serde_json::Value {
     use serde_json::json;
     let pushed_files = ont.files.iter().filter(|f| pushed(f)).count();
-    let stay: Vec<&String> = ont.files.iter().filter(|f| under_private(f)).collect();
+    // a file under private/ that git tracks or doesn't ignore travels with a push (#34)
+    let in_git = |f: &String| {
+        let f = norm(f);
+        carried.tracked.contains(&f) || carried.untracked.contains(&f)
+    };
+    let stay: Vec<&String> = ont.files.iter().filter(|f| under_private(f) && !in_git(f)).collect();
     let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && pushed(&e.file)).collect();
     let listed: HashSet<&Item> = keyed.iter().map(|(i, _)| *i).collect();
     let travel: Vec<serde_json::Value> = keyed.iter().filter(|(_, e)| !e.on.as_ref().is_some_and(|o| listed.contains(o))).map(|(i, e)| json!({ "words": i.words(), "kind": i.kind.word(), "name": i.name, "file": e.file })).collect();
-    json!({ "pushed_files": pushed_files, "stay": stay, "travel": travel })
+    json!({ "pushed_files": pushed_files, "stay": stay, "travel": travel, "carried": { "tracked": carried.tracked, "untracked": carried.untracked } })
 }
 
 /// The keys an entity's rows carry that hold a private field's values: the field's name and the
@@ -2149,7 +2245,7 @@ pub fn left_out(set: Option<&PrivateSet>) -> Vec<String> {
 /// its id and result and holds back its name, rule and words, in the summary and the notes too
 /// (B1); an input that takes a private entity reads `(private)` and shows no row, and a row shows
 /// no private column; then every private name left in the words reads `(private)`.
-pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set: &PrivateSet, scrub: &Scrub) {
+pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set: &PrivateSet, scrub: &Scrub, slots: &[String]) {
     let mut held: Vec<(String, Option<String>)> = Vec::new();
     for (id, error) in rep.results.iter().map(|r| (&r.id, r.error.clone())).chain(rep.skipped.iter().map(|k| (&k.id, None))) {
         if set.is_private(Kind::Guardrail, id) && !held.iter().any(|(h, _)| h == id) {
@@ -2190,8 +2286,10 @@ pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set
         i.record.retain(|f, _| !set.is_private(Kind::Field, &format!("{}.{}", entity, f)) && !hidden.iter().any(|h| h.eq_ignore_ascii_case(f)));
     }
     // then every private name left in the words reads `(private)`, as the JSON answer's do
-    // (the caller's own name is said back as it was sent, S5)
-    let keep: Vec<String> = rep.caller.as_ref().map(|c| vec![c.name.clone()]).unwrap_or_default();
+    // (the caller's own name is said back as it was sent, S5, and each word it sent where the
+    // answer repeats it, #36)
+    let mut keep: Vec<String> = rep.caller.as_ref().map(|c| caller_slots(&c.name)).unwrap_or_default();
+    keep.extend(slots.iter().cloned());
     rep.summary = scrub.generated_keeping(&rep.summary, &keep);
     rep.notes = rep.notes.iter().map(|n| scrub.generated_keeping(n, &keep)).collect();
     rep.unverified = rep.unverified.iter().map(|n| scrub.generated(n)).collect();
@@ -2304,7 +2402,7 @@ pub fn needs_from_private(ont: &Ontology, overrides: &Overrides, first: &[Diag])
         ov.insert(f.clone(), None);
     }
     let shared = Ontology::from_raw(loader::load_with(&ont.root, &ov)?);
-    let report = crate::validate::validate(&shared);
+    let report = crate::validate::validate_shared(&shared);
     let before: HashSet<(&str, &str, &str)> = first.iter().filter(|d| d.level == Level::Error).map(|d| (d.code, d.file.as_str(), d.message.as_str())).collect();
     let before_on: HashSet<(&str, &str, Option<&str>)> = first.iter().filter(|d| d.level == Level::Error).map(|d| (d.code, d.file.as_str(), d.subject.as_ref().map(|s| s.name.as_str()))).collect();
     let kept = kept_in_private(ont);
@@ -2354,6 +2452,50 @@ pub fn pushed_private(set: &PrivateSet, has_remote: bool) -> Vec<Diag> {
             pair: None,
         })
         .collect()
+}
+
+/// W161 for the files under `private/` that git carries (#34), said once for the space: a tracked
+/// file a push carries (an ignore line alone doesn't stop it), or one git would add because nothing
+/// ignores it. The first three files are named and the rest counted. Its `file` and its first words
+/// are a path under `private/`, so a caller who may not see private definitions reads it held back.
+pub fn carried_private(c: &crate::edit::Carried) -> Vec<Diag> {
+    let files = |n: usize| if n == 1 { "1 file".to_string() } else { format!("{} files", n) };
+    let them = |n: usize| if n == 1 { "it" } else { "them" };
+    let names = |list: &[String]| {
+        let mut s = list.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        if list.len() > 3 {
+            s.push_str(&format!(", and {} more", list.len() - 3));
+        }
+        s
+    };
+    let (message, file) = if !c.tracked.is_empty() {
+        let n = c.tracked.len();
+        let also = if c.untracked.is_empty() { String::new() } else { format!(", and the next commit would add {} more", c.untracked.len()) };
+        (
+            format!(
+                "private/ is meant to stay on this computer, but git tracks {} in it ({}){}, so a push carries {}. In this space's folder: add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit. What was pushed before stays in the remote's history.",
+                files(n),
+                names(&c.tracked),
+                also,
+                them(n)
+            ),
+            c.tracked[0].clone(),
+        )
+    } else if !c.untracked.is_empty() {
+        let n = c.untracked.len();
+        (
+            format!(
+                "private/ is meant to stay on this computer, but git does not ignore {} in it ({}), so the next commit and push carry {}. Add the line /private/ to the .gitignore in this space's folder.",
+                files(n),
+                names(&c.untracked),
+                them(n)
+            ),
+            c.untracked[0].clone(),
+        )
+    } else {
+        return Vec::new();
+    };
+    vec![Diag { level: Level::Warning, code: "W161", message, file, subject: None, pair: None }]
 }
 
 /// W162: actions that are shown and lean on a private definition, which a reader who may not see
@@ -2602,6 +2744,30 @@ mod tests {
     }
 
     #[test]
+    fn the_public_view_matches_a_description_as_its_caller_reads_it() {
+        // a private name a shown description mentions reads `(private)` on the public view, and
+        // search, list's words and a task match it so: Client finds nothing there, nor does Dragon
+        let d = space(&[
+            ("ontology.yaml", MANIFEST),
+            ("types/engagement.yaml", "entity: Engagement\ndescription: One piece of paid work. Ask the Client first.\nproperties:\n  engagement_id: { type: string, key: true, description: id }\n"),
+            ("private/types/client.yaml", "entity: Client\ndescription: Someone who pays for work.\nproperties:\n  client_id: { type: string, key: true, description: id }\n"),
+        ]);
+        let ont = compile(&d);
+        let public = public_view(&ont, &PrivateSet::of(&ont));
+        assert_eq!(public.seen("Ask the Client first."), "Ask the (private) first.");
+        assert!(matches!(public.seen("Ask the Dragon first."), std::borrow::Cow::Borrowed(_)), "nothing private in it: no copy");
+        assert_eq!(ont.seen("Ask the Client first."), "Ask the Client first.", "the whole space reads it as written");
+        let names = |o: &Ontology, q: &str| o.search(q, 10).into_iter().map(|h| h.name).collect::<Vec<_>>();
+        assert!(names(&public, "Client").is_empty() && names(&public, "Dragon").is_empty());
+        assert_eq!(names(&public, "first"), ["Engagement"]);
+        assert!(names(&ont, "Client").contains(&"Engagement".to_string()));
+        let words = crate::ontology::Filter { q: Some("Client".into()), ..Default::default() };
+        assert!(public.select(crate::ontology::Listed::Entity, &words).unwrap().is_empty());
+        assert!(ont.select(crate::ontology::Listed::Entity, &words).unwrap().contains(&"Engagement".to_string()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn e041_names_a_shared_file_that_needs_private() {
         let d = space(&[
             ("ontology.yaml", MANIFEST),
@@ -2664,6 +2830,34 @@ mod tests {
         assert_eq!(lines.len(), 3, "not Note (it stays here), not Client.name (Client is said): {:?}", lines);
         assert!(w161.iter().all(|x| x.code == "W161" && x.level == Level::Warning));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn w161_for_files_git_carries_says_one_line_for_the_space() {
+        use crate::edit::Carried;
+        let one = |c: Carried| {
+            let d = carried_private(&c);
+            assert_eq!(d.len(), 1, "{:?}", d);
+            assert!(d[0].code == "W161" && d[0].level == Level::Warning && d[0].subject.is_none() && d[0].pair.is_none());
+            (d[0].message.clone(), d[0].file.clone())
+        };
+        assert!(carried_private(&Carried::default()).is_empty(), "nothing carried, nothing said");
+        // one tracked file: "1 file", "it"
+        let (m, f) = one(Carried { tracked: vec!["private/glossary.yaml".into()], untracked: vec![] });
+        assert_eq!(m, "private/ is meant to stay on this computer, but git tracks 1 file in it (private/glossary.yaml), so a push carries it. In this space's folder: add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit. What was pushed before stays in the remote's history.");
+        assert_eq!(f, "private/glossary.yaml");
+        // several tracked, and some the next commit would add
+        let (m, _) = one(Carried { tracked: vec!["private/a.yaml".into(), "private/b.yaml".into()], untracked: vec!["private/c.yaml".into()] });
+        assert!(m.starts_with("private/ is meant to stay on this computer, but git tracks 2 files in it (private/a.yaml, private/b.yaml), and the next commit would add 1 more, so a push carries them."), "{}", m);
+        // only untracked: the other sentence; three named and the rest counted
+        let five: Vec<String> = (1..=5).map(|i| format!("private/n{}.yaml", i)).collect();
+        let (m, f) = one(Carried { tracked: vec![], untracked: five });
+        assert_eq!(m, "private/ is meant to stay on this computer, but git does not ignore 5 files in it (private/n1.yaml, private/n2.yaml, private/n3.yaml, and 2 more), so the next commit and push carry them. Add the line /private/ to the .gitignore in this space's folder.");
+        assert_eq!(f, "private/n1.yaml");
+        let (m, _) = one(Carried { tracked: vec![], untracked: vec!["private/x.yaml".into()] });
+        assert!(m.contains("does not ignore 1 file in it (private/x.yaml), so the next commit and push carry it."), "{}", m);
+        // what the hold-back rules key on: the message and the file are under private/
+        assert!(under_private(&m) && under_private(&f));
     }
 
     #[test]

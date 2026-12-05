@@ -314,7 +314,7 @@ fn tool_list() -> Json {
             "inputSchema": { "type": "object", "properties": {
                 "area": { "type": "string", "description": "One area (or a top area and its sub-areas) in full, instead of the whole space" },
                 "task": { "type": "string", "description": "What you are about to do, in a few words ('refund an order'): only what bears on it, matched word by word against names, also-called words, tags and descriptions, one hop out (an action's checks and approver, an entity's actions and rules), in at most 600 words unless `max_words` says. An action is never shown without its blocking guardrails, or their count and the call that lists them. A task that matches nothing says so and gives the short summary" },
-                "max_words": { "type": "integer", "minimum": 100, "description": "At most this many words (100 or more), header and footer included; what does not fit is counted under `Left out:` with the calls for more. Alone, a short summary of the whole space cut by importance: the counts, each action with its approver and how many blocking guardrails it has, the blocking guardrails, and the areas" }
+                "max_words": { "type": "integer", "description": "At most this many words, header and footer included; what does not fit is counted under `Left out:` with the calls for more. Under 100 the answer is compact: `Left out:` is one total, with the actions counted apart, and `More:` is one call. Under 40 is answered as 40, and the header says so. Alone, a short summary of the whole space cut by importance: the counts, each action with its approver and how many blocking guardrails it has, the blocking guardrails, and the areas" }
             } }
         },
         {
@@ -426,6 +426,9 @@ pub struct Server<'a> {
     tagging: Cell<bool>,
     /// An answer kept whole, never cut to `CEILING` (the Rust library's answers; `with_whole`).
     whole: bool,
+    /// Said after an unknown-name answer: `MAYBE_PRIVATE` on the public view a caller who may not
+    /// see private definitions is answered from, else nothing (#36).
+    hint: &'static str,
 }
 
 /// What a space keeps private, for answering a caller who may not see it (format 5 spec, B5):
@@ -470,7 +473,7 @@ pub const PRIVATE_TOOLS: [&str; 15] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: false, hint: "" }
     }
 
     /// Answer a caller who does not ask with `include_private` from the space as such a caller
@@ -497,7 +500,7 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), whole: self.whole, hint: "" }
     }
 
     /// Keep every answer whole: the Rust library's answers are never cut to MCP's size ceiling
@@ -868,6 +871,35 @@ impl<'a> Server<'a> {
         nearest(wanted, names.map(|s| s.as_str()), n)
     }
 
+    /// What a check says for an action this view hasn't: the nearest names in a space of many
+    /// actions, else every action's name, then the hint (#36). On the public view, a private action
+    /// is neither listed nor counted.
+    fn unknown_action(&self, action: &str) -> String {
+        let ont = self.ont;
+        let said = if ont.actions.len() > 8 {
+            let near = nearest(action, ont.actions.keys().map(|k| k.as_str()), 8);
+            format!("unknown action `{}`. Nearest of the {} actions: {}. list(kind=\"action\", q=\"…\") finds others.", action, ont.actions.len(), near.join(", "))
+        } else {
+            rules::unknown_action(ont, action)
+        };
+        crate::private::with_hint(&said, self.hint)
+    }
+
+    /// An unknown-name answer with the hint after it, as an error (#36).
+    fn unknown(&self, said: String) -> Json {
+        Self::text(crate::private::with_hint(&said, self.hint), true)
+    }
+
+    /// The data layer's "unknown type X" with the hint after it; any other error as it is.
+    fn data_error(&self, e: anyhow::Error) -> Json {
+        let said = e.to_string();
+        if said.starts_with("unknown type ") {
+            self.unknown(said)
+        } else {
+            Self::text(said, true)
+        }
+    }
+
     /// ". Nearest: A, B, C" for a name that is no entity, or nothing when the space has none.
     fn nearest_entities(&self, wanted: &str) -> String {
         let near = nearest(wanted, self.ont.types.keys().map(|s| s.as_str()), 8);
@@ -1130,7 +1162,7 @@ impl<'a> Server<'a> {
         };
         let link = Self::arg_str(args, &["link"]).filter(|l| !l.trim().is_empty());
         let Some(rings) = ont.rings(name, depth) else {
-            return Err(format!("Unknown type '{}'{}", name, self.nearest_entities(name)));
+            return Err(crate::private::with_hint(&format!("Unknown type '{}'{}", name, self.nearest_entities(name)), self.hint));
         };
         let root = rings[0][0].clone();
         let chain = ont.self_and_ancestors(&root);
@@ -1369,23 +1401,34 @@ impl<'a> Server<'a> {
     /// A tool's result with every private name in its text read as `(private)`, but what is data
     /// or the caller's own words (S5, N1): the rows `instances` answers (read from the space as
     /// the caller reads it, with no private column), a row's values anywhere (`DATA_KEYS`), and
-    /// the task a task summary says back, as the CLI says it.
+    /// what the caller sent where the answer repeats it (#36, `said_slots`): rewriting a word the
+    /// caller chose would tell them it is a private name, and keeping it anywhere else would too.
     fn scrubbed(name: &str, args: &Json, mut out: Json, scrub: &crate::private::Scrub) -> Json {
         if scrub.is_empty() || (name == "instances" && out["isError"].as_bool() != Some(true)) {
             return out;
         }
-        let keep = match (name, args.get("task").and_then(|t| t.as_str())) {
-            ("summary", Some(task)) => Self::task_words(task, out["content"][0]["text"].as_str().unwrap_or("")),
+        let keep = match name {
             // a file the caller describes is matched against what is shown only: its name and its
             // columns are the caller's own words, said back as sent
-            ("match_file" | "learn_file", _) => {
+            "match_file" | "learn_file" => {
                 let mut k: Vec<String> = args.get("columns").and_then(|c| c.as_array()).into_iter().flatten().filter_map(|c| c["name"].as_str().or(c.as_str()).map(str::to_string)).collect();
                 k.extend(["file_name", "entity"].iter().filter_map(|f| args.get(*f).and_then(|v| v.as_str()).map(str::to_string)));
+                // the name a new entity's draft takes from the file's name is the caller's word too
+                // (`patron.csv` drafts `Patron`)
+                if let Some(d) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).and_then(|j| j["draft"]["entity"].as_str().map(str::to_string)) {
+                    k.push(d);
+                }
                 k
             }
-            // the caller's own name, said back in a check's sentence ("whale is not in may_be_called_by")
-            ("validate" | "check", _) => args.get("caller").and_then(|c| c.as_str()).map(|c| vec![c.trim().to_string()]).unwrap_or_default(),
-            _ => Vec::new(),
+            // a change names what it writes: a private name in it is refused by name (M9)
+            "propose_patch" | "propose_change" | "propose_bundle" | "learn_run" => Vec::new(),
+            _ => {
+                let mut k = Self::said_slots(name, args);
+                if let ("summary", Some(task)) = (name, args.get("task").and_then(|t| t.as_str())) {
+                    k.extend(Self::task_words(task, out["content"][0]["text"].as_str().unwrap_or("")));
+                }
+                k
+            }
         };
         // a statement that reads the ontology's own tables gets definitions back as rows: those are
         // names in their places, not data
@@ -1404,18 +1447,81 @@ impl<'a> Server<'a> {
         out
     }
 
+    /// Where a tool says the caller's words back (#36): each argument it repeats, as it writes it
+    /// (quoted, or after its filter's name: `owner X`, `words X`, `unknown type X`), a check's
+    /// inputs, kinds and caller (`check_slots`), and a statement with the names in it the database
+    /// says back. The last guard keeps a word there only: a word sent in a spare argument, or a
+    /// private name an answer writes itself, reads `(private)` whatever the caller sent (sec B2).
+    fn said_slots(name: &str, args: &Json) -> Vec<String> {
+        use crate::private::quoted;
+        let text = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::to_string).filter(|v| !v.trim().is_empty());
+        let pairs = |k: &str| -> Vec<(String, String)> { args.get(k).and_then(|m| m.as_object()).into_iter().flatten().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect() };
+        let mut out: Vec<String> = Vec::new();
+        // a filter is said back after its name, as sent or in small letters (`owner school run`)
+        let after = |label: &str, v: &str, out: &mut Vec<String>| {
+            out.extend(quoted(v));
+            out.push(format!("{} {}", label, v.trim()));
+            out.push(format!("{} {}", label, v.trim().to_lowercase()));
+        };
+        match name {
+            "validate" | "check" => return crate::private::check_slots(&text("action").unwrap_or_default(), &pairs("inputs"), &pairs("kinds"), text("caller").as_deref()),
+            "search" => {
+                for (k, label) in [("query", ""), ("q", ""), ("kind", "kind"), ("area", "area"), ("owner", "owner"), ("grade", "grade"), ("severity", "severity")] {
+                    if let Some(v) = text(k) {
+                        if label.is_empty() { out.extend(quoted(&v)) } else { after(label, &v, &mut out) }
+                    }
+                }
+            }
+            "list" => {
+                if let Some(v) = text("kind") {
+                    out.extend(quoted(&v));
+                }
+                for (k, label) in [("coverage", "coverage"), ("area", "area"), ("kind_of", "kind of"), ("owner", "owner"), ("approver", "approver"), ("basis", "basis"), ("grain", "grain"), ("grade", "grade"), ("severity", "severity"), ("about", "about"), ("entity", "about"), ("q", "words"), ("status", "status"), ("by", "by"), ("source_kind", "source")] {
+                    if let Some(v) = text(k) {
+                        after(label, &v, &mut out);
+                    }
+                }
+            }
+            "where_is" | "instances" => {
+                for k in ["type", "name"] {
+                    if let Some(v) = text(k) {
+                        after("unknown type", &v, &mut out);
+                    }
+                }
+                out.extend(text("key").map(|v| quoted(&v)).unwrap_or_default());
+            }
+            "query" | "sql" => {
+                // the statement as sent, and each name in it as the database's errors say it back
+                if let Some(sql) = text("sql").or_else(|| text("query")) {
+                    out.push(sql.trim().to_string());
+                    let names = |dot: bool| sql.split(move |c: char| !(c.is_alphanumeric() || c == '_' || (dot && c == '.'))).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+                    for w in names(false).into_iter().chain(names(true)) {
+                        out.extend(quoted(&w));
+                        out.push(format!("with name {} does", w));
+                    }
+                }
+            }
+            _ => {
+                for k in ["name", "type", "from", "to", "area", "link", "action"] {
+                    out.extend(text(k).map(|v| quoted(&v)).unwrap_or_default());
+                }
+            }
+        }
+        out
+    }
+
     /// The caller's own words a task summary says back: the task (as written, and as its first
     /// line shows it, cut when long), and the task words it found nothing named for.
     fn task_words(task: &str, text: &str) -> Vec<String> {
-        let mut keep = vec![task.trim().to_string()];
+        let mut keep = crate::private::quoted(task);
         for line in text.lines() {
             if let Some((_, rest)) = line.split_once(" · for: \"") {
                 if let Some(end) = rest.rfind("\"   (") {
-                    keep.push(rest[..end].to_string());
+                    keep.extend(crate::private::quoted(&rest[..end]));
                 }
             }
-            if let Some(rest) = line.strip_prefix("Nothing here is named for: ") {
-                keep.push(rest.to_string());
+            if line.starts_with("Nothing here is named for: ") {
+                keep.push(line.to_string());
             }
         }
         keep
@@ -1427,19 +1533,30 @@ impl<'a> Server<'a> {
     /// A change that touches a private definition is refused before anything is compared or
     /// planned (B5, M9); any other is planned on the whole space.
     fn call_hidden(&self, p: &Private<'_>, name: &str, args: &Json) -> Json {
-        use crate::private::{names_private, not_shown};
+        use crate::private::not_shown;
         let refuse = |n: String| Self::text(not_shown(&n), true);
-        let asked_name = |keys: &[&str]| Self::arg_str(args, keys).and_then(|n| names_private(self.ont, p.set, &n));
+        // the public view, where a private name isn't: asked for one, it answers as for a name
+        // that isn't there, with the hint after it (#36)
+        let view = || {
+            let mut v = self.on(p.public);
+            v.hint = crate::private::MAYBE_PRIVATE;
+            v
+        };
         match name {
             "validate" | "check" => {
                 let action = Self::arg_str(args, &["action"]).unwrap_or_default();
-                if p.set.is_private(crate::private::Kind::Action, action.trim()) {
-                    return refuse(action.trim().to_string());
+                if p.public.ont.action(action.trim()).is_none() {
+                    return Self::text(view().unknown_action(&action), true);
+                }
+                // `kinds` read against the public view: a private entity is no entity here (#36)
+                let kinds: IndexMap<String, String> = args.get("kinds").and_then(|m| m.as_object()).into_iter().flatten().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.trim().to_string()))).collect();
+                if let Some(said) = rules::kinds_not_shown(&p.public.ont, &action, &kinds) {
+                    return view().unknown(said);
                 }
                 let mut out = self.call_tool_inner(name, args);
                 if out["isError"].as_bool() != Some(true) {
                     if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
-                        crate::private::hold_back_check(&mut j, self.ont, p.set, p.scrub);
+                        crate::private::hold_back_check(&mut j, self.ont, p.set, p.scrub, &Self::said_slots(name, args));
                         out["content"][0]["text"] = json!(Self::pretty(&j));
                     }
                 }
@@ -1488,45 +1605,28 @@ impl<'a> Server<'a> {
                 }
                 Self::diags_held_back(self.learn_file_hidden(p, args), p)
             }
-            "describe" => match asked_name(&["name", "type"]) {
-                Some(n) => refuse(n),
-                None => self.on(p.public).call_tool_inner(name, args),
-            },
-            "instances" => match asked_name(&["type", "name"]) {
-                Some(n) => refuse(n),
-                None => {
-                    let mut out = self.on(p.public).call_tool_inner(name, args);
-                    let entity = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
-                    if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
-                        let hidden = crate::private::hidden_keys(self.ont, p.set, &entity);
-                        if !hidden.is_empty() {
-                            let strip = |r: &mut Json| {
-                                if let Some(o) = r.as_object_mut() {
-                                    o.retain(|k, _| !hidden.iter().any(|h| h.eq_ignore_ascii_case(k)));
-                                }
-                            };
-                            match j.get_mut("rows").and_then(|r| r.as_array_mut()) {
-                                Some(rows) => rows.iter_mut().for_each(strip),
-                                None => strip(&mut j),
+            "describe" | "constraints_for" | "neighbors" | "path" => view().call_tool_inner(name, args),
+            "where_is" if args.get("url").is_none_or(|u| u.is_null()) => view().call_tool_inner(name, args),
+            "instances" => {
+                let mut out = view().call_tool_inner(name, args);
+                let entity = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
+                if let Some(mut j) = out["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
+                    let hidden = crate::private::hidden_keys(self.ont, p.set, &entity);
+                    if !hidden.is_empty() {
+                        let strip = |r: &mut Json| {
+                            if let Some(o) = r.as_object_mut() {
+                                o.retain(|k, _| !hidden.iter().any(|h| h.eq_ignore_ascii_case(k)));
                             }
-                            out["content"][0]["text"] = json!(Self::pretty(&j));
+                        };
+                        match j.get_mut("rows").and_then(|r| r.as_array_mut()) {
+                            Some(rows) => rows.iter_mut().for_each(strip),
+                            None => strip(&mut j),
                         }
+                        out["content"][0]["text"] = json!(Self::pretty(&j));
                     }
-                    out
                 }
-            },
-            "constraints_for" | "neighbors" => match asked_name(&["name", "type", "action"]) {
-                Some(n) => refuse(n),
-                None => self.on(p.public).call_tool_inner(name, args),
-            },
-            "path" => match asked_name(&["from"]).or_else(|| asked_name(&["to"])) {
-                Some(n) => refuse(n),
-                None => self.on(p.public).call_tool_inner(name, args),
-            },
-            "where_is" if args.get("url").is_none_or(|u| u.is_null()) => match asked_name(&["type", "name"]) {
-                Some(n) => refuse(n),
-                None => self.on(p.public).call_tool_inner(name, args),
-            },
+                out
+            }
             "summary" => {
                 let mut view = self.on(p.public);
                 view.left_out = crate::private::left_out(Some(p.set));
@@ -1634,14 +1734,18 @@ impl<'a> Server<'a> {
                     // an area, by its name, when nothing else has it (screen-gaps batch 4: the area card's twin)
                     None if ont.resolve_area(&n).map(|a| a.eq_ignore_ascii_case(n.trim())).unwrap_or(false) => match crate::areas::card(ont, &n, &crate::proposals::activity(&ont.root, 2000)) {
                         Some(j) => Self::text(Self::pretty(&j), false),
-                        None => Self::text(format!("Nothing named '{}'.", n), true),
+                        None => self.unknown(format!("Nothing named '{}'.", n)),
                     },
                     None => {
                         let mut hints: Vec<String> = ont.search(&n, 5).into_iter().map(|h| h.name).collect();
                         if hints.is_empty() {
                             hints = self.nearest_names(&n, 5);
                         }
-                        Self::text(format!("Nothing named '{}'. Closest: {}", n, hints.join(", ")), true)
+                        if hints.is_empty() {
+                            self.unknown(format!("Nothing named '{}'.", n))
+                        } else {
+                            self.unknown(format!("Nothing named '{}'. Closest: {}", n, hints.join(", ")))
+                        }
                     }
                 }
             }
@@ -1668,7 +1772,7 @@ impl<'a> Server<'a> {
                         }
                         Self::text(text, false)
                     }
-                    None => Self::text(format!("Unknown type '{}'{}", n, self.nearest_entities(&n)), true),
+                    None => self.unknown(format!("Unknown type '{}'{}", n, self.nearest_entities(&n))),
                 }
             }
             "path" => {
@@ -1679,7 +1783,9 @@ impl<'a> Server<'a> {
                     None => {
                         let unknown: Vec<&String> = [&f, &t].into_iter().filter(|n| ont.type_(n).is_none()).collect();
                         let near = unknown.iter().map(|n| format!(" '{}' is not a type{}.", n, self.nearest_entities(n))).collect::<String>();
-                        Self::text(format!("No path between '{}' and '{}' (or one is not a type){}", f, t, near), true)
+                        let said = format!("No path between '{}' and '{}' (or one is not a type){}", f, t, near);
+                        // the hint only when an end is not there (#36)
+                        if unknown.is_empty() { Self::text(said, true) } else { self.unknown(said) }
                     }
                 }
             }
@@ -1687,7 +1793,7 @@ impl<'a> Server<'a> {
                 let n = Self::arg_str(args, &["name", "type", "action"]).unwrap_or_default();
                 if ont.kind_of(&n).is_none() {
                     let near = self.nearest_names(&n, 8);
-                    return Self::text(format!("Nothing named '{}'{}", n, if near.is_empty() { String::new() } else { format!(". Nearest: {}", near.join(", ")) }), true);
+                    return self.unknown(format!("Nothing named '{}'{}", n, if near.is_empty() { String::new() } else { format!(". Nearest: {}", near.join(", ")) }));
                 }
                 let cs = ont.constraints_for(&n);
                 let paged = Self::given(args, "offset") || Self::given(args, "limit");
@@ -1715,10 +1821,9 @@ impl<'a> Server<'a> {
             }
             "validate" | "check" => {
                 let action = Self::arg_str(args, &["action"]).unwrap_or_default();
-                // a wrong name in a space of many actions: the nearest names, not all of them
-                if ont.action(&action).is_none() && ont.actions.len() > 8 {
-                    let near = nearest(&action, ont.actions.keys().map(|k| k.as_str()), 8);
-                    return Self::text(format!("unknown action `{}`. Nearest of the {} actions: {}. list(kind=\"action\", q=\"…\") finds others.", action, ont.actions.len(), near.join(", ")), true);
+                // a wrong name: the nearest names in a space of many actions, else all of them (#36)
+                if ont.action(&action).is_none() {
+                    return Self::text(self.unknown_action(&action), true);
                 }
                 let inputs: IndexMap<String, Json> = match args.get("inputs") {
                     Some(Json::Object(o)) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
@@ -1751,7 +1856,7 @@ impl<'a> Server<'a> {
                 let n = Self::arg_str(args, &["type", "name"]).unwrap_or_default();
                 match self.data.where_is(&n) {
                     Ok(j) => Self::text(Self::pretty(&j), false),
-                    Err(e) => Self::text(e.to_string(), true),
+                    Err(e) => self.data_error(e),
                 }
             }
             "instances" => {
@@ -1770,7 +1875,7 @@ impl<'a> Server<'a> {
                             Self::text(Self::pretty(&json!(one[0])), false)
                         }
                         Ok(None) => Self::text(format!("No {} with key '{}'", n, key), true),
-                        Err(e) => Self::text(e.to_string(), true),
+                        Err(e) => self.data_error(e),
                     };
                 }
                 let rows = if ont.type_(&n).is_none() && !ont.relationship(&n).is_empty() { self.data.edges(&n) } else { self.data.instances(&n) };
@@ -1796,7 +1901,7 @@ impl<'a> Server<'a> {
                         }
                         Self::text(Self::pretty(&j), false)
                     }
-                    Err(e) => Self::text(e.to_string(), true),
+                    Err(e) => self.data_error(e),
                 }
             }
             "summary" => {
@@ -1813,7 +1918,7 @@ impl<'a> Server<'a> {
                     None => None,
                     Some(_) => match Self::arg_usize(args, "max_words") {
                         Some(n) => Some(n),
-                        None => return Self::text("max_words is a whole number of words, 100 or more", true),
+                        None => return Self::text("max_words is a whole number of words", true),
                     },
                 };
                 if let Some(answer) = crate::task::summary(ont, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words, left_out: &self.left_out }, CEILING) {

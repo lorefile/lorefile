@@ -150,7 +150,8 @@ pub fn select(ont: &Ontology, f: &Filter) -> Vec<Row> {
         .filter(|r| has(&r.by, &f.by))
         .filter(|r| f.source_kind.as_ref().map(|k| r.sources.iter().any(|s| s.kind.eq_ignore_ascii_case(k.trim()))).unwrap_or(true))
         .filter(|r| f.about.as_ref().map(|a| r.open.eq_ignore_ascii_case(a.trim()) || r.name.to_lowercase().contains(&a.trim().to_lowercase())).unwrap_or(true))
-        .filter(|r| has(&format!("{} {}", r.name, r.statement), &f.q))
+        // words in its text as the caller reads it: on the public view a private name is `(private)`
+        .filter(|r| has(&format!("{} {}", ont.seen(&r.name), ont.seen(&r.statement)), &f.q))
         .collect()
 }
 

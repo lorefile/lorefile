@@ -302,3 +302,129 @@ fn going_down_is_a_report_only() {
     assert!(err.contains("never writes an older format"), "{}", err);
     assert_eq!(snapshot(&d.0), before, "nothing written either way");
 }
+
+// ---------------- --nobody-words (#35) ----------------
+
+/// Mira's format 4 shop: ten actions on an invoice; seven say a word for no one, one `Nobody`, one
+/// a name and one a sentence.
+const SAID: [&str; 10] = ["none", "None", "N/A", "n/a", "no one", "No-One", "noone", "Nobody", "Store manager", "Owner above $500; Clerk otherwise"];
+
+fn shop10(d: &Dir) {
+    d.write("ontology.yaml", "name: shop\nformat: 4\n");
+    d.write("types/invoice.yaml", "type: Invoice\ndescription: One invoice.\nproperties:\n  invoice_id: { type: string, key: true, description: The id. }\ninstances:\n  - { invoice_id: I-1 }\n");
+    for (i, w) in SAID.iter().enumerate() {
+        d.write(&format!("actions/act_{}.yaml", i + 1), &format!("action: act_{}\ndescription: Look at an invoice.\ninputs: {{ invoice: Invoice }}\nrequires_approval_from: {}\n", i + 1, w));
+    }
+}
+
+/// `lorefile check <action> invoice=I-1 --json`.
+fn check(dir: &Path, action: &str) -> Json {
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["check", action, "invoice=I-1", "--json", "--no-examples", "--dir"]).arg(dir).output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+/// The W160 lines `validate` gives about a word for no one.
+fn no_one_w160(dir: &Path) -> usize {
+    validate(dir).iter().filter(|d| d["code"] == "W160" && d["message"].as_str().is_some_and(|m| m.contains("which reads as someone's name"))).count()
+}
+
+#[test]
+fn migrate_nobody_words_moves_and_the_checks_name_no_approver() {
+    let d = Dir::new("nobody-words");
+    shop10(&d);
+    let (code, out, err) = migrate(&d.0, &["--nobody-words"]);
+    assert_eq!(code, 0, "{}{}", out, err);
+    assert!(out.contains(&format!("{:<64}7 approvers\n", "Approvers written as nobody")) && out.contains("  act_1: by: none -> by: nobody\n") && out.contains("  act_7: by: noone -> by: nobody\n"), "{}", out);
+    for i in 1..=7 {
+        assert!(d.read(&format!("actions/act_{}.yaml", i)).ends_with("approvals:\n  - by: nobody\n"), "{}", d.read(&format!("actions/act_{}.yaml", i)));
+    }
+    assert!(d.read("actions/act_9.yaml").ends_with("approvals:\n  - by: Store manager\n"));
+    assert_eq!(no_one_w160(&d.0), 0);
+    assert_eq!(validate(&d.0).iter().filter(|x| x["code"] == "W160" && x["message"].as_str().is_some_and(|m| m.contains("reads as a sentence"))).count(), 1, "the sentence still warns");
+    let c = check(&d.0, "act_1");
+    assert_eq!(c["requires_approval_from"], "", "{}", c);
+    assert_eq!(c["approval"]["by"], serde_json::json!([]), "{}", c);
+    let c = check(&d.0, "act_9");
+    assert_eq!(c["requires_approval_from"], "Store manager", "{}", c);
+    assert_eq!(c["approval"]["by"], serde_json::json!(["Store manager"]), "{}", c);
+}
+
+#[test]
+fn migrate_without_the_flag_is_as_before() {
+    let d = Dir::new("no-flag");
+    shop10(&d);
+    let (code, out, err) = migrate(&d.0, &[]);
+    assert_eq!(code, 0, "{}{}", out, err);
+    for (i, w) in SAID.iter().take(7).enumerate() {
+        assert!(d.read(&format!("actions/act_{}.yaml", i + 1)).ends_with(&format!("approvals:\n  - by: {}\n", w)), "{}", d.read(&format!("actions/act_{}.yaml", i + 1)));
+    }
+    assert!(out.contains("  (lorefile migrate --nobody-words would have written these as nobody. Now, change each by hand.)"), "{}", out);
+    assert_eq!(no_one_w160(&d.0), 7);
+    let c = check(&d.0, "act_1");
+    assert_eq!(c["requires_approval_from"], "none", "{}", c);
+}
+
+#[test]
+fn a_format_4_space_still_names_none_before_the_move() {
+    let d = Dir::new("rule-8");
+    shop10(&d);
+    let c = check(&d.0, "act_1");
+    assert_eq!(c["requires_approval_from"], "none", "{}", c);
+    let before = snapshot(&d.0);
+    let (code, out, err) = migrate(&d.0, &["--nobody-words", "--dry-run"]);
+    assert_eq!(code, 0, "{}{}", out, err);
+    assert!(out.contains("Approvers written as none, n/a or no one, now written as nobody"), "{}", out);
+    assert_eq!(snapshot(&d.0), before, "a dry run writes nothing");
+    let (_, out, _) = migrate(&d.0, &["--dry-run"]);
+    assert!(out.contains("Run with --nobody-words to write each as `by: nobody`"), "{}", out);
+}
+
+#[test]
+fn migrate_json_lists_the_no_one_words() {
+    let d = Dir::new("json");
+    shop10(&d);
+    for asked in [false, true] {
+        let args: Vec<&str> = if asked { vec!["--dry-run", "--nobody-words"] } else { vec!["--dry-run"] };
+        let j = migrate_json(&d.0, &args);
+        assert_eq!(j["nobody_words"]["asked"], asked, "{}", j);
+        let list = j["nobody_words"]["approvers"].as_array().unwrap();
+        assert_eq!(list.len(), 7, "{}", j);
+        assert_eq!(list[0]["action"], "act_1");
+        assert_eq!(list[0]["file"], "actions/act_1.yaml");
+        assert_eq!(list[0]["from"], "none");
+        assert_eq!(list[0]["written"], if asked { "nobody" } else { "none" });
+    }
+}
+
+#[test]
+fn nobody_words_on_a_format_5_space_writes_nothing() {
+    let d = Dir::new("five");
+    d.write("ontology.yaml", "name: shop\nformat: 5\n");
+    d.write("types/invoice.yaml", "entity: Invoice\ndescription: One invoice.\nproperties:\n  invoice_id: { type: string, key: true, description: The id. }\n");
+    d.write("actions/act_1.yaml", "action: act_1\ndescription: Look at an invoice.\ninputs: { invoice: Invoice }\napprovals:\n  - by: none\n");
+    let before = snapshot(&d.0);
+    let (code, out, err) = migrate(&d.0, &["--nobody-words"]);
+    assert_eq!(code, 0, "{}{}", out, err);
+    assert!(out.to_lowercase().contains("already format 5") && out.contains("--nobody-words only applies during the move: change `by:` to `nobody` in the file."), "{}", out);
+    assert_eq!(snapshot(&d.0), before);
+    assert_eq!(no_one_w160(&d.0), 1);
+}
+
+#[test]
+fn the_move_with_the_flag_is_one_commit() {
+    if !has_git() {
+        return;
+    }
+    let d = Dir::new("flag-commit");
+    shop10(&d);
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "add", "-A"]);
+    git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "start"]);
+    let (code, out, err) = migrate(&d.0, &["--nobody-words"]);
+    assert_eq!(code, 0, "{}{}", out, err);
+    assert_eq!(git(&d.0, &["log", "--format=%s", "-1"]), "Migrate to format 5");
+    assert_eq!(git(&d.0, &["rev-list", "--count", "HEAD"]), "2", "one commit");
+    assert!(git(&d.0, &["status", "--porcelain"]).is_empty());
+    git(&d.0, &["-c", "user.name=t", "-c", "user.email=t@localhost", "revert", "--no-edit", "HEAD"]);
+    assert!(d.read("actions/act_1.yaml").ends_with("requires_approval_from: none\n"), "{}", d.read("actions/act_1.yaml"));
+}
