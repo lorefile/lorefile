@@ -112,9 +112,13 @@ Three levels:
    `propose` writes one proposal under `.lorefile/`. Until 0.4.2 this rule
    said the library never accepts a proposal and never writes a space's YAML
    files; that changed on the owner's decision, so that an app with its own
-   review screen need not send its user to Lorefile's page. Besides an
-   accept's own save (which runs the `git` commands the page's save runs),
-   the one process it starts is `git`, read-only, as `lorefile validate` does
+   review screen need not send its user to Lorefile's page. An accept in a
+   folder with no history of its own writes and makes no commit, so it can't
+   be reverted with git (the page's Take it back works while nothing has
+   changed the files since). Besides an accept's own save (which runs the
+   `git` commands the page's save runs, and so the folder's git hooks and
+   config: accept only in folders you trust), the one process it starts is
+   `git`, read-only, as `lorefile validate` does
    to say W161: `git rev-parse --show-toplevel` and
    `git remote get-url origin` in the space's folder, when a private
    definition sits in a file Share pushes. For the same space and the same

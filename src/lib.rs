@@ -53,7 +53,8 @@
 //! own history, recorded with who accepted). No call writes a YAML file directly, and none accepts
 //! without a person's name; [`Space::propose`] and [`Space::learn_run`] write one proposal under
 //! `.lorefile/`. It reads rows inside the space's folder only, and besides an accept's own save
-//! (which runs the `git` commands the page's save runs) starts no process but
+//! (which runs the `git` commands the page's save runs, and so the folder's git hooks: accept only
+//! in folders you trust) starts no process but
 //! two read-only `git` commands, as `lorefile validate` does: when a private definition sits in a
 //! file Share pushes, loading, planning and proposing ask git for the space's repository and its
 //! remote (`git rev-parse --show-toplevel`, `git remote get-url origin`) to say W161. For the same
