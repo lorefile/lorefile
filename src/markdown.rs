@@ -329,14 +329,19 @@ fn entity_link(view: &Ontology, names: &Names, name: &str) -> String {
     }
 }
 
-/// A description's lines as a note holds them: a line that starts with `#` gets a `\` so it is
-/// never read as a heading.
+/// A description's lines as a note holds them: a line that starts with `#`, or that is a rule or an
+/// underline (`---`, `***`, `===`), gets a `\` so it is never read as a heading or a rule.
 fn description_lines(text: &str) -> String {
     let t = text.trim();
     if t.is_empty() {
         return NO_DESCRIPTION.to_string();
     }
-    t.replace("\r\n", "\n").split('\n').map(|l| if l.trim_start().starts_with('#') { format!("\\{}", l) } else { l.to_string() }).collect::<Vec<_>>().join("\n")
+    t.replace("\r\n", "\n").split('\n').map(|l| if needs_escape(l) { format!("\\{}", l) } else { l.to_string() }).collect::<Vec<_>>().join("\n")
+}
+
+/// A description line export writes with a `\` in front, and import reads without it.
+fn needs_escape(line: &str) -> bool {
+    line.trim_start().starts_with('#') || is_rule(line) || is_underline(line)
 }
 
 fn yaml_text(v: &Yaml) -> String {
@@ -859,20 +864,49 @@ fn is_heading(line: &str) -> bool {
     (1..=6).contains(&hashes) && t[hashes..].chars().next().is_none_or(|c| c == ' ' || c == '\t')
 }
 
+/// A Markdown rule (thematic break): up to three spaces, then three or more of one of `-`, `*` or
+/// `_`, with only spaces or tabs between them.
+fn is_rule(line: &str) -> bool {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return false;
+    }
+    let marks: Vec<char> = t.chars().filter(|c| !matches!(c, ' ' | '\t')).collect();
+    marks.len() >= 3 && matches!(marks[0], '-' | '*' | '_') && marks.iter().all(|&c| c == marks[0])
+}
+
+/// A Markdown heading's underline (setext): up to three spaces, then one or more `=`, or one or
+/// more `-`, and nothing else. The line above it is a heading.
+fn is_underline(line: &str) -> bool {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 || t.is_empty() {
+        return false;
+    }
+    let t = t.trim_end();
+    !t.is_empty() && (t.chars().all(|c| c == '=') || t.chars().all(|c| c == '-'))
+}
+
+/// One of a section's own items, as export writes them: a line that starts with `- `.
+fn is_bullet(t: &str) -> bool {
+    t.starts_with("- ") || t == "-"
+}
+
 /// An entity note's body read: the title, the description (the text between the title and the
-/// first heading of any kind), and the items of each of the seven known sections. Any other heading
-/// is the person's own: it ends the section above it, and nothing under it is read until the next
-/// known heading (each of its lines counts as left over).
+/// first heading of any kind, or a rule line), and the items of each of the seven known sections.
+/// Any other heading is the person's own, written with `#` or underlined with `===` or `---`, and
+/// so is a rule line: it ends the section above it, and nothing under it is read until the next
+/// known heading (each of its lines counts as left over). Inside a known section, the first line
+/// that isn't one of its bullets (`**My notes**`, `My notes:`) is the person's own too, and ends
+/// the section the same way.
 pub fn read_entity(body: &str) -> Read {
     let body = normalise(body);
     let mut r = Read::default();
-    let mut lines = body.split('\n').peekable();
+    let all: Vec<&str> = body.split('\n').collect();
+    let mut start = 0;
     // the title: the first line, when it starts with "# "
-    if let Some(first) = lines.peek() {
-        if let Some(t) = first.strip_prefix("# ") {
-            r.title = Some(t.trim().to_string());
-            lines.next();
-        }
+    if let Some(t) = all.first().and_then(|first| first.strip_prefix("# ")) {
+        r.title = Some(t.trim().to_string());
+        start = 1;
     }
     /// Where a line is: the description, a known section, or text of the person's own.
     enum At {
@@ -882,19 +916,30 @@ pub fn read_entity(body: &str) -> Read {
     }
     let mut desc: Vec<String> = Vec::new();
     let mut at = At::Description;
-    for line in lines {
+    let mut i = start;
+    while i < all.len() {
+        let line = all[i];
+        i += 1;
         if let Some(h) = ENTITY_HEADINGS.iter().find(|h| line.trim_end() == **h) {
             at = At::Section(h);
             continue;
         }
-        if is_heading(line) {
+        // a heading of the person's own: `# …`, a rule line, or a line underlined with `===` or
+        // `---` (the underline is part of it)
+        let t = line.trim();
+        let underlined = !t.is_empty() && !is_bullet(t) && !is_rule(line) && all.get(i).is_some_and(|next| is_underline(next));
+        if is_heading(line) || is_rule(line) || underlined {
             at = At::Own;
             r.left_over += 1;
+            if underlined {
+                i += 1;
+                r.left_over += 1;
+            }
             continue;
         }
         let h = match at {
             At::Description => {
-                desc.push(line.strip_prefix('\\').filter(|l| l.trim_start().starts_with('#')).unwrap_or(line).to_string());
+                desc.push(line.strip_prefix('\\').filter(|l| needs_escape(l)).unwrap_or(line).to_string());
                 continue;
             }
             At::Own => {
@@ -905,11 +950,13 @@ pub fn read_entity(body: &str) -> Read {
             }
             At::Section(h) => h,
         };
-        let t = line.trim();
         if t.is_empty() || (t.len() >= 2 && t.starts_with('_') && t.ends_with('_')) {
             continue;
         }
+        // a line that isn't one of the section's bullets is the person's own, and so is all that
+        // follows it until the next known heading
         let Some(item) = t.strip_prefix("- ") else {
+            at = At::Own;
             r.left_over += 1;
             continue;
         };
