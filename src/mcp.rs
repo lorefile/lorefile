@@ -262,7 +262,7 @@ pub fn core_tool_definitions() -> Json {
             "description": "Overview of this business's definitions: entities, rules, actions, metrics, data sources and words. Call it first. With little room, pass task and max_words.",
             "inputSchema": { "type": "object", "properties": {
                 "task": { "type": "string", "description": "What you are about to do, in a few words" },
-                "max_words": { "type": "integer", "minimum": 100 },
+                "max_words": { "type": "integer", "description": "Under 100 the answer is compact; the least is 40" },
                 "area": { "type": "string", "description": "One area in full" }
             } }
         }),

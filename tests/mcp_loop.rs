@@ -778,6 +778,23 @@ fn core_answers_what_its_summary_points_at() {
     let _ = fs::remove_dir_all(&b);
 }
 
+/// The combined 0.4.2 (eng S7.2, ont S5): `core`'s `summary` doesn't tell a small model the least
+/// is 100 words. Lane B answers from 40 (#37); the full list lost its `minimum: 100`, and so does
+/// `core`, whose short description says where the compact answer starts.
+#[test]
+fn core_lets_a_small_model_ask_for_fewer_than_100_words() {
+    let dir = scratch_copy("ecommerce");
+    let r = run(&dir, &["--no-examples", "--tools", "core"], &[serde_json::from_str(LIST).unwrap(), call(3, "summary", serde_json::json!({ "task": "refund an order", "max_words": 60 }))]);
+    let summary = r[0]["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "summary").unwrap().clone();
+    let max_words = &summary["inputSchema"]["properties"]["max_words"];
+    assert_eq!(max_words["type"], "integer", "{}", max_words);
+    assert!(max_words.get("minimum").is_none(), "core still sends a floor: {}", max_words);
+    assert!(max_words["description"].as_str().is_some_and(|d| d.contains("Under 100") && d.contains("40")), "{}", max_words);
+    assert_ne!(r[1]["result"]["isError"], true, "{}", r[1]);
+    assert!(text(&r[1]).lines().next().unwrap().ends_with(" of 60 words)"), "{}", text(&r[1]));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_tool_left_out_is_refused_by_name() {
     let dir = scratch_copy("ecommerce");
