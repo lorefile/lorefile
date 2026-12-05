@@ -1233,9 +1233,10 @@ mod tests {
 /// whole API by rule; `api_exports_only_the_api` checks `src/lib.rs`): constants, structs with
 /// their derives and `[non_exhaustive]`, public fields, enums and their cases, public functions
 /// with their signatures, `cfg(feature = ..)` on an item compiled only with a feature, and trait
-/// impls. A function, struct or enum whose docs start with `\[experimental\]` (or, unescaped,
-/// `[experimental]`) has that mark at the end of its line, and so does each field or case of an
-/// experimental struct or enum.
+/// impls. A function, struct or enum whose docs start with `\[experimental\]` has the mark
+/// `[experimental]` at the end of its line, and so does each field or case of an experimental
+/// struct or enum. Docs write the mark escaped, so rustdoc doesn't take it for a link, and only
+/// that form marks an item.
 pub fn api_lines() -> Vec<String> {
     api_lines_of(include_str!("api.rs"))
 }
@@ -1293,14 +1294,7 @@ fn api_lines_of(src: &str) -> Vec<String> {
     };
     // the mark at the end of an experimental item's line (and of each field or case of one); docs
     // write it `\[experimental\]`, so rustdoc doesn't take it for a link
-    let experimental = |attrs: &[syn::Attribute]| {
-        let doc = doc_of(attrs);
-        if doc.starts_with("\\[experimental\\]") || doc.starts_with("[experimental]") {
-            "   [experimental]"
-        } else {
-            ""
-        }
-    };
+    let experimental = |attrs: &[syn::Attribute]| if doc_of(attrs).starts_with("\\[experimental\\]") { "   [experimental]" } else { "" };
     // a function's signature as the list writes it: `mut self` is the function's own business
     let sig_of = |sig: &syn::Signature| -> String {
         let s = tidy(sig);
@@ -1465,6 +1459,18 @@ pub fn api_lost(baseline: &[String], now: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod api_tests {
     use super::*;
+
+    /// The combined 0.4.2 (eng S7.5): lanes A and C wrote the experimental mark two ways. Only
+    /// `\[experimental\]` marks an item, so a doc in `src/api.rs` that starts with the unescaped
+    /// form would make an experimental item stable without a word: none does, and the guard's
+    /// reading of the unescaped form marks nothing.
+    #[test]
+    fn the_experimental_mark_is_written_one_way() {
+        let unescaped: Vec<&str> = include_str!("api.rs").lines().filter(|l| l.trim_start().starts_with("/// [experimental]")).collect();
+        assert!(unescaped.is_empty(), "write it `/// \\[experimental\\]`: {:?}", unescaped);
+        assert_eq!(api_lines_of("/// [experimental] Not marked.\npub fn f() {}\n"), ["fn f()"]);
+        assert_eq!(api_lines_of("/// \\[experimental\\] Marked.\npub fn f() {}\n"), ["fn f()   [experimental]"]);
+    }
 
     /// What a text of `src/lib.rs` makes public, by any kind of item: a `pub use`'s path, `fn name`
     /// for a `#[doc(hidden)]` function (`(not #[doc(hidden)])` when it isn't), and the kind and
@@ -1638,7 +1644,7 @@ mod api_tests {
         }
         // an experimental struct or enum: its line and each of its field or case lines carry the
         // mark, and a later list may change or drop any of them
-        let added = "/// [experimental] A thing being tried.\n#[derive(Debug, Clone, Serialize)]\n#[non_exhaustive]\npub struct Tried {\n    /// [experimental] One.\n    pub one: String,\n    two: u32,\n}\n/// [experimental] A choice being tried.\n#[derive(Debug, Clone, Copy)]\npub enum Pick {\n    /// A.\n    A,\n}\n";
+        let added = "/// \\[experimental\\] A thing being tried.\n#[derive(Debug, Clone, Serialize)]\n#[non_exhaustive]\npub struct Tried {\n    /// \\[experimental\\] One.\n    pub one: String,\n    two: u32,\n}\n/// \\[experimental\\] A choice being tried.\n#[derive(Debug, Clone, Copy)]\npub enum Pick {\n    /// A.\n    A,\n}\n";
         let now = api_lines_of(&format!("{}\n{}", src, added));
         let new: Vec<&String> = now.iter().filter(|l| !base.contains(l)).collect();
         assert_eq!(new, ["enum Pick Clone, Copy, Debug   [experimental]", "enum Pick::A   [experimental]", "struct Tried [non_exhaustive] Clone, Debug, Serialize   [experimental]", "struct Tried.one: String   [experimental]", "struct Tried.two: u32   [serialized, not public]   [experimental]"], "{:?}", new);
