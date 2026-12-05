@@ -693,7 +693,8 @@ pub fn diff(repo: &Repo, short: &str) -> Result<Json, String> {
     let Some(tip) = repo.tip(&refname)? else { return Err(format!("there is no branch {}", short)) };
     let head = repo.head()?;
     let base = repo.git(&["merge-base", &head, &tip])?.trim().to_string();
-    let mut args: Vec<String> = vec!["-c".into(), "core.quotePath=false".into(), "diff".into(), "--no-color".into(), "--no-ext-diff".into()];
+    // PLAIN_DIFF: the folder's settings start no program while a person reads the branch
+    let mut args: Vec<String> = ["-c", "core.quotePath=false", "diff"].into_iter().chain(edit::PLAIN_DIFF).map(String::from).collect();
     if !repo.prefix.is_empty() {
         args.push(format!("--relative={}", repo.prefix.trim_end_matches('/')));
     }
