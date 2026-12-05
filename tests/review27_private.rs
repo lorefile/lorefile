@@ -305,15 +305,17 @@ fn s2_the_sql_catalogue_names_no_private_field() {
 fn s3_describe_of_a_word_for_a_private_entity_says_the_word_back() {
     let s = Space::new("s3");
     let dir = s.dir();
+    // answered as a word that isn't there (#36), the word said back, the entity never named
+    let hint = "If it may be private, ask with include_private: true on a local connection.";
     let r = tools(&dir, false, &[("describe", json!({ "name": "whale" })), ("instances", json!({ "type": "whale" })), ("neighbors", json!({ "name": "Whale" }))]);
-    assert_eq!(answer(&r[0]), not_shown("whale"));
-    assert_eq!(answer(&r[1]), not_shown("whale"));
-    assert_eq!(answer(&r[2]), not_shown("Whale"));
+    assert!(answer(&r[0]).starts_with("Nothing named 'whale'."), "{}", answer(&r[0]));
+    assert!(answer(&r[1]).starts_with("unknown type whale."), "{}", answer(&r[1]));
+    assert!(answer(&r[2]).starts_with("Unknown type 'Whale'"), "{}", answer(&r[2]));
     for x in &r {
-        assert!(!x.to_string().contains("Narwhalpatron"), "{}", x);
+        assert!(answer(x).ends_with(hint) && !x.to_string().contains("Narwhalpatron") && !answer(x).contains("is private here"), "{}", x);
     }
     let o = run(&dir, &["describe", "whale"]);
-    assert!(text(&o).contains("whale is private here") && !text(&o).contains("Narwhalpatron"), "{}", text(&o));
+    assert!(text(&o).contains("nothing named `whale`") && !text(&o).contains("is private here") && !text(&o).contains("Narwhalpatron"), "{}", text(&o));
     // an op that names the entity by the word is refused with the word too
     let r = tools(&dir, true, &[("propose_patch", json!({ "op": "add_property", "type": "whale", "property": "notes", "datatype": "string", "description": "d", "reason": "r" }))]);
     assert!(answer(&r[0]).starts_with("whale"), "{}", answer(&r[0]));
