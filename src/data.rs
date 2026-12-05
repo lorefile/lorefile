@@ -543,7 +543,7 @@ impl<'a> DataLayer<'a> {
                             let _ = sh.db.set(db.clone());
                         }
                         Err(e) => {
-                            eprintln!("warn  DuckDB could not open for {}: {}", sh.dir.display(), e);
+                            crate::notice(&format!("warn  DuckDB could not open for {}: {}", sh.dir.display(), e));
                             sh.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                         }
                     }

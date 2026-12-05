@@ -2,6 +2,9 @@
 
 The questions this answers: how several brands share one server, where the files live (a disk, git, or an S3/GCS bucket), whether DuckDB is "installed per brand", what a production deployment still needs, what SOC2 asks of it, and which open-source licence to use. Plain English first, commands second, honest status at the end of each part.
 
+
+> A server an app starts inside itself (`lorefile::Server`, the `serve` feature, 0.4.2) is this same server: everything here applies to it, with its tokens kept in that folder's `.lorefile/auth.toml` and never read from the environment.
+
 ---
 
 ## 1. One server, many spaces

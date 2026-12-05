@@ -155,7 +155,7 @@ Agents  http://127.0.0.1:7070/mcp   Authorization: Bearer q7Lm…   (agent token
 
 Open that link once; the browser keeps you signed in. Settings has Sign out, which signs out every browser on this server, not only yours: they share one login token, so Sign out changes the cookie they all hold (a copy of the old one stops working too), and each signs in again with the login token. Only the page itself can sign out: a request from another origin (another port on this machine, a sibling subdomain) changes nothing. Sign out lasts as long as the server's `.lorefile/` folder does, so keep that folder on a disk that persists; to end a stolen cookie for good, change the login token. Without the login token the page shows a box asking for it, and the API answers 401. This is the Jupyter way of doing it: no accounts, one login token per server, and since 0.3.6 one agent token beside it. To choose them yourself, set `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN`, or pass `--token` and `--agent-token`; that is how Docker and servers get theirs (the two must differ, and an agent token under 16 characters is refused; a shorter login token still works, with a warning at start, because setups made before 0.3.6 may have one). On your own laptop, `--no-auth` turns the login off (it is refused on an address other machines can reach unless you add `--i-know`, for a proxy that already signs people in).
 
-Why two tokens: so an agent can propose but never accept. Agents send the agent token to `/mcp` (`Authorization: Bearer …`); `/mcp` refuses the login token with a 401 that says which token to use instead. The page's sign-in (the `?token=` link and the box) takes only the login token and refuses the agent token. Once you sign in, the browser keeps a cookie made from the login token (a keyed hash), never the token itself: it is neither token, and it works as no bearer. Every page write (accepting, editing, grading, Settings › Connections) takes only that cookie, never a bearer, so nothing an agent holds can accept its own proposal. That protects you from agents that reach Lorefile over MCP or HTTP. It doesn't from an agent with a shell in the folder the server runs on (Claude Code working in that folder, say): it can read `.lorefile/auth.toml`, run `lorefile trust … accept` or edit the YAML, as it always could, and the stdio door (`lorefile mcp`) is built for exactly that kind of agent. Keep an agent you don't want accepting out of that folder. Reading the page's API with either token still works. **Already connected an agent over HTTP before 0.3.6? Switch it to the agent token once**: its old setup sends the login token, which `/mcp` now refuses. Run the `claude mcp add` line the server prints (after `claude mcp remove lorefile`), or press **Show the agent token** in Settings. Agents over stdio (`lorefile mcp`) and OAuth connections need no change.
+Why two tokens: so an agent can propose but never accept. Agents send the agent token to `/mcp` (`Authorization: Bearer …`); `/mcp` refuses the login token with a 401 that says which token to use instead. The page's sign-in (the `?token=` link and the box) takes only the login token and refuses the agent token. Once you sign in, the browser keeps a cookie made from the login token (a keyed hash), never the token itself: it is neither token, and it works as no bearer. Every page write (accepting, editing, grading, Settings › Connections) takes only that cookie, never a bearer, so nothing an agent holds can accept its own proposal. That protects you from agents that reach Lorefile over MCP or HTTP. It doesn't from an agent with a shell in the folder the server runs on (Claude Code working in that folder, say): it can read `.lorefile/auth.toml`, run `lorefile trust … accept` or edit the YAML, as it always could, and the stdio door (`lorefile mcp`) is built for exactly that kind of agent. Keep an agent you don't want accepting out of that folder. Reading the page's API with either token still works. **Already connected an agent over HTTP before 0.3.6? Switch it to the agent token once**: its old setup sends the login token, which `/mcp` now refuses. Run the `claude mcp add` line the server prints (after `claude mcp remove lorefile`), or press **Show the agent token** in Settings. Agents over stdio (`lorefile mcp`) and OAuth connections need no change. A third kind, named tokens, gives one tool less than the agent token (§4).
 
 **With `--no-auth` there is no sign-in at all, so any program on this machine can accept a proposal**: use it only where that is fine. With no login the server answers only to this machine's names (`localhost`, `127.0.0.1`, `[::1]`) and its `--host` address; behind a proxy or in Docker, add `--allow-host <name>` for the name it sends.
 
@@ -223,6 +223,23 @@ claude mcp add --transport http lorefile http://127.0.0.1:7070/mcp --header "Aut
 
 Settings and Agents › Connect show the HTTP command with the agent token masked. Press **Show the agent token** to put the real one in it, then Copy; the page never reads it by itself (`GET /api/auth` says only whether you are signed in), and never hands out the login token.
 
+**A small local model** (LM Studio, Ollama, Open WebUI; 0.4.2, experimental). Every tool with its full description is about 46,000 characters, more than a small model's whole context. `--tools core` sends five, `summary`, `where_is`, `constraints_for`, `validate` and `propose_patch`, with short descriptions, in about 2,900 characters plus a 670-character `initialize` text (about 900 tokens):
+
+```json
+{ "mcpServers": { "lorefile": { "command": "lorefile", "args": ["mcp", "--dir", "spaces", "--tools", "core"] } } }
+```
+
+`lorefile serve --tools core` does the same for every agent over HTTP. A named token can have its own set: `lorefile token add open-webui --level read --tools core`. A token's own set wins over the server's, wider or narrower, so `serve --tools` is the default for the rest, not a limit. `--tools stable` sends the stable tools in full, and `--tools summary,validate` exactly those. A tool left out is refused when called; every op and argument of the five still works when sent.
+
+**One token per tool** (0.4.2, experimental). The agent token is yours: full rights, and every tool that uses it is the same caller. For Open WebUI, LM Studio or a script, make each its own named token, with its own level:
+
+```bash
+lorefile token add open-webui --level read
+lorefile token add nightly --level propose --as words-bot
+```
+
+Each prints its token once (`lft_…`); send it to `/mcp` as `Authorization: Bearer lft_…`. `read` gets no propose tools, `propose` suggests and always waits for a person, `direct` is written when the server runs with `--allow-edit`, marked unverified (without it, `direct` suggests as `propose` does). Two `lorefile token` commands at once take turns (`.lorefile/tokens.lock`), so neither loses the other's token. `--as` is the caller its checks carry (without it the token acts as no caller, as an OAuth connection with no "Acts as" does); `--private` lets it pass `include_private`. A proposal says which token sent it: `agent via MCP (token "nightly", made 5 Dec)`. `lorefile token list` shows them, and `lorefile token revoke open-webui` cuts one off from its next request, the others untouched; Settings › Connections lists them with Revoke. A named token opens `/mcp` and nothing else: not the page, not `/api/*`. Lorefile keeps only each token's hash, in `.lorefile/tokens.json` in the folder the server runs on. Anyone who can run `lorefile` on that folder can make one, as they can read `auth.toml` already: keep agents you don't trust out of that folder.
+
 Claude Desktop, in `claude_desktop_config.json`, with absolute paths:
 
 ```json
@@ -265,6 +282,9 @@ A window opens on your own server:
 │    ☑ suggest changes                                       │
 │        ◉ wait for me to accept them                        │
 │        ○ go in straight away, marked unverified            │
+│  ▾ Acts as  [ support-agent        ]                       │
+│      The name its checks carry, for actions limited by     │
+│      may_be_called_by. You choose it; the app can't.       │
 │  After you allow it, you go back to  chatgpt.com           │
 │  Asked just now. Only allow it if you pressed Connect      │
 │  yourself just now.                                        │
@@ -273,7 +293,7 @@ A window opens on your own server:
 └────────────────────────────────────────────────────────────┘
 ```
 
-Press Allow in a browser signed in to Lorefile on that address. If it isn't, the window says so and links to the page: sign in there with the login token, then press Allow. Since 0.3.6 only a person signed in on the page can allow a connection (the page's cookie, from the page's own address): a token typed into the window or sent with the request is refused, so no agent can approve one. OAuth's own tokens work on `/mcp` only, never on the page. Untick "suggest changes" for a connection that may only read. On a server with `--allow-edit` you also choose what happens to what it suggests: **wait for me to accept them** (the default), or **go in straight away**, written at once and marked unverified until a person looks. Settings › Connections shows the choice and changes it; agents cannot. Connections approved before 27 Nov 2026 read as "wait", which is a change for a server run with `--allow-edit`: their saves used to be written straight away. Without `--allow-edit` everything waits, as before. Someone who only has the URL gets a 401 from `/mcp` and a page that asks them to sign in. Settings › Connections lists every connection (which address, what it may do, when it was approved and last used) with Disconnect, and a change it suggests is logged as `agent via MCP (connection "ChatGPT", approved 27 Nov)`. Changing the login token disconnects them all.
+Press Allow in a browser signed in to Lorefile on that address. If it isn't, the window says so and links to the page: sign in there with the login token, then press Allow. Since 0.3.6 only a person signed in on the page can allow a connection (the page's cookie, from the page's own address): a token typed into the window or sent with the request is refused, so no agent can approve one. OAuth's own tokens work on `/mcp` only, never on the page. Untick "suggest changes" for a connection that may only read. On a server with `--allow-edit` you also choose what happens to what it suggests: **wait for me to accept them** (the default), or **go in straight away**, written at once and marked unverified until a person looks. Settings › Connections shows the choice and changes it; agents cannot. Connections approved before 27 Nov 2026 read as "wait", which is a change for a server run with `--allow-edit`: their saves used to be written straight away. Without `--allow-edit` everything waits, as before. Someone who only has the URL gets a 401 from `/mcp` and a page that asks them to sign in. Settings › Connections lists every connection (which address, what it may do, when it was approved and last used) with Disconnect, and a change it suggests is logged as `agent via MCP (connection "ChatGPT", approved 27 Nov)`. Changing the login token disconnects them all. **Acts as** (0.4.2) is the caller name its checks carry, for actions limited by `may_be_called_by`: you type it, the app can't, and it starts empty (once the browser is signed in it suggests the names your spaces list). The name the app gives itself ("ChatGPT") is only its claim, and no check trusts it; a connection with no "Acts as" can't ask for a limited action. Settings › Connections changes it later. For a stdio launch, bind the caller in the client's config file: `"args": ["mcp", "--dir", "spaces", "--as", "support-agent"]`.
 
 Good to know:
 
@@ -940,6 +960,8 @@ A long list whose rows all carry the same stamp (thirty imported metrics, say) s
 
 ## What an agent can ask
 
+`--tools` (on `lorefile mcp` and `serve`, experimental) narrows the list an agent is offered: `core` is `summary`, `where_is`, `validate` and `propose_patch`, for a small local model.
+
 | The person says | The agent calls | What comes back |
 |---|---|---|
 | What is an Order, and what do we track about it? | `describe("Order")` | Fields in plain words, links, guardrails, where the rows live |
@@ -1550,7 +1572,7 @@ caller: support-agent may call this action (as said)
 
 One entry with no `when` answers its `by` exactly as written, so a moved action answers as it did in format 4, and `by: nobody` alone is no approval at all. A `when` the inputs can't settle (a field the row left out, an input not given) makes the check unknown and names what to fetch; Lorefile never skips to a later entry, which could name a lesser approver. Write `has(order.total) && …` when a row without the field is meant to fall through. Nothing is guessed from words: a `by` that reads as a sentence is warned about (W160), and `validate` says when a list can't work (E040) or doesn't say who approves otherwise (W159). People counts each name in `by` exactly ("approves 14 actions"). `describe` gives each entry with its words ("Store manager when amount <= 500") and what agents may do in three words: run, ask first, or never.
 
-**Who may ask** (format 5). `may_be_called_by:` lists the callers, by the names agents give, that may ask for an action; `[nobody]` means no agent may, and a person does it by hand. With no list, any caller may. A check takes `caller` (MCP `validate`; `check --caller` on the CLI): a caller not on the list fails, and a check of a limited action with no caller answers unknown. A function's own `may_be_called_by` counts too when the action's `does:` picks it, in a space that is format 5 on disk: the caller must be on both lists. Over stdio, the CLI and the agent token, `caller` is taken as said (`known_by: "said"`); over an OAuth connection the caller is the name the person approved for that connection (`known_by: "connection"`), and a different `caller` is ignored with a note. Lorefile is not the lock: it never runs the action, so the system that does is what stops a caller; `may_be_called_by` is a guardrail for agents that cooperate, like every other rule here. A change to an action's `approvals:` or to who may call an action or a function always waits for a person, whatever the server's edit mode. Private definitions (`private: true`) are a key format 5 reads and keeps, but 0.4.0's checks don't honour it yet.
+**Who may ask** (format 5). `may_be_called_by:` lists the callers, by the names agents give, that may ask for an action; `[nobody]` means no agent may, and a person does it by hand. With no list, any caller may. A check takes `caller` (MCP `validate`; `check --caller` on the CLI): a caller not on the list fails, and a check of a limited action with no caller answers unknown. A function's own `may_be_called_by` counts too when the action's `does:` picks it, in a space that is format 5 on disk: the caller must be on both lists. Over stdio, the CLI and the agent token, `caller` is taken as said (`known_by: "said"`); over an OAuth connection the caller is the name a person sets for it as **Acts as** (on the Allow page, or in Settings › Connections), never the name the app gives itself (`known_by: "connection"`), and a different `caller` is ignored with a note; a connection with none can't ask for a limited action. `lorefile mcp --as support-agent` binds the caller for a stdio launch. Lorefile is not the lock: it never runs the action, so the system that does is what stops a caller; `may_be_called_by` is a guardrail for agents that cooperate, like every other rule here. A change to an action's `approvals:` or to who may call an action or a function always waits for a person, whatever the server's edit mode. Private definitions (`private: true`) are a key format 5 reads and keeps, but 0.4.0's checks don't honour it yet.
 
 **Every rule on what an action takes runs by itself.** `check` (the CLI, MCP `validate`, the page's Try it) runs:
 
@@ -1700,7 +1722,7 @@ terms:
 
 - **Where the key goes.** On an area and a sub-area, an entity, a field (long form), a link, a field set, a guardrail, an action, a metric, a function, a source, a word, one entry of `decided:`, and a `uses:` line (`{ pack: personal, private: true }` makes the whole base private). A private area takes its entities; a private entity takes its fields, its links (and links to it), its rows, the words that mean it and the guardrails on it; a private field takes the guardrails whose rule reads it. Nothing else follows: an action that takes a private entity stays, and an agent reads its input as `(private)` (W162 says so, so you can mark the action too).
 - **Private changes what is shown, never what a check answers.** A private guardrail runs and counts. Without `include_private`, its line in a check carries the id and the result and holds back the name and the words (`EN-009 fail (a private rule stops this; ask the owner)`).
-- **Who may ask.** Every tool that shows definitions takes `include_private: true`. stdio, the CLI (`--include-private`) and the agent token may pass it. An OAuth connection (ChatGPT, Claude) may only once a person ticks "May read private definitions" for it in Settings › Connections; until then it gets the answer without them and a note saying `include_private` is not allowed on this connection.
+- **Who may ask.** Every tool that shows definitions takes `include_private: true`. stdio, the CLI (`--include-private`), the agent token and a named token made with `--private` may pass it. An OAuth connection (ChatGPT, Claude) may only once a person ticks "May read private definitions" for it in Settings › Connections; until then it gets the answer without them and a note saying `include_private` is not allowed on this connection.
 - **What an agent reads without it.** `summary` leaves private things out and counts them ("Not shown: 1 private entity (4 fields), 1 private word"), and the summary on a budget counts them under `Left out:`, numbers only. `search` and `list` never return one. `describe`, `instances`, `constraints_for`, `where_is`, `neighbors` and `path` answer a private name with "Client is private here. Ask with include_private: true on a local connection." The SQL door (`query`, `tables`) holds no private definition, view or column, and the `ontology://` resources never hold one. `where_is(url)` never names a private source or what it holds.
 - **What an agent may change.** `propose_patch` refuses an op on a private definition in `describe`'s words, and so do `learn_run` (before a claim is compared with anything, so `already_known` is never said about one) and `learn_file`. `propose_change` refuses a file that holds a private definition ("use propose_patch"). The op `set_private {kind, name, field|link, on}` marks one; turning private **off** always waits for a person, even on a server that writes clean changes, and so does a `propose_change` that takes the key out, a file moved out of `private/`, a `uses:` line losing `private: true`, or removing or renaming a private definition. A rule, `when`, metric `sql`, `filter` or `measure`, kind `where` or field `column` an agent writes that names a private field is refused the same way. And on a space that keeps any private definition, every change from a connection that may not read private definitions (an OAuth connection with "May read private definitions" off) waits for a person, whatever it touches, even when that connection may write straight in: a change nobody writes can't be read back. For a caller that may read private definitions (stdio, the CLI, the agent token), private is what is shown by default, not a lock.
 - **Exports** (Ossie, Turtle and its SHACL shapes) leave private definitions out, with a count in the export's notes; an action that takes a private entity is left out too and named. `lorefile export --include-private` writes them each marked private, so an import makes them private again (Turtle carries the mark on entities, fields, links, guardrails and words).
@@ -1920,12 +1942,15 @@ lorefile check <action> k=v …  exit 2 when blocked, 3 when it could not be che
                                entity an either-or input is, --metric name=value a metric's value a rule reads
 lorefile query "<sql>"         one read-only SELECT/WITH via DuckDB (--limit, max 500; `-` reads stdin)
 lorefile tables                what SQL can see: ontology tables, data views, bindings not attached
-lorefile mcp [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits]   MCP server on stdio; --allow-edit lets
-                               propose_patch and propose_change write
+lorefile mcp [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--as CALLER] [--tools SET]   MCP server on stdio;
+                               --allow-edit lets propose_patch and propose_change write; --as binds the caller every check
+                               carries; --tools all|stable|core|names narrows the tools offered
 lorefile serve --port 7070 [--host H] [--allow-edit] [--no-history] [--commit-edits | --no-commit-edits] [--token T --agent-token A | --no-auth [--i-know]]
-               [--allow-host NAME] [--no-oauth] [--public-url URL] [--oauth-redirect URL]
+               [--allow-host NAME] [--no-oauth] [--public-url URL] [--oauth-redirect URL] [--tools SET]
                                web page and JSON API behind the login token, MCP over HTTP at /mcp behind the agent token;
                                OAuth for ChatGPT's and Claude's connectors on any HTTPS address
+lorefile token add <name> [--level read|propose|direct] [--as CALLER] [--private] [--tools SET]   a named agent token for one tool,
+                               printed once; `token list` shows them, `token revoke <name>` cuts one off
 lorefile init [path]           starter ontology, with its own git history when it is not inside a repository
 lorefile                       on a terminal in a folder with no space: one question (blank, starter or an example), then the page
 lorefile examples [list | add <name>|<file.tar.gz> [--copy-to F] | remove <name>]   the examples; large ones are fetched only by name, checked against the SHA-256 built in
@@ -2010,7 +2035,54 @@ CUS-0103: Fail: refund_order is blocked by RT-005.
 | `propose(&Change, &Note)` | MCP `propose_patch` | queues the change under `.lorefile/proposals/` for a person to accept on the page; the proposal reads `agent via library (name)` |
 | `include_private()` | `include_private: true` | the same space, answering with private definitions shown |
 
-**What it never does.** It never accepts a proposal (a person does, on the page, signed in), never writes a space's YAML files, never runs an action and never reads a credential; built with `default-features = false` the sign-in and token code isn't even compiled in. It reads rows inside the space's folder only. The one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. **Private definitions** stay out of every answer, exactly as MCP leaves them out for a caller who doesn't ask, unless the app calls `include_private()`; a check still runs every guardrail, and `plan` holds back the text of a file that holds or names one. That is what is shown by default, not a lock: the app can always ask, or read the folder. A value `validate` flags as a possible secret (W130) is never in an answer, asked either way: `plan` shows it as `(not shown)`, an address with `***` for its password, and holds back a file whose flagged setting is a list or a map. What is promised is rule 11 of [STABILITY.md](STABILITY.md), and [`stability/api.txt`](stability/api.txt) lists every public item. The design and its decisions are in [specs/2026-12-03-library-crate.md](specs/2026-12-03-library-crate.md).
+**What it never does.** It never accepts a proposal (a person does, on the page, signed in; with the `serve` feature that page can run in your app, below), never writes a space's YAML files, never runs an action and never reads a credential; built with `default-features = false` the sign-in and token code isn't even compiled in. It reads rows inside the space's folder only. The one process it starts is `git`, read-only, as `lorefile validate` does: when a private definition sits in a file Share pushes, loading, planning and proposing run `git rev-parse --show-toplevel` and `git remote get-url origin` in the space's folder to say W161. **Private definitions** stay out of every answer, exactly as MCP leaves them out for a caller who doesn't ask, unless the app calls `include_private()`; a check still runs every guardrail, and `plan` holds back the text of a file that holds or names one. That is what is shown by default, not a lock: the app can always ask, or read the folder. A value `validate` flags as a possible secret (W130) is never in an answer, asked either way: `plan` shows it as `(not shown)`, an address with `***` for its password, and holds back a file whose flagged setting is a list or a map. What is promised is rule 11 of [STABILITY.md](STABILITY.md), and [`stability/api.txt`](stability/api.txt) lists every public item. The design and its decisions are in [specs/2026-12-03-library-crate.md](specs/2026-12-03-library-crate.md).
+
+### Let other AI apps in, and review in your app
+
+0.4.2, experimental. Your app embeds the library and answers its own agent. To let Claude Desktop, ChatGPT or Open WebUI read the same space, and to give the person the review page, there are two ways, neither a second program beside yours:
+
+```toml
+[dependencies]
+lorefile = { version = "0.4", default-features = false, features = ["serve"] }   # for Server; McpSession needs no feature
+```
+
+```rust
+// Lorefile's own server, in your process, on a port the system picks
+let server = lorefile::Server::start("me/", &lorefile::ServeOptions::new().allow_edit(true))?;
+server.mcp_url();     // http://127.0.0.1:53121/mcp, for other AI apps, with server.agent_token()
+server.login_url();   // the review page, signed in: show it to the person
+server.stop()?;       // finishes what it is answering, then returns
+
+// or no port at all: your program is a helper command an MCP client starts
+lorefile::McpSession::open("me/", &lorefile::McpOptions::new())?.run(std::io::stdin().lock(), std::io::stdout().lock())?;
+```
+
+| | `Server` (`serve` feature) | `McpSession` (no feature) |
+|---|---|---|
+| Other AI apps read and check | yes, over HTTP `/mcp` with the agent token | yes, as a helper command over stdio |
+| They suggest changes | yes | yes (unless `read_only`) |
+| Changes are written | with `allow_edit(true)`, as the program | never: always queued |
+| A person accepts | on the page, in your app's process | not here: start a `Server`, or run the program |
+| Remote connectors (ChatGPT, claude.ai) | with `oauth(true)` and an HTTPS address your app provides | no |
+| A port | yes, `127.0.0.1` by default | no |
+| Cost | `tiny_http`, `getrandom`, the page's HTML | nothing |
+| Built-in examples, example downloads, DuckDB | no (DuckDB with the `duckdb` feature) | no |
+
+Connecting an agent, for each way. Over HTTP, as for `lorefile serve` (Claude Code; ChatGPT and claude.ai with `oauth(true)` and an HTTPS address):
+
+```bash
+claude mcp add --transport http my-space http://127.0.0.1:53121/mcp --header "Authorization: Bearer <agent token>"
+```
+
+As a helper command, in Claude Desktop's `claude_desktop_config.json`:
+
+```json
+{ "mcpServers": { "my-space": { "command": "/Applications/Assistant.app/Contents/MacOS/assistant", "args": ["mcp"] } } }
+```
+
+**Keep it safe.** The login token is the page's password, and whoever has it can accept: show `login_url()` to the person and never hand it to an agent. Give agents `agent_token()`. Keep the host at `127.0.0.1` unless a proxy in front adds HTTPS. Putting `McpSession::handle` behind a port of your own means the token, Host and Origin checks are yours to write; use `Server` instead.
+
+`Server` is the server `lorefile serve` runs, with its sign-in always on: the tokens come from `ServeOptions` or `.lorefile/auth.toml` (made on the first start), never from the environment. It prints nothing, so where the program would warn it refuses instead: on an address other than this machine's (`0.0.0.0`, a network address) a login token under 16 characters is an `Error::Refused`. `McpSession` queues what the client suggests, runs no git that writes, and holds private definitions back unless `McpOptions::allow_private()`. `cargo run --example mcp_helper -- examples/ecommerce` and `cargo run --example serve_inprocess --no-default-features --features serve` show each.
 
 ## Tests
 

@@ -21,12 +21,14 @@ use crate::patch;
 use crate::proposals;
 use crate::review;
 use crate::spaces::{Loaded, Registry, Slot, Space, Writer};
+use crate::tokens;
 use anyhow::Result;
 use serde_json::{json, Value as Json};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 const INDEX_HTML: &str = include_str!("ui/index.html");
@@ -143,9 +145,10 @@ pub fn new_token() -> Result<String> {
     Ok(base64url(&b))
 }
 
-/// One token, in this order: the flag, the environment variable, `<root>/.lorefile/auth.toml`'s
-/// `key`, else none yet (`Ok(None)`: the caller makes one).
-fn one_token(root: &Path, flag: Option<String>, env: &str, flag_name: &str, key: &str) -> Result<Option<(String, TokenFrom)>> {
+/// One token, in this order: the flag, the environment variable (`None`: an app's server, which
+/// reads no environment), `<root>/.lorefile/auth.toml`'s `key`, else none yet (`Ok(None)`: the
+/// caller makes one).
+fn one_token(root: &Path, flag: Option<String>, env: Option<&str>, flag_name: &str, key: &str) -> Result<Option<(String, TokenFrom)>> {
     let checked = |t: &str, what: &str| -> Result<String> {
         token_ok(t).map_err(|e| anyhow::anyhow!("{}: {}", what, e))?;
         Ok(t.to_string())
@@ -153,9 +156,11 @@ fn one_token(root: &Path, flag: Option<String>, env: &str, flag_name: &str, key:
     if let Some(t) = flag {
         return Ok(Some((checked(t.trim(), flag_name)?, TokenFrom::Flag)));
     }
-    if let Ok(t) = std::env::var(env) {
-        if !t.trim().is_empty() {
-            return Ok(Some((checked(t.trim(), env)?, TokenFrom::Env)));
+    if let Some(env) = env {
+        if let Ok(t) = std::env::var(env) {
+            if !t.trim().is_empty() {
+                return Ok(Some((checked(t.trim(), env)?, TokenFrom::Env)));
+            }
         }
     }
     let path = auth_file(root);
@@ -167,7 +172,7 @@ fn one_token(root: &Path, flag: Option<String>, env: &str, flag_name: &str, key:
 }
 
 /// The shortest agent token `serve` takes; a login token this short only gets a warning.
-const MIN_AGENT_TOKEN: usize = 16;
+pub(crate) const MIN_AGENT_TOKEN: usize = 16;
 
 /// The two tokens (0.3.6): the login token (`--token`, `LOREFILE_TOKEN`, `auth.toml`'s `token`) and
 /// the agent token (`--agent-token`, `LOREFILE_AGENT_TOKEN`, `auth.toml`'s `agent_token`), each made
@@ -176,8 +181,19 @@ pub fn resolve_login(root: &Path, flag: Option<String>, agent_flag: Option<Strin
     if no_auth {
         return Ok(Login { token: None, from: None, agent: None, agent_from: None, hosts: Vec::new() });
     }
-    let login = one_token(root, flag, TOKEN_ENV, "--token", "token")?;
-    let agent = one_token(root, agent_flag, AGENT_TOKEN_ENV, "--agent-token", "agent_token")?;
+    login_from(root, flag, agent_flag, true)
+}
+
+/// The two tokens for a server an app starts (`lorefile::Server`, #38): the ones the app gives,
+/// else `auth.toml`'s, else new ones saved there, exactly as `resolve_login` without the
+/// environment, which is the app's and not Lorefile's to read. There is no `--no-auth` here.
+pub fn resolve_login_given(root: &Path, token: Option<String>, agent: Option<String>) -> Result<Login> {
+    login_from(root, token, agent, false)
+}
+
+fn login_from(root: &Path, flag: Option<String>, agent_flag: Option<String>, read_env: bool) -> Result<Login> {
+    let login = one_token(root, flag, read_env.then_some(TOKEN_ENV), "--token", "token")?;
+    let agent = one_token(root, agent_flag, read_env.then_some(AGENT_TOKEN_ENV), "--agent-token", "agent_token")?;
     let path = auth_file(root);
     // an agent token is new in 0.3.6, so no setup has a short one: refused, never repeated (polish after
     // the 0.3.6 re-check). A short login token only warns at start: setups made before may use one
@@ -260,7 +276,7 @@ fn read_sign_out(root: &Path) -> String {
         Ok(()) => String::new(),
         Err(e) => format!(" It can't be written either ({}), so this happens again at every start until it can.", e),
     };
-    eprintln!("Warning: {} {}, so the page's cookie now uses a new value and every browser signs in again.{}", path.display(), why, saved);
+    crate::notice(&format!("Warning: {} {}, so the page's cookie now uses a new value and every browser signs in again.{}", path.display(), why, saved));
     fresh
 }
 
@@ -521,6 +537,13 @@ fn send(req: Request, resp: Response<std::io::Cursor<Vec<u8>>>) {
     let _ = req.respond(if wants { gzipped(resp) } else { resp });
 }
 
+/// A server an app starts with `serve` alone has no `flate2` (#38): its answers go out plain.
+#[cfg(not(feature = "cli"))]
+fn gzipped(resp: Response<std::io::Cursor<Vec<u8>>>) -> Response<std::io::Cursor<Vec<u8>>> {
+    resp
+}
+
+#[cfg(feature = "cli")]
 fn gzipped(resp: Response<std::io::Cursor<Vec<u8>>>) -> Response<std::io::Cursor<Vec<u8>>> {
     use std::io::Write;
     if resp.data_length().map(|n| n < 1400).unwrap_or(true) || resp.headers().iter().any(|h| h.field.equiv("Content-Encoding")) {
@@ -1078,7 +1101,7 @@ fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc
             view
         }
         Err(e) => {
-            eprintln!("warn  {}'s draft in {} could not be laid over the space ({}); showing main", name, space_id, e);
+            crate::notice(&format!("warn  {}'s draft in {} could not be laid over the space ({}); showing main", name, space_id, e));
             main
         }
     }
@@ -1539,7 +1562,7 @@ fn accept(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &proposal
     let out = edit::apply_many(&st.dir, edit, &st.report, &files, &note, label);
     if out.written && (branch_tip.is_some() || (replanned && p.branch.is_some())) {
         if let Err(e) = proposals::close_branch(&st.dir, spaces_root, p) {
-            eprintln!("warn  {} was merged, but its branch stays: {}", p.id, e);
+            crate::notice(&format!("warn  {} was merged, but its branch stays: {}", p.id, e));
         }
     }
     let mut j = out.to_json();
@@ -1697,7 +1720,7 @@ fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &pr
         let _ = proposals::mark_accepted(&st.dir, &p.id, by, vec![], None, out.commit.clone(), errors_before);
         if branch_tip.is_some() {
             if let Err(e) = proposals::close_branch(&st.dir, spaces_root, p) {
-                eprintln!("warn  {} was merged, but its branch stays: {}", p.id, e);
+                crate::notice(&format!("warn  {} was merged, but its branch stays: {}", p.id, e));
             }
         }
     } else {
@@ -1710,7 +1733,7 @@ fn accept_group(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &pr
                 let message = format!("{}\n\nWhat is left after {} was accepted, on {} as it is now.", what, plan.words, repo.main);
                 match crate::branch::rebase_rest(&repo, kind, &p.id, tip, &set, via, &message) {
                     Ok(t) => moved = Some(t),
-                    Err(e) => eprintln!("warn  {} keeps its branch where it was: {}", p.id, e),
+                    Err(e) => crate::notice(&format!("warn  {} keeps its branch where it was: {}", p.id, e)),
                 }
             }
         }
@@ -1777,7 +1800,7 @@ fn take_back(st: &mut State<'_>, edit: EditConfig, spaces_root: &Path, p: &propo
         let _ = proposals::mark_taken_back(&st.dir, &p.id, by);
         // it waits again, so its branch is there again
         if let Err(e) = proposals::reopen_branch(&st.dir, spaces_root, p) {
-            eprintln!("warn  {} waits again without its branch: {}", p.id, e);
+            crate::notice(&format!("warn  {} waits again without its branch: {}", p.id, e));
         }
         proposals::log(&st.dir, by, &format!("{} took back {}", name, what), &p.file);
         st.reload();
@@ -1812,15 +1835,33 @@ fn spaces_json(reg: &Mutex<Registry>, edit: EditConfig) -> Json {
         "single": r.single,
         "editable": edit.allow,
         "can_create": edit.allow && !r.single,
-        // the large examples this binary offers to download, for the New space screen
-        "examples": crate::examples::page_list(&r.root),
+        // the large examples this binary offers to download, for the New space screen (none
+        // without the program: a server an app starts has no example downloads, #38)
+        "examples": example_list(&r.root),
     })
+}
+
+#[cfg(feature = "cli")]
+fn example_list(root: &Path) -> Json {
+    json!(crate::examples::page_list(root))
+}
+
+#[cfg(not(feature = "cli"))]
+fn example_list(_root: &Path) -> Json {
+    json!([])
+}
+
+/// The example routes in a server an app starts (#38): it has no example downloads.
+#[cfg(not(feature = "cli"))]
+fn examples_api(_req: &Request, _reg: &Mutex<Registry>, _edit: EditConfig, _method: &Method, _path: &str, _body: &Json, _json_body: bool) -> Response<std::io::Cursor<Vec<u8>>> {
+    json_response(404, &json!({ "error": "this build has no example downloads" }))
 }
 
 /// `GET /api/examples`: the large examples this binary offers. `POST /api/examples/add` with
 /// `{"id": …}` fetches one, checks it against the list built into the binary and adds it as the
 /// read-only `@<id>`. Only an id is read from the body: the address and the checksum come from the
 /// list, never from the request. The download runs with no lock held.
+#[cfg(feature = "cli")]
 fn examples_api(req: &Request, reg: &Mutex<Registry>, edit: EditConfig, method: &Method, path: &str, body: &Json, json_body: bool) -> Response<std::io::Cursor<Vec<u8>>> {
     let root = lock(reg).root.clone();
     match (method, path) {
@@ -1912,14 +1953,223 @@ fn plural_word(n: usize, word: &str) -> String {
     format!("{} {}{}", n, word, if n == 1 { "" } else { "s" })
 }
 
-/// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
-/// picked an example); `None` is the page's root, which lands on your first space.
-pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>) -> Result<()> {
+/// How long a stopping server keeps answering connections that were open when it stopped (a
+/// request still arriving) once nothing is being answered: #38, decision 4.
+const STOP_QUIET: Duration = Duration::from_millis(500);
+
+/// What a stopping server waits on: when it began to stop, how long it may take, and how many
+/// requests are being answered.
+struct Draining {
+    /// `(since, until)` once `stop` (or a drop) began.
+    stopping: Mutex<Option<(Instant, Instant)>>,
+    /// Requests being answered: a `Busy` for each.
+    busy: Mutex<usize>,
+    /// How long it keeps reading the connections open at the stop once nothing is being answered.
+    quiet: Duration,
+}
+
+/// One request being answered; dropped (also by a panic in the handler) it counts down.
+struct Busy(Arc<Draining>);
+
+impl Busy {
+    fn new(d: &Arc<Draining>) -> Busy {
+        *d.busy.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Busy(Arc::clone(d))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let mut n = self.0.busy.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+    }
+}
+
+/// The facts the program's start-up lines print, worked out while the server started.
+pub struct Facts {
+    pub mine: usize,
+    pub fetched: usize,
+    pub shipped: usize,
+    pub single: bool,
+    pub root: PathBuf,
+    pub named: usize,
+}
+
+/// A server started by `start`: the program's `run` waits on it, the library's `Server` stops it.
+pub struct Running {
+    server: Option<Arc<Server>>,
+    /// A second handle on the listening socket: `stop` closes the listener through it, so a new
+    /// connection is refused while the ones already open are answered.
+    gate: Option<std::net::TcpListener>,
+    accept: Option<std::thread::JoinHandle<()>>,
+    draining: Arc<Draining>,
+    /// The address it is bound to, with the real port.
+    pub addr: std::net::SocketAddr,
+    pub facts: Facts,
+    ctx: Arc<Ctx>,
+}
+
+impl Running {
+    /// The login token (the page's password) and the agent token it runs with; `None` with no login.
+    pub fn tokens(&self) -> (Option<&str>, Option<&str>) {
+        (self.ctx.token.as_deref(), self.ctx.agent.as_deref())
+    }
+
+    /// Begin to stop: accept no new connection, and answer the open ones for at most `wait`.
+    fn begin_stop(&mut self, wait: Duration) {
+        {
+            let mut s = self.draining.stopping.lock().unwrap_or_else(|e| e.into_inner());
+            if s.is_none() {
+                let now = Instant::now();
+                *s = Some((now, now + wait));
+            }
+        }
+        // close the listener: with the socket non-blocking, tiny_http's accept takes the one
+        // connection below, finds no other and lets the listener go; this handle goes too
+        if let Some(gate) = self.gate.take() {
+            let _ = gate.set_nonblocking(true);
+            let ip = match self.addr.ip() {
+                std::net::IpAddr::V4(v) if v.is_unspecified() => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                std::net::IpAddr::V6(v) if v.is_unspecified() => std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+                ip => ip,
+            };
+            let _ = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::new(ip, self.addr.port()), Duration::from_secs(1));
+        }
+        if let Some(server) = &self.server {
+            server.unblock();
+        }
+    }
+
+    /// Stop: accept nothing new, answer what is being answered and what the connections open at
+    /// the stop still send, for at most `wait`. `Err` with how many requests were still being
+    /// answered when the wait ran out; the listener is closed either way.
+    pub fn stop(mut self, wait: Duration) -> std::result::Result<(), usize> {
+        self.begin_stop(wait);
+        if let Some(accept) = self.accept.take() {
+            let _ = accept.join();
+        }
+        let left = *self.draining.busy.lock().unwrap_or_else(|e| e.into_inner());
+        // the last handle: tiny_http closes the connections' reading side; a request already taken
+        // is still answered
+        self.server.take();
+        if left == 0 { Ok(()) } else { Err(left) }
+    }
+
+    /// Wait until the server ends by itself (its listener failed): what `lorefile serve` does.
+    pub fn wait(mut self) {
+        if let Some(accept) = self.accept.take() {
+            let _ = accept.join();
+        }
+    }
+}
+
+impl Drop for Running {
+    /// Dropped without `stop`: it stops accepting and does not wait.
+    fn drop(&mut self) {
+        if self.accept.is_some() {
+            self.begin_stop(Duration::ZERO);
+        }
+    }
+}
+
+/// The accept loop: a thread per request, as always. Once stopping, it keeps taking what the
+/// connections open at the stop still send, until nothing is being answered and nothing came for
+/// `quiet`, or the wait runs out.
+fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, draining: Arc<Draining>) {
+    let mut last = Instant::now();
+    loop {
+        let stopping = *draining.stopping.lock().unwrap_or_else(|e| e.into_inner());
+        let got = match stopping {
+            None => server.recv().map(Some),
+            Some((since, until)) => {
+                let now = Instant::now();
+                let idle = *draining.busy.lock().unwrap_or_else(|e| e.into_inner()) == 0;
+                if now >= until || (idle && now.duration_since(last.max(since)) >= draining.quiet) {
+                    break;
+                }
+                server.recv_timeout(Duration::from_millis(20))
+            }
+        };
+        match got {
+            Ok(Some(req)) => {
+                last = Instant::now();
+                let (reg, ctx, busy) = (Arc::clone(&reg), Arc::clone(&ctx), Busy::new(&draining));
+                // a thread per request: a slow or stalled client holds its own thread, not the server
+                let _ = std::thread::Builder::new().stack_size(REQUEST_STACK).spawn(move || {
+                    let _busy = busy;
+                    handle(req, &reg, &ctx)
+                });
+            }
+            Ok(None) => {}
+            // the listener closed: by `stop` (then keep draining), or by itself (the server ends)
+            Err(_) if draining.stopping.lock().unwrap_or_else(|e| e.into_inner()).is_some() => {}
+            Err(_) => break,
+        }
+    }
+}
+
+/// Start the server: bind, build what every request reads, and answer on threads of its own
+/// (#38, decisions 2 and 3). It prints nothing: the program's `run` says the start-up lines, and
+/// `lorefile::Server` is this in an app. A port that can't be bound is the error.
+#[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
+pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet) -> Result<Running> {
+    start_quiet(reg, host, port, edit, login, flags, tools, STOP_QUIET)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_quiet(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, quiet: Duration) -> Result<Running> {
     let addr = format!("{}:{}", host, port);
-    let server = Server::http(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
+    let listener = std::net::TcpListener::bind(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
+    let bound = listener.local_addr().map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
+    let gate = listener.try_clone().ok();
+    let server = Server::from_listener(listener, None).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let mine = reg.user_spaces().len();
     let fetched = reg.spaces.values().filter(|s| s.downloaded).count();
-    let shipped = reg.spaces.len() - mine - fetched;
+    let facts = Facts { mine, fetched, shipped: reg.spaces.len() - mine - fetched, single: reg.single, root: reg.root.clone(), named: 0 };
+    // named agent tokens (#43): read now, and again whenever the file changes
+    let named = tokens::Tokens::open(&reg.root);
+    let facts = Facts { named: named.count(), ..facts };
+    let oauth_off = oauth_off_reason(login, flags);
+    let oauth_srv = match (&oauth_off, &login.token) {
+        (None, Some(t)) => {
+            let link_note = match &login.from {
+                Some(TokenFrom::Env) => Some(format!("sign in with the token in {}", TOKEN_ENV)),
+                Some(TokenFrom::Flag) => Some("sign in with the token given to --token".to_string()),
+                _ => None,
+            };
+            let cfg = oauth::Config { login: t.clone(), pinned: flags.public_url.clone(), extra_redirects: flags.redirects.clone(), edit_allowed: edit.allow, link_note };
+            Some(Arc::new(oauth::Server::open(&reg.root, cfg, oauth::Clock::system())))
+        }
+        _ => None,
+    };
+    let root_s = std::fs::canonicalize(&reg.root).unwrap_or_else(|_| reg.root.clone()).display().to_string();
+    let single = reg.single;
+
+    // with no login, the Host names that may reach it: the bound address (not 0.0.0.0, which is
+    // every address) and --allow-host; this machine's own names always
+    let mut hosts = login.hosts.clone();
+    if !matches!(host, "0.0.0.0" | "::" | "[::]") {
+        hosts.extend(allowed_host(host).ok());
+    }
+    let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &read_sign_out(&reg.root))));
+    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
+    let reg = Arc::new(Mutex::new(reg));
+    let server = Arc::new(server);
+    let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
+    let accept = {
+        let (server, ctx, draining) = (Arc::clone(&server), Arc::clone(&ctx), Arc::clone(&draining));
+        std::thread::Builder::new().name("lorefile-accept".into()).spawn(move || accept_loop(server, reg, ctx, draining)).map_err(|e| anyhow::anyhow!("cannot start the server's thread: {}", e))?
+    };
+    Ok(Running { server: Some(server), gate, accept: Some(accept), draining, addr: bound, facts, ctx })
+}
+
+/// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
+/// picked an example); `None` is the page's root, which lands on your first space.
+#[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
+pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet) -> Result<()> {
+    let running = start(reg, host, port, edit, &login, &flags, tools.clone())?;
+    let f = &running.facts;
+    let (mine, fetched, shipped) = (f.mine, f.fetched, f.shipped);
     // the address to open from this machine: 0.0.0.0 listens everywhere, 127.0.0.1 reaches it
     let shown = if host == "0.0.0.0" || host == "::" || host == "[::]" { "127.0.0.1".to_string() } else { host.to_string() };
     let base = format!("http://{}:{}", shown, port);
@@ -1929,9 +2179,11 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
         (n, 0) => format!(", plus {} shipped examples", n),
         (n, f) => format!(", plus {} shipped examples and {} downloaded", n, f),
     };
-    let what = if reg.single { format!("one ontology folder, {}{}", reg.root.display(), examples) } else { format!("{} space{} of yours in {}{}", mine, if mine == 1 { "" } else { "s" }, reg.root.display(), examples) };
+    let what = if f.single { format!("one ontology folder, {}{}", f.root.display(), examples) } else { format!("{} space{} of yours in {}{}", mine, if mine == 1 { "" } else { "s" }, f.root.display(), examples) };
     eprintln!("Lorefile {} · {} · edit mode {}", env!("CARGO_PKG_VERSION"), what, if edit.allow { "on" } else { "off" });
     let mcp_url = format!("{}/mcp", base);
+    let named_count = f.named;
+    let named_words = |n: usize| if n == 1 { "1 named token".to_string() } else { format!("{} named tokens", n) };
     match (&login.token, &login.from) {
         (Some(t), Some(from)) => {
             let (open, note) = match from {
@@ -1954,6 +2206,9 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
             };
             eprintln!("Agents  {}   Authorization: Bearer {}   {}", mcp_url, agent, agent_note);
             eprintln!("        claude mcp add --transport http lorefile {} --header \"Authorization: Bearer {}\"", mcp_url, agent);
+            if named_count > 0 {
+                eprintln!("Tokens  {} (lorefile token list); the agent token above is the owner's, with full rights", named_words(named_count));
+            }
             if t.chars().count() < MIN_AGENT_TOKEN {
                 eprintln!("Warning: the login token is shorter than {} characters, so it is easy to guess; `openssl rand -base64 32` makes a good one (an agent token that short is refused)", MIN_AGENT_TOKEN);
             }
@@ -1969,23 +2224,27 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
             eprintln!("Hosts   answers only to {} (--allow-host <name> adds the name a proxy or Docker uses)", names.join(", "));
             eprintln!("MCP     {}", mcp_url);
             eprintln!("        claude mcp add --transport http lorefile {}", mcp_url);
+            if named_count > 0 {
+                eprintln!("Tokens  {} {} not used: with --no-auth every caller is the owner", named_words(named_count), if named_count == 1 { "is" } else { "are" });
+            }
         }
     }
-    eprintln!("        or over stdio on this machine: lorefile mcp --dir {}", reg.root.display());
-    let oauth_off = oauth_off_reason(&login, &flags);
-    let oauth_srv = match (&oauth_off, &login.token) {
-        (None, Some(t)) => {
-            let link_note = match &login.from {
-                Some(TokenFrom::Env) => Some(format!("sign in with the token in {}", TOKEN_ENV)),
-                Some(TokenFrom::Flag) => Some("sign in with the token given to --token".to_string()),
-                _ => None,
-            };
-            let cfg = oauth::Config { login: t.clone(), pinned: flags.public_url.clone(), extra_redirects: flags.redirects.clone(), edit_allowed: edit.allow, link_note };
-            Some(Arc::new(oauth::Server::open(&reg.root, cfg, oauth::Clock::system())))
-        }
-        _ => None,
-    };
-    match (&oauth_srv, &oauth_off) {
+    eprintln!("        or over stdio on this machine: lorefile mcp --dir {}", f.root.display());
+    // a small tool set (#40): what every agent is offered, unless a named token has its own
+    if tools != crate::mcp::ToolSet::All {
+        let names: Vec<String> = match &tools {
+            crate::mcp::ToolSet::Core => crate::mcp::CORE_TOOLS.iter().map(|t| t.to_string()).collect(),
+            crate::mcp::ToolSet::Stable => crate::mcp::STABLE_TOOLS.iter().map(|t| t.to_string()).collect(),
+            crate::mcp::ToolSet::Only(n) => n.clone(),
+            crate::mcp::ToolSet::All => Vec::new(),
+        };
+        let lead = match &tools {
+            crate::mcp::ToolSet::Only(_) => String::new(),
+            t => format!("{}: ", t.words()),
+        };
+        eprintln!("Tools   {}{} (--tools)", lead, names.join(", "));
+    }
+    match (&running.ctx.oauth, &running.ctx.oauth_off) {
         (Some(o), _) => {
             let n = o.connection_count();
             let count = if n == 0 { "no connections yet".to_string() } else { plural_word(n, "connection") };
@@ -2013,23 +2272,8 @@ pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login,
     } else {
         eprintln!("Edit    off (start with --allow-edit to edit from the page)");
     }
-    let root_s = std::fs::canonicalize(&reg.root).unwrap_or_else(|_| reg.root.clone()).display().to_string();
-    let single = reg.single;
-
-    // with no login, the Host names that may reach it: the bound address (not 0.0.0.0, which is
-    // every address) and --allow-host; this machine's own names always
-    let mut hosts = login.hosts.clone();
-    if !matches!(host, "0.0.0.0" | "::" | "[::]") {
-        hosts.extend(allowed_host(host).ok());
-    }
-    let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &read_sign_out(&reg.root))));
-    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token, agent: login.agent, page_key, hosts, cookie: format!("lorefile-{}", port), oauth: oauth_srv, oauth_off, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
-    let reg = Arc::new(Mutex::new(reg));
-    for req in server.incoming_requests() {
-        let (reg, ctx) = (Arc::clone(&reg), Arc::clone(&ctx));
-        // a thread per request: a slow or stalled client holds its own thread, not the server
-        let _ = std::thread::Builder::new().stack_size(REQUEST_STACK).spawn(move || handle(req, &reg, &ctx));
-    }
+    // answer until the listener fails, as always
+    running.wait();
     Ok(())
 }
 
@@ -2054,6 +2298,10 @@ struct Ctx {
     oauth: Option<Arc<oauth::Server>>,
     /// Why it is off: a word for the page and the start-up line's words.
     oauth_off: Option<(&'static str, String)>,
+    /// Named agent tokens (#43), from `.lorefile/tokens.json`: they open `/mcp` and nothing else.
+    tokens: tokens::Tokens,
+    /// The tools every agent is offered (`--tools`, #40), unless a named token has its own.
+    tools: crate::mcp::ToolSet,
     /// The home page's ghosts of waiting proposals, by space, proposal and the space's files,
     /// so a refresh does not compile them again.
     ghosts: Mutex<HashMap<String, Json>>,
@@ -2078,7 +2326,7 @@ impl Ctx {
         let Some(login) = &self.token else { return };
         let Ok(value) = new_token() else { return };
         if let Err(e) = write_sign_out(&self.root, &value) {
-            eprintln!("warn  signed out, but {} could not be saved ({}): after a restart, cookies from before work again", sign_out_file(&self.root).display(), e);
+            crate::notice(&format!("warn  signed out, but {} could not be saved ({}): after a restart, cookies from before work again", sign_out_file(&self.root).display(), e));
         }
         let key = page_cookie(login, &value);
         match self.page_key.lock() {
@@ -2088,16 +2336,18 @@ impl Ctx {
     }
 }
 
-/// Who is calling `/mcp`: the owner (the agent token, Claude Code's header), or a
-/// connection that signed in with OAuth.
+/// Who is calling `/mcp`: the owner (the agent token, Claude Code's header), a named agent token
+/// (#43), or a connection that signed in with OAuth.
 enum Caller {
     Owner,
+    Token(tokens::Grant),
     Connection(oauth::Grant),
 }
 
-/// The agent token first, then an OAuth access token issued for exactly this MCP address on the
-/// public address this request came through. The login token is the page's password and is not
-/// taken here (0.3.6): an agent that holds it could sign in to the page and accept.
+/// The agent token first, then a named token, then an OAuth access token issued for exactly this
+/// MCP address on the public address this request came through. The login token is the page's
+/// password and is not taken here (0.3.6): an agent that holds it could sign in to the page and
+/// accept. With `--no-auth` everyone is the owner, so a named token means nothing there.
 fn caller(req: &Request, ctx: &Ctx, public: Option<&str>, space: Option<&str>) -> Option<Caller> {
     if ctx.token.is_none() {
         return Some(Caller::Owner);
@@ -2105,6 +2355,9 @@ fn caller(req: &Request, ctx: &Ctx, public: Option<&str>, space: Option<&str>) -
     let given = bearer(req)?;
     if ctx.agent.as_deref().is_some_and(|a| same_token(&given, a)) {
         return Some(Caller::Owner);
+    }
+    if let Some(g) = ctx.tokens.check(&given) {
+        return Some(Caller::Token(g));
     }
     let (o, origin) = (ctx.oauth.as_ref()?, public?);
     let resource = match space {
@@ -2124,8 +2377,68 @@ fn reply_response(r: oauth::Reply) -> Response<std::io::Cursor<Vec<u8>>> {
     resp
 }
 
-/// Settings › Connections: list, and Disconnect (one, or `all`).
-fn oauth_api(req: &Request, ctx: &Ctx, method: &Method, path: &str, body: &Json) -> Response<std::io::Cursor<Vec<u8>>> {
+/// Settings › Connections: the named tokens (#43). `GET /api/tokens` lists them, never a hash or a
+/// token; `POST /api/tokens/<name>/revoke` takes one out, from the page only (its cookie and write
+/// header: any bearer is refused). With `--no-auth` they are listed as not used.
+fn tokens_api(req: &Request, ctx: &Ctx, method: &Method, path: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let answer = |ok: bool| {
+        let mut j = ctx.tokens.json();
+        j["used"] = json!(ctx.token.is_some());
+        if ok {
+            j["ok"] = json!(true);
+        }
+        j
+    };
+    match method {
+        Method::Get if path == "/api/tokens" => json_response_private(200, &answer(false)),
+        Method::Post if path.ends_with("/revoke") => {
+            if !write_allowed(req) {
+                return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+            }
+            let name = path.strip_prefix("/api/tokens/").and_then(|r| r.strip_suffix("/revoke")).map(percent_decode).unwrap_or_default();
+            if name.is_empty() || name.contains('/') {
+                return json_response_private(400, &json!({ "error": "say which token: POST /api/tokens/<name>/revoke" }));
+            }
+            match ctx.tokens.revoke(&name) {
+                Ok(()) => json_response_private(200, &answer(true)),
+                Err(e) => json_response_private(400, &json!({ "error": e })),
+            }
+        }
+        _ => json_response(405, &json!({ "error": "method not allowed" })),
+    }
+}
+
+/// Every caller name an action or a function of the user's own spaces lists in `may_be_called_by`
+/// (#42), for the "Acts as" suggestions: without `nobody`, one of each (`approvals::same_name`),
+/// sorted, at most 50. Shipped examples are left out, and a space that doesn't load is skipped.
+/// The registry's lock is held only to look the spaces up.
+fn caller_names(reg: &Mutex<Registry>) -> Vec<String> {
+    let slots: Vec<Arc<Slot>> = {
+        let mut r = lock(reg);
+        let ids: Vec<String> = r.user_spaces().iter().map(|s| s.id.clone()).collect();
+        ids.iter().filter_map(|id| r.slot(id).ok()).collect()
+    };
+    let mut all: Vec<String> = Vec::new();
+    for slot in slots {
+        let Ok((l, _)) = slot.read() else { continue };
+        let lists = l.ont.actions.values().map(|a| &a.may_be_called_by).chain(l.ont.functions.values().map(|f| &f.may_be_called_by));
+        all.extend(lists.flatten().map(|n| n.trim()).filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(crate::schema::NOBODY)).map(str::to_string));
+    }
+    // sorted first, so which spelling of one name is kept doesn't hang on the order files load in
+    all.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    let mut out: Vec<String> = Vec::new();
+    for name in all {
+        if !out.iter().any(|o| crate::approvals::same_name(o, &name)) {
+            out.push(name);
+        }
+    }
+    out.truncate(50);
+    out
+}
+
+/// Settings › Connections: list, Disconnect (one, or `all`), and each connection's settings; and
+/// the caller names "Acts as" suggests (#42).
+fn oauth_api(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path: &str, body: &Json) -> Response<std::io::Cursor<Vec<u8>>> {
     let list = path == "/api/oauth/connections";
     let Some(o) = &ctx.oauth else {
         let (reason, why) = ctx.oauth_off.clone().unwrap_or(("off", "off".into()));
@@ -2137,6 +2450,29 @@ fn oauth_api(req: &Request, ctx: &Ctx, method: &Method, path: &str, body: &Json)
     };
     match method {
         Method::Get if list => json_response(200, &o.connections_json()),
+        // behind the page's sign-in, like every /api/* route: an OAuth access token never opens it
+        Method::Get if path == "/api/oauth/callers" => json_response_private(200, &json!({ "callers": caller_names(reg) })),
+        // "Acts as" (#42): only a person on the page names a connection's caller
+        Method::Post if path.ends_with("/acts_as") && path.starts_with("/api/oauth/connections/") => {
+            if !write_allowed(req) {
+                return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+            }
+            let id = path.strip_prefix("/api/oauth/connections/").and_then(|r| r.strip_suffix("/acts_as")).map(percent_decode).unwrap_or_default();
+            if id.is_empty() || id.contains('/') {
+                return json_response_private(400, &json!({ "error": "say which connection: POST /api/oauth/connections/<id>/acts_as" }));
+            }
+            let Some(text) = body.get("acts_as").and_then(|v| if v.is_null() { Some("") } else { v.as_str() }) else {
+                return json_response_private(400, &json!({ "error": "send {\"acts_as\": \"support-agent\"}, or \"\" for no caller name" }));
+            };
+            match o.set_acts_as(&id, text) {
+                Ok(()) => {
+                    let mut j = o.connections_json();
+                    j["ok"] = json!(true);
+                    json_response_private(200, &j)
+                }
+                Err(e) => json_response_private(400, &json!({ "error": e })),
+            }
+        }
         Method::Post if path.ends_with("/writes") && !list => {
             if !write_allowed(req) {
                 return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
@@ -2292,10 +2628,10 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         if who.is_none() {
             let resp = match (&ctx.oauth, &public) {
                 // on an OAuth address the 401 says where to sign in (RFC 9728)
-                (Some(o), Some(origin)) => json_response(401, &json!({ "error": "sign in: ChatGPT and Claude connect here with OAuth; Claude Code can also send Authorization: Bearer <agent token>, the agent token the server printed when it started" }))
+                (Some(o), Some(origin)) => json_response(401, &json!({ "error": "sign in: ChatGPT and Claude connect here with OAuth; Claude Code can also send Authorization: Bearer <agent token>, the agent token the server printed when it started, or a named token (lorefile token add)" }))
                     .with_header(header("WWW-Authenticate", &o.challenge(origin, &full_path, bearer(&req).is_some())))
                     .with_header(header("Vary", "Host, X-Forwarded-Host, X-Forwarded-Proto, Forwarded")),
-                _ => json_response(401, &json!({ "error": "send Authorization: Bearer <agent token>, the agent token the server printed when it started (saved as agent_token in .lorefile/auth.toml, or in LOREFILE_AGENT_TOKEN)" })).with_header(header("WWW-Authenticate", "Bearer")),
+                _ => json_response(401, &json!({ "error": "send Authorization: Bearer <agent token>, the agent token the server printed when it started (saved as agent_token in .lorefile/auth.toml, or in LOREFILE_AGENT_TOKEN), or a named token (lorefile token add)" })).with_header(header("WWW-Authenticate", "Bearer")),
             };
             let _ = req.respond(resp);
             return;
@@ -2399,9 +2735,16 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         return;
     }
 
-    // Settings › Connections: the agents that signed in with OAuth
-    if path == "/api/oauth/connections" || path.starts_with("/api/oauth/connections/") {
-        let resp = oauth_api(&req, ctx, &method, &path, &body);
+    // Settings › Connections: named agent tokens (#43), listed and revoked; the command line makes them
+    if path == "/api/tokens" || path.starts_with("/api/tokens/") {
+        let resp = tokens_api(&req, ctx, &method, &path);
+        let _ = req.respond(resp);
+        return;
+    }
+
+    // Settings › Connections: the agents that signed in with OAuth, and the names "Acts as" suggests
+    if path == "/api/oauth/connections" || path.starts_with("/api/oauth/connections/") || path == "/api/oauth/callers" {
+        let resp = oauth_api(&req, reg, ctx, &method, &path, &body);
         let _ = req.respond(resp);
         return;
     }
@@ -3208,7 +3551,8 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Ok(m) => m,
         Err(e) => return json_response(400, &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {}", e) } })),
     };
-    let guest = matches!(who, Caller::Connection(_));
+    // a named token is a connection without the sign-in (#43): a guest, like an OAuth one
+    let guest = matches!(who, Caller::Connection(_) | Caller::Token(_));
     let only = match space {
         None => None,
         Some(id) => {
@@ -3236,25 +3580,42 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
     let (can_propose, via) = match (who, &known) {
         (Caller::Owner, Some(n)) => (true, crate::mcp::named_via(n)),
         (Caller::Owner, None) => (true, crate::mcp::VIA.to_string()),
+        (Caller::Token(g), _) => (g.level != tokens::Level::Read, g.label()),
         (Caller::Connection(g), _) => (g.can_propose(), g.label()),
+    };
+    let read_only = match who {
+        Caller::Token(_) => tokens::READ_ONLY,
+        _ => oauth::read_only_refusal(),
     };
     // a connection set to "wait for me" never writes, whatever --allow-edit says; the owner's own agents keep the flag
     let edit = match who {
         Caller::Connection(g) if !g.direct => EditConfig { allow: false, commit: false, ..ctx.edit },
+        // a named token writes only at `direct`, and only on a server with --allow-edit
+        Caller::Token(g) if g.level != tokens::Level::Direct => EditConfig { allow: false, commit: false, ..ctx.edit },
         _ => ctx.edit,
     };
     // the hub holds the registry only to find a space, never while a tool runs
-    // an OAuth connection's approved name is the caller every check names (format 5, M1)
-    let connection = match who {
-        Caller::Connection(g) => Some(g.name.clone()),
-        Caller::Owner => None,
+    // an OAuth connection's caller is the name a person set for it ("Acts as", #42), never the
+    // name the app gave itself (`g.name`, which only labels what it proposes); with none it acts
+    // as no caller, and its `caller` argument is never taken
+    let (connection, unnamed) = match who {
+        Caller::Connection(g) => (g.acts_as.clone(), g.acts_as.is_none().then(|| oauth::UNNAMED.to_string())),
+        // a named token's caller is its --as; without one it acts as no caller, like a connection
+        Caller::Token(g) => (g.acts_as.clone(), g.acts_as.is_none().then(|| tokens::UNNAMED.to_string())),
+        Caller::Owner => (None, None),
     };
     // who may read private definitions (format 5 spec, M2): the agent token, and a connection a person allowed
     let may_private = match who {
         Caller::Owner => true,
+        Caller::Token(g) => g.private,
         Caller::Connection(g) => g.private,
     };
-    let mut hub = Hub { reg, edit, only, can_propose, via, guest, link_base, client: known, connection, may_private };
+    // the tools on offer (#40): a named token's own set wins over the server's; one person made both
+    let (tools, tools_by) = match who {
+        Caller::Token(g) if g.tools.is_some() => (g.tools.clone().unwrap_or_default(), "this token was made with"),
+        _ => (ctx.tools.clone(), "this server was started with"),
+    };
+    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, may_private, embedded: false };
     let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
     match hub.handle_body(&msg) {
         // a new session for an agent that said its name: proposals and history carry it
@@ -3276,6 +3637,37 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
 
 #[cfg(test)]
 mod tests {
+    /// #38, decision 4: a request that never finishes (its body never comes) makes `stop` give up
+    /// after its wait and say how many were still being answered; the listener is closed anyway,
+    /// and the stalled request's thread ends once the server lets go of its connection.
+    #[test]
+    fn stop_gives_up_on_a_request_that_never_finishes() {
+        use std::io::{Read, Write};
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("lorefile-serve-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: stalled\nformat: 5\n").unwrap();
+        let reg = crate::spaces::Registry::discover(&dir, false, false).unwrap();
+        let (login, agent) = ("stop-test-login-token-0123456789abcdefghijk", "stop-test-agent-token-0123456789abcdefghijk");
+        let auth = super::resolve_login_given(&dir, Some(login.into()), Some(agent.into())).unwrap();
+        let running = super::start_quiet(reg, "127.0.0.1", 0, Default::default(), &auth, &super::OAuthFlags { off: true, ..Default::default() }, Default::default(), Duration::from_millis(100)).unwrap();
+        let addr = running.addr;
+        // the headers, and a little of the body they promise (over 1 KB, so tiny_http hands the request
+        // over before its body has come)
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.write_all(format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: 50000\r\n\r\n{{\"jsonrpc\"", addr.port(), agent).as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        assert_eq!(running.stop(Duration::from_millis(500)), Err(1), "one request was still being answered");
+        assert!(started.elapsed() < Duration::from_secs(5), "it gave up after its wait");
+        assert!(std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err(), "the listener is closed");
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut rest = Vec::new();
+        let _ = s.read_to_end(&mut rest);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_registration_limit_sees_the_forwarded_address_only_behind_a_local_proxy() {
         use std::net::IpAddr;

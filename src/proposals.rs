@@ -599,7 +599,7 @@ pub fn open_branch_kind(root: &Path, spaces_root: &Path, p: &mut Proposal, kind:
             Some(name)
         }
         Err(e) => {
-            eprintln!("warn  proposal {} waits without a branch: {}", p.id, e);
+            crate::notice(&format!("warn  proposal {} waits without a branch: {}", p.id, e));
             None
         }
     }

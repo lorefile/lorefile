@@ -1232,7 +1232,7 @@ mod tests {
 /// Every public item of the library, one sorted line each, read from `src/api.rs` (which holds the
 /// whole API by rule; `api_exports_only_the_api` checks `src/lib.rs`): constants, structs with
 /// their derives and `[non_exhaustive]`, public fields, enums and their cases, public functions
-/// with their signatures (`[experimental]` when their docs start so), and trait impls.
+/// with their signatures (`[experimental]` when their docs start `\[experimental\]`), and trait impls.
 pub fn api_lines() -> Vec<String> {
     api_lines_of(include_str!("api.rs"))
 }
@@ -1283,6 +1283,13 @@ fn api_lines_of(src: &str) -> Vec<String> {
         derives.sort();
         format!("{}{}{}", if closed_off { " [non_exhaustive]" } else { "" }, if derives.is_empty() { String::new() } else { format!(" {}", derives.join(", ")) }, serde_of(attrs))
     };
+    // an item compiled only with a feature says so on its line (`cfg(feature = "serve")`, #38): the
+    // list holds every item whatever the build
+    let cfg_of = |attrs: &[syn::Attribute]| -> String {
+        attrs.iter().filter(|a| a.path().is_ident("cfg")).map(|a| format!(" {}", tidy(&a.meta).replacen("cfg (", "cfg(", 1).replace(" = ", "=").replace('=', " = "))).collect()
+    };
+    // docs write it `\[experimental\]`, so rustdoc doesn't take it for a link
+    let exp_of = |attrs: &[syn::Attribute]| if doc_of(attrs).starts_with("\\[experimental\\]") { "   [experimental]" } else { "" };
     // a function's signature as the list writes it: `mut self` is the function's own business
     let sig_of = |sig: &syn::Signature| -> String {
         let s = tidy(sig);
@@ -1294,10 +1301,10 @@ fn api_lines_of(src: &str) -> Vec<String> {
             syn::Item::Const(c) if public(&c.vis) => out.push(format!("const {}: {}", c.ident, tidy(&c.ty))),
             syn::Item::Static(st) if public(&st.vis) => out.push(format!("static {}{}: {}", if matches!(st.mutability, syn::StaticMutability::Mut(_)) { "mut " } else { "" }, st.ident, tidy(&st.ty))),
             syn::Item::Type(t) if public(&t.vis) => out.push(format!("type {}{} = {}", t.ident, tidy(&t.generics), tidy(&t.ty))),
-            syn::Item::Fn(f) if public(&f.vis) => out.push(format!("fn {}{}", sig_of(&f.sig), if doc_of(&f.attrs).starts_with("[experimental]") { "   [experimental]" } else { "" })),
+            syn::Item::Fn(f) if public(&f.vis) => out.push(format!("fn {}{}{}", sig_of(&f.sig), cfg_of(&f.attrs), exp_of(&f.attrs))),
             syn::Item::Struct(s) if public(&s.vis) => {
                 let head = header(&s.attrs);
-                out.push(format!("struct {}{}", s.ident, head));
+                out.push(format!("struct {}{}{}{}", s.ident, head, cfg_of(&s.attrs), exp_of(&s.attrs)));
                 // a private field of an answer that serializes is in its JSON all the same
                 let serialized = head.split("; ").next().unwrap_or("").split([',', ' ']).any(|d| d == "Serialize");
                 for f in s.fields.iter().filter(|f| public(&f.vis) || serialized) {
@@ -1324,13 +1331,14 @@ fn api_lines_of(src: &str) -> Vec<String> {
             }
             syn::Item::Impl(i) => {
                 let ty = tidy(&i.self_ty);
+                let cfg = cfg_of(&i.attrs);
                 if let Some((_, tr, _)) = &i.trait_ {
-                    out.push(format!("impl {} for {}", tidy(tr), ty));
+                    out.push(format!("impl {} for {}{}", tidy(tr), ty, cfg));
                     continue;
                 }
                 for it in &i.items {
                     match it {
-                        syn::ImplItem::Fn(f) if public(&f.vis) => out.push(format!("fn {}::{}{}", ty, sig_of(&f.sig), if doc_of(&f.attrs).starts_with("[experimental]") { "   [experimental]" } else { "" })),
+                        syn::ImplItem::Fn(f) if public(&f.vis) => out.push(format!("fn {}::{}{}{}", ty, sig_of(&f.sig), cfg, exp_of(&f.attrs))),
                         syn::ImplItem::Const(c) if public(&c.vis) => out.push(format!("const {}::{}: {}", ty, c.ident, tidy(&c.ty))),
                         syn::ImplItem::Type(t) if public(&t.vis) => panic!("src/api.rs: `pub type {}::{}` in an inherent impl: the API list can't say it", ty, t.ident),
                         _ => {}
@@ -1589,7 +1597,7 @@ mod api_tests {
                 _ => {}
             }
         }
-        let builtin = ["String", "Vec", "Option", "Result", "bool", "u32", "u64", "usize", "str", "Self", "AsRef", "Into", "IntoIterator", "Iterator", "serde_json::Value"];
+        let builtin = ["String", "Vec", "Option", "Result", "bool", "u16", "u32", "u64", "usize", "str", "Self", "AsRef", "Into", "IntoIterator", "Iterator", "serde_json::Value"];
         let leaks: BTreeSet<String> = names.0.into_iter().filter(|n| !own.contains(n) && !builtin.contains(&n.as_str()) && !n.starts_with("std::")).collect();
         assert!(leaks.is_empty(), "a public signature or field in src/api.rs names a type that is not the library's own, std's or serde_json::Value: {:?}", leaks);
         // the list says it too: no `crate::` anywhere

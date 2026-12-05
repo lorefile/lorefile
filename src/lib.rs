@@ -57,6 +57,15 @@
 //! `duckdb` feature, rows in parquet and duckdb files are not read, and a check that needs them
 //! answers `Unknown` where the program answers.
 //!
+//! # Other AI apps, and the review page, in your app
+//!
+//! \[experimental\] Two ways, neither a second program: with the `serve` feature, [`Server`] starts
+//! the server `lorefile serve` runs, in your process (its page, `/mcp`, its sign-in; it prints
+//! nothing), and stops it; with no feature, [`McpSession`] answers one MCP client over any reader
+//! and writer, so your program can be a helper command an MCP client starts. A session queues what
+//! its client suggests and never writes. The login token is the page's password: show
+//! [`Server::login_url`] to the person, never to an agent, and give agents [`Server::agent_token`].
+//!
 //! # Private definitions
 //!
 //! A space can keep definitions private (format 5). Every answer leaves them out, as MCP does for
@@ -72,7 +81,8 @@
 //!
 //! | Feature | Default | What it adds |
 //! |---|---|---|
-//! | `cli` | yes | the program: command line, MCP server, web page, sign-in. Leave it off for the library alone |
+//! | `cli` | yes | the program: command line, MCP server, web page, sign-in. It turns `serve` on. Leave it off for the library alone |
+//! | `serve` | through `cli` | \[experimental\] [`Server`]: the web server, its page, OAuth and named tokens, started and stopped inside your app. Adds `tiny_http` and `getrandom` |
 //! | `duckdb` | yes | a check reads parquet and duckdb rows in the space (DuckDB compiles from source, minutes) |
 //! | `rdf`, `xlsx` | yes | commands of the program (export, import); they turn `cli` on and add nothing to the library |
 //!
@@ -112,7 +122,7 @@ mod preview;
 mod private;
 mod retired;
 mod mcp;
-#[cfg(feature = "cli")]
+#[cfg(feature = "serve")]
 mod oauth;
 mod ontology;
 mod ossie;
@@ -127,7 +137,7 @@ mod reach;
 mod rules;
 mod run;
 mod schema;
-#[cfg(feature = "cli")]
+#[cfg(feature = "serve")]
 mod serve;
 mod sheets;
 mod site;
@@ -136,6 +146,8 @@ mod spaces;
 #[cfg(test)]
 mod surface;
 mod task;
+#[cfg(feature = "serve")]
+mod tokens;
 mod trust;
 mod validate;
 #[cfg(feature = "cli")]
@@ -145,6 +157,18 @@ mod cli;
 pub(crate) use cli::{print_report, with_layout};
 #[cfg(all(test, feature = "cli"))]
 pub(crate) use cli::Cli;
+
+/// Set by the program first thing: then a line `notice` is given goes to stderr. Inside an app (the
+/// library, its `Server`) Lorefile prints nothing (#38, decision 9).
+static NOTICES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A line for whoever runs the program (a reload that failed, a branch git kept): written to stderr
+/// by the program, and never by the library, whose app owns its stderr.
+pub(crate) fn notice(msg: &str) {
+    if NOTICES.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("{}", msg);
+    }
+}
 
 /// Read, compile and validate one space folder: what every reader of a space starts from.
 pub(crate) fn load_ontology(dir: &std::path::Path) -> anyhow::Result<(ontology::Ontology, validate::Report)> {
@@ -158,5 +182,7 @@ pub(crate) fn load_ontology(dir: &std::path::Path) -> anyhow::Result<(ontology::
 #[cfg(feature = "cli")]
 #[doc(hidden)]
 pub fn __cli_main() -> anyhow::Result<()> {
+    // the program speaks to the person who started it
+    NOTICES.store(true, std::sync::atomic::Ordering::Relaxed);
     cli::main()
 }

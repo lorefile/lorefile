@@ -48,6 +48,17 @@ required-features = ["cli"]
 name = "check_refund"
 path = "demos/check_refund.rs"
 
+# a helper command an MCP client starts, answered by the library (#38): needs no feature
+[[example]]
+name = "mcp_helper"
+path = "demos/mcp_helper.rs"
+
+# the server inside an app (#38)
+[[example]]
+name = "serve_inprocess"
+path = "demos/serve_inprocess.rs"
+required-features = ["serve"]
+
 [dependencies]
 anyhow = "1"
 # The program (`cli` feature): the command line, the HTTP server and its sign-in, example downloads.
@@ -97,10 +108,13 @@ quote = "1"
 
 [features]
 default = ["cli", "duckdb", "rdf", "xlsx"]
-# The program: the command line, the MCP and web servers, OAuth sign-in, example downloads. Leave it
-# off (`default-features = false`) for the library alone; `cargo build --no-default-features
-# --features cli` is the small CSV-only program.
-cli = ["dep:clap", "dep:tiny_http", "dep:getrandom", "dep:flate2", "dep:tar"]
+# The program: the command line, the MCP and web servers, OAuth sign-in, example downloads. It turns
+# `serve` on. Leave it off (`default-features = false`) for the library alone; `cargo build
+# --no-default-features --features cli` is the small CSV-only program.
+cli = ["serve", "dep:clap", "dep:flate2", "dep:tar"]
+# The web server, its page, OAuth and named tokens, without the command line: what
+# `lorefile::Server` starts inside an app (#38, experimental). `cli` turns it on.
+serve = ["dep:tiny_http", "dep:getrandom"]
 # A check reads parquet and duckdb rows in the space (DuckDB compiled from source).
 duckdb = ["dep:duckdb"]
 # OWL, SKOS and SHACL export and import: commands of the program, so this turns it on. Small; the
@@ -109,10 +123,11 @@ rdf = ["cli", "dep:oxrdf", "dep:oxttl", "dep:oxrdfxml", "dep:oxjsonld"]
 # Sheets from an .xlsx workbook, for the program's `import --from-sheets`. Without it, a folder of CSV files only.
 xlsx = ["cli", "dep:calamine", "dep:zip"]
 
-# docs.rs builds the library alone: every public item exists with no feature on, and DuckDB is
-# never compiled there.
+# docs.rs builds the library with `serve`, so `Server` and `ServeOptions` have docs; DuckDB and the
+# command line are never compiled there.
 [package.metadata.docs.rs]
 no-default-features = true
+features = ["serve"]
 
 [profile.release]
 opt-level = 3
