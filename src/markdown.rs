@@ -16,11 +16,11 @@
 //! now), so anything the reader cannot tell apart is the same on both sides.
 //!
 //! Private definitions follow the other exports (`private::for_export`): left out and counted, or
-//! with `--include-private` written with `private: true`. Without it, each text a note shows (a
-//! description, a field's or link's, a rule's name, an enum's values, a website's lines) is read
-//! as the public view reads it ([`seen`]): a private name it mentions reads `(private)`, as
-//! `export --ossie` and MCP write it. A note's names, links and file names are the view's own, so
-//! they never name a private definition and stay as they are. Import reads that text back the
+//! with `--include-private` written with `private: true`. Without it, each prose text a note shows
+//! (a description, a field's or link's, a rule's name, a website's notes) is read as the public
+//! view reads it ([`seen`]): a private name it mentions reads `(private)`, as `export --ossie` and
+//! MCP write it. A note's names, links and file names are the view's own, and an enum's values, a
+//! unit, a rule's place and a page's pattern are values: each stays as the public view has it. Import reads that text back the
 //! same way, so an unchanged `(private)` is no edit, and an edit that keeps one is not read
 //! ([`keeps_private`]). A website note is built only from what
 //! `site::describe_block` gives, so no login, query or secret in a source's settings is ever
@@ -335,10 +335,10 @@ fn entity_link(view: &Ontology, names: &Names, name: &str) -> String {
     }
 }
 
-/// A shown definition's text as a note shows it (#51, 0.4.3): on the public view (without
+/// A shown definition's prose as a note shows it (#51, 0.4.3): on the public view (without
 /// `--include-private`), a private name it mentions reads `(private)` (`Ontology::seen`), as
-/// `export --ossie` and MCP write it; on the marked view, as written. Only for a text: a name, a
-/// link or a file name in a note is the view's own and never goes through it.
+/// `export --ossie` and MCP write it; on the marked view, as written. Only for prose: a name, a
+/// link, a file name or a value (an enum's, a unit, a pattern) never goes through it.
 fn seen(view: &Ontology, text: &str) -> String {
     view.seen(text).into_owned()
 }
@@ -451,7 +451,7 @@ fn rule_line(view: &Ontology, c: &crate::schema::Constraint, here: &str) -> Stri
     } else if !view.relationship(on).is_empty() {
         format!(", on the link {}", on)
     } else {
-        format!(", on {}", one_line(&seen(view, on)))
+        format!(", on {}", one_line(on))
     };
     format!("- {} {} ({}{})", c.id, one_line(&seen(view, &c.name)), c.severity, place)
 }
@@ -468,7 +468,7 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
             let mut words: Vec<String> = Vec::new();
             let kind = p.kind.trim();
             if kind.eq_ignore_ascii_case("enum") && !p.values.is_empty() {
-                words.push(format!("enum: {}", p.values.iter().map(|v| seen(view, &yaml_text(v))).collect::<Vec<_>>().join(", ")));
+                words.push(format!("enum: {}", p.values.iter().map(yaml_text).collect::<Vec<_>>().join(", ")));
             } else if !kind.is_empty() {
                 words.push(kind.to_string());
             }
@@ -476,7 +476,7 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
                 words.push("key".into());
             }
             if let Some(u) = p.unit.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-                words.push(seen(view, u));
+                words.push(u.to_string());
             }
             if let Some(from) = came_from(view, t, f) {
                 words.push(format!("from {}", from));
@@ -560,8 +560,8 @@ fn action_body(view: &Ontology, name: &str, names: &Names) -> String {
         .map(|(input, written)| {
             let spec = crate::schema::InputSpec::parse(written);
             let what = match &spec.value {
-                Some(v) if v == "enum" => format!("enum[{}]", seen(view, &spec.values.join(", "))),
-                Some(v) => seen(view, v),
+                Some(v) if v == "enum" => format!("enum[{}]", spec.values.join(", ")),
+                Some(v) => v.clone(),
                 None => spec.entities.iter().map(|e| if e == crate::private::PLACEHOLDER { e.clone() } else { entity_link(view, names, e) }).collect::<Vec<_>>().join(" | "),
             };
             format!("- **{}**: {}{}", input, what, if spec.optional { " (optional)" } else { "" })
@@ -581,7 +581,7 @@ fn word_body(view: &Ontology, id: &Id, names: &Names) -> String {
     } else if view.actions.contains_key(g.means.trim()) {
         names.link(&Id::new(Kind::Action, g.means.trim()), g.means.trim())
     } else {
-        seen(view, g.means.trim())
+        g.means.trim().to_string()
     };
     let scope = id.scope.as_ref().map(|s| format!(" in {}", s)).unwrap_or_default();
     let mut out = vec![format!("# {}", one_line(&g.term)), String::new(), format!("Means {}{}.", means, scope)];
@@ -624,7 +624,7 @@ fn site_body(view: &Ontology, connection: &str, names: &Names) -> String {
                     let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let pattern = p.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
                     let holds: Vec<String> = p.get("holds").and_then(|h| h.as_array()).map(|h| h.iter().filter_map(|x| x.as_str()).map(|x| entity_link(view, names, x)).collect()).unwrap_or_default();
-                    let mut line = format!("- **{}**: {}", seen(view, name), seen(view, pattern));
+                    let mut line = format!("- **{}**: {}", seen(view, name), pattern);
                     if !holds.is_empty() {
                         line.push_str(&format!(" (holds {})", holds.join(", ")));
                     }

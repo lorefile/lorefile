@@ -1129,10 +1129,19 @@ pub fn export(ont: &Ontology) -> Graph {
     Graph { blocks, namespace: ns, prefixes, name: ont.manifest.name.clone(), notes }
 }
 
-/// A literal as a caller who may not see private definitions reads it (`private::Scrub`): a
-/// plain or language-tagged text, and each text inside a JSON literal (`Scrub::export_json`).
-/// An IRI names what is shown, a number or date is no text, and an entity's inline rows
-/// (`lorefile:instances`) are data, so each stays as it is (S5).
+/// The predicates whose text is prose: a description or comment, a word's definition, a
+/// guardrail's message (its name) and rationale, a source's retention. Only these are rewritten
+/// (`masked_obj`); a label names what is shown, and a list's members (`sh:in`), a rule's CEL, a
+/// key, a unit or any other literal is a value another tool reads (the 0.4.3 review, ont S1).
+fn prose_predicate(p: &str) -> bool {
+    [v(RDFS, "comment"), v(SH, "description"), v(SH, "message"), v(SKOS, "definition"), v(LF, "rationale"), v(LF, "retention")].iter().any(|x| x == p)
+}
+
+/// A literal as a caller who may not see private definitions reads it (`private::Scrub`): the
+/// plain or language-tagged text of a prose predicate (`prose_predicate`), and the prose inside
+/// a JSON literal (`Scrub::export_json`). An IRI names what is shown, a number or date is no text,
+/// a list's members and a rule are values, and an entity's inline rows (`lorefile:instances`) are
+/// data, so each stays as it is (S5).
 fn masked_obj(m: &crate::private::Scrub, p: &str, o: &mut Obj) {
     match o {
         Obj::Lit(s, dt, _) => {
@@ -1147,7 +1156,7 @@ fn masked_obj(m: &crate::private::Scrub, p: &str, o: &mut Obj) {
                         *s = serde_json::to_string(&seen).unwrap_or_default();
                     }
                 }
-            } else if dt.is_none() || dt.as_deref() == Some(v(XSD, "string").as_str()) {
+            } else if prose_predicate(p) && (dt.is_none() || dt.as_deref() == Some(v(XSD, "string").as_str())) {
                 *s = m.text(s);
             }
         }
