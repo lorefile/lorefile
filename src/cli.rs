@@ -1055,7 +1055,7 @@ pub fn main() -> Result<()> {
             }
         }
         // with neither flag, exactly as before; with one, the words MCP `summary` answers (0.3.6, #12)
-        Cmd::Summary { task, max_words } => match crate::task::summary(ont, &crate::task::Ask { area: None, task: task.as_deref(), max_words, left_out: &private::left_out(public.map(|_| loaded.private_set())) }, crate::mcp::CEILING) {
+        Cmd::Summary { task, max_words } => match crate::task::summary(ont, &DataLayer::new(ont), &crate::task::Ask { area: None, task: task.as_deref(), max_words, left_out: &private::left_out(public.map(|_| loaded.private_set())) }, crate::mcp::CEILING) {
             None => print!("{}", seen_text(ont, &format!("{}{}", ont.summary_markdown(), not_shown), &[])),
             Some(Ok(text)) => print!("{}", seen_text(ont, &text, &task.as_deref().map(|t| private::task_slots(t, &text)).unwrap_or_default())),
             Some(Err(why)) => bail!(why),

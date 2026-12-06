@@ -1,15 +1,22 @@
 //! A summary that fits a word budget and a task (#12, specs/2026-12-02-format-4-agent-features.md,
 //! Step A). From a compiled space and three options (an area, a task, a number of words) to text:
 //! the task's words matched word by word against names, also-called words, tags and descriptions,
-//! one hop out from each hit, then filled tier by tier until the budget is spent. Nothing here
-//! reads or writes a file, and no option adds file content: it is format 4 throughout.
+//! one hop out from each hit, then filled tier by tier until the budget is spent.
+//!
+//! A task also reads the rows it names (#69, specs/2026-12-07-issue-69-task-summary-rows.md): the
+//! rows read here (inline and csv, and parquet or duckdb with the feature, as `instances` reads
+//! them) whose key, `name`, `title` or `id` holds one of its words. Rows are read
+//! through the data layer the caller was given and never written; each is read as the caller may
+//! read it (a private field's columns out, personal values masked) before it is matched or shown.
+//! No option adds file content: it is format 4 throughout.
 
 
+use crate::data::{DataLayer, Record};
 use crate::ontology::{grouped, in_area, snake, Ontology};
 use crate::schema::{ActionDef, Constraint, FunctionDef, Grade, MetricDef, Severity, SourceDef, TypeDef};
 use crate::trust::Kind as TKind;
 use indexmap::IndexMap;
-use serde_json::json;
+use serde_json::{json, Value as Json};
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -50,6 +57,17 @@ const BRIEF: usize = 12;
 const LINKS_SHOWN: usize = 6;
 /// How many entities an area's line in the short summary names.
 const AREA_NAMES: usize = 3;
+/// How many rows the task names one answer shows (#69, decision 1); the rest are counted, with the
+/// call that lists them.
+const MAX_ROWS: usize = 3;
+/// On a row's first line: at most this many short fields after its name; under it, at most this
+/// many long ones (#69, decision 2).
+const ROW_SHORT: usize = 4;
+const ROW_LONG: usize = 2;
+/// A field's value under this many characters is short: it goes on the row's first line.
+const SHORT_CHARS: usize = 40;
+/// A long field's value is cut at a word near this many characters.
+const LONG_CHARS: usize = 200;
 /// Where the second rule under `checks: ` and `rules: ` starts, so the ids line up.
 const CHECKS_CONT: &str = "          ";
 const RULES_CONT: &str = "         ";
@@ -61,7 +79,10 @@ const RULES_CONT: &str = "         ";
 /// uses), an empty task. `Some(Ok(text))` otherwise: under 100 words in the compact shape, and a
 /// budget under 40 answered as 40 (#37). `ceiling` is a byte limit on top (the MCP's ~6,000-token
 /// CEILING): the answer never passes either limit, and stays a whole answer (header, items, footer).
-pub fn summary(ont: &Ontology, ask: &Ask, ceiling: usize) -> Option<Result<String, String>> {
+///
+/// `data` is the layer the caller reads rows through (the public view's for a caller who may not see
+/// private definitions): a task reads the rows it names from it (#69).
+pub fn summary(ont: &Ontology, data: &DataLayer, ask: &Ask, ceiling: usize) -> Option<Result<String, String>> {
     if ask.task.is_none() && ask.max_words.is_none() {
         return None;
     }
@@ -87,6 +108,18 @@ pub fn summary(ont: &Ontology, ask: &Ask, ceiling: usize) -> Option<Result<Strin
     // the retired ones (D6), never by name
     sc.counted = ask.left_out.to_vec();
     sc.counted.extend(retired_counts(&sc));
+    // the rows the task names, read as the caller may read them (#69)
+    if let Some(t) = task {
+        let words = task_words(t);
+        if !words.is_empty() {
+            let (rows, more) = named_rows(&sc, data, &words);
+            sc.rows_total = rows.len() + more.iter().map(|(_, n)| n).sum::<usize>();
+            sc.has.extend(rows.iter().map(RowHit::item));
+            sc.rows = rows;
+            sc.rows_more = more;
+        }
+        sc.counted.extend(unread_rows(&sc, data));
+    }
     Some(Ok(match task {
         Some(t) => task_summary(&sc, t, max, ceiling),
         None => short_summary(&sc, None, max, ceiling),
@@ -231,12 +264,15 @@ enum Item {
     Function(String),
     Source(String),
     Area(String),
+    /// A row the task names (#69): its entity and its key.
+    Row { entity: String, key: String },
 }
 
 impl Item {
     /// Within one tier, which kind goes first when two scores tie.
     fn rank(&self) -> u8 {
         match self {
+            Item::Row { .. } => 8,
             Item::Entity(_) => 0,
             Item::Action(_) => 1,
             Item::Guard(_) => 2,
@@ -273,6 +309,11 @@ struct Scope<'a> {
     compact: bool,
     /// A budget under 40, answered as 40: the header says so.
     floor: bool,
+    /// The rows the task names, best first, at most `MAX_ROWS` (#69); every row it names, these and
+    /// the rest; and the rest, counted by entity.
+    rows: Vec<RowHit>,
+    rows_total: usize,
+    rows_more: Vec<(String, usize)>,
 }
 
 /// The retired definitions in scope, counted by kind: "1 retired word", "2 retired metrics". A
@@ -386,7 +427,7 @@ impl<'a> Scope<'a> {
         has.extend(words.iter().map(|i| Item::Word(*i)));
         has.extend(sources.iter().map(|s| Item::Source(s.connection.clone())));
         has.extend(areas.iter().map(|(a, _)| Item::Area(a.clone())));
-        Scope { ont, area, types, actions, guards, metrics, functions, words, sources, areas, has, memo: Memo::new(ont), counted: Vec::new(), compact: false, floor: false }
+        Scope { ont, area, types, actions, guards, metrics, functions, words, sources, areas, has, memo: Memo::new(ont), counted: Vec::new(), compact: false, floor: false, rows: Vec::new(), rows_total: 0, rows_more: Vec::new() }
     }
 
     /// How much of each kind is in scope: what `Left out` counts against.
@@ -402,6 +443,7 @@ impl<'a> Scope<'a> {
             functions: self.functions.len(),
             sources: self.sources.len(),
             areas: self.areas.len(),
+            rows: self.rows_total,
         }
     }
 
@@ -445,6 +487,8 @@ struct Tally {
     functions: usize,
     sources: usize,
     areas: usize,
+    /// Rows the task names (#69).
+    rows: usize,
 }
 
 // ---------- the frame: header and footer ----------
@@ -495,6 +539,7 @@ impl Frame {
                 (t.functions, shown.functions),
                 (t.sources, shown.sources),
                 (t.areas, shown.areas),
+                (t.rows, shown.rows),
             ]
             .iter()
             .map(|(all, seen)| all.saturating_sub(*seen))
@@ -528,9 +573,17 @@ impl Frame {
                 parts.push(plural(left, word));
             }
         }
+        // rows the task names that are not shown, and, once one is, every row it doesn't name (#69)
+        let rows = t.rows.saturating_sub(shown.rows);
+        if rows > 0 {
+            parts.push(plural(rows, "matching row"));
+        }
         parts.extend(self.counted.iter().cloned());
         if self.fields {
             parts.push("every field".to_string());
+        }
+        if shown.rows > 0 {
+            parts.push("every other row".to_string());
         }
         let left = if parts.is_empty() { "nothing".to_string() } else { parts.join(", ") };
         format!("Left out: {}.\nMore: {}\n", left, self.more.join(", "))
@@ -707,6 +760,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                 Item::Function(_) => t.functions += 1,
                 Item::Source(_) => t.sources += 1,
                 Item::Area(a) => area(a.clone(), &mut areas),
+                Item::Row { .. } => t.rows += 1,
             }
         }
         t.areas += areas.len();
@@ -950,6 +1004,17 @@ fn rank(sc: &Scope, words: &[String]) -> Ranked {
     for s in &sc.sources {
         hit(Item::Source(s.connection.clone()), Fields::new(ont, [s.connection.as_str()], [], [s.description.as_str()]));
     }
+    // a row the task names (#69): each of its words in the row's key or name counts as a name does
+    for h in &sc.rows {
+        let item = h.item();
+        let n = order.len();
+        order.insert(item.clone(), n);
+        for &i in &h.words {
+            named_words[i] = true;
+        }
+        named.insert(item.clone());
+        hits.insert(item, 2 * NAMED * h.words.len() as u32);
+    }
     let unnamed: Vec<String> = words.iter().zip(&named_words).filter(|(_, n)| !**n).map(|(w, _)| w.clone()).collect();
     let best = hits.values().copied().max().unwrap_or(0);
     if named.is_empty() {
@@ -987,6 +1052,8 @@ fn rank(sc: &Scope, words: &[String]) -> Ranked {
                 }
                 // the words that mean it, as "return" -> Refund
                 also.get(n).into_iter().flatten().for_each(|&i| hop(Item::Word(i), s));
+                // the rows of it the task names (#69)
+                sc.rows.iter().filter(|h| h.entity == *n).for_each(|h| hop(h.item(), s));
             }
             Item::Guard(id) => {
                 if let Some(c) = ont.constraint(id) {
@@ -1021,6 +1088,8 @@ fn rank(sc: &Scope, words: &[String]) -> Ranked {
         }
         let is_hit = h > 0 && h >= p;
         let tier = match item {
+            // a row the task names is what it is about, as an action named for it is (#69)
+            Item::Row { .. } => 1,
             Item::Action(_) if is_hit => 1,
             Item::Entity(_) if is_hit => 2,
             // a metric the task names is what it asks for ("what is our MRR")
@@ -1041,13 +1110,14 @@ fn sort_cands(cands: &mut [Cand]) {
 }
 
 /// The parts of a task's answer, in the order they are written.
-const ACT: usize = 0;
-const ENT: usize = 1;
-const METRICS: usize = 2;
-const RULES: usize = 3;
-const WORDS: usize = 4;
-const FUNCTIONS: usize = 5;
-const SOURCES: usize = 6;
+const ROWS: usize = 0;
+const ACT: usize = 1;
+const ENT: usize = 2;
+const METRICS: usize = 3;
+const RULES: usize = 4;
+const WORDS: usize = 5;
+const FUNCTIONS: usize = 6;
+const SOURCES: usize = 7;
 
 /// A task with hits: what bears on it, tier by tier, best score first, whole items only. A task
 /// that matches nothing, or only in descriptions, gets the short summary with a line saying so.
@@ -1070,6 +1140,18 @@ fn task_summary(sc: &Scope, task: &str, max: usize, ceiling: usize) -> String {
     if let Some(a) = top_action.filter(|a| !sc.memo.rules(a).is_empty()) {
         more.push(format!("constraints_for({})", json!(a)));
     }
+    // the row the task names best (#69): its own call first when it leads the answer
+    let top_row = cands.iter().find_map(|c| match &c.item {
+        Item::Row { entity, key } => Some(format!("instances(type={}, key={})", json!(entity), json!(key))),
+        _ => None,
+    });
+    if let Some(call) = top_row {
+        if matches!(cands.first().map(|c| &c.item), Some(Item::Row { .. })) {
+            more.insert(0, call);
+        } else {
+            more.push(call);
+        }
+    }
     let top_entity = cands.iter().find_map(|c| match &c.item {
         Item::Entity(n) => Some(n.as_str()),
         _ => None,
@@ -1081,6 +1163,7 @@ fn task_summary(sc: &Scope, task: &str, max: usize, ceiling: usize) -> String {
         .or(cands.first())
         .map(|c| match &c.item {
             Item::Word(i) => ont.glossary[*i].means.clone(),
+            Item::Row { entity, .. } => entity.clone(),
             Item::Action(n) | Item::Entity(n) | Item::Guard(n) | Item::Metric(n) | Item::Function(n) | Item::Source(n) | Item::Area(n) => n.clone(),
         });
     if let Some(t) = &top {
@@ -1100,6 +1183,7 @@ fn task_summary(sc: &Scope, task: &str, max: usize, ceiling: usize) -> String {
     }
     let frame = fit_frame(frame, max);
     let secs = vec![
+        Sec::new("Rows", false),
         Sec::new("Actions", false),
         Sec::new("Entities", false),
         Sec::new("Metrics", false),
@@ -1111,6 +1195,9 @@ fn task_summary(sc: &Scope, task: &str, max: usize, ceiling: usize) -> String {
     let mut d = Draft::new(sc, frame, secs, max, ceiling);
     let (early, mut late): (Vec<Cand>, Vec<Cand>) = cands.into_iter().partition(|c| c.tier <= 3);
     d.fill(&early);
+    // the rows the task names that aren't shown: counted under the last one shown, with the call
+    // that lists them (#69)
+    d.rows_more();
 
     // the warnings a shown hit runs, one hop from it at half its score: looked up now, for what
     // is shown, rather than for every hit
@@ -1205,7 +1292,54 @@ impl Draft<'_, '_> {
                 }
             }
             Item::Area(_) => {}
+            Item::Row { .. } => self.add_row(item),
         }
+    }
+
+    /// A row the task names (#69), as much of it as fits: its first line with its short fields and
+    /// up to two long fields under it, then fewer long fields, then the first line alone, then its
+    /// key and name. Compact (#37), its key and name only.
+    fn add_row(&mut self, item: &Item) {
+        let Item::Row { entity, key } = item else { return };
+        let Some(h) = self.sc.rows.iter().find(|h| h.entity == *entity && h.key == *key) else { return };
+        let ont = self.sc.ont;
+        let tries: Vec<Vec<String>> = if self.sc.compact { vec![row_lines(ont, h, false, 0)] } else { vec![row_lines(ont, h, true, ROW_LONG), row_lines(ont, h, true, 1), row_lines(ont, h, true, 0), row_lines(ont, h, false, 0)] };
+        let mut tried: Vec<Vec<String>> = Vec::new();
+        for lines in tries {
+            if tried.contains(&lines) {
+                continue;
+            }
+            if self.try_add(ROWS, item.clone(), lines.clone(), Vec::new(), Vec::new()) {
+                return;
+            }
+            tried.push(lines);
+        }
+    }
+
+    /// `and 2 more rows: instances(type="Routine")` under the last row shown, when the task names
+    /// more rows than are shown and it fits; `Left out:` counts them either way.
+    fn rows_more(&mut self) {
+        let sc = self.sc;
+        let shown = self.secs[ROWS].entries.len();
+        let left = sc.rows_total.saturating_sub(shown);
+        if shown == 0 || left == 0 {
+            return;
+        }
+        let mut by: IndexMap<String, usize> = IndexMap::new();
+        for h in sc.rows.iter().filter(|h| !self.shown.contains(&h.item())) {
+            *by.entry(h.entity.clone()).or_default() += 1;
+        }
+        for (e, n) in &sc.rows_more {
+            *by.entry(e.clone()).or_default() += n;
+        }
+        let calls: Vec<String> = by.keys().take(2).map(|e| format!("instances(type={})", json!(e))).collect();
+        let etc = if by.len() > 2 { ", …" } else { "" };
+        let i = shown - 1;
+        let e = &self.secs[ROWS].entries[i];
+        let mut lines = e.lines.clone();
+        lines.push(format!("and {} more {}: {}{}", left, if left == 1 { "row" } else { "rows" }, calls.join(", "), etc));
+        let item = e.item.clone();
+        self.try_set_lines(ROWS, i, lines, item);
     }
 
     /// An action never goes in alone: in full with its blocking rules, or with their count and the
@@ -1428,6 +1562,216 @@ fn fit_frame(mut frame: Frame, max: usize) -> Frame {
         frame.top_action = None;
     }
     frame
+}
+
+// ---------- the rows a task names (#69) ----------
+
+/// One row the task names: its entity, its key, the task's words its key or name holds (by their
+/// place in the task's words), and the row as the caller may read it.
+#[derive(Debug, Clone)]
+struct RowHit {
+    entity: String,
+    key: String,
+    words: Vec<usize>,
+    rec: Record,
+}
+
+impl RowHit {
+    fn item(&self) -> Item {
+        Item::Row { entity: self.entity.clone(), key: self.key.clone() }
+    }
+}
+
+/// A value as a row's line writes it: text as written, a number or a yes/no as JSON says it, a
+/// list or a map as compact JSON; on one line, with no control or direction characters. `None` for
+/// an empty value.
+fn value_text(v: &Json) -> Option<String> {
+    let t = match v {
+        Json::Null => return None,
+        Json::String(s) => s.clone(),
+        // a number field reads as a float: 75, not 75.0
+        Json::Number(n) => match n.as_f64() {
+            Some(f) if n.is_f64() && f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
+            _ => n.to_string(),
+        },
+        other => other.to_string(),
+    };
+    let t = one_line(&clean(&t));
+    (!t.is_empty()).then_some(t)
+}
+
+/// The value of the field called `name` in a row, the name's capitals ignored.
+fn field<'r>(rec: &'r Record, name: &str) -> Option<(&'r String, &'r Json)> {
+    rec.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))
+}
+
+/// A row's key as `instances(type, key)` finds it: a composite key's values joined with `|`, else
+/// its key field, else its `id` or `name`.
+fn row_key(t: &TypeDef, rec: &Record) -> Option<String> {
+    if t.composite_key() {
+        let k = crate::rules::composite_key_of(rec, t);
+        return (!k.trim_matches('|').is_empty()).then_some(k);
+    }
+    t.key_property().into_iter().chain(["id".to_string(), "name".to_string()]).find_map(|f| field(rec, &f).and_then(|(_, v)| value_text(v)))
+}
+
+/// Which of the task's words name a definition in scope, by its name (an action, entity, word,
+/// guardrail, metric, function or source, as the caller reads it): such a word is about that
+/// definition, so it names no row. "order" in "refund an order" is the entity Order and the action
+/// refund_order, not a promotion called "Welcome 20% off your first order".
+fn named_by_definitions(sc: &Scope, words: &[String]) -> Vec<bool> {
+    let ont = sc.ont;
+    let mut names: Vec<&str> = Vec::new();
+    names.extend(sc.actions.iter().map(|a| a.name.as_str()));
+    names.extend(sc.types.iter().map(|t| t.name.as_str()));
+    names.extend(sc.words.iter().map(|&i| ont.glossary[i].term.as_str()));
+    names.extend(sc.guards.iter().flat_map(|c| [c.id.as_str(), c.name.as_str()]));
+    names.extend(sc.metrics.iter().map(|m| m.name.as_str()));
+    names.extend(sc.functions.iter().map(|f| f.name.as_str()));
+    names.extend(sc.sources.iter().map(|s| s.connection.as_str()));
+    let mut out = vec![false; words.len()];
+    for n in names {
+        for t in text_words(&ont.seen(n)) {
+            for (i, w) in words.iter().enumerate() {
+                out[i] |= word_match(w, &t);
+            }
+        }
+        if out.iter().all(|x| *x) {
+            break;
+        }
+    }
+    out
+}
+
+/// The rows the task names: for each entity in scope whose rows are read here (as `instances`
+/// reads them: inline and csv, parquet and duckdb with the feature), each row whose
+/// key, `name`, `title` or `id` holds one of the task's words as a whole word, capitals ignored.
+/// A row is read as the caller may read it before anything else is done with it: the columns of a
+/// private field and a private link out (the public view's `hidden_columns`, the same keys
+/// `private::hidden_keys` gives `instances`; csv rows keep columns no field declares, so a public
+/// view alone hides none), then personal and restricted values masked (`data::mask_rows`). So a
+/// hidden or masked value is never matched, and never shown. A kind that picks its parent's rows
+/// and a parent whose rows are its kinds' are passed over (the row is matched once, by the entity
+/// that holds it), and so are sample rows, which are not the real ones. Only the task's words that
+/// name no definition are matched (`named_by_definitions`); when every word names one, no row is
+/// read. Of the rows that match, those holding the most task words are kept (a row holding fewer
+/// is a weaker match, left out and not counted), in the files' order; the first `MAX_ROWS` are
+/// kept and the rest counted by entity.
+fn named_rows(sc: &Scope, data: &DataLayer, words: &[String]) -> (Vec<RowHit>, Vec<(String, usize)>) {
+    let ont = sc.ont;
+    let defined = named_by_definitions(sc, words);
+    if defined.iter().all(|d| *d) {
+        return (Vec::new(), Vec::new());
+    }
+    let mut all: Vec<RowHit> = Vec::new();
+    for t in &sc.types {
+        if t.is_where_kind() || t.rows_are_kinds() || !data.is_local(t) || data.sample_note(&t.name).is_some() {
+            continue;
+        }
+        let Ok(mut rows) = data.instances(&t.name) else { continue };
+        if let Some(hidden) = ont.hidden_columns.get(&t.name) {
+            crate::private::strip_keys(&mut rows, hidden);
+        }
+        crate::data::mask_rows(ont, &t.name, &mut rows);
+        let mut seen: HashSet<String> = HashSet::new();
+        for rec in rows {
+            let Some(key) = row_key(t, &rec) else { continue };
+            if !seen.insert(key.to_lowercase()) {
+                continue;
+            }
+            let mut texts: Vec<String> = vec![key.clone()];
+            for f in ["name", "title", "id"] {
+                if let Some(v) = field(&rec, f).and_then(|(_, v)| value_text(v)) {
+                    if !texts.contains(&v) {
+                        texts.push(v);
+                    }
+                }
+            }
+            let have: Vec<String> = texts.iter().flat_map(|x| text_words(x)).collect();
+            let hit: Vec<usize> = words.iter().enumerate().filter(|(i, w)| !defined[*i] && have.iter().any(|h| h == *w)).map(|(i, _)| i).collect();
+            if !hit.is_empty() {
+                all.push(RowHit { entity: t.name.clone(), key, words: hit, rec });
+            }
+        }
+    }
+    // the rows holding the most task words, in the files' order
+    let most = all.iter().map(|h| h.words.len()).max().unwrap_or(0);
+    all.retain(|h| h.words.len() == most);
+    let rest = all.split_off(all.len().min(MAX_ROWS));
+    let mut more: Vec<(String, usize)> = Vec::new();
+    for h in rest {
+        match more.iter_mut().find(|(e, _)| *e == h.entity) {
+            Some((_, n)) => *n += 1,
+            None => more.push((h.entity, 1)),
+        }
+    }
+    (all, more)
+}
+
+/// The entities in scope whose rows are in parquet or duckdb files and that this build doesn't
+/// read (built without the `duckdb` feature): counted under `Left out:`, so a task that names one
+/// of their rows knows why none is shown.
+fn unread_rows(sc: &Scope, data: &DataLayer) -> Option<String> {
+    let n = sc
+        .types
+        .iter()
+        .filter(|t| !t.is_where_kind() && !t.rows_are_kinds() && t.instances.is_empty())
+        .filter(|t| t.rows_binding().and_then(|b| sc.ont.sources.get(&b.connection)).is_some_and(|s| matches!(s.kind.to_ascii_lowercase().as_str(), "parquet" | "duckdb")))
+        .filter(|t| !data.is_local(t))
+        .count();
+    (n > 0).then(|| format!("the rows of {} in parquet or duckdb files, which this build does not read", plural(n, "entity")))
+}
+
+/// A row's lines: `Routine restock-report: Restock report · schedule: every Monday 8am`, its key,
+/// its name (or title), then with `short` up to `ROW_SHORT` short fields in the entity's order;
+/// and up to `long` long fields on lines of their own (`  steps: 1. Export low stock. …`), each cut
+/// at a word near `LONG_CHARS`. Only the fields the entity (or a parent of it) declares are shown:
+/// a column no field names is not part of the ontology.
+fn row_lines(ont: &Ontology, h: &RowHit, short: bool, long: usize) -> Vec<String> {
+    let Some(t) = ont.type_(&h.entity) else { return Vec::new() };
+    let mut declared: Vec<String> = Vec::new();
+    for n in ont.self_and_ancestors(&t.name) {
+        if let Some(x) = ont.types.get(&n) {
+            declared.extend(x.properties.keys().map(|k| k.to_lowercase()));
+        }
+    }
+    let keys: Vec<String> = t.key_properties().iter().map(|k| k.to_lowercase()).collect();
+    let name = ["name", "title"].iter().find_map(|f| field(&h.rec, f).filter(|(k, _)| !keys.contains(&k.to_lowercase())).and_then(|(k, v)| value_text(v).map(|v| (k.to_lowercase(), v))));
+    let mut shorts: Vec<String> = Vec::new();
+    let mut longs: Vec<String> = Vec::new();
+    for (k, v) in &h.rec {
+        let low = k.to_lowercase();
+        if keys.contains(&low) || name.as_ref().is_some_and(|(n, _)| *n == low) || !declared.contains(&low) {
+            continue;
+        }
+        let Some(text) = value_text(v) else { continue };
+        if text.chars().count() < SHORT_CHARS {
+            if short && shorts.len() < ROW_SHORT {
+                shorts.push(format!("{}: {}", k, text));
+            }
+        } else if longs.len() < long {
+            longs.push(format!("  {}: {}", k, cut_at_word(&text, LONG_CHARS)));
+        }
+    }
+    let mut parts: Vec<String> = name.map(|(_, n)| cap(&n, BRIEF, 80)).into_iter().collect();
+    parts.extend(shorts);
+    let head = format!("{} {}", t.name, cap(&one_line(&clean(&h.key)), BRIEF, 80));
+    let mut lines = vec![if parts.is_empty() { head } else { format!("{}: {}", head, parts.join(" · ")) }];
+    lines.extend(longs);
+    lines
+}
+
+/// At most about `max` characters of `s`, cut at the last word that fits, with "…" when cut.
+fn cut_at_word(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(max).collect();
+    let cut = match head.rfind(char::is_whitespace) {
+        Some(i) if i > 0 => &head[..i],
+        _ => head.as_str(),
+    };
+    format!("{}…", cut.trim_end())
 }
 
 // ---------- how each thing is written ----------
@@ -1705,7 +2049,7 @@ mod tests {
     }
 
     fn answer(ont: &Ontology, area: Option<&str>, task: Option<&str>, max_words: Option<usize>) -> String {
-        match summary(ont, &Ask { area, task, max_words, ..Default::default() }, CEIL) {
+        match summary(ont, &DataLayer::new(ont), &Ask { area, task, max_words, ..Default::default() }, CEIL) {
             Some(Ok(text)) => text,
             other => panic!("expected an answer for area {:?}, task {:?}, max {:?}: {:?}", area, task, max_words, other),
         }
@@ -1789,10 +2133,10 @@ mod tests {
     #[test]
     fn with_neither_task_nor_max_words_the_caller_answers_as_today() {
         let ont = folder("examples/ecommerce");
-        assert!(summary(&ont, &Ask::default(), CEIL).is_none());
-        assert!(summary(&ont, &Ask { area: Some("Fulfilment"), ..Default::default() }, CEIL).is_none());
-        assert!(summary(&ont, &Ask { max_words: Some(300), ..Default::default() }, CEIL).is_some());
-        assert!(summary(&ont, &Ask { task: Some("refund"), ..Default::default() }, CEIL).is_some());
+        assert!(summary(&ont, &DataLayer::new(&ont), &Ask::default(), CEIL).is_none());
+        assert!(summary(&ont, &DataLayer::new(&ont), &Ask { area: Some("Fulfilment"), ..Default::default() }, CEIL).is_none());
+        assert!(summary(&ont, &DataLayer::new(&ont), &Ask { max_words: Some(300), ..Default::default() }, CEIL).is_some());
+        assert!(summary(&ont, &DataLayer::new(&ont), &Ask { task: Some("refund"), ..Default::default() }, CEIL).is_some());
     }
 
     #[test]
@@ -1811,7 +2155,7 @@ mod tests {
     #[test]
     fn fifty_words_answer_and_an_empty_task_and_an_unknown_area_are_refused_in_words() {
         let ont = folder("examples/ecommerce");
-        let refused = |a: Ask| match summary(&ont, &a, CEIL) {
+        let refused = |a: Ask| match summary(&ont, &DataLayer::new(&ont), &a, CEIL) {
             Some(Err(e)) => e,
             other => panic!("expected a refusal: {:?}", other),
         };
@@ -1947,7 +2291,7 @@ mod tests {
     fn compact_leaves_out_private_and_retired_counts() {
         let ont = folder("examples/ecommerce");
         let counted = vec!["1 private entity".to_string(), "2 retired words".to_string()];
-        let ask = |max: usize| summary(&ont, &Ask { task: Some("refund an order"), max_words: Some(max), left_out: &counted, ..Default::default() }, CEIL).unwrap().unwrap();
+        let ask = |max: usize| summary(&ont, &DataLayer::new(&ont), &Ask { task: Some("refund an order"), max_words: Some(max), left_out: &counted, ..Default::default() }, CEIL).unwrap().unwrap();
         let text = ask(60);
         assert!(!text.contains("private") && !text.contains("retired"), "{}", text);
         let text = ask(100);
@@ -2101,7 +2445,7 @@ mod tests {
             assert_fits(&text, DEFAULT_WORDS, CEIL, f);
             // and the byte ceiling holds when it is the tighter limit
             for task in [None, Some(own.as_str())] {
-                let text = summary(&ont, &Ask { task, max_words: Some(2000), ..Default::default() }, 1500).unwrap().unwrap();
+                let text = summary(&ont, &DataLayer::new(&ont), &Ask { task, max_words: Some(2000), ..Default::default() }, 1500).unwrap().unwrap();
                 assert_fits(&text, 2000, 1500, &format!("{} under 1500 bytes", f));
             }
         }
@@ -2365,7 +2709,7 @@ mod tests {
         assert!(!text.chars().any(|c| (c.is_control() && c != '\n') || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')), "{:?}", text);
         // a task of nothing but such characters is empty, and refused in words
         for task in ["", "   ", "\u{202E}\u{200F}", "\u{0}\t"] {
-            match summary(&ont, &Ask { task: Some(task), ..Default::default() }, CEIL) {
+            match summary(&ont, &DataLayer::new(&ont), &Ask { task: Some(task), ..Default::default() }, CEIL) {
                 Some(Err(e)) => assert!(e.starts_with("task is empty"), "{}", e),
                 other => panic!("{:?} was not refused: {:?}", task, other),
             }
@@ -2476,5 +2820,88 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&d);
         assert!(worst < limit, "the slowest call took {:.2}s, over {:.2}s", worst, limit);
+    }
+
+    // ---------- rows the task names (#69) ----------
+
+    /// A shop with routines kept inline: three named for a report, one for invoices.
+    fn routines(tag: &str) -> (PathBuf, Ontology) {
+        space(
+            tag,
+            &[
+                ("ontology.yaml", "name: acme-shop\nformat: 5\ndescription: A small online shop.\n"),
+                (
+                    "types/routine.yaml",
+                    "entity: Routine\ndescription: Something that happens on a schedule.\nproperties:\n  routine_id: { type: string, key: true, description: The id. }\n  name: { type: string, description: The name. }\n  schedule: { type: string, description: In words. }\n  steps: { type: string, description: What it does. }\ninstances:\n  - { routine_id: restock-report, name: Restock report, schedule: every Monday 8am, steps: \"1. Export low stock. 2. Email the supplier. 3. Log the order.\" }\n  - { routine_id: sales-report, name: Weekly sales report, schedule: every Friday }\n  - { routine_id: tax-report, name: Quarterly tax report }\n  - { routine_id: stock-count, title: Stock count, schedule: monthly }\n  - { routine_id: invoices, name: Send invoices, steps: The restock report goes out first. }\n",
+                ),
+                ("actions/run_routine.yaml", "action: run_routine\ndescription: Run one of the routines now.\ninputs:\n  routine: Routine\napprovals:\n  - by: Sam\n"),
+            ],
+        )
+    }
+
+    fn rows_for(ont: &Ontology, task: &str) -> (Vec<RowHit>, Vec<(String, usize)>) {
+        let sc = Scope::new(ont, None);
+        named_rows(&sc, &DataLayer::new(ont), &task_words(task))
+    }
+
+    #[test]
+    fn a_row_is_named_by_whole_words_of_its_key_or_name_capitals_ignored() {
+        let (d, ont) = routines("rows-match");
+        let keys = |task: &str| rows_for(&ont, task).0.into_iter().map(|h| h.key).collect::<Vec<_>>();
+        // the rows holding the most task words: "restock" and "report" beat "report" alone
+        assert_eq!(keys("the RESTOCK report"), vec!["restock-report"]);
+        assert_eq!(keys("every report"), vec!["restock-report", "sales-report", "tax-report"]);
+        // a word that names a definition names no row: "routine" is the entity, "run" the action
+        assert!(keys("run the routine").is_empty());
+        assert_eq!(keys("run the tax report"), vec!["tax-report"]);
+        // a part of a word is no word: "rest" names nothing, "stock" names the key `stock-count`
+        assert!(keys("rest").is_empty());
+        assert_eq!(keys("stock"), vec!["stock-count"]);
+        // a `title` names a row as a `name` does
+        assert_eq!(keys("count the stock"), vec!["stock-count"]);
+        // a word in another field (the invoices' steps) names nothing
+        assert_eq!(keys("goes out first"), Vec::<String>::new());
+        // at most three; the rest counted by entity
+        let (shown, more) = rows_for(&ont, "every report");
+        assert_eq!(shown.len(), 3);
+        assert!(more.is_empty(), "{:?}", more);
+        let (_, more) = rows_for(&ont, "report or stock or invoices");
+        assert_eq!(more, vec![("Routine".to_string(), 2)]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_row_counts_against_the_budget_and_is_cut_before_it_overflows() {
+        let (d, ont) = routines("rows-budget");
+        let full = answer(&ont, None, Some("run the restock report"), Some(300));
+        assert_fits(&full, 300, CEIL, "300");
+        assert!(full.contains("\nRows\n  Routine restock-report: Restock report · schedule: every Monday 8am\n    steps: 1. Export low stock. 2. Email the supplier. 3. Log the order.\n"), "{}", full);
+        // the two other reports hold "report" only: a weaker match, not shown and not counted
+        assert!(!full.contains("sales-report") && !full.contains("tax-report"), "{}", full);
+        let left = full.lines().find(|l| l.starts_with("Left out: ")).unwrap();
+        assert!(left.ends_with("every other row.") && !left.contains("matching row"), "{}", left);
+        // three that tie, each in full, and every row shown is counted
+        let three = answer(&ont, None, Some("every report"), Some(300));
+        assert!(three.contains("\n  Routine sales-report: Weekly sales report · schedule: every Friday\n") && three.contains("\n  Routine tax-report: Quarterly tax report\n"), "{}", three);
+        // every budget from the least up: within it, and a row shown is whole or cut to its first line
+        for max in (40..=160).step_by(4) {
+            let text = answer(&ont, None, Some("run the restock report"), Some(max));
+            assert_fits(&text, max, CEIL, &max.to_string());
+            for l in text.lines().filter(|l| l.starts_with("  Routine ")) {
+                assert!(l.starts_with("  Routine restock-report: Restock report"), "{}: {}", max, text);
+            }
+            // compact: key and name only
+            if max < FULL_WORDS {
+                assert!(!text.contains("schedule:") && !text.contains("steps:"), "{}: {}", max, text);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_long_value_is_cut_at_a_word() {
+        assert_eq!(cut_at_word("one two three", 20), "one two three");
+        assert_eq!(cut_at_word("one two three four", 10), "one two…");
+        assert_eq!(cut_at_word("abcdefghijkl", 5), "abcde…");
     }
 }

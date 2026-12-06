@@ -2282,7 +2282,13 @@ pub fn hidden_columns(ont: &Ontology, set: &PrivateSet, entity: &str) -> Vec<Str
 /// link's other end (`hidden_columns`), and for a link, without its private fields. The CLI and
 /// MCP `instances` both strip them this way (E1).
 pub fn strip_hidden(rows: &mut [crate::data::Record], ont: &Ontology, set: &PrivateSet, name: &str) {
-    let hidden = hidden_keys(ont, set, name);
+    strip_keys(rows, &hidden_keys(ont, set, name));
+}
+
+/// Rows without these keys, their capitals ignored: how `strip_hidden` takes `hidden_keys` out, and
+/// how a task summary takes out the keys the public view hides (`Ontology::hidden_columns`, the
+/// same keys for an entity) before it matches or shows a row (#69).
+pub fn strip_keys(rows: &mut [crate::data::Record], hidden: &[String]) {
     if hidden.is_empty() {
         return;
     }

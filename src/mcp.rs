@@ -2099,7 +2099,9 @@ impl<'a> Server<'a> {
                         None => return Self::text("max_words is a whole number of words", true),
                     },
                 };
-                if let Some(answer) = crate::task::summary(ont, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words, left_out: &self.left_out }, CEILING) {
+                // rows a task names are read through this server's layer: the public view's for a
+                // caller who may not see private definitions (#69)
+                if let Some(answer) = crate::task::summary(ont, &self.data, &crate::task::Ask { area: area.as_deref(), task: task.as_deref(), max_words, left_out: &self.left_out }, CEILING) {
                     return match answer {
                         Ok(text) => Self::text(text, false),
                         Err(why) => Self::text(why, true),
