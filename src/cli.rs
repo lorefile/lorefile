@@ -25,6 +25,11 @@ pub(crate) struct Cli {
     /// Leave out the examples and packs that ship inside the binary.
     #[arg(long, global = true)]
     no_examples: bool,
+    /// [experimental] Offer the built-in examples to agents on `--tools core` too (`mcp`,
+    /// `serve`). Without it a core agent is offered your own spaces only; the other sets always
+    /// list the examples.
+    #[arg(long, global = true, conflicts_with = "no_examples")]
+    examples: bool,
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
     json: bool,
@@ -924,7 +929,7 @@ pub fn main() -> Result<()> {
         Cmd::Mcp { allow_edit, commit_edits, no_commit_edits, no_history, acts_as, tools } => {
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default());
+            return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default(), cli.examples);
         }
         Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, .. } => {
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
@@ -937,7 +942,7 @@ pub fn main() -> Result<()> {
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default());
+            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples);
         }
         _ => {}
     }
@@ -2191,7 +2196,7 @@ fn first_run() -> Result<()> {
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
     let login = serve::resolve_login(&reg.root, None, None, false)?;
-    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All)
+    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false)
 }
 
 /// `lorefile examples`: list, add, remove.

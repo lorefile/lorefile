@@ -727,6 +727,36 @@ fn tools_core_sends_five_short_tools() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// #57: `--tools core` alone, without `--no-examples`, leaves the built-in examples out of `space`
+/// and out of the connect text; `--examples` puts them back; `stable` still lists them; and a core
+/// call that names an example by hand is answered.
+#[test]
+fn tools_core_leaves_the_examples_out_without_no_examples() {
+    let dir = scratch_copy("ecommerce");
+    let (text, tools) = offered(&dir, &["--tools", "core"]);
+    assert_eq!(names_of(&tools), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
+    assert!(tools.iter().all(|t| t["inputSchema"]["properties"].get("space").is_none()), "one space of your own: no `space`: {:?}", tools);
+    assert!(text.ends_with("If a definition is marked proposed or UNVERIFIED, say so before you rely on it.") && text.contains("Tools default to it.") && !text.contains("shipped") && !text.contains('@'), "{}", text);
+    let list = serde_json::to_string(&serde_json::json!({ "tools": tools })).unwrap();
+    assert!(list.len() <= 3000, "tools/list is {} characters", list.len());
+    // --examples: today's enum and sentence
+    let (text, tools) = offered(&dir, &["--tools", "core", "--examples"]);
+    let ids = tools[0]["inputSchema"]["properties"]["space"]["enum"].as_array().unwrap();
+    assert!(ids.len() > 5 && ids.iter().any(|i| i == "@supply-chain"), "{:?}", ids);
+    assert!(text.contains("shipped examples. Tools default to it; pass `space` to look at a shipped example (ids start with @)."), "{}", text);
+    assert!(serde_json::to_string(&serde_json::json!({ "tools": tools })).unwrap().len() > list.len() + 1000);
+    // stable keeps the examples, and the `spaces` tool
+    let (text, tools) = offered(&dir, &["--tools", "stable"]);
+    assert_eq!(tools[0]["name"], "spaces");
+    assert!(tools[1]["inputSchema"]["properties"]["space"]["enum"].as_array().unwrap().iter().any(|i| i == "@supply-chain"));
+    assert!(text.contains("shipped example"), "{}", text);
+    // hidden, not refused: a core call naming an example by hand is answered
+    let r = run(&dir, &["--tools", "core"], &[serde_json::from_str(INIT).unwrap(), call(2, "summary", serde_json::json!({ "space": "@supply-chain", "max_words": 60 }))]);
+    assert_ne!(r[1]["result"]["isError"], true, "{}", r[1]);
+    assert!(r[1]["result"]["content"][0]["text"].as_str().unwrap().to_lowercase().contains("supplier"), "{}", r[1]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Review eng S1: the default `tools/list` and `initialize` are 0.4.1's but for three reworded
 /// sentences, and the CHANGELOG quotes each one as it is sent (and not the 0.4.1 wording it replaced).
 #[test]

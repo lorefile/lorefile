@@ -2710,6 +2710,10 @@ pub struct Hub<'r> {
     /// Whether this caller may pass `include_private` (format 5 spec, M2): stdio and the agent
     /// token may; an OAuth connection once a person switched it on in Settings › Connections.
     pub may_private: bool,
+    /// `--examples` (#57): a `core` caller is offered the built-in examples in `space` and in the
+    /// connect text too. Without it a `core` caller is offered the person's own spaces only (every
+    /// space when there is none of their own); a call that names an example still works.
+    pub show_examples: bool,
     /// `Some` on a transport with one client (stdio, and `lorefile::McpSession`, which keeps it
     /// across calls): set to `Some(true)` when a request finds the space's files changed outside
     /// this session, and back to `Some(false)` once a tool answer has said so. `None` over HTTP,
@@ -2810,8 +2814,9 @@ impl Hub<'_> {
             ToolSet::All => tool_definitions_for(r, self.only.as_deref()),
             ToolSet::Core => {
                 let mut t = core_tool_definitions();
-                if self.only.is_none() && r.spaces.len() > 1 {
-                    let ids: Vec<String> = r.spaces.keys().cloned().collect();
+                // one space offered, the person's own: `space` is left out, as for one space
+                let ids = self.core_spaces(r);
+                if self.only.is_none() && ids.len() > 1 {
                     for one in t.as_array_mut().into_iter().flatten() {
                         one["inputSchema"]["properties"]["space"] = json!({ "type": "string", "description": format!("Which space: one of {}.", ids.join(", ")), "enum": ids });
                     }
@@ -2840,6 +2845,22 @@ impl Hub<'_> {
         tools
     }
 
+    /// Whether the built-in examples are left out of what a caller is offered (#57): for `core`,
+    /// unless `--examples`, and only when the person has a space of their own.
+    fn hides_examples(&self, r: &Registry) -> bool {
+        self.tools == ToolSet::Core && !self.show_examples && !r.user_spaces().is_empty()
+    }
+
+    /// The spaces a `core` caller is offered in `space`: the person's own (`user_spaces`, the ones
+    /// the connect text counts), or every space with `--examples` or none of their own.
+    fn core_spaces(&self, r: &Registry) -> Vec<String> {
+        if self.hides_examples(r) {
+            r.user_spaces().iter().map(|s| s.id.clone()).collect()
+        } else {
+            r.spaces.keys().cloned().collect()
+        }
+    }
+
     /// The names of the tools this caller is offered, as `tools/list` gives them.
     fn offered(&self) -> Vec<String> {
         let tools = {
@@ -2853,11 +2874,15 @@ impl Hub<'_> {
         let r = self.reg();
         let mine = r.user_spaces();
         let shipped = r.spaces.len() - mine.len();
+        // `core` without `--examples` says nothing of the examples, and has no `spaces` tool (#57)
+        let hide = self.hides_examples(&r);
+        let core = self.tools == ToolSet::Core;
         let scope = match (&self.only, mine.len()) {
             (Some(o), _) => format!("This Lorefile server holds one ontology space, '{}'.", o),
             (None, 0) => format!("This Lorefile server holds no space of the user's own yet, only {} shipped examples (ids start with @). Name one with `space`, e.g. \"@supply-chain\".", shipped),
+            (None, 1) if hide => format!("This Lorefile server holds the ontology space '{}'. Tools default to it.", mine[0].id),
             (None, 1) => format!("This Lorefile server holds the ontology space '{}'{}. Tools default to it; pass `space` to look at a shipped example (ids start with @).", mine[0].id, if shipped > 0 { format!(" plus {} shipped examples", shipped) } else { String::new() }),
-            (None, n) => format!("This Lorefile server holds {} ontology spaces: {}. Every tool takes `space`; ask the user which business or brand they mean when it is not obvious, or call `spaces`.", n, mine.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", ")),
+            (None, n) => format!("This Lorefile server holds {} ontology spaces: {}. Every tool takes `space`; ask the user which business or brand they mean when it is not obvious{}.", n, mine.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", "), if core { "" } else { ", or call `spaces`" }),
         };
         drop(r);
         // a small set (#40): `core` has its own short text; `stable` or a list says what it offers
@@ -3137,8 +3162,9 @@ impl Hub<'_> {
 
 /// The MCP server over stdio. `acts_as` (`lorefile mcp --as`, #42) binds the caller every check
 /// from this launch carries: the agent's own `caller` is then ignored, with a note.
-/// `tools` (`lorefile mcp --tools`, #40) is the set of tools the agent is offered.
-pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as: Option<String>, tools: ToolSet) -> Result<()> {
+/// `tools` (`lorefile mcp --tools`, #40) is the set of tools the agent is offered; `examples`
+/// (`--examples`, #57) offers a `core` agent the built-in examples too.
+pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as: Option<String>, tools: ToolSet, examples: bool) -> Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let out = stdout.lock();
@@ -3158,7 +3184,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
         if tools == ToolSet::All { String::new() } else { format!(", tools: {}", tools.words()) }
     );
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true, embedded: false, changed: Some(false) };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, may_private: true, show_examples: examples, embedded: false, changed: Some(false) };
     serve_lines(&mut hub, stdin.lock(), out)?;
     Ok(())
 }
@@ -3341,7 +3367,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, embedded: false, changed: None };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, show_examples: false, embedded: false, changed: None };
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
@@ -3355,6 +3381,59 @@ mod tests {
         let listed = hub.handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" })).unwrap();
         assert_eq!(listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["summary", "where_is", "constraints_for", "validate"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #57: `core` offers the person's own spaces, not the built-in examples, unless `--examples`;
+    /// with none of their own it offers every space, and `all` and `stable` are unchanged.
+    #[test]
+    fn core_leaves_the_examples_out_unless_asked() {
+        let top = std::env::temp_dir().join(format!("lorefile-core-examples-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let space = |name: &str| {
+            std::fs::create_dir_all(top.join(name)).unwrap();
+            std::fs::write(top.join(name).join("ontology.yaml"), format!("name: {}\nformat: 5\n", name)).unwrap();
+        };
+        space("alpha");
+        let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&top, true, false).unwrap());
+        let shipped = reg.lock().unwrap().spaces.len() - 1;
+        assert!(shipped > 5, "the built-in examples are loaded: {}", shipped);
+        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, may_private: true, show_examples, embedded: false, changed: None };
+        let ask = |h: &mut super::Hub<'_>| {
+            let text = h.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
+            let tools = h.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap()["result"]["tools"].clone();
+            (text, tools)
+        };
+        // one space of their own: no `space` at all, and no word of the examples
+        let (text, tools) = ask(&mut hub(ToolSet::Core, false));
+        assert!(text.starts_with("This Lorefile server holds the ontology space 'alpha'. Tools default to it. Call `summary` first"), "{}", text);
+        assert!(!text.contains("shipped") && !text.contains('@'), "{}", text);
+        assert!(tools.as_array().unwrap().iter().all(|t| t["inputSchema"]["properties"].get("space").is_none()), "{}", tools);
+        // --examples: today's text and enum
+        let (text, tools) = ask(&mut hub(ToolSet::Core, true));
+        assert!(text.contains(&format!("'alpha' plus {} shipped examples. Tools default to it; pass `space` to look at a shipped example", shipped)), "{}", text);
+        assert_eq!(tools[0]["inputSchema"]["properties"]["space"]["enum"].as_array().unwrap().len(), shipped + 1);
+        // all and stable are unchanged: every space, and the `spaces` tool
+        for set in [ToolSet::All, ToolSet::Stable] {
+            let (text, tools) = ask(&mut hub(set.clone(), false));
+            assert!(text.contains("shipped examples"), "{:?}: {}", set, text);
+            assert_eq!(tools[0]["name"], "spaces", "{:?}", set);
+            assert_eq!(tools[1]["inputSchema"]["properties"]["space"]["enum"].as_array().unwrap().len(), shipped + 1, "{:?}", set);
+        }
+        // two of their own: the enum holds those two, and the text sends to no `spaces` tool
+        space("beta");
+        reg.lock().unwrap().rescan();
+        let (text, tools) = ask(&mut hub(ToolSet::Core, false));
+        assert_eq!(tools[0]["inputSchema"]["properties"]["space"]["enum"], json!(["alpha", "beta"]), "{}", tools);
+        assert!(text.contains("2 ontology spaces: alpha, beta.") && !text.contains("`spaces`") && !text.contains("shipped"), "{}", text);
+        // none of their own: every space, as before (nothing else to offer)
+        let none = top.join("empty");
+        std::fs::create_dir_all(&none).unwrap();
+        let reg2 = std::sync::Mutex::new(crate::spaces::Registry::discover(&none, true, false).unwrap());
+        let mut h = super::Hub { reg: &reg2, ..hub(ToolSet::Core, false) };
+        let (text, tools) = ask(&mut h);
+        assert!(text.contains("no space of the user's own yet"), "{}", text);
+        assert!(tools[0]["inputSchema"]["properties"]["space"]["enum"].as_array().unwrap().len() > 5);
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]

@@ -212,6 +212,16 @@ fn token_add_list_revoke() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #57: `--examples` puts the built-in examples back for `--tools core`; with `--no-examples` it is
+/// a command written wrong.
+#[test]
+fn examples_and_no_examples_together_exit_2() {
+    let o = bin().args(["mcp", "--tools", "core", "--examples", "--no-examples", "--dir"]).arg(root().join("examples/ecommerce")).output().unwrap();
+    assert_eq!(o.status.code(), Some(2), "{}", String::from_utf8_lossy(&o.stderr));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("--examples") && err.contains("--no-examples") && err.contains("cannot be used with"), "{}", err);
+}
+
 /// #56: a token the library makes is listed by `lorefile token list`, and one the program makes is
 /// listed by the library: one file, one lock.
 #[cfg(feature = "serve")]

@@ -6,6 +6,15 @@
 
 - **The library picks the tool set and binds the caller** (#55, experimental). `lorefile::ToolSet` (`All`, `Stable`, `Core`, `Only(names)`) takes and serializes to the words `--tools` takes (`ToolSet::parse("summary,validate")`), and `ToolSet::names` says what a set offers. `ServeOptions::tools` is the set a `lorefile::Server` offers, as `lorefile serve --tools` (a named token's own set still wins); `McpOptions::tools` is one session's, and `McpOptions::acts_as("support-agent")` binds the caller every check of the session carries, `known_by: connection`, as `lorefile mcp --as`. `McpSession::open` refuses a name `--as` refuses, and `Server::start` and `open` a hand-made list that names no tool, with `Error::Refused`.
 - **The library makes, lists and revokes named agent tokens** (#56, experimental, the `serve` feature). `lorefile::Tokens::open(dir)` with `add(name, &TokenSpec)`, `list()` and `revoke(name)` does what `lorefile token add`, `list` and `revoke` do, on the same `.lorefile/tokens.json` and under the same lock; `add` returns the token once. `TokenSpec::read()`, `propose()` and `direct()` with `.private(..)`, `.acts_as(..)` and `.tools(..)` are the command's flags; `TokenRow` is a listed token, never its hash; `TokenLevel` serializes as `read`, `propose`, `direct`. A `Server` running on the folder takes a change from its next request. The page still lists and revokes only.
+- **`--examples`** (#57, experimental, global): offers the built-in examples to an agent on `--tools core`, as before 0.4.4. It can't be given with `--no-examples` (exit 2).
+
+### Changed
+
+- **`--tools core` leaves the built-in examples out by default** (#57). A core caller, whichever way it got the set (`mcp --tools core`, `serve --tools core`, a token made with `--tools core` on any server, `McpOptions::tools` or `ServeOptions::tools`), is offered the person's own spaces in `space`, never the `@` examples and packs; with one space of their own `space` is left out, as for one space. With no space of their own it is still offered every space. Nothing is refused: a core call that names `@supply-chain` is answered. `all` and `stable` are unchanged, and the page and `lorefile` commands still list the examples.
+
+### Sentences agents read that changed
+
+- The core connect text no longer mentions the shipped examples: with one space of your own, "This Lorefile server holds the ontology space 'shop'. Tools default to it." (was "…'shop' plus <n> shipped examples. Tools default to it; pass `space` to look at a shipped example (ids start with @)."), also with `--no-examples`. With several spaces it ends "…when it is not obvious." without "or call `spaces`": core has no `spaces` tool.
 
 ## 0.4.3 (2026-12-06)
 

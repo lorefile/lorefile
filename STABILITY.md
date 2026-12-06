@@ -211,6 +211,8 @@ MCP tools
   `core` ones with shorter descriptions; it never changes what a tool does
   or answers. `serve --tools` is the default, not a limit: a named token
   made with its own `--tools` gets that set instead, wider or narrower.
+  Since 0.4.4 a `core` caller is offered the person's own spaces only;
+  `--examples` (experimental) offers it the built-in examples too.
 
   validate arguments   space, action, inputs, kinds, metrics, caller,
                        include_private (below)
@@ -289,7 +291,7 @@ Within stable tools
 CLI          query, tables, instances, neighbors, path, trust, examples,
              preview, token, the flag `mcp --as`, and the flag `--tools`
              on `mcp`, `serve` and `token add`, and what the sets `core`
-             and `stable` hold
+             and `stable` hold; the global flag `--examples` (0.4.4)
 CLI flags    export --markdown, import --from-markdown, and the notes they
              write and read (front matter, file names, what import
              understands)

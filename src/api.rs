@@ -2103,7 +2103,7 @@ impl Server {
         }
         let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
         let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects };
-        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         Ok(Server { running })
     }
 
@@ -2279,6 +2279,8 @@ impl McpSession {
             connection: self.connection.clone(),
             unnamed: None,
             may_private: self.options.allow_private,
+            // the library loads no built-in example
+            show_examples: false,
             embedded: true,
             changed: self.changed,
         }
