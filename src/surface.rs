@@ -1321,8 +1321,13 @@ fn api_lines_of(src: &str) -> Vec<String> {
                 let mark = experimental(&e.attrs);
                 out.push(format!("enum {}{}{}", e.ident, header(&e.attrs), mark));
                 for v in &e.variants {
-                    let fields: Vec<String> = v.fields.iter().map(|f| format!("{}: {}{}", f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), tidy(&f.ty), serde_of(&f.attrs))).collect();
-                    out.push(format!("enum {}::{}{}{}{}", e.ident, v.ident, if fields.is_empty() { String::new() } else { format!(" {{ {} }}", fields.join(", ")) }, serde_of(&v.attrs), mark));
+                    // a case with named fields says them `{ name: Type }`, a tuple case its types `(Type)`
+                    let shown = match &v.fields {
+                        syn::Fields::Unnamed(u) => format!("({})", u.unnamed.iter().map(|f| format!("{}{}", tidy(&f.ty), serde_of(&f.attrs))).collect::<Vec<_>>().join(", ")),
+                        fields if fields.is_empty() => String::new(),
+                        fields => format!(" {{ {} }}", fields.iter().map(|f| format!("{}: {}{}", f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), tidy(&f.ty), serde_of(&f.attrs))).collect::<Vec<_>>().join(", ")),
+                    };
+                    out.push(format!("enum {}::{}{}{}{}", e.ident, v.ident, shown, serde_of(&v.attrs), mark));
                 }
             }
             syn::Item::Trait(t) if public(&t.vis) => {

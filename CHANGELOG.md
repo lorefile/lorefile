@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **The library picks the tool set and binds the caller** (#55, experimental). `lorefile::ToolSet` (`All`, `Stable`, `Core`, `Only(names)`) takes and serializes to the words `--tools` takes (`ToolSet::parse("summary,validate")`), and `ToolSet::names` says what a set offers. `ServeOptions::tools` is the set a `lorefile::Server` offers, as `lorefile serve --tools` (a named token's own set still wins); `McpOptions::tools` is one session's, and `McpOptions::acts_as("support-agent")` binds the caller every check of the session carries, `known_by: connection`, as `lorefile mcp --as`. `McpSession::open` refuses a name `--as` refuses, and `Server::start` and `open` a hand-made list that names no tool, with `Error::Refused`.
+
 ## 0.4.3 (2026-12-06)
 
 Push and Pull on the Share card no longer start a program that a space's own git settings name: a folder someone sent you carries its own `.git/config`, which could name an ssh program, a password helper, an askpass, a proxy, a signature checker, a filter, an fsmonitor, an alternate-refs command or the pack programs for an address that is a folder, and 0.4.2 ran it when you pressed Push or Pull (#52). Without `--include-private`, an export (`--ossie`, `--rdf`, `--markdown`, and the page's Export) and the CLI's reads now write a private name that a shown description mentions as `(private)`, as MCP and the library already did (#51). The file format is still 5.

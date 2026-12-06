@@ -16,6 +16,11 @@ enum Severity Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "
 enum Severity::Block
 enum Severity::Info
 enum Severity::Warn
+enum ToolSet [non_exhaustive] Clone, Debug, Default, Eq, PartialEq, Serialize; serde(into = "String")   [experimental]
+enum ToolSet::All   [experimental]
+enum ToolSet::Core   [experimental]
+enum ToolSet::Only(Vec<String>)   [experimental]
+enum ToolSet::Stable   [experimental]
 enum Verdict Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")
 enum Verdict::Fail
 enum Verdict::Pass
@@ -31,9 +36,11 @@ fn Inputs::kind(self, input: &str, entity: &str) -> Inputs
 fn Inputs::metric(self, name: &str, value: impl Into<serde_json::Value>) -> Inputs
 fn Inputs::new() -> Inputs
 fn Inputs::set(self, input: &str, value: impl Into<serde_json::Value>) -> Inputs
+fn McpOptions::acts_as(self, name: &str) -> McpOptions   [experimental]
 fn McpOptions::allow_private(self) -> McpOptions   [experimental]
 fn McpOptions::new() -> McpOptions   [experimental]
 fn McpOptions::read_only(self) -> McpOptions   [experimental]
+fn McpOptions::tools(self, set: ToolSet) -> McpOptions   [experimental]
 fn McpSession::handle(&mut self, message: &str) -> Option<String>   [experimental]
 fn McpSession::open(dir: impl AsRef<std::path::Path>, options: &McpOptions) -> Result<McpSession, Error>   [experimental]
 fn McpSession::run(&mut self, reader: impl std::io::BufRead, writer: impl std::io::Write) -> Result<(), Error>   [experimental]
@@ -58,6 +65,7 @@ fn ServeOptions::oauth(self, on: bool) -> ServeOptions cfg(feature = "serve")   
 fn ServeOptions::oauth_redirect(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::port(self, port: u16) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn ServeOptions::public_url(self, url: &str) -> ServeOptions cfg(feature = "serve")   [experimental]
+fn ServeOptions::tools(self, set: ToolSet) -> ServeOptions cfg(feature = "serve")   [experimental]
 fn Server::addr(&self) -> std::net::SocketAddr cfg(feature = "serve")   [experimental]
 fn Server::agent_token(&self) -> &str cfg(feature = "serve")   [experimental]
 fn Server::login_url(&self) -> String cfg(feature = "serve")   [experimental]
@@ -85,6 +93,9 @@ fn SummaryAsk::area(self, area: &str) -> SummaryAsk
 fn SummaryAsk::max_words(self, words: usize) -> SummaryAsk
 fn SummaryAsk::new() -> SummaryAsk
 fn SummaryAsk::task(self, task: &str) -> SummaryAsk
+fn ToolSet::names(&self) -> Vec<String>   [experimental]
+fn ToolSet::parse(text: &str) -> Result<ToolSet, Error>   [experimental]
+impl From<ToolSet> for String
 impl std::error::Error for Error
 impl std::fmt::Debug for McpSession
 impl std::fmt::Debug for ServeOptions cfg(feature = "serve")

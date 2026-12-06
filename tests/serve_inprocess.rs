@@ -4,7 +4,7 @@
 //! Every space here is a copy of a shipped example, in a folder of its own.
 #![cfg(feature = "serve")]
 
-use lorefile::{Error, ServeOptions, Server};
+use lorefile::{Error, ServeOptions, Server, ToolSet};
 use serde_json::{json, Value as Json};
 use std::fs;
 use std::io::{Read, Write};
@@ -519,4 +519,32 @@ fn a_started_servers_push_and_pull_start_no_program_a_sent_folder_names() {
     assert!(ran().contains("ran receive"), "plain git push runs the folder's receive-pack program: {:?}", ran());
     let _ = Command::new("git").arg("-C").arg(&dir).args(["status", "--porcelain"]).output().unwrap();
     assert!(ran().contains("ran fsmonitor"), "plain git status runs the folder's fsmonitor: {:?}", ran());
+}
+
+/// The names `tools/list` gives one bearer.
+fn tool_names(addr: SocketAddr, bearer: &str) -> Vec<String> {
+    let r = mcp(addr, bearer, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// #55: `ServeOptions::tools` is the server's set, as `lorefile serve --tools`.
+#[test]
+fn a_server_started_with_core_offers_the_owner_five_tools() {
+    let space = Copy::of("supply-chain");
+    let server = Server::start(&space.0, &options().tools(ToolSet::Core)).unwrap();
+    assert_eq!(tool_names(server.addr(), AGENT), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
+    let refused = tool(server.addr(), "describe", json!({ "name": "Supplier" }));
+    assert_eq!(refused["result"]["isError"], true);
+    assert!(refused["result"]["content"][0]["text"].as_str().unwrap().starts_with("`describe` is not offered here: this server was started with --tools core."), "{}", refused);
+    server.stop().unwrap();
+    // the default is every tool, and a list made by hand is checked at start
+    let all = Server::start(&space.0, &options()).unwrap();
+    assert!(tool_names(all.addr(), AGENT).len() > 15);
+    all.stop().unwrap();
+    match Server::start(&space.0, &options().tools(ToolSet::Only(vec!["nope".into()]))) {
+        Err(Error::Refused { message }) => assert!(message.starts_with("tools: no tool is called `nope`."), "{}", message),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    assert!(format!("{:?}", options().tools(ToolSet::Core)).contains("tools: \"core\""));
 }

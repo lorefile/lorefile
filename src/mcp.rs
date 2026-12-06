@@ -232,6 +232,17 @@ impl ToolSet {
         }
     }
 
+    /// The names this set may offer, in `tools/list`'s order (a list keeps the order it was given
+    /// in): `spaces` is offered only where several spaces are served, and a caller that may only
+    /// read is offered no propose tool.
+    pub fn names(&self) -> Vec<String> {
+        match self {
+            ToolSet::Core => CORE_TOOLS.iter().map(|n| n.to_string()).collect(),
+            ToolSet::Only(names) => names.clone(),
+            _ => every_tool_name().into_iter().filter(|n| self.has(n)).collect(),
+        }
+    }
+
     /// `all`, `stable`, `core`, or the names joined with `, `.
     pub fn words(&self) -> String {
         match self {

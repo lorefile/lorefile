@@ -301,7 +301,9 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `RefusedClaim`; `Space::proposals`, `Space::accept`,
              `Space::dismiss`, `Decider`, `Waiting`, `Accepted`; `Server`,
              `ServeOptions`, `McpSession` and `McpOptions` (0.4.2; each
-             line of them in `stability/api.txt` ends `[experimental]`)
+             line of them in `stability/api.txt` ends `[experimental]`);
+             `ToolSet`, `ServeOptions::tools`, `McpOptions::tools` and
+             `McpOptions::acts_as` (0.4.4)
 
 ## Internal
 

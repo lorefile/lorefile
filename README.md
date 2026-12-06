@@ -2253,6 +2253,15 @@ As a helper command, in Claude Desktop's `claude_desktop_config.json`:
 
 **Keep it safe.** The login token is the page's password, and whoever has it can accept: show `login_url()` to the person and never hand it to an agent. Give agents `agent_token()`. Keep the host at `127.0.0.1` unless a proxy in front adds HTTPS. Putting `McpSession::handle` behind a port of your own means the token, Host and Origin checks are yours to write; use `Server` instead.
 
+**Which tools, and who is asking** (0.4.4, experimental). `ServeOptions::tools(ToolSet::Core)` offers every agent the five core tools for a small local model, as `lorefile serve --tools core`; a named token made with a set of its own keeps it, and one that may only read is offered no propose tool. `McpOptions::tools(..)` does the same for one session, and `McpOptions::acts_as("support-agent")` binds the caller every check carries, as `lorefile mcp --as`: an action's `may_be_called_by` is answered for that name with `known_by: connection`, and a `caller` the client passes is ignored with a note. Set it from your app's settings, never from what the client says. `ToolSet::parse` takes the words `--tools` takes, and a `ToolSet` serializes to them, so your settings keep one string:
+
+```rust
+use lorefile::{McpOptions, McpSession, ServeOptions, Server, ToolSet};
+let server = Server::start("me/", &ServeOptions::new().tools(ToolSet::Core))?;
+let helper = McpOptions::new().tools(ToolSet::parse("core")?).acts_as("support-agent");
+McpSession::open("me/", &helper)?.run(std::io::stdin().lock(), std::io::stdout().lock())?;
+```
+
 `Server` is the server `lorefile serve` runs, with its sign-in always on: the tokens come from `ServeOptions` or `.lorefile/auth.toml` (made on the first start), never from the environment. It prints nothing, so where the program would warn it refuses instead: on an address other than this machine's (`0.0.0.0`, a network address) a login token under 16 characters is an `Error::Refused`. `McpSession` queues what the client suggests, runs no git that writes, and holds private definitions back unless `McpOptions::allow_private()`. `cargo run --example mcp_helper -- examples/ecommerce` and `cargo run --example serve_inprocess --no-default-features --features serve` show each.
 
 ## Tests
