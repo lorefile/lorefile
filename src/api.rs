@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{json, Value as Json};
 use std::sync::Arc;
 
-/// The version of this copy of Lorefile (`"0.4.2"`), and so of the packs compiled into it.
+/// The version of this copy of Lorefile (`"0.4.3"`), and so of the packs compiled into it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The file format this copy reads and writes: 5 in every 0.4.x release.
