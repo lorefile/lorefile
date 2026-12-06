@@ -1897,6 +1897,36 @@ fn an_edit_in_a_note_that_still_names_a_private_definition_as_written_is_read_as
 }
 
 #[test]
+fn a_checks_text_writes_a_shown_rules_words_as_its_json_does() {
+    // the 0.4.3 review, ont S3: `lorefile check`'s text printed a shown rule's name and reason as
+    // written, where `check --json`, `rules` and MCP say (private). It says what `--json` says now,
+    // keeping the caller's own words where the answer repeats them: A and B, whose rule names
+    // their own private entity, print the same bytes, for a right guess and a made-up one alike.
+    let (_s, a, b) = prose_twins("check-text");
+    for (dir, name) in [(&a, "Patron"), (&b, "Dragon")] {
+        let p = dir.join("constraints.yaml");
+        let text = fs::read_to_string(&p).unwrap();
+        fs::write(&p, format!("{}  - id: EN-020\n    name: The {n} signs off long weeks\n    applies_to: Engagement\n    rule: engagement.hours < 4\n    severity: warn\n    rationale: The {n} pays for every hour.\n", text, n = name)).unwrap();
+    }
+    for payer in ["P-1", "Patron", "Dragon", "patron"] {
+        let input = format!("payer={}", payer);
+        for args in [vec!["check", "log_hours", "engagement=E-1", input.as_str()], vec!["check", "log_hours", "engagement=E-1", input.as_str(), "--json"]] {
+            let (x, y) = (cli_all(&a, &args), cli_all(&b, &args));
+            assert_eq!(x, y, "{:?}: A and B differ", args);
+            assert!(!x.0.contains("The Patron") && !x.0.contains("The Dragon"), "{:?}: {}", args, x.0);
+        }
+    }
+    let (out, _, _) = cli_all(&a, &["check", "log_hours", "engagement=E-1", "payer=P-1"]);
+    assert!(out.contains("The (private) signs off long weeks") && out.contains("why: The (private) pays for every hour."), "{}", out);
+    // the caller's word is said back as sent where the answer repeats it
+    let (out, err, _) = cli_all(&a, &["check", "log_hours", "engagement=E-1", "payer=Patron"]);
+    assert!(format!("{}{}", out, err).contains("Patron"), "{}{}", out, err);
+    // with --include-private, as written
+    let (out, _, _) = cli_all(&a, &["check", "log_hours", "engagement=E-1", "payer=P-1", "--include-private"]);
+    assert!(out.contains("The Patron signs off long weeks") && out.contains("why: The Patron pays for every hour."), "{}", out);
+}
+
+#[test]
 fn a_hidden_names_capitalised_plural_reads_private_as_the_name_does() {
     // the 0.4.3 security review, S1: only the name as written was hidden, so "Two Patrons may
     // differ." named the private entity Patron on MCP, the CLI and every export. Its capitalised
