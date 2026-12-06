@@ -1870,6 +1870,33 @@ fn an_export_and_the_cli_write_a_shown_description_as_mcp_does() {
 }
 
 #[test]
+fn an_edit_in_a_note_that_still_names_a_private_definition_as_written_is_read_as_before() {
+    // the 0.4.3 reviews, ont S2 and eng S1: a note 0.4.2 wrote shows a description that names a
+    // private definition as written ("Ask the Patron first."), and its `base:` hash is of that
+    // text. 0.4.2 read an edit to it; 0.4.3 compared it with the text as shown now ("Ask the
+    // (private) first.") and skipped it, saying untruly that the space had changed. It is read as
+    // 0.4.2 read it now: the note carries the real name, so nothing is lost.
+    let (s, dir) = prose_space("prose-old-note");
+    // a note as 0.4.2 wrote it: exported while Patron was public, so its text names Patron as
+    // written and its hash is of that text; then Patron is made private again
+    let patron = dir.join("types/patron.yaml");
+    let private = fs::read_to_string(&patron).unwrap();
+    fs::write(&patron, private.replace("private: true\n", "")).unwrap();
+    let notes = s.0.join("notes");
+    assert!(run(&dir, &["export", "--markdown", "--out", notes.to_str().unwrap()]).status.success());
+    fs::write(&patron, &private).unwrap();
+    let pref = notes.join(&tree(&notes).into_iter().find(|(_, t)| t.contains("Ask the Patron first.")).expect("the Preference note").0);
+    let text = fs::read_to_string(&pref).unwrap();
+    fs::write(&pref, text.replace("When calls can happen. Ask the Patron first.", "When calls may happen. Ask the Patron first.")).unwrap();
+    let j = cli_json(&dir, &["import", "--from-markdown", notes.to_str().unwrap(), "--into", dir.to_str().unwrap()]);
+    assert_eq!(j["changes"], json!(["described Preference"]), "{}", j);
+    let why = j["not_read"].to_string();
+    assert!(!why.contains("changed in the note and in the space"), "{}", j);
+    let queued = fs::read_dir(dir.join(".lorefile/proposals")).unwrap().map(|e| fs::read_to_string(e.unwrap().path()).unwrap()).collect::<String>();
+    assert!(queued.contains("When calls may happen. Ask the Patron first.") && !queued.contains("(private) first"), "{}", queued);
+}
+
+#[test]
 fn a_hidden_names_capitalised_plural_reads_private_as_the_name_does() {
     // the 0.4.3 security review, S1: only the name as written was hidden, so "Two Patrons may
     // differ." named the private entity Patron on MCP, the CLI and every export. Its capitalised

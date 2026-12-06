@@ -343,6 +343,25 @@ fn seen(view: &Ontology, text: &str) -> String {
     view.seen(text).into_owned()
 }
 
+/// An entity note as the reader reads it with its descriptions as written, not as the public view
+/// shows them: what a note 0.4.2 wrote carried, and so what its `base:` hashes are of. `None` when
+/// the view shows every text as written (nothing private, or `--include-private`).
+fn written_entity(view: &Ontology, entity: &str) -> Option<Read> {
+    view.masked.as_ref()?;
+    Some(read_entity(&normalise(&entity_body(view, entity, &Names::default(), false))))
+}
+
+/// What import compares a note's text with (`three_way`): the text as the note would show it now,
+/// or, when the note's `base:` hash is of the text as written and that differs (a note 0.4.2 wrote,
+/// whose descriptions name a private definition), the text as written, so the person's edit is
+/// read as 0.4.2 read it (the 0.4.3 reviews, ont S2 and eng S1). That note carries the real name.
+fn compared<'a>(shown: &'a str, written: Option<&'a str>, base: Option<&str>) -> &'a str {
+    match (written, base) {
+        (Some(w), Some(b)) if w != shown && text_hash(w) == b => w,
+        _ => shown,
+    }
+}
+
 /// Whether an edited text would write `(private)` over a private name: the person's note still
 /// shows the placeholder, and the space's own text (`written`) names a private definition there.
 /// Import doesn't read such an edit (the note can't say which name stood there).
@@ -399,7 +418,7 @@ pub fn render(view: &Ontology, id: &Id, names: &Names) -> Note {
             let t = view.types.get(&id.name);
             note.area = view.domain_of(&id.name);
             note.private = t.is_some_and(|t| t.private);
-            entity_body(view, &id.name, names)
+            entity_body(view, &id.name, names, true)
         }
         Kind::Action => {
             note.private = view.actions.get(&id.name).is_some_and(|a| a.private);
@@ -456,7 +475,9 @@ fn rule_line(view: &Ontology, c: &crate::schema::Constraint, here: &str) -> Stri
     format!("- {} {} ({}{})", c.id, one_line(&seen(view, &c.name)), c.severity, place)
 }
 
-fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
+/// An entity note's body; with `mask` false, its descriptions as written (`written_entity`).
+fn entity_body(view: &Ontology, name: &str, names: &Names, mask: bool) -> String {
+    let seen = |view: &Ontology, text: &str| if mask { seen(view, text) } else { text.to_string() };
     let Some(t) = view.types.get(name) else { return format!("# {}\n", name) };
     let mut out = vec![format!("# {}", one_line(&t.name)), String::new(), description_lines(&seen(view, &t.description)), String::new()];
     // fields
@@ -1390,8 +1411,10 @@ pub fn diff_entity(file: &str, entity: &str, front: &Front, note: &Read, cur: &R
     let private = |what: &str| format!("{}: {} names a private definition, which the note shows as {}; the edit was not read. Export with --include-private to edit it, or change it on the page", file, what, crate::private::PLACEHOLDER);
     let written_field = |f: &str| t.and_then(|t| t.properties.get(f)).map(|p| p.normalize().description).unwrap_or_default();
     let written_link = |l: &str| view.relationships.iter().find(|r| r.from == entity && r.name == l).map(|r| r.description.clone()).unwrap_or_default();
+    let written = written_entity(view, entity);
     // 1: the entity's description
-    match three_way(&note.description, &cur.description, front.base_hash("description").as_deref()) {
+    let base = front.base_hash("description");
+    match three_way(&note.description, compared(&cur.description, written.as_ref().map(|w| w.description.as_str()), base.as_deref()), base.as_deref()) {
         Way::Nothing => {}
         Way::Both => d.skipped.push(both("the description")),
         Way::Propose if note.description.is_empty() => d.skipped.push(removed("the description")),
@@ -1411,7 +1434,9 @@ pub fn diff_entity(file: &str, entity: &str, front: &Front, note: &Read, cur: &R
             d.other = true;
         }
         let what = format!("the description of {}", cf.name);
-        match three_way(&nf.description, &cf.description, front.base_hash(&format!("field {}", cf.name)).as_deref()) {
+        let base = front.base_hash(&format!("field {}", cf.name));
+        let was = written.as_ref().and_then(|w| w.fields.iter().find(|f| f.name == cf.name)).map(|f| f.description.as_str());
+        match three_way(&nf.description, compared(&cf.description, was, base.as_deref()), base.as_deref()) {
             Way::Nothing => {}
             Way::Both => d.skipped.push(both(&what)),
             Way::Propose if nf.description.is_empty() => d.skipped.push(removed(&what)),
@@ -1441,7 +1466,9 @@ pub fn diff_entity(file: &str, entity: &str, front: &Front, note: &Read, cur: &R
             d.other = true;
         }
         let what = format!("the description of the link {}", cl.name);
-        match three_way(&nl.description, &cl.description, front.base_hash(&format!("link {}", cl.name)).as_deref()) {
+        let base = front.base_hash(&format!("link {}", cl.name));
+        let was = written.as_ref().and_then(|w| w.links.iter().find(|l| l.name == cl.name)).map(|l| l.description.as_str());
+        match three_way(&nl.description, compared(&cl.description, was, base.as_deref()), base.as_deref()) {
             Way::Nothing => {}
             Way::Both => d.skipped.push(both(&what)),
             Way::Propose if nl.description.is_empty() => d.skipped.push(removed(&what)),
