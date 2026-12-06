@@ -143,6 +143,7 @@ fn check(dir: &Path, action: &str, input: &str) -> (String, Vec<(String, bool, S
     (j["verdict"].as_str().unwrap().to_string(), results)
 }
 
+#[cfg(feature = "duckdb")]
 fn rules(dir: &Path, items: &[(&str, &str)]) {
     let mut text = String::from("constraints:\n");
     for (id, sql) in items {
@@ -153,6 +154,7 @@ fn rules(dir: &Path, items: &[(&str, &str)]) {
 
 /// Payouts are their kinds' rows (`rows: kinds`); the kind BankPayout's binding divides `amount`
 /// by `by`. A Claim's guardrails read the parent's view, Payout.
+#[cfg(feature = "duckdb")]
 fn parent_space(dir: &Path, by: &str) {
     write(
         dir,
@@ -182,6 +184,7 @@ fn parent_space(dir: &Path, by: &str) {
 
 /// Payments with the binding that divides `amount` by `by`, and CardPayment, the `where` kind
 /// that shows the card ones. A Claim's guardrails read the kind's view.
+#[cfg(feature = "duckdb")]
 fn kind_space(dir: &Path, by: &str) {
     write(
         dir,
@@ -207,6 +210,8 @@ fn kind_space(dir: &Path, by: &str) {
     );
 }
 
+// a rule's `sql:` runs in DuckDB, which also reads which columns it picks (tests/README.md)
+#[cfg(feature = "duckdb")]
 #[test]
 fn a_sql_reading_a_refused_field_through_a_pattern_or_a_parents_view_answers_unknown() {
     let dir = scratch("parent");
@@ -232,6 +237,8 @@ fn a_sql_reading_a_refused_field_through_a_pattern_or_a_parents_view_answers_unk
     let _ = fs::remove_dir_all(&dir);
 }
 
+// a rule's `sql:` runs in DuckDB, which also reads which columns it picks (tests/README.md)
+#[cfg(feature = "duckdb")]
 #[test]
 fn a_sql_reading_a_refused_field_through_a_kinds_view_answers_unknown() {
     let dir = scratch("kind");

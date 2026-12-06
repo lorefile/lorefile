@@ -38,7 +38,9 @@ fn diags(dir: &Path) -> Vec<Json> {
     json(&["validate"], dir)["diagnostics"].as_array().cloned().unwrap_or_default()
 }
 
-/// The Turtle export's `lorefile:formatVersion`.
+/// The Turtle export's `lorefile:formatVersion`. Gated like its callers, so a caller without the
+/// gate fails to compile in a build without RDF instead of failing when it runs (tests/README.md).
+#[cfg(feature = "rdf")]
 fn turtle_format(space: &Path, work: &Path) -> i64 {
     let ttl = work.join("space.ttl");
     ok(bin().args(["export", "--rdf", "--no-examples", "--dir"]).arg(space).arg("--out").arg(&ttl).output().unwrap(), "export --rdf");
@@ -65,7 +67,9 @@ fn ossie_round_trip(space: &Path, work: &Path) -> PathBuf {
     imp
 }
 
-/// Exports `space` to Turtle in `work` and imports it back into `work/imp-ttl`.
+/// Exports `space` to Turtle in `work` and imports it back into `work/imp-ttl` (needs `rdf`, as
+/// `turtle_format`).
+#[cfg(feature = "rdf")]
 fn turtle_round_trip(space: &Path, work: &Path) -> PathBuf {
     let ttl = work.join("space.ttl");
     ok(bin().args(["export", "--rdf", "--include-private", "--no-examples", "--dir"]).arg(space).arg("--out").arg(&ttl).output().unwrap(), "export --rdf");
@@ -107,6 +111,7 @@ fn n1_every_export_says_format_5() {
     for rel in SPACES {
         let space = root().join(rel);
         let work = scratch(&format!("n1-{}", rel.replace('/', "-")));
+        #[cfg(feature = "rdf")]
         assert_eq!(turtle_format(&space, &work), 5, "{}: the Turtle export's formatVersion", rel);
         assert_eq!(ossie_format(&space), 5, "{}: the Ossie export's format", rel);
         let w118: Vec<Json> = diags(&space).into_iter().filter(|d| d["code"] == "W118").collect();
@@ -152,10 +157,13 @@ fn n1_an_ossie_or_turtle_round_trip_writes_format_5() {
     let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
     assert!(manifest.contains("format: 5"), "{}", manifest);
     assert!(diags(&imp).iter().all(|d| d["code"] != "W157" && d["code"] != "W118"), "{:?}", diags(&imp));
-    assert_eq!(turtle_format(&space, &work), 5);
-    let imp = turtle_round_trip(&space, &work);
-    let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
-    assert!(manifest.contains("format: 5"), "{}", manifest);
+    #[cfg(feature = "rdf")]
+    {
+        assert_eq!(turtle_format(&space, &work), 5);
+        let imp = turtle_round_trip(&space, &work);
+        let manifest = fs::read_to_string(imp.join("ontology.yaml")).unwrap();
+        assert!(manifest.contains("format: 5"), "{}", manifest);
+    }
     let _ = fs::remove_dir_all(&space);
     let _ = fs::remove_dir_all(&work);
 }
@@ -429,13 +437,16 @@ fn n5_the_everything_fixture_survives_ossie_and_turtle_round_trips() {
     assert!(fs::read_to_string(imp.join("ontology.yaml")).unwrap().contains("format: 5"));
     let _ = fs::remove_dir_all(&work);
 
-    let work = scratch("n5-turtle");
-    let imp = turtle_round_trip(&everything(), &work);
-    assert_eq!(definitions(&imp), before, "a Turtle round trip changed the definitions");
-    let errors: Vec<Json> = diags(&imp).into_iter().filter(|d| d["level"] == "error").collect();
-    assert!(errors.is_empty(), "{:?}", errors);
-    assert!(fs::read_to_string(imp.join("ontology.yaml")).unwrap().contains("format: 5"));
-    let _ = fs::remove_dir_all(&work);
+    #[cfg(feature = "rdf")]
+    {
+        let work = scratch("n5-turtle");
+        let imp = turtle_round_trip(&everything(), &work);
+        assert_eq!(definitions(&imp), before, "a Turtle round trip changed the definitions");
+        let errors: Vec<Json> = diags(&imp).into_iter().filter(|d| d["level"] == "error").collect();
+        assert!(errors.is_empty(), "{:?}", errors);
+        assert!(fs::read_to_string(imp.join("ontology.yaml")).unwrap().contains("format: 5"));
+        let _ = fs::remove_dir_all(&work);
+    }
 }
 
 // ---------------- N6: the fields each tool answers with ----------------
@@ -485,6 +496,12 @@ fn same_as_checked_in(file: &str, generated: &str, why: &str) {
         return;
     }
     let have = fs::read_to_string(&path).unwrap_or_default();
+    same_as(file, &have, generated, why);
+}
+
+/// `generated` equals `have` (a checked-in list, or the part of it this build can answer), or the
+/// test fails with the lines that differ.
+fn same_as(file: &str, have: &str, generated: &str, why: &str) {
     let h: std::collections::BTreeSet<&str> = have.lines().collect();
     let g: std::collections::BTreeSet<&str> = generated.lines().collect();
     let mut lines: Vec<String> = g.difference(&h).map(|l| format!("  + {}", l)).collect();
@@ -511,6 +528,17 @@ fn answer_fields_lost(now: &str) -> Vec<String> {
     fields_lost(&baseline, now, &tools)
 }
 
+/// A line of `stability/answers.txt` that only a build with DuckDB answers: the `tables` and
+/// `query` tools, and the SQL `where_is` offers for sample rows read here.
+fn with_duckdb_only(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    match (words.next(), words.next()) {
+        (Some("tables" | "query"), _) => true,
+        (Some("where_is"), Some("sample.recipe.sql")) => true,
+        _ => false,
+    }
+}
+
 #[test]
 fn n6_a_stable_tools_answer_field_may_not_go() {
     let base = "# header\nsummary          (text)\nsearch           [].file\nsearch           [].kind\nquery            [].one\n";
@@ -528,7 +556,7 @@ fn n6_the_answer_fields_equal_the_checked_in_list() {
     copy_dir(&everything(), &s.join("format4-everything"));
     copy_dir(&root().join("tests/fixtures/format4-base"), &s.join("format4-base"));
     let dir = s.join("format4-everything");
-    let calls: Vec<(&str, Json)> = vec![
+    let mut calls: Vec<(&str, Json)> = vec![
         ("summary", serde_json::json!({})),
         ("search", serde_json::json!({ "query": "project" })),
         ("list", serde_json::json!({ "kind": "entity" })),
@@ -540,9 +568,13 @@ fn n6_the_answer_fields_equal_the_checked_in_list() {
         ("where_is", serde_json::json!({ "type": "Project" })),
         ("instances", serde_json::json!({ "type": "Office" })),
         ("match_file", serde_json::json!({ "file_name": "projects.csv", "columns": [{ "name": "project_id", "examples": ["P-1"] }, { "name": "budget", "examples": [12000] }] })),
-        ("tables", serde_json::json!({})),
-        ("query", serde_json::json!({ "sql": "select 1 as one" })),
     ];
+    // `tables` and `query` answer from DuckDB: their fields are checked only in a build with it
+    // (`with_duckdb_only`); every other tool's fields are checked in every build (tests/README.md)
+    if cfg!(feature = "duckdb") {
+        calls.push(("tables", serde_json::json!({})));
+        calls.push(("query", serde_json::json!({ "sql": "select 1 as one" })));
+    }
     use std::io::Write;
     let mut child = bin().args(["mcp", "--no-examples", "--dir"]).arg(&dir).env("LOREFILE_NOW", "2026-12-02T12:00:00Z").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
     {
@@ -572,9 +604,19 @@ fn n6_the_answer_fields_equal_the_checked_in_list() {
         file.push_str(&l);
         file.push('\n');
     }
-    same_as_checked_in("answers.txt", &file, "An MCP answer changed shape. A new field is allowed; regenerate the list so the change shows in review, and say it in the CHANGELOG. A stable tool's field may not go within 0.4.x.");
+    let why = "An MCP answer changed shape. A new field is allowed; regenerate the list so the change shows in review, and say it in the CHANGELOG. A stable tool's field may not go within 0.4.x.";
+    if cfg!(feature = "duckdb") {
+        same_as_checked_in("answers.txt", &file, why);
+    } else {
+        // the checked-in list without what only DuckDB answers; never blessed from here, since that
+        // would drop those lines
+        let have = fs::read_to_string(root().join("stability/answers.txt")).unwrap();
+        let without: String = have.lines().filter(|l| !with_duckdb_only(l)).map(|l| format!("{}\n", l)).collect();
+        same_as("answers.txt", &without, &file, why);
+    }
     // from the 0.4.0 commit on, answers-0.4.txt is the baseline: no stable tool loses a field it had
-    let gone = answer_fields_lost(&file);
+    // (in a build without DuckDB, but for what only DuckDB answers)
+    let gone: Vec<String> = answer_fields_lost(&file).into_iter().filter(|l| cfg!(feature = "duckdb") || !with_duckdb_only(l)).collect();
     assert!(gone.is_empty(), "\n\nA stable tool's answer lost a field since 0.4.0 (STABILITY.md, rule 7):\n\n{}\n", gone.join("\n"));
     let _ = fs::remove_dir_all(&s);
 }
@@ -683,7 +725,8 @@ fn pin_files() -> Vec<(PathBuf, PinFile)> {
     out
 }
 
-fn run_pin(f: &PinFile, p: &Pin) -> Outcome {
+/// The pin's outcome, and the whole answer `lorefile check --json` gave.
+fn run_pin(f: &PinFile, p: &Pin) -> (Outcome, Json) {
     let out = bin().env("LOREFILE_NOW", &f.now).args(["--json", "check", &p.action]).args(&p.inputs).args(["--no-examples", "--dir"]).arg(root().join(&f.space)).output().unwrap();
     let j: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}: {}{}", p.pin, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
     let ids = |keep: &dyn Fn(&Json) -> bool| -> Vec<String> {
@@ -694,14 +737,35 @@ fn run_pin(f: &PinFile, p: &Pin) -> Outcome {
     };
     let mut skipped: Vec<String> = j["skipped"].as_array().into_iter().flatten().filter_map(|s| s["id"].as_str().map(String::from)).collect();
     skipped.sort();
-    Outcome {
+    let outcome = Outcome {
         verdict: j["verdict"].as_str().unwrap_or("?").to_string(),
         ran: ids(&|_| true),
         failed: ids(&|r| r["passed"] == false && r["error"].is_null()),
         unknown: ids(&|r| !r["error"].is_null()),
         skipped,
         waived: ids(&|r| !r["waived"].is_null()),
+    };
+    (outcome, j)
+}
+
+/// Built without DuckDB, a rule that needs it answers unknown (STABILITY.md: the verdict a
+/// `lorefile` built with the same features gives), and only that, as `tests/library_pins.rs`
+/// allows: the same rules ran, were skipped and waived; every rule the pin calls unknown still is;
+/// a rule unknown now held or failed in the pin, and says DuckDB is missing; the verdict is the
+/// pin's or unknown, never a pass or a fail it wasn't. Always false in a build with DuckDB.
+fn unknown_only_for_want_of_duckdb(want: &Outcome, got: &Outcome, answer: &Json) -> bool {
+    if cfg!(feature = "duckdb") {
+        return false;
     }
+    let says_no_duckdb = |r: &Json| r["error"].as_str().is_none_or(|e| e.contains("without DuckDB") || e.contains("without the `duckdb` feature"));
+    got.ran == want.ran
+        && got.skipped == want.skipped
+        && got.waived == want.waived
+        && want.unknown.iter().all(|id| got.unknown.contains(id))
+        && got.failed.iter().all(|id| want.failed.contains(id))
+        && want.failed.iter().filter(|id| !got.failed.contains(id)).all(|id| got.unknown.contains(id))
+        && (got.verdict == want.verdict || got.verdict == "unknown")
+        && answer["results"].as_array().into_iter().flatten().filter(|r| !r["id"].as_str().is_some_and(|id| want.unknown.iter().any(|w| w == id))).all(says_no_duckdb)
 }
 
 /// A pin file written back with these outcomes and the space's hash (`LOREFILE_BLESS=1`), its
@@ -724,12 +788,19 @@ fn render_pins(path: &Path, f: &PinFile, outcomes: &[Outcome], hash: &str) -> St
 #[test]
 fn n7_every_pinned_verdict_holds() {
     let bless = std::env::var("LOREFILE_BLESS").map(|v| v == "1").unwrap_or(false);
+    assert!(!bless || cfg!(feature = "duckdb"), "bless the pins from a build with every feature: one without DuckDB would write unknown into them");
     let mut changed: Vec<String> = Vec::new();
     let mut edited: Vec<String> = Vec::new();
+    let mut needs_duckdb = 0;
     for (path, f) in pin_files() {
-        let outcomes: Vec<Outcome> = f.checks.iter().map(|p| run_pin(&f, p)).collect();
-        for (p, o) in f.checks.iter().zip(&outcomes) {
+        let answers: Vec<(Outcome, Json)> = f.checks.iter().map(|p| run_pin(&f, p)).collect();
+        let outcomes: Vec<Outcome> = answers.iter().map(|(o, _)| o.clone()).collect();
+        for (p, (o, answer)) in f.checks.iter().zip(&answers) {
             if &p.outcome != o {
+                if unknown_only_for_want_of_duckdb(&p.outcome, o, answer) {
+                    needs_duckdb += 1;
+                    continue;
+                }
                 changed.push(format!("  {}: pinned {:?}\n  {}  answers {:?}", p.pin, p.outcome, " ".repeat(p.pin.len()), o));
             }
         }
@@ -740,6 +811,9 @@ fn n7_every_pinned_verdict_holds() {
         if bless {
             fs::write(&path, render_pins(&path, &f, &outcomes, &hash)).unwrap();
         }
+    }
+    if needs_duckdb > 0 {
+        eprintln!("{} pins answered unknown for a rule that needs DuckDB, as a build without it does", needs_duckdb);
     }
     assert!(
         bless || changed.is_empty(),

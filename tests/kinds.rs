@@ -514,18 +514,21 @@ fn kinds_go_through_rdf_shacl_and_ossie_and_come_back() {
     // what the exports write goes beside the space, never inside it (a folder holding spaces reads differently)
     let outside = Space::new("export-out", &[]);
     fs::create_dir_all(&outside.0).unwrap();
-    let out = outside.0.join("export.ttl");
-    let (ok, text) = bin(&["export", "--dir", dir, "--rdf", "--out", out.to_str().unwrap(), "--no-examples"]);
-    assert!(ok, "{}", text);
-    let ttl = fs::read_to_string(&out).unwrap();
-    assert!(ttl.contains("rdfs:subClassOf") && ttl.contains("sh:node") && ttl.contains("sh:hasValue \"promo\""), "{}", ttl);
-    // back in: the same kind, its where, and only its own fields written
-    let back = outside.0.join("back");
-    let (ok, text) = bin(&["import", "--from-rdf", out.to_str().unwrap(), "--into", back.to_str().unwrap()]);
-    assert!(ok, "{}", text);
-    let promo = fs::read_to_string(back.join("types/promo_sale.yaml")).unwrap_or_else(|_| fs::read_dir(back.join("types")).unwrap().filter_map(|e| e.ok()).map(|e| fs::read_to_string(e.path()).unwrap()).find(|t| t.contains("PromoSale")).unwrap());
-    assert!(promo.contains("extends: Sale") && promo.contains("kind: promo") && !promo.contains("line_id"), "{}", promo);
-    assert!(fs::read_to_string(back.join("ontology.yaml")).unwrap().contains("format: 5"));
+    // RDF and SHACL need the `rdf` feature (tests/README.md)
+    if cfg!(feature = "rdf") {
+        let out = outside.0.join("export.ttl");
+        let (ok, text) = bin(&["export", "--dir", dir, "--rdf", "--out", out.to_str().unwrap(), "--no-examples"]);
+        assert!(ok, "{}", text);
+        let ttl = fs::read_to_string(&out).unwrap();
+        assert!(ttl.contains("rdfs:subClassOf") && ttl.contains("sh:node") && ttl.contains("sh:hasValue \"promo\""), "{}", ttl);
+        // back in: the same kind, its where, and only its own fields written
+        let back = outside.0.join("back");
+        let (ok, text) = bin(&["import", "--from-rdf", out.to_str().unwrap(), "--into", back.to_str().unwrap()]);
+        assert!(ok, "{}", text);
+        let promo = fs::read_to_string(back.join("types/promo_sale.yaml")).unwrap_or_else(|_| fs::read_dir(back.join("types")).unwrap().filter_map(|e| e.ok()).map(|e| fs::read_to_string(e.path()).unwrap()).find(|t| t.contains("PromoSale")).unwrap());
+        assert!(promo.contains("extends: Sale") && promo.contains("kind: promo") && !promo.contains("line_id"), "{}", promo);
+        assert!(fs::read_to_string(back.join("ontology.yaml")).unwrap().contains("format: 5"));
+    }
     // Ossie: written and read back
     let oss = outside.0.join("ossie");
     let (ok, text) = bin(&["export", "--dir", dir, "--ossie", "--out", oss.to_str().unwrap(), "--no-examples"]);
@@ -541,6 +544,7 @@ fn kinds_go_through_rdf_shacl_and_ossie_and_come_back() {
     assert!(all.contains("extends: Sale"), "{}", all);
 }
 
+#[cfg(feature = "rdf")]
 #[test]
 fn a_schema_org_slice_brings_its_parents_and_their_fields() {
     let sp = Space::new("schema", &[]);
