@@ -1897,6 +1897,36 @@ fn an_edit_in_a_note_that_still_names_a_private_definition_as_written_is_read_as
 }
 
 #[test]
+fn a_notes_folder_says_what_private_means_and_import_says_why_without_report() {
+    // the 0.4.3 review, ont S4: nothing told a person editing notes what "(private)" means. The
+    // index note says it when the export left something out, and import's summary line names the
+    // reason without --report.
+    let (s, dir) = prose_space("prose-notes-say");
+    let line = "Where a description names something this space keeps private, these notes show (private).";
+    let index = |d: &Path| tree(d).into_iter().find(|(r, _)| r.contains("(lorefile)")).map(|(_, t)| t).unwrap_or_else(|| panic!("no index note in {}", d.display()));
+    let notes = s.0.join("notes");
+    assert!(run(&dir, &["export", "--markdown", "--out", notes.to_str().unwrap()]).status.success());
+    assert!(index(&notes).contains(line), "{}", index(&notes));
+    // not with --include-private, nor for a space with nothing private
+    let full = s.0.join("notes-private");
+    assert!(run(&dir, &["export", "--markdown", "--include-private", "--out", full.to_str().unwrap()]).status.success());
+    assert!(!index(&full).contains(line), "{}", index(&full));
+    let plain = s.0.join("plain-space");
+    copy_dir(&root().join("examples/b2b-sales"), &plain);
+    let plain_notes = s.0.join("notes-plain");
+    assert!(run(&plain, &["export", "--markdown", "--out", plain_notes.to_str().unwrap()]).status.success());
+    assert!(!index(&plain_notes).contains(line), "{}", index(&plain_notes));
+    // an edit that keeps "(private)": the summary line says why, without --report
+    let pref = notes.join(tree(&notes).into_iter().find(|(_, t)| t.contains("Ask the (private) first.")).unwrap().0);
+    fs::write(&pref, fs::read_to_string(&pref).unwrap().replace("When calls can happen.", "When calls may happen.")).unwrap();
+    let o = run(&dir, &["import", "--from-markdown", notes.to_str().unwrap(), "--into", dir.to_str().unwrap()]);
+    let said = out_text(&o);
+    assert!(said.contains("1 note has edits that were not read (it keeps a (private) the note shows where the space's text names a private definition); add --report to list them"), "{}", said);
+    let o = run(&dir, &["import", "--from-markdown", notes.to_str().unwrap(), "--into", dir.to_str().unwrap(), "--report"]);
+    assert!(out_text(&o).contains("names a private definition, which the note shows as (private); the edit was not read"), "{}", out_text(&o));
+}
+
+#[test]
 fn a_checks_text_writes_a_shown_rules_words_as_its_json_does() {
     // the 0.4.3 review, ont S3: `lorefile check`'s text printed a shown rule's name and reason as
     // written, where `check --json`, `rules` and MCP say (private). It says what `--json` says now,
