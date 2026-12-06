@@ -454,3 +454,69 @@ fn it_says_nothing_on_stderr() {
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stderr), "", "the library printed on stderr");
 }
+
+/// A folder someone sent carries its own `.git/config`. A server the library starts serves the
+/// page's Share card, whose Push and Pull are `lorefile serve`'s own (0.4.3): they start no program
+/// that config names. Here the space's config names its own pack programs for a folder address and
+/// a `core.fsmonitor`, each a marker in a scratch folder. Plain git runs them; the page's Push and
+/// Pull run none, and still push and pull.
+#[cfg(unix)]
+#[test]
+fn a_started_servers_push_and_pull_start_no_program_a_sent_folder_names() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=Sam", "-c", "user.email=sam@example.com"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+    if Command::new("git").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        return;
+    }
+    let space = Copy::of("supply-chain");
+    let (top, dir) = (space.1.clone(), space.0.clone());
+    let bin = top.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let (mark, prog) = (bin.join("MARK"), bin.join("mark.sh"));
+    fs::write(&prog, format!("#!/bin/sh\necho \"ran $*\" >> '{}'\nexit 1\n", mark.display())).unwrap();
+    fs::set_permissions(&prog, fs::Permissions::from_mode(0o755)).unwrap();
+    let ran = || fs::read_to_string(&mark).unwrap_or_default();
+    let origin = top.join("origin.git");
+    git(&top, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "Start the space"]);
+    git(&dir, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    // what the sent folder's own config says
+    let p = prog.to_str().unwrap();
+    git(&dir, &["config", "remote.origin.uploadpack", &format!("{} upload", p)]);
+    git(&dir, &["config", "remote.origin.receivepack", &format!("{} receive", p)]);
+    git(&dir, &["config", "core.fsmonitor", &format!("{} fsmonitor", p)]);
+
+    let server = Server::start(&dir, &options().allow_edit(true)).unwrap();
+    let cookie = cookie_from(&server);
+    let share = |what: &str| {
+        let r = http(server.addr(), "POST", &format!("/api/git/{}", what), &[("Cookie", &cookie), ("X-Lorefile", "page"), ("Content-Type", "application/json")], &json!({ "by": "Sam" }).to_string());
+        assert_eq!(r.status, 200, "{}: {}", what, r.body);
+        r.json()["summary"].as_str().unwrap_or_default().to_string()
+    };
+    assert!(share("push").starts_with("Pushed to"), "Push still pushes, with git's own git-receive-pack");
+    // a teammate's change, pushed from a clone of their own
+    let teammate = top.join("teammate");
+    git(&top, &["clone", "-q", origin.to_str().unwrap(), teammate.to_str().unwrap()]);
+    let g = fs::read_to_string(teammate.join("glossary.yaml")).unwrap();
+    fs::write(teammate.join("glossary.yaml"), format!("{}  - term: parts-house\n    means: Supplier\n", g)).unwrap();
+    git(&teammate, &["commit", "-qam", "Add the word parts-house"]);
+    git(&teammate, &["push", "-q", "origin", "HEAD"]);
+    assert!(share("pull").contains("Pulled 1 change"), "Pull still pulls, with git's own git-upload-pack");
+    assert!(fs::read_to_string(dir.join("glossary.yaml")).unwrap().contains("parts-house"));
+    server.stop().unwrap();
+    assert_eq!(ran(), "", "the started server's Push or Pull ran a program the space's own git config names");
+
+    // plain git with the same config runs the folder's programs
+    let _ = Command::new("git").arg("-C").arg(&dir).args(["fetch", "-q", "origin"]).output().unwrap();
+    assert!(ran().contains("ran upload"), "plain git fetch runs the folder's upload-pack program: {:?}", ran());
+    let _ = Command::new("git").arg("-C").arg(&dir).args(["push", "-q", "origin", "HEAD"]).output().unwrap();
+    assert!(ran().contains("ran receive"), "plain git push runs the folder's receive-pack program: {:?}", ran());
+    let _ = Command::new("git").arg("-C").arg(&dir).args(["status", "--porcelain"]).output().unwrap();
+    assert!(ran().contains("ran fsmonitor"), "plain git status runs the folder's fsmonitor: {:?}", ran());
+}

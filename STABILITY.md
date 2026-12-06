@@ -150,10 +150,17 @@ Three levels:
    program as in such a server: a commit runs the folder's hooks; a
    proposal that waits on its own branch (an agent's, or an import's)
    runs its `reference-transaction` and `post-index-change` hooks; and
-   Push and Pull run what the folder's config says for a push or a pull,
-   the remote's programs among them. Read the `.git/config` of a folder
-   someone sent you before you serve it with edits on or press Push or
-   Pull.
+   Push and Pull run the folder's hooks (`pre-push`, `post-merge`), and on
+   a Push to an address that is a folder, that repository's own. Since
+   0.4.3, Push and Pull take every setting that names a program they
+   would start on this computer (the ssh program, a password helper, an
+   askpass, a proxy, a signature checker, a filter, the pack programs for
+   an address that is a folder) from the person's own git config only
+   (the system's, the global one, the environment), never from the
+   space's own `.git/config`, and they refuse an `ext::` address and a
+   space whose own config says it is a partial clone. Read the hooks of a
+   folder someone sent you before you serve it with edits on or press
+   Push or Pull.
    For the same space and the same
    input, `check` gives the verdict a `lorefile` built with the same features
    gives (without the `duckdb` feature, rows in parquet and duckdb files are
