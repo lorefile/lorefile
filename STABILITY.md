@@ -158,7 +158,13 @@ Three levels:
    an address that is a folder) from the person's own git config only
    (the system's, the global one, the environment), never from the
    space's own `.git/config`, and they refuse an `ext::` address and a
-   space whose own config says it is a partial clone. Read the hooks of a
+   space whose own config says it is a partial clone. For an address that
+   is a folder they refuse one inside the space's own folder and a
+   repository there that says it is a partial clone, and run that
+   repository's `git-receive-pack` or `git-upload-pack` with its own
+   program settings off (`core.alternateRefsCommand`, `core.fsmonitor`,
+   the automatic gc, and `receive.denyCurrentBranch` at git's default).
+   Read the hooks of a
    folder someone sent you before you serve it with edits on or press
    Push or Pull.
    For the same space and the same

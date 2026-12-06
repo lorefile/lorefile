@@ -3548,12 +3548,104 @@ fn runs_here(url: &str) -> bool {
     }
 }
 
+/// The settings that say a repository is a partial clone (`says_partial`), as `git config
+/// --get-regexp` writes their names: what `far_check` asks the repository at a folder address.
+const PARTIAL_KEYS: &str = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$";
+
+/// What runs `git-receive-pack` for an address that is a folder (`runs_here`): git's own, with the
+/// far repository's own program settings turned off, since it runs on this computer with that
+/// repository's config (the 0.4.3 review, eng B2). Its `core.alternateRefsCommand` (`:` is the
+/// shell's no-op, so no program starts and no alternate refs are listed), `core.fsmonitor`, the
+/// automatic gc after a push, and `receive.denyCurrentBranch` back at git's default (`updateInstead`
+/// checks the pushed files out through that repository's filters). Its hooks still run.
+const FAR_RECEIVE_PACK: &str = "--receive-pack=git -c 'core.alternateRefsCommand=: no alternate refs' -c core.fsmonitor=false -c receive.autogc=false -c receive.denyCurrentBranch=refuse receive-pack";
+
+/// What runs `git-upload-pack` for an address that is a folder, as `FAR_RECEIVE_PACK`.
+const FAR_UPLOAD_PACK: &str = "--upload-pack=git -c 'core.alternateRefsCommand=: no alternate refs' -c core.fsmonitor=false upload-pack";
+
+/// The folder a local address names (`runs_here`): a path or a `file://` address, a leading `~/`
+/// read as the home folder, and a relative one from the space's repository, where Push and Pull run.
+fn local_path(repo: &Path, url: &str) -> PathBuf {
+    let p = url.strip_prefix("file://").unwrap_or(url);
+    let p = match p.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest)).unwrap_or_else(|| PathBuf::from(p)),
+        None => PathBuf::from(p),
+    };
+    if p.is_absolute() {
+        p
+    } else {
+        repo.join(p)
+    }
+}
+
+/// `path` with the part of it that exists resolved (`..` and symbolic links too), so neither can
+/// hide where a folder is; the rest, which isn't there yet, as written.
+fn resolved_path(path: &Path) -> PathBuf {
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = path.to_path_buf();
+    loop {
+        if let Ok(mut out) = at.canonicalize() {
+            for r in rest.iter().rev() {
+                out.push(r);
+            }
+            return out;
+        }
+        match (at.file_name().map(|f| f.to_os_string()), at.parent()) {
+            (Some(f), Some(parent)) => {
+                rest.push(f);
+                at = parent.to_path_buf();
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// The git directory a local address reaches, where git looks for it (`enter_repo`): `<path>/.git`,
+/// `<path>`, `<path>.git/.git`, then `<path>.git`.
+fn far_git_dir(path: &Path) -> Option<PathBuf> {
+    for suffix in ["/.git", "", ".git/.git", ".git"] {
+        let mut c = path.as_os_str().to_os_string();
+        c.push(suffix);
+        let c = PathBuf::from(c);
+        if c.join("HEAD").is_file() && c.join("objects").is_dir() {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// The far side of an address that is a folder (`runs_here`): `git-upload-pack` and
+/// `git-receive-pack` run on this computer there, with that repository's own config, and a folder
+/// someone sent can carry that repository too (the 0.4.3 review, eng B2). Refused: an address inside
+/// the space's own folder (`repo`), which nobody shares to, and a repository whose own config says
+/// it is a partial clone, which fetches what it lacks through programs that config names
+/// (`GIT_NO_LAZY_FETCH` stops that only on git 2.45 and later). Its other program settings are
+/// turned off where git runs it (`FAR_RECEIVE_PACK`, `FAR_UPLOAD_PACK`). Other addresses: `Ok`.
+fn far_check(repo: &Path, url: &str) -> Result<(), String> {
+    if !runs_here(url) {
+        return Ok(());
+    }
+    let at = resolved_path(&local_path(repo, url));
+    if at.starts_with(resolved_path(repo)) {
+        return Err(format!("the address under Share ({}) is a folder inside this space's own folder. Lorefile doesn't push to or pull from a repository inside the space, since a folder someone sent can carry one with settings of its own: point Share at a repository outside this folder", url));
+    }
+    let Some(dir) = far_git_dir(&at) else { return Ok(()) };
+    let out = ask_output(&dir, &["config", "-z", "--show-scope", "--get-regexp", PARTIAL_KEYS])?;
+    if out.status.code() == Some(0) {
+        if let Some(s) = parse_scoped(&out.stdout)?.into_iter().find(|s| !s.own && says_partial(s)) {
+            return Err(format!("the repository at that address says it is a partial clone (`{}`), and git fetches what such a copy lacks through programs its settings name, so Lorefile doesn't push or pull there; use git in a terminal", s.key));
+        }
+    }
+    Ok(())
+}
+
 /// Run git against a remote: no prompts (HTTPS and SSH both fail instead of asking), English
 /// errors to read, and stopped after 90 seconds. `QUIET_NET` and `guard` first, so the space's own
 /// git config starts no program (`net_guard`). Not `quiet_cmd`: that allows no transport at all.
 fn git_net(repo: &Path, guard: &NetGuard, args: &[&str]) -> Result<String, String> {
     let mut cmd = git_cmd(repo);
-    cmd.args(QUIET_NET).args(&guard.config).args(args).env("LC_ALL", "C").stdout(Stdio::piped()).stderr(Stdio::piped());
+    // `GIT_NO_LAZY_FETCH`: on git 2.45 and later, neither side fetches an object it lacks by itself
+    cmd.args(QUIET_NET).args(&guard.config).args(args).env("LC_ALL", "C").env("GIT_NO_LAZY_FETCH", "1").stdout(Stdio::piped()).stderr(Stdio::piped());
     for (k, v) in &guard.env {
         cmd.env(k, v);
     }
@@ -3730,8 +3822,11 @@ pub fn git_push(root: &Path) -> Result<String, String> {
     // submodules have configs of their own, which the guard doesn't read: Push leaves them alone
     let mut args = vec!["push", "-q", "--no-recurse-submodules"];
     let urls = git(&repo, &["remote", "get-url", "--push", "--all", "origin"]).unwrap_or_else(|_| url.clone());
+    for u in urls.lines() {
+        far_check(&repo, u.trim())?;
+    }
     if urls.lines().any(|u| runs_here(u.trim())) {
-        args.push("--receive-pack=git-receive-pack");
+        args.push(FAR_RECEIVE_PACK);
     }
     args.extend(["-u", "origin", "HEAD"]);
     git_net(&repo, &guard, &args).map_err(|e| in_words(&e, &host))?;
@@ -3752,9 +3847,10 @@ pub fn git_pull(root: &Path, spaces_root: &Path) -> Result<String, String> {
     // --no-overwrite-ignore, and without it git replaces a person's own uncommitted rows in data/
     // (ignored, so never committed and not recoverable) with a teammate's shared file of the same name
     let guard = net_guard(&repo)?;
+    far_check(&repo, &url)?;
     let mut fetch = vec!["fetch", "-q", "--no-recurse-submodules"];
     if runs_here(&url) {
-        fetch.push("--upload-pack=git-upload-pack");
+        fetch.push(FAR_UPLOAD_PACK);
     }
     fetch.extend(["origin", branch.as_str()]);
     git_net(&repo, &guard, &fetch).map_err(|e| in_words(&e, &host))?;
@@ -5592,6 +5688,86 @@ mod tests {
             }
             // plain git, even with git's own receive-pack, fetches through the folder's program
             assert!(!net.plain(&["-c", "protocol.ext.allow=never", "push", "-q", "--no-recurse-submodules", "--receive-pack=git-receive-pack", "origin", "HEAD:refs/heads/plain"]).is_empty(), "{}: plain git push fetches the missing text through the folder's upload-pack", shape);
+        }
+    }
+
+    /// A sent folder can carry a second repository and name it as the address: for an address
+    /// that is a folder, git runs `git-receive-pack` and `git-upload-pack` on this computer, with
+    /// that repository's own config (the 0.4.3 review, eng B2). Inside the space's own folder, Push
+    /// and Pull refuse the address however it is written. Beside it (as a zip of two folders
+    /// unpacks), they run git's own with that repository's program settings off: its
+    /// `core.alternateRefsCommand` and `core.fsmonitor` never run, and Push and Pull still work;
+    /// an `updateInstead` checkout through its filter is refused (git's default); and a far
+    /// repository that says it is a partial clone is refused. Plain git runs what it can.
+    #[cfg(unix)]
+    #[test]
+    fn push_and_pull_run_no_program_the_far_repositorys_own_config_names() {
+        if !git_available() {
+            return;
+        }
+        {
+            // inside the space's own folder: refused, as a path, a relative path and a file:// address
+            let net = Net::new("net-far-inside");
+            let inner = net.dir.join(".git/shared.git");
+            sh(&net.bin, &["clone", "-q", "--bare", "remote.git", &inner.to_string_lossy()]);
+            sh(&net.bin, &["clone", "-q", "--bare", "remote.git", "alt.git"]);
+            std::fs::write(inner.join("objects/info/alternates"), format!("{}\n", net.bin.join("alt.git/objects").display())).unwrap();
+            sh(&inner, &["config", "core.alternateRefsCommand", &net.prog]);
+            for url in [inner.to_string_lossy().to_string(), ".git/shared.git".to_string(), format!("file://{}", inner.display())] {
+                net.local("remote.origin.url", &url);
+                let (pulled, pushed) = (git_pull(&net.dir, &net.dir), git_push(&net.dir));
+                for e in [pulled.unwrap_err(), pushed.unwrap_err()] {
+                    assert!(e.contains("is a folder inside this space's own folder"), "{}: {}", url, e);
+                }
+                assert_eq!(ran(&net.mark), "", "{}: Push or Pull reached the repository inside the folder", url);
+            }
+            commit_line(&net.dir, "glossary.yaml", "# ours\n", "Ours");
+            assert!(!net.plain(&["push", "-q", "--receive-pack=git-receive-pack", "origin", "HEAD:refs/heads/plain"]).is_empty(), "plain git push runs the inner repository's alternateRefsCommand");
+        }
+        {
+            // beside the space: the far repository's program settings never run, and both still work
+            let net = Net::new("net-far-outside");
+            let far = net.bin.join("remote.git");
+            sh(&net.bin, &["clone", "-q", "--bare", "remote.git", "alt.git"]);
+            std::fs::write(far.join("objects/info/alternates"), format!("{}\n", net.bin.join("alt.git/objects").display())).unwrap();
+            sh(&far, &["config", "core.alternateRefsCommand", &net.prog]);
+            sh(&far, &["config", "core.fsmonitor", &net.prog]);
+            let (pulled, pushed, ran) = net.pull_push();
+            assert_eq!(ran, "", "Push or Pull ran a program the far repository's own config names");
+            assert!(pulled.unwrap().starts_with("Pulled 1 change"));
+            assert!(pushed.unwrap().starts_with("Pushed to "));
+            commit_line(&net.dir, "glossary.yaml", "# more\n", "More");
+            assert!(!net.plain(&["push", "-q", "--receive-pack=git-receive-pack", "origin", "HEAD"]).is_empty(), "plain git push runs the far repository's alternateRefsCommand");
+        }
+        {
+            // a far repository with a work tree that checks pushed files out (`updateInstead`)
+            // through a filter of its own: Push leaves it at git's default, is refused, runs nothing
+            let net = Net::new("net-far-checkout");
+            let work = net.bin.join("work");
+            sh(&net.bin, &["clone", "-q", "remote.git", "work"]);
+            sh(&work, &["config", "receive.denyCurrentBranch", "updateInstead"]);
+            sh(&work, &["config", "filter.x.smudge", &net.prog]);
+            std::fs::write(work.join(".git/info/attributes"), "* filter=x\n").unwrap();
+            net.local("remote.origin.url", &work.to_string_lossy());
+            sh(&net.dir, &["pull", "-q", "--ff-only", "origin", "main"]);
+            commit_line(&net.dir, "glossary.yaml", "# ours\n", "Ours");
+            let pushed = git_push(&net.dir);
+            assert_eq!(ran(&net.mark), "", "Push checked the files out through the far repository's filter");
+            assert!(pushed.is_err(), "{:?}", pushed);
+            assert!(!net.plain(&["push", "-q", "--receive-pack=git-receive-pack", "origin", "HEAD:main"]).is_empty(), "plain git push checks the files out through the far repository's filter");
+        }
+        {
+            // a far repository that says it is a partial clone: refused, whatever git this is
+            let net = Net::new("net-far-partial");
+            let far = net.bin.join("remote.git");
+            sh(&net.bin, &["init", "-q", "--bare", "evil.git"]);
+            sh(&far, &["config", "remote.evil.url", &net.bin.join("evil.git").to_string_lossy()]);
+            sh(&far, &["config", "remote.evil.partialclonefilter", "blob:none"]);
+            sh(&far, &["config", "remote.evil.uploadpack", &net.prog]);
+            for e in [git_pull(&net.dir, &net.dir).unwrap_err(), git_push(&net.dir).unwrap_err()] {
+                assert!(e.contains("the repository at that address says it is a partial clone (`remote.evil.partialclonefilter`)"), "{}", e);
+            }
+            assert_eq!(ran(&net.mark), "", "Push or Pull reached a far repository that says it is a partial clone");
         }
     }
 
