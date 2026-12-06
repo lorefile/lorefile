@@ -16,7 +16,13 @@
 //! now), so anything the reader cannot tell apart is the same on both sides.
 //!
 //! Private definitions follow the other exports (`private::for_export`): left out and counted, or
-//! with `--include-private` written with `private: true`. A website note is built only from what
+//! with `--include-private` written with `private: true`. Without it, each text a note shows (a
+//! description, a field's or link's, a rule's name, an enum's values, a website's lines) is read
+//! as the public view reads it ([`seen`]): a private name it mentions reads `(private)`, as
+//! `export --ossie` and MCP write it. A note's names, links and file names are the view's own, so
+//! they never name a private definition and stay as they are. Import reads that text back the
+//! same way, so an unchanged `(private)` is no edit, and an edit that keeps one is not read
+//! ([`keeps_private`]). A website note is built only from what
 //! `site::describe_block` gives, so no login, query or secret in a source's settings is ever
 //! written. Lorefile keeps and never executes: nothing here opens a site or reads a credential.
 
@@ -329,6 +335,21 @@ fn entity_link(view: &Ontology, names: &Names, name: &str) -> String {
     }
 }
 
+/// A shown definition's text as a note shows it (#51, 0.4.3): on the public view (without
+/// `--include-private`), a private name it mentions reads `(private)` (`Ontology::seen`), as
+/// `export --ossie` and MCP write it; on the marked view, as written. Only for a text: a name, a
+/// link or a file name in a note is the view's own and never goes through it.
+fn seen(view: &Ontology, text: &str) -> String {
+    view.seen(text).into_owned()
+}
+
+/// Whether an edited text would write `(private)` over a private name: the person's note still
+/// shows the placeholder, and the space's own text (`written`) names a private definition there.
+/// Import doesn't read such an edit (the note can't say which name stood there).
+fn keeps_private(view: &Ontology, written: &str, edited: &str) -> bool {
+    edited.contains(crate::private::PLACEHOLDER) && view.seen(written) != written
+}
+
 /// A description's lines as a note holds them: a line that starts with `#`, or that is a rule or an
 /// underline (`---`, `***`, `===`), gets a `\` so it is never read as a heading or a rule.
 fn description_lines(text: &str) -> String {
@@ -430,14 +451,14 @@ fn rule_line(view: &Ontology, c: &crate::schema::Constraint, here: &str) -> Stri
     } else if !view.relationship(on).is_empty() {
         format!(", on the link {}", on)
     } else {
-        format!(", on {}", one_line(on))
+        format!(", on {}", one_line(&seen(view, on)))
     };
-    format!("- {} {} ({}{})", c.id, one_line(&c.name), c.severity, place)
+    format!("- {} {} ({}{})", c.id, one_line(&seen(view, &c.name)), c.severity, place)
 }
 
 fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
     let Some(t) = view.types.get(name) else { return format!("# {}\n", name) };
-    let mut out = vec![format!("# {}", one_line(&t.name)), String::new(), description_lines(&t.description), String::new()];
+    let mut out = vec![format!("# {}", one_line(&t.name)), String::new(), description_lines(&seen(view, &t.description)), String::new()];
     // fields
     let fields: Vec<String> = t
         .properties
@@ -447,7 +468,7 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
             let mut words: Vec<String> = Vec::new();
             let kind = p.kind.trim();
             if kind.eq_ignore_ascii_case("enum") && !p.values.is_empty() {
-                words.push(format!("enum: {}", p.values.iter().map(yaml_text).collect::<Vec<_>>().join(", ")));
+                words.push(format!("enum: {}", p.values.iter().map(|v| seen(view, &yaml_text(v))).collect::<Vec<_>>().join(", ")));
             } else if !kind.is_empty() {
                 words.push(kind.to_string());
             }
@@ -455,7 +476,7 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
                 words.push("key".into());
             }
             if let Some(u) = p.unit.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-                words.push(u.to_string());
+                words.push(seen(view, u));
             }
             if let Some(from) = came_from(view, t, f) {
                 words.push(format!("from {}", from));
@@ -467,7 +488,7 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
             if !words.is_empty() {
                 line.push_str(&format!(" ({})", words.join(", ")));
             }
-            let d = one_line(&p.description);
+            let d = one_line(&seen(view, &p.description));
             if !d.is_empty() {
                 line.push_str(&format!(": {}", d));
             }
@@ -485,7 +506,7 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
             if !r.cardinality.trim().is_empty() {
                 line.push_str(&format!(" ({})", r.cardinality.trim()));
             }
-            let d = one_line(&r.description);
+            let d = one_line(&seen(view, &r.description));
             if !d.is_empty() {
                 line.push_str(&format!(": {}", d));
             }
@@ -532,15 +553,15 @@ fn entity_body(view: &Ontology, name: &str, names: &Names) -> String {
 
 fn action_body(view: &Ontology, name: &str, names: &Names) -> String {
     let Some(a) = view.actions.get(name) else { return format!("# {}\n", name) };
-    let mut out = vec![format!("# {}", one_line(&a.name)), String::new(), description_lines(&a.description), String::new()];
+    let mut out = vec![format!("# {}", one_line(&a.name)), String::new(), description_lines(&seen(view, &a.description)), String::new()];
     let takes: Vec<String> = a
         .inputs
         .iter()
         .map(|(input, written)| {
             let spec = crate::schema::InputSpec::parse(written);
             let what = match &spec.value {
-                Some(v) if v == "enum" => format!("enum[{}]", spec.values.join(", ")),
-                Some(v) => v.clone(),
+                Some(v) if v == "enum" => format!("enum[{}]", seen(view, &spec.values.join(", "))),
+                Some(v) => seen(view, v),
                 None => spec.entities.iter().map(|e| if e == crate::private::PLACEHOLDER { e.clone() } else { entity_link(view, names, e) }).collect::<Vec<_>>().join(" | "),
             };
             format!("- **{}**: {}{}", input, what, if spec.optional { " (optional)" } else { "" })
@@ -560,13 +581,13 @@ fn word_body(view: &Ontology, id: &Id, names: &Names) -> String {
     } else if view.actions.contains_key(g.means.trim()) {
         names.link(&Id::new(Kind::Action, g.means.trim()), g.means.trim())
     } else {
-        g.means.trim().to_string()
+        seen(view, g.means.trim())
     };
     let scope = id.scope.as_ref().map(|s| format!(" in {}", s)).unwrap_or_default();
     let mut out = vec![format!("# {}", one_line(&g.term)), String::new(), format!("Means {}{}.", means, scope)];
     if !g.description.trim().is_empty() {
         out.push(String::new());
-        out.push(description_lines(&g.description));
+        out.push(description_lines(&seen(view, &g.description)));
     }
     out.join("\n")
 }
@@ -580,7 +601,7 @@ fn site_body(view: &Ontology, connection: &str, names: &Names) -> String {
     let text = |k: &str| block.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let mut out = vec![format!("# {}", one_line(connection)), String::new()];
     if !src.description.trim().is_empty() {
-        out.push(description_lines(&src.description));
+        out.push(description_lines(&seen(view, &src.description)));
         out.push(String::new());
     }
     let mut head = Vec::new();
@@ -603,7 +624,7 @@ fn site_body(view: &Ontology, connection: &str, names: &Names) -> String {
                     let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let pattern = p.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
                     let holds: Vec<String> = p.get("holds").and_then(|h| h.as_array()).map(|h| h.iter().filter_map(|x| x.as_str()).map(|x| entity_link(view, names, x)).collect()).unwrap_or_default();
-                    let mut line = format!("- **{}**: {}", name, pattern);
+                    let mut line = format!("- **{}**: {}", seen(view, name), seen(view, pattern));
                     if !holds.is_empty() {
                         line.push_str(&format!(" (holds {})", holds.join(", ")));
                     }
@@ -613,10 +634,10 @@ fn site_body(view: &Ontology, connection: &str, names: &Names) -> String {
         })
         .unwrap_or_default();
     section(&mut out, "## Pages", pages, false);
-    let notes: Vec<String> = block.get("notes").and_then(|n| n.as_array()).map(|n| n.iter().filter_map(|x| x.as_str()).map(|x| format!("- {}", x)).collect()).unwrap_or_default();
+    let notes: Vec<String> = block.get("notes").and_then(|n| n.as_array()).map(|n| n.iter().filter_map(|x| x.as_str()).map(|x| format!("- {}", seen(view, x))).collect()).unwrap_or_default();
     section(&mut out, "## Notes", notes, false);
     if let Some(w) = text("words") {
-        out.push(w);
+        out.push(seen(view, &w));
     }
     out.join("\n")
 }
@@ -1364,11 +1385,17 @@ pub fn diff_entity(file: &str, entity: &str, front: &Front, note: &Read, cur: &R
     let both = |what: &str| format!("{}: {} changed in the note and in the space since the note was written; not read. Run export again, then make the edit again", file, what);
     let t = view.types.get(entity);
     let removed = |what: &str| format!("{}: {} was not read: import never removes a description. Change it on the page or in its YAML", file, what);
+    // an edit that keeps a `(private)` the note shows for a private name would write the
+    // placeholder over that name: not read
+    let private = |what: &str| format!("{}: {} names a private definition, which the note shows as {}; the edit was not read. Export with --include-private to edit it, or change it on the page", file, what, crate::private::PLACEHOLDER);
+    let written_field = |f: &str| t.and_then(|t| t.properties.get(f)).map(|p| p.normalize().description).unwrap_or_default();
+    let written_link = |l: &str| view.relationships.iter().find(|r| r.from == entity && r.name == l).map(|r| r.description.clone()).unwrap_or_default();
     // 1: the entity's description
     match three_way(&note.description, &cur.description, front.base_hash("description").as_deref()) {
         Way::Nothing => {}
         Way::Both => d.skipped.push(both("the description")),
         Way::Propose if note.description.is_empty() => d.skipped.push(removed("the description")),
+        Way::Propose if keeps_private(view, &t.map(|t| t.description.clone()).unwrap_or_default(), &note.description) => d.skipped.push(private("the description")),
         Way::Propose => match text_problem(&note.description, MAX_ENTITY_TEXT, true) {
             Some(p) => d.skipped.push(format!("{}: the description {}", file, p)),
             None => d.changes.push(Change { file: file.into(), what: "the description".into(), op: json!({ "op": "set_type_description", "type": entity, "text": note.description }) }),
@@ -1388,6 +1415,7 @@ pub fn diff_entity(file: &str, entity: &str, front: &Front, note: &Read, cur: &R
             Way::Nothing => {}
             Way::Both => d.skipped.push(both(&what)),
             Way::Propose if nf.description.is_empty() => d.skipped.push(removed(&what)),
+            Way::Propose if keeps_private(view, &written_field(&cf.name), &nf.description) => d.skipped.push(private(&what)),
             Way::Propose => {
                 if let Some(from) = t.and_then(|t| came_from(view, t, &cf.name)) {
                     let from = from.strip_prefix("set ").map(|s| format!("the field set {}", s)).unwrap_or(from);
@@ -1417,6 +1445,7 @@ pub fn diff_entity(file: &str, entity: &str, front: &Front, note: &Read, cur: &R
             Way::Nothing => {}
             Way::Both => d.skipped.push(both(&what)),
             Way::Propose if nl.description.is_empty() => d.skipped.push(removed(&what)),
+            Way::Propose if keeps_private(view, &written_link(&cl.name), &nl.description) => d.skipped.push(private(&what)),
             Way::Propose => match text_problem(&nl.description, MAX_TEXT, false) {
                 Some(p) => d.skipped.push(format!("{}: {} {}", file, what, p)),
                 None => d.changes.push(Change { file: file.into(), what, op: json!({ "op": "set_relationship_description", "type": entity, "relationship": cl.name, "text": nl.description }) }),

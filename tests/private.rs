@@ -1869,6 +1869,94 @@ fn an_export_and_the_cli_write_a_shown_description_as_mcp_does() {
     }
 }
 
+/// Every file under `dir`, by its path inside it, with its text: a notes folder, sub-folders too.
+fn tree(dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                out.push((p.strip_prefix(dir).unwrap().to_string_lossy().to_string(), fs::read_to_string(&p).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_markdown_export_writes_a_shown_description_as_mcp_does_and_reads_it_back() {
+    // 0.4.3: `export --markdown` (#41) came after #51, and 0.4.2 listed it under the export known
+    // issue. Without --include-private a note now writes a shown definition's text as
+    // `export --ossie` does: a private name it mentions reads "(private)" (a description, a
+    // field's description, a word's text), and no private name shows in the folder, file names
+    // included. The notes read back as nothing to propose: an unchanged "(private)" is no edit.
+    // An edit that keeps one is not read (it would write the placeholder over the name); one that
+    // takes it out is. With --include-private, every text as written.
+    let (s, dir) = prose_space("prose-markdown");
+    let change = |rel: &str, from: &str, to: &str| {
+        let p = dir.join(rel);
+        let text = fs::read_to_string(&p).unwrap();
+        assert!(text.contains(from), "{}: {}", rel, text);
+        fs::write(&p, text.replace(from, to)).unwrap();
+    };
+    change("types/engagement.yaml", "description: Hours worked.", "description: Hours worked as the Patron agreed.");
+    change("glossary.yaml", "description: What we call a job.", "description: What the Patron calls a job.");
+    let said = ["Ask the (private) first.", "Hours worked as the (private) agreed.", "What the (private) calls a job."];
+    let notes = s.0.join("notes");
+    let o = run(&dir, &["export", "--markdown", "--out", notes.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", out_text(&o));
+    let files = tree(&notes);
+    for (rel, text) in &files {
+        assert!(leaks(rel).is_empty(), "a note's file name shows {:?}: {}", leaks(rel), rel);
+        assert!(leaks(text).is_empty(), "{} shows {:?}:\n{}", rel, leaks(text), text);
+    }
+    let all: String = files.iter().map(|(_, t)| t.as_str()).collect();
+    for line in said {
+        assert!(all.contains(line), "the notes don't say {:?}", line);
+    }
+    // read back: nothing to propose, nothing not read
+    let import = |extra: &[&str]| cli_json(&dir, &[&["import", "--from-markdown", notes.to_str().unwrap(), "--into", dir.to_str().unwrap()][..], extra].concat());
+    let j = import(&[]);
+    assert_eq!((j["changes"].clone(), j["not_read"].clone(), j["landed"]["files"].clone()), (json!([]), json!([]), json!(0)), "{}", j);
+    // edits that keep "(private)": not read, said why, nothing queued
+    let note = |needle: &str| notes.join(&files.iter().find(|(_, t)| t.contains(needle)).unwrap_or_else(|| panic!("no note says {:?}", needle)).0);
+    let (pref, work) = (note("Ask the (private) first."), note("Hours worked as the (private) agreed."));
+    let edit = |p: &Path, from: &str, to: &str| {
+        let text = fs::read_to_string(p).unwrap();
+        assert!(text.contains(from), "{}: {}", p.display(), text);
+        fs::write(p, text.replace(from, to)).unwrap();
+    };
+    edit(&pref, "When calls can happen. Ask the (private) first.", "When calls may happen. Ask the (private) first.");
+    edit(&work, "Hours worked as the (private) agreed.", "Hours logged as the (private) agreed.");
+    let j = import(&[]);
+    assert_eq!((j["changes"].clone(), j["landed"]["files"].clone()), (json!([]), json!(0)), "{}", j);
+    let why: Vec<String> = j["not_read"].as_array().unwrap().iter().map(|n| n["why"].as_str().unwrap().to_string()).collect();
+    assert_eq!(why.len(), 2, "{}", j);
+    assert!(why.iter().any(|w| w.starts_with("the description names a private definition, which the note shows as (private)")), "{:?}", why);
+    assert!(why.iter().any(|w| w.starts_with("the description of hours names a private definition")), "{:?}", why);
+    assert!(why.iter().all(|w| w.contains("Export with --include-private to edit it")), "{:?}", why);
+    // an edit that takes "(private)" out is read: the sentence is the person's to drop
+    edit(&pref, "When calls may happen. Ask the (private) first.", "When calls may happen.");
+    let j = import(&[]);
+    assert_eq!(j["changes"].as_array().map(|c| c.len()), Some(1), "{}", j);
+    assert_eq!(j["landed"]["files"], 1, "{}", j);
+    let queued = fs::read_dir(dir.join(".lorefile/proposals")).unwrap().map(|e| fs::read_to_string(e.unwrap().path()).unwrap()).collect::<String>();
+    assert!(queued.contains("When calls may happen.") && !queued.contains("(private) first") && !queued.contains("may happen. Ask"), "{}", queued);
+    // with --include-private: every text as written, and read back as nothing to propose
+    let full = s.0.join("notes-private");
+    let o = run(&dir, &["export", "--markdown", "--include-private", "--out", full.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", out_text(&o));
+    let all: String = tree(&full).iter().map(|(_, t)| t.clone()).collect();
+    assert!(all.contains("Ask the Patron first.") && all.contains("Hours worked as the Patron agreed.") && all.contains("What the Patron calls a job."), "{}", all);
+    assert!(!all.contains("(private) first") && !all.contains("as the (private)"), "{}", all);
+    let j = cli_json(&dir, &["import", "--from-markdown", full.to_str().unwrap(), "--into", dir.to_str().unwrap(), "--include-private"]);
+    assert_eq!((j["changes"].clone(), j["not_read"].clone()), (json!([]), json!([])), "{}", j);
+}
+
 /// `renamed_twins`, with Preference's description naming the private entity in each: "Ask the
 /// Patron first." in A, "Ask the Dragon first." in B.
 fn prose_twins(tag: &str) -> (Scratch, PathBuf, PathBuf) {
@@ -2044,6 +2132,13 @@ fn a_renamed_twin_prints_a_shown_description_and_exports_byte_for_byte_alike() {
         out
     };
     assert_eq!(files(&fa), files(&fb));
+    // and the Markdown notes (0.4.3): the same files, byte for byte
+    let (ma, mb) = (s.0.join("notes-a"), s.0.join("notes-b"));
+    assert!(run(&a, &["export", "--markdown", "--out", ma.to_str().unwrap()]).status.success());
+    assert!(run(&b, &["export", "--markdown", "--out", mb.to_str().unwrap()]).status.success());
+    let (ta, tb) = (tree(&ma), tree(&mb));
+    assert!(ta.iter().any(|(_, t)| t.contains("Ask the (private) first.")), "{:?}", ta);
+    assert_eq!(ta, tb);
 }
 
 #[test]
