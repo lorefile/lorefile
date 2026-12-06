@@ -1869,6 +1869,47 @@ fn an_export_and_the_cli_write_a_shown_description_as_mcp_does() {
     }
 }
 
+#[test]
+fn a_hidden_names_capitalised_plural_reads_private_as_the_name_does() {
+    // the 0.4.3 security review, S1: only the name as written was hidden, so "Two Patrons may
+    // differ." named the private entity Patron on MCP, the CLI and every export. Its capitalised
+    // plural reads (private) now too, in the shared engine; lower case ("ask the patron") and a
+    // name inside a longer word ("Patronville") stay as written, as everyday words (a known issue).
+    let (_s, a, b) = prose_twins("plural-twin");
+    for (dir, name) in [(&a, "Patron"), (&b, "Dragon")] {
+        let p = dir.join("types/preference.yaml");
+        let text = fs::read_to_string(&p).unwrap().replace(&format!("Ask the {} first.", name), &format!("Ask the {} first. Two {}s may differ.", name, name));
+        assert!(text.contains(&format!("{}s may differ", name)), "{}", text);
+        fs::write(&p, text).unwrap();
+    }
+    // A and B print the same bytes, and the plural reads (private)
+    let reads: Vec<Vec<&str>> = vec![vec!["describe", "Preference"], vec!["describe", "Preference", "--json"], vec!["search", "differ"], vec!["search", "differ", "--json"], vec!["summary"], vec!["export", "--ossie", "--json"]];
+    for args in &reads {
+        let (x, y) = (cli_all(&a, args), cli_all(&b, args));
+        assert_eq!(x, y, "{:?}: A and B differ", args);
+        assert!(x.2 && !x.0.contains("Patrons") && !x.0.contains("Dragons"), "{:?}: {:?}", args, x);
+    }
+    let (out, _, _) = cli_all(&a, &["describe", "Preference"]);
+    assert!(out.contains("Two (private) may differ."), "{}", out);
+    let calls = vec![("describe", json!({ "name": "Preference" })), ("search", json!({ "query": "differ" }))];
+    let (ra, rb) = (results(&a, &calls), results(&b, &calls));
+    assert_eq!(ra, rb, "MCP: A and B differ");
+    assert!(ra[0].to_string().contains("Two (private) may differ."), "{}", ra[0]);
+    // a plural sent as a guess, right in one twin and made up in the other, is answered alike
+    for g in ["Patrons", "Dragons"] {
+        for args in [vec!["search", g], vec!["search", g, "--json"], vec!["describe", g]] {
+            assert_eq!(cli_all(&a, &args), cli_all(&b, &args), "CLI {:?}", args);
+        }
+        let c = vec![("search", json!({ "query": g })), ("describe", json!({ "name": g }))];
+        assert_eq!(results(&a, &c), results(&b, &c), "MCP {}", g);
+    }
+    // lower case and a name inside a longer word are written as they are: the known issue
+    let p = a.join("types/preference.yaml");
+    fs::write(&p, fs::read_to_string(&p).unwrap().replace("may differ.", "may differ. Ask the patron too. See Patronville.")).unwrap();
+    let (out, _, _) = cli_all(&a, &["describe", "Preference"]);
+    assert!(out.contains("Two (private) may differ. Ask the patron too. See Patronville."), "{}", out);
+}
+
 /// b2b-sales with names made private as the 0.4.3 ontology review's `e2` space has them: Contact
 /// is private, and so is the word `commit`, which is also a value of Opportunity.forecast that a
 /// rule reads; Quote's `signer` is an enum with Contact among its values, a rule reads it, and

@@ -1040,6 +1040,28 @@ pub fn distinct_private(set: &PrivateSet, side: &str) -> bool {
     }
 }
 
+/// A one-word name's capitalised plural, as a sentence writes it: "Contact" → "Contacts", "Class"
+/// → "Classes", "Company" → "Companies", "patron" → "Patrons". `None` for a name of more than one
+/// word, or one that doesn't start with a letter.
+pub fn capitalised_plural(name: &str) -> Option<String> {
+    let n = name.trim();
+    let mut chars = n.chars();
+    let first = chars.next().filter(|c| c.is_alphabetic())?;
+    if n.chars().any(|c| c.is_whitespace()) {
+        return None;
+    }
+    let cap: String = first.to_uppercase().chain(chars).collect();
+    let lower = cap.to_lowercase();
+    let before_y = lower.strip_suffix('y').and_then(|s| s.chars().last());
+    Some(if ["s", "x", "z", "ch", "sh"].iter().any(|e| lower.ends_with(e)) {
+        format!("{}es", cap)
+    } else if before_y.is_some_and(|c| c.is_alphabetic() && !"aeiou".contains(c)) {
+        format!("{}ies", &cap[..cap.len() - 1])
+    } else {
+        format!("{}s", cap)
+    })
+}
+
 /// Words that are never taken out of an answer, though a private definition is named so: they
 /// are the answers' own keys and plain words, and taking them out would break every answer.
 const NEVER_SCRUBBED: &[&str] = &[
@@ -1071,10 +1093,10 @@ impl Scrub {
         if set.is_empty() {
             return Scrub::default();
         }
-        // what is shown is never taken out
+        // what is shown is never taken out (`shown` as written, `shown_lower` as `keep` reads it)
         let mut shown: HashSet<String> = HashSet::new();
         for t in ont.types.values().filter(|t| !set.is_private(Kind::Entity, &t.name)) {
-            shown.insert(t.name.to_lowercase());
+            shown.insert(t.name.clone());
         }
         let named: [(Kind, Vec<&String>); 6] = [
             (Kind::Action, ont.actions.keys().collect()),
@@ -1086,37 +1108,38 @@ impl Scrub {
         ];
         for (k, names) in named {
             for n in names.into_iter().filter(|n| !set.is_private(k, n)) {
-                shown.insert(n.to_lowercase());
+                shown.insert(n.to_string());
             }
         }
         for g in ont.glossary.iter().filter(|g| !set.is_private(Kind::Word, &g.term)) {
-            shown.insert(g.term.to_lowercase());
+            shown.insert(g.term.clone());
         }
         for d in ont.manifest.domains.iter().filter(|d| !set.is_private(Kind::Area, &d.name)) {
-            shown.insert(d.name.to_lowercase());
+            shown.insert(d.name.clone());
         }
         // and the names an answer writes as keys or words of what is shown: a shown entity's fields
         // and links, a shown field set's fields, a shown action's or function's inputs and outputs
         // (a private metric called `budget` never takes the field `budget` out of a row)
         for t in ont.types.values().filter(|t| !set.is_private(Kind::Entity, &t.name)) {
-            shown.extend(t.properties.keys().filter(|f| !set.is_private(Kind::Field, &format!("{}.{}", t.name, f))).map(|f| f.to_lowercase()));
+            shown.extend(t.properties.keys().filter(|f| !set.is_private(Kind::Field, &format!("{}.{}", t.name, f))).cloned());
         }
         for r in ont.relationships.iter().filter(|r| !set.is_private(Kind::Link, &r.qualified())) {
-            shown.insert(r.name.to_lowercase());
-            shown.extend(r.properties.keys().map(|f| f.to_lowercase()));
+            shown.insert(r.name.clone());
+            shown.extend(r.properties.keys().cloned());
         }
         for fs in ont.field_sets.values().filter(|s| !set.is_private(Kind::FieldSet, &s.name)) {
-            shown.extend(fs.properties.keys().map(|f| f.to_lowercase()));
+            shown.extend(fs.properties.keys().cloned());
         }
         for a in ont.actions.values().filter(|a| !set.is_private(Kind::Action, &a.name)) {
-            shown.extend(a.inputs.keys().map(|i| i.to_lowercase()));
+            shown.extend(a.inputs.keys().cloned());
         }
         for f in ont.functions.values().filter(|f| !set.is_private(Kind::Function, &f.name)) {
-            shown.extend(f.inputs.keys().chain(f.outputs.keys()).map(|i| i.to_lowercase()));
+            shown.extend(f.inputs.keys().chain(f.outputs.keys()).cloned());
         }
+        let shown_lower: HashSet<String> = shown.iter().map(|s| s.to_lowercase()).collect();
         let keep = |n: &str| {
             let l = n.trim().to_lowercase();
-            l.chars().count() >= 3 && !shown.contains(&l) && !NEVER_SCRUBBED.contains(&l.as_str())
+            l.chars().count() >= 3 && !shown_lower.contains(&l) && !NEVER_SCRUBBED.contains(&l.as_str())
         };
         let mut exact: Vec<String> = Vec::new();
         let mut any_case: Vec<String> = Vec::new();
@@ -1150,8 +1173,19 @@ impl Scrub {
             }
         }
         exact.extend(ont.files.iter().filter(|f| under_private(f)).cloned());
+        exact.retain(|n| keep(n));
+        any_case.retain(|n| keep(n));
+        own.retain(|n| keep(n));
+        // a hidden entity's or word's capitalised plural ("Contacts", "Classes"), as a sentence
+        // writes it (the 0.4.3 review, sec S1), unless a shown name is written exactly so. Lower
+        // case and a name inside a longer word stay as written: they are everyday words.
+        exact.extend(
+            set.iter()
+                .filter(|(i, _)| matches!(i.kind, Kind::Entity | Kind::Word))
+                .filter_map(|(i, _)| capitalised_plural(&i.name))
+                .filter(|p| p.chars().count() >= 3 && !shown.contains(p) && !NEVER_SCRUBBED.contains(&p.to_lowercase().as_str())),
+        );
         let build = |mut names: Vec<String>, case: bool| -> Option<regex::Regex> {
-            names.retain(|n| keep(n));
             names.iter_mut().for_each(|n| *n = n.trim().to_string());
             names.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
             names.dedup();
@@ -2637,6 +2671,16 @@ mod tests {
     }
 
     const MANIFEST: &str = "name: consultant\nformat: 5\n";
+
+    #[test]
+    fn a_names_capitalised_plural_is_the_one_a_sentence_writes() {
+        for (name, plural) in [("Contact", "Contacts"), ("Class", "Classes"), ("Box", "Boxes"), ("Match", "Matches"), ("Wish", "Wishes"), ("Company", "Companies"), ("Day", "Days"), ("patron", "Patrons"), ("PatronVisit", "PatronVisits")] {
+            assert_eq!(capitalised_plural(name).as_deref(), Some(plural), "{}", name);
+        }
+        for name in ["school run", "", "  ", "9lives", "_x"] {
+            assert_eq!(capitalised_plural(name), None, "{:?}", name);
+        }
+    }
 
     #[test]
     fn a_private_area_takes_its_sub_areas_and_their_entities() {
