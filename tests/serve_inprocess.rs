@@ -4,7 +4,7 @@
 //! Every space here is a copy of a shipped example, in a folder of its own.
 #![cfg(feature = "serve")]
 
-use lorefile::{Error, ServeOptions, Server, ToolSet};
+use lorefile::{Error, ServeOptions, Server, TokenLevel, TokenSpec, Tokens, ToolSet};
 use serde_json::{json, Value as Json};
 use std::fs;
 use std::io::{Read, Write};
@@ -547,4 +547,137 @@ fn a_server_started_with_core_offers_the_owner_five_tools() {
         other => panic!("{:?}", other.map(|_| ())),
     }
     assert!(format!("{:?}", options().tools(ToolSet::Core)).contains("tools: \"core\""));
+}
+
+// ---------------- named agent tokens from the library (#56) ----------------
+
+fn refused<T: std::fmt::Debug>(r: Result<T, Error>) -> String {
+    match r {
+        Err(Error::Refused { message }) => message,
+        other => panic!("not refused: {:?}", other),
+    }
+}
+
+#[test]
+fn tokens_add_list_and_revoke_round_trip_and_open_makes_nothing() {
+    let space = Copy::of("supply-chain");
+    let t = Tokens::open(&space.0).unwrap();
+    assert!(t.list().unwrap().is_empty());
+    assert!(!space.0.join(".lorefile").exists(), "open and list make no folder");
+    assert!(matches!(Tokens::open(space.0.join("nowhere")), Err(Error::NotFound { .. })));
+    let secret = t.add("lm-studio", &TokenSpec::read().tools(ToolSet::Core)).unwrap();
+    assert!(secret.starts_with("lft_") && secret.len() == 47, "{}", secret);
+    t.add("nightly", &TokenSpec::propose().acts_as("words-bot").private(true)).unwrap();
+    let rows = t.list().unwrap();
+    assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["lm-studio", "nightly"]);
+    let (a, b) = (&rows[0], &rows[1]);
+    assert_eq!((a.level, a.private, a.acts_as.as_deref(), a.tools.clone(), a.last_used.as_deref()), (TokenLevel::Read, false, None, Some(ToolSet::Core), None));
+    assert_eq!((b.level, b.private, b.acts_as.as_deref(), b.tools.clone()), (TokenLevel::Propose, true, Some("words-bot"), None));
+    assert!(chrono_like(&a.created), "{}", a.created);
+    // a row serializes in the CLI's words
+    let j = serde_json::to_value(a).unwrap();
+    assert_eq!((j["level"].as_str(), j["tools"].as_str(), j["acts_as"].is_null()), (Some("read"), Some("core"), true), "{}", j);
+    // refusals, in `token add`'s sentences
+    assert_eq!(refused(t.add("lm-studio", &TokenSpec::direct())), "a token named lm-studio exists. Revoke it first: lorefile token revoke lm-studio");
+    for bad in ["", "Open", "-x", "open webui", &"a".repeat(41)] {
+        assert_eq!(refused(t.add(bad, &TokenSpec::read())), "a token's name is 1 to 40 of a-z, 0-9, - _ . and starts with a letter or a digit (`open-webui`)", "{:?}", bad);
+    }
+    assert_eq!(refused(t.add("x", &TokenSpec::read().acts_as("nobody"))), "`nobody` means no agent at all. Leave out acts_as to act as no caller.");
+    assert!(refused(t.add("x", &TokenSpec::read().tools(ToolSet::Only(vec!["nope".into()])))).starts_with("tools: no tool is called `nope`."));
+    t.revoke("lm-studio").unwrap();
+    assert_eq!(t.list().unwrap().len(), 1);
+    assert_eq!(refused(t.revoke("lm-studio")), "no token named lm-studio. lorefile token list shows them.");
+    // nothing secret in any Debug
+    let file = fs::read_to_string(space.0.join(".lorefile/tokens.json")).unwrap();
+    let hash = file.split("\"hash\": \"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    for shown in [format!("{:?}", t), format!("{:?}", t.list().unwrap()), format!("{:?}", TokenSpec::propose().acts_as("words-bot"))] {
+        assert!(!shown.contains("lft_") && !shown.contains("sha256") && !shown.contains(&hash), "{}", shown);
+    }
+    assert!(!format!("{:?}", t).contains("root") && format!("{:?}", t).contains("dir"));
+}
+
+/// An RFC 3339 time as the file keeps it: `2026-12-07T10:02:00Z`.
+fn chrono_like(t: &str) -> bool {
+    t.len() >= 20 && t.as_bytes()[4] == b'-' && t.as_bytes()[10] == b'T'
+}
+
+#[test]
+fn a_running_server_takes_a_token_the_library_adds_and_refuses_it_once_revoked() {
+    let space = Copy::of("supply-chain");
+    let server = Server::start(&space.0, &options().tools(ToolSet::Core)).unwrap();
+    let addr = server.addr();
+    let t = Tokens::open(&space.0).unwrap();
+    let small = t.add("lm-studio", &TokenSpec::read().tools(ToolSet::Core)).unwrap();
+    // read only: core less propose_patch (#55's narrowing)
+    assert_eq!(tool_names(addr, &small), ["summary", "where_is", "constraints_for", "validate"]);
+    // a token's own set wins over the server's (decision 3 of #55)
+    let wide = t.add("nightly", &TokenSpec::propose().tools(ToolSet::All)).unwrap();
+    assert!(tool_names(addr, &wide).len() > 15);
+    // with no set of its own it takes the server's
+    let plain = t.add("plain", &TokenSpec::read()).unwrap();
+    assert_eq!(tool_names(addr, &plain), ["summary", "where_is", "constraints_for", "validate"]);
+    assert!(t.list().unwrap().iter().find(|r| r.name == "lm-studio").unwrap().last_used.is_some(), "the server noted the use");
+    t.revoke("lm-studio").unwrap();
+    let r = mcp(addr, &small, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    assert_eq!(r.status, 401, "{}", r.body);
+    server.stop().unwrap();
+}
+
+#[test]
+fn a_direct_token_on_a_server_with_edits_off_still_cannot_write() {
+    let space = Copy::of("supply-chain");
+    let before: Vec<(PathBuf, String)> = yaml_of(&space.0);
+    let server = Server::start(&space.0, &options()).unwrap();
+    let editor = Tokens::open(&space.0).unwrap().add("editor", &TokenSpec::direct()).unwrap();
+    let r = mcp(server.addr(), &editor, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "add_term", "term": "vendor", "means": "Supplier", "reason": "people say vendor" } } }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_ne!(r.json()["result"]["isError"], true, "{}", r.body);
+    server.stop().unwrap();
+    assert_eq!(yaml_of(&space.0), before, "no YAML file was written");
+    assert_eq!(fs::read_dir(space.0.join(".lorefile/proposals")).unwrap().count(), 1, "it waits for a person");
+}
+
+/// Every YAML file of a space with its text.
+fn yaml_of(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "yaml" || x == "yml") {
+                out.push((p.clone(), fs::read_to_string(&p).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn two_adds_at_once_both_land_and_the_101st_is_refused() {
+    let space = Copy::of("supply-chain");
+    let dir = space.0.clone();
+    let threads: Vec<_> = (0..2).map(|i| {
+        let dir = dir.clone();
+        std::thread::spawn(move || {
+            let t = Tokens::open(&dir).unwrap();
+            for n in 0..25 {
+                t.add(&format!("t{}-{}", i, n), &TokenSpec::read()).unwrap();
+            }
+        })
+    }).collect();
+    for th in threads {
+        th.join().unwrap();
+    }
+    let t = Tokens::open(&dir).unwrap();
+    assert_eq!(t.list().unwrap().len(), 50, "the lock kept every token");
+    for n in 50..100 {
+        t.add(&format!("more-{}", n), &TokenSpec::read()).unwrap();
+    }
+    assert_eq!(refused(t.add("one-more", &TokenSpec::read())), "100 named tokens is the most. Revoke one first.");
 }

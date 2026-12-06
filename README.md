@@ -240,7 +240,7 @@ lorefile token add open-webui --level read
 lorefile token add nightly --level propose --as words-bot
 ```
 
-Each prints its token once (`lft_…`); send it to `/mcp` as `Authorization: Bearer lft_…`. `read` gets no propose tools, `propose` suggests and always waits for a person, `direct` is written when the server runs with `--allow-edit`, marked unverified (without it, `direct` suggests as `propose` does). Two `lorefile token` commands at once take turns (`.lorefile/tokens.lock`), so neither loses the other's token. `--as` is the caller its checks carry (without it the token acts as no caller, as an OAuth connection with no "Acts as" does); `--private` lets it pass `include_private`. A proposal says which token sent it: `agent via MCP (token "nightly", made 5 Dec)`. `lorefile token list` shows them, and `lorefile token revoke open-webui` cuts one off from its next request, the others untouched; Settings › Connections lists them with Revoke. A named token opens `/mcp` and nothing else: not the page, not `/api/*`. Lorefile keeps only each token's hash, in `.lorefile/tokens.json` in the folder the server runs on. Anyone who can run `lorefile` on that folder can make one, as they can read `auth.toml` already: keep agents you don't trust out of that folder.
+Each prints its token once (`lft_…`); send it to `/mcp` as `Authorization: Bearer lft_…`. `read` gets no propose tools, `propose` suggests and always waits for a person, `direct` is written when the server runs with `--allow-edit`, marked unverified (without it, `direct` suggests as `propose` does). Two `lorefile token` commands at once take turns (`.lorefile/tokens.lock`), so neither loses the other's token. `--as` is the caller its checks carry (without it the token acts as no caller, as an OAuth connection with no "Acts as" does); `--private` lets it pass `include_private`. A proposal says which token sent it: `agent via MCP (token "nightly", made 5 Dec)`. `lorefile token list` shows them, and `lorefile token revoke open-webui` cuts one off from its next request, the others untouched; Settings › Connections lists them with Revoke. An app that hosts the server makes, lists and revokes them with the library's `lorefile::Tokens` (below). A named token opens `/mcp` and nothing else: not the page, not `/api/*`. Lorefile keeps only each token's hash, in `.lorefile/tokens.json` in the folder the server runs on. Anyone who can run `lorefile` on that folder can make one, as they can read `auth.toml` already: keep agents you don't trust out of that folder.
 
 Claude Desktop, in `claude_desktop_config.json`, with absolute paths:
 
@@ -2261,6 +2261,18 @@ let server = Server::start("me/", &ServeOptions::new().tools(ToolSet::Core))?;
 let helper = McpOptions::new().tools(ToolSet::parse("core")?).acts_as("support-agent");
 McpSession::open("me/", &helper)?.run(std::io::stdin().lock(), std::io::stdout().lock())?;
 ```
+
+**Named tokens from your app** (0.4.4, experimental, the `serve` feature). `lorefile::Tokens` does what `lorefile token add`, `list` and `revoke` do, on the same file and with the same lock, so your app's own Connections screen can make one without shipping the program. The token is returned once; Lorefile keeps only its hash. A `Server` already running on the folder takes a new token, or refuses a revoked one, from its next request:
+
+```rust
+use lorefile::{TokenSpec, Tokens, ToolSet};
+let t = Tokens::open("me/")?;
+let secret = t.add("lm-studio", &TokenSpec::read().tools(ToolSet::Core))?;   // show it once
+for row in t.list()? { println!("{} {:?} {:?}", row.name, row.level, row.last_used); }
+t.revoke("lm-studio")?;
+```
+
+`TokenSpec::read()`, `propose()` and `direct()` are `--level`; `.private(true)`, `.acts_as("words-bot")` and `.tools(..)` are `--private`, `--as` and `--tools`. A refusal is `Error::Refused` with the command's sentence (a name in use, a bad name, a 101st token, a bad caller). Making a token from Lorefile's own page is not in this change: the page lists and revokes.
 
 `Server` is the server `lorefile serve` runs, with its sign-in always on: the tokens come from `ServeOptions` or `.lorefile/auth.toml` (made on the first start), never from the environment. It prints nothing, so where the program would warn it refuses instead: on an address other than this machine's (`0.0.0.0`, a network address) a login token under 16 characters is an `Error::Refused`. `McpSession` queues what the client suggests, runs no git that writes, and holds private definitions back unless `McpOptions::allow_private()`. `cargo run --example mcp_helper -- examples/ecommerce` and `cargo run --example serve_inprocess --no-default-features --features serve` show each.
 

@@ -1911,7 +1911,7 @@ fn start_quiet(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &L
     let fetched = reg.spaces.values().filter(|s| s.downloaded).count();
     let facts = Facts { mine, fetched, shipped: reg.spaces.len() - mine - fetched, single: reg.single, root: reg.root.clone(), named: 0 };
     // named agent tokens (#43): read now, and again whenever the file changes
-    let named = tokens::Tokens::open(&reg.root);
+    let named = tokens::Live::open(&reg.root);
     let facts = Facts { named: named.count(), ..facts };
     let oauth_off = oauth_off_reason(login, flags);
     let oauth_srv = match (&oauth_off, &login.token) {
@@ -2083,7 +2083,7 @@ struct Ctx {
     /// Why it is off: a word for the page and the start-up line's words.
     oauth_off: Option<(&'static str, String)>,
     /// Named agent tokens (#43), from `.lorefile/tokens.json`: they open `/mcp` and nothing else.
-    tokens: tokens::Tokens,
+    tokens: tokens::Live,
     /// The tools every agent is offered (`--tools`, #40), unless a named token has its own.
     tools: crate::mcp::ToolSet,
     /// The home page's ghosts of waiting proposals, by space, proposal and the space's files,

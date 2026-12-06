@@ -102,7 +102,9 @@ Three levels:
    sends wait for a person on a space that keeps private definitions.
 11. **The library does less than the program, on purpose.** The `lorefile`
    crate's Rust API (since 0.4.1) never runs an action, in any release, and
-   reads no credential but the sign-in of a server it starts (below). Since
+   reads no credential but the sign-in of a server it starts (below);
+   `Tokens` reads and writes that same file, `.lorefile/tokens.json`, for a
+   server an app will start, and nothing else. Since
    0.4.2 it writes a space's YAML files in these three ways only, each
    through the page's save gate (the change compiled again on today's files,
    refused if the space would have an error, written, committed as one commit
@@ -303,7 +305,8 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `ServeOptions`, `McpSession` and `McpOptions` (0.4.2; each
              line of them in `stability/api.txt` ends `[experimental]`);
              `ToolSet`, `ServeOptions::tools`, `McpOptions::tools` and
-             `McpOptions::acts_as` (0.4.4)
+             `McpOptions::acts_as`; `Tokens`, `TokenSpec`, `TokenLevel` and
+             `TokenRow` (0.4.4)
 
 ## Internal
 
