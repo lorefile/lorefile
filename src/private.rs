@@ -2396,6 +2396,28 @@ pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set
     rep.notes = rep.notes.iter().map(|n| scrub.generated_keeping(n, &keep)).collect();
     rep.unverified = rep.unverified.iter().map(|n| scrub.generated(n)).collect();
     rep.requires_approval_from = scrub.text(&rep.requires_approval_from);
+    // and each shown rule's words, as `--json` and MCP write them (the 0.4.3 review, ont S3): its
+    // name, message, rule, reason and notes, a skipped rule's name and why, a suggestion's label
+    let say = |s: &str| scrub.generated_keeping(s, &keep);
+    for r in rep.results.iter_mut() {
+        r.name = say(&r.name);
+        r.message = say(&r.message);
+        r.rule = say(&r.rule);
+        r.rationale = say(&r.rationale);
+        r.because = say(&r.because);
+        r.applies_to = say(&r.applies_to);
+        r.error = r.error.as_deref().map(say);
+        r.upgrade = r.upgrade.as_deref().map(say);
+        r.note = r.note.as_deref().map(say);
+        r.waived = r.waived.as_deref().map(say);
+    }
+    for k in rep.skipped.iter_mut() {
+        k.name = say(&k.name);
+        k.reason = say(&k.reason);
+    }
+    for s in rep.suggestions.iter_mut() {
+        s.label = say(&s.label);
+    }
 }
 
 /// The summary's last lines for a caller who may not see private definitions (B5): what was left
