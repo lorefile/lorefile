@@ -1292,30 +1292,44 @@ impl Scrub {
         self.json_in(j, true, keep, true)
     }
 
-    /// An export's document as the last guard writes an answer (`json_with`): each text in it as
-    /// a caller who may not see private definitions reads it, so a private name that a shown
-    /// description mentions reads `(private)` ("Ask the (private) first."). An inline row's values
-    /// (under `instances`) are data and stay as they are (S5), and so do the keys, which name what
-    /// is shown. What `ossie::export` and `rdf::export` write from the public view
-    /// (`Ontology::masked`), so an export a person shares says what MCP says.
+    /// An export's document with its prose read as a caller who may not see private definitions
+    /// reads it, so a private name that a shown description mentions reads `(private)` ("Ask the
+    /// (private) first."): the values under `PROSE_KEYS`, and a guardrail's name (an object with a
+    /// `rule`). Everything else is written as the public view has it (the 0.4.3 review, ont S1): a
+    /// name, a key, an IRI, an enum's values, a rule's expression, a source's settings, an inline
+    /// row (`instances`), since another tool reads or runs them and `(private)` there would be a
+    /// different value or rule. What `ossie::export` and `rdf::export` write from the public view
+    /// (`Ontology::masked`).
     pub fn export_json(&self, j: serde_json::Value) -> serde_json::Value {
         if self.is_empty() {
             return j;
         }
-        self.export_in(j, false)
+        self.export_in(j, false, false)
     }
 
-    /// `export_json` over a value: `generated` under one of `GENERATED_KEYS`, as `json_in`.
-    fn export_in(&self, j: serde_json::Value, generated: bool) -> serde_json::Value {
+    /// `export_json` over a value: `prose` under one of `PROSE_KEYS`, `generated` under one of
+    /// `GENERATED_KEYS` too, as `json_in`.
+    fn export_in(&self, j: serde_json::Value, prose: bool, generated: bool) -> serde_json::Value {
         use serde_json::Value as J;
         match j {
-            J::String(s) => J::String(self.apply(&s, generated)),
-            J::Array(a) => J::Array(a.into_iter().map(|x| self.export_in(x, generated)).collect()),
-            J::Object(o) => J::Object(
-                o.into_iter()
-                    .map(|(k, x)| if k == "instances" { (k, x) } else { let g = generated || GENERATED_KEYS.contains(&k.as_str()); let x = self.export_in(x, g); (k, x) })
-                    .collect(),
-            ),
+            J::String(s) if prose => J::String(self.apply(&s, generated)),
+            J::Array(a) => J::Array(a.into_iter().map(|x| self.export_in(x, prose, generated)).collect()),
+            J::Object(o) => {
+                let guardrail = o.contains_key("rule");
+                J::Object(
+                    o.into_iter()
+                        .map(|(k, x)| {
+                            if k == "instances" {
+                                return (k, x);
+                            }
+                            let p = prose || PROSE_KEYS.contains(&k.as_str()) || (guardrail && k == "name");
+                            let g = generated || GENERATED_KEYS.contains(&k.as_str());
+                            let x = self.export_in(x, p, g);
+                            (k, x)
+                        })
+                        .collect(),
+                )
+            }
             other => other,
         }
     }
@@ -1330,6 +1344,12 @@ pub const DATA_KEYS: &[&str] = &["rows", "record", "key", "suggestions", "caller
 /// The keys of an answer whose values are text Lorefile writes itself, about a check or a change:
 /// a private field's own name is taken out there (`Scrub::generated`), and left in a person's
 /// prose (R2).
+/// The keys of an export's documents whose values are prose a person wrote, or that Lorefile writes
+/// about one: what `Scrub::export_json` reads as a caller who may not see private definitions reads
+/// it. A description, a rationale or reason, a note, an action's side effects, a source's caveats,
+/// retention and other notes in its settings.
+pub const PROSE_KEYS: &[&str] = &["description", "rationale", "reason", "why", "comment", "note", "notes", "caveats", "side_effects", "lorefile:note", "retention", "feeds_from", "values_from", "tool_note", "amounts", "api_version_note"];
+
 pub const GENERATED_KEYS: &[&str] = &["notes", "message", "error", "diagnostics", "because", "unverified"];
 
 /// What a check line says in place of a private guardrail's message (B4): the id and the result

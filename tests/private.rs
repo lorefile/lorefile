@@ -1869,6 +1869,84 @@ fn an_export_and_the_cli_write_a_shown_description_as_mcp_does() {
     }
 }
 
+/// b2b-sales with names made private as the 0.4.3 ontology review's `e2` space has them: Contact
+/// is private, and so is the word `commit`, which is also a value of Opportunity.forecast that a
+/// rule reads; Quote's `signer` is an enum with Contact among its values, a rule reads it, and
+/// Quote's description and the rule's name and rationale name Contact.
+fn values_space(tag: &str) -> (Scratch, PathBuf) {
+    let s = Scratch::new(tag);
+    let dir = s.0.join("b2b");
+    copy_dir(&root().join("examples/b2b-sales"), &dir);
+    let change = |rel: &str, from: &str, to: &str| {
+        let p = dir.join(rel);
+        let text = fs::read_to_string(&p).unwrap();
+        assert!(text.contains(from), "{}: {}", rel, text);
+        fs::write(&p, text.replacen(from, to, 1)).unwrap();
+    };
+    change("types/contact.yaml", "entity: Contact\n", "entity: Contact\nprivate: true\n");
+    change("glossary.yaml", "terms:\n", "terms:\n  - term: commit\n    private: true\n    means: Opportunity\n    description: What Dana promised the board.\n");
+    change("types/quote.yaml", "recorded on the quote itself.\n", "recorded on the quote itself. Ask the Contact first.\n");
+    change("types/quote.yaml", "properties:\n", "properties:\n  signer:             { type: enum, values: [Rep, Contact, Partner], description: \"Who signs: Rep, Contact or Partner\" }\n");
+    change("constraints/people/ownership.yaml", "    rationale: Almost always a typo in the request.\n", "    rationale: Almost always a typo in the request.\n\n  - id: RP-090\n    name: The Contact never signs a quote alone\n    applies_to: Quote\n    rule: quote.signer != \"Contact\"\n    severity: warn\n    rationale: A Contact signature needs a Rep beside it.\n");
+    (s, dir)
+}
+
+#[test]
+fn an_export_writes_values_and_rules_as_the_space_has_them_and_only_prose_reads_private() {
+    // the 0.4.3 ontology review, S1: the export rewrote every string, so a private word that is
+    // also an enum value, or a private entity's name inside a rule, came out as "(private)": a
+    // different list and a different rule in a file another tool runs. Now an export rewrites only
+    // prose (a description, a rationale, a guardrail's name); an enum's values and a rule's
+    // expression are written as the space has them.
+    let (s, dir) = values_space("values-export");
+    let o = run(&dir, &["validate"]);
+    assert!(o.status.success() && out_text(&o).contains("0 errors"), "{}", out_text(&o));
+    let prose = ["Ask the (private) first.", "The (private) never signs a quote alone", "A (private) signature needs a Rep beside it.", "Who signs: Rep, (private) or Partner"];
+    let leaks = ["Ask the Contact first", "The Contact never signs", "A Contact signature", "Who signs: Rep, Contact or Partner"];
+    let check = |tag: &str, text: &str, values: &[&str]| {
+        for v in values {
+            assert!(text.contains(v), "{}: the value or rule {:?} is not written as the space has it:\n{}", tag, v, text);
+        }
+        for p in prose {
+            assert!(text.contains(p), "{}: the prose {:?} does not read (private)", tag, p);
+        }
+        for l in leaks {
+            assert!(!text.contains(l), "{}: {:?} shows", tag, l);
+        }
+    };
+    // Turtle, and each other RDF format
+    if cfg!(feature = "rdf") {
+        let ttl = String::from_utf8_lossy(&run(&dir, &["export", "--rdf"]).stdout).to_string();
+        check("turtle", &ttl, &[r#"sh:in ( "pipeline" "best_case" "commit" "closed" )"#, r#"sh:in ( "Rep" "Contact" "Partner" )"#, r#"'quote.signer != "Contact"'"#, r#"'opportunity.forecast == "commit" implies stage.probability_pct >= 70'"#]);
+        for f in ["jsonld", "ntriples", "rdfxml"] {
+            let text = String::from_utf8_lossy(&run(&dir, &["export", "--rdf", "--format", f]).stdout).to_string();
+            assert!(text.contains("Ask the (private) first.") && !text.contains("Ask the Contact first") && text.contains("commit") && !text.contains("(private) implies") && !text.contains("== \\\"(private)\\\""), "{}: {}", f, text);
+        }
+        // read back: the rule and the list are the space's
+        let p = s.0.join("e.ttl");
+        assert!(run(&dir, &["export", "--rdf", "--out", p.to_str().unwrap()]).status.success());
+        let back = s.0.join("back");
+        let o = bin().args(["import", "--from-rdf", p.to_str().unwrap(), "--into", back.to_str().unwrap()]).output().unwrap();
+        assert!(o.status.success(), "{}", out_text(&o));
+        let all: String = tree(&back).iter().map(|(_, t)| t.clone()).collect();
+        assert!(all.contains(r#"opportunity.forecast == \"commit\""#) || all.contains(r#"opportunity.forecast == "commit""#), "{}", all);
+        assert!(!all.contains("== \"(private)\"") && !all.contains(r#"== \"(private)\""#) && !all.contains("- (private)"), "{}", all);
+    }
+    // Ossie: printed as JSON
+    let ossie = String::from_utf8_lossy(&run(&dir, &["export", "--ossie", "--json"]).stdout).to_string();
+    check("ossie", &ossie, &[r#""commit""#, r#""Contact""#, r#"quote.signer != \"Contact\""#, r#"opportunity.forecast == \"commit\" implies"#]);
+    assert!(!ossie.contains(r#"== \"(private)\""#) && !ossie.contains(r#"!= \"(private)\""#), "{}", ossie);
+    // the Markdown notes: the enum's values as written, the description read as the caller reads it
+    let notes = s.0.join("notes");
+    assert!(run(&dir, &["export", "--markdown", "--out", notes.to_str().unwrap()]).status.success());
+    let all: String = tree(&notes).iter().map(|(_, t)| t.clone()).collect();
+    assert!(all.contains("(enum: Rep, Contact, Partner)") && all.contains("(enum: pipeline, best_case, commit, closed)"), "{}", all);
+    assert!(all.contains("Ask the (private) first.") && all.contains("The (private) never signs a quote alone") && !all.contains("Ask the Contact first"), "{}", all);
+    // with --include-private, everything as written
+    let full = String::from_utf8_lossy(&run(&dir, &["export", "--ossie", "--json", "--include-private"]).stdout).to_string();
+    assert!(full.contains("Ask the Contact first.") && full.contains("The Contact never signs a quote alone"), "{}", full);
+}
+
 /// Every file under `dir`, by its path inside it, with its text: a notes folder, sub-folders too.
 fn tree(dir: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
