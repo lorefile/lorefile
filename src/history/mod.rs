@@ -1,0 +1,203 @@
+//! One door to a space's history (#54): every git question and every git write the code asks goes
+//! through the [`History`] trait, never to a git program or a git library directly.
+//!
+//! `Shell` is the git program on the machine, as every release before 0.4.4 ran it: the same
+//! commands, flags and environment, the 5 s limit and the 30 s back-off on a question, the guard
+//! Push and Pull run under. `current()` names the backend this process uses.
+//!
+//! Errors are sentences, as they always were; `crate::edit::GIT_SILENT` is the one that means
+//! "git did not answer in time", which is never taken for "no repository". Only the shell backend
+//! can give it: nothing else waits on a program.
+
+use std::path::{Path, PathBuf};
+
+pub(crate) mod shell;
+
+pub(crate) use shell::Shell;
+
+/// How the shell backend asks git for a read, as each caller always has: a question with the time
+/// limit and the back-off (`Asked`), a plain command as a write step runs it (`Plain`), or a branch
+/// plumbing step (`Plumb`). A backend that runs no program reads the same either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum How {
+    Asked,
+    Plain,
+    Plumb,
+}
+
+/// A name and an email, as a commit records them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Ident {
+    pub name: String,
+    pub email: String,
+}
+
+impl Ident {
+    pub fn new(name: &str, email: &str) -> Ident {
+        Ident { name: name.to_string(), email: email.to_string() }
+    }
+}
+
+/// One commit as a log reads it. Times are as git writes them: `at` ISO 8601 (`%aI`), `ago` and
+/// `committed_ago` in words (`%ar`, `%cr`), `time` the committer's in seconds (`%ct`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Entry {
+    pub id: String,
+    pub short: String,
+    pub author: String,
+    pub email: String,
+    pub at: String,
+    pub ago: String,
+    pub committed_ago: String,
+    pub time: i64,
+    pub parents: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    /// The files it changed (with `LogAsk::names`), relative to the repository's top, or to the
+    /// folder asked about with `LogAsk::relative`.
+    pub files: Vec<String>,
+}
+
+/// What a log asks for, as `git log`'s options would say it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LogAsk<'a> {
+    /// `HEAD`, a commit, or `a..b`; empty: `HEAD`.
+    pub rev: &'a str,
+    pub first_parent: bool,
+    /// A merge's files are its diff against its first parent (`-m` with `--first-parent`).
+    pub merge_files: bool,
+    pub no_merges: bool,
+    pub limit: Option<usize>,
+    /// Only commits that change this path (a folder or a file, absolute).
+    pub scope: Option<&'a Path>,
+    /// Only commits made this many days ago or later (`--since=N.days`).
+    pub since_days: Option<u32>,
+    /// List each commit's files.
+    pub names: bool,
+    /// Files relative to the folder asked about, and only those inside it (`--relative`).
+    pub relative: bool,
+}
+
+/// One branch `refs` lists.
+#[derive(Debug, Clone)]
+pub(crate) struct RefRow {
+    pub name: String,
+    pub id: String,
+    pub author: String,
+    pub at: String,
+    pub subject: String,
+}
+
+/// What a commit of files asks: these paths (absolute, files or folders) as the folder has them
+/// now, committed alone; the author (`None`: the committer); the committer (`None`: the
+/// repository's own identity, or Lorefile's when it has none). `skip_same`: `Ok(None)` when the
+/// paths are already committed as they are, instead of git's refusal.
+#[derive(Debug, Clone)]
+pub(crate) struct CommitAsk<'a> {
+    pub paths: &'a [String],
+    pub author: Option<Ident>,
+    pub committer: Option<Ident>,
+    pub message: &'a str,
+    pub skip_same: bool,
+}
+
+/// A diff a person reads: `git show` of `to` (no `from`), or `git diff from to`; `relative` is
+/// `Some("")` for paths relative to the folder asked in, `Some(prefix)` for relative to that
+/// prefix of the repository; `spec` the paths it is limited to.
+#[derive(Debug, Clone)]
+pub(crate) struct DiffAsk<'a> {
+    pub from: Option<&'a str>,
+    pub to: &'a str,
+    pub relative: Option<&'a str>,
+    pub spec: &'a [String],
+}
+
+/// Every git question and write Lorefile makes, whichever backend answers it. Paths named `repo`
+/// are where git runs (`-C`): the repository's top unless a method says it asks about a folder.
+pub(crate) trait History: Send + Sync {
+    /// Whether history can work on this machine: `None` when the git program did not answer.
+    fn available(&self) -> Option<bool>;
+    /// The top of the repository holding `dir` (made whole), `Ok(None)` when there is none.
+    fn root(&self, dir: &Path) -> Result<Option<PathBuf>, String>;
+    /// Whether the repository at `repo` ignores `path`; `None` when git did not answer.
+    fn ignored(&self, repo: &Path, path: &Path) -> Option<bool>;
+    /// A new repository in `dir` on `main`, Lorefile's identity kept in it, everything there in a
+    /// first commit by `author`. Returns its short id.
+    fn init(&self, dir: &Path, author: &Ident, first: &str) -> Result<String, String>;
+    /// Commit `ask.paths`; returns the short id, `Ok(None)` with `skip_same` when nothing changed.
+    fn commit(&self, repo: &Path, ask: &CommitAsk) -> Result<Option<String>, String>;
+    /// The branch the folder has checked out, as a short name (`HEAD` when on none).
+    fn head_name(&self, repo: &Path, how: How) -> Result<String, String>;
+    /// `HEAD`'s full ref when it names a branch (`refs/heads/main`).
+    fn symbolic_head(&self, repo: &Path) -> Result<String, String>;
+    /// The files under `scope` (made whole) that differ from what is committed or are new,
+    /// relative to `scope`; `None` when there is no answer.
+    fn status(&self, repo: &Path, scope: &Path) -> Option<Vec<String>>;
+    /// How many commits `range` (`HEAD`, `a..b`, `@{u}..HEAD`) holds, on the first-parent line
+    /// only and touching `scope` only when asked.
+    fn count(&self, repo: &Path, range: &str, first_parent: bool, scope: Option<&Path>, how: How) -> Result<u64, String>;
+    /// `origin`'s address.
+    fn remote_url(&self, repo: &Path, how: How) -> Result<String, String>;
+    /// Point `origin` at `url`, adding it when there is none.
+    fn set_remote(&self, repo: &Path, url: &str) -> Result<(), String>;
+    /// Make `origin/<branch>` the branch's upstream.
+    fn set_upstream(&self, repo: &Path, branch: &str) -> Result<(), String>;
+    /// Whether `rev` names something (`@{u}`, `abc^`); `None` when git did not answer.
+    fn verify(&self, repo: &Path, rev: &str, how: How) -> Option<bool>;
+    /// The full id of the commit `rev` names; an error when there is none.
+    fn resolve(&self, repo: &Path, rev: &str, how: How) -> Result<String, String>;
+    /// Where a branch points; `Ok(None)` when there is no such branch.
+    fn tip(&self, repo: &Path, refname: &str) -> Result<Option<String>, String>;
+    /// The commit's short id.
+    fn short(&self, repo: &Path, id: &str, how: How) -> Result<String, String>;
+    /// Commits, newest first.
+    fn log(&self, repo: &Path, ask: &LogAsk, how: How) -> Result<Vec<Entry>, String>;
+    /// The files that differ between two commits (`from` may be git's empty tree): (`A`, `D` or
+    /// `M`, path), limited to `spec` (a path relative to where git runs), relative to where git
+    /// runs and inside it only when `relative`.
+    fn changed(&self, repo: &Path, from: &str, to: &str, spec: &str, relative: bool, how: How) -> Result<Vec<(char, String)>, String>;
+    /// Lines added and removed per file (`None` for a binary file), as `changed` with `relative`.
+    fn numstat(&self, here: &Path, from: &str, to: &str, paths: &[String]) -> std::collections::HashMap<String, (Option<u64>, Option<u64>)>;
+    /// A unified diff a person reads; no program the folder's settings name runs.
+    fn diff(&self, here: &Path, ask: &DiffAsk, how: How) -> Result<String, String>;
+    /// A file's bytes at a commit (`path` from the repository's top); `Ok(None)` when it has none.
+    fn blob(&self, repo: &Path, rev: &str, path: &str, how: How) -> Result<Option<Vec<u8>>, String>;
+    /// Several files' bytes at one commit, in one go, in order.
+    fn blobs(&self, repo: &Path, rev: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>, String>;
+    /// `ours` with the change from `base` to `theirs` laid on top; `None` when the two clash.
+    fn merge3(&self, ours: &str, base: &str, theirs: &str) -> Option<String>;
+    /// What git holds or would add under the space's `private/` folder, relative to `root`. Never
+    /// fails a check: empty when there is no answer.
+    fn carried(&self, root: &Path) -> crate::edit::Carried;
+    /// A commit of `base`'s tree with these files (from the top) written or removed, with these
+    /// parents, built without touching the folder or its index. No ref moves.
+    #[allow(clippy::too_many_arguments)]
+    fn commit_tree(&self, repo: &Path, base: &str, parents: &[&str], files: &[(String, Option<String>)], author: &Ident, committer: Option<&Ident>, message: &str) -> Result<String, String>;
+    /// The tree a commit holds.
+    fn tree_of(&self, repo: &Path, commit: &str) -> Result<String, String>;
+    /// Point `refname` (or the branch `HEAD` names) at `new`, only if it points at `old` now
+    /// (`None`: it must not exist yet).
+    fn update_ref(&self, repo: &Path, refname: &str, new: &str, old: Option<&str>, message: &str) -> Result<(), String>;
+    /// Remove a ref that still points at `old`.
+    fn delete_ref(&self, repo: &Path, refname: &str, old: &str) -> Result<(), String>;
+    /// The branches under these full ref names (each a name or a folder of names).
+    fn refs(&self, repo: &Path, patterns: &[String]) -> Result<Vec<RefRow>, String>;
+    /// Where two commits meet.
+    fn merge_base(&self, repo: &Path, a: &str, b: &str) -> Result<String, String>;
+    /// The folder's own index takes these paths (from the top) as `HEAD` has them.
+    fn reset_paths(&self, repo: &Path, paths: &[String]);
+    /// Send the folder's branch to `url` (`origin`) and make it the upstream. The error is in words.
+    fn push(&self, repo: &Path, url: &str, host: &str) -> Result<(), String>;
+    /// Bring in `branch` from `url` (`origin`), fast-forward only, never over an ignored file.
+    fn pull(&self, repo: &Path, url: &str, host: &str, branch: &str) -> Result<(), String>;
+}
+
+/// The backend this process uses.
+pub(crate) fn current() -> &'static dyn History {
+    &Shell
+}
+
+/// Is there history on this machine? `None` while the git program does not answer.
+pub(crate) fn available() -> Option<bool> {
+    current().available()
+}

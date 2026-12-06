@@ -19,7 +19,15 @@ use crate::validate::{self, Diag, Level, Report};
 use serde_json::{json, Value as Json};
 use serde_yaml::Value as Yaml;
 use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
 use std::process::{Command, Stdio};
+
+use crate::history::{self, DiffAsk, How, LogAsk};
+pub use crate::history::shell::{git_silent_save, is_silent, GIT_SILENT};
+pub(crate) use crate::history::shell::{git_retry, git_silent_about, git_wait, secs_words};
+// what the tests below reach by name, moved with the git program's code into `history::shell`
+#[cfg(test)]
+use crate::history::shell::{guard_from, in_words, mark_silent, parse_scoped, run_limited, runs_here, status_paths, NetEnv, NetGuard, Scoped, Unanswered, BATCH_SSH, FAKE_GIT};
 
 /// When accepted changes become commits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -2061,321 +2069,10 @@ pub fn templates() -> Json {
 // Git
 // ---------------------------------------------------------------------------
 
-/// The git program. Tests swap it for one that is not there, per thread.
-#[cfg(not(test))]
-fn git_program() -> &'static str {
-    "git"
-}
+/// Is there a git on this machine (and did it answer)? For tests that need one.
 #[cfg(test)]
-thread_local! {
-    static FAKE_GIT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-#[cfg(test)]
-fn git_program() -> String {
-    FAKE_GIT.with(|g| g.borrow().clone()).unwrap_or_else(|| "git".into())
-}
-
-fn git_cmd(repo: &Path) -> Command {
-    let mut c = Command::new(git_program());
-    c.arg("-C").arg(repo).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
-    c
-}
-
-/// The settings every read-only question and plumbing step turns off. `core.fsmonitor` names a
-/// program git runs to learn what changed, and a folder someone sent can carry a `.git/config`
-/// that names any program; `git ls-files` and `git status` honour it, so `lorefile validate` on
-/// such a folder would run it. The untracked cache is turned off with it: a question never needs
-/// it. `log.showSignature` makes `git log` and `git show` check a signed commit's signature with
-/// the program `gpg.program` names, and a sent folder's commits can carry a signature, so the
-/// page's History would run it. `protocol.allow=never`: a folder that says it is a partial clone
-/// makes git fetch a missing old tree by itself during a plain read, through the program its
-/// `remote.origin.uploadpack` names, an `ext::` address, `core.sshCommand` or a credential helper;
-/// a question never needs a transport (`quiet_cmd` also forbids them through the environment, which
-/// the folder's own `protocol.<name>.allow` can't undo). Pull's merge uses it too. Push and Pull's
-/// own fetch and push need a transport, so they use `QUIET_NET`, the same less `protocol.allow`,
-/// with `net_guard`. Writes (add, commit) keep the folder's own settings, as its hooks run on a
-/// commit. The other ways a folder's settings start a program are turned off where they apply:
-/// `PLAIN_DIFF` for a diff a person reads, `filters_off` for `git status`, `net_guard` for Push and Pull.
-pub(crate) const QUIET: [&str; 8] = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "log.showSignature=false", "-c", "protocol.allow=never"];
-
-/// `QUIET` less `protocol.allow=never`: what Push and Pull's fetch and push add first (`git_net`),
-/// as they reach the shared copy. `net_guard` says which transports and programs they may use.
-const QUIET_NET: [&str; 6] = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "log.showSignature=false"];
-
-/// What every diff Lorefile shows a person adds to `git diff` and `git show`, so the folder's
-/// settings start no program. `--no-ext-diff`: `diff.external`, or a driver's `command`, would run
-/// a program for each file. `--no-textconv`: a `.gitattributes` line `*.yaml diff=x` and
-/// `diff.x.textconv` in the folder's `.git/config` would run a program on both sides of every
-/// YAML file. `--submodule=short`: `diff.submodule=diff` runs `git diff` inside a submodule, with
-/// that submodule's own config (and its textconv), whatever this diff was told. A diff of ordinary
-/// files reads as it did without them.
-pub(crate) const PLAIN_DIFF: [&str; 4] = ["--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short"];
-
-/// `git_cmd` for a read-only question or a plumbing step: `QUIET` first, so the folder's git
-/// config starts no program. No transport either: `GIT_ALLOW_PROTOCOL` set to no protocol wins
-/// over any `protocol.<name>.allow` the folder's config says (git reads it before the config), and
-/// `GIT_NO_LAZY_FETCH` stops a partial clone's fetch on a git that knows it (2.45 and later).
-fn quiet_cmd(repo: &Path) -> Command {
-    let mut c = git_cmd(repo);
-    c.args(QUIET).env("GIT_ALLOW_PROTOCOL", "none").env("GIT_NO_LAZY_FETCH", "1");
-    c
-}
-
-// --- Asking git with a time limit (the git-freeze fix, option B) ---
-//
-// Every read-only git question gets `git_wait()` (5 s); then the child is stopped, the answer is
-// "git did not answer" (`GIT_SILENT`), and git is not asked about that folder again for
-// `git_retry()` (30 s). After that it is asked once more and, if it answers, everything goes back
-// to normal by itself. "git did not answer" is never taken for "no repository": no second
-// repository is started and no save quietly stays uncommitted. Git steps that change things
-// (add, commit, init, config, remote, undo's reads) keep no time limit: a commit stopped half way
-// leaves `.git/index.lock` behind.
-
-/// What a read-only git question says when git did not answer in time.
-pub const GIT_SILENT: &str = "git did not answer";
-
-/// True for the error a read-only question gives when git did not answer in time.
-pub fn is_silent(e: &str) -> bool {
-    e == GIT_SILENT
-}
-
-fn secs_env(name: &str, default: f64) -> std::time::Duration {
-    let s = std::env::var(name).ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|s| *s > 0.0).unwrap_or(default);
-    std::time::Duration::from_secs_f64(s)
-}
-
-/// How long a read-only git question may take: 5 s (`LOREFILE_GIT_WAIT`, in seconds, for tests).
-pub(crate) fn git_wait() -> std::time::Duration {
-    static W: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
-    *W.get_or_init(|| secs_env("LOREFILE_GIT_WAIT", 5.0))
-}
-
-/// How long Lorefile stops asking about a folder git did not answer about: 30 s (`LOREFILE_GIT_RETRY`).
-fn git_retry() -> std::time::Duration {
-    static R: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
-    *R.get_or_init(|| secs_env("LOREFILE_GIT_RETRY", 30.0))
-}
-
-/// "5 seconds", "1.5 seconds": a duration as the sentences say it.
-pub(crate) fn secs_words(d: std::time::Duration) -> String {
-    let s = d.as_secs_f64();
-    if s.fract() == 0.0 { format!("{} second{}", s as u64, if s == 1.0 { "" } else { "s" }) } else { format!("{:.1} seconds", s) }
-}
-
-/// Why a save was refused while git does not answer: nothing was changed.
-pub fn git_silent_save() -> String {
-    format!("git did not answer within {}, so nothing was changed. Try again in a moment.", secs_words(git_wait()))
-}
-
-/// Folders git did not answer about, and when. A folder counts for the folders inside it and the
-/// folder it lies in (the same repository); the empty path is "git itself" (`git --version`).
-static SILENT: std::sync::Mutex<Vec<(PathBuf, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
-
-/// git did not answer about this folder, one it lies in or one inside it, less than
-/// `git_retry()` ago: Lorefile does not ask again yet.
-pub fn git_silent_about(dir: &Path) -> bool {
-    // the empty path asks about git itself: only git itself not answering counts for it
-    let d = if dir.as_os_str().is_empty() { PathBuf::new() } else { canon(dir) };
-    let mut list = SILENT.lock().unwrap_or_else(|e| e.into_inner());
-    let retry = git_retry();
-    list.retain(|(_, at)| at.elapsed() < retry);
-    list.iter().any(|(p, _)| p.as_os_str().is_empty() || (!d.as_os_str().is_empty() && (d.starts_with(p) || p.starts_with(&d))))
-}
-
-fn mark_silent(dir: &Path) {
-    let d = if dir.as_os_str().is_empty() { PathBuf::new() } else { canon(dir) };
-    let mut list = SILENT.lock().unwrap_or_else(|e| e.into_inner());
-    list.retain(|(p, _)| *p != d);
-    list.push((d, std::time::Instant::now()));
-}
-
-/// How a command run with a time limit ended without an answer.
-#[derive(Debug)]
-enum Unanswered {
-    /// Still running at the limit: stopped, and reaped in the background.
-    TimedOut,
-    /// It could not be started, or waiting for it failed.
-    Failed(String),
-}
-
-/// Run a command for at most `wait`. Its output is read on two threads (a full pipe must not
-/// stall it); a child still running at the limit is killed and reaped on a thread of its own, so
-/// a child stuck in the kernel never blocks the request that asked.
-fn run_limited(cmd: Command, wait: std::time::Duration) -> Result<std::process::Output, Unanswered> {
-    run_limited_in(cmd, wait, None)
-}
-
-/// `run_limited` with `input` written to the child's stdin (on a thread of its own, so a child
-/// that stops reading never blocks the request).
-fn run_limited_in(mut cmd: Command, wait: std::time::Duration, input: Option<Vec<u8>>) -> Result<std::process::Output, Unanswered> {
-    use std::io::Read as _;
-    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| Unanswered::Failed(e.to_string()))?;
-    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
-        std::thread::spawn(move || {
-            let _ = std::io::Write::write_all(&mut stdin, &bytes);
-        });
-    }
-    let read = |p: Option<Box<dyn std::io::Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut b = Vec::new();
-            if let Some(mut r) = p {
-                let _ = r.read_to_end(&mut b);
-            }
-            b
-        })
-    };
-    let out_t = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
-    let err_t = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
-    let deadline = std::time::Instant::now() + wait;
-    // git usually answers in a few milliseconds: look often at first, then less
-    let mut nap = std::time::Duration::from_micros(500);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let stdout = out_t.join().unwrap_or_default();
-                let stderr = err_t.join().unwrap_or_default();
-                return Ok(std::process::Output { status, stdout, stderr });
-            }
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                let _ = child.kill();
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                    let _ = out_t.join();
-                    let _ = err_t.join();
-                });
-                return Err(Unanswered::TimedOut);
-            }
-            Ok(None) => {
-                std::thread::sleep(nap);
-                nap = (nap * 2).min(std::time::Duration::from_millis(20));
-            }
-            Err(e) => return Err(Unanswered::Failed(e.to_string())),
-        }
-    }
-}
-
-/// A read-only git question in `repo`, with the time limit and the back-off: `Err(GIT_SILENT)`
-/// when git did not answer (now, or less than 30 s ago about this folder). It runs with
-/// `GIT_OPTIONAL_LOCKS=0`, so `git status` never takes the index lock a commit needs.
-fn ask_output(repo: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    if git_silent_about(repo) {
-        return Err(GIT_SILENT.into());
-    }
-    let mut cmd = quiet_cmd(repo);
-    cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
-    match run_limited(cmd, git_wait()) {
-        Ok(o) => Ok(o),
-        Err(Unanswered::TimedOut) => {
-            crate::notice(&format!("warn  git did not answer `git {}` in {} within {}; not asking about that folder for {}", args.join(" "), repo.display(), secs_words(git_wait()), secs_words(git_retry())));
-            mark_silent(repo);
-            Err(GIT_SILENT.into())
-        }
-        Err(Unanswered::Failed(e)) => Err(format!("git: {}", e)),
-    }
-}
-
-/// The `-c` settings that turn off every filter git's config names for `repo`, for a read-only
-/// question that reads the folder's files (`git status`). A filter's `clean` (or `process`) is a
-/// program git runs on a file whose size and times don't match what the index saved, which is
-/// every file of a folder someone copied or unpacked; a sent folder's `.gitattributes` and
-/// `.git/config` can name one for any file. No one setting turns all filters off, so each name
-/// git's config knows (from any of its files) is blanked: `filter.<name>.clean=`, `.smudge=` and
-/// `.process=`, and `.required=false` so git does not stop at a filter it was not let run. A name
-/// with `=` in it can't be written as a `-c` setting, and one that is not UTF-8 can't be written
-/// back exactly: for those this is an `Err`, and the question is not asked.
-fn filters_off(repo: &Path) -> Result<Vec<String>, String> {
-    let out = ask_output(repo, &["config", "-z", "--name-only", "--get-regexp", r"^filter\."])?;
-    match out.status.code() {
-        Some(0) => {}
-        // exit code 1: no filter is set anywhere
-        Some(1) => return Ok(Vec::new()),
-        _ => return Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-    }
-    let keys = String::from_utf8(out.stdout).map_err(|_| "a git filter's name is not UTF-8, so Lorefile can't turn it off".to_string())?;
-    let mut names: Vec<&str> = Vec::new();
-    for key in keys.split('\0') {
-        // filter.<name>.<key>: the name is everything between the first dot and the last
-        let Some((name, _)) = key.strip_prefix("filter.").and_then(|rest| rest.rsplit_once('.')) else { continue };
-        if name.contains('=') {
-            return Err(format!("the git filter `{}` has = in its name, so Lorefile can't turn it off", name));
-        }
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    Ok(names.iter().flat_map(|n| ["clean=", "smudge=", "process=", "required=false"].map(|k| ["-c".to_string(), format!("filter.{}.{}", n, k)])).flatten().collect())
-}
-
-/// `ask_output` as text: stdout untrimmed, or git's error in words (`GIT_SILENT` when it did not answer).
-pub fn ask_raw(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = ask_output(repo, args)?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).to_string())
-    } else {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err })
-    }
-}
-
-pub(crate) fn ask(repo: &Path, args: &[&str]) -> Result<String, String> {
-    ask_raw(repo, args).map(|s| s.trim().to_string())
-}
-
-/// A yes-or-no read-only question (exit code 0 is yes); `None` when git did not answer.
-fn ask_ok(repo: &Path, args: &[&str]) -> Option<bool> {
-    match ask_output(repo, args) {
-        Ok(o) => Some(o.status.success()),
-        Err(e) if is_silent(&e) => None,
-        Err(_) => Some(false),
-    }
-}
-
-/// A git step of the branch machinery (`crate::branch`): plumbing that never touches the
-/// folder's files or its index (a temporary index, `hash-object`, `commit-tree`, `update-ref`),
-/// with the same time limit and back-off as a read-only question, `input` on stdin and `env` set.
-/// Stopping one half way leaves nothing a person sees: objects nobody points at, and a ref that
-/// moves only in the last step, so a branch is either made whole or not at all.
-pub(crate) fn plumb(repo: &Path, args: &[&str], input: Option<Vec<u8>>, env: &[(&str, String)]) -> Result<String, String> {
-    if git_silent_about(repo) {
-        return Err(GIT_SILENT.into());
-    }
-    let mut cmd = quiet_cmd(repo);
-    cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    match run_limited_in(cmd, git_wait(), input) {
-        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            Err(if err.is_empty() { format!("git {} failed", subcommand(args)) } else { err })
-        }
-        Err(Unanswered::TimedOut) => {
-            crate::notice(&format!("warn  git did not answer `git {}` in {} within {}; nothing was changed, and Lorefile does not ask about that folder for {}", subcommand(args), repo.display(), secs_words(git_wait()), secs_words(git_retry())));
-            mark_silent(repo);
-            Err(GIT_SILENT.into())
-        }
-        Err(Unanswered::Failed(e)) => Err(format!("git: {}", e)),
-    }
-}
-
-/// `plumb` with stdout as raw bytes (a blob's text, read exactly).
-pub(crate) fn plumb_bytes(repo: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
-    if git_silent_about(repo) {
-        return Err(GIT_SILENT.into());
-    }
-    let mut cmd = quiet_cmd(repo);
-    cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
-    match run_limited_in(cmd, git_wait(), input) {
-        Ok(o) if o.status.success() => Ok(o.stdout),
-        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-        Err(Unanswered::TimedOut) => {
-            mark_silent(repo);
-            Err(GIT_SILENT.into())
-        }
-        Err(Unanswered::Failed(e)) => Err(format!("git: {}", e)),
-    }
+pub fn git_available() -> bool {
+    crate::history::shell::git_present() == Some(true)
 }
 
 /// One git write at a time per repository. Spaces that share one (the folder of spaces) are saved
@@ -2386,108 +2083,14 @@ pub(crate) fn repo_lock(repo: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
     LOCKS.lock().unwrap_or_else(|e| e.into_inner()).entry(canon(repo)).or_default().clone()
 }
 
-/// Run git in `repo`; stdout untrimmed (porcelain lines start with a space).
-fn git_raw(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = git_cmd(repo).args(args).output().map_err(|e| format!("git: {}", e))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).to_string())
-    } else {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if err.is_empty() { format!("git {} failed", subcommand(args)) } else { err })
-    }
-}
-
-/// The git command in `args`, past any `-c name=value` and `-C dir` before it: `commit` for
-/// `-c user.name=… commit -m …`, as a person would name it.
-fn subcommand<'a>(args: &[&'a str]) -> &'a str {
-    let mut i = 0;
-    while i < args.len() && matches!(args[i], "-c" | "-C") {
-        i += 2;
-    }
-    args.get(i).copied().unwrap_or("")
-}
-
-pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    git_raw(repo, args).map(|s| s.trim().to_string())
-}
-
-/// True when git ran and said yes (exit code 0): `diff --quiet`, `check-ignore -q`.
-fn git_ok(repo: &Path, args: &[&str]) -> bool {
-    git_cmd(repo).args(args).output().map(|o| o.status.success()).unwrap_or(false)
-}
-
-/// `git --version`: `Some(true)` git is there, `Some(false)` it is not, `None` it did not answer.
-fn probe_git() -> Option<bool> {
-    if git_silent_about(Path::new("")) {
-        return None;
-    }
-    let mut cmd = Command::new(git_program());
-    cmd.arg("--version");
-    match run_limited(cmd, git_wait()) {
-        Ok(o) => Some(o.status.success()),
-        Err(Unanswered::Failed(_)) => Some(false),
-        Err(Unanswered::TimedOut) => {
-            mark_silent(Path::new(""));
-            None
-        }
-    }
-}
-
-/// Is there a git on this machine? Asked once per process, until it answers: `None` while it does not.
-fn git_present() -> Option<bool> {
-    #[cfg(not(test))]
-    {
-        static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if let Some(v) = OK.get() {
-            return Some(*v);
-        }
-        let v = probe_git()?;
-        Some(*OK.get_or_init(|| v))
-    }
-    #[cfg(test)]
-    {
-        probe_git()
-    }
-}
-
-/// Is there a git on this machine (and did it answer)? For tests that need one.
-#[cfg(test)]
-pub fn git_available() -> bool {
-    git_present() == Some(true)
-}
-
 pub(crate) fn canon(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
-}
-
-/// Paths from `git status --porcelain` that lie under `root_c`, relative to it.
-fn status_paths(porcelain: &str, repo: &Path, root_c: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    for line in porcelain.lines() {
-        if line.len() < 4 {
-            continue;
-        }
-        let mut p = line[3..].trim();
-        if let Some((_, renamed_to)) = p.split_once(" -> ") {
-            p = renamed_to;
-        }
-        let p = p.trim_matches('"');
-        if let Ok(rel) = repo.join(p).strip_prefix(root_c) {
-            files.push(rel.to_string_lossy().to_string());
-        }
-    }
-    files
 }
 
 /// The git repository containing `dir`: `Ok(Some(top))`, `Ok(None)` when there is none (or no
 /// git), and `Err(GIT_SILENT)` when git did not answer, which is never taken for "no repository".
 pub fn git_root(dir: &Path) -> Result<Option<PathBuf>, String> {
-    match ask(dir, &["rev-parse", "--show-toplevel"]) {
-        Ok(top) if top.is_empty() => Ok(None),
-        Ok(top) => Ok(Some(canon(&PathBuf::from(top)))),
-        Err(e) if is_silent(&e) => Err(e),
-        Err(_) => Ok(None),
-    }
+    history::current().root(dir)
 }
 
 /// Where a space's history lives.
@@ -2523,7 +2126,7 @@ impl Home {
 }
 
 pub fn home(dir: &Path, spaces_root: &Path) -> Home {
-    match git_present() {
+    match history::available() {
         Some(false) => return Home::NoGit,
         None => return Home::Unknown,
         Some(true) => {}
@@ -2543,8 +2146,7 @@ pub fn home(dir: &Path, spaces_root: &Path) -> Home {
 /// True when the repository at `repo` ignores `dir`, so it will never hold its files; `None` when
 /// git did not answer.
 fn ignored_by(repo: &Path, dir: &Path) -> Option<bool> {
-    let d = canon(dir);
-    ask_ok(repo, &["check-ignore", "-q", &d.to_string_lossy()])
+    history::current().ignored(repo, dir)
 }
 
 /// The rule for committing by default: the repository belongs to the ontology. `None` when git
@@ -2574,9 +2176,10 @@ pub fn identity(via: &str) -> (String, String) {
     (name.to_string(), format!("{}@localhost", if slug.is_empty() { "someone" } else { slug.as_str() }))
 }
 
-fn author_arg(via: &str) -> String {
-    let (n, e) = identity(via);
-    format!("{} <{}>", n, e)
+/// `identity` as the history backend takes it.
+pub(crate) fn ident(via: &str) -> history::Ident {
+    let (name, email) = identity(via);
+    history::Ident { name, email }
 }
 
 /// Commit these files: the author is whoever made the change, the committer
@@ -2602,28 +2205,8 @@ fn commit_many(root: &Path, files: &[PathBuf], message: &str, note: &Note) -> Re
     if paths.is_empty() {
         return Ok(None);
     }
-    let mut add: Vec<&str> = vec!["add", "-A", "--"];
-    add.extend(paths.iter().map(|p| p.as_str()));
-    git(&repo, &add)?;
-    let mut same: Vec<&str> = vec!["diff", "--cached", "--quiet", "--"];
-    same.extend(paths.iter().map(|p| p.as_str()));
-    if git_ok(&repo, &same) {
-        return Ok(None);
-    }
-    let mut com: Vec<String> = Vec::new();
-    let committer = match note.accepted_by {
-        Some(by) => Some(identity(by)),
-        None if git(&repo, &["config", "user.email"]).map(|s| s.is_empty()).unwrap_or(true) => Some((LOREFILE_NAME.to_string(), LOREFILE_EMAIL.to_string())),
-        None => None,
-    };
-    if let Some((n, e)) = committer {
-        com.extend(["-c".to_string(), format!("user.name={}", n), "-c".to_string(), format!("user.email={}", e)]);
-    }
-    com.extend(["commit".to_string(), "-q".to_string(), format!("--author={}", author_arg(note.via)), "-m".to_string(), message.to_string(), "--".to_string()]);
-    com.extend(paths.iter().cloned());
-    let com_ref: Vec<&str> = com.iter().map(|s| s.as_str()).collect();
-    git(&repo, &com_ref)?;
-    git(&repo, &["rev-parse", "--short", "HEAD"]).map(Some)
+    let ask = history::CommitAsk { paths: &paths, author: Some(ident(note.via)), committer: note.accepted_by.map(ident), message, skip_same: true };
+    history::current().commit(&repo, &ask)
 }
 
 /// Commit these files (paths inside the space) as one commit by `via`: what `lorefile migrate`
@@ -2673,16 +2256,7 @@ fn start_repo(dir: &Path, via: &str, first: &str) -> Result<String, String> {
     // the state folder hides itself before the first `git add`, and so do the rows in data/
     crate::spaces::lorefile_dir(dir);
     ignore_data(dir);
-    if git(dir, &["init", "-q", "-b", "main"]).is_err() {
-        // git older than 2.28 has no -b
-        git(dir, &["init", "-q"])?;
-        let _ = git(dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    }
-    git(dir, &["config", "user.name", LOREFILE_NAME])?;
-    git(dir, &["config", "user.email", LOREFILE_EMAIL])?;
-    git(dir, &["add", "-A", "."])?;
-    git(dir, &["commit", "-q", "--allow-empty", &format!("--author={}", author_arg(via)), "-m", first])?;
-    git(dir, &["rev-parse", "--short", "HEAD"])
+    history::current().init(dir, &ident(via), first)
 }
 
 /// What a new history's `.gitignore` says about `private/` (format 5 spec, B2).
@@ -2789,18 +2363,8 @@ fn commit_all_as(root: &Path, message: &str, via: &str) -> Result<Option<String>
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let scope = canon(root).to_string_lossy().to_string();
     ignore_private_below(root);
-    git(&repo, &["add", "-A", "--", &scope])?;
-    if git_ok(&repo, &["diff", "--cached", "--quiet", "--", &scope]) {
-        return Ok(None);
-    }
-    let mut args: Vec<String> = Vec::new();
-    if git(&repo, &["config", "user.email"]).map(|s| s.is_empty()).unwrap_or(true) {
-        args.extend(["-c".into(), format!("user.name={}", LOREFILE_NAME), "-c".into(), format!("user.email={}", LOREFILE_EMAIL)]);
-    }
-    args.extend(["commit".into(), "-q".into(), format!("--author={}", author_arg(via)), "-m".into(), message.to_string(), "--".into(), scope]);
-    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    git(&repo, &a)?;
-    git(&repo, &["rev-parse", "--short", "HEAD"]).map(Some)
+    let ask = history::CommitAsk { paths: std::slice::from_ref(&scope), author: Some(ident(via)), committer: None, message, skip_same: true };
+    history::current().commit(&repo, &ask)
 }
 
 /// Uncommitted changes under the ontology folder, for the page footer.
@@ -2813,16 +2377,8 @@ fn commit_all_as(root: &Path, message: &str, via: &str) -> Result<Option<String>
 pub fn git_status(root: &Path) -> Option<Json> {
     let repo = git_root(root).ok()??;
     let root_c = root.canonicalize().ok()?;
-    let branch = ask(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
-    let root_s = root_c.to_string_lossy().to_string();
-    let off = filters_off(&repo).ok()?;
-    let mut args: Vec<&str> = off.iter().map(String::as_str).collect();
-    args.extend(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all", "--", &root_s]);
-    let out = ask_raw(&repo, &args).ok()?;
-    if git_silent_about(&repo) {
-        return None;
-    }
-    let files = status_paths(&out, &repo, &root_c);
+    let branch = history::current().head_name(&repo, How::Asked).unwrap_or_default();
+    let files = history::current().status(&repo, &root_c)?;
     Some(json!({ "repo": true, "branch": branch, "uncommitted": files }))
 }
 
@@ -2871,29 +2427,23 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
             return j;
         }
     };
-    let scope = canon(root).to_string_lossy().to_string();
+    let scope = canon(root);
+    let h = history::current();
     let st = git_status(root).unwrap_or_else(|| json!({ "branch": "", "uncommitted": [] }));
     j["repo"] = json!(true);
     j["branch"] = st["branch"].clone();
     j["uncommitted"] = st["uncommitted"].clone();
     j["root"] = json!(repo.display().to_string());
-    let count = |range: &str, scoped: bool| -> u64 {
-        let mut a = vec!["rev-list", "--count", range];
-        if scoped {
-            // the changes on the folder's own line: a merged branch counts once, as its merge
-            a.insert(1, "--first-parent");
-            a.extend(["--", scope.as_str()]);
-        }
-        ask(&repo, &a).ok().and_then(|n| n.parse().ok()).unwrap_or(0)
-    };
+    // scoped: the changes on the folder's own line, so a merged branch counts once, as its merge
+    let count = |range: &str, scoped: bool| -> u64 { h.count(&repo, range, scoped, scoped.then_some(scope.as_path()), How::Asked).unwrap_or(0) };
     j["commits"] = json!(count("HEAD", true));
-    let remote = ask(&repo, &["remote", "get-url", "origin"]).ok().filter(|s| !s.is_empty());
+    let remote = h.remote_url(&repo, How::Asked).ok().filter(|s| !s.is_empty());
     j["remote"] = json!(remote);
     if let Some(url) = &remote {
         let (host, label) = remote_label(url);
         j["remote_host"] = json!(host);
         j["remote_label"] = json!(label);
-        let upstream = ask_ok(&repo, &["rev-parse", "--verify", "--quiet", "@{u}"]).unwrap_or(false);
+        let upstream = h.verify(&repo, "@{u}", How::Asked).unwrap_or(false);
         j["pushed"] = json!(upstream);
         if upstream {
             j["ahead"] = json!(count("@{u}..HEAD", false));
@@ -2904,7 +2454,8 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
             j["behind"] = json!(0);
         }
     }
-    j["last_commit"] = json!(ask(&repo, &["log", "-1", "--format=%h %s (%cr)", "--", &scope]).unwrap_or_default());
+    let last = h.log(&repo, &LogAsk { limit: Some(1), scope: Some(&scope), ..Default::default() }, How::Asked).ok().and_then(|l| l.into_iter().next());
+    j["last_commit"] = json!(last.map(|e| format!("{} {} ({})", e.short, e.subject, e.committed_ago)).unwrap_or_default());
     // git stopped answering half way: what was gathered is not the whole story
     if git_silent_about(&repo) {
         return unknown();
@@ -2917,9 +2468,10 @@ pub fn history_line(root: &Path, spaces_root: &Path) -> String {
     let unknown = || format!("History: unknown right now: git did not answer within {}, so Lorefile asks it again in {}. Until it answers, a change that would be committed is refused and nothing is written.", secs_words(git_wait()), secs_words(git_retry()));
     match home(root, spaces_root) {
         Home::Own(repo) => {
-            let scope = canon(root).to_string_lossy().to_string();
-            let n: u64 = ask(&repo, &["rev-list", "--first-parent", "--count", "HEAD", "--", &scope]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-            let last = ask(&repo, &["log", "--first-parent", "-1", "--format=%s (%ar)", "--", &scope]).unwrap_or_default();
+            let scope = canon(root);
+            let h = history::current();
+            let n: u64 = h.count(&repo, "HEAD", true, Some(&scope), How::Asked).unwrap_or(0);
+            let last = h.log(&repo, &LogAsk { first_parent: true, limit: Some(1), scope: Some(&scope), ..Default::default() }, How::Asked).ok().and_then(|l| l.into_iter().next()).map(|e| format!("{} ({})", e.subject, e.ago)).unwrap_or_default();
             if git_silent_about(&repo) {
                 return unknown();
             }
@@ -2939,12 +2491,12 @@ fn valid_hash(h: &str) -> bool {
 
 /// The full id of a commit, or a sentence saying it is not in this history. `run` is `git`
 /// (Undo, which reads before it writes, without a time limit) or `ask` (History's Show).
-fn resolve_commit(repo: &Path, hash: &str, run: fn(&Path, &[&str]) -> Result<String, String>) -> Result<String, String> {
+fn resolve_commit(repo: &Path, hash: &str, how: How) -> Result<String, String> {
     let hash = hash.trim();
     if !valid_hash(hash) {
         return Err("give the change's id as History shows it, e.g. 3f2a1bc".into());
     }
-    run(repo, &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", hash)]).map_err(|e| if is_silent(&e) { silent_read() } else { format!("there is no change {} in this history", hash) })
+    history::current().resolve(repo, hash, how).map_err(|e| if is_silent(&e) { silent_read() } else { format!("there is no change {} in this history", hash) })
 }
 
 /// What a read of history says when git did not answer.
@@ -2963,12 +2515,12 @@ fn kind_of(author: &str) -> &'static str {
 /// The authors of the space's last `limit` changes, with when: names only, never the email.
 pub fn git_authors(root: &Path, limit: usize) -> Vec<(String, String)> {
     let Ok(Some(repo)) = git_root(root) else { return vec![] };
-    let scope = canon(root).to_string_lossy().to_string();
-    let n = format!("-n{}", limit.clamp(1, 500));
-    ask_raw(&repo, &["log", &n, "--format=%an%x1f%aI", "--", &scope])
+    let scope = canon(root);
+    history::current()
+        .log(&repo, &LogAsk { limit: Some(limit.clamp(1, 500)), scope: Some(&scope), ..Default::default() }, How::Asked)
         .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_once('\u{1f}').map(|(a, t)| (a.trim().to_string(), t.trim().to_string())))
+        .into_iter()
+        .map(|e| (e.author.trim().to_string(), e.at.trim().to_string()))
         .filter(|(a, _)| !a.is_empty())
         .collect()
 }
@@ -2982,50 +2534,40 @@ pub fn git_log(root: &Path, limit: usize, file: Option<&str>) -> Result<Json, St
         Some(f) => root_c.join(safe_rel_path(f)?),
         None => root_c.clone(),
     };
-    let scope_s = scope.to_string_lossy().to_string();
-    let n = format!("-n{}", limit.clamp(1, 500));
+    let h = history::current();
     // the folder's own line only (`--first-parent`): a merged draft or proposal is one change, its
     // merge, with the files it brought in (`-m`: the merge's diff against that line)
-    let raw = match ask_raw(&repo, &["-c", "core.quotePath=false", "log", "--first-parent", "-m", &n, "--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%ar%x1f%P%x1f%s%x1f%b%x1d", "--name-only", "--", &scope_s]) {
+    let ask = LogAsk { first_parent: true, merge_files: true, limit: Some(limit.clamp(1, 500)), scope: Some(&scope), names: true, ..Default::default() };
+    let entries = match h.log(&repo, &ask, How::Asked) {
         Ok(r) => r,
         Err(e) if is_silent(&e) => return Err(silent_read()),
-        Err(e) if e.contains("does not have any commits") => String::new(),
+        Err(e) if e.contains("does not have any commits") => Vec::new(),
         Err(e) => return Err(e),
     };
     let mut commits = Vec::new();
-    for rec in raw.split('\u{1e}').filter(|r| !r.trim().is_empty()) {
-        let (head, rest) = rec.split_once('\u{1d}').unwrap_or((rec, ""));
-        let f: Vec<&str> = head.splitn(9, '\u{1f}').collect();
-        if f.len() < 8 {
-            continue;
-        }
-        let files: Vec<String> = rest
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| repo.join(l).strip_prefix(&root_c).ok().map(|p| p.to_string_lossy().replace('\\', "/")))
-            .collect();
+    for e in entries {
+        let files: Vec<String> = e.files.iter().filter_map(|l| repo.join(l).strip_prefix(&root_c).ok().map(|p| p.to_string_lossy().replace('\\', "/"))).collect();
         // a commit of thousands of files lists its first ones and how many there are (readiness WP 10)
         let n_files = files.len();
         let files: Vec<String> = files.into_iter().take(LOG_FILES).collect();
         let mut c = json!({
-            "hash": f[0], "short": f[1], "author": f[2], "email": f[3], "kind": kind_of(f[2]),
-            "at": f[4], "ago": f[5], "first": f[6].trim().is_empty(), "message": f[7], "files": files,
+            "hash": e.id, "short": e.short, "author": e.author, "email": e.email, "kind": kind_of(&e.author),
+            "at": e.at, "ago": e.ago, "first": e.parents.is_empty(), "message": e.subject, "files": files,
         });
         if n_files > LOG_FILES {
             c["files_total"] = json!(n_files);
         }
         // a merge says which branch it brought in: "Merged proposals/p-…", "Merged drafts/vinay"
-        if f[6].split_whitespace().count() > 1 {
-            if let Some(b) = f.get(8).and_then(|body| crate::branch::merged_line(body)) {
+        if e.parents.len() > 1 {
+            if let Some(b) = crate::branch::merged_line(&e.body) {
                 c["merged"] = json!(b);
             }
         }
         commits.push(c);
     }
-    let total: u64 = match ask(&repo, &["rev-list", "--first-parent", "--count", "HEAD", "--", &scope_s]) {
+    let total: u64 = match h.count(&repo, "HEAD", true, Some(&scope), How::Asked) {
         Err(e) if is_silent(&e) => return Err(silent_read()),
-        r => r.ok().and_then(|n| n.parse().ok()).unwrap_or(commits.len() as u64),
+        r => r.unwrap_or(commits.len() as u64),
     };
     Ok(json!({ "commits": commits, "total": total }))
 }
@@ -3048,11 +2590,8 @@ pub fn git_show(root: &Path, hash: &str) -> Result<Json, String> {
 
 /// A diff a person reads, from `git diff` or `git show` (`cmd`) in `here`, with `rest` after
 /// `PLAIN_DIFF`: the folder's settings start no program, and paths are not quoted.
-fn shown_diff(here: &Path, cmd: &str, rest: &[&str]) -> Result<String, String> {
-    let mut args = vec!["-c", "core.quotePath=false", cmd];
-    args.extend(PLAIN_DIFF);
-    args.extend(rest);
-    ask_raw(here, &args)
+fn shown_diff(here: &Path, from: Option<&str>, to: &str, spec: &str) -> Result<String, String> {
+    history::current().diff(here, &DiffAsk { from, to, relative: Some(""), spec: &[spec.to_string()] }, How::Asked)
 }
 
 /// A diff cut to 400 KB at most, saying so.
@@ -3076,15 +2615,14 @@ fn capped(mut diff: String) -> String {
 /// diff against its first parent). Never one `git show` of thousands of files.
 pub fn git_show_page(root: &Path, hash: &str, offset: usize, file: Option<&str>) -> Result<Json, String> {
     let repo = git_root(root).map_err(|_| silent_read())?.ok_or_else(|| "this space has no history yet".to_string())?;
-    let full = resolve_commit(&repo, hash, ask)?;
+    let h = history::current();
+    let full = resolve_commit(&repo, hash, How::Asked)?;
     let quiet = |e: String| if is_silent(&e) { silent_read() } else { e };
-    let meta = ask(&repo, &["log", "-1", "--format=%h%x1f%an%x1f%aI%x1f%ar%x1f%s%x1f%P", &full]).unwrap_or_default();
-    let m: Vec<&str> = meta.split('\u{1f}').collect();
-    let at = |i: usize| m.get(i).copied().unwrap_or("");
-    let parents: Vec<&str> = at(5).split_whitespace().collect();
-    let parent = parents.first().map(|p| p.to_string()).unwrap_or_else(|| EMPTY_TREE.to_string());
+    let meta = h.log(&repo, &LogAsk { rev: &full, limit: Some(1), ..Default::default() }, How::Asked).ok().and_then(|l| l.into_iter().next()).unwrap_or_default();
+    let parents = &meta.parents;
+    let parent = parents.first().cloned().unwrap_or_else(|| EMPTY_TREE.to_string());
     let here = canon(root);
-    let mut j = json!({ "hash": full, "short": at(0), "author": at(1), "kind": kind_of(at(1)), "at": at(2), "ago": at(3), "message": at(4) });
+    let mut j = json!({ "hash": full, "short": meta.short, "author": meta.author, "kind": kind_of(&meta.author), "at": meta.at, "ago": meta.ago, "message": meta.subject });
     if let Some(f) = file.map(str::trim).filter(|f| !f.is_empty()) {
         // any file of the space a commit touched (rows under data/ too), never one outside it
         let f = f.replace('\\', "/");
@@ -3092,49 +2630,27 @@ pub fn git_show_page(root: &Path, hash: &str, offset: usize, file: Option<&str>)
             return Err(format!("`{}` is not a file of this space", f));
         }
         let spec = format!(":(literal){}", f);
-        let diff = shown_diff(&here, "diff", &["--relative", &parent, &full, "--", &spec]).map_err(quiet)?;
+        let diff = shown_diff(&here, Some(&parent), &full, &spec).map_err(quiet)?;
         j["file"] = json!(f);
         j["diff"] = json!(capped(diff));
         return Ok(j);
     }
-    let names = ask_raw(&here, &["-c", "core.quotePath=false", "diff-tree", "-r", "--no-renames", "--name-status", "-z", "--relative", &parent, &full, "--", "."]).map_err(quiet)?;
-    let parts: Vec<&str> = names.split('\0').filter(|p| !p.is_empty()).collect();
-    let listed: Vec<(String, &str)> = parts.chunks(2).filter_map(|c| match c {
-        [st, path] => Some((path.to_string(), match st.chars().next() { Some('A') => "added", Some('D') => "removed", _ => "changed" })),
-        _ => None,
-    }).collect();
+    let names = h.changed(&here, &parent, &full, ".", true, How::Asked).map_err(quiet)?;
+    let listed: Vec<(String, &str)> = names.into_iter().map(|(st, path)| (path, match st { 'A' => "added", 'D' => "removed", _ => "changed" })).collect();
     if listed.len() <= SHOW_INLINE {
         // as before: the whole diff in one answer (a merge: what it brought in)
-        let diff = if parents.len() > 1 {
-            shown_diff(&here, "diff", &["--relative", &parent, &full, "--", "."])
-        } else {
-            shown_diff(&here, "show", &["--format=", "--relative", &full, "--", "."])
-        }
-        .map_err(quiet)?;
+        let diff = if parents.len() > 1 { shown_diff(&here, Some(&parent), &full, ".") } else { shown_diff(&here, None, &full, ".") }.map_err(quiet)?;
         j["diff"] = json!(capped(diff));
         return Ok(j);
     }
     // a large commit: its files first, a page at a time, with each one's added and removed lines
     let page: Vec<&(String, &str)> = listed.iter().skip(offset).take(SHOW_FILES).collect();
-    let mut counts: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
-    if !page.is_empty() {
-        let mut args: Vec<String> = ["-c", "core.quotePath=false", "diff-tree", "-r", "--no-renames", "--numstat", "-z", "--relative", &parent, &full, "--"].iter().map(|s| s.to_string()).collect();
-        args.extend(page.iter().map(|(p, _)| format!(":(literal){}", p)));
-        let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        if let Ok(raw) = ask_raw(&here, &a) {
-            for rec in raw.split('\0').filter(|r| !r.is_empty()) {
-                let f: Vec<&str> = rec.splitn(3, '\t').collect();
-                if let [add, del, path] = f[..] {
-                    counts.insert(path.to_string(), (add.to_string(), del.to_string()));
-                }
-            }
-        }
-    }
+    let counts = if page.is_empty() { Default::default() } else { h.numstat(&here, &parent, &full, &page.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()) };
     let rows: Vec<Json> = page
         .iter()
         .map(|(p, st)| {
             let (a, d) = counts.get(p).cloned().unwrap_or_default();
-            json!({ "file": p, "status": st, "added": a.parse::<u64>().ok(), "removed": d.parse::<u64>().ok() })
+            json!({ "file": p, "status": st, "added": a, "removed": d })
         })
         .collect();
     j["paged"] = json!(true);
@@ -3145,22 +2661,10 @@ pub fn git_show_page(root: &Path, hash: &str, offset: usize, file: Option<&str>)
     Ok(j)
 }
 
-/// Three-way merge of one file with git merge-file: `ours` with the change
-/// from `base` to `theirs` laid on top. `None` when the two clash.
+/// Three-way merge of one file: `ours` with the change from `base` to `theirs` laid on top
+/// (`git merge-file`, or the built-in's own). `None` when the two clash.
 pub(crate) fn merge3(ours: &str, base: &str, theirs: &str) -> Option<String> {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("lorefile-undo-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
-    std::fs::create_dir_all(&dir).ok()?;
-    let (a, b, c) = (dir.join("ours"), dir.join("base"), dir.join("theirs"));
-    let written = std::fs::write(&a, ours).and(std::fs::write(&b, base)).and(std::fs::write(&c, theirs));
-    let out = written.ok().and_then(|_| Command::new(git_program()).arg("merge-file").arg("-p").arg("-q").arg(&a).arg(&b).arg(&c).stdin(Stdio::null()).output().ok());
-    let _ = std::fs::remove_dir_all(&dir);
-    let out = out?;
-    if out.status.code() == Some(0) {
-        Some(String::from_utf8_lossy(&out.stdout).to_string())
-    } else {
-        None
-    }
+    history::current().merge3(ours, base, theirs)
 }
 
 /// When the lines clash, merge the YAML itself: a patch rewrites a whole file
@@ -3240,26 +2744,26 @@ pub fn undo(root: &Path, cfg: EditConfig, before: &Report, hash: &str, via: &str
         Ok(None) => return Outcome::refuse("", "this space has no history to undo from"),
         Err(_) => return Outcome::refuse("", git_silent_save()),
     };
-    let full = match resolve_commit(&repo, hash, git) {
+    let h = history::current();
+    let full = match resolve_commit(&repo, hash, How::Plain) {
         Ok(h) => h,
         Err(e) => return Outcome::refuse("", e),
     };
-    let subject = git(&repo, &["log", "-1", "--format=%s", &full]).unwrap_or_default();
+    let subject = h.log(&repo, &LogAsk { rev: &full, limit: Some(1), ..Default::default() }, How::Plain).ok().and_then(|l| l.into_iter().next()).map(|e| e.subject).unwrap_or_default();
     let parent = format!("{}^", full);
-    if !git_ok(&repo, &["rev-parse", "--verify", "--quiet", &parent]) {
+    if h.verify(&repo, &parent, How::Plain) != Some(true) {
         return Outcome::refuse("", format!("'{}' is where this history starts; there is nothing before it to go back to", subject));
     }
     let root_c = canon(root);
     let scope = root_c.to_string_lossy().to_string();
-    let listed = match git_raw(&repo, &["diff-tree", "-r", "--no-renames", "--name-status", "-z", &parent, &full, "--", &scope]) {
+    let listed = match h.changed(&repo, &parent, &full, &scope, false, How::Plain) {
         Ok(s) => s,
         Err(e) => return Outcome::refuse("", e),
     };
-    let parts: Vec<&str> = listed.split('\0').filter(|s| !s.is_empty()).collect();
-    let blob = |rev: &str, path: &str| git_raw(&repo, &["cat-file", "blob", &format!("{}:{}", rev, path)]).ok();
+    let blob = |rev: &str, path: &str| h.blob(&repo, rev, path, How::Plain).ok().flatten().map(|b| String::from_utf8_lossy(&b).to_string());
     let mut changes: Vec<(String, Option<String>)> = Vec::new();
-    for pair in parts.chunks(2) {
-        let [status, path] = pair else { continue };
+    for (status, path) in &listed {
+        let path = path.as_str();
         let rel = match repo.join(path).strip_prefix(&root_c) {
             Ok(r) => r.to_string_lossy().replace('\\', "/"),
             Err(_) => continue,
@@ -3267,8 +2771,8 @@ pub fn undo(root: &Path, cfg: EditConfig, before: &Report, hash: &str, via: &str
         if safe_rel_path(&rel).is_err() {
             return Outcome::refuse(&rel, format!("'{}' also changed {}, which the page does not edit; undo it with git revert {} in a terminal", subject, rel, &full[..7.min(full.len())]));
         }
-        let then = if status.starts_with('D') { None } else { blob(&full, path) };
-        let was = if status.starts_with('A') { None } else { blob(&parent, path) };
+        let then = if *status == 'D' { None } else { blob(&full, path) };
+        let was = if *status == 'A' { None } else { blob(&parent, path) };
         let now = std::fs::read_to_string(repo.join(path)).ok();
         // grades go back with the facts they graded, entry by entry; never a reason to refuse
         if is_trust_file(&rel) {
@@ -3311,428 +2815,11 @@ pub fn git_commit_all(root: &Path, message: &str) -> Result<String, String> {
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let scope = root.canonicalize().map_err(|e| e.to_string())?.to_string_lossy().to_string();
     ignore_private_below(root);
-    git(&repo, &["add", "-A", "--", &scope])?;
     let msg = if message.trim().is_empty() { "Update the ontology" } else { message.trim() };
     // A machine with no git identity (a fresh server, the Docker image) commits
     // as Lorefile, as the other commit paths do, instead of failing.
-    let mut args: Vec<String> = Vec::new();
-    if git(&repo, &["config", "user.email"]).map(|s| s.is_empty()).unwrap_or(true) {
-        args.extend(["-c".into(), format!("user.name={}", LOREFILE_NAME), "-c".into(), format!("user.email={}", LOREFILE_EMAIL)]);
-    }
-    args.extend(["commit".into(), "-q".into(), "-m".into(), msg.to_string(), "--".into(), scope]);
-    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    git(&repo, &a)?;
-    git(&repo, &["rev-parse", "--short", "HEAD"])
-}
-
-// --- Push and Pull start no program the space's own git config names ---
-//
-// To reach the shared copy git runs programs its config names: the ssh program, a password helper,
-// a proxy, the far side's `git-upload-pack` for a folder address, a signature checker. A folder
-// someone sent carries its own `.git/config` (with whatever that includes), and git takes it as if
-// the person had written it. So Push and Pull take each such setting from the person's own config
-// only (the system's, their global one, the environment's): for each one the space's own config
-// (local or worktree) sets, git is told the person's value, or none. Hooks still run, as on a commit.
-
-/// The settings Push and Pull read that name a program git runs on this machine, as
-/// `git config --get-regexp` writes their names. A filter's `clean`, `smudge` and `process` run on
-/// the files Pull's merge writes; `required` is there so a filter turned off doesn't stop it.
-/// `push.gpgSign` is there so the folder can't make Push sign with the person's own key.
-/// `extensions.partialClone`, `remote.<name>.promisor` and `remote.<name>.partialCloneFilter` say
-/// the copy is a partial clone (`says_partial`).
-const NET_KEYS: &str = r"^(core\.(sshcommand|askpass|gitproxy|alternaterefscommand)|credential\.(.*\.)?helper|gpg\.((openpgp|x509|ssh)\.)?program|gpg\.ssh\.defaultkeycommand|push\.gpgsign|filter\..*\.(clean|smudge|process|required)|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$";
-
-/// The ssh program Push and Pull use when the person's own config names none: it fails instead
-/// of asking for a passphrase or a host key nobody can answer.
-const BATCH_SSH: &str = "ssh -o BatchMode=yes -o ConnectTimeout=20";
-
-/// One setting `git config --show-scope` listed: whether it is the person's own (from the
-/// system's config, their global config or the environment) or the space's (its `.git/config`,
-/// its worktree config and what they include), its name, and its value (`None` with no `=`).
-#[derive(Debug, Clone, PartialEq)]
-struct Scoped {
-    own: bool,
-    key: String,
-    value: Option<String>,
-}
-
-/// `git config -z --show-scope --get-regexp` read back: `scope NUL name LF value NUL` each.
-fn parse_scoped(out: &[u8]) -> Result<Vec<Scoped>, String> {
-    let text = std::str::from_utf8(out).map_err(|_| "a git setting is not UTF-8, so Lorefile can't turn it off".to_string())?;
-    let mut parts = text.split('\0');
-    let mut found = Vec::new();
-    while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
-        let (key, value) = match entry.split_once('\n') {
-            Some((k, v)) => (k, Some(v.to_string())),
-            None => (entry, None),
-        };
-        found.push(Scoped { own: matches!(scope, "system" | "global" | "command"), key: key.to_string(), value });
-    }
-    Ok(found)
-}
-
-/// What Push and Pull add to git: `-c` settings (after `QUIET`) and variables in its environment.
-#[derive(Debug, Default, PartialEq)]
-struct NetGuard {
-    config: Vec<String>,
-    env: Vec<(&'static str, String)>,
-    /// The program settings the space's own config sets that Push and Pull leave out, as git names
-    /// them: a failure says so (`left_out_words`), since one may be the person's own on purpose.
-    left_out: Vec<String>,
-}
-
-/// What the person's environment already says, which wins over any config.
-struct NetEnv {
-    /// `GIT_SSH_COMMAND` is set
-    ssh_command: bool,
-    /// `GIT_PROXY_COMMAND` is set
-    proxy_command: bool,
-    /// `SSH_ASKPASS`, which git asks when no `core.askPass` names a program
-    ssh_askpass: Option<String>,
-}
-
-impl NetEnv {
-    fn now() -> NetEnv {
-        NetEnv {
-            ssh_command: std::env::var_os("GIT_SSH_COMMAND").is_some(),
-            proxy_command: std::env::var_os("GIT_PROXY_COMMAND").is_some(),
-            ssh_askpass: std::env::var("SSH_ASKPASS").ok().filter(|s| !s.is_empty()),
-        }
-    }
-}
-
-/// `gpg.program` is the old name of `gpg.openpgp.program`: one setting.
-fn net_key(key: &str) -> &str {
-    if key == "gpg.program" {
-        "gpg.openpgp.program"
-    } else {
-        key
-    }
-}
-
-/// `credential.helper` and `credential.<address>.helper`: git asks every one in order, and an
-/// empty one forgets those before it.
-fn is_helper(key: &str) -> bool {
-    key.starts_with("credential.") && key.ends_with(".helper")
-}
-
-/// `extensions.partialClone`, `remote.<name>.promisor` and `remote.<name>.partialCloneFilter`: each
-/// says which remote a partial clone fetches what it lacks from.
-fn partial_key(key: &str) -> bool {
-    key == "extensions.partialclone" || (key.starts_with("remote.") && (key.ends_with(".promisor") || key.ends_with(".partialclonefilter")))
-}
-
-/// Whether `s` says the copy is a partial clone: `extensions.partialClone` names a remote, a
-/// `remote.<name>.promisor` is true (written bare, it is), or a `remote.<name>.partialCloneFilter`
-/// is there at all (git makes that remote a promisor whatever the filter says).
-fn says_partial(s: &Scoped) -> bool {
-    if !partial_key(&s.key) {
-        return false;
-    }
-    if s.key.ends_with(".partialclonefilter") {
-        return true;
-    }
-    match s.value.as_deref() {
-        None => s.key != "extensions.partialclone",
-        Some(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "false" | "no" | "off" | "0"),
-    }
-}
-
-/// What a last-wins setting the space's config sets becomes when the person's config has none:
-/// git's own default, or nothing.
-fn net_default(key: &str, env: &NetEnv) -> String {
-    match key {
-        "core.askpass" => env.ssh_askpass.clone().unwrap_or_default(),
-        "gpg.openpgp.program" => "gpg".into(),
-        "gpg.x509.program" => "gpgsm".into(),
-        "gpg.ssh.program" => "ssh-keygen".into(),
-        "push.gpgsign" => "false".into(),
-        k if k.starts_with("filter.") && k.ends_with(".required") => "false".into(),
-        // core.alternateRefsCommand, gpg.ssh.defaultKeyCommand, a filter's clean, smudge, process
-        _ => String::new(),
-    }
-}
-
-/// The guard for the settings `found` lists (in git's order: system, global, local, worktree,
-/// the environment's), given what the environment already says.
-///
-/// - `protocol.ext.allow=never` always: an `ext::` address is itself a command, and the address
-///   is the space's own setting. `submodule.recurse=false`: a submodule's config is the folder's too.
-/// - A last-wins setting the space sets (`core.askPass`, `core.alternateRefsCommand`, the `gpg`
-///   programs, `push.gpgSign`, a filter's keys) takes the person's own last value, or `net_default`.
-/// - Password helpers: when the space names one, the list is emptied (`credential.helper=`) and
-///   the person's own helpers are named again, in order, each for the address it was for.
-/// - The ssh program goes in `GIT_SSH_COMMAND` (unless the environment sets it): the person's own
-///   `core.sshCommand`, or `BATCH_SSH`.
-/// - `core.gitProxy` takes the first value that matches the host, so a `-c` can't undo the
-///   space's: when the space names one, `GIT_PROXY_COMMAND` is set empty (no proxy).
-///
-/// A name with `=` in it can't be written as a `-c` setting: that is an `Err`. So is a space whose
-/// own config says it is a partial clone (`says_partial`): git fetches what such a copy lacks by
-/// itself, during a push too, from the remote that config names, with that remote's own
-/// `uploadpack` (the first value wins, so a `-c` can't undo it, and `GIT_NO_LAZY_FETCH` needs git
-/// 2.45). Push and Pull don't start for one.
-fn guard_from(found: &[Scoped], env: &NetEnv) -> Result<NetGuard, String> {
-    if let Some(s) = found.iter().find(|s| !s.own && says_partial(s)) {
-        return Err(format!("this space's own git settings say it is a partial clone (`{}`), and git fetches what such a copy lacks through programs those settings name, so Lorefile doesn't push or pull from here; use git in a terminal", s.key));
-    }
-    let mut config: Vec<String> = Vec::new();
-    let mut set = |key: &str, value: Option<&str>| -> Result<(), String> {
-        if key.contains('=') {
-            return Err(format!("this space's git setting `{}` has = in its name, so Lorefile can't turn it off and doesn't push or pull from here", key));
-        }
-        config.push("-c".into());
-        config.push(match value {
-            Some(v) => format!("{}={}", key, v),
-            None => key.to_string(),
-        });
-        Ok(())
-    };
-    set("protocol.ext.allow", Some("never"))?;
-    set("submodule.recurse", Some("false"))?;
-    let mut done: Vec<&str> = Vec::new();
-    for s in found.iter().filter(|s| !s.own) {
-        let key = net_key(&s.key);
-        if matches!(key, "core.sshcommand" | "core.gitproxy") || is_helper(key) || partial_key(key) || done.contains(&key) {
-            continue;
-        }
-        done.push(key);
-        match found.iter().rev().find(|o| o.own && net_key(&o.key) == key) {
-            Some(own) => set(key, own.value.as_deref())?,
-            None => set(key, Some(&net_default(key, env)))?,
-        }
-    }
-    if found.iter().any(|s| !s.own && is_helper(&s.key)) {
-        set("credential.helper", Some(""))?;
-        for own in found.iter().filter(|s| s.own && is_helper(&s.key)) {
-            set(&own.key, own.value.as_deref())?;
-        }
-    }
-    let mut vars = Vec::new();
-    if !env.ssh_command {
-        let own = found.iter().rev().find(|s| s.own && s.key == "core.sshcommand").and_then(|s| s.value.clone()).filter(|v| !v.is_empty());
-        vars.push(("GIT_SSH_COMMAND", own.unwrap_or_else(|| BATCH_SSH.to_string())));
-    }
-    if !env.proxy_command && found.iter().any(|s| !s.own && s.key == "core.gitproxy") {
-        vars.push(("GIT_PROXY_COMMAND", String::new()));
-    }
-    // what names a program: not a partial clone's keys (refused above), `push.gpgSign` or a
-    // filter's `required`
-    let mut left_out: Vec<String> = Vec::new();
-    for s in found.iter().filter(|s| !s.own && !partial_key(&s.key) && s.key != "push.gpgsign" && !s.key.ends_with(".required")) {
-        if !left_out.contains(&s.key) {
-            left_out.push(s.key.clone());
-        }
-    }
-    Ok(NetGuard { config, env: vars, left_out })
-}
-
-/// A failed Push or Pull's words, with one more sentence when the space's own config set a program
-/// setting they left out (the 0.4.3 review, eng S2): a person's own second SSH key, set in the
-/// space's `.git/config`, is the likely reason, and the page says nothing else that points there.
-fn left_out_words(words: String, guard: &NetGuard) -> String {
-    let names: Vec<String> = guard.left_out.iter().map(|k| format!("`{}`", k)).collect();
-    match names.len() {
-        0 => words,
-        1 => format!("{} This space's own git settings name {}, which Push and Pull don't use: if it is yours, put it in your global git config (see Share).", words, names[0]),
-        _ => format!("{} This space's own git settings name {} and {}, which Push and Pull don't use: if they are yours, put them in your global git config (see Share).", words, names[..names.len() - 1].join(", "), names[names.len() - 1]),
-    }
-}
-
-/// The guard for `repo` now: git lists each setting `NET_KEYS` names with where it comes from.
-/// `--show-scope` needs git 2.26 (2020); an older git can't say, and nothing is sent.
-fn net_guard(repo: &Path) -> Result<NetGuard, String> {
-    let out = ask_output(repo, &["config", "-z", "--show-scope", "--get-regexp", NET_KEYS])?;
-    let found = match out.status.code() {
-        Some(0) => parse_scoped(&out.stdout)?,
-        // exit code 1: none of them is set anywhere
-        Some(1) => Vec::new(),
-        _ => return Err(format!("git could not say where its settings come from, so nothing was sent; Push and Pull need git 2.26 or later ({})", String::from_utf8_lossy(&out.stderr).trim())),
-    };
-    guard_from(&found, &NetEnv::now())
-}
-
-/// Whether git reaches `url` by running `git-upload-pack` or `git-receive-pack` on this machine
-/// (a folder, or a `file://` address), as git decides it (`url_is_local_not_ssh`). Over ssh they
-/// run on the far side, where a NAS may need its own path; http, `git://` and a helper (`x::…`)
-/// run neither. For these the space's `remote.origin.uploadpack` and `receivepack` would name the
-/// program, and the first value wins, so `-c` can't undo them: Push and Pull name git's own.
-fn runs_here(url: &str) -> bool {
-    let b = url.as_bytes();
-    let scheme = b.iter().enumerate().take_while(|&(i, c)| c.is_ascii_alphanumeric() || (i > 0 && matches!(c, b'+' | b'-' | b'.'))).count();
-    let rest = &url[scheme..];
-    if scheme > 0 && (rest.starts_with("::") || rest.starts_with("://")) {
-        return rest.starts_with("://") && &url[..scheme] == "file";
-    }
-    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
-    match url.find(':') {
-        None => true,
-        Some(colon) => drive || url.find('/').is_some_and(|slash| slash < colon),
-    }
-}
-
-/// The settings that say a repository is a partial clone (`says_partial`), as `git config
-/// --get-regexp` writes their names: what `far_check` asks the repository at a folder address.
-const PARTIAL_KEYS: &str = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$";
-
-/// What runs `git-receive-pack` for an address that is a folder (`runs_here`): git's own, with the
-/// far repository's own program settings turned off, since it runs on this computer with that
-/// repository's config (the 0.4.3 review, eng B2). Its `core.alternateRefsCommand` (`:` is the
-/// shell's no-op, so no program starts and no alternate refs are listed), `core.fsmonitor`, the
-/// automatic gc after a push, and `receive.denyCurrentBranch` back at git's default (`updateInstead`
-/// checks the pushed files out through that repository's filters). Its hooks still run.
-const FAR_RECEIVE_PACK: &str = "--receive-pack=git -c 'core.alternateRefsCommand=: no alternate refs' -c core.fsmonitor=false -c receive.autogc=false -c receive.denyCurrentBranch=refuse receive-pack";
-
-/// What runs `git-upload-pack` for an address that is a folder, as `FAR_RECEIVE_PACK`.
-const FAR_UPLOAD_PACK: &str = "--upload-pack=git -c 'core.alternateRefsCommand=: no alternate refs' -c core.fsmonitor=false upload-pack";
-
-/// The folder a local address names (`runs_here`): a path or a `file://` address, a leading `~/`
-/// read as the home folder, and a relative one from the space's repository, where Push and Pull run.
-fn local_path(repo: &Path, url: &str) -> PathBuf {
-    let p = url.strip_prefix("file://").unwrap_or(url);
-    let p = match p.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest)).unwrap_or_else(|| PathBuf::from(p)),
-        None => PathBuf::from(p),
-    };
-    if p.is_absolute() {
-        p
-    } else {
-        repo.join(p)
-    }
-}
-
-/// `path` with the part of it that exists resolved (`..` and symbolic links too), so neither can
-/// hide where a folder is; the rest, which isn't there yet, as written.
-fn resolved_path(path: &Path) -> PathBuf {
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    let mut at = path.to_path_buf();
-    loop {
-        if let Ok(mut out) = at.canonicalize() {
-            for r in rest.iter().rev() {
-                out.push(r);
-            }
-            return out;
-        }
-        match (at.file_name().map(|f| f.to_os_string()), at.parent()) {
-            (Some(f), Some(parent)) => {
-                rest.push(f);
-                at = parent.to_path_buf();
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
-}
-
-/// The git directory a local address reaches, where git looks for it (`enter_repo`): `<path>/.git`,
-/// `<path>`, `<path>.git/.git`, then `<path>.git`.
-fn far_git_dir(path: &Path) -> Option<PathBuf> {
-    for suffix in ["/.git", "", ".git/.git", ".git"] {
-        let mut c = path.as_os_str().to_os_string();
-        c.push(suffix);
-        let c = PathBuf::from(c);
-        if c.join("HEAD").is_file() && c.join("objects").is_dir() {
-            return Some(c);
-        }
-    }
-    None
-}
-
-/// The far side of an address that is a folder (`runs_here`): `git-upload-pack` and
-/// `git-receive-pack` run on this computer there, with that repository's own config, and a folder
-/// someone sent can carry that repository too (the 0.4.3 review, eng B2). Refused: an address inside
-/// the space's own folder (`repo`), which nobody shares to, and a repository whose own config says
-/// it is a partial clone, which fetches what it lacks through programs that config names
-/// (`GIT_NO_LAZY_FETCH` stops that only on git 2.45 and later). Its other program settings are
-/// turned off where git runs it (`FAR_RECEIVE_PACK`, `FAR_UPLOAD_PACK`). Other addresses: `Ok`.
-fn far_check(repo: &Path, url: &str) -> Result<(), String> {
-    if !runs_here(url) {
-        return Ok(());
-    }
-    let at = resolved_path(&local_path(repo, url));
-    if at.starts_with(resolved_path(repo)) {
-        return Err(format!("the address under Share ({}) is a folder inside this space's own folder. Lorefile doesn't push to or pull from a repository inside the space, since a folder someone sent can carry one with settings of its own: point Share at a repository outside this folder", url));
-    }
-    let Some(dir) = far_git_dir(&at) else { return Ok(()) };
-    let out = ask_output(&dir, &["config", "-z", "--show-scope", "--get-regexp", PARTIAL_KEYS])?;
-    if out.status.code() == Some(0) {
-        if let Some(s) = parse_scoped(&out.stdout)?.into_iter().find(|s| !s.own && says_partial(s)) {
-            return Err(format!("the repository at that address says it is a partial clone (`{}`), and git fetches what such a copy lacks through programs its settings name, so Lorefile doesn't push or pull there; use git in a terminal", s.key));
-        }
-    }
-    Ok(())
-}
-
-/// Run git against a remote: no prompts (HTTPS and SSH both fail instead of asking), English
-/// errors to read, and stopped after 90 seconds. `QUIET_NET` and `guard` first, so the space's own
-/// git config starts no program (`net_guard`). Not `quiet_cmd`: that allows no transport at all.
-fn git_net(repo: &Path, guard: &NetGuard, args: &[&str]) -> Result<String, String> {
-    let mut cmd = git_cmd(repo);
-    // `GIT_NO_LAZY_FETCH`: on git 2.45 and later, neither side fetches an object it lacks by itself
-    cmd.args(QUIET_NET).args(&guard.config).args(args).env("LC_ALL", "C").env("GIT_NO_LAZY_FETCH", "1").stdout(Stdio::piped()).stderr(Stdio::piped());
-    for (k, v) in &guard.env {
-        cmd.env(k, v);
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("git: {}", e))?;
-    let read = |p: Option<Box<dyn std::io::Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(mut r) = p {
-                let _ = r.read_to_string(&mut s);
-            }
-            s
-        })
-    };
-    let out_t = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
-    let err_t = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if std::time::Instant::now() > deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("timed out".into());
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(e) => return Err(format!("git: {}", e)),
-        }
-    };
-    let out = out_t.join().unwrap_or_default();
-    let err = err_t.join().unwrap_or_default();
-    if status.success() {
-        Ok(out)
-    } else {
-        Err(if err.trim().is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err.trim().to_string() })
-    }
-}
-
-/// What git said when it could not reach or line up with the shared copy, in words.
-fn in_words(err: &str, host: &str) -> String {
-    let e = err.to_ascii_lowercase();
-    let has = |needles: &[&str]| needles.iter().any(|n| e.contains(n));
-    if e == "timed out" {
-        format!("git took longer than 90 seconds to reach {}, so it was stopped. Check the address and the network.", host)
-    } else if has(&["could not read username", "could not read password", "authentication failed", "permission denied (publickey", "terminal prompts disabled", "invalid username or password", "access denied", "permission to", "error: 403"]) {
-        format!("git could not sign in to {}. Push once from a terminal to set up access, or use an SSH address.", host)
-    } else if has(&["host key verification failed"]) {
-        format!("git does not know {} yet. Connect once from a terminal (for GitHub: ssh -T git@github.com) and accept its key, then try again.", host)
-    } else if has(&["could not resolve host", "name or service not known", "nodename nor servname", "connection timed out", "operation timed out", "connection refused", "network is unreachable"]) {
-        format!("could not reach {}. Check the address and the network.", host)
-    } else if has(&["does not appear to be a git repository", "repository not found", "not a git repository", "no such file or directory"]) {
-        "There is no repository at that address that git can reach. Create an empty repository there first, and check the address.".to_string()
-    } else if has(&["couldn't find remote ref", "could not find remote ref"]) {
-        "The shared copy is still empty: Push first.".to_string()
-    } else if has(&["non-fast-forward", "fetch first", "[rejected]"]) {
-        "The shared copy has changes this space does not have yet. Pull first, then push.".to_string()
-    } else if has(&["not possible to fast-forward", "diverging", "unrelated histories"]) {
-        "This space and the shared copy have both changed, so they cannot be lined up by themselves. Merge them in a terminal (git pull), then come back.".to_string()
-    } else if has(&["transport 'ext' not allowed"]) {
-        "This space's own git settings give an address that is a command (ext::), and Lorefile doesn't run a command a folder's settings name. Check the address under Share.".to_string()
-    } else if has(&["would be overwritten", "local changes"]) {
-        "Some files here have changes that are not in history yet; commit them first, then pull.".to_string()
-    } else {
-        format!("git: {}", err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or(err).trim())
-    }
+    let ask = history::CommitAsk { paths: std::slice::from_ref(&scope), author: None, committer: None, message: msg, skip_same: false };
+    history::current().commit(&repo, &ask)?.ok_or_else(|| "nothing to commit".to_string())
 }
 
 /// The ontology's own repository, or a sentence on why sharing is not done from here.
@@ -3760,11 +2847,7 @@ pub fn git_set_remote(root: &Path, spaces_root: &Path, url: &str) -> Result<Stri
     let repo = own_repo(root, spaces_root)?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if git(&repo, &["remote", "get-url", "origin"]).is_ok() {
-        git(&repo, &["remote", "set-url", "origin", url])?;
-    } else {
-        git(&repo, &["remote", "add", "origin", url])?;
-    }
+    history::current().set_remote(&repo, url)?;
     Ok(format!("Connected to {}. Push to send the history there.", remote_label(url).1))
 }
 
@@ -3779,7 +2862,7 @@ pub fn has_remote(root: &Path) -> bool {
     match git_root(root) {
         Ok(Some(repo)) => {
             let here = canon(root);
-            (repo == here || here.parent() == Some(repo.as_path())) && git(&repo, &["remote", "get-url", "origin"]).is_ok_and(|u| !u.trim().is_empty())
+            (repo == here || here.parent() == Some(repo.as_path())) && history::current().remote_url(&repo, How::Plain).is_ok_and(|u| !u.trim().is_empty())
         }
         _ => false,
     }
@@ -3804,10 +2887,7 @@ pub fn private_carried(root: &Path) -> Carried {
     if !root.join(crate::private::FOLDER.trim_end_matches('/')).is_dir() {
         return Carried::default();
     }
-    match ask_raw(root, &["ls-files", "--cached", "--others", "--exclude-standard", "-t", "-z", "--", "private"]) {
-        Ok(out) => parse_carried(&out),
-        Err(_) => Carried::default(),
-    }
+    history::current().carried(root)
 }
 
 /// `git ls-files -t -z`'s answer: records split at NUL, each `<tag> <path>`. Tag `?` is a file git
@@ -3839,20 +2919,10 @@ pub fn git_push(root: &Path) -> Result<String, String> {
     let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| "not inside a git repository".to_string())?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let url = git(&repo, &["remote", "get-url", "origin"]).map_err(|_| "nothing to push to yet: paste an address under Share first".to_string())?;
+    let h = history::current();
+    let url = h.remote_url(&repo, How::Plain).map_err(|_| "nothing to push to yet: paste an address under Share first".to_string())?;
     let (host, label) = remote_label(&url);
-    let guard = net_guard(&repo)?;
-    // submodules have configs of their own, which the guard doesn't read: Push leaves them alone
-    let mut args = vec!["push", "-q", "--no-recurse-submodules"];
-    let urls = git(&repo, &["remote", "get-url", "--push", "--all", "origin"]).unwrap_or_else(|_| url.clone());
-    for u in urls.lines() {
-        far_check(&repo, u.trim())?;
-    }
-    if urls.lines().any(|u| runs_here(u.trim())) {
-        args.push(FAR_RECEIVE_PACK);
-    }
-    args.extend(["-u", "origin", "HEAD"]);
-    git_net(&repo, &guard, &args).map_err(|e| left_out_words(in_words(&e, &host), &guard))?;
+    h.push(&repo, &url, &host)?;
     Ok(format!("Pushed to {}", label))
 }
 
@@ -3862,33 +2932,16 @@ pub fn git_pull(root: &Path, spaces_root: &Path) -> Result<String, String> {
     let repo = own_repo(root, spaces_root)?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let url = git(&repo, &["remote", "get-url", "origin"]).map_err(|_| "nothing to pull from yet: paste an address under Share first".to_string())?;
+    let h = history::current();
+    let url = h.remote_url(&repo, How::Plain).map_err(|_| "nothing to pull from yet: paste an address under Share first".to_string())?;
     let (host, label) = remote_label(&url);
-    let branch = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-    let was = git(&repo, &["rev-parse", "HEAD"]).unwrap_or_default();
-    // fetch, then a fast-forward merge that refuses to overwrite ignored files: `pull` has no
-    // --no-overwrite-ignore, and without it git replaces a person's own uncommitted rows in data/
-    // (ignored, so never committed and not recoverable) with a teammate's shared file of the same name
-    let guard = net_guard(&repo)?;
-    far_check(&repo, &url)?;
-    let mut fetch = vec!["fetch", "-q", "--no-recurse-submodules"];
-    if runs_here(&url) {
-        fetch.push(FAR_UPLOAD_PACK);
+    let branch = h.head_name(&repo, How::Plain)?;
+    let was = h.resolve(&repo, "HEAD", How::Plain).unwrap_or_default();
+    h.pull(&repo, &url, &host, &branch)?;
+    if h.verify(&repo, "@{u}", How::Plain) != Some(true) {
+        let _ = h.set_upstream(&repo, &branch);
     }
-    fetch.extend(["origin", branch.as_str()]);
-    git_net(&repo, &guard, &fetch).map_err(|e| left_out_words(in_words(&e, &host), &guard))?;
-    // the merge writes files and reaches nothing: `quiet_cmd` (`QUIET`'s fsmonitor, and no
-    // transport, so a folder that says it is a partial clone fetches nothing through its own
-    // programs), then the guard's filters and signature checker
-    let merged = quiet_cmd(&repo).args(&guard.config).args(["merge", "-q", "--ff-only", "--no-overwrite-ignore", "FETCH_HEAD"]).output().map_err(|e| format!("git: {}", e))?;
-    if !merged.status.success() {
-        let err = String::from_utf8_lossy(&merged.stderr).trim().to_string();
-        return Err(in_words(if err.is_empty() { "git merge failed" } else { &err }, &host));
-    }
-    if !git_ok(&repo, &["rev-parse", "--verify", "--quiet", "@{u}"]) {
-        let _ = git(&repo, &["branch", "-q", &format!("--set-upstream-to=origin/{}", branch)]);
-    }
-    let n: u64 = if was.is_empty() { 0 } else { git(&repo, &["rev-list", "--count", &format!("{}..HEAD", was)]).ok().and_then(|n| n.parse().ok()).unwrap_or(0) };
+    let n: u64 = if was.is_empty() { 0 } else { h.count(&repo, &format!("{}..HEAD", was), false, None, How::Plain).unwrap_or(0) };
     Ok(if n == 0 { format!("Already up to date with {}", label) } else { format!("Pulled {} change{} from {}", n, if n == 1 { "" } else { "s" }, label) })
 }
 

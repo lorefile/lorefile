@@ -9,21 +9,20 @@
 //! the way any change does: its files go through the save gate and are written, and the commit is a
 //! merge with the branch's tip as its second parent (`merge_into_head`).
 //!
-//! Every step runs with the time limit and back-off of `edit::plumb`. The ref is moved last, so a
+//! Every step goes through the history backend (`crate::history`): with the git program, the time
+//! limit and back-off of a plumbing step. The ref is moved last, so a
 //! branch git stopped answering about is made whole or not at all: what is left behind is objects
 //! nobody points at, which git tidies away by itself.
 //!
 //! Only a space whose history is its own repository gets branches (`Repo::of`); a space inside
 //! another project's repository is left alone, as its history is.
 
-use crate::edit::{self, plumb, plumb_bytes};
+use crate::edit;
+use crate::history::{self, How};
 use crate::loader::Overrides;
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-/// "No such ref yet" for `update-ref`'s old value.
-const ZERO: &str = "0000000000000000000000000000000000000000";
 
 /// What a branch holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,41 +96,6 @@ fn safe_id(id: &str) -> Result<String, String> {
     }
 }
 
-/// Removes a file when dropped: the temporary index, the temporary texts.
-struct Scratch(Vec<PathBuf>);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        for p in &self.0 {
-            let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
-            let _ = std::fs::remove_file(p.with_extension("lock"));
-        }
-    }
-}
-
-fn scratch_path(what: &str) -> PathBuf {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    std::env::temp_dir().join(format!("lorefile-{}-{}-{}", what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)))
-}
-
-/// Author (and committer) for `commit-tree`, as the commit paths in `edit` set them: whoever made
-/// the change is the author; the committer is `committer` when given, else the repository's own
-/// identity, else Lorefile's.
-fn identity_env(top: &Path, author: &str, committer: Option<&str>) -> Vec<(&'static str, String)> {
-    let (an, ae) = edit::identity(author);
-    let mut env = vec![("GIT_AUTHOR_NAME", an), ("GIT_AUTHOR_EMAIL", ae)];
-    let (cn, ce) = match committer {
-        Some(c) => edit::identity(c),
-        None => match plumb(top, &["config", "user.email"], None, &[]) {
-            Ok(e) if !e.trim().is_empty() => return env,
-            _ => (edit::LOREFILE_NAME.to_string(), edit::LOREFILE_EMAIL.to_string()),
-        },
-    };
-    env.push(("GIT_COMMITTER_NAME", cn));
-    env.push(("GIT_COMMITTER_EMAIL", ce));
-    env
-}
-
 /// Who made a branch, as History says it: "Vinay", "Claude Code", "an agent".
 fn who_words(author: &str) -> String {
     if author.to_ascii_lowercase().starts_with("agent") {
@@ -162,8 +126,8 @@ impl Repo {
             edit::Home::Unknown => return Err(edit::GIT_SILENT.into()),
             _ => return Ok(None),
         };
-        let head = match plumb(&top, &["symbolic-ref", "-q", "HEAD"], None, &[]) {
-            Ok(h) => h.trim().to_string(),
+        let head = match history::current().symbolic_head(&top) {
+            Ok(h) => h,
             Err(e) if edit::is_silent(&e) => return Err(e),
             Err(_) => return Ok(None),
         };
@@ -177,10 +141,6 @@ impl Repo {
             (format!("{}/", rel), format!("{}/", if name.is_empty() { "space".to_string() } else { name }))
         };
         Ok(Some(Repo { top, prefix, scope, main }))
-    }
-
-    fn git(&self, args: &[&str]) -> Result<String, String> {
-        plumb(&self.top, args, None, &[])
     }
 
     /// The full ref of a branch: `refs/heads/proposals/p-20261128-1`.
@@ -201,17 +161,12 @@ impl Repo {
 
     /// Where a branch points now; `Ok(None)` when there is no such branch.
     pub fn tip(&self, refname: &str) -> Result<Option<String>, String> {
-        match self.git(&["rev-parse", "-q", "--verify", &format!("{}^{{commit}}", refname)]) {
-            Ok(t) if !t.trim().is_empty() => Ok(Some(t.trim().to_string())),
-            Ok(_) => Ok(None),
-            Err(e) if edit::is_silent(&e) => Err(e),
-            Err(_) => Ok(None),
-        }
+        history::current().tip(&self.top, refname)
     }
 
     /// `main`'s tip: the commit the folder has checked out.
     pub fn head(&self) -> Result<String, String> {
-        self.git(&["rev-parse", "--verify", "HEAD^{commit}"]).map(|s| s.trim().to_string())
+        history::current().resolve(&self.top, "HEAD", How::Plumb)
     }
 
     fn pathspec(&self) -> String {
@@ -224,13 +179,11 @@ impl Repo {
 
     /// The space's files that differ between two commits, relative to the space; `true` when removed.
     pub fn changed(&self, from: &str, to: &str) -> Result<Vec<(String, bool)>, String> {
-        let raw = self.git(&["-c", "core.quotePath=false", "diff-tree", "-r", "--no-renames", "--name-status", "-z", from, to, "--", &self.pathspec()])?;
-        let parts: Vec<&str> = raw.split('\0').filter(|p| !p.is_empty()).collect();
+        let raw = history::current().changed(&self.top, from, to, &self.pathspec(), false, How::Plumb)?;
         let mut out = Vec::new();
-        for pair in parts.chunks(2) {
-            let [status, path] = pair else { continue };
+        for (status, path) in raw {
             if let Some(rel) = path.strip_prefix(self.prefix.as_str()) {
-                out.push((rel.to_string(), status.starts_with('D')));
+                out.push((rel.to_string(), status == 'D'));
             }
         }
         Ok(out)
@@ -243,22 +196,10 @@ impl Repo {
         if rels.is_empty() {
             return Ok(out);
         }
-        let input: String = rels.iter().map(|r| format!("{}:{}{}\n", rev, self.prefix, r)).collect();
-        let raw = plumb_bytes(&self.top, &["cat-file", "--batch"], Some(input.into_bytes()))?;
-        let mut at = 0usize;
-        for rel in rels {
-            let nl = raw[at..].iter().position(|b| *b == b'\n').map(|i| at + i).ok_or("git cat-file stopped early")?;
-            let head = String::from_utf8_lossy(&raw[at..nl]).to_string();
-            at = nl + 1;
-            let f: Vec<&str> = head.split_whitespace().collect();
-            if f.len() == 3 && f[1] == "blob" {
-                let n: usize = f[2].parse().map_err(|_| "git cat-file: a size that is not a number")?;
-                let end = (at + n).min(raw.len());
-                out.insert(rel.clone(), Some(String::from_utf8_lossy(&raw[at..end]).to_string()));
-                at = end + 1;
-            } else {
-                out.insert(rel.clone(), None);
-            }
+        let paths: Vec<String> = rels.iter().map(|r| format!("{}{}", self.prefix, r)).collect();
+        let texts = history::current().blobs(&self.top, rev, &paths)?;
+        for (rel, t) in rels.iter().zip(texts) {
+            out.insert(rel.clone(), t.map(|b| String::from_utf8_lossy(&b).to_string()));
         }
         Ok(out)
     }
@@ -267,78 +208,35 @@ impl Repo {
     /// with these parents, made in a temporary index: the folder, its index and every branch stay
     /// as they are. Returns the new commit's id; no ref points at it yet.
     pub fn commit(&self, base: &str, parents: &[&str], files: &[(String, Option<String>)], author: &str, committer: Option<&str>, message: &str) -> Result<String, String> {
-        let index = scratch_path("index");
-        let texts = scratch_path("texts");
-        let _clean = Scratch(vec![index.clone(), texts.clone()]);
-        let env = vec![("GIT_INDEX_FILE", index.to_string_lossy().to_string())];
-        plumb(&self.top, &["read-tree", base], None, &env)?;
-        let mut lines = String::new();
-        let written: Vec<&(String, Option<String>)> = files.iter().filter(|(_, t)| t.is_some()).collect();
-        if !written.is_empty() {
-            std::fs::create_dir_all(&texts).map_err(|e| format!("could not write a temporary file: {}", e))?;
-            let mut paths = String::new();
-            for (i, (_, t)) in written.iter().enumerate() {
-                let p = texts.join(i.to_string());
-                std::fs::write(&p, t.as_deref().unwrap_or("")).map_err(|e| format!("could not write a temporary file: {}", e))?;
-                paths.push_str(&p.to_string_lossy());
-                paths.push('\n');
-            }
-            let shas = plumb(&self.top, &["hash-object", "-w", "--no-filters", "--stdin-paths"], Some(paths.into_bytes()), &[])?;
-            let shas: Vec<&str> = shas.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-            if shas.len() != written.len() {
-                return Err("git hash-object gave fewer ids than files".into());
-            }
-            for ((rel, _), sha) in written.iter().zip(shas) {
-                lines.push_str(&format!("100644 {}\t{}{}\n", sha, self.prefix, rel));
-            }
-        }
-        for (rel, _) in files.iter().filter(|(_, t)| t.is_none()) {
-            lines.push_str(&format!("0 {}\t{}{}\n", ZERO, self.prefix, rel));
-        }
-        if !lines.is_empty() {
-            plumb(&self.top, &["update-index", "--index-info"], Some(lines.into_bytes()), &env)?;
-        }
-        let tree = plumb(&self.top, &["write-tree"], None, &env)?.trim().to_string();
-        let mut args: Vec<String> = vec!["commit-tree".into(), tree];
-        for p in parents {
-            args.extend(["-p".to_string(), p.to_string()]);
-        }
-        args.extend(["-m".to_string(), message.to_string()]);
-        let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        plumb(&self.top, &a, None, &identity_env(&self.top, author, committer)).map(|s| s.trim().to_string())
+        let files: Vec<(String, Option<String>)> = files.iter().map(|(rel, t)| (format!("{}{}", self.prefix, rel), t.clone())).collect();
+        history::current().commit_tree(&self.top, base, parents, &files, &edit::ident(author), committer.map(edit::ident).as_ref(), message)
     }
 
     /// Point a branch at `new`. `old` is where it must point now (`None`: it must not exist yet),
     /// so two saves at once never lose one.
     pub fn set(&self, refname: &str, new: &str, old: Option<&str>) -> Result<(), String> {
-        self.git(&["update-ref", "-m", "lorefile", refname, new, old.unwrap_or(ZERO)]).map(|_| ())
+        history::current().update_ref(&self.top, refname, new, old, "lorefile")
     }
 
     /// Remove a branch that still points at `old`.
     pub fn delete(&self, refname: &str, old: &str) -> Result<(), String> {
-        self.git(&["update-ref", "-d", refname, old]).map(|_| ())
+        history::current().delete_ref(&self.top, refname, old)
     }
 
     /// Every draft, proposal and import branch of this space: (short name, kind, id, tip, author, date, subject).
     pub fn list(&self) -> Result<Vec<Branch>, String> {
         let pats: Vec<String> = Kind::ALL.iter().map(|k| format!("refs/heads/{}/{}", k.folder(), self.scope.trim_end_matches('/'))).map(|p| p.trim_end_matches('/').to_string()).collect();
-        let mut args = vec!["for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(authorname)%1f%(authordate:iso-strict)%1f%(contents:subject)"];
-        args.extend(pats.iter().map(|p| p.as_str()));
-        let raw = self.git(&args)?;
+        let rows = history::current().refs(&self.top, &pats)?;
         let mut out = Vec::new();
-        for line in raw.lines() {
-            let f: Vec<&str> = line.split('\u{1f}').collect();
-            if f.len() < 5 {
-                continue;
-            }
-            let short = Repo::short(f[0]);
+        for r in rows {
+            let short = Repo::short(&r.name);
             let Some(kind) = Kind::of(&short) else { continue };
             let id = self.id_of(&short);
             // in a repository of its own, a name with a slash belongs to no space of ours
             if self.scope.is_empty() && id.contains('/') {
                 continue;
             }
-            out.push(Branch { name: short, kind, id, tip: f[1].to_string(), author: f[2].to_string(), at: f[3].to_string(), subject: f[4].to_string() });
+            out.push(Branch { name: short, kind, id, tip: r.id, author: r.author, at: r.at, subject: r.subject });
         }
         Ok(out)
     }
@@ -427,7 +325,7 @@ pub fn draft(repo: &Repo, id: &str) -> Result<Option<Draft>, String> {
     let refname = repo.refname(Kind::Draft, id)?;
     let Some(tip) = repo.tip(&refname)? else { return Ok(None) };
     let head = repo.head()?;
-    let base = repo.git(&["merge-base", &head, &tip])?.trim().to_string();
+    let base = history::current().merge_base(&repo.top, &head, &tip)?;
     let changed = repo.changed(&base, &tip)?;
     let written: Vec<String> = changed.iter().filter(|(_, gone)| !gone).map(|(f, _)| f.clone()).collect();
     let mut texts = repo.read(&tip, &written)?;
@@ -443,10 +341,10 @@ pub fn draft(repo: &Repo, id: &str) -> Result<Option<Draft>, String> {
             }
         }
     }
-    let log = repo.git(&["log", "--no-merges", "--format=%aI%x1f%an", &format!("{}..{}", base, tip)])?;
-    let rows: Vec<(&str, &str)> = log.lines().filter_map(|l| l.split_once('\u{1f}')).collect();
-    let (last, author) = rows.first().map(|(a, n)| (a.to_string(), n.to_string())).unwrap_or_default();
-    let since = rows.last().map(|(a, _)| a.to_string()).unwrap_or_default();
+    let range = format!("{}..{}", base, tip);
+    let rows = history::current().log(&repo.top, &history::LogAsk { rev: &range, no_merges: true, ..Default::default() }, How::Plumb)?;
+    let (last, author) = rows.first().map(|e| (e.at.clone(), e.author.clone())).unwrap_or_default();
+    let since = rows.last().map(|e| e.at.clone()).unwrap_or_default();
     Ok(Some(Draft { branch: Repo::short(&refname), refname, tip, base, head, files, changes: rows.len(), since, last, author }))
 }
 
@@ -588,17 +486,15 @@ pub fn merge_into_head(top: &Path, files: &[PathBuf], message: &str, note: &edit
         let head = repo.head()?;
         let set: Vec<(String, Option<String>)> = rels.iter().map(|r| (r.clone(), std::fs::read_to_string(top_c.join(r)).ok())).collect();
         let new = repo.commit(&head, &[&head, tip], &set, note.via, committer, &message)?;
-        let tree_of = |c: &str| plumb(&top_c, &["rev-parse", &format!("{}^{{tree}}", c)], None, &[]).map(|t| t.trim().to_string());
-        if tree_of(&new)? == tree_of(&head)? {
+        let h = history::current();
+        if h.tree_of(&top_c, &new)? == h.tree_of(&top_c, &head)? {
             return Ok(None);
         }
-        match plumb(&top_c, &["update-ref", "-m", "lorefile: merge", "HEAD", &new, &head], None, &[]) {
+        match h.update_ref(&top_c, "HEAD", &new, Some(&head), "lorefile: merge") {
             Ok(_) => {
                 // the folder's own index: these files are committed as they are now
-                let mut reset: Vec<&str> = vec!["reset", "-q", "--"];
-                reset.extend(rels.iter().map(|r| r.as_str()));
-                let _ = edit::git(&top_c, &reset);
-                return plumb(&top_c, &["rev-parse", "--short", &new], None, &[]).map(|s| Some(s.trim().to_string()));
+                h.reset_paths(&top_c, &rels);
+                return h.short(&top_c, &new, How::Plumb).map(Some);
             }
             // main moved under us (another process committed): build it again on the new tip
             Err(e) if edit::is_silent(&e) => return Err(e),
@@ -618,9 +514,9 @@ impl Repo {
 /// proposal or import branch (by whom, what, open or set aside), each with what opens it.
 pub fn listing(repo: &Repo, proposals: &[crate::proposals::Proposal], me: Option<&str>) -> Result<Json, String> {
     let head = repo.head()?;
-    let main_line = repo.git(&["log", "-1", "--format=%h%x1f%s%x1f%an%x1f%aI", &head])?;
-    let m: Vec<&str> = main_line.trim().split('\u{1f}').collect();
-    let at = |i: usize| m.get(i).copied().unwrap_or("").to_string();
+    let main_line = history::current().log(&repo.top, &history::LogAsk { rev: &head, limit: Some(1), ..Default::default() }, How::Plumb)?.into_iter().next().unwrap_or_default();
+    let m = [main_line.short, main_line.subject, main_line.author, main_line.at];
+    let at = |i: usize| m[i].clone();
     let mine = me.map(draft_id);
     let mut rows = Vec::new();
     for b in repo.list()? {
@@ -655,10 +551,11 @@ pub fn listing(repo: &Repo, proposals: &[crate::proposals::Proposal], me: Option
                         j["headline"] = json!(if p.summary.trim().is_empty() { format!("{} files", p.parts().len()) } else { p.summary.clone() });
                     }
                 }
-                let base = repo.git(&["merge-base", &head, &b.tip])?.trim().to_string();
+                let base = history::current().merge_base(&repo.top, &head, &b.tip)?;
                 let files = repo.changed(&base, &b.tip)?.len();
-                let log = repo.git(&["log", "--no-merges", "--format=%aI", &format!("{}..{}", base, b.tip)])?;
-                let dates: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
+                let range = format!("{}..{}", base, b.tip);
+                let log = history::current().log(&repo.top, &history::LogAsk { rev: &range, no_merges: true, ..Default::default() }, How::Plumb)?;
+                let dates: Vec<&str> = log.iter().map(|e| e.at.as_str()).collect();
                 j["files"] = json!(files);
                 j["changes"] = json!(dates.len());
                 j["since"] = json!(dates.last().copied().unwrap_or(""));
@@ -692,15 +589,11 @@ pub fn diff(repo: &Repo, short: &str) -> Result<Json, String> {
     let refname = repo.refname(kind, &id)?;
     let Some(tip) = repo.tip(&refname)? else { return Err(format!("there is no branch {}", short)) };
     let head = repo.head()?;
-    let base = repo.git(&["merge-base", &head, &tip])?.trim().to_string();
-    // PLAIN_DIFF: the folder's settings start no program while a person reads the branch
-    let mut args: Vec<String> = ["-c", "core.quotePath=false", "diff"].into_iter().chain(edit::PLAIN_DIFF).map(String::from).collect();
-    if !repo.prefix.is_empty() {
-        args.push(format!("--relative={}", repo.prefix.trim_end_matches('/')));
-    }
-    args.extend([base, tip.clone(), "--".into(), repo.pathspec()]);
-    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let mut text = repo.git(&a)?;
+    let base = history::current().merge_base(&repo.top, &head, &tip)?;
+    // no program the folder's settings name runs while a person reads the branch
+    let rel = repo.prefix.trim_end_matches('/');
+    let ask = history::DiffAsk { from: Some(&base), to: &tip, relative: (!rel.is_empty()).then_some(rel), spec: &[repo.pathspec()] };
+    let mut text = history::current().diff(&repo.top, &ask, How::Plumb)?;
     const MAX: usize = 400 * 1024;
     if text.len() > MAX {
         let mut cut = MAX;

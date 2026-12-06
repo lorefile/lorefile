@@ -132,6 +132,7 @@ mod edit;
 #[cfg(feature = "cli")]
 mod examples;
 mod format4;
+mod history;
 mod iri;
 mod learn;
 mod review;

@@ -1090,17 +1090,16 @@ pub fn version(dir: &std::path::Path, fp: &impl std::fmt::Debug, connections: &[
 /// answer: the plane then says what changed from what Lorefile keeps itself, as with history off.
 pub fn git_changed(dir: &std::path::Path) -> Option<HashMap<String, String>> {
     let mut out = HashMap::new();
-    let text = match crate::edit::ask_raw(dir, &["log", "--since=7.days", "--name-only", "--format=%ct", "--relative"]) {
+    let ask = crate::history::LogAsk { since_days: Some(7), names: true, relative: true, ..Default::default() };
+    let entries = match crate::history::current().log(dir, &ask, crate::history::How::Asked) {
         Ok(t) => t,
         Err(e) if crate::edit::is_silent(&e) => return None,
         Err(_) => return Some(out),
     };
-    let mut day = String::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if let Ok(ts) = line.parse::<i64>() {
-            day = chrono::DateTime::from_timestamp(ts, 0).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
-        } else if !out.contains_key(line) {
-            out.insert(line.to_string(), day.clone());
+    for e in entries {
+        let day = chrono::DateTime::from_timestamp(e.time, 0).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
+        for f in e.files {
+            out.entry(f).or_insert_with(|| day.clone());
         }
     }
     Some(out)
