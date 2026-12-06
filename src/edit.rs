@@ -3376,6 +3376,9 @@ fn parse_scoped(out: &[u8]) -> Result<Vec<Scoped>, String> {
 struct NetGuard {
     config: Vec<String>,
     env: Vec<(&'static str, String)>,
+    /// The program settings the space's own config sets that Push and Pull leave out, as git names
+    /// them: a failure says so (`left_out_words`), since one may be the person's own on purpose.
+    left_out: Vec<String>,
 }
 
 /// What the person's environment already says, which wins over any config.
@@ -3513,7 +3516,27 @@ fn guard_from(found: &[Scoped], env: &NetEnv) -> Result<NetGuard, String> {
     if !env.proxy_command && found.iter().any(|s| !s.own && s.key == "core.gitproxy") {
         vars.push(("GIT_PROXY_COMMAND", String::new()));
     }
-    Ok(NetGuard { config, env: vars })
+    // what names a program: not a partial clone's keys (refused above), `push.gpgSign` or a
+    // filter's `required`
+    let mut left_out: Vec<String> = Vec::new();
+    for s in found.iter().filter(|s| !s.own && !partial_key(&s.key) && s.key != "push.gpgsign" && !s.key.ends_with(".required")) {
+        if !left_out.contains(&s.key) {
+            left_out.push(s.key.clone());
+        }
+    }
+    Ok(NetGuard { config, env: vars, left_out })
+}
+
+/// A failed Push or Pull's words, with one more sentence when the space's own config set a program
+/// setting they left out (the 0.4.3 review, eng S2): a person's own second SSH key, set in the
+/// space's `.git/config`, is the likely reason, and the page says nothing else that points there.
+fn left_out_words(words: String, guard: &NetGuard) -> String {
+    let names: Vec<String> = guard.left_out.iter().map(|k| format!("`{}`", k)).collect();
+    match names.len() {
+        0 => words,
+        1 => format!("{} This space's own git settings name {}, which Push and Pull don't use: if it is yours, put it in your global git config (see Share).", words, names[0]),
+        _ => format!("{} This space's own git settings name {} and {}, which Push and Pull don't use: if they are yours, put them in your global git config (see Share).", words, names[..names.len() - 1].join(", "), names[names.len() - 1]),
+    }
 }
 
 /// The guard for `repo` now: git lists each setting `NET_KEYS` names with where it comes from.
@@ -3829,7 +3852,7 @@ pub fn git_push(root: &Path) -> Result<String, String> {
         args.push(FAR_RECEIVE_PACK);
     }
     args.extend(["-u", "origin", "HEAD"]);
-    git_net(&repo, &guard, &args).map_err(|e| in_words(&e, &host))?;
+    git_net(&repo, &guard, &args).map_err(|e| left_out_words(in_words(&e, &host), &guard))?;
     Ok(format!("Pushed to {}", label))
 }
 
@@ -3853,7 +3876,7 @@ pub fn git_pull(root: &Path, spaces_root: &Path) -> Result<String, String> {
         fetch.push(FAR_UPLOAD_PACK);
     }
     fetch.extend(["origin", branch.as_str()]);
-    git_net(&repo, &guard, &fetch).map_err(|e| in_words(&e, &host))?;
+    git_net(&repo, &guard, &fetch).map_err(|e| left_out_words(in_words(&e, &host), &guard))?;
     // the merge writes files and reaches nothing: `quiet_cmd` (`QUIET`'s fsmonitor, and no
     // transport, so a folder that says it is a partial clone fetches nothing through its own
     // programs), then the guard's filters and signature checker
@@ -5363,6 +5386,12 @@ mod tests {
             ]
         );
         assert_eq!(g.env, [("GIT_SSH_COMMAND", "ssh -i ~/.ssh/work".to_string()), ("GIT_PROXY_COMMAND", String::new())]);
+        // what a failure names as left out: each program setting the space sets, once
+        assert_eq!(
+            g.left_out,
+            ["credential.https://example.com.helper", "core.sshcommand", "gpg.openpgp.program", "gpg.program", "filter.lfs.process", "filter.Lore.smudge", "core.askpass", "core.alternaterefscommand", "gpg.x509.program", "gpg.ssh.program", "gpg.ssh.defaultkeycommand", "core.gitproxy"]
+        );
+        assert!(guard_from(&own, &env).unwrap().left_out.is_empty(), "the person's own settings are never left out");
         // what the environment sets wins anyway: GIT_SSH_COMMAND and GIT_PROXY_COMMAND stay, and
         // with no core.askPass of the person's own, git asks SSH_ASKPASS as it would
         let env = NetEnv { ssh_command: true, proxy_command: true, ssh_askpass: Some("/usr/bin/ksshaskpass".into()) };
@@ -5769,6 +5798,32 @@ mod tests {
             }
             assert_eq!(ran(&net.mark), "", "Push or Pull reached a far repository that says it is a partial clone");
         }
+    }
+
+    /// A person may keep their own ssh program or password helper in the space's `.git/config` (a
+    /// second SSH key, a helper set without `--global`), which Push and Pull no longer use. When one
+    /// then fails, it says which of the space's settings it left out and where to put them (the
+    /// 0.4.3 review, eng S2); a failure with nothing left out says only what failed.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_push_or_pull_names_the_settings_it_left_out() {
+        if !git_available() {
+            return;
+        }
+        let net = Net::new("net-left-out");
+        net.local("remote.origin.url", "ssh://git@127.0.0.1:1/space.git");
+        for e in [git_pull(&net.dir, &net.dir).unwrap_err(), git_push(&net.dir).unwrap_err()] {
+            assert!(!e.contains("This space's own git settings name"), "{}", e);
+        }
+        net.local("core.sshCommand", &net.prog);
+        for e in [git_pull(&net.dir, &net.dir).unwrap_err(), git_push(&net.dir).unwrap_err()] {
+            assert!(e.ends_with("This space's own git settings name `core.sshcommand`, which Push and Pull don't use: if it is yours, put it in your global git config (see Share)."), "{}", e);
+        }
+        net.local("credential.helper", &net.prog);
+        for e in [git_pull(&net.dir, &net.dir).unwrap_err(), git_push(&net.dir).unwrap_err()] {
+            assert!(e.contains("name `core.sshcommand` and `credential.helper`, which Push and Pull don't use: if they are yours, put them in your global git config"), "{}", e);
+        }
+        assert_eq!(ran(&net.mark), "", "Push or Pull ran the space's own program");
     }
 
     /// For an address that is a folder, git runs `git-upload-pack` (Pull) and `git-receive-pack`
