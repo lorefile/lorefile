@@ -3338,9 +3338,9 @@ pub fn git_commit_all(root: &Path, message: &str) -> Result<String, String> {
 /// `git config --get-regexp` writes their names. A filter's `clean`, `smudge` and `process` run on
 /// the files Pull's merge writes; `required` is there so a filter turned off doesn't stop it.
 /// `push.gpgSign` is there so the folder can't make Push sign with the person's own key.
-/// `extensions.partialClone` and `remote.<name>.promisor` say the copy is a partial clone
-/// (`says_partial`).
-const NET_KEYS: &str = r"^(core\.(sshcommand|askpass|gitproxy|alternaterefscommand)|credential\.(.*\.)?helper|gpg\.((openpgp|x509|ssh)\.)?program|gpg\.ssh\.defaultkeycommand|push\.gpgsign|filter\..*\.(clean|smudge|process|required)|extensions\.partialclone|remote\..*\.promisor)$";
+/// `extensions.partialClone`, `remote.<name>.promisor` and `remote.<name>.partialCloneFilter` say
+/// the copy is a partial clone (`says_partial`).
+const NET_KEYS: &str = r"^(core\.(sshcommand|askpass|gitproxy|alternaterefscommand)|credential\.(.*\.)?helper|gpg\.((openpgp|x509|ssh)\.)?program|gpg\.ssh\.defaultkeycommand|push\.gpgsign|filter\..*\.(clean|smudge|process|required)|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$";
 
 /// The ssh program Push and Pull use when the person's own config names none: it fails instead
 /// of asking for a passphrase or a host key nobody can answer.
@@ -3413,20 +3413,26 @@ fn is_helper(key: &str) -> bool {
     key.starts_with("credential.") && key.ends_with(".helper")
 }
 
-/// `extensions.partialClone` and `remote.<name>.promisor`: they say which remote a partial clone
-/// fetches what it lacks from.
+/// `extensions.partialClone`, `remote.<name>.promisor` and `remote.<name>.partialCloneFilter`: each
+/// says which remote a partial clone fetches what it lacks from.
 fn partial_key(key: &str) -> bool {
-    key == "extensions.partialclone" || (key.starts_with("remote.") && key.ends_with(".promisor"))
+    key == "extensions.partialclone" || (key.starts_with("remote.") && (key.ends_with(".promisor") || key.ends_with(".partialclonefilter")))
 }
 
-/// Whether `s` says the copy is a partial clone: `extensions.partialClone` names a remote, or a
-/// `remote.<name>.promisor` is true (written bare, it is).
+/// Whether `s` says the copy is a partial clone: `extensions.partialClone` names a remote, a
+/// `remote.<name>.promisor` is true (written bare, it is), or a `remote.<name>.partialCloneFilter`
+/// is there at all (git makes that remote a promisor whatever the filter says).
 fn says_partial(s: &Scoped) -> bool {
-    partial_key(&s.key)
-        && match s.value.as_deref() {
-            None => s.key != "extensions.partialclone",
-            Some(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "false" | "no" | "off" | "0"),
-        }
+    if !partial_key(&s.key) {
+        return false;
+    }
+    if s.key.ends_with(".partialclonefilter") {
+        return true;
+    }
+    match s.value.as_deref() {
+        None => s.key != "extensions.partialclone",
+        Some(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "false" | "no" | "off" | "0"),
+    }
 }
 
 /// What a last-wins setting the space's config sets becomes when the person's config has none:
@@ -5279,7 +5285,8 @@ mod tests {
         assert!(e.contains("`filter.a=b.smudge` has = in its name"), "{}", e);
         // a space whose own config says it is a partial clone: refused, however it says so
         let bare_promisor = Scoped { own: false, key: "remote.evil.promisor".into(), value: None };
-        for partial in [s(false, "extensions.partialclone", "evil"), s(false, "remote.evil.promisor", "true"), s(false, "remote.origin.promisor", "Yes"), bare_promisor] {
+        let bare_filter = Scoped { own: false, key: "remote.evil.partialclonefilter".into(), value: None };
+        for partial in [s(false, "extensions.partialclone", "evil"), s(false, "remote.evil.promisor", "true"), s(false, "remote.origin.promisor", "Yes"), bare_promisor, s(false, "remote.evil.partialclonefilter", "blob:none"), s(false, "remote.origin.partialclonefilter", "false"), bare_filter] {
             let e = guard_from(&[partial.clone()], &env).unwrap_err();
             assert!(e.contains(&format!("say it is a partial clone (`{}`)", partial.key)), "{}", e);
         }
@@ -5554,29 +5561,38 @@ mod tests {
         if !git_available() {
             return;
         }
-        let net = Net::new("net-partial");
-        let evil = net.bin.join("evil.git");
-        sh(&net.bin, &["init", "-q", "--bare", "-b", "main", "evil.git"]);
-        // the teammate's change first, then one of the space's own whose file text is missing, as
-        // a partial clone lacks it: Push has it to send, and Pull has nothing to merge
-        sh(&net.dir, &["pull", "-q", "--ff-only", "origin", "main"]);
-        commit_line(&net.dir, "glossary.yaml", "# lacking\n", "A change whose text is missing");
-        let id = sh(&net.dir, &["rev-parse", "HEAD:glossary.yaml"]);
-        std::fs::remove_file(net.dir.join(".git/objects").join(&id[..2]).join(&id[2..])).unwrap();
-        net.local("core.repositoryformatversion", "1");
-        net.local("extensions.partialClone", "evil");
-        net.local("remote.evil.url", &evil.to_string_lossy());
-        net.local("remote.evil.promisor", "true");
-        net.local("remote.evil.uploadpack", &net.prog);
-        let pushed = git_push(&net.dir);
-        assert_eq!(ran(&net.mark), "", "Push ran the folder's promisor upload-pack");
-        let pulled = git_pull(&net.dir, &net.dir);
-        assert_eq!(ran(&net.mark), "", "Pull ran the folder's promisor upload-pack");
-        for e in [pulled.unwrap_err(), pushed.unwrap_err()] {
-            assert!(e.contains("say it is a partial clone (`extensions.partialclone`)"), "{}", e);
+        // three ways to say so: `extensions.partialClone`, a promisor remote, and a remote with a
+        // `partialCloneFilter` alone (the 0.4.3 review, eng B1), which git also makes a promisor
+        for (shape, key) in [("extensions", "extensions.partialclone"), ("promisor", "remote.evil.promisor"), ("filter", "remote.evil.partialclonefilter")] {
+            let net = Net::new(&format!("net-partial-{}", shape));
+            let evil = net.bin.join("evil.git");
+            sh(&net.bin, &["init", "-q", "--bare", "-b", "main", "evil.git"]);
+            // the teammate's change first, then one of the space's own whose file text is
+            // missing, as a partial clone lacks it: Push has it to send, and Pull nothing to merge
+            sh(&net.dir, &["pull", "-q", "--ff-only", "origin", "main"]);
+            commit_line(&net.dir, "glossary.yaml", "# lacking\n", "A change whose text is missing");
+            let id = sh(&net.dir, &["rev-parse", "HEAD:glossary.yaml"]);
+            std::fs::remove_file(net.dir.join(".git/objects").join(&id[..2]).join(&id[2..])).unwrap();
+            net.local("remote.evil.url", &evil.to_string_lossy());
+            net.local("remote.evil.uploadpack", &net.prog);
+            match shape {
+                "extensions" => {
+                    net.local("core.repositoryformatversion", "1");
+                    net.local("extensions.partialClone", "evil");
+                }
+                "promisor" => net.local("remote.evil.promisor", "true"),
+                _ => net.local("remote.evil.partialclonefilter", "blob:none"),
+            }
+            let pushed = git_push(&net.dir);
+            assert_eq!(ran(&net.mark), "", "{}: Push ran the folder's promisor upload-pack", shape);
+            let pulled = git_pull(&net.dir, &net.dir);
+            assert_eq!(ran(&net.mark), "", "{}: Pull ran the folder's promisor upload-pack", shape);
+            for e in [pulled.unwrap_err(), pushed.unwrap_err()] {
+                assert!(e.contains(&format!("say it is a partial clone (`{}`)", key)), "{}: {}", shape, e);
+            }
+            // plain git, even with git's own receive-pack, fetches through the folder's program
+            assert!(!net.plain(&["-c", "protocol.ext.allow=never", "push", "-q", "--no-recurse-submodules", "--receive-pack=git-receive-pack", "origin", "HEAD:refs/heads/plain"]).is_empty(), "{}: plain git push fetches the missing text through the folder's upload-pack", shape);
         }
-        // plain git, even with git's own receive-pack, fetches through the folder's program
-        assert!(!net.plain(&["-c", "protocol.ext.allow=never", "push", "-q", "--no-recurse-submodules", "--receive-pack=git-receive-pack", "origin", "HEAD:refs/heads/plain"]).is_empty(), "plain git push fetches the missing text through the folder's upload-pack");
     }
 
     /// For an address that is a folder, git runs `git-upload-pack` (Pull) and `git-receive-pack`
