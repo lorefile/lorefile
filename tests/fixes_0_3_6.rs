@@ -540,9 +540,16 @@ fn s8_a_left_out_claim_never_reaches_mains_history_and_the_decision_names_who_ac
     // the decision names the person who accepted it; who the run was for stays the agent's word
     assert!(draft.contains("by: Priya"), "{}", draft);
     assert!(!draft.contains("by: Sam"), "{}", draft);
-    // re-check R2: `at` is the day of Accept; the run's own day is in the statement
-    assert!(!draft.contains("at: 2026-12-01") && !draft.contains("at: '2026-12-01'"), "{}", draft);
-    assert!(draft.contains("The run was on 2026-12-01."), "{}", draft);
+    // #67 (was re-check R2): `at` is the run's day, the day it was decided; the Accept day is
+    // `extra.accepted_on`; the statement is the claim's words, with nothing appended
+    let v: serde_yaml::Value = serde_yaml::from_str(&draft).unwrap();
+    let decided = &v["decided"][0];
+    assert_eq!(decided["by"].as_str(), Some("Priya"), "{}", draft);
+    assert_eq!(serde_yaml::to_string(&decided["at"]).unwrap().trim().trim_matches('\''), "2026-12-01", "{}", draft);
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    assert_eq!(serde_yaml::to_string(&decided["extra"]["accepted_on"]).unwrap().trim().trim_matches('\''), today, "{}", draft);
+    assert_eq!(decided["extra"]["reported_by"].as_str(), Some("agent"), "{}", draft);
+    assert!(!draft.contains("The run was on") && !draft.contains("said yes in the chat"), "{}", draft);
     // re-check R1: main's history has the person's own Accept, as any accepted proposal
     let last = git(&["log", "-1", "--format=%an|%s", "main"]);
     assert!(last.starts_with("Priya") && last.contains("|Accept: "), "{}", last);
@@ -859,7 +866,8 @@ fn polish_5_a_decisions_day_and_its_grades_day_are_both_the_utc_day() {
     let (status, r) = accept(7702, json!({ "id": id, "by": "Priya", "seen": seen }));
     assert_eq!(status, 200, "{}", r);
     let rules: String = fs::read_dir(d.join("constraints")).unwrap().flatten().map(|e| fs::read_to_string(e.path()).unwrap()).collect();
-    assert!(rules.contains("at: 2026-12-02") || rules.contains("at: '2026-12-02'"), "the decision's day: {}", rules);
+    // #67: the Accept day is `extra.accepted_on` (`at` stays the run's day), still the UTC day
+    assert!(rules.contains("accepted_on: 2026-12-02") || rules.contains("accepted_on: '2026-12-02'"), "the decision's Accept day: {}", rules);
     assert!(!rules.contains("2026-12-03"), "the server's local day: {}", rules);
     let trust = fs::read_to_string(d.join("trust.yaml")).unwrap();
     assert!(trust.contains("2026-12-02") && !trust.contains("2026-12-03"), "trust.yaml's day: {}", trust);

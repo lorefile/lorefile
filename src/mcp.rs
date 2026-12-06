@@ -956,6 +956,13 @@ impl<'a> Server<'a> {
         if let Err(e) = crate::bundle::check_size(&files) {
             return Self::text(e, true);
         }
+        // what only Lorefile writes on a decision, or only a person (#67, #76): refused by name
+        for (path, content) in &files {
+            let was = crate::edit::safe_rel_path(path).ok().and_then(|rel| std::fs::read_to_string(ont.root.join(rel)).ok()).unwrap_or_default();
+            if let Some(why) = crate::decisions::agent_file_problem(&was, content) {
+                return Self::text(format!("{}: {} (nothing was queued)", path, why), true);
+            }
+        }
         let before = validate::validate(ont);
         let branch = self.history_root.is_some() && self.edit.policy != edit::CommitPolicy::Never;
         let spaces_root = self.history_root.clone().unwrap_or_else(|| ont.root.clone());
@@ -2159,6 +2166,7 @@ impl<'a> Server<'a> {
                 let mut reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
                 // decisions are kept through every rewrite: what the new text left out is put back
                 let old = crate::edit::safe_rel_path(&file).ok().and_then(|rel| std::fs::read_to_string(ont.root.join(rel)).ok());
+                let was = old.clone().unwrap_or_default();
                 let content = match old.map(|o| crate::decisions::keep(&o, &content, &file)) {
                     Some((kept, n)) if n > 0 => {
                         reason = format!("{} (Lorefile kept {} decision list{} the new text left out)", reason.trim(), n, if n == 1 { "" } else { "s" });
@@ -2166,6 +2174,10 @@ impl<'a> Server<'a> {
                     }
                     _ => content,
                 };
+                // what only Lorefile writes on a decision, or only a person (#67, #76): refused by name
+                if let Some(why) = crate::decisions::agent_file_problem(&was, &content) {
+                    return Self::text(format!("{} (nothing was written)", why), true);
+                }
                 let before = validate::validate(ont);
                 let (mut out, mut queued) = Self::propose(ont, self.edit, &before, &file, &content, &reason, &self.via, None, "", None);
                 self.branch_for(queued.as_mut());
@@ -2180,6 +2192,14 @@ impl<'a> Server<'a> {
             "propose_patch" if Self::arg_str(args, &["op"]).as_deref() == Some("record_check") => Self::record_check(ont, args, &self.via),
             "propose_patch" => {
                 let reason = Self::arg_str(args, &["reason"]).unwrap_or_default();
+                // what only Lorefile writes on a decision, or only a person (#67, #76): refused by name
+                let asked: Vec<Json> = match args.get("ops").and_then(|o| o.as_array()) {
+                    Some(o) => o.clone(),
+                    None => vec![args.clone()],
+                };
+                if let Some(why) = crate::decisions::agent_problem(&asked) {
+                    return Self::text(self.refusal(&why), true);
+                }
                 // what only a person may change (an approver, a website's address, account, pages or notes)
                 // waits for a person on every route: `propose` holds it by what the files change (0.3.6 review, M2)
                 let edit = self.edit;

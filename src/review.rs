@@ -1202,20 +1202,21 @@ pub fn replay(ont: &Ontology, r: &Replay) -> Result<patch::BatchPlan, String> {
 }
 
 /// An op whose `decided` (one decision or a list) names `by`, the person who accepts a run's claim,
-/// on `at`, the day they accept it. The run's day goes into the statement when it isn't there and
-/// fits (a statement is one line of at most 280 characters).
-fn by_person(op: &Json, by: &str, at: &str, run_day: &str) -> Json {
+/// with `extra.accepted_on` the day they accept it (#67). `at` stays the day it was decided (the
+/// run's day) and the statement stays the claim's words: nothing is appended to it.
+fn by_person(op: &Json, by: &str, accepted_on: &str) -> Json {
     let mut op = op.clone();
     let sign = |d: &mut serde_json::Map<String, Json>| {
         d.insert("by".into(), json!(by));
-        d.insert("at".into(), json!(at));
-        let said = d.get("statement").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        if !run_day.trim().is_empty() && !said.contains(run_day.trim()) {
-            let with = format!("{} The run was on {}.", said, run_day.trim());
-            if crate::decisions::statement_ok(&with).is_ok() {
-                d.insert("statement".into(), json!(with.trim()));
+        // the Accept day first, then the facts the run gave (`confirmed_in`, `reported_by`)
+        let mut extra = serde_json::Map::new();
+        extra.insert("accepted_on".into(), json!(accepted_on));
+        if let Some(Json::Object(was)) = d.remove("extra") {
+            for (k, v) in was {
+                extra.entry(k).or_insert(v);
             }
         }
+        d.insert("extra".into(), Json::Object(extra));
     };
     match op.get_mut("decided") {
         Some(Json::Object(d)) => sign(d),
@@ -1307,12 +1308,12 @@ pub fn kept_files(ont: &Ontology, p: &Proposal, left_out: &[usize], accepted_by:
     if kept.is_empty() {
         return Err(if left_out.is_empty() { all_known_words(run) } else { "What is kept is already in the space (another run's Accept put it there), so nothing would be saved: keep another claim, or set the proposal aside".into() });
     }
-    // the decision names the person who accepts it; what the agent reported stays in its statement
-    // (0.3.6 review, S5): the run was for someone, by the agent's word, and a person here decided
-    // `at` is the day of Accept, the day the person decided, as the UTC day every date Lorefile writes
-    // itself is (polish after the 0.3.6 re-check); the run's own day stays in the statement (re-check, R2)
+    // the decision names the person who accepts it (0.3.6 review, S5), and `extra.accepted_on` the day
+    // they did, as the UTC day every date Lorefile writes itself is (polish after the 0.3.6 re-check).
+    // `at` stays the run's day, the day it was decided, as the schema says (#67); the statement stays
+    // the claim's words, with who reported it and where it was confirmed beside it in `extra:`
     let today = crate::trust::today();
-    let signed = |op: &Json| -> Json { accepted_by.map(|by| by_person(op, by, &today, &run.at)).unwrap_or_else(|| op.clone()) };
+    let signed = |op: &Json| -> Json { accepted_by.map(|by| by_person(op, by, &today)).unwrap_or_else(|| op.clone()) };
     let ops: Vec<Json> = kept.iter().map(|c| signed(&c.op)).collect();
     match patch::plan_many(ont, &ops) {
         Ok(plan) => {

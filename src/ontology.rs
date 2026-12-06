@@ -2237,6 +2237,8 @@ impl Ontology {
     pub fn describe(&self, name: &str) -> Option<Json> {
         let mut j = self.describe_as_written(name)?;
         self.with_extra(&mut j);
+        // each decision's facts in words: who reported it, where it was confirmed, when accepted (#67)
+        crate::decisions::with_words(&mut j);
         self.retired_first(name, &mut j);
         Some(j)
     }

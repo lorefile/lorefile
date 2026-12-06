@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+The file format is still 5.
+
+### Upgrading from 0.4.3
+
+- **Accept no longer moves a run's decision's `at` or adds sentences to its statement** (#67). A claim saved with `learn_run` keeps the run's day as `at` (the day it was decided, as the schema always said) and its own words as `statement`. Who reported it, where the person said yes and the day of Accept are in the decision's `extra:` (`reported_by`, `confirmed_in`, `accepted_on`). A script that read the Accept day from `at`, or "said yes in the chat" or "The run was on" from a statement, reads `extra.accepted_on`, `extra.confirmed_in` and `at` now. Decisions already written keep their statements as written.
+
+### Changed
+
+- **A decision's words as written; who confirmed it, where and the run's day in their own keys** (#67). `learn_run` writes the claim's statement word for word (or the default "An agent saw this at step 14 of its run …, for Sam.", now with nothing appended) and puts `extra: { confirmed_in: chat | none, reported_by: agent }` beside it; Accept sets `by` to the person who accepted and adds `extra.accepted_on`, and leaves `at` and `statement` alone. A decision a person writes through the page's edit route gets `reported_by: person` and `confirmed_in: page`. The three names are Lorefile's: an agent's `set_extra` on a decision with one of them, a `decided` that carries one, and a `propose_change` or `propose_bundle` that adds one are refused by name. They live under `extra:` (rule 5), so no check reads them and the format stays 5. W155 says nothing of them.
+
+### Sentences agents read that changed
+
+- `list(kind="decision")`: a decision with those facts says them inside its parenthesis: `- decided · metric revenue · Sam, 2026-12-06 (run Invoice run, 2026-12-06#4 · reported by an agent · confirmed in the chat · accepted 2026-12-07): Invoices for Acme go out on the 1st.`
+- `describe`: each such decision gains `words`: "Reported by an agent · confirmed in the chat · run 6 Dec. Accepted by Sam, 7 Dec."
+- A run's statement no longer ends "Sam said yes in the chat, the agent says." or "The run was on 2026-12-06.", and a claim's own statement is no longer refused as too long because those sentences would not fit.
+
 ## 0.4.3 (2026-12-06)
 
 Push and Pull on the Share card no longer start a program that a space's own git settings name: a folder someone sent you carries its own `.git/config`, which could name an ssh program, a password helper, an askpass, a proxy, a signature checker, a filter, an fsmonitor, an alternate-refs command or the pack programs for an address that is a folder, and 0.4.2 ran it when you pressed Push or Pull (#52). Without `--include-private`, an export (`--ossie`, `--rdf`, `--markdown`, and the page's Export) and the CLI's reads now write a private name that a shown description mentions as `(private)`, as MCP and the library already did (#51). The file format is still 5.

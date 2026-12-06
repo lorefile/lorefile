@@ -2449,6 +2449,11 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
     let mut body: Json = if has_body { serde_json::from_str(&body_text).unwrap_or(json!({})) } else { json!({}) };
     let content_type = header_value(&req, "Content-Type").map(|c| c.to_ascii_lowercase()).unwrap_or_default();
     let json_body = content_type.contains("application/json");
+    // a decision a person writes through the page's edit route says so (#67): reported by a person,
+    // confirmed on the page, unless they wrote those facts themselves
+    if method == Method::Post && path == "/api/patch" {
+        crate::decisions::stamp_person_body(&mut body);
+    }
     // the page sends its name on every request; a write whose body does not say `by` is by that name
     if let (Some(n), Some(o)) = (header_name(&req), body.as_object_mut()) {
         if !o.contains_key("by") {

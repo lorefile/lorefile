@@ -3900,7 +3900,7 @@ const srcLink = (s) => s.link && /^https?:\/\//.test(s.link) ? `<a href="${esc(s
 // who decided a definition, when and where, newest last: on a metric's page (its variants' too) and a guardrail's
 function decidedHtml(list){
   if (!list || !list.length) return '';
-  const one = (d) => { const src = [].concat(d.source || []); return `<div class="drow"><span class="hint">${esc(d.when ? 'when ' + d.when : (d.status && d.status !== 'decided' ? d.status : 'decided'))}</span><span>${esc(d.statement || '')}<br><span class="hint">${esc(d.by || 'someone')}${d.at ? ', ' + esc(d.at) : ''}${src.length ? ' · ' + src.map(srcLink).join(' · ') : ''}${d.when && d.status && d.status !== 'decided' ? ' · ' + esc(d.status) : ''}</span></span></div>`; };
+  const one = (d) => { const src = [].concat(d.source || []); return `<div class="drow"><span class="hint">${esc(d.when ? 'when ' + d.when : (d.status && d.status !== 'decided' ? d.status : 'decided'))}</span><span>${esc(d.statement || '')}<br><span class="hint">${esc(d.by || 'someone')}${d.at ? ', ' + esc(d.at) : ''}${src.length ? ' · ' + src.map(srcLink).join(' · ') : ''}${d.when && d.status && d.status !== 'decided' ? ' · ' + esc(d.status) : ''}</span>${d.words ? `<br><span class="hint">${esc(d.words)}</span>` : ''}</span></div>`; };
   return `<h4 class="lg-h">Decided</h4><div class="details">${list.map(one).join('')}</div>`;
 }
 function settleHtml(list){
