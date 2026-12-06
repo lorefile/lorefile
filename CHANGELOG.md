@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.3 (unreleased)
+## 0.4.3 (2026-12-06)
 
 Push and Pull on the Share card no longer start a program that a space's own git settings name: a folder someone sent you carries its own `.git/config`, which could name an ssh program, a password helper, an askpass, a proxy, a signature checker, a filter, an fsmonitor, an alternate-refs command or the pack programs for an address that is a folder, and 0.4.2 ran it when you pressed Push or Pull (#52). Without `--include-private`, an export (`--ossie`, `--rdf`, `--markdown`, and the page's Export) and the CLI's reads now write a private name that a shown description mentions as `(private)`, as MCP and the library already did (#51). The file format is still 5.
 
