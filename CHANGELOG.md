@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **The small program's tests and the library's pass without DuckDB, RDF or sheets** (#62). `cargo test --no-default-features --features cli` (the CSV-only program the README and `Cargo.toml` describe) failed 31 tests in 15 files, and `--features rdf` (the slim release) 19, each because it ran `export --rdf`, `import --from-rdf`, `query`, `/api/query`, `/api/tables`, a rule's `sql:` or the parquet example without saying it needs the `rdf` or `duckdb` feature, so a packager who leaves DuckDB out saw a red suite and could not tell a real failure from a missing feature. Each such test now carries `#[cfg(feature = "…")]`, or guards only the part that needs it with `if cfg!(feature = "…")` so the rest still runs; the rule is in [tests/README.md](tests/README.md). A gated test is left out, not shown as ignored: to see what a build leaves out, count each set's tests with `cargo test --locked <flags> -- --list 2>/dev/null | grep -c ': test$'` and compare. CI now runs five sets, each `0 failed`: every feature, `--no-default-features` with `--features cli` (the small program) and `--features rdf` (the slim release), and the library alone and with `--features serve`, where it ran named test files before. No change under `src/`: nothing in the format, the verdicts or the answers moves.
+
 ## 0.4.3 (2026-12-06)
 
 Push and Pull on the Share card no longer start a program that a space's own git settings name: a folder someone sent you carries its own `.git/config`, which could name an ssh program, a password helper, an askpass, a proxy, a signature checker, a filter, an fsmonitor, an alternate-refs command or the pack programs for an address that is a folder, and 0.4.2 ran it when you pressed Push or Pull (#52). Without `--include-private`, an export (`--ossie`, `--rdf`, `--markdown`, and the page's Export) and the CLI's reads now write a private name that a shown description mentions as `(private)`, as MCP and the library already did (#51). The file format is still 5.
