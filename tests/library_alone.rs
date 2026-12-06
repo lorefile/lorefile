@@ -613,6 +613,27 @@ fn acts_as_binds_the_caller_of_every_check() {
     assert!(!gone.exists());
 }
 
+/// #68: a session's bound caller is in what it proposes: `via`'s tail and `Waiting::caller`.
+#[test]
+fn a_sessions_bound_caller_names_what_it_proposes() {
+    let (_s, dir) = Scratch::copy("session-as-propose", "examples/ecommerce", "shop");
+    let mut session = McpSession::open(&dir, &McpOptions::new().acts_as("support-agent")).unwrap();
+    session_initialize(&mut session);
+    let (error, text) = session_tool(&mut session, "propose_patch", json!({ "op": "add_term", "term": "patron", "means": "Customer", "reason": "The shop floor says patron." }));
+    assert!(!error, "{:?}", text);
+    let mut plain = McpSession::open(&dir, &McpOptions::new()).unwrap();
+    session_initialize(&mut plain);
+    let (error, text) = session_tool(&mut plain, "propose_patch", json!({ "op": "add_term", "term": "guest", "means": "Customer", "reason": "The café says guest." }));
+    assert!(!error, "{:?}", text);
+    let waiting = Space::load(&dir).unwrap().proposals().unwrap();
+    assert_eq!(waiting.len(), 2);
+    let bound = waiting.iter().find(|w| w.caller.is_some()).expect("the bound session's proposal");
+    assert_eq!((bound.via.as_str(), bound.caller.as_deref()), ("agent via MCP (Test Client) as support-agent", Some("support-agent")));
+    let other = waiting.iter().find(|w| w.caller.is_none()).unwrap();
+    assert_eq!(other.via, "agent via MCP (Test Client)");
+    assert_eq!(serde_json::to_value(bound).unwrap()["caller"], "support-agent");
+}
+
 // ---------------- is_stale and refresh (#39) ----------------
 
 fn hours_ago(h: u64) -> std::time::SystemTime {

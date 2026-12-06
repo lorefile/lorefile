@@ -940,6 +940,8 @@ pub fn agent_name(via: &str) -> String {
 /// (shop-assistant)` → "shop-assistant", and a named token's `agent via MCP (token "nightly",
 /// made 5 Dec)` → "nightly" (#43). For History, where agents are told apart.
 pub fn agent_label(via: &str) -> String {
+    // the caller a person bound (" as Assistant", #68) is not who the agent is
+    let via = crate::mcp::split_via(via).0;
     // only that exact start: a library caller's name is never read as a token's
     if let Some(rest) = via.strip_prefix(&format!("{} (token \"", crate::mcp::VIA)) {
         if let Some(name) = rest.split('"').next().filter(|n| !n.trim().is_empty()) {
@@ -1495,7 +1497,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     let who = agent_name(&p.via);
     let mut j = json!({
         "id": p.id, "status": p.status, "space": ctx.space,
-        "context": { "agent": who, "how": how_words(&p.via), "via": p.via, "at": p.created_at, "file_name": p.learned.as_ref().map(|l| l.file_name.clone()), "says": p.reason },
+        "context": { "agent": who, "how": how_words(&p.via), "via": p.via, "caller": p.caller, "at": p.created_at, "file_name": p.learned.as_ref().map(|l| l.file_name.clone()), "says": p.reason },
         "decided": { "accepted_by": p.accepted_by.as_deref().map(Proposal::who), "decided_by": p.decided_by.as_deref().map(Proposal::who), "why": p.why, "taken_back_by": p.taken_back_by.as_deref().map(Proposal::who), "replaced_by": p.replaced_by, "at": p.resolved_at, "fixes": p.fixes, "state": p.state_words() },
     });
     if let Some(c) = &p.check {
@@ -2089,6 +2091,11 @@ mod tests {
         assert_eq!(agent_label("agent via library (token nightly)"), "token nightly");
         assert_eq!(agent_label("agent via MCP (token nightly)"), "token nightly");
         assert_eq!(agent_label("agent via MCP (token \"\", made 5 Dec)"), "An agent");
+        // a bound caller's tail (#68) changes no agent's name
+        assert_eq!(agent_label("agent via MCP (token \"nightly\", made 5 Dec) as Restock bot"), "nightly");
+        assert_eq!(agent_label("agent via MCP (connection \"ChatGPT\", approved 27 Nov) as support-agent"), "ChatGPT");
+        assert_eq!(agent_label("agent via MCP (Claude Code) as Assistant"), "Claude Code");
+        assert_eq!(agent_label("agent via MCP as Assistant"), agent_label("agent via MCP"));
     }
 
     /// A space in a temp folder, loaded; `more` lays texts over it (`None` deletes).

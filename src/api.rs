@@ -606,7 +606,7 @@ impl Space {
         }
         let summary = detail["headline"].as_str().map(str::to_string).unwrap_or_else(|| p.summary.clone());
         let (summary, reason, detail) = if self.private { (summary, p.reason.clone(), detail) } else { (now.scrub().generated(&summary), now.scrub().text(&p.reason), now.scrub().json_generated(detail, &[])) };
-        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, seen, shown_private: self.private }
+        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), caller: p.caller.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, seen, shown_private: self.private }
     }
 
     /// One tool of MCP's own path, answered for this library: a local caller (it may ask for
@@ -646,7 +646,7 @@ fn held_back(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> Wai
     // a file that holds or names a private definition goes unnamed too: its path may be one
     let files = p.parts().iter().map(|(f, t, _)| PlannedFile { path: if file_touches_private(now, f, t) { "(private)".into() } else { now.scrub().text(f) }, before: String::new(), after: String::new(), held_back: true }).collect();
     let detail = json!({ "id": p.id, "status": p.status, "held_back": true, "context": { "via": p.via, "at": p.created_at }, "can": { "accept": false, "dismiss": true, "why_not": why } });
-    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, seen: String::new(), shown_private: false }
+    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), caller: p.caller.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, seen: String::new(), shown_private: false }
 }
 
 /// Whether a proposal holds or names a private definition: a file under `private/`, a file that
@@ -1425,8 +1425,13 @@ pub struct Waiting {
     pub summary: String,
     /// \[experimental\] The proposer's sentence; empty when the proposal is held back.
     pub reason: String,
-    /// \[experimental\] Who proposed it: `"agent via library (shop-assistant)"`.
+    /// \[experimental\] Who proposed it: `"agent via library (shop-assistant)"`, or with the caller
+    /// a person bound to the connection, `"agent via MCP (Claude Code) as Assistant"`.
     pub via: String,
+    /// \[experimental\] The caller a person bound to the connection that proposed it, which its
+    /// checks ran as ([`McpOptions::acts_as`], `lorefile mcp --as`, a named token's `--as`, "Acts
+    /// as"); `None` when none was bound, and for a proposal made before 0.4.4.
+    pub caller: Option<String>,
     /// \[experimental\] When it was proposed.
     pub created_at: String,
     /// \[experimental\] What an accept would write today, each file before and after; text held

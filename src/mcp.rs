@@ -2692,7 +2692,8 @@ pub struct Hub<'r> {
     /// Answering inside an app (`lorefile::McpSession`, #38): no history folder, so no git branch for
     /// a proposal and no History line, and the notes name the app.
     pub embedded: bool,
-    /// The author of what this caller proposes: `VIA`, or a named connection.
+    /// The author of what this caller proposes: `VIA`, or a named connection; `author` adds the
+    /// caller a person bound (`connection`, #68).
     pub via: String,
     /// An OAuth connection (a guest): `spaces` leaves out the folders, and errors name no other space.
     pub guest: bool,
@@ -2737,6 +2738,39 @@ pub fn client_name(params: &Json) -> Option<String> {
 /// `agent via MCP (Claude Code)`: the agent token's agent, named by what it said it is.
 pub fn named_via(client: &str) -> String {
     format!("{} ({})", VIA, client)
+}
+
+/// The author of what a caller proposes (#68): its label (`agent via MCP (Claude Code)`, a named
+/// token's, an OAuth connection's), and ` as <name>` when a person bound a caller to the
+/// connection (`lorefile mcp --as`, a token's `--as`, "Acts as" at Allow, `McpOptions::acts_as`):
+/// `agent via MCP (Claude Code) as Assistant`. "agent" stays first, so `trust::Who::of` grades the
+/// change an agent's whatever the name; an agent's own `caller` argument never reaches it.
+pub fn via_for(label: &str, acts_as: Option<&str>) -> String {
+    match acts_as.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => format!("{} as {}", label, name),
+        None => label.to_string(),
+    }
+}
+
+/// An author split into its label and the caller a person bound (#68), as `via_for` joined them:
+/// `agent via MCP (Claude Code) as Assistant` → (`agent via MCP (Claude Code)`, `Some("Assistant")`).
+/// Only an agent's author has one. A bound name holds no `(`, `)` or `"` (`approvals::acts_as`), so
+/// the tail starts after the label's last `)`; anything else is all label.
+pub fn split_via(via: &str) -> (&str, Option<&str>) {
+    let named = |n: &str| !n.is_empty() && n == n.trim() && crate::approvals::caller_name_ok(n).is_ok() && !n.contains(['(', ')', '"']);
+    if via.starts_with("agent via ") {
+        if let Some(i) = via.rfind(") as ") {
+            if named(&via[i + 5..]) {
+                return (&via[..=i], Some(&via[i + 5..]));
+            }
+        }
+        for label in [VIA, LIBRARY_VIA] {
+            if let Some(name) = via.strip_prefix(label).and_then(|r| r.strip_prefix(" as ")).filter(|n| named(n)) {
+                return (label, Some(name));
+            }
+        }
+    }
+    (via, None)
 }
 
 impl Hub<'_> {
@@ -2931,11 +2965,18 @@ impl Hub<'_> {
         Some((id, uri.to_string()))
     }
 
+    /// Who what this caller proposes is by: `via`, and the caller a person bound to the connection
+    /// (#68: `agent via MCP (Claude Code) as Assistant`), in proposals, activity and commits.
+    fn author(&self) -> String {
+        via_for(&self.via, self.connection.as_deref())
+    }
+
     /// Run `f` on a `Server` built on one space. A tool that may write (`write`) takes the space
     /// for writing, one writer per space at a time, and leaves the saved state for the requests
     /// after; any other reads the space as it is with no lock held.
     fn with_space<T>(&mut self, id: &str, write: bool, asked: Option<String>, f: impl FnOnce(&Server<'_>) -> T) -> Result<T, String> {
         let edit = self.edit_for(id);
+        let author = self.author();
         let (history, slot) = {
             let mut r = self.reg();
             let history = match r.info(id) {
@@ -2965,7 +3006,7 @@ impl Hub<'_> {
                 return Err(sentence);
             }
             let (out, reload, saved) = {
-                let srv = build(&w, edit, history, &self.via, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
+                let srv = build(&w, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
                 let out = f(&srv);
                 (out, srv.reload_needed.get(), srv.saved.take())
             };
@@ -2988,7 +3029,7 @@ impl Hub<'_> {
         if let Some(sentence) = l.ont.newer_refusal() {
             return Err(sentence);
         }
-        let srv = build(&l, edit, history, &self.via, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
+        let srv = build(&l, edit, history, &author, self.guest, (self.connection.clone(), self.unnamed.clone()), link, asked, (self.may_private, self.embedded));
         Ok(f(&srv))
     }
 
@@ -3381,6 +3422,29 @@ mod tests {
         let listed = hub.handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" })).unwrap();
         assert_eq!(listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["summary", "where_is", "constraints_for", "validate"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #68: the bound caller is a tail on the author, and reads back off it; nothing else does.
+    #[test]
+    fn via_for_adds_the_bound_caller_and_split_via_reads_it_back() {
+        let token = "agent via MCP (token \"nightly\", made 5 Dec)";
+        let oauth = "agent via MCP (connection \"ChatGPT\", approved 27 Nov)";
+        for label in [super::VIA, "agent via MCP (Claude Code)", token, oauth, super::LIBRARY_VIA, "agent via library (shop-assistant)"] {
+            assert_eq!(super::via_for(label, None), label);
+            assert_eq!(super::via_for(label, Some("  ")), label);
+            assert_eq!(super::split_via(label), (label, None), "{}", label);
+            for name in ["Assistant", "Restock bot", "support-agent", "ops & billing", "a/b"] {
+                let via = super::via_for(label, Some(name));
+                assert_eq!(via, format!("{} as {}", label, name));
+                assert_eq!(super::split_via(&via), (label, Some(name)), "{}", via);
+                assert_eq!(crate::trust::Who::of(&via), crate::trust::Who::Agent, "{}", via);
+            }
+        }
+        assert_eq!(super::split_via("agent via MCP (Claude as Code) as Assistant"), ("agent via MCP (Claude as Code)", Some("Assistant")));
+        // a client or connection name that only looks like a tail is all label
+        for plain in ["agent via MCP (Claude as Code)", "agent via MCP (connection \"x) as y\", approved 1 Dec)", "Sam as Bob via page", "person via page", "agent via API", "agent via MCP as ", "agent via MCP as nobody@x.example"] {
+            assert_eq!(super::split_via(plain), (plain, None), "{}", plain);
+        }
     }
 
     /// #57: `core` offers the person's own spaces, not the built-in examples, unless `--examples`;

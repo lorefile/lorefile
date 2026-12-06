@@ -308,7 +308,7 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              line of them in `stability/api.txt` ends `[experimental]`);
              `ToolSet`, `ServeOptions::tools`, `McpOptions::tools` and
              `McpOptions::acts_as`; `Tokens`, `TokenSpec`, `TokenLevel` and
-             `TokenRow` (0.4.4)
+             `TokenRow`; `Waiting::caller` (0.4.4)
 
 ## Internal
 

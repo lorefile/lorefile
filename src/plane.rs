@@ -437,7 +437,8 @@ fn cut(s: &str, n: usize) -> String {
 
 /// An agent that wrote here without an OAuth connection, named by its channel.
 fn activity_agent(via: &str) -> Option<(String, String)> {
-    let v = via.trim();
+    // one agent whatever caller a person bound to it (" as Assistant", #68)
+    let v = crate::mcp::split_via(via.trim()).0;
     if !v.starts_with("agent") || v.contains("connection \"") {
         return None;
     }
@@ -1643,6 +1644,10 @@ mod tests {
         assert_eq!(super::activity_agent("agent via MCP (token \"nightly\", made 5 Dec)").map(|(_, n)| n).as_deref(), Some("nightly (token)"));
         assert_eq!(super::activity_agent("agent via MCP (Claude Code)").map(|(_, n)| n).as_deref(), Some("an agent (MCP)"));
         assert_eq!(super::activity_agent("agent via MCP (connection \"ChatGPT\", approved 27 Nov)"), None);
+        // a bound caller's tail (#68) is the same agent, not a second card
+        assert_eq!(super::activity_agent("agent via MCP (token \"nightly\", made 5 Dec) as Restock bot"), super::activity_agent("agent via MCP (token \"nightly\", made 5 Dec)"));
+        assert_eq!(super::activity_agent("agent via MCP (Claude Code) as Assistant"), super::activity_agent("agent via MCP (Claude Code)"));
+        assert_eq!(super::activity_agent("agent via MCP (connection \"ChatGPT\", approved 27 Nov) as support-agent"), None);
     }
 
     #[test]

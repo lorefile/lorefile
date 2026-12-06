@@ -450,11 +450,11 @@ const LOGIN_HTML: &str = r##"<!doctype html>
 (() => { try {
   const me = document.getElementById('me'), kept = localStorage.getItem('lorefile-name') || '';
   if (kept && !me.value) me.value = kept;
-  const ok = (n) => n.length <= 60 && /^[\p{L}\p{N} .'_-]+$/u.test(n) && !/agent/i.test(n) && !n.toLowerCase().split(/\s+/).includes('via');
+  const ok = (n) => n.length <= 60 && /^[\p{L}\p{N} .'_-]+$/u.test(n) && !/agent/i.test(n) && !n.toLowerCase().split(/\s+/).some(w => w === 'via' || w === 'as');
   document.querySelector('form').addEventListener('submit', (ev) => {
     const v = me.value.trim(), err = document.getElementById('me-err');
     // a name is required: every change from the page says who made it
-    if (!v || !ok(v)) { ev.preventDefault(); err.hidden = false; err.textContent = v ? 'That name cannot be used: up to 60 letters, digits, spaces and . - \' _ (no "agent" or "via").' : 'Type your name: every change you make records it.'; me.focus(); return; }
+    if (!v || !ok(v)) { ev.preventDefault(); err.hidden = false; err.textContent = v ? 'That name cannot be used: up to 60 letters, digits, spaces and . - \' _ (no "agent", and not the words "via" or "as").' : 'Type your name: every change you make records it.'; me.focus(); return; }
     try { localStorage.setItem('lorefile-name', v); } catch (e) {}
   });
 } catch (e) {} })();

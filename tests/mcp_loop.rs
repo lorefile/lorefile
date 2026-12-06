@@ -672,6 +672,26 @@ fn mcp_as_binds_the_caller_and_ignores_the_agents_own() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// #68: a caller bound with `--as` is in the proposal's author, as a tail after the client's
+/// name, in its `caller` field and in the activity line; without `--as` nothing changes.
+#[test]
+fn mcp_as_names_the_bound_caller_in_the_proposal_and_the_activity() {
+    let init = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "test-client", "version": "1" }, "capabilities": {} } });
+    let term = serde_json::json!({ "op": "add_term", "term": "patron", "means": "Customer", "reason": "The shop floor says patron." });
+    for (extra, via, caller) in [(vec!["--no-examples", "--as", "Assistant"], "agent via MCP (test-client) as Assistant", Some("Assistant")), (vec!["--no-examples"], "agent via MCP (test-client)", None)] {
+        let dir = scratch_copy("ecommerce");
+        let r = run(&dir, &extra, &[init.clone(), call(2, "propose_patch", term.clone())]);
+        assert_ne!(r[1]["result"]["isError"], true, "{}", r[1]);
+        let p: serde_json::Value = fs::read_dir(dir.join(".lorefile/proposals")).unwrap().map(|e| serde_json::from_str(&fs::read_to_string(e.unwrap().path()).unwrap()).unwrap()).next().expect("one proposal");
+        assert_eq!(p["via"], via, "{:?}", extra);
+        assert_eq!(p["caller"].as_str(), caller, "{}", p);
+        let activity = fs::read_to_string(dir.join(".lorefile/activity.jsonl")).unwrap();
+        let line: serde_json::Value = serde_json::from_str(activity.lines().last().unwrap()).unwrap();
+        assert_eq!(line["who"], via, "{}", activity);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn mcp_without_as_takes_the_caller_as_said() {
     let dir = callers_space();
