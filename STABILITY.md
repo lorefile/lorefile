@@ -150,12 +150,14 @@ Three levels:
    program as in such a server: a commit runs the folder's hooks; a
    proposal that waits on its own branch (an agent's, or an import's)
    runs its `reference-transaction` and `post-index-change` hooks; and
-   Push and Pull run the folder's hooks (`pre-push`, `post-merge`), and on
-   a Push to an address that is a folder, that repository's own. Since
-   0.4.3, Push and Pull take every setting that names a program they
-   would start on this computer (the ssh program, a password helper, an
-   askpass, a proxy, a signature checker, a filter, the pack programs for
-   an address that is a folder) from the person's own git config only
+   Push and Pull run the folder's `pre-push`, `post-merge` and
+   `reference-transaction` hooks, and on a Push to an address that is a
+   folder, that repository's `pre-receive`, `update` and `post-receive`
+   hooks, on this computer. Since 0.4.3, Push and Pull take every setting
+   that names a program they would start on this computer (an ssh
+   program, a password helper, an askpass, a proxy, a signature checker,
+   a filter, an fsmonitor, an alternate-refs command or the pack programs
+   for an address that is a folder) from the person's own git config only
    (the system's, the global one, the environment), never from the
    space's own `.git/config`, and they refuse an `ext::` address and a
    space whose own config says it is a partial clone. For an address that

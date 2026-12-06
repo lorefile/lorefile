@@ -342,7 +342,15 @@ fn entity_link(view: &Ontology, names: &Names, name: &str) -> String {
 /// `export --ossie` and MCP write it; on the marked view, as written. Only for prose: a name, a
 /// link, a file name or a value (an enum's, a unit, a pattern) never goes through it.
 fn seen(view: &Ontology, text: &str) -> String {
-    view.seen(text).into_owned()
+    let s = view.seen(text);
+    if !s.contains("[[") || !s.contains(crate::private::PLACEHOLDER) {
+        return s.into_owned();
+    }
+    // a `[[link]]` in prose whose target is hidden would be a dead link to a note called
+    // "(private)": it is plain text, its alias if it has one (the 0.4.3 review, ont notes)
+    static HIDDEN_LINK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = HIDDEN_LINK.get_or_init(|| regex::Regex::new(r"\[\[([^\]|]*\(private\)[^\]|]*)(?:\|([^\]]*))?\]\]").expect("a fixed pattern"));
+    re.replace_all(&s, |c: &regex::Captures| c.get(2).map(|a| a.as_str()).unwrap_or(&c[1]).to_string()).into_owned()
 }
 
 /// An entity note as the reader reads it with its descriptions as written, not as the public view

@@ -1927,6 +1927,23 @@ fn a_notes_folder_says_what_private_means_and_import_says_why_without_report() {
 }
 
 #[test]
+fn a_note_writes_a_hidden_link_in_prose_as_plain_text() {
+    // the 0.4.3 ontology review's notes: "[[Patron]]" in a shown description became "[[(private)]]",
+    // a dead link to a note called "(private)" in a notes app. It is plain "(private)", or the
+    // link's own alias; the notes still read back as nothing to propose.
+    let (s, dir) = prose_space("prose-hidden-link");
+    let p = dir.join("types/preference.yaml");
+    fs::write(&p, fs::read_to_string(&p).unwrap().replace("Ask the Patron first.", "Ask the Patron first. Send it to the [[Patron]] or [[Patron|the payer]].")).unwrap();
+    let notes = s.0.join("notes");
+    assert!(run(&dir, &["export", "--markdown", "--out", notes.to_str().unwrap()]).status.success());
+    let all: String = tree(&notes).iter().map(|(_, t)| t.clone()).collect();
+    assert!(all.contains("Send it to the (private) or the payer."), "{}", all);
+    assert!(!all.contains("[[(private)") && !all.contains("Patron"), "{}", all);
+    let j = cli_json(&dir, &["import", "--from-markdown", notes.to_str().unwrap(), "--into", dir.to_str().unwrap()]);
+    assert_eq!((j["changes"].clone(), j["not_read"].clone()), (json!([]), json!([])), "{}", j);
+}
+
+#[test]
 fn a_checks_text_writes_a_shown_rules_words_as_its_json_does() {
     // the 0.4.3 review, ont S3: `lorefile check`'s text printed a shown rule's name and reason as
     // written, where `check --json`, `rules` and MCP say (private). It says what `--json` says now,
