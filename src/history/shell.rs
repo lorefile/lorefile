@@ -17,6 +17,12 @@ fn git_program() -> &'static str {
 thread_local! {
     pub(crate) static FAKE_GIT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
+/// Whether this test thread swapped the git program (then history runs on it, whatever backend
+/// the build has).
+#[cfg(test)]
+pub(crate) fn faked() -> bool {
+    FAKE_GIT.with(|g| g.borrow().is_some())
+}
 #[cfg(test)]
 fn git_program() -> String {
     FAKE_GIT.with(|g| g.borrow().clone()).unwrap_or_else(|| "git".into())
@@ -355,12 +361,60 @@ fn git_ok(repo: &Path, args: &[&str]) -> bool {
     git_cmd(repo).args(args).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
-/// `git --version`: `Some(true)` git is there, `Some(false)` it is not, `None` it did not answer.
+/// Is there a git program here (#54, decision 6)? `Some(true)` it answered `--version`,
+/// `Some(false)` there is none, `None` it did not answer.
+///
+/// On a Mac without the developer tools, `/usr/bin/git` is a stub, and running it opens a system
+/// dialog asking the person to install them: an app built on the library would show that dialog to
+/// someone who never asked for git. So on macOS `/usr/bin/git` is never run unless `xcode-select -p`
+/// says the tools are there; any other git first on `PATH` (Homebrew's, say) is asked as everywhere.
 fn probe_git() -> Option<bool> {
     if git_silent_about(Path::new("")) {
         return None;
     }
-    let mut cmd = Command::new(git_program());
+    probe_with(git_program(), cfg!(target_os = "macos"), developer_tools, version_of)
+}
+
+/// The probe's decision, with the two programs it may run passed in, so a test can watch which ran.
+pub(crate) fn probe_with(program: impl AsRef<str>, mac: bool, tools: impl FnOnce() -> Option<bool>, version: impl FnOnce(&Path) -> Option<bool>) -> Option<bool> {
+    let program = program.as_ref();
+    if !mac {
+        return version(Path::new(program));
+    }
+    let Some(git) = on_path(program) else { return Some(false) };
+    if git == Path::new("/usr/bin/git") {
+        match tools() {
+            Some(true) => {}
+            other => return other,
+        }
+    }
+    version(&git)
+}
+
+/// The program `name` names: itself when it holds a `/`, else the first executable of that name on
+/// `PATH`.
+fn on_path(name: &str) -> Option<PathBuf> {
+    if name.contains('/') || name.contains('\\') {
+        return Some(PathBuf::from(name));
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| is_program(p))
+}
+
+fn is_program(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
+
+/// `<git> --version` with the time limit.
+fn version_of(git: &Path) -> Option<bool> {
+    let mut cmd = Command::new(git);
     cmd.arg("--version");
     match run_limited(cmd, git_wait()) {
         Ok(o) => Some(o.status.success()),
@@ -370,6 +424,31 @@ fn probe_git() -> Option<bool> {
             None
         }
     }
+}
+
+/// `xcode-select -p`: whether a Mac's developer tools (and so a working `/usr/bin/git`) are there.
+fn developer_tools() -> Option<bool> {
+    let mut cmd = Command::new(xcode_select());
+    cmd.arg("-p");
+    match run_limited(cmd, git_wait()) {
+        Ok(o) => Some(o.status.success()),
+        Err(Unanswered::Failed(_)) => Some(false),
+        Err(Unanswered::TimedOut) => None,
+    }
+}
+
+#[cfg(not(test))]
+fn xcode_select() -> &'static str {
+    "/usr/bin/xcode-select"
+}
+#[cfg(test)]
+thread_local! {
+    /// `xcode-select`, swapped per thread in tests as `FAKE_GIT` swaps git.
+    pub(crate) static FAKE_XCODE_SELECT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn xcode_select() -> String {
+    FAKE_XCODE_SELECT.with(|g| g.borrow().clone()).unwrap_or_else(|| "/usr/bin/xcode-select".into())
 }
 
 /// Is there a git on this machine? Asked once per process, until it answers: `None` while it does not.
@@ -902,6 +981,10 @@ fn parse_log(raw: &str) -> Vec<Entry> {
 }
 
 impl History for Shell {
+    fn name(&self) -> &'static str {
+        "shell"
+    }
+
     fn available(&self) -> Option<bool> {
         git_present()
     }
@@ -1329,4 +1412,41 @@ fn identity_env(top: &Path, author: &Ident, committer: Option<&Ident>) -> Vec<(&
     env.push(("GIT_COMMITTER_NAME", c.name));
     env.push(("GIT_COMMITTER_EMAIL", c.email));
     env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_probe_never_runs_usr_bin_git_on_a_mac_without_the_developer_tools() {
+        let ran = std::cell::Cell::new(false);
+        let version = |_: &Path| {
+            ran.set(true);
+            Some(true)
+        };
+        assert_eq!(probe_with("/usr/bin/git", true, || Some(false), version), Some(false));
+        assert!(!ran.get(), "/usr/bin/git was run though xcode-select said the tools are missing");
+        assert_eq!(probe_with("/usr/bin/git", true, || None, |_| panic!("ran git")), None, "xcode-select did not answer: unknown, git not run");
+        // the tools are there: /usr/bin/git works, and is asked
+        assert_eq!(probe_with("/usr/bin/git", true, || Some(true), |p| Some(p == Path::new("/usr/bin/git"))), Some(true));
+        // another git first on PATH (Homebrew's) is asked without xcode-select
+        assert_eq!(probe_with("/opt/homebrew/bin/git", true, || panic!("asked xcode-select"), |_| Some(true)), Some(true));
+        // anywhere else, as before: the program is asked by its name
+        assert_eq!(probe_with("git", false, || panic!("asked xcode-select"), |p| Some(p == Path::new("git"))), Some(true));
+    }
+
+    /// On a Mac, through the thread's fake programs: `xcode-select -p` failing means no git, and
+    /// the real `/usr/bin/git` (which works on a developer's Mac) is never asked.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn on_a_mac_a_failing_xcode_select_means_no_git() {
+        FAKE_GIT.with(|g| *g.borrow_mut() = Some("/usr/bin/git".into()));
+        FAKE_XCODE_SELECT.with(|g| *g.borrow_mut() = Some("/usr/bin/false".into()));
+        assert_eq!(probe_git(), Some(false));
+        FAKE_XCODE_SELECT.with(|g| *g.borrow_mut() = Some("/nowhere/xcode-select".into()));
+        assert_eq!(probe_git(), Some(false));
+        FAKE_GIT.with(|g| *g.borrow_mut() = None);
+        FAKE_XCODE_SELECT.with(|g| *g.borrow_mut() = None);
+    }
 }

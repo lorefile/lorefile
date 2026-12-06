@@ -2090,7 +2090,7 @@ pub(crate) fn canon(p: &Path) -> PathBuf {
 /// The git repository containing `dir`: `Ok(Some(top))`, `Ok(None)` when there is none (or no
 /// git), and `Err(GIT_SILENT)` when git did not answer, which is never taken for "no repository".
 pub fn git_root(dir: &Path) -> Result<Option<PathBuf>, String> {
-    history::current().root(dir)
+    history::root(dir)
 }
 
 /// Where a space's history lives.

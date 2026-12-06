@@ -115,6 +115,8 @@ pub(crate) struct DiffAsk<'a> {
 /// Every git question and write Lorefile makes, whichever backend answers it. Paths named `repo`
 /// are where git runs (`-C`): the repository's top unless a method says it asks about a folder.
 pub(crate) trait History: Send + Sync {
+    /// `shell` or `builtin`.
+    fn name(&self) -> &'static str;
     /// Whether history can work on this machine: `None` when the git program did not answer.
     fn available(&self) -> Option<bool>;
     /// The top of the repository holding `dir` (made whole), `Ok(None)` when there is none.
@@ -197,7 +199,115 @@ pub(crate) fn current() -> &'static dyn History {
     &Shell
 }
 
+// --- The root cache (#54, build step 4) ---
+//
+// Which repository holds a folder used to be asked of git every time: `Space::proposals`, `accept`
+// and `dismiss` each asked it, and a short propose, list, accept ran `rev-parse` 15 times. Now each
+// folder's answer is kept, with what made it true: whether each folder from it up to the
+// filesystem's root has a `.git`. The answer is dropped as soon as that changes (Start history, a
+// person running `git init` or deleting `.git`), so it is never stale, and nothing else is cached:
+// "git did not answer" is never kept.
+
+/// A folder's answer and the `.git` folders on its path when it was given.
+struct Kept {
+    backend: &'static str,
+    marks: Vec<bool>,
+    root: Option<PathBuf>,
+}
+
+static ROOTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Kept>>> = std::sync::LazyLock::new(Default::default);
+
+/// Whether each folder from `dir` up has a `.git` (a folder, or a file naming one elsewhere).
+fn marks(dir: &Path) -> Vec<bool> {
+    dir.ancestors().map(|a| std::fs::symlink_metadata(a.join(".git")).is_ok()).collect()
+}
+
+/// The top of the repository holding `dir` (made whole), `Ok(None)` when there is none, and
+/// `Err(GIT_SILENT)` when git did not answer: asked of the backend once per folder while nothing
+/// on its path changes.
+pub(crate) fn root(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let h = current();
+    #[cfg(test)]
+    if shell::faked() {
+        return h.root(dir);
+    }
+    let key = crate::edit::canon(dir);
+    let now = marks(&key);
+    if let Some(k) = ROOTS.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        if k.backend == h.name() && k.marks == now {
+            return Ok(k.root.clone());
+        }
+    }
+    let answer = h.root(dir)?;
+    #[cfg(test)]
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).and_modify(|n| *n += 1).or_insert(1);
+    ROOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Kept { backend: h.name(), marks: now, root: answer.clone() });
+    Ok(answer)
+}
+
+/// How many times the backend was asked for `dir`'s root (tests).
+#[cfg(test)]
+static ASKED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, usize>>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn root_asks(dir: &Path) -> usize {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).get(&crate::edit::canon(dir)).copied().unwrap_or(0)
+}
+
+
 /// Is there history on this machine? `None` while the git program does not answer.
 pub(crate) fn available() -> Option<bool> {
     current().available()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Change, Decider, Note, Space};
+    use serde_json::json;
+
+    fn shop(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lorefile-history-{}-{}", tag, std::process::id())).join("shop");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+        std::fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+        crate::edit::canon(&dir)
+    }
+
+    /// The root cache (#54, build step 4): a propose, list, accept sequence asks which repository
+    /// holds the space once, where 0.4.3 ran `git rev-parse` 15 times.
+    #[test]
+    fn a_propose_list_accept_sequence_asks_for_the_root_once() {
+        if available() != Some(true) {
+            return;
+        }
+        let dir = shop("root-once");
+        assert_eq!(crate::edit::init_space(&dir, &dir, "person via CLI"), "on");
+        let before = root_asks(&dir);
+        let space = Space::load(&dir).unwrap();
+        let op = json!({ "op": "add_term", "term": "purchase", "means": "Order", "description": "What Support calls an order." });
+        space.propose(&Change::ops([op]), &Note::new("Support says purchase").from_agent("shop-assistant")).unwrap();
+        let w = space.proposals().unwrap().remove(0);
+        let accepted = space.accept(&w, &Decider::person("Sam")).unwrap();
+        assert!(accepted.commit.is_some(), "{:?}", accepted);
+        let _ = space.proposals().unwrap();
+        assert_eq!(root_asks(&dir) - before, 1, "the root was asked once, then kept");
+    }
+
+    /// A kept answer goes when a `.git` appears or disappears on the folder's path.
+    #[test]
+    fn the_kept_root_goes_when_a_repository_appears_or_disappears() {
+        if available() != Some(true) {
+            return;
+        }
+        let dir = shop("root-moves");
+        // a folder in no repository (the temporary folder may itself be in none)
+        let none = root(&dir).unwrap();
+        assert_eq!(root(&dir).unwrap(), none);
+        assert_eq!(crate::edit::init_space(&dir, &dir, "person via CLI"), "on");
+        assert_eq!(root(&dir).unwrap(), Some(dir.clone()), "Start history is seen at once");
+        std::fs::remove_dir_all(dir.join(".git")).unwrap();
+        assert_eq!(root(&dir).unwrap(), none, "a deleted .git is seen at once");
+    }
 }
