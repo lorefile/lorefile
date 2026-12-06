@@ -846,7 +846,7 @@ An import, a bundle from an agent, or any proposal of more than 20 files opens o
 ```
 
 - **The summary** names the proposal and who sent it and when (an import from `lorefile import … --by Priya` is Priya's, from the command line). Then what it adds by kind, with its errors and warnings (warnings grouped by code); each area with its entities, its changes, **Open** and **Accept**; and **Look at these first**: blocking guardrails with no rationale, entities with no key, and names close to ones the space has (W122). A kind of thing (entities and their links, guardrails, actions, metrics, words) is the other way to cut it.
-- **Accept all** takes the whole proposal. **Accept** an area (or a kind) takes that group and what belongs to it: an entity's own file and its links, the guardrails on it (on the entity, on one of its links, or on an action), the actions whose input it is, the words that mean it and the metrics that count it. An area with sub-areas takes each of them. A source or a field set goes with the first group that reads it; a function, with what it points at.
+- **Accept all** takes the whole proposal; so does an app's own review screen, through the library's `Space::accept` (since 0.4.4, [Use it from Rust](#use-it-from-rust)), which accepts an import or a bundle whole and never one area at a time. **Accept** an area (or a kind) takes that group and what belongs to it: an entity's own file and its links, the guardrails on it (on the entity, on one of its links, or on an action), the actions whose input it is, the words that mean it and the metrics that count it. An area with sub-areas takes each of them. A source or a field set goes with the first group that reads it; a function, with what it points at.
 - **"Needs <area>."** When a group points at things another group adds ("Needs Runways: 30 links point at entities in Runways"), the summary says so before you press anything and the button takes both. Accepting the group alone is refused, naming the groups to take together.
 - **What an Accept by group does**: one merge on `main` of that group's files, through the same compiler check as any save, graded "accepted" by you. The rest stays on its `imports/<id>` branch, moved onto the new `main`, still waiting; the last group closes it. Each area you open shows its cards 50 at a page, an entity's card first and then its links, guardrails, actions and words.
 - **Shared files.** A file that holds things of several groups (the glossary, `ontology.yaml`'s areas) goes as `main`'s text with only the group's items laid in, written back through the YAML writer: comments in that file are lost.
@@ -2169,7 +2169,7 @@ CUS-0103: Fail: refund_order is blocked by RT-005.
 | `refresh()` | | the space as its files are now: the same space when nothing changed, else read again; the old one keeps its answers |
 | `learn_run(&Run)` | MCP `learn_run` | experimental; asks first, then queues one proposal with each claim beside its step |
 | `proposals()` | the page's Agents › To review | experimental; what waits for a person, each with what an accept would write today |
-| `accept(&Waiting, &Decider)` | the page's Accept | experimental; accepts it for a named person, through the page's own code |
+| `accept(&Waiting, &Decider)` | the page's Accept, and Accept all | experimental; accepts a proposal, an import or a bundle, whole, for a named person, through the page's own code |
 | `dismiss(&Waiting, &Decider)` | the page's Set aside | experimental; sets it aside, with the person's reason |
 
 An app that runs its own agent saves what a run taught with `learn_run`, as an agent does over MCP (experimental, like the tool): the first call gives the questions to ask the person, the second, with their answers, queues one proposal.
@@ -2194,6 +2194,15 @@ for waiting in space.proposals()? {
         space.dismiss(&waiting, &Decider::person("Sam").reason("not how we say it"))?;
     }
 }
+```
+
+**An import or a bundle, whole.** Since 0.4.4 `accept` takes an import (edits from notes, [Your space as notes](#your-space-as-notes-markdown), or from sheets) and a bundle (MCP `propose_bundle`) as the page's **Accept all** takes it, through the same code: one record, and on a folder with its own history one merge of its `imports/<id>` branch into `main`, the branch closed. The page can also accept one area at a time; the library takes the whole proposal. Before you show a large one, `Waiting::areas` names the areas it touches as the page groups its review (each with how many of its changes fall there) and `Waiting::changes` counts them, so your screen can say "From notes: 2 changes in Delivery". No size limit is added at accept: what was allowed to wait (a bundle of up to 500 files, an import of up to 100 changes) may be accepted.
+
+```
+From notes (2 files)                       waiting.areas: Delivery (2)
+  ~ Project: description changed           waiting.changes: 2
+  + word "gig" -> Project
+                     [ Accept all ]  [ Dismiss ]
 ```
 
 **Who is deciding.** `accept` records the name your app gives it (`Sam via library (assistant)`, in the proposal's record, in `trust.yaml` and as the commit's committer) and can't see who pressed the button: putting a person in front of it is your app's job. A name that reads as an agent's or a stand-in (`Claude`, `admin`, `the user`) is refused, which stops the obvious mistakes, not a lie. An accept is the page's Accept, the same code: compiled again on today's files, refused if the space would have an error or changed since you listed it (list again and show the person the new text), written, and committed as one commit when the space's folder is its own git repository. To roll one back, `git revert` its `Accepted::commit`, or press Take it back on the page. When git refuses the commit (a `pre-commit` hook says no), the change is written and staged, `commit` is `None`, and `Accepted::commit_error` says why. **In a folder with no history of its own** (not a git repository, or a space inside your app's own repository) an accept writes the YAML and makes no commit: `Accepted::commit` is `None`, there is nothing to revert, and the page's Take it back restores the files only while nothing has changed them since; after that it can only be undone by hand. **An accept that commits runs git in the space's folder, so the folder's git hooks and config run inside your app: accept only in folders you trust.** A proposal that touches a private definition is listed without its text unless you ask with `include_private()`, and only a listing made that way can be accepted.
@@ -2233,7 +2242,7 @@ lorefile::McpSession::open("me/", &lorefile::McpOptions::new())?.run(std::io::st
 | Other AI apps read and check | yes, over HTTP `/mcp` with the agent token | yes, as a helper command over stdio |
 | They suggest changes | yes | yes (unless `read_only`) |
 | Changes are written | with `allow_edit(true)`, as the program | never: always queued |
-| A person accepts | on the page, in your app's process | not here: start a `Server`, or run the program |
+| A person accepts | on the page, in your app's process | in your own review screen, with `Space::accept` (a proposal, an import or a bundle, whole) |
 | Remote connectors (ChatGPT, claude.ai) | with `oauth(true)` and an HTTPS address your app provides | no |
 | A port | yes, `127.0.0.1` by default | no |
 | Cost | `tiny_http`, `getrandom`, the page's HTML | nothing |

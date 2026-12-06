@@ -437,9 +437,17 @@ impl Space {
     /// private definition is accepted only from a listing made through
     /// [`Space::include_private`]: listed without it, it showed no text.
     ///
-    /// An import (`lorefile import --from-markdown`, `--from-sheets`), a bundle and a large proposal
-    /// are accepted on the page, area by area: `accept` refuses them, and [`Waiting::blocked`] says
-    /// which it is.
+    /// **An import or a bundle is accepted whole**, as the page's "Accept all" takes it, through the
+    /// same code: an import from notes ([`Space::import_markdown`], `lorefile import
+    /// --from-markdown`) or from sheets, a bundle (MCP `propose_bundle`), or a proposal of many
+    /// files. On a folder with its own history, an import or a bundle waits on its own branch
+    /// (`imports/<id>`): the accept merges it into `main` as one merge commit and closes the
+    /// branch, so the folder's git hooks run for the merge too. With no history, the files are
+    /// written, no commit is made, and the record keeps what the page's "Take it back" needs. One
+    /// record and one activity line either way. The page can also accept such a proposal area by
+    /// area; the library takes it whole, and [`Waiting::areas`] and [`Waiting::changes`] say how
+    /// large it is before you show it. No size limit is added here: what was allowed to wait (a
+    /// bundle of up to 500 files, an import of up to 100 changes) may be accepted.
     ///
     /// ```
     /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-accept-{}", std::process::id()));
@@ -465,8 +473,8 @@ impl Space {
     /// [`Error::Refused`], with the sentence the page says, and nothing written: a name that reads
     /// as an agent's or a stand-in; a proposal that is gone, already decided, or changed since it
     /// was listed; one that touches a private definition, without [`Space::include_private`]; one
-    /// the page accepts by group, or that waits on a branch of a history this folder doesn't own
-    /// (accept those on the page); a space in an older format (W157). [`Error::Invalid`] when the
+    /// that waits on a branch of a history this folder doesn't own (accept it on the page); a space
+    /// in an older format (W157). [`Error::Invalid`] when the
     /// space would have an error with it. [`Error::NewerFormat`] when the space now needs a newer
     /// Lorefile.
     pub fn accept(&self, waiting: &Waiting, decider: &Decider) -> Result<Accepted, Error> {
@@ -482,9 +490,6 @@ impl Space {
             if !waiting.shown_private {
                 return Err(Error::Refused { message: format!("{} touches a private definition and was listed without private definitions, so the person was not shown it. List it again through include_private(), show it, and accept that.", p.id) });
             }
-        }
-        if large(&now, &p) {
-            return Err(Error::Refused { message: accepted_on_the_page(&p) });
         }
         let edit = accept_edit(dir);
         if let (Some(b), false) = (&p.branch, edit.commit && edit.own) {
@@ -578,8 +583,23 @@ impl Space {
         let files: Vec<PlannedFile> = prepared.iter().map(|(path, after)| planned_file(now, self.private, path, after)).collect();
         let by_shape = crate::review::big::large_by_shape(p);
         let mut detail = if by_shape { crate::review::big::slim(p) } else { crate::review::review(&now.ont, &now.report, p, ctx) };
-        if by_shape || detail["changes"].as_array().is_some_and(|c| c.len() >= crate::review::big::LARGE_CHANGES) {
-            blocked = blocked.or(Some(accepted_on_the_page(p)));
+        // an import or a bundle: the page's groups and total, from the page's own check, compiled here
+        // once for this listing and never kept for the next one (the space may change in between)
+        let (mut areas, mut changes) = (None, None);
+        if blocked.is_none() && p.check.is_none() && (p.kind == crate::bundle::IMPORT || p.kind == crate::bundle::BUNDLE) {
+            let big = crate::review::big::fresh(&now.ont, &now.report, p);
+            let can = &crate::review::big::summary(&big, p, ctx)["can"];
+            match &big.stale {
+                Some(why) => blocked = Some(why.clone()),
+                None => {
+                    let name = |n: &str| if self.private { n.to_string() } else { now.scrub().text(n) };
+                    areas = Some(big.areas.iter().map(|g| WaitingArea { name: name(&g.name), things: g.things }).collect());
+                    changes = Some(big.changes.len());
+                    if can["accept"] == json!(false) {
+                        blocked = can["why_not"].as_str().map(str::to_string);
+                    }
+                }
+            }
         }
         if detail["can"]["accept"] == json!(false) {
             if let Some(why) = detail["can"]["why_not"].as_str() {
@@ -606,7 +626,7 @@ impl Space {
         }
         let summary = detail["headline"].as_str().map(str::to_string).unwrap_or_else(|| p.summary.clone());
         let (summary, reason, detail) = if self.private { (summary, p.reason.clone(), detail) } else { (now.scrub().generated(&summary), now.scrub().text(&p.reason), now.scrub().json_generated(detail, &[])) };
-        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, seen, shown_private: self.private }
+        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, areas, changes, seen, shown_private: self.private }
     }
 
     /// One tool of MCP's own path, answered for this library: a local caller (it may ask for
@@ -646,7 +666,7 @@ fn held_back(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> Wai
     // a file that holds or names a private definition goes unnamed too: its path may be one
     let files = p.parts().iter().map(|(f, t, _)| PlannedFile { path: if file_touches_private(now, f, t) { "(private)".into() } else { now.scrub().text(f) }, before: String::new(), after: String::new(), held_back: true }).collect();
     let detail = json!({ "id": p.id, "status": p.status, "held_back": true, "context": { "via": p.via, "at": p.created_at }, "can": { "accept": false, "dismiss": true, "why_not": why } });
-    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, seen: String::new(), shown_private: false }
+    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, areas: None, changes: None, seen: String::new(), shown_private: false }
 }
 
 /// Whether a proposal holds or names a private definition: a file under `private/`, a file that
@@ -664,32 +684,6 @@ fn file_touches_private(now: &crate::spaces::Loaded, path: &str, after: &str) ->
     let names = |t: &str| now.scrub().generated(t) != t;
     let before = std::fs::read_to_string(now.dir.join(path)).unwrap_or_default();
     crate::private::under_private(path) || !crate::private::in_file(now.private_set(), path).is_empty() || names(path) || names(&before) || names(after)
-}
-
-/// A proposal the page accepts by group: large by its shape, or with 50 changes or more.
-/// Why `accept` leaves a proposal to the page: an import (from notes or sheets) and a bundle are
-/// accepted there area by area, and so is a proposal large enough to be reviewed that way.
-fn accepted_on_the_page(p: &crate::proposals::Proposal) -> String {
-    let what = if p.kind == crate::bundle::IMPORT {
-        "an import"
-    } else if p.kind == crate::bundle::BUNDLE {
-        "a bundle"
-    } else {
-        "a large proposal"
-    };
-    format!("{} is {}, which the page accepts area by area. Accept it on the page (lorefile serve, Agents › To review).", p.id, what)
-}
-
-fn large(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> bool {
-    if crate::review::big::large_by_shape(p) {
-        return true;
-    }
-    let files = match crate::review::prepare(&now.ont, p) {
-        crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } => files,
-        crate::review::Prepared::Stale { .. } => return false,
-    };
-    let ov: Vec<(String, Option<String>)> = files.into_iter().map(|(f, t)| (f, Some(t))).collect();
-    crate::review::overlay(&now.dir, &ov).is_some_and(|(after, _)| crate::review::compare(&now.ont, &after).len() >= crate::review::big::LARGE_CHANGES)
 }
 
 /// One file a change would write, as a caller sees it: without `private` (include_private), a
@@ -1440,6 +1434,14 @@ pub struct Waiting {
     /// touches a private definition, listed without [`Space::include_private`], only who proposed
     /// it and when. Its fields may change in any 0.4.x release.
     pub detail: serde_json::Value,
+    /// \[experimental\] For an import or a bundle, the areas it touches, as the page groups its
+    /// review ("By area"), in the page's order: most new entities first. `None` for any other
+    /// proposal, one held back, or one that can't be made on today's files (stale). For showing
+    /// how large it is: [`Space::accept`] takes it whole.
+    pub areas: Option<Vec<WaitingArea>>,
+    /// \[experimental\] For an import or a bundle, how many changes its review counts (the page's
+    /// "Everything"); `None` as for [`Waiting::areas`].
+    pub changes: Option<usize>,
     /// What the person was shown, as the page's fingerprint of it: the accept is refused when the
     /// space has since changed what the proposal writes. Never serialized: list again.
     #[serde(skip)]
@@ -1448,6 +1450,18 @@ pub struct Waiting {
     /// listed without it, showed no text, and no accept takes it.
     #[serde(skip)]
     shown_private: bool,
+}
+
+/// \[experimental\] One area an import or a bundle touches, as the page groups its review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct WaitingArea {
+    /// \[experimental\] The area's name, as the space's entities name it: `"Delivery"`, or a
+    /// sub-area as `"Baggage / Screening"`; `"Other"` for entities in no area.
+    pub name: String,
+    /// \[experimental\] How many of the proposal's changes fall in it. A change about more than one
+    /// area (a top area with its sub-areas) counts in each.
+    pub things: usize,
 }
 
 /// \[experimental\] What [`Space::accept`] did.

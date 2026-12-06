@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The library accepts an import or a bundle whole** (#58). `Space::accept` refused an import (from notes or sheets), a bundle and any proposal of more than 20 files or 50 changes, and sent the person to the page ("… is an import, which the page accepts area by area"). It now takes them as the page's Accept all does, through the same code: on today's files, refused if the space changed since the listing or would have an error, one record, and on a folder with its own history one merge of the proposal's `imports/<id>` branch into `main`, which closes the branch and runs the folder's hooks as any commit does. With no history, the files are written, no commit is made, and the record keeps what Take it back needs. Every other gate stays: a person's name, the private gate (an import that touches a private definition needs `include_private()`), the format gate, and the refusal of a proposal on a branch of a history the folder doesn't hold. No size limit is added: what was allowed to wait may be accepted. The page still accepts area by area as well. `Waiting::blocked` no longer says "accepts area by area"; experimental `Waiting::areas` (a list of `WaitingArea`: each area's name and how many changes fall in it, as the page groups the review) and `Waiting::changes` (the review's total) are filled for an import or a bundle. STABILITY.md rule 11 says `Space::accept` is the page's Accept and its Accept all.
+
 ## 0.4.3 (2026-12-06)
 
 Push and Pull on the Share card no longer start a program that a space's own git settings name: a folder someone sent you carries its own `.git/config`, which could name an ssh program, a password helper, an askpass, a proxy, a signature checker, a filter, an fsmonitor, an alternate-refs command or the pack programs for an address that is a folder, and 0.4.2 ran it when you pressed Push or Pull (#52). Without `--include-private`, an export (`--ossie`, `--rdf`, `--markdown`, and the page's Export) and the CLI's reads now write a private name that a shown description mentions as `(private)`, as MCP and the library already did (#51). The file format is still 5.

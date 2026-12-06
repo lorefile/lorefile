@@ -1248,3 +1248,181 @@ fn the_library_gives_a_private_name_the_unknown_answer() {
     assert!(a.include_private().check("bill_client", &inputs).is_ok());
     assert_eq!(a.include_private().where_is("Client").unwrap().entity, "Client");
 }
+
+// ---------------- an import or a bundle, accepted whole (#58) ----------------
+
+/// Acme Shop in two areas: Order and Customer in Sales, nothing yet in Delivery.
+fn two_area_shop(tag: &str) -> (Scratch, std::path::PathBuf) {
+    let s = Scratch::new(tag);
+    let dir = s.0.join("shop");
+    fs::create_dir_all(dir.join("types")).unwrap();
+    fs::write(dir.join("ontology.yaml"), "name: shop\nformat: 5\nareas:\n  - name: Sales\n    description: Selling.\n  - name: Delivery\n    description: Getting it there.\n").unwrap();
+    fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\narea: Sales\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+    fs::write(dir.join("types/customer.yaml"), "entity: Customer\ndescription: Who buys.\narea: Sales\nproperties:\n  customer_id: { type: string, key: true, description: The customer's id. }\n").unwrap();
+    (s, dir)
+}
+
+/// Three new entities from the warehouse sheet: two in Delivery, one in Sales.
+fn warehouse_files() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("types/carrier.yaml", "entity: Carrier\ndescription: Who moves the parcels.\narea: Delivery\nproperties:\n  carrier_id: { type: string, key: true, description: The carrier's id. }\n"),
+        ("types/invoice.yaml", "entity: Invoice\ndescription: What the customer pays.\narea: Sales\nproperties:\n  invoice_id: { type: string, key: true, description: The invoice number. }\n"),
+        ("types/shipment.yaml", "entity: Shipment\ndescription: One parcel on its way.\narea: Delivery\nproperties:\n  shipment_id: { type: string, key: true, description: The tracking number. }\n"),
+    ]
+}
+
+/// One bundle, proposed through an in-app MCP session (`propose_bundle`): its id.
+fn bundle(dir: &std::path::Path, files: &[(&str, &str)], private: bool) -> String {
+    let options = if private { McpOptions::new().allow_private() } else { McpOptions::new() };
+    let mut s = McpSession::open(dir, &options).unwrap();
+    let mut args = json!({ "files": files.iter().map(|(p, c)| json!({ "path": p, "content": c })).collect::<Vec<_>>(), "reason": "From the warehouse sheet." });
+    if private {
+        args["include_private"] = json!(true);
+    }
+    let (error, text) = session_tool(&mut s, "propose_bundle", args);
+    assert!(!error, "{:?}", text);
+    let j: Json = serde_json::from_str(&text[0]).unwrap();
+    j["queued"].as_str().unwrap_or_else(|| panic!("{}", j)).to_string()
+}
+
+fn sorted(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+
+#[test]
+fn a_bundle_is_accepted_whole_without_history() {
+    let (_s, dir) = two_area_shop("bundle-whole");
+    let files = warehouse_files();
+    let id = bundle(&dir, &files, false);
+    let space = Space::load(&dir).unwrap();
+    let waiting = space.proposals().unwrap();
+    assert_eq!(waiting.len(), 1);
+    let w = &waiting[0];
+    assert_eq!(w.id, id);
+    assert!(w.acceptable && w.blocked.is_none(), "a bundle is accepted here now: {:?}", w.blocked);
+    let areas: Vec<(String, usize)> = w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.things)).collect();
+    assert_eq!(areas.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Delivery", "Sales"], "most new entities first: {:?}", areas);
+    assert_eq!(w.changes, Some(areas.iter().map(|(_, n)| n).sum()), "{:?} {:?}", w.changes, areas);
+    assert!(areas[0].1 > areas[1].1, "{:?}", areas);
+    let before = git_free_files(&dir);
+    let done = space.accept(w, &Decider::person("Sam").app("assistant")).unwrap();
+    assert_eq!(done.by, "Sam via library (assistant)");
+    assert_eq!(done.commit, None, "no history here, so no commit");
+    assert_eq!(sorted(done.files.clone()), files.iter().map(|(f, _)| f.to_string()).collect::<Vec<_>>());
+    for (f, text) in &files {
+        assert_eq!(&fs::read_to_string(dir.join(f)).unwrap(), text, "{} as proposed", f);
+    }
+    // the save gate grades what it writes, in the same write: the three entities, accepted by Sam
+    let trust = fs::read_to_string(dir.join("trust.yaml")).unwrap();
+    assert_eq!(trust.matches("grade: accepted, by: \"Sam via library (assistant)\"").count(), 3, "{}", trust);
+    let mut after = git_free_files(&dir);
+    for (f, _) in &files {
+        after.remove(std::path::Path::new(f));
+    }
+    after.remove(std::path::Path::new("trust.yaml"));
+    assert_eq!(after, before, "the three files, their grades, and nothing else");
+    let r = record(&dir, &id);
+    assert_eq!((text(&r, "status"), text(&r, "accepted_by")), ("accepted".to_string(), "Sam via library (assistant)".to_string()), "{}", r);
+    assert!(r["snapshot"]["files"].as_array().is_some_and(|f| f.len() == 3), "the record keeps what Take it back needs: {}", r);
+    let activity = fs::read_to_string(dir.join(".lorefile/activity.jsonl")).unwrap();
+    assert_eq!(activity.lines().filter(|l| l.contains("Sam accepted")).count(), 1, "{}", activity);
+    assert!(space.proposals().unwrap().is_empty());
+    assert!(Space::load(&dir).unwrap().validate().ok());
+}
+
+/// The space's files but `.lorefile/` and `.git/`.
+fn git_free_files(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut all = snapshot(dir);
+    all.retain(|p, _| !p.starts_with(".lorefile") && !p.starts_with(".git"));
+    all
+}
+
+#[test]
+fn a_bundle_accepted_in_a_space_with_history_is_one_commit() {
+    if !git_here() {
+        return;
+    }
+    let (_s, dir) = two_area_shop("bundle-history");
+    git(&dir, &["init", "-q"]);
+    fs::write(dir.join(".gitignore"), ".lorefile/\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "first"]);
+    bundle(&dir, &warehouse_files(), false);
+    let before: u32 = git(&dir, &["rev-list", "--count", "HEAD"]).parse().unwrap();
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    let done = space.accept(&w, &Decider::person("Sam")).unwrap();
+    assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]).parse::<u32>().unwrap(), before + 1, "one commit for the whole bundle");
+    assert_eq!(done.commit.as_deref(), Some(git(&dir, &["rev-parse", "--short", "HEAD"]).as_str()));
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+    assert_eq!(git(&dir, &["show", "--name-only", "--format=", "HEAD"]).lines().collect::<Vec<_>>(), ["trust.yaml", "types/carrier.yaml", "types/invoice.yaml", "types/shipment.yaml"], "the three files and their grades in it");
+}
+
+#[test]
+fn a_stale_bundle_is_refused_with_the_stale_sentence_and_lists_no_areas() {
+    let (_s, dir) = two_area_shop("bundle-stale");
+    let customer = "entity: Customer\ndescription: Who buys, once or many times.\narea: Sales\nproperties:\n  customer_id: { type: string, key: true, description: The customer's id. }\n";
+    bundle(&dir, &[("types/customer.yaml", customer), warehouse_files()[0]], false);
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    assert!(w.acceptable && w.areas.is_some(), "{:?}", w);
+    // someone changes the customer file after the listing
+    fs::write(dir.join("types/customer.yaml"), "entity: Customer\ndescription: Who pays.\narea: Sales\nproperties:\n  customer_id: { type: string, key: true, description: The customer's id. }\n").unwrap();
+    let before = decisions_and_yaml(&dir);
+    let said = match space.accept(&w, &Decider::person("Sam")) {
+        Err(Error::Refused { message }) => message,
+        other => panic!("{:?}", other.map(|a| a.summary)),
+    };
+    assert!(said.starts_with("types/customer.yaml changed since this was proposed"), "{}", said);
+    assert_eq!(decisions_and_yaml(&dir), before, "nothing written");
+    let again = space.proposals().unwrap().remove(0);
+    assert!(!again.acceptable && again.areas.is_none() && again.changes.is_none(), "{:?}", again);
+    assert_eq!(again.blocked.as_deref(), Some(said.as_str()), "the listing says the same sentence");
+}
+
+#[test]
+fn a_bundle_that_touches_a_private_definition_is_accepted_only_through_include_private() {
+    let (_s, dir) = Scratch::copy("bundle-private", "tests/fixtures/private", "consultant");
+    let sponsor = "entity: Sponsor\ndescription: Who backs a patron's work.\narea: Work\nproperties:\n  sponsor_id: { type: string, key: true, description: The id. }\nrelationships:\n  backs: { to: Patron, cardinality: many-to-one, description: The patron it backs. }\n";
+    bundle(&dir, &[("types/sponsor.yaml", sponsor)], true);
+    let space = Space::load(&dir).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    assert!(!w.acceptable && w.areas.is_none() && w.changes.is_none(), "{:?}", w);
+    assert!(leaks(&serde_json::to_string(&w).unwrap()).is_empty());
+    let before = decisions_and_yaml(&dir);
+    match space.accept(&w, &Decider::person("Sam")) {
+        Err(Error::Refused { message }) => assert!(message.contains("touches a private definition"), "{}", message),
+        other => panic!("{:?}", other.map(|a| a.summary)),
+    }
+    assert_eq!(decisions_and_yaml(&dir), before, "nothing written");
+    let owner = space.include_private();
+    let shown = owner.proposals().unwrap().remove(0);
+    assert!(shown.acceptable && shown.areas.as_ref().is_some_and(|a| a.iter().any(|x| x.name == "Work")), "{:?}", shown);
+    owner.accept(&shown, &Decider::person("Sam")).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("types/sponsor.yaml")).unwrap(), sponsor);
+}
+
+#[test]
+fn a_proposal_of_many_files_is_accepted() {
+    // 25 entities and one sharper description each, in one propose: large by its file count (the
+    // page reviews it summary first), and accepted whole here
+    let s = Scratch::new("many-files");
+    let dir = s.0.join("shop");
+    fs::create_dir_all(dir.join("types")).unwrap();
+    fs::write(dir.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+    let names: Vec<String> = ('A'..='Y').map(|c| format!("Bin{}", c)).collect();
+    for n in &names {
+        fs::write(dir.join(format!("types/{}.yaml", n.to_lowercase())), format!("entity: {}\ndescription: A shelf.\nproperties:\n  bin_id: {{ type: string, key: true, description: The bin. }}\n", n)).unwrap();
+    }
+    let space = Space::load(&dir).unwrap();
+    let ops = names.iter().map(|n| json!({ "op": "set_type_description", "type": n, "text": format!("Shelf {} in the back room.", &n[3..]) }));
+    space.propose(&Change::ops(ops), &Note::new("Where each bin is").from_agent("shop-assistant")).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    assert_eq!(w.files.len(), 25);
+    assert!(w.acceptable && w.blocked.is_none(), "{:?}", w.blocked);
+    assert!(w.areas.is_none() && w.changes.is_none(), "a plain proposal has no areas: {:?}", w.areas);
+    let done = space.accept(&w, &Decider::person("Sam")).unwrap();
+    assert_eq!(done.files.len(), 25);
+    assert!(fs::read_to_string(dir.join("types/biny.yaml")).unwrap().contains("Shelf Y in the back room."));
+}

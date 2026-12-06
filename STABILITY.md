@@ -108,10 +108,14 @@ Three levels:
    refused if the space would have an error, written, committed as one commit
    when the space's folder has its own history, and recorded):
    - `Space::accept` accepts a proposal for a named person, and is the page's
-     Accept, the same code: refused also if the space has changed since the
-     proposal was listed, and recorded with who accepted. None accepts
-     without a person's name. `Space::dismiss` sets a proposal aside the same
-     way.
+     Accept and its Accept all, the same code: refused also if the space has
+     changed since the proposal was listed, and recorded with who accepted.
+     Since 0.4.4 it takes an import (from notes or sheets) and a bundle
+     whole, as Accept all does: one record, and on a folder with its own
+     history one merge of the proposal's `imports/<id>` branch into `main`,
+     which runs the folder's hooks as any commit does; the page alone
+     accepts one area at a time. None accepts without a person's name.
+     `Space::dismiss` sets a proposal aside the same way.
    - The page of a server the library starts (`lorefile::Server`, the
      `serve` feature: the program's server in the app's process), with
      `ServeOptions::allow_edit(true)`: it accepts and edits under the
@@ -299,7 +303,8 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              takes that `stability/mcp.txt` marks experimental;
              `Space::learn_run`, `Run`, `Learned`, `LearnedClaim`,
              `RefusedClaim`; `Space::proposals`, `Space::accept`,
-             `Space::dismiss`, `Decider`, `Waiting`, `Accepted`; `Server`,
+             `Space::dismiss`, `Decider`, `Waiting`, `WaitingArea`,
+             `Accepted`; `Server`,
              `ServeOptions`, `McpSession` and `McpOptions` (0.4.2; each
              line of them in `stability/api.txt` ends `[experimental]`)
 

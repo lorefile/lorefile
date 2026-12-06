@@ -221,7 +221,9 @@ struct Suggestion.replace_with: String
 struct SummaryAsk Clone, Debug, Default
 struct Waiting [non_exhaustive] Clone, Debug, Serialize   [experimental]
 struct Waiting.acceptable: bool   [experimental]
+struct Waiting.areas: Option<Vec<WaitingArea>>   [experimental]
 struct Waiting.blocked: Option<String>   [experimental]
+struct Waiting.changes: Option<usize>   [experimental]
 struct Waiting.created_at: String   [experimental]
 struct Waiting.detail: serde_json::Value   [experimental]
 struct Waiting.files: Vec<PlannedFile>   [experimental]
@@ -231,6 +233,9 @@ struct Waiting.seen: String; serde(skip)   [serialized, not public]   [experimen
 struct Waiting.shown_private: bool; serde(skip)   [serialized, not public]   [experimental]
 struct Waiting.summary: String   [experimental]
 struct Waiting.via: String   [experimental]
+struct WaitingArea [non_exhaustive] Clone, Debug, Eq, PartialEq, Serialize   [experimental]
+struct WaitingArea.name: String   [experimental]
+struct WaitingArea.things: usize   [experimental]
 struct WhereIs [non_exhaustive] Clone, Debug, Serialize
 struct WhereIs.connection: Option<String>
 struct WhereIs.detail: serde_json::Value

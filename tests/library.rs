@@ -704,6 +704,65 @@ fn the_library_and_the_page_accept_alike() {
     }
 }
 
+/// #58: a notes import (`lorefile import --from-markdown`), accepted whole by the library on one
+/// copy of a space and by the page's "Accept all" on another, writes the same files and makes the
+/// same merge of `imports/<id>` on `main`.
+#[test]
+fn the_library_and_the_page_accept_a_notes_import_alike() {
+    let (a, page_dir) = newsletter("import-alike-page");
+    let (_b, lib_dir) = newsletter("import-alike-lib");
+    for dir in [&page_dir, &lib_dir] {
+        git(dir, &["init", "-q", "-b", "main"]);
+        fs::write(dir.join(".gitignore"), ".lorefile/\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "first"]);
+    }
+    let notes = a.0.join("vault");
+    let o = bin().args(["export", "--markdown", "--out"]).arg(&notes).args(["--no-examples", "--dir"]).arg(&lib_dir).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let note = notes.join("entities/Draft.md");
+    let text = fs::read_to_string(&note).unwrap();
+    fs::write(&note, text.replacen("A newsletter being written.", "A newsletter being written, sent on Fridays.", 1)).unwrap();
+    for dir in [&page_dir, &lib_dir] {
+        let o = bin().args(["import", "--from-markdown"]).arg(&notes).arg("--into").arg(dir).args(["--by", "Sam"]).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    // copy B: the library, as Sam
+    let lib = Space::load(&lib_dir).unwrap();
+    let w = lib.proposals().unwrap().remove(0);
+    assert!(w.acceptable && w.changes == Some(1), "{:?}", w);
+    let lib_id = w.id.clone();
+    lib.accept(&w, &Decider::person("Sam")).unwrap();
+    // copy A: the page's Accept all, as Sam
+    let page_id = fs::read_dir(page_dir.join(".lorefile/proposals")).unwrap().filter_map(|e| e.ok()).find(|e| e.path().extension().is_some_and(|x| x == "json")).map(|e| e.path().file_stem().unwrap().to_string_lossy().to_string()).unwrap();
+    let port = 7987;
+    let srv = serve_with_history(&page_dir, port);
+    let cookie = sign_in(port);
+    let (status, _, review) = http(port, "GET", &format!("/api/proposals/{}/review", page_id), &[("Cookie", &cookie)], "");
+    assert_eq!(status, 200, "{}", review);
+    let rv: Json = serde_json::from_str(&review).unwrap();
+    assert_eq!(rv["large"], json!(true), "the page reviews an import summary first: {}", rv);
+    let (status, _, r) = http(port, "POST", "/api/proposals/accept", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": page_id, "by": "Sam", "seen": rv["fingerprint"] }).to_string());
+    assert_eq!(status, 200, "{}", r);
+    drop(srv);
+    // the same files, byte for byte (who accepted aside)
+    let (page_files, lib_files) = (yaml_files(&page_dir), yaml_files(&lib_dir));
+    assert_eq!(page_files.keys().collect::<Vec<_>>(), lib_files.keys().collect::<Vec<_>>());
+    for (path, text) in &page_files {
+        assert_eq!(&text.replace("Sam via page", "Sam via library"), &lib_files[path], "{} differs between the page's Accept all and the library's accept", path.display());
+    }
+    assert!(lib_files[Path::new("types/draft.yaml")].contains("sent on Fridays"));
+    // the same history: one merge of the import's branch on main, the branch closed
+    for (dir, id) in [(&page_dir, &page_id), (&lib_dir, &lib_id)] {
+        assert_eq!(git(dir, &["rev-list", "--count", "--first-parent", "main"]), "2", "one commit on main");
+        assert_eq!(git(dir, &["log", "-1", "--format=%P", "main"]).split_whitespace().count(), 2, "a merge");
+        assert_eq!(git(dir, &["branch", "--list", &format!("imports/{}", id)]), "", "the branch is closed");
+    }
+    let message = |dir: &Path, f: &str| git(dir, &["log", "-1", &format!("--format={}", f), "main"]);
+    assert_eq!(message(&page_dir, "%B%x00%an").replace("Sam via page", "Sam via library").replace(&page_id, &lib_id), message(&lib_dir, "%B%x00%an"));
+    assert_eq!((message(&page_dir, "%cn"), message(&lib_dir, "%cn")), ("Sam via page".to_string(), "Sam via library".to_string()));
+}
+
 #[test]
 fn the_page_shows_and_can_take_back_what_the_library_accepted() {
     let (_s, dir) = newsletter("take-back");

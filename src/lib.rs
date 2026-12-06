@@ -50,8 +50,9 @@
 //! writes a space's YAML files in three ways only, each through the page's save gate (compiled
 //! again on today's files, refused if the space would have an error, written, committed when the
 //! space has its own history, recorded): [`Space::accept`] accepts a proposal for a named person,
-//! and that accept is the page's Accept, the same code (refused also if the space changed since the
-//! proposal was listed, and recorded with who accepted); and a `lorefile::Server` you start with
+//! and that accept is the page's Accept and its Accept all, the same code (refused also if the space
+//! changed since the proposal was listed, and recorded with who accepted; an import or a bundle is
+//! taken whole); and a `lorefile::Server` you start with
 //! edits on (the `serve` feature, below; `ServeOptions::allow_edit(true)`) writes as `lorefile
 //! serve --allow-edit` does: its page accepts and edits under its own sign-in, and an agent's clean
 //! change is written straight in. No other call writes a YAML file, and `Space::accept` takes none
