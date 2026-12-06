@@ -1831,7 +1831,14 @@ fn import_markdown(folder: &Path, into: &Path, by: Option<&str>, reason: Option<
             }
         } else if !not_read.is_empty() {
             let n = not_read.iter().map(|(f, _)| f).collect::<std::collections::HashSet<_>>().len();
-            eprintln!("{} {} edits that were not read; add --report to list them", n, if n == 1 { "note has" } else { "notes have" });
+            // the reason a person can't guess, said without --report (the 0.4.3 review, ont S4)
+            let kept = not_read.iter().filter(|(_, why)| why.contains(markdown::KEEPS_PRIVATE)).map(|(f, _)| f).collect::<std::collections::HashSet<_>>().len();
+            let because = match (kept, n) {
+                (0, _) => String::new(),
+                (k, n) if k == n => format!(" ({} a (private) the note shows where the space's text names a private definition)", if k == 1 { "it keeps" } else { "each keeps" }),
+                (k, _) => format!(" ({} of them {} a (private) the note shows where the space's text names a private definition)", k, if k == 1 { "keeps" } else { "keep" }),
+            };
+            eprintln!("{} {} edits that were not read{}; add --report to list them", n, if n == 1 { "note has" } else { "notes have" }, because);
         }
     };
     let landed = |queued: Option<&str>, branch: Option<&str>, n: usize| json!({ "written": false, "queued": queued, "branch": branch, "files": n });

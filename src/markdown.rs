@@ -45,6 +45,8 @@ pub const MAX_NOTE_BYTES: u64 = 1024 * 1024;
 const FRONT_MATTER_LINES: usize = 200;
 /// The headings an entity note is split at, in the order export writes them.
 pub const ENTITY_HEADINGS: [&str; 7] = ["## Fields", "## Links", "## Linked from", "## Kind of", "## Also called", "## Rules", "## Actions"];
+/// Why import doesn't read an edit that keeps `(private)` (`keeps_private`), after what was edited.
+pub const KEEPS_PRIVATE: &str = "names a private definition, which the note shows as (private)";
 /// What an empty description reads as.
 const NO_DESCRIPTION: &str = "_No description yet._";
 /// What an empty "Links" or "Also called" section holds, so a person has a place to type.
@@ -672,6 +674,11 @@ fn index_body(view: &Ontology, names: &Names) -> String {
         "You can edit a description on an entity note, add a word under \"Also called\", or add a link under \"Links\". Then run `lorefile import --from-markdown <this folder> --into <the space>`. Your edits wait as one proposal until you accept it on the page. Nothing else you type is sent to the space, and Lorefile never writes over a note you edited.".to_string(),
         String::new(),
     ];
+    // what "(private)" means, when this export left something out (the 0.4.3 review, ont S4)
+    if view.masked.is_some() {
+        out.push("Where a description names something this space keeps private, these notes show (private). Leave those words as they are: an edit that keeps (private) is not read, since a note can't say which name stood there. To edit such a description, export with --include-private, or edit it on the page.".to_string());
+        out.push(String::new());
+    }
     // entities by their top-level area: the manifest's areas in order, then any other, then none
     let top = |t: &crate::schema::TypeDef| view.domain_of(&t.name).map(|d| d.split(AREA_SEP).next().unwrap_or(&d).trim().to_string()).filter(|d| !d.is_empty());
     let mut order: Vec<String> = view.manifest.domains.iter().map(|d| d.name.clone()).collect();
@@ -1408,7 +1415,7 @@ pub fn diff_entity(file: &str, entity: &str, front: &Front, note: &Read, cur: &R
     let removed = |what: &str| format!("{}: {} was not read: import never removes a description. Change it on the page or in its YAML", file, what);
     // an edit that keeps a `(private)` the note shows for a private name would write the
     // placeholder over that name: not read
-    let private = |what: &str| format!("{}: {} names a private definition, which the note shows as {}; the edit was not read. Export with --include-private to edit it, or change it on the page", file, what, crate::private::PLACEHOLDER);
+    let private = |what: &str| format!("{}: {} {}; the edit was not read. Export with --include-private to edit it, or change it on the page", file, what, KEEPS_PRIVATE);
     let written_field = |f: &str| t.and_then(|t| t.properties.get(f)).map(|p| p.normalize().description).unwrap_or_default();
     let written_link = |l: &str| view.relationships.iter().find(|r| r.from == entity && r.name == l).map(|r| r.description.clone()).unwrap_or_default();
     let written = written_entity(view, entity);
