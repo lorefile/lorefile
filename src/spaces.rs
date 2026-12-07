@@ -72,6 +72,9 @@ pub struct Loaded {
     /// What the YAML files looked like when this was loaded (count, bytes, a mix of every file's
     /// path, size and time), over `watch`.
     pub fp: Fingerprint,
+    /// The same without each folder's `private/` files: what an HTTP session of a caller who may
+    /// not see private definitions compares (#61), so a change only there tells it nothing.
+    pub shown: Fingerprint,
     /// The folders this state was read from: the space's own first, then each sibling space it
     /// uses (`compose::base_dirs`). A change to a YAML file in any of them is a change to it.
     pub watch: Vec<PathBuf>,
@@ -104,9 +107,9 @@ impl Loaded {
             // the files as they were before reading them: a change made while they are read is seen
             // next time. The spaces it uses are inside both fingerprints (a base edited mid-load too).
             let watch = watch_dirs(dir);
-            let fp = fingerprint_all(&watch);
+            let fp = fingerprints(&watch);
             let (ont, report) = load_ontology(dir)?;
-            if attempt < 3 && (crate::edit::being_written(dir) || fingerprint_all(&watch) != fp) {
+            if attempt < 3 && (crate::edit::being_written(dir) || fingerprint_all(&watch) != fp.0) {
                 continue;
             }
             return Ok(Loaded::of(dir, ont, report, fp, watch, with_db));
@@ -114,10 +117,11 @@ impl Loaded {
         unreachable!("the last attempt always returns")
     }
 
-    fn of(dir: &Path, ont: Ontology, report: Report, fp: Fingerprint, watch: Vec<PathBuf>, with_db: bool) -> Loaded {
+    fn of(dir: &Path, ont: Ontology, report: Report, (fp, shown): (Fingerprint, Fingerprint), watch: Vec<PathBuf>, with_db: bool) -> Loaded {
         Loaded {
             dir: dir.to_path_buf(),
             fp,
+            shown,
             watch,
             ont,
             report,
@@ -149,7 +153,7 @@ impl Loaded {
                     return None;
                 }
                 let ont = crate::private::public_view(&self.ont, set);
-                Some(Box::new(Loaded::of(&self.dir, ont, Report::default(), self.fp, self.watch.clone(), self.with_db)))
+                Some(Box::new(Loaded::of(&self.dir, ont, Report::default(), (self.fp, self.shown), self.watch.clone(), self.with_db)))
             })
             .as_deref()
     }
@@ -162,7 +166,13 @@ impl Loaded {
     /// A person's draft laid over the space (`crate::branch`): what they see until Publish.
     /// `fp` is the space's with the draft's tip mixed in, so whatever caches by it sees each save.
     pub fn overlay(&self, ont: Ontology, report: Report, fp: Fingerprint) -> Loaded {
-        Loaded::of(&self.dir, ont, report, fp, self.watch.clone(), self.with_db)
+        Loaded::of(&self.dir, ont, report, (fp, fp), self.watch.clone(), self.with_db)
+    }
+
+    /// The fingerprint a caller compares (#61): every file for one who may see private
+    /// definitions, `shown` for one who may not.
+    pub fn print(&self, private: bool) -> Fingerprint {
+        if private { self.fp } else { self.shown }
     }
 
     pub fn data(&self) -> DataLayer<'_> {
@@ -185,7 +195,7 @@ impl Loaded {
         let (ont, report) = *kept.0;
         // a save may have changed `uses:`: the folders are worked out again
         let watch = watch_dirs(&self.dir);
-        let fp = fingerprint_all(&watch);
+        let fp = fingerprints(&watch);
         Ok(Loaded::of(&self.dir, ont, report, fp, watch, self.with_db))
     }
 
@@ -213,15 +223,22 @@ pub struct Slot {
     with_db: bool,
     kept: Mutex<Option<Arc<Loaded>>>,
     one: Mutex<()>,
+    /// Told each time a new state replaces the kept one (`Registry::on_change`).
+    changed: Option<Arc<dyn Fn() + Send + Sync>>,
 }
+
+/// What a registry tells, with a space's id, each time a new state of that space replaces the
+/// one kept: a read that found its files changed, or a save. Never for a space's first read, nor
+/// for a read that found nothing new. A server's notification streams wake on it (#61).
+pub type OnChange = Arc<dyn Fn(&str) + Send + Sync>;
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Slot {
-    fn new(dir: &Path, with_db: bool) -> Slot {
-        Slot { dir: dir.to_path_buf(), with_db, kept: Mutex::new(None), one: Mutex::new(()) }
+    fn new(dir: &Path, with_db: bool, changed: Option<Arc<dyn Fn() + Send + Sync>>) -> Slot {
+        Slot { dir: dir.to_path_buf(), with_db, kept: Mutex::new(None), one: Mutex::new(()), changed }
     }
 
     /// The state as last read or saved, if there is one; nothing is read.
@@ -231,7 +248,11 @@ impl Slot {
 
     fn publish(&self, l: Loaded) -> Arc<Loaded> {
         let a = Arc::new(l);
-        *locked(&self.kept) = Some(a.clone());
+        let had = locked(&self.kept).replace(a.clone()).is_some();
+        // a first read is no change
+        if let (true, Some(f)) = (had, &self.changed) {
+            f();
+        }
         a
     }
 
@@ -330,6 +351,7 @@ pub struct Registry {
     pub examples_dir: Option<PathBuf>,
     loaded: HashMap<String, Arc<Slot>>,
     with_db: bool,
+    on_change: Option<OnChange>,
 }
 
 /// (files, bytes, mix) over the YAML files of the folders a space is read from. `mix` adds up
@@ -372,9 +394,14 @@ fn fnv1a_128(parts: &[&[u8]]) -> u128 {
 /// The fingerprint over several folders (`watch_dirs`). Each file adds its own hash to `mix`, so
 /// the result is the same whatever order the walk gives.
 pub fn fingerprint_all(dirs: &[PathBuf]) -> Fingerprint {
-    let mut n = 0usize;
-    let mut bytes = 0u64;
-    let mut mix = 0u128;
+    fingerprints(dirs).0
+}
+
+/// `fingerprint_all`, and the same without the files under each folder's `private/` (`Loaded::shown`),
+/// from one walk. A definition marked private inside a shown file counts with that file.
+pub fn fingerprints(dirs: &[PathBuf]) -> (Fingerprint, Fingerprint) {
+    let mut all = (0usize, 0u64, 0u128);
+    let mut shown = (0usize, 0u64, 0u128);
     for (i, dir) in dirs.iter().enumerate() {
         for e in walkdir::WalkDir::new(dir)
             .into_iter()
@@ -392,17 +419,23 @@ pub fn fingerprint_all(dirs: &[PathBuf]) -> Fingerprint {
                 continue;
             }
             if let Ok(m) = e.metadata() {
-                n += 1;
                 let len = m.len();
-                bytes += len;
                 let time = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
                 let rel = e.path().strip_prefix(dir).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
                 let h = fnv1a_128(&[&(i as u64).to_le_bytes(), rel.as_bytes(), &[0u8], &len.to_le_bytes(), &time.to_le_bytes()]);
-                mix = mix.wrapping_add(h);
+                let add = |f: &mut Fingerprint| {
+                    f.0 += 1;
+                    f.1 += len;
+                    f.2 = f.2.wrapping_add(h);
+                };
+                add(&mut all);
+                if !crate::private::under_private(&rel) {
+                    add(&mut shown);
+                }
             }
         }
     }
-    (n, bytes, mix)
+    (all, shown)
 }
 
 fn has_manifest(dir: &Path) -> bool {
@@ -543,7 +576,7 @@ impl Registry {
         if !single && !root.exists() {
             std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
         }
-        let mut reg = Registry { root: root.to_path_buf(), single, spaces: IndexMap::new(), examples_dir: None, loaded: HashMap::new(), with_db };
+        let mut reg = Registry { root: root.to_path_buf(), single, spaces: IndexMap::new(), examples_dir: None, loaded: HashMap::new(), with_db, on_change: None };
         reg.scan_user_spaces();
         if with_examples {
             let mut dest = lorefile_dir(root).join("examples");
@@ -684,7 +717,18 @@ impl Registry {
     pub fn slot(&mut self, id: &str) -> Result<Arc<Slot>> {
         let space = self.spaces.get(id).ok_or_else(|| anyhow!("no space named '{}'", id))?;
         let with_db = self.with_db;
-        Ok(self.loaded.entry(id.to_string()).or_insert_with(|| Arc::new(Slot::new(&space.dir, with_db))).clone())
+        let changed = self.on_change.clone().map(|f| {
+            let id = id.to_string();
+            Arc::new(move || f(&id)) as Arc<dyn Fn() + Send + Sync>
+        });
+        Ok(self.loaded.entry(id.to_string()).or_insert_with(|| Arc::new(Slot::new(&space.dir, with_db, changed))).clone())
+    }
+
+    /// Tell `f` each time a new state of a space replaces the one kept (`OnChange`). Slots made
+    /// before are let go (a request holding one keeps it), so every space read from now on tells.
+    pub fn on_change(&mut self, f: OnChange) {
+        self.on_change = Some(f);
+        self.loaded.clear();
     }
 
     /// Drop what is kept about one space beside its state (after a write, or when it was read again).
@@ -1249,7 +1293,7 @@ mod tests {
         let l = Loaded::open(&shop, false).unwrap();
         assert_eq!(l.watch, vec![shop.clone(), root.join("base"), root.join("core")], "its own folder, then each space it uses; `..` and an absolute path add none");
         assert_eq!(l.ont.types["Thing"].description, "A thing in the core.");
-        let slot = Slot::new(&shop, false);
+        let slot = Slot::new(&shop, false, None);
         let (first, read) = slot.read().unwrap();
         assert!(read && first.ont.types["Thing"].description == "A thing in the core.");
         assert!(!slot.read().unwrap().1, "nothing changed: nothing is read");
@@ -1258,6 +1302,28 @@ mod tests {
         let (now, read) = slot.read().unwrap();
         assert!(read, "a change in a used space is a change to the space");
         assert_eq!(now.ont.types["Thing"].description, "A THING in the core.");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #61: the registry tells, with the space's id, each time a new state replaces the kept one
+    /// (what wakes a server's notification streams); never for a first read or a read with nothing new.
+    #[test]
+    fn a_new_state_is_told_and_a_first_read_is_not() {
+        let root = scratch("on-change");
+        let thing = |text: &str| format!("entity: Thing\ndescription: {}\nproperties:\n  thing_id: {{ type: string, key: true, description: The id. }}\n", text);
+        write_at(&root.join("shop/ontology.yaml"), "name: shop\nformat: 5\n", hours_ago(9));
+        write_at(&root.join("shop/types/thing.yaml"), &thing("A thing."), hours_ago(9));
+        let mut reg = Registry::discover(&root, false, false).unwrap();
+        let told: Arc<Mutex<Vec<String>>> = Arc::default();
+        let t = told.clone();
+        reg.on_change(Arc::new(move |id: &str| t.lock().unwrap().push(id.to_string())));
+        reg.get("shop").unwrap();
+        reg.get("shop").unwrap();
+        assert!(told.lock().unwrap().is_empty(), "a first read and a read with nothing new are no change");
+        write_at(&root.join("shop/types/thing.yaml"), &thing("A THING."), hours_ago(20));
+        reg.get("shop").unwrap();
+        reg.get("shop").unwrap();
+        assert_eq!(*told.lock().unwrap(), ["shop"], "told once, with the space's id");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

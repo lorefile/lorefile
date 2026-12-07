@@ -2691,6 +2691,7 @@ impl McpSession {
             show_examples: false,
             embedded: true,
             changed: self.changed,
+            seen: None,
         }
     }
 

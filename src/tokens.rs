@@ -409,6 +409,16 @@ impl Live {
         j
     }
 
+    /// Whether the token named `name` and made at `created` (`Grant::created`) is still in the file,
+    /// read again when it changed: an MCP session opened with it ends once it is revoked, also by
+    /// `lorefile token revoke` from another process (#61). A token revoked and made again under
+    /// the same name is another token.
+    pub fn has(&self, name: &str, created: i64) -> bool {
+        let mut st = self.lock();
+        self.reload(&mut st);
+        st.broken.is_none() && st.tokens.iter().any(|t| t.name == name && t.created_at() == created)
+    }
+
     /// The page's Revoke: the file read fresh, the name taken out, written.
     pub fn revoke(&self, name: &str) -> Result<(), String> {
         let mut st = self.lock();
