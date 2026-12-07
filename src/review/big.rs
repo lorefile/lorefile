@@ -502,6 +502,13 @@ pub fn get(ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<
     b
 }
 
+/// The proposal compiled and checked against `ont`, as [`get`] does, and not kept: for the library's
+/// listing, which compiles each import or bundle once per call and never reads an answer worked
+/// out for files read before (#58).
+pub fn fresh(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
+    compute(ont, report, p)
+}
+
 /// What Accept writes, and the space compiled and checked with it.
 type Checked = (Vec<(String, String)>, Ontology, Report);
 

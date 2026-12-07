@@ -1085,6 +1085,26 @@ fn is_md(name: &str) -> bool {
     name.len() > 3 && name[name.len() - 3..].eq_ignore_ascii_case(".md")
 }
 
+/// A path made absolute with every folder that exists resolved (symbolic links and all), so two
+/// spellings of one folder compare equal.
+pub fn resolved(p: &Path) -> PathBuf {
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf()) };
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = abs.clone();
+    loop {
+        if let Ok(c) = at.canonicalize() {
+            return tail.into_iter().rev().fold(c, |acc, part| acc.join(part));
+        }
+        match (at.file_name().map(|n| n.to_os_string()), at.parent().map(|x| x.to_path_buf())) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                at = parent;
+            }
+            _ => return abs,
+        }
+    }
+}
+
 /// Every `.md` file under `dir`, at any depth: folders whose name starts with `.` are skipped, and
 /// a symbolic link is never followed (one named `.md` is counted, never read). Past [`MAX_NOTES`]
 /// files it stops with `None`.

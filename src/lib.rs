@@ -50,13 +50,17 @@
 //! writes a space's YAML files in three ways only, each through the page's save gate (compiled
 //! again on today's files, refused if the space would have an error, written, committed when the
 //! space has its own history, recorded): [`Space::accept`] accepts a proposal for a named person,
-//! and that accept is the page's Accept, the same code (refused also if the space changed since the
-//! proposal was listed, and recorded with who accepted); and a `lorefile::Server` you start with
+//! and that accept is the page's Accept and its Accept all, the same code (refused also if the space
+//! changed since the proposal was listed, and recorded with who accepted; an import or a bundle is
+//! taken whole); and a `lorefile::Server` you start with
 //! edits on (the `serve` feature, below; `ServeOptions::allow_edit(true)`) writes as `lorefile
 //! serve --allow-edit` does: its page accepts and edits under its own sign-in, and an agent's clean
 //! change is written straight in. No other call writes a YAML file, and `Space::accept` takes none
-//! without a person's name; [`Space::propose`] and [`Space::learn_run`] write one proposal under
-//! `.lorefile/`, and an [`McpSession`] only queues. It reads rows inside the space's folder only,
+//! without a person's name; [`Space::propose`], [`Space::learn_run`] and
+//! [`Space::import_markdown`] write one proposal under `.lorefile/` (an import from notes, on its
+//! own branch in a folder with its own history, which runs the folder's `reference-transaction`
+//! and `post-index-change` hooks), [`Space::export_markdown`] writes Markdown notes outside the
+//! space and never a YAML file, and an [`McpSession`] only queues. It reads rows inside the space's folder only,
 //! and besides a save's own `git` commands (the ones the page's save runs, and so the folder's git
 //! hooks: accept only in folders you trust) starts no process but three read-only `git` commands,
 //! as `lorefile validate` does to say W161: when a private definition sits in a file Share pushes
@@ -139,7 +143,6 @@ mod approvals;
 mod changes;
 mod extra;
 mod loader;
-#[cfg(feature = "cli")]
 mod markdown;
 mod migrate;
 mod plainyaml;
