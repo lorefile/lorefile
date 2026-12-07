@@ -453,18 +453,21 @@ fn sample_rows_reach_the_data_tab_and_data_and_sql_labelled() {
     let kind = get(port, "/api/where?name=TransferBag");
     assert_eq!((kind["sample"]["readable_here"].as_bool(), kind["readable_here"].as_bool()), (Some(true), Some(false)), "{}", kind);
     assert!(get(port, "/api/instances?name=TransferBag")["from_sample"].is_string());
-    // Data & SQL: the view over sample rows says so, and so does a query that reads it
-    let tables = get(port, "/api/tables");
-    let views = tables["views"].as_array().cloned().unwrap_or_default();
-    let bag = views.iter().find(|v| v["name"] == "Bag").cloned().unwrap_or(Json::Null);
-    assert!(bag["sample"].as_str().unwrap_or("").contains("sample_day.bags"), "{}", tables);
-    let q = http(port, "POST", "/api/query", &json!({ "sql": "select bag_id from Bag order by bag_id" }).to_string());
-    assert_eq!(q["row_count"], 4, "{}", q);
-    let notes = q["from_sample"].as_array().cloned().unwrap_or_default();
-    assert_eq!(notes.len(), 1, "{}", q);
-    assert!(notes[0].as_str().unwrap().contains("not from brs"), "{}", q);
-    let plain = http(port, "POST", "/api/query", &json!({ "sql": "select count(*) as n from nodes" }).to_string());
-    assert!(plain.get("from_sample").is_none(), "only views over sample rows are named: {}", plain);
+    // Data & SQL: the view over sample rows says so, and so does a query that reads it;
+    // `/api/tables` and `/api/query` need the `duckdb` feature (tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let tables = get(port, "/api/tables");
+        let views = tables["views"].as_array().cloned().unwrap_or_default();
+        let bag = views.iter().find(|v| v["name"] == "Bag").cloned().unwrap_or(Json::Null);
+        assert!(bag["sample"].as_str().unwrap_or("").contains("sample_day.bags"), "{}", tables);
+        let q = http(port, "POST", "/api/query", &json!({ "sql": "select bag_id from Bag order by bag_id" }).to_string());
+        assert_eq!(q["row_count"], 4, "{}", q);
+        let notes = q["from_sample"].as_array().cloned().unwrap_or_default();
+        assert_eq!(notes.len(), 1, "{}", q);
+        assert!(notes[0].as_str().unwrap().contains("not from brs"), "{}", q);
+        let plain = http(port, "POST", "/api/query", &json!({ "sql": "select count(*) as n from nodes" }).to_string());
+        assert!(plain.get("from_sample").is_none(), "only views over sample rows are named: {}", plain);
+    }
 }
 
 #[test]

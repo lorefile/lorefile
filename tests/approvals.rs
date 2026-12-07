@@ -617,10 +617,13 @@ fn both_exports_carry_approvals_and_callers() {
         all.push_str(&fs::read_to_string(e.unwrap().path()).unwrap_or_default());
     }
     assert!(all.contains("approvals") && all.contains("amount <= 500") && all.contains("support-agent") && all.contains("billing-agent"), "{}", all);
-    let ttl = sp.0.join("out.ttl");
-    let out = bin().args(["export", "--rdf", "--no-examples", "--dir"]).arg(&sp.0).arg("--out").arg(&ttl).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let t = fs::read_to_string(&ttl).unwrap();
-    assert!(t.contains("approvals") && t.contains("amount <= 500") && t.contains("support-agent") && t.contains("billing-agent"), "{}", t);
-    assert!(!t.contains("sh:property") || !t.contains("approvals\" ;"), "no SHACL shape for approvals");
+    // the Turtle export needs the `rdf` feature (tests/README.md)
+    if cfg!(feature = "rdf") {
+        let ttl = sp.0.join("out.ttl");
+        let out = bin().args(["export", "--rdf", "--no-examples", "--dir"]).arg(&sp.0).arg("--out").arg(&ttl).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let t = fs::read_to_string(&ttl).unwrap();
+        assert!(t.contains("approvals") && t.contains("amount <= 500") && t.contains("support-agent") && t.contains("billing-agent"), "{}", t);
+        assert!(!t.contains("sh:property") || !t.contains("approvals\" ;"), "no SHACL shape for approvals");
+    }
 }
