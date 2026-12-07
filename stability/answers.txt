@@ -8,6 +8,7 @@ search           [].score
 search           [].snippet
 list             (text)
 describe         actions
+describe         comes_from
 describe         constraints
 describe         constraints[].applies_to
 describe         constraints[].grade

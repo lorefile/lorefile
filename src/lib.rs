@@ -161,6 +161,7 @@ mod page;
 mod patch;
 mod people;
 mod plane;
+mod promote;
 mod proposals;
 #[cfg(feature = "rdf")]
 mod rdf;

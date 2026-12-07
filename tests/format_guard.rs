@@ -1354,10 +1354,12 @@ fn n4_the_guard_fetches_main_and_the_tags_in_a_shallow_clone_and_makes_it_whole(
 fn n8_version_says_the_file_format() {
     let out = ok(bin().arg("--version").output().unwrap(), "--version");
     let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    // then how this build keeps history (#54): `lorefile 0.4.4 (file format 5; history: built-in)`
-    let re = regex::Regex::new(r"^lorefile \d+\.\d+\.\d+ \(file format 5; history: (built-in|git program)\)$").unwrap();
+    // then how this build keeps history (#54) and the previews this copy has, when it has any (format
+    // freeze spec, 1d): `lorefile 0.4.4 (file format 5; history: built-in; previews: extend@1)`
+    let re = regex::Regex::new(r"^lorefile \d+\.\d+\.\d+ \(file format 5; history: (built-in|git program)(; previews: [a-z0-9@, -]+)?\)$").unwrap();
     assert!(re.is_match(&line), "{}", line);
-    let built_in = line.ends_with("history: built-in)");
+    assert!(line.contains("previews: extend@1"), "{}", line);
+    let built_in = line.contains("; history: built-in");
     assert_eq!(built_in, cfg!(feature = "git-builtin"), "{}", line);
 }
 

@@ -29,6 +29,11 @@ pub struct Override {
     /// The fingerprint of the base's version, as compiled from its file: what a space records in
     /// `overrides:` and `validate` compares (format 4).
     pub base: String,
+    /// The definition that wins is an earlier base's, not this space's own (#75): two bases define
+    /// the name and the first listed in `uses:` wins. W147 names both bases.
+    pub between_bases: bool,
+    /// This space's copy is the same as the base's, word for word (#75): W168 says to remove it.
+    pub same: bool,
 }
 
 /// Whether a `params:` value may be written into the files it fills. A value is spliced into each
@@ -571,7 +576,11 @@ fn rename_value(v: &mut Yaml, r: &Renames, types_fields: &IndexMap<String, Vec<S
 /// also writes is overridden, and said. Problems go to `raw.problems`.
 pub fn apply(raw: &mut Raw, root: &Path) {
     let mut chain = vec![root.to_string_lossy().to_string()];
-    apply_at(raw, root, 0, &mut chain);
+    apply_at(raw, root, 0, &mut chain, None);
+    // an extension (`extend: true`, preview `extend@1`) that found no used entity to add to
+    for t in raw.types.iter().filter(|t| t.extend) {
+        raw.coded.push(("E044", t.file.clone(), format!("{} in {} says `extend: true`, but no pack or space this one uses defines {}: name an entity from `uses:`, or take `extend:` out to define {} here", t.name, t.file, t.name, t.name)));
+    }
     // a space built on others lists its definitions in the order of their files, as the same files
     // laid out flat load (an export imported back): its own, then each base's under `uses/`
     if raw.manifest.as_ref().map(|m| !m.uses.is_empty()).unwrap_or(false) {
@@ -590,7 +599,9 @@ pub fn apply(raw: &mut Raw, root: &Path) {
     }
 }
 
-fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
+/// `own`: the label of the space `raw` is, when it is a base being read for another (its files are
+/// named `uses/<own>/…`); `None` for the space itself.
+fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>, own: Option<&str>) {
     let Some(manifest) = raw.manifest.clone() else { return };
     if manifest.uses.is_empty() {
         return;
@@ -698,32 +709,149 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>) {
         if used.manifest.as_ref().map(|m| !m.uses.is_empty()).unwrap_or(false) {
             let base_root = u.space.as_deref().and_then(|s| root.parent().map(|p| p.join(s.trim()))).unwrap_or_else(|| root.to_path_buf());
             chain.push(label.clone());
-            apply_at(&mut used, &base_root, depth + 1, chain);
+            apply_at(&mut used, &base_root, depth + 1, chain, Some(&label));
             chain.pop();
         }
+        // a base's extension that found nothing in that base's own `uses:` adds to nothing: never to an
+        // entity of another base this space uses (the 0.4.4 review, engineer 5)
+        let mut i = 0;
+        while i < used.types.len() {
+            if used.types[i].extend {
+                let t = used.types.remove(i);
+                raw.coded.push(("E044", t.file.clone(), format!("{} in {} says `extend: true`, but {} uses no pack or space that defines {}: it adds to nothing here, and never to an entity of another base this space uses", t.name, t.file, label, t.name)));
+            } else {
+                i += 1;
+            }
+        }
         raw.problems.append(&mut used.problems);
+        raw.coded.append(&mut used.coded);
         raw.newer_bases.append(&mut used.newer_bases);
         // a base's own bases with a `format:` that is no whole number: still the base's, by label
         raw.odd_formats.extend(used.odd_formats.drain(..).map(|(w, s)| (w.or_else(|| Some(label.clone())), s)));
         let used_manifest = used.manifest.take();
-        merge(raw, used, used_manifest, &label);
+        merge(raw, used, used_manifest, &label, own);
     }
 }
 
+/// A file under a `private/` folder: this space's (`private/…`) or a base's (`uses/<base>/private/…`).
+fn in_private_folder(file: &str) -> bool {
+    let f = file.replace('\\', "/");
+    match f.strip_prefix("uses/") {
+        Some(rest) => rest.split_once('/').map(|(_, inside)| inside.starts_with("private/")).unwrap_or(false),
+        None => f.starts_with("private/"),
+    }
+}
+
+/// The keys an extension (`extend: true`) writes that only a copy of the entity may change: every
+/// key but `entity`, `extend`, `properties` and `instances`.
+pub fn extension_keys(t: &crate::schema::TypeDef) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let mut say = |written: bool, k: &'static str| {
+        if written {
+            out.push(k);
+        }
+    };
+    say(!t.description.trim().is_empty(), "description");
+    say(t.domain.is_some(), "area");
+    say(!t.relationships.is_empty(), "relationships");
+    say(t.source.is_some(), "source");
+    say(!t.owner.trim().is_empty(), "owner");
+    say(!t.tags.is_empty(), "tags");
+    say(t.iri.is_some(), "iri");
+    say(t.extends.is_some(), "extends");
+    say(t.where_.is_some(), "where");
+    say(!t.includes.is_empty(), "includes");
+    say(t.sample.is_some(), "sample");
+    say(!t.decided.is_empty(), "decided");
+    say(!t.forbidden.is_empty(), "forbidden");
+    say(!t.waivers.is_empty(), "waivers");
+    say(!t.copies.is_empty(), "copies");
+    say(t.rows.is_some(), "rows");
+    say(t.private, "private");
+    say(t.retired.is_some(), "retired");
+    say(!t.extra.is_empty(), "extra");
+    out
+}
+
+/// A row's key as `set_row` names it: its key fields' values joined with `|`, or `None` when a key
+/// field is missing from it.
+fn row_key(row: &IndexMap<String, Yaml>, keys: &[String]) -> Option<String> {
+    let parts: Option<Vec<String>> = keys.iter().map(|k| row.get(k).filter(|v| !v.is_null()).map(crate::ontology::yaml_words)).collect();
+    parts.map(|p| p.join("|"))
+}
+
+/// `ext` (an `extend: true` entity of this space, preview `extend@1`, #71) laid onto `base`, the
+/// used entity of the same name: its fields added, its rows appended, each remembered with the
+/// file it came from. A field or a row key the base already has, a key field, and any key but
+/// `properties:` and `instances:` are E044, and left out: an extension only adds.
+fn extend_onto(base: &mut crate::schema::TypeDef, ext: &crate::schema::TypeDef, label: &str, coded: &mut Vec<(&'static str, String, String)>) {
+    // the layer that defines the entity, and the one that holds each field or row: with two layers
+    // extending one entity they differ from the base this space uses (the 0.4.4 review, ontology 5)
+    let layer = |file: &str| crate::ontology::layer_of(&[], file).unwrap_or_else(|| label.to_string());
+    let root = layer(&base.file);
+    let from = root.as_str();
+    for k in extension_keys(ext) {
+        coded.push(("E044", ext.file.clone(), format!("`{}:` on {} in {}: an extension adds fields and rows to {}'s {}, nothing else; to change its {}, copy the entity (an override)", k, ext.name, ext.file, from, ext.name, k)));
+    }
+    let keys: Vec<String> = base.properties.iter().filter(|(_, p)| p.normalize().key).map(|(n, _)| n.clone()).collect();
+    for (f, p) in &ext.properties {
+        if base.properties.contains_key(f) {
+            let holder = base.added.get(f).map(|x| layer(x)).unwrap_or_else(|| root.clone());
+            let whose_field = if holder.starts_with("pack ") { "a pack field" } else { "a field of a used space" };
+            coded.push(("E044", ext.file.clone(), format!("`{}` already exists on {} from {}; a change to {} needs an override (or give the added field another name). That field is in {}, the added one in {}", f, base.name, holder, whose_field, base.added.get(f).unwrap_or(&base.file), ext.file)));
+            continue;
+        }
+        if p.normalize().key {
+            coded.push(("E044", ext.file.clone(), format!("`{}` on {} in {} is a key field: {}'s key is {}'s, so a field an extension adds is never a key", f, ext.name, ext.file, base.name, from)));
+            continue;
+        }
+        base.properties.insert(f.clone(), p.clone());
+        base.added.insert(f.clone(), ext.file.clone());
+    }
+    if base.row_from.len() != base.instances.len() {
+        base.row_from = vec![base.file.clone(); base.instances.len()];
+    }
+    let taken: Vec<String> = if keys.is_empty() { vec![] } else { base.instances.iter().filter_map(|r| row_key(r, &keys)).collect() };
+    for row in &ext.instances {
+        if let Some(k) = (!keys.is_empty()).then(|| row_key(row, &keys)).flatten() {
+            if taken.contains(&k) {
+                let holder = base.instances.iter().position(|r| row_key(r, &keys).as_deref() == Some(k.as_str())).and_then(|i| base.row_from.get(i)).map(|f| layer(f)).unwrap_or_else(|| root.clone());
+                coded.push(("E044", ext.file.clone(), format!("{}'s row `{}` already exists in {}; an extension adds rows, so a change to one of {}'s needs a copy of the entity (an override)", base.name, k, holder, holder)));
+                continue;
+            }
+        }
+        base.instances.push(row.clone());
+        base.row_from.push(ext.file.clone());
+    }
+    base.extension = Some(ext.file.clone());
+}
+
 /// `used` laid under `raw`: what `raw` writes under the same name wins (an override, said).
-fn merge(raw: &mut Raw, used: Raw, used_manifest: Option<Manifest>, label: &str) {
+fn merge(raw: &mut Raw, mut used: Raw, used_manifest: Option<Manifest>, label: &str, own: Option<&str>) {
+    // which of `raw`'s files are its own: not under `uses/`, or, for a base, under its own label
+    let own_prefix = own.map(|l| format!("uses/{}/", l.replace(' ', "-")));
+    let is_own = |file: &str| match &own_prefix {
+        Some(p) => file.starts_with(p.as_str()),
+        None => !file.starts_with("uses/"),
+    };
     macro_rules! take {
         ($field:ident, $kind:expr, $name:expr) => {
             for x in used.$field {
                 let n = ($name)(&x);
                 if let Some(mine) = raw.$field.iter().find(|y| ($name)(y) == n) {
                     let file = file_of(mine);
-                    let mut v = serde_json::to_value(&x).unwrap_or(serde_json::Value::Null);
-                    if let Some(o) = v.as_object_mut() {
-                        o.remove("file");
-                    }
+                    let without_file = |v: serde_json::Value| -> serde_json::Value {
+                        let mut v = v;
+                        if let Some(o) = v.as_object_mut() {
+                            o.remove("file");
+                        }
+                        v
+                    };
+                    let v = without_file(serde_json::to_value(&x).unwrap_or(serde_json::Value::Null));
                     let base = crate::trust::fingerprint(&v);
-                    raw.overrides.push(Override { kind: $kind, name: n, from: label.to_string(), file, base });
+                    let between_bases = !is_own(&file);
+                    let same = !between_bases && without_file(serde_json::to_value(mine).unwrap_or(serde_json::Value::Null)) == v;
+                    raw.overrides.push(Override { kind: $kind, name: n, from: label.to_string(), file, base, between_bases, same });
                     continue;
                 }
                 raw.$field.push(x);
@@ -781,6 +909,40 @@ fn merge(raw: &mut Raw, used: Raw, used_manifest: Option<Manifest>, label: &str)
             self.file.clone()
         }
     }
+    // an entity this space extends (`extend: true`) takes the used one's fields and rows and adds
+    // its own; any other entity of the same name overrides it
+    let mut used_types = Vec::new();
+    for x in std::mem::take(&mut used.types) {
+        let exts: Vec<usize> = raw.types.iter().enumerate().filter(|(_, y)| y.extend && y.name == x.name).map(|(i, _)| i).collect();
+        if exts.is_empty() {
+            used_types.push(x);
+            continue;
+        }
+        let mut taken: Vec<crate::schema::TypeDef> = Vec::new();
+        for i in exts.into_iter().rev() {
+            taken.insert(0, raw.types.remove(i));
+        }
+        let mut merged = x;
+        let mut laid: Option<String> = None;
+        for ext in &taken {
+            // what an extension adds is shown with the entity: a file under `private/` (which never
+            // leaves this computer) can't hold it for an entity that is shown, so it is refused and
+            // nothing of it is laid on (the 0.4.4 security review, 1)
+            if in_private_folder(&ext.file) && !(merged.private || in_private_folder(&merged.file)) {
+                raw.coded.push(("E044", ext.file.clone(), format!("{} in {} extends {}'s {}, which is shown: the fields and rows an extension adds are shown with the entity, so a file under `private/` can't hold them. Keep the extension in a shared file (a field there can say `private: true`), or copy the entity into `private/`", ext.name, ext.file, label, ext.name)));
+                continue;
+            }
+            match &laid {
+                None => {
+                    extend_onto(&mut merged, ext, label, &mut raw.coded);
+                    laid = Some(ext.file.clone());
+                }
+                Some(first) => raw.coded.push(("E044", ext.file.clone(), format!("{} is extended in two files ({} and {}): keep the fields and rows it adds in one", merged.name, first, ext.file))),
+            }
+        }
+        raw.types.push(merged);
+    }
+    used.types = used_types;
     take!(types, "entity", |x: &crate::schema::TypeDef| x.name.clone());
     take!(relationships, "link", |x: &crate::schema::RelationshipStandalone| format!("{}.{}", x.from, x.name));
     take!(constraints, "guardrail", |x: &crate::schema::Constraint| x.id.clone());
@@ -802,6 +964,16 @@ fn merge(raw: &mut Raw, used: Raw, used_manifest: Option<Manifest>, label: &str)
         }
     }
     raw.used.push(label.to_string());
+    // which listed base brought each base: for the words that say why one wins (#75)
+    let beneath = std::mem::take(&mut used.reached);
+    if own.is_none() {
+        raw.through.entry(label.to_string()).or_insert_with(|| label.to_string());
+        for l in &beneath {
+            raw.through.entry(l.clone()).or_insert_with(|| label.to_string());
+        }
+    }
+    raw.reached.push(label.to_string());
+    raw.reached.extend(beneath);
 }
 
 /// The variants a space's params rule out, left out of the compiled metric: a variant whose `when`
