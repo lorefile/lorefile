@@ -356,7 +356,7 @@ fn push_refuses_a_private_definition_and_push_anyway_records_who() {
     assert!(e.starts_with("Push refused: 1 private definition would leave this computer. Nothing was sent."), "{}", e);
     assert!(e.contains("Therapist is private and types/people.yaml is pushed to the remote: move the file to private/, or set `private` off."), "{}", e);
     assert_eq!(r["private"]["travel"], serde_json::json!([{ "words": "Therapist", "kind": "entity", "name": "Therapist", "file": "types/people.yaml" }]));
-    assert_eq!(r["private"]["carried"], serde_json::json!({ "tracked": [], "untracked": [], "earlier": [], "elsewhere": [] }));
+    assert_eq!(r["private"]["carried"], serde_json::json!({ "tracked": [], "untracked": [], "earlier": [], "changed": [], "elsewhere": [] }));
     assert_eq!(sent(), "", "nothing reached the remote");
 
     // Push anyway asks who decided: no name, or an agent's, sends nothing

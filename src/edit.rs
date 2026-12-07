@@ -3875,6 +3875,8 @@ pub struct Keyed {
     /// Only in a commit the push sends: the files at the tip no longer show it (it moved to
     /// `private/` or was removed since).
     pub earlier: bool,
+    /// The remote has its file, in an older version: this push sends the new one.
+    pub changed: bool,
 }
 
 /// A file under a space's `private/` folder that a Push would send (#60).
@@ -3888,6 +3890,8 @@ pub struct CarriedFile {
     pub file: String,
     /// Only in a commit the push sends: the tip no longer holds it.
     pub earlier: bool,
+    /// The remote has it, in an older version: this push sends the new one.
+    pub changed: bool,
 }
 
 /// What a Push would carry that is meant to stay on this computer (#60): what `private_in_push`
@@ -3959,12 +3963,16 @@ impl Travel {
                 if k.earlier {
                     j["earlier"] = json!(true);
                 }
+                if k.changed {
+                    j["changed"] = json!(true);
+                }
                 j
             })
             .collect();
         let here = |earlier: bool| self.files.iter().filter(|f| f.here && f.earlier == earlier).map(|f| f.file.clone()).collect::<Vec<_>>();
         let elsewhere: Vec<Json> = self.files.iter().filter(|f| !f.here).map(|f| json!({ "space": f.space, "file": f.file, "earlier": f.earlier })).collect();
-        json!({ "travel": travel, "carried": { "tracked": here(false), "untracked": [], "earlier": here(true), "elsewhere": elsewhere } })
+        let changed: Vec<String> = self.files.iter().filter(|f| f.here && f.changed).map(|f| f.file.clone()).collect();
+        json!({ "travel": travel, "carried": { "tracked": here(false), "untracked": [], "earlier": here(true), "changed": changed, "elsewhere": elsewhere } })
     }
 }
 
@@ -3982,6 +3990,8 @@ fn keyed_line(k: &Keyed) -> String {
     let at = elsewhere_words(&k.space, k.here);
     if k.earlier {
         format!("{}{} is private, and a commit this push sends has it in {}, so the remote would get it even though the files here no longer do: take it out of those commits with git in a terminal, or push anyway.", at, sentence(&k.words), k.file)
+    } else if k.changed {
+        format!("{}{} is private, and {} has changed since the remote last got it, so this push would send the new version: move the file to private/, or set `private` off.", at, sentence(&k.words), k.file)
     } else {
         format!("{}{} is private and {} is pushed to the remote: move the file to private/, or set `private` off.", at, sentence(&k.words), k.file)
     }
@@ -3993,6 +4003,8 @@ fn file_line(f: &CarriedFile) -> String {
     let folder = if f.here { "this space's folder".to_string() } else if f.space.is_empty() { "the repository's top folder".to_string() } else { format!("the folder {}", f.space) };
     if f.earlier {
         format!("{}A commit this push sends adds {}, so the remote would get it even though git no longer tracks it: take it out of those commits with git in a terminal, or push anyway.", at, f.file)
+    } else if f.changed {
+        format!("{}git tracks {}, and it has changed since the remote last got it, so a push carries the new version: in {}, add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit.", at, f.file, folder)
     } else {
         format!("{}git tracks {}, so a push carries it: in {}, add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit.", at, f.file, folder)
     }
@@ -4282,11 +4294,11 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
     };
     // per space: its YAML at HEAD (path → blob) and its files under private/ at HEAD
     let mut yaml: Vec<std::collections::BTreeMap<String, String>> = vec![Default::default(); spaces.len()];
-    let mut tracked: Vec<Vec<String>> = vec![Vec::new(); spaces.len()];
+    let mut tracked: Vec<Vec<(String, String)>> = vec![Vec::new(); spaces.len()];
     for (oid, path) in &tree {
         let Some((i, inner)) = inside(path) else { continue };
         if crate::private::under_private(&inner) {
-            tracked[i].push(inner);
+            tracked[i].push((inner, oid.clone()));
         } else if loader_reads(&inner) {
             yaml[i].insert(inner, oid.clone());
         }
@@ -4310,14 +4322,14 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
     }
     let mut log_args = vec!["log", "--no-walk=unsorted", "--stdin", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=d", "--raw", "--no-abbrev", "-z", "--format=", "--"];
     log_args.extend(spaces.iter().map(|s| if s.is_empty() { "." } else { s.as_str() }));
-    let mut earlier_files: Vec<std::collections::BTreeSet<String>> = vec![Default::default(); spaces.len()];
+    let mut earlier_files: Vec<std::collections::BTreeMap<String, Vec<String>>> = vec![Default::default(); spaces.len()];
     let mut older: Vec<(usize, String, String)> = Vec::new();
     let changes = if sent.is_empty() { Vec::new() } else { parse_raw(&ask_until(repo, &log_args, Some(sent.join("\n").into_bytes()), until)?) };
     for (oid, path) in changes {
         let Some((i, inner)) = inside(&path) else { continue };
         if crate::private::under_private(&inner) {
-            if !tracked[i].contains(&inner) {
-                earlier_files[i].insert(inner);
+            if !tracked[i].iter().any(|(p, _)| *p == inner) {
+                earlier_files[i].entry(inner).or_default().push(oid);
             }
         } else if loader_reads(&inner) && crate::private::pushed(&inner) && yaml[i].get(&inner) != Some(&oid) && !older.iter().any(|(j, p, o)| *j == i && *p == inner && *o == oid) {
             older.push((i, inner, oid));
@@ -4328,6 +4340,19 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
     ids.dedup();
     let texts = read_blobs(repo, &ids, until)?;
     let text_of = |oid: &str| texts.get(oid).cloned().ok_or_else(|| Unanswered::Failed(format!("git could not read the file {}", oid)));
+    // what each address's copy of the pushed branch holds (path → blob): a blob it already has at
+    // the same path has already left this computer, and is not listed again (the 0.4.4 review's
+    // item 2); one it has an older version of is listed as changed
+    let mut tip_trees: Vec<Option<std::collections::HashMap<String, String>>> = Vec::new();
+    for h in has {
+        tip_trees.push(match &h.branch_tip {
+            Some(t) => Some(parse_tree(&ask(&["ls-tree", "-r", "-z", "--full-tree", t.as_str()])?).into_iter().map(|(o, p)| (p, o)).collect()),
+            None => None,
+        });
+    }
+    let left = |path: &str, oid: &str| !tip_trees.is_empty() && tip_trees.iter().all(|t| t.as_ref().is_some_and(|m| m.get(path).is_some_and(|o| o == oid)));
+    let older_there = |path: &str, oid: &str| tip_trees.iter().any(|t| t.as_ref().is_some_and(|m| m.get(path).is_some_and(|o| o != oid)));
+    let full = |space: &str, inner: &str| if space.is_empty() { inner.to_string() } else { format!("{}/{}", space, inner) };
     let mut out = Travel::default();
     for (i, space) in spaces.iter().enumerate() {
         let is_here = *space == rel;
@@ -4346,7 +4371,13 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
         let head = compile_over(&dir, &ov)?;
         let head_set = crate::private::PrivateSet::of(&head);
         for (item, e) in crate::private::keyed_pushed(&head_set) {
-            out.keyed.push(Keyed { space: space.clone(), here: is_here, words: item.words(), kind: item.kind.word(), name: item.name.clone(), file: e.file.replace('\\', "/"), earlier: false });
+            let file = e.file.replace('\\', "/");
+            let oid = yaml[i].get(&file).cloned().unwrap_or_default();
+            if left(&full(space, &file), &oid) {
+                continue;
+            }
+            let changed = older_there(&full(space, &file), &oid);
+            out.keyed.push(Keyed { space: space.clone(), here: is_here, words: item.words(), kind: item.kind.word(), name: item.name.clone(), file, earlier: false, changed });
         }
         // the older versions a commit sends that say `private: true`, laid over HEAD's files in
         // rounds: each round takes one version of each file, so a long history compiles the space
@@ -4354,7 +4385,7 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
         let mut rounds: Vec<Vec<(&String, String)>> = Vec::new();
         for (_, inner, oid) in older.iter().filter(|(j, _, _)| *j == i) {
             let text = text_of(oid)?;
-            if !says_private(&text) {
+            if !says_private(&text) || left(&full(space, inner), oid) {
                 continue;
             }
             match rounds.iter_mut().find(|r| !r.iter().any(|(p, _)| *p == inner)) {
@@ -4380,14 +4411,18 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
                 if (!head_set.is_private(item.kind, &item.name) && crate::private::present(&head, item)) || out.keyed.iter().any(|k| k.space == *space && k.kind == item.kind.word() && k.name == item.name) {
                     continue;
                 }
-                out.keyed.push(Keyed { space: space.clone(), here: is_here, words: item.words(), kind: item.kind.word(), name: item.name.clone(), file, earlier: true });
+                out.keyed.push(Keyed { space: space.clone(), here: is_here, words: item.words(), kind: item.kind.word(), name: item.name.clone(), file, earlier: true, changed: false });
             }
         }
-        for f in &tracked[i] {
-            out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: false });
+        for (f, oid) in &tracked[i] {
+            if !left(&full(space, f), oid) {
+                out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: false, changed: older_there(&full(space, f), oid) });
+            }
         }
-        for f in &earlier_files[i] {
-            out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: true });
+        for (f, oids) in &earlier_files[i] {
+            if oids.iter().any(|o| !left(&full(space, f), o)) {
+                out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: true, changed: false });
+            }
         }
     }
     // this space's first
@@ -6767,7 +6802,7 @@ mod tests {
         o.commit("Add Therapist");
         let e = git_push(&o.dir, None).unwrap_err();
         let t = e.travel.clone().expect("the refusal carries the items");
-        assert_eq!(t.keyed, vec![Keyed { space: String::new(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false }]);
+        assert_eq!(t.keyed, vec![Keyed { space: String::new(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false, changed: false }]);
         assert!(t.files.is_empty(), "{:?}", t.files);
         assert!(e.words.starts_with("Push refused: 1 private definition would leave this computer. Nothing was sent.\n"), "{}", e.words);
         assert!(e.words.contains("\nTherapist is private and types/people.yaml is pushed to the remote: move the file to private/, or set `private` off.\n"), "{}", e.words);
@@ -6776,7 +6811,7 @@ mod tests {
         assert_eq!(private_in_push(&o.dir).unwrap(), t);
         let j = t.json();
         assert_eq!(j["travel"], json!([{ "words": "Therapist", "kind": "entity", "name": "Therapist", "file": "types/people.yaml" }]));
-        assert_eq!(j["carried"], json!({ "tracked": [], "untracked": [], "earlier": [], "elsewhere": [] }));
+        assert_eq!(j["carried"], json!({ "tracked": [], "untracked": [], "earlier": [], "changed": [], "elsewhere": [] }));
         // validate's W161 for the same folder, unchanged
         let w = validate::validate(&load(&o.dir));
         assert!(w.diags.iter().any(|d| d.code == "W161" && d.message == "Therapist is private and types/people.yaml is pushed to the remote. Anyone who can read the repository can read it."), "{:?}", w.diags);
@@ -6843,11 +6878,20 @@ mod tests {
         let e = git_push(&o.dir, None).unwrap_err();
         let t = e.travel.clone().unwrap();
         assert!(t.keyed.is_empty(), "{:?}", t.keyed);
-        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: false }]);
+        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: false, changed: false }]);
         assert!(e.words.starts_with("Push refused: 1 file under private/ would leave this computer."), "{}", e.words);
         assert!(e.words.contains("git tracks private/notes.yaml, so a push carries it: in this space's folder, add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit."), "{}", e.words);
         assert_eq!(t.json()["carried"]["tracked"], json!(["private/notes.yaml"]));
         assert_eq!(o.remote_paths(), "");
+        // pushed anyway, the remote holds it unchanged: not listed again; a new version is
+        assert!(git_push(&o.dir, Some("Sam via page")).is_ok());
+        assert!(private_in_push(&o.dir).unwrap().is_empty(), "the remote has it as it is");
+        o.write("private/notes.yaml", "terms: [a]\n");
+        sh(&o.dir, &["add", "-f", "private/notes.yaml"]);
+        o.commit("More notes");
+        let t = private_in_push(&o.dir).unwrap();
+        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: false, changed: true }]);
+        assert!(t.words().contains("git tracks private/notes.yaml, and it has changed since the remote last got it"), "{}", t.words());
         // W161's fix, then Push goes: the commit that stops tracking it sends nothing of it
         sh(&o.dir, &["rm", "-r", "-q", "--cached", "private"]);
         sh(&o.dir, &["commit", "-q", "-m", "Stop tracking private/"]);
@@ -6872,7 +6916,7 @@ mod tests {
         o.commit("Remove x");
         let e = git_push(&o.dir, None).unwrap_err();
         let t = e.travel.clone().unwrap();
-        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/x.yaml".into(), earlier: true }]);
+        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/x.yaml".into(), earlier: true, changed: false }]);
         assert_eq!(t.json()["carried"]["earlier"], json!(["private/x.yaml"]));
         assert!(!o.remote_paths().contains("private/"), "{}", o.remote_paths());
     }
@@ -6895,7 +6939,7 @@ mod tests {
         o.commit("Move Therapist to private/");
         let e = git_push(&o.dir, None).unwrap_err();
         let t = e.travel.clone().unwrap();
-        assert_eq!(t.keyed, vec![Keyed { space: String::new(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: true }]);
+        assert_eq!(t.keyed, vec![Keyed { space: String::new(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: true, changed: false }]);
         assert!(e.words.contains("Therapist is private, and a commit this push sends has it in types/people.yaml, so the remote would get it even though the files here no longer do"), "{}", e.words);
         assert_eq!(t.json()["travel"][0]["earlier"], true);
         // the two commits made one, without it: nothing private travels
@@ -6965,10 +7009,16 @@ mod tests {
         assert_eq!(log.len(), 1, "{:?}", log);
         assert_eq!((log[0]["who"].as_str(), log[0]["text"].as_str()), (Some("Sam via page"), Some(said.as_str())));
         assert!(!log[0].to_string().contains("Therapist") && !log[0].to_string().contains("people.yaml"), "names stay in the refusal: {}", log[0]);
-        // still private: true at the tip, which anyone who clones reads: the next Push asks again
-        assert!(push(&o.dir).unwrap_err().starts_with("Push refused: 1 private definition"));
-        assert_eq!(git_push(&o.dir, Some("Sam via page")).unwrap(), said);
-        assert_eq!(crate::proposals::activity(&o.dir, 5).len(), 2, "each Push anyway is recorded");
+        // the remote's copy holds it unchanged now: it has left already, so the next Push sends
+        // nothing private and goes (decision 8, as the 0.4.4 review asked: no refusal for ever)
+        assert!(push(&o.dir).unwrap().starts_with("Pushed to "));
+        assert_eq!(crate::proposals::activity(&o.dir, 5).len(), 1, "a plain push from here records nothing itself");
+        // a new version of the file is new to the remote: refused, in words that say it changed
+        o.write("types/people.yaml", &THERAPIST.replace("Thursdays", "Fridays"));
+        o.commit("Fridays");
+        let e = git_push(&o.dir, None).unwrap_err();
+        assert!(e.words.contains("Therapist is private, and types/people.yaml has changed since the remote last got it, so this push would send the new version"), "{}", e.words);
+        assert_eq!(e.travel.unwrap().json()["travel"][0]["changed"], true);
     }
 
     /// A folder of spaces is pushed as one repository: a private definition in another space
@@ -6992,7 +7042,7 @@ mod tests {
         let one = top.join("brand-one");
         let e = git_push(&one, None).unwrap_err();
         let t = e.travel.clone().unwrap();
-        assert_eq!(t.keyed, vec![Keyed { space: "brand-two".into(), here: false, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false }]);
+        assert_eq!(t.keyed, vec![Keyed { space: "brand-two".into(), here: false, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false, changed: false }]);
         assert!(e.words.contains("\nIn brand-two: Therapist is private and types/people.yaml is pushed to the remote"), "{}", e.words);
         assert_eq!(t.json()["travel"][0]["space"], "brand-two");
         assert!(private_in_push(&top.join("brand-two")).unwrap().keyed[0].here, "from that space it is its own");
@@ -7016,7 +7066,7 @@ mod tests {
         sh(&outer, &["add", "-A"]);
         sh(&outer, &["commit", "-q", "-m", "The ontology and the app's own private/"]);
         let t = private_in_push(&outer.join("onto")).unwrap();
-        assert_eq!(t.keyed, vec![Keyed { space: "onto".into(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false }]);
+        assert_eq!(t.keyed, vec![Keyed { space: "onto".into(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false, changed: false }]);
         assert!(t.files.is_empty(), "the project's private/ is not the space's: {:?}", t.files);
         assert!(t.json()["travel"][0].get("space").is_none(), "its own space's item names no space");
         // not committed yet: what the folder has and HEAD doesn't is not sent
