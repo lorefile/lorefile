@@ -774,16 +774,20 @@ fn row_key(row: &IndexMap<String, Yaml>, keys: &[String]) -> Option<String> {
 /// file it came from. A field or a row key the base already has, a key field, and any key but
 /// `properties:` and `instances:` are E044, and left out: an extension only adds.
 fn extend_onto(base: &mut crate::schema::TypeDef, ext: &crate::schema::TypeDef, label: &str, coded: &mut Vec<(&'static str, String, String)>) {
-    let from = label;
-    let pack = label.starts_with("pack ");
+    // the layer that defines the entity, and the one that holds each field or row: with two layers
+    // extending one entity they differ from the base this space uses (the 0.4.4 review, ontology 5)
+    let layer = |file: &str| crate::ontology::layer_of(&[], file).unwrap_or_else(|| label.to_string());
+    let root = layer(&base.file);
+    let from = root.as_str();
     for k in extension_keys(ext) {
         coded.push(("E044", ext.file.clone(), format!("`{}:` on {} in {}: an extension adds fields and rows to {}'s {}, nothing else; to change its {}, copy the entity (an override)", k, ext.name, ext.file, from, ext.name, k)));
     }
     let keys: Vec<String> = base.properties.iter().filter(|(_, p)| p.normalize().key).map(|(n, _)| n.clone()).collect();
     for (f, p) in &ext.properties {
         if base.properties.contains_key(f) {
-            let whose_field = if pack { "a pack field" } else { "a field of a used space" };
-            coded.push(("E044", ext.file.clone(), format!("`{}` already exists on {} from {}; a change to {} needs an override (or give the added field another name). {}'s fields are in {}, the added one in {}", f, base.name, from, whose_field, base.name, base.added.get(f).unwrap_or(&base.file), ext.file)));
+            let holder = base.added.get(f).map(|x| layer(x)).unwrap_or_else(|| root.clone());
+            let whose_field = if holder.starts_with("pack ") { "a pack field" } else { "a field of a used space" };
+            coded.push(("E044", ext.file.clone(), format!("`{}` already exists on {} from {}; a change to {} needs an override (or give the added field another name). That field is in {}, the added one in {}", f, base.name, holder, whose_field, base.added.get(f).unwrap_or(&base.file), ext.file)));
             continue;
         }
         if p.normalize().key {
@@ -800,7 +804,8 @@ fn extend_onto(base: &mut crate::schema::TypeDef, ext: &crate::schema::TypeDef, 
     for row in &ext.instances {
         if let Some(k) = (!keys.is_empty()).then(|| row_key(row, &keys)).flatten() {
             if taken.contains(&k) {
-                coded.push(("E044", ext.file.clone(), format!("{}'s row `{}` already exists in {}; an extension adds rows, so a change to one of {}'s needs a copy of the entity (an override)", base.name, k, from, from)));
+                let holder = base.instances.iter().position(|r| row_key(r, &keys).as_deref() == Some(k.as_str())).and_then(|i| base.row_from.get(i)).map(|f| layer(f)).unwrap_or_else(|| root.clone());
+                coded.push(("E044", ext.file.clone(), format!("{}'s row `{}` already exists in {}; an extension adds rows, so a change to one of {}'s needs a copy of the entity (an override)", base.name, k, holder, holder)));
                 continue;
             }
         }

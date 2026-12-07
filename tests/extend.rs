@@ -128,3 +128,36 @@ fn a_field_called_from_keeps_its_value_and_row_from_sits_beside_the_rows() {
     assert_eq!(a["rows"][0]["from"], "referral", "{}", a);
     assert_eq!(a["row_from"], json!(["types/lead.yaml"]), "{}", a);
 }
+
+/// The 0.4.4 review, ontology 5: two layers extending one entity. The count line, `added_in` and
+/// E044 name the layer that really holds each field.
+#[test]
+fn two_layers_extending_one_entity_are_each_named() {
+    let f = Folder::new("layers");
+    let w = |rel: &str, text: &str| {
+        let p = f.0.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    w("org/ontology.yaml", "name: org\nversion: 0.1.0\nformat: 5\n");
+    w("org/types/lead.yaml", "entity: Lead\ndescription: Someone who wrote to us.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n  name: { type: string, description: Their name. }\n  score: { type: number, description: How likely they buy. }\n");
+    w("sales/ontology.yaml", "name: sales\nversion: 0.1.0\nformat: 5\npreview: [extend@1]\nuses:\n  - { space: org }\n");
+    w("sales/types/lead.yaml", "entity: Lead\nextend: true\nproperties:\n  stage: { type: string, description: Where in the funnel. }\n");
+    w("sam/ontology.yaml", "name: sam\nversion: 0.1.0\nformat: 5\npreview: [extend@1]\nuses:\n  - { space: sales }\n");
+    w("sam/types/lead.yaml", "entity: Lead\nextend: true\nproperties:\n  note: { type: string, description: Sam's note. }\ninstances:\n  - { lead_id: l1, name: Ana, note: met at a fair }\n");
+    let sam = f.0.join("sam");
+    let out = bin().args(["validate", "--no-examples", "--dir"]).arg(&sam).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(said.contains("Lead: 3 fields from space org, 1 added in space sales, 1 added here · 1 row here"), "{}", said);
+    let d = json(&sam, &["describe", "Lead"]);
+    let props = d["properties"].as_array().unwrap();
+    let at = |n: &str| props.iter().find(|p| p["name"] == n).map(|p| p["added_in"].clone()).unwrap_or(Json::Null);
+    assert_eq!(at("stage"), "space sales (types/lead.yaml)", "{}", d);
+    assert_eq!(at("note"), "types/lead.yaml", "{}", d);
+    assert_eq!(at("score"), Json::Null, "{}", d);
+    // the org later adds a field Sam's extension has: E044 names the org, which holds it
+    w("org/types/lead.yaml", "entity: Lead\ndescription: Someone who wrote to us.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n  name: { type: string, description: Their name. }\n  score: { type: number, description: How likely they buy. }\n  note: { type: string, description: The org's note. }\n");
+    let v = json(&sam, &["validate"]);
+    let e044: Vec<String> = v["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "E044").map(|d| d["message"].as_str().unwrap().to_string()).collect();
+    assert!(e044.iter().any(|m| m.starts_with("`note` already exists on Lead from space org;")), "{:?}", e044);
+}

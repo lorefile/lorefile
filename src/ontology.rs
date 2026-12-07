@@ -2324,7 +2324,12 @@ impl Ontology {
         if let Some(items) = j.get_mut("properties").and_then(|x| x.as_array_mut()) {
             for it in items.iter_mut() {
                 if let Some(f) = it["name"].as_str().and_then(|n| t.added.get(n)) {
-                    it["added_in"] = json!(f);
+                    // this space's file as it is; another layer's in words with its own file
+                    let words = match self.layer_of(f) {
+                        Some(l) => format!("{} ({})", l, f.splitn(3, '/').nth(2).unwrap_or(f)),
+                        None => f.clone(),
+                    };
+                    it["added_in"] = json!(words);
                 }
             }
         }
@@ -2384,7 +2389,13 @@ impl Ontology {
         let added = t.added.values().filter(|f| here(f)).count();
         let rows = t.row_from.iter().filter(|f| here(f)).count();
         let plural = |n: usize, one: &str| format!("{} {}{}", n, one, if n == 1 { "" } else { "s" });
-        Some(format!("{}: {} from {}, {} added here · {} here", t.name, plural(t.properties.len() - added, "field"), self.origin_words(&t.file), added, plural(rows, "row")))
+        // what another layer between added (two layers extending one entity), each said apart
+        let mut between: IndexMap<String, usize> = IndexMap::new();
+        for f in t.added.values().filter(|f| !here(f)) {
+            *between.entry(self.layer_of(f).unwrap_or_default()).or_default() += 1;
+        }
+        let others: String = between.iter().map(|(l, n)| format!(", {} added in {}", n, l)).collect();
+        Some(format!("{}: {} from {}{}, {} added here · {} here", t.name, plural(t.properties.len() - t.added.len(), "field"), self.origin_words(&t.file), others, added, plural(rows, "row")))
     }
 
     /// `extra:` in a `describe` answer (format 5): what a definition says that no check reads,
@@ -2971,7 +2982,9 @@ impl Ontology {
                     if let Some(v) = p["values"].as_array() { t.push_str(&format!(" {}", serde_json::to_string(v).unwrap_or_default())); }
                     if let Some(f) = p["from"].as_str() { t.push_str(&format!(" (from {})", f)); }
                     if let Some(f) = p["field_set"].as_str() { t.push_str(&format!(" (from the field set {})", f)); }
-                    if p["added_in"].is_string() { t.push_str(" (added here)"); }
+                    if let Some(a) = p["added_in"].as_str() {
+                        if a.starts_with("pack ") || a.starts_with("space ") { t.push_str(&format!(" (added in {})", a.split(" (").next().unwrap_or(a))); } else { t.push_str(" (added here)"); }
+                    }
                     md.push_str(&format!("| {} | {} | {} |\n", p["name"].as_str().unwrap_or(""), t, p["description"].as_str().unwrap_or("")));
                 }
                 md.push_str("\n## Relationships\n\n");
