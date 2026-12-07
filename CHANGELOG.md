@@ -11,7 +11,7 @@ History, drafts, proposals, Accept, Undo and Share no longer need a git program 
 - **The check for a git program on macOS** no longer runs `/usr/bin/git`: a git counts as there when `xcode-select -p` succeeds, or a git other than `/usr/bin/git` (Homebrew's) is first on `PATH`. Elsewhere it is `git --version`, as before. This holds with or without the feature.
 - **The slim release** (`lorefile-slim`, `--no-default-features --features rdf`) has no built-in git and uses the git program as before. An app embedding the library turns it on with `features = ["git-builtin"]`.
 - **Push over ssh** needs the git program; with none, it is refused in one sentence. The Docker image keeps `git` for that.
-- **Size.** libgit2 adds about 0.94 MB to a release binary on macOS (a one-file program, 319,168 → 1,259,072 bytes, measured with the release profile). On Linux it also compiles OpenSSL in.
+- **Size.** The built-in adds 1.13 MB to the program: `lorefile` built `--release --no-default-features --features cli` is 18,487,600 bytes on macOS arm64, and 19,676,192 with `git-builtin` (measured 2026-12-07). On Linux it also compiles OpenSSL in, which adds more there (not measured).
 
 ### Added
 

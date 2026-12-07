@@ -2139,7 +2139,7 @@ space.set_share_address("https://github.com/sam/lore.git")?;
 let said = space.push(&PushOptions::new().token(&typed))?; // "Pushed to github.com/sam/lore"
 ```
 
-With no token and a git program on the computer, Push and Pull use it, with the person's own sign-in and the folder's hooks, as the page's do. The feature adds about 1 MB on macOS (measured below in CHANGELOG.md); on Linux it also compiles OpenSSL in.
+With no token and a git program on the computer, Push and Pull use it, with the person's own sign-in and the folder's hooks, as the page's do. The feature adds 1.13 MB to a release build on macOS (CHANGELOG.md); on Linux it also compiles OpenSSL in.
 
 **On Rust 1.87 or 1.88**, also say which Rust your app builds with, so Cargo picks dependencies that compile on it (an app has no `Cargo.lock` of Lorefile's, and the newest `uuid` needs Rust 1.89):
 
