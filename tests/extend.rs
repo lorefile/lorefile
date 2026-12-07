@@ -95,3 +95,36 @@ fn an_extension_row_never_stands_in_for_a_row_the_base_reads_from_its_file() {
     assert_eq!(reply["result"]["isError"], true, "{}", text);
     assert!(text.contains("Part's row BRK-220 comes from space sc; an extension adds rows"), "{}", text);
 }
+
+/// The 0.4.4 review, ontology 1: a field of the row's own called `from` keeps its value; where each
+/// row comes from is said beside the rows (`row_from`), on the command line and over MCP.
+#[test]
+fn a_field_called_from_keeps_its_value_and_row_from_sits_beside_the_rows() {
+    let f = Folder::new("from");
+    let org = f.0.join("org");
+    let sales = f.0.join("sales");
+    fs::create_dir_all(org.join("types")).unwrap();
+    fs::create_dir_all(sales.join("types")).unwrap();
+    fs::write(org.join("ontology.yaml"), "name: org\nversion: 0.1.0\nformat: 5\n").unwrap();
+    fs::write(org.join("types/lead.yaml"), "entity: Lead\ndescription: Someone who wrote to us.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n  from: { type: string, description: Where the lead came from. }\ninstances:\n  - { lead_id: l1, from: webinar }\n").unwrap();
+    fs::write(sales.join("ontology.yaml"), "name: sales\nversion: 0.1.0\nformat: 5\npreview: [extend@1]\nuses:\n  - { space: org }\n").unwrap();
+    fs::write(sales.join("types/lead.yaml"), "entity: Lead\nextend: true\ninstances:\n  - { lead_id: l2, from: referral }\n").unwrap();
+    let all = json(&sales, &["instances", "Lead"]);
+    assert_eq!(all["rows"][0]["from"], "webinar", "{}", all);
+    assert_eq!(all["rows"][1]["from"], "referral", "{}", all);
+    assert_eq!(all["row_from"], json!(["space org", "types/lead.yaml"]), "{}", all);
+    // the text form says it on its own line
+    let out = bin().args(["instances", "Lead", "--no-examples", "--dir"]).arg(&sales).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("rows 1 from space org, 2 from types/lead.yaml"), "{}", String::from_utf8_lossy(&out.stderr));
+    // MCP, a page of one row
+    let mut child = bin().args(["mcp", "--dir"]).arg(&sales).args(["--no-examples", "--no-history"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"instances","arguments":{"type":"Lead","offset":1,"limit":1}}})).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let reply: Json = serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
+    let a: Json = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(a["rows"][0]["from"], "referral", "{}", a);
+    assert_eq!(a["row_from"], json!(["types/lead.yaml"]), "{}", a);
+}

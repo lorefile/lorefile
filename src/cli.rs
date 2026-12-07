@@ -1247,9 +1247,7 @@ pub fn main() -> Result<()> {
                 }
                 return Ok(());
             }
-            let mut rows = if ont.type_(&name).is_none() && !ont.relationship(&name).is_empty() { data.edges(&name)? } else { data.instances(&name).map_err(|e| unknown_type_hint(e, hint))? };
-            // an entity this space extends says where each row comes from (#71)
-            data::from_column(ont, &data, &name, &mut rows);
+            let rows = if ont.type_(&name).is_none() && !ont.relationship(&name).is_empty() { data.edges(&name)? } else { data.instances(&name).map_err(|e| unknown_type_hint(e, hint))? };
             let total = rows.len();
             let mut shown: Vec<_> = rows.into_iter().take(limit).collect();
             // without --include-private, a row read from a file loses the columns that hold a
@@ -1260,15 +1258,23 @@ pub fn main() -> Result<()> {
             // personal and restricted values masked, as everywhere rows are listed (format 4)
             data::mask_rows(ont, &name, &mut shown);
             let sample = data.sample_note(&name);
+            // an entity this space extends says where each row comes from, beside the rows (#71)
+            let from = data::row_from(ont, &data, &name, 0, shown.len());
             if cli.json {
                 let mut j = json!({ "type": name, "total": total, "rows": shown });
                 if let Some(n) = &sample {
                     j["from_sample"] = json!(n);
                 }
+                if let Some(f) = &from {
+                    j["row_from"] = json!(f);
+                }
                 print_json(&j)
             } else {
                 if let Some(n) = &sample {
                     eprintln!("{}", n);
+                }
+                if let Some(f) = &from {
+                    eprintln!("{}", data::row_from_words(f));
                 }
                 for r in &shown {
                     println!("{}", serde_json::to_string(r).unwrap_or_default());

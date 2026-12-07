@@ -256,20 +256,30 @@ pub fn filter_keeps(filter: &IndexMap<String, OneOrMany<serde_yaml::Value>>, get
 /// What a masked value shows instead of itself.
 pub const MASKED: &str = "•••";
 
-/// The rows of an entity this space extends (`extend: true`, #71) as `instances` lists them: each
-/// with a `from` column, the base's label (`pack personal`) for its rows and the space's file for
-/// each it adds. `rows` are every row in order, inline rows first, as `DataLayer::instances` gives
-/// them; a row read through the base's binding is the base's. Any other entity's rows stay as they are.
-pub fn from_column(ont: &Ontology, data: &DataLayer, type_name: &str, rows: &mut [Record]) {
+/// Where each row `instances` lists comes from, for an entity this space extends (`extend: true`,
+/// #71): the base's label (`pack personal`) for its rows, the space's file for each it adds, one
+/// entry per row shown (`skip` rows in, `take` long). Beside the rows as `row_from`, never inside
+/// one, so a field of the row's own called `from` keeps its value (the 0.4.4 review, ontology 1).
+/// `None` for any other entity.
+pub fn row_from(ont: &Ontology, data: &DataLayer, type_name: &str, skip: usize, take: usize) -> Option<Vec<String>> {
     let origins = data.row_origins(type_name);
     if origins.is_empty() {
-        return;
+        return None;
     }
-    for (i, r) in rows.iter_mut().enumerate() {
-        let Some(file) = origins.get(i) else { continue };
-        let words = ont.layer_of(file).unwrap_or_else(|| file.clone());
-        r.insert("from".into(), json!(words));
+    Some(origins.iter().skip(skip).take(take).map(|f| ont.layer_of(f).unwrap_or_else(|| f.clone())).collect())
+}
+
+/// `row_from` in one line for the command line's text: "rows 1–5 from space org, 6–7 from types/lead.yaml".
+pub fn row_from_words(from: &[String]) -> String {
+    let mut runs: Vec<(usize, usize, &str)> = Vec::new();
+    for (i, f) in from.iter().enumerate() {
+        match runs.last_mut() {
+            Some((_, end, g)) if *g == f.as_str() => *end = i + 1,
+            _ => runs.push((i + 1, i + 1, f.as_str())),
+        }
     }
+    let parts: Vec<String> = runs.iter().map(|(a, b, f)| if a == b { format!("{} from {}", a, f) } else { format!("{}–{} from {}", a, b, f) }).collect();
+    format!("rows {}", parts.join(", "))
 }
 
 /// Rows as people and agents read them (`instances`, the page): a personal or restricted field's

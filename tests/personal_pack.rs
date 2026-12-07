@@ -281,11 +281,12 @@ fn sam_adds_a_rate_and_two_projects_without_an_override() {
     assert!(d.get("overrides").is_none(), "{}", d);
     let md = String::from_utf8_lossy(&bin().args(["describe", "Project", "--no-examples", "--dir"]).arg(&me).output().unwrap().stdout).to_string();
     assert!(md.contains("| rate | number (added here) |"), "{}", md);
-    // instances carry where each row comes from
-    let rows = cli(&me, &["instances", "Project"]);
-    let rows = rows["rows"].as_array().unwrap_or_else(|| panic!("{}", rows));
+    // instances say where each row comes from, beside the rows
+    let all = cli(&me, &["instances", "Project"]);
+    let rows = all["rows"].as_array().unwrap_or_else(|| panic!("{}", all));
     assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|r| r["from"] == "types/my-rows.yaml"), "{:?}", rows);
+    assert_eq!(all["row_from"], json!(["types/my-rows.yaml", "types/my-rows.yaml"]), "{}", all);
+    assert!(rows.iter().all(|r| r.get("from").is_none()), "{:?}", rows);
     assert_eq!(rows[0]["rate"], 90);
     // where_is names the file the rows live in
     let w = cli(&me, &["where", "Project"]);

@@ -2058,9 +2058,7 @@ impl<'a> Server<'a> {
                 }
                 let rows = if ont.type_(&n).is_none() && !ont.relationship(&n).is_empty() { self.data.edges(&n) } else { self.data.instances(&n) };
                 match rows {
-                    Ok(mut rows) => {
-                        // an entity this space extends says where each row comes from (#71)
-                        crate::data::from_column(ont, &self.data, &n, &mut rows);
+                    Ok(rows) => {
                         let total = rows.len();
                         let from = offset.unwrap_or(0);
                         let mut shown: Vec<_> = rows.into_iter().skip(from).take(limit).collect();
@@ -2068,6 +2066,10 @@ impl<'a> Server<'a> {
                         crate::data::mask_rows(ont, &n, &mut shown);
                         let n_shown = shown.len();
                         let mut j = json!({ "name": n, "total": total, "shown": n_shown, "rows": shown });
+                        // an entity this space extends says where each row comes from, beside the rows (#71)
+                        if let Some(f) = crate::data::row_from(ont, &self.data, &n, from, n_shown) {
+                            j["row_from"] = json!(f);
+                        }
                         // sample rows say so before anything is read from them (format 3)
                         if let Some(note) = self.data.sample_note(&n) {
                             j["from_sample"] = json!(note);
