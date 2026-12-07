@@ -250,6 +250,19 @@ jobs:
           cargo build --release --locked --target "$TARGET"
           mkdir -p out/full && cp "target/$TARGET/release/lorefile$EXE" out/full/
 
+      # A binary that loads a library the runner happens to have (Homebrew's OpenSSL, say) passes the
+      # smoke run here and dies on a computer without it (#54): only the system's own libraries.
+      # otool reads the cross-built Intel Mac binary too.
+      - name: check the binaries link only the system's libraries
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          for variant in full slim; do
+            if [ -f "out/$variant/lorefile$EXE" ]; then
+              sh scripts/check-links.sh "out/$variant/lorefile$EXE"
+            fi
+          done
+
       - name: smoke-run the binaries
         if: matrix.cross != true
         shell: bash

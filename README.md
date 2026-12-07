@@ -85,9 +85,9 @@ Every way gives you the same `lorefile` command: one file, no runtime to install
 |---|---|---|
 | npx | `npx lorefile serve --dir spaces` | Node.js 18 or newer |
 | Docker | `docker run -p 7070:7070 -v lorefile-spaces:/spaces -e LOREFILE_TOKEN=… ghcr.io/lorefile/lorefile` | Docker |
-| cargo | `cargo install lorefile --locked` | Rust 1.87 or newer |
+| cargo | `cargo install lorefile --locked` | Rust 1.87 or newer, `perl` and `make` (it compiles libgit2 and OpenSSL in) |
 | Install script | the `curl` line below | macOS or Linux |
-| From this checkout | `cargo build --release`, then `./target/release/lorefile` | Rust 1.87 or newer |
+| From this checkout | `cargo build --release`, then `./target/release/lorefile` | Rust 1.87 or newer, `perl` and `make` |
 
 **npx** downloads the binary built for your computer from the project's GitHub Releases on first use, checks its SHA-256 against the checksum published with the package, and keeps it in `~/.cache/lorefile/<version>/`. Nothing runs at install time. For Claude Code over stdio: `claude mcp add lorefile -- npx -y lorefile mcp --dir /path/to/spaces`.
 
@@ -2139,7 +2139,7 @@ space.set_share_address("https://github.com/sam/lore.git")?;
 let said = space.push(&PushOptions::new().token(&typed))?; // "Pushed to github.com/sam/lore"
 ```
 
-With no token and a git program on the computer, Push and Pull use it, with the person's own sign-in and the folder's hooks, as the page's do. The feature adds 1.13 MB to a release build on macOS (CHANGELOG.md); on Linux it also compiles OpenSSL in.
+With no token and a git program on the computer, Push and Pull use it, with the person's own sign-in and the folder's hooks, as the page's do. The feature adds about 4.45 MB to a release build on macOS arm64, most of it OpenSSL, compiled in so the program needs none on the computer (CHANGELOG.md); Linux builds it the same way.
 
 **On Rust 1.87 or 1.88**, also say which Rust your app builds with, so Cargo picks dependencies that compile on it (an app has no `Cargo.lock` of Lorefile's, and the newest `uuid` needs Rust 1.89):
 

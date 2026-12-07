@@ -14,11 +14,11 @@ History, drafts, proposals, Accept, Undo and Share no longer need a git program 
 - **A token works for GitHub, GitLab and Gitea.** It is sent as a sign-in with the user name `x-access-token`; Bitbucket wants another name, so with no git program Bitbucket needs one for now.
 - **`lorefile --version` says how the build keeps history**: `lorefile 0.4.4 (file format 5; history: built-in)`, or `history: git program` for the slim build. A script that reads the version takes the second word, as before.
 - **`cargo install lorefile` needs `perl` and `make`**: it compiles libgit2 and, on macOS and Linux, OpenSSL in.
-- **Size.** The built-in adds 1.13 MB to the program: `lorefile` built `--release --no-default-features --features cli` is 18,487,600 bytes on macOS arm64, and 19,676,192 with `git-builtin` (measured 2026-12-07). On Linux it also compiles OpenSSL in, which adds more there (not measured).
+- **Size.** The built-in adds 4.45 MB to the program: `lorefile` built `--release --no-default-features --features cli` is 18,487,600 bytes on macOS arm64, and 22,938,704 with `git-builtin` (measured 2026-12-07). About 1.2 MB of that is libgit2; the rest is OpenSSL, compiled in so the program needs no OpenSSL on the computer. Linux compiles it in the same way (not measured there).
 
 ### Added
 
-- The `git-builtin` feature (in `default`): libgit2 1.9 through the `git2` crate, https through the system's TLS (OpenSSL compiled in on Linux), no ssh. It starts no process.
+- The `git-builtin` feature (in `default`): libgit2 1.9 through the `git2` crate, https through the system's TLS on macOS and Windows and OpenSSL on Linux, no ssh. It starts no process. OpenSSL is compiled in on macOS and Linux, so the binary needs no library the computer lacks; the release workflow checks each binary links only the system's own libraries.
 - \[experimental\] `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, `PushOptions` and `PullOptions` (feature `git-builtin`): Share's buttons from an app, with a token for one call that is held in memory, written nowhere and never printed.
 - `lorefile push` and `lorefile pull`, with `--token-stdin` (the first line of stdin is the token, for that call only).
 - The Share card asks for a token for one press when the address is https and there is no git program; it says "History on (built in; no git program needed)".

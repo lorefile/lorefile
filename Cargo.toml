@@ -98,11 +98,11 @@ calamine = { version = "0.35", optional = true, default-features = false }
 zip = { version = "7", optional = true, default-features = false, features = ["deflate"] }
 # Built-in git (`git-builtin`, #54): history, proposals, Accept, Undo and Share with no git program.
 # libgit2 is compiled in (`vendored-libgit2`) and starts no process: no hook, filter program, ssh
-# program or password helper. Its https goes through the system's TLS (macOS, Windows); on Linux
-# OpenSSL is compiled in too (below), so a machine without its headers builds. No ssh.
-git2 = { version = "0.21", optional = true, default-features = false, features = ["https", "vendored-libgit2"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
+# program or password helper. Its https goes through the system's TLS on macOS and Windows and
+# OpenSSL on Linux. OpenSSL is compiled in on every unix (`vendored-openssl`): libgit2-sys links
+# `openssl-sys` on macOS too and starts it with libgit2, so without it a Mac binary would load the
+# build machine's OpenSSL (Homebrew's) and not start on a Mac without it. Windows doesn't use it.
+# Building it needs `perl` and `make`. No ssh.
 git2 = { version = "0.21", optional = true, default-features = false, features = ["https", "vendored-libgit2", "vendored-openssl"] }
 
 [dev-dependencies]
