@@ -3297,18 +3297,17 @@ pub fn private_in_push(root: &Path) -> Result<Travel, Unanswered> {
         // git's 5-second limit, not the look's 90 seconds: said as git's own words
         Err(e) => return Err(Unanswered::Failed(e)),
     };
-    private_in_push_in(&repo, root, None)
+    let net = history::net(None);
+    let url = net.remote_url(&repo, How::Plain).ok();
+    private_in_push_in(&repo, root, net, url.as_deref(), None)
 }
 
-/// `private_in_push` for the space at `root` in `repo`, asking the remote as a push with `token`
-/// will (`history::net`): the git program's push addresses, or the built-in's shown one.
-fn private_in_push_in(repo: &Path, root: &Path, token: Option<&str>) -> Result<Travel, Unanswered> {
-    let net = history::net(token);
+/// `private_in_push` for the space at `root` in `repo`, asking the remote as the push will: `net`
+/// is the history that then pushes to `url` with `token` (`git_push_with` decides both once, so the
+/// look and the push can't part ways): the git program's push addresses, or the built-in's `url`.
+fn private_in_push_in(repo: &Path, root: &Path, net: &dyn history::History, url: Option<&str>, token: Option<&str>) -> Result<Travel, Unanswered> {
     // no address yet: as an empty remote, every commit is looked at
-    let urls = match history::current().remote_url(repo, How::Plain) {
-        Ok(url) => net.push_urls(repo, &url),
-        Err(_) => Vec::new(),
-    };
+    let urls = url.map(|u| net.push_urls(repo, u)).unwrap_or_default();
     let until = std::time::Instant::now() + PUSH_CHECK_WAIT;
     let has = remote_has(repo, net, token, &urls, until)?;
     // what Push can't tell, it doesn't guess: nothing is listed, so the card shows no commands
@@ -3817,17 +3816,18 @@ pub fn git_push_with(root: &Path, ask: NetAsk) -> Result<String, PushRefused> {
     let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| if history::available() == Some(false) { NO_GIT_TO_SHARE.to_string() } else { "not inside a git repository".to_string() })?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let h = history::current();
-    let url = h.remote_url(&repo, How::Plain).map_err(|_| "nothing to push to yet: paste an address under Share first".to_string())?;
-    let (host, label) = remote_label(&url);
+    // which history pushes, and where, decided once: the look asks that address that way
     let net = history::net(token);
+    // the address as the pushing history reads it (the built-in's as written, no `insteadOf`)
+    let url = net.remote_url(&repo, How::Plain).map_err(|_| "nothing to push to yet: paste an address under Share first".to_string())?;
+    let (host, label) = remote_label(&url);
     // the 0.4.3 refusals first: the git program's guard and a far folder's settings, the built-in's
     // address rules
     net.push_ready(&repo, &url, token)?;
     // #60: what it would send that is meant to stay here, measured against what the address really
     // has, asked as this push will ask it, and last, so the refusals above come first; with the lock
     // held, so nothing changes between the look and the push
-    let travel = private_in_push_in(&repo, root, token).map_err(could_not_check)?;
+    let travel = private_in_push_in(&repo, root, net, Some(&url), token).map_err(could_not_check)?;
     if let Some(why) = &travel.stop {
         return Err(why.clone().into());
     }
@@ -3856,11 +3856,13 @@ pub fn git_pull_with(root: &Path, spaces_root: &Path, ask: NetAsk) -> Result<Str
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let h = history::current();
-    let url = h.remote_url(&repo, How::Plain).map_err(|_| "nothing to pull from yet: paste an address under Share first".to_string())?;
+    let net = history::net(token);
+    // the address as the pulling history reads it (the built-in's as written, no `insteadOf`)
+    let url = net.remote_url(&repo, How::Plain).map_err(|_| "nothing to pull from yet: paste an address under Share first".to_string())?;
     let (host, label) = remote_label(&url);
     let branch = h.head_name(&repo, How::Plain)?;
     let was = h.resolve(&repo, "HEAD", How::Plain).unwrap_or_default();
-    history::net(token).pull(&repo, &url, &host, &branch, token)?;
+    net.pull(&repo, &url, &host, &branch, token)?;
     if h.verify(&repo, "@{u}", How::Plain) != Some(true) {
         let _ = h.set_upstream(&repo, &branch);
     }

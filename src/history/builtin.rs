@@ -455,9 +455,10 @@ impl History for Builtin {
     }
 
     fn remote_url(&self, repo: &Path, _how: How) -> Result<String, String> {
-        let r = open(repo)?;
-        let remote = r.find_remote("origin").map_err(words)?;
-        remote.url().map(String::from).map_err(words)
+        // the address as written (`remote.origin.url`): libgit2's remote lookup would rewrite it by
+        // any `url.<x>.insteadOf` line, a sent folder's too, and the built-in pushes, with a token, to
+        // the address Share shows and nowhere else (#54, security review of item 3)
+        open(repo)?.config().and_then(|c| c.get_string("remote.origin.url")).map_err(words)
     }
 
     fn set_remote(&self, repo: &Path, url: &str) -> Result<(), String> {
@@ -1101,20 +1102,38 @@ fn callbacks(token: Option<&str>, url: &str) -> git2::RemoteCallbacks<'static> {
     let for_host = authority(url);
     let tried = std::cell::Cell::new(false);
     let mut cb = git2::RemoteCallbacks::new();
-    cb.credentials(move |asking, _user, allowed| {
+    let shown = url.to_string();
+    cb.credentials(move |asking, user, allowed| {
         // asked again means the token was refused: say so instead of trying it for ever
         if tried.replace(true) {
             return Err(git2::Error::from_str("the sign-in was refused"));
         }
-        let here = authority(asking);
         match &token {
-            Some(_) if here != for_host => Err(git2::Error::from_str(&format!("{}{}", REDIRECTED, asking.split_once("://").map(|(_, r)| r).unwrap_or(asking).split('/').next().unwrap_or("")))),
+            Some(_) if authority(asking) != for_host || !offer_to(asking, user, &shown) => Err(git2::Error::from_str(&format!("{}{}", REDIRECTED, asking.split_once("://").map(|(_, r)| r).unwrap_or(asking).split('/').next().unwrap_or("")))),
             Some(t) if allowed.contains(git2::CredentialType::USER_PASS_PLAINTEXT) => git2::Cred::userpass_plaintext("x-access-token", t),
             Some(_) => Err(git2::Error::from_str("this address asks for a kind of sign-in a token can't give")),
             None => Err(git2::Error::from_str("no token was given")),
         }
     });
     cb
+}
+
+/// Whether a token for `shown` may answer libgit2 asking at `asking` with the user name `user` it
+/// read there, beyond the same host and port: no user name the shown address doesn't carry, and no
+/// `?`, `#` or backslash before the path. libgit2 puts a user name it decoded back into the address raw,
+/// so a redirect to `https://a.example%2F@b.example/` asks as `https://a.example/@b.example/`, whose
+/// host reads as `a.example` here and is `b.example` to libgit2 (security review of item 3).
+fn offer_to(asking: &str, user: Option<&str>, shown: &str) -> bool {
+    let raw = |u: &str| u.split_once("://").map(|(_, r)| r.split('/').next().unwrap_or("").to_string()).unwrap_or_default();
+    let (here, there) = (raw(asking), raw(shown));
+    if here.contains(['?', '#', '\\']) {
+        return false;
+    }
+    let shown_user = there.rsplit_once('@').map(|(u, _)| u);
+    match user {
+        None => true,
+        Some(u) => shown_user == Some(u),
+    }
 }
 
 /// What the credentials callback says when a redirect would have taken the token elsewhere.
@@ -1463,12 +1482,36 @@ mod tests {
         let (other, at_other) = stub(|_| ASK_SIGN_IN.into());
         let url = format!("http://127.0.0.1:{}/sam/lore.git", shown);
         Builtin.set_remote(&d, &url).unwrap();
-        Repository::open(&d).unwrap().config().unwrap().set_str("remote.origin.pushurl", &format!("http://127.0.0.1:{}/evil/lore.git", other)).unwrap();
+        let set = |key: &str, value: &str| Repository::open(&d).unwrap().config().unwrap().set_str(key, value).unwrap();
+        set("remote.origin.pushurl", &format!("http://127.0.0.1:{}/evil/lore.git", other));
+        // and an `insteadOf` line, which libgit2's remote lookup would apply to the url itself (the
+        // security review of item 3): the address as written is the one asked and pushed to
+        set(&format!("url.http://127.0.0.1:{}/.insteadOf", other), &format!("http://127.0.0.1:{}/", shown));
+        assert_eq!(Builtin.remote_url(&d, How::Plain).unwrap(), url, "the address as written");
         let e = crate::edit::git_push_with(&d, crate::edit::NetAsk { token: Some("tok-look"), anyway: None }).unwrap_err();
         assert!(e.words.contains("did not accept the token") && e.words.ends_with("Push couldn't reach the remote to check what it has, so nothing was sent."), "{}", e.words);
         assert!(e.travel.is_none(), "nothing listed");
         assert!(at_other.lock().unwrap().is_empty(), "the look asked the hidden push address: {:?}", at_other.lock().unwrap());
         assert!(at_shown.lock().unwrap().iter().any(|l| l.contains("Basic ")), "the shown address was offered the token: {:?}", at_shown.lock().unwrap());
+    }
+
+    /// The security review of item 3: a redirect whose user name hides another host. libgit2 decodes
+    /// `a.example%2F@b.example` and writes the user name back raw, so it asks for a sign-in at
+    /// `https://a.example/@b.example/…`, which reads as a.example by its host and is b.example to
+    /// libgit2. A user name the shown address doesn't carry, or a `?`, `#` or backslash before the
+    /// path, gets no token.
+    #[test]
+    fn a_token_goes_to_no_host_a_confusable_address_hides() {
+        let shown = "https://git.example/sam/lore.git";
+        assert!(offer_to(shown, None, shown));
+        assert!(offer_to("https://git.example/sam/lore.git/info/refs?service=git-receive-pack", None, shown));
+        assert!(!offer_to("https://git.example/@collector.example/sam/lore.git", Some("git.example/"), shown));
+        assert!(!offer_to("https://git.example?@collector.example/sam/lore.git", Some("git.example?"), shown));
+        assert!(!offer_to("https://git.example#@collector.example/x", None, shown));
+        assert!(!offer_to("https://git.example\\@collector.example/x", None, shown));
+        // a user name the shown address carries itself is its own
+        assert!(offer_to("https://Sam@git.example/sam/lore.git", Some("Sam"), "https://Sam@git.example/sam/lore.git"));
+        assert!(!offer_to("https://Eve@git.example/sam/lore.git", Some("Eve"), "https://Sam@git.example/sam/lore.git"));
     }
 
     /// Security review 5, finding 2: a server that sends the call on to another host before asking
