@@ -900,7 +900,9 @@ pub(crate) fn in_words(err: &str, host: &str) -> String {
     if e == "timed out" {
         format!("git took longer than 90 seconds to reach {}, so it was stopped. Check the address and the network.", host)
     } else if has(&["could not read username", "could not read password", "authentication failed", "permission denied (publickey", "terminal prompts disabled", "invalid username or password", "access denied", "permission to", "error: 403"]) {
-        format!("git could not sign in to {}. Push once from a terminal to set up access, or use an SSH address.", host)
+        // with the built-in, a token signs in where git can't (ontology review 5, note 9)
+        let token = if super::TAKES_TOKEN { ", or give a token (`lorefile push --token-stdin`)" } else { "" };
+        format!("git could not sign in to {}. Push once from a terminal to set up access, or use an SSH address{}.", host, token)
     } else if has(&["host key verification failed"]) {
         format!("git does not know {} yet. Connect once from a terminal (for GitHub: ssh -T git@github.com) and accept its key, then try again.", host)
     } else if has(&["could not resolve host", "name or service not known", "nodename nor servname", "connection timed out", "operation timed out", "connection refused", "network is unreachable"]) {
@@ -1098,6 +1100,9 @@ impl History for Shell {
         } else {
             git(repo, &["remote", "add", "origin", url])?;
         }
+        // a push address of its own (`pushurl`) would send Push elsewhere: the new address is where
+        // Push goes. git says 5 when there is none.
+        let _ = git(repo, &["config", "--local", "--unset-all", "remote.origin.pushurl"]);
         Ok(())
     }
 
