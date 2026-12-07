@@ -326,6 +326,11 @@ pub fn remove_copy_files(ont: &Ontology, kind: &str, name: &str) -> Result<(File
         .iter()
         .find(|o| !o.between_bases && o.kind == okind && (o.name == name || (okind == "word" && o.name.split('=').next() == Some(lower.as_str()))))
         .ok_or_else(|| format!("{} {} is this space's own and no base defines it, so removing it would lose it: nothing was removed", the(kind), name))?;
+    // only a copy that says what the base's says (W168): a real override is the space's own meaning
+    // (the 0.4.4 review, engineer 2)
+    if !o.same {
+        return Err(format!("this space's {} {} differs from {}'s, so Remove my copy leaves it: it takes out only a copy that is the same, word for word (W168). Delete it by hand if you mean to drop this space's meaning; nothing was removed", if kind == "term" { "word" } else { kind }, name, o.from));
+    }
     let text = std::fs::read_to_string(ont.root.join(&file)).map_err(|e| format!("reading {}: {}", file, e))?;
     let mut doc: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{} does not parse: {}", file, e))?;
     let single = doc.get(id_key).and_then(|v| v.as_str()) == Some(name.as_str());
@@ -401,6 +406,13 @@ mod tests {
         assert!(e.contains("is this space's own and no base defines it, so removing it would lose it"), "{}", e);
         let e = remove_copy_files(&ont, "entity", "Lead").unwrap_err();
         assert!(e.contains("comes from space base: there is no copy of it in this space to remove"), "{}", e);
+        let _ = std::fs::remove_dir_all(dir);
+        // a copy that differs is a real override: refused, by every route (the 0.4.4 review, engineer 2)
+        let dir = folder("differs", &[("base/ontology.yaml", BASE), ("base/glossary.yaml", WORDS), ("me/ontology.yaml", "name: me\nformat: 5\nuses:\n  - { space: base }\n"), ("me/glossary.yaml", "terms:\n  - { term: deal, means: Lead, description: A lead with a signed price. }\n")]);
+        let ont = Ontology::from_raw(crate::loader::load(&dir.join("me")).unwrap());
+        let e = remove_copy_files(&ont, "term", "deal").unwrap_err();
+        assert!(e.starts_with("this space's word deal differs from space base's, so Remove my copy leaves it") && e.ends_with("nothing was removed"), "{}", e);
+        assert!(ont.layer_json("word", "deal", "glossary.yaml").unwrap().get("same_as").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
