@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+History, drafts, proposals, Accept, Undo and Share no longer need a git program (#54). Lorefile carries libgit2, compiled in (the `git-builtin` feature, on by default: the release binaries, `cargo install lorefile` and the Docker image have it). On a Mac without the developer tools, nothing asks to install them any more: neither the built-in nor the check for a git program runs `/usr/bin/git`. The space's folder stays an ordinary git repository that any git tool reads. Push and Pull use the git program when there is one, with your own sign-in; without one, an https address takes a token for that one press, kept nowhere. The file format is still 5.
+
+### Upgrading from 0.4.3
+
+- **Hooks.** The built-in runs no git hook: not `pre-commit`, `post-commit`, `commit-msg`, `reference-transaction` or `post-index-change` on a save, an Accept or a proposal's branch, and none on a Push or Pull over its own transport (#54, decision 4). A hook you relied on stops running on Lorefile's commits. Run it from your own tooling, or build without the feature: `cargo install lorefile --no-default-features --features cli,duckdb,rdf,xlsx`. Push and Pull through the git program (no token given, a git program present) run the hooks 0.4.3 runs.
+- **Local history ignores the machine's git.** With the feature, every local history operation is the built-in, always, whatever git the computer has; a folder's `.git/config` (filters, fsmonitor, signing) plays no part. Commits carry the bytes Lorefile wrote: no crlf or ident filter on the way in, so a file round-trips unchanged on Windows.
+- **The check for a git program on macOS** no longer runs `/usr/bin/git`: a git counts as there when `xcode-select -p` succeeds, or a git other than `/usr/bin/git` (Homebrew's) is first on `PATH`. Elsewhere it is `git --version`, as before. This holds with or without the feature.
+- **The slim release** (`lorefile-slim`, `--no-default-features --features rdf`) has no built-in git and uses the git program as before. An app embedding the library turns it on with `features = ["git-builtin"]`.
+- **Push over ssh** needs the git program; with none, it is refused in one sentence. The Docker image keeps `git` for that.
+- **Size.** libgit2 adds about 0.94 MB to a release binary on macOS (a one-file program, 319,168 → 1,259,072 bytes, measured with the release profile). On Linux it also compiles OpenSSL in.
+
+### Added
+
+- The `git-builtin` feature (in `default`): libgit2 1.9 through the `git2` crate, https through the system's TLS (OpenSSL compiled in on Linux), no ssh. It starts no process.
+- \[experimental\] `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, `PushOptions` and `PullOptions` (feature `git-builtin`): Share's buttons from an app, with a token for one call that is held in memory, written nowhere and never printed.
+- `lorefile push` and `lorefile pull`, with `--token-stdin` (the first line of stdin is the token, for that call only).
+- The Share card asks for a token for one press when the address is https and there is no git program; it says "History on (built in; no git program needed)".
+
+### Changed
+
+- Every git question and write goes through one module, `src/history/`, with two backends: the git program (0.4.3's code, moved unchanged: the same commands, the same settings turned off, the 5 s limit and the 30 s back-off, the Push and Pull guard) and the built-in.
+- Which repository holds a space is asked once per folder and kept while no `.git` appears or disappears on its path: a propose, list, accept sequence asked `git rev-parse` 15 times, and now asks once.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds; history has no part in a check's answer.
+
 ## 0.4.3 (2026-12-06)
 
 Push and Pull on the Share card no longer start a program that a space's own git settings name: a folder someone sent you carries its own `.git/config`, which could name an ssh program, a password helper, an askpass, a proxy, a signature checker, a filter, an fsmonitor, an alternate-refs command or the pack programs for an address that is a folder, and 0.4.2 ran it when you pressed Push or Pull (#52). Without `--include-private`, an export (`--ossie`, `--rdf`, `--markdown`, and the page's Export) and the CLI's reads now write a private name that a shown description mentions as `(private)`, as MCP and the library already did (#51). The file format is still 5.

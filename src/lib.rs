@@ -56,8 +56,12 @@
 //! serve --allow-edit` does: its page accepts and edits under its own sign-in, and an agent's clean
 //! change is written straight in. No other call writes a YAML file, and `Space::accept` takes none
 //! without a person's name; [`Space::propose`] and [`Space::learn_run`] write one proposal under
-//! `.lorefile/`, and an [`McpSession`] only queues. It reads rows inside the space's folder only,
-//! and besides a save's own `git` commands (the ones the page's save runs, and so the folder's git
+//! `.lorefile/`, and an [`McpSession`] only queues; with the `git-builtin` feature,
+//! `Space::pull` writes what the shared copy brings in, as the page's Pull does. It reads rows
+//! inside the space's folder only. With `git-builtin` it starts no process for history: a save's
+//! commit, a proposal's branch and the W161 reads below run in libgit2, compiled in, and run no git
+//! hook; `Space::push` and `Space::pull` use the git program only when given no token and one is
+//! on the computer. Without it, besides a save's own `git` commands (the ones the page's save runs, and so the folder's git
 //! hooks: accept only in folders you trust) starts no process but three read-only `git` commands,
 //! as `lorefile validate` does to say W161: when a private definition sits in a file Share pushes
 //! or the space has a `private/` folder, loading, planning and proposing ask git for the space's
@@ -102,6 +106,7 @@
 //! | `serve` | through `cli` | \[experimental\] [`Server`]: the web server, its page, OAuth and named tokens, started and stopped inside your app. Adds `tiny_http` and `getrandom` |
 //! | `duckdb` | yes | a check reads parquet and duckdb rows in the space (DuckDB compiles from source, minutes) |
 //! | `rdf`, `xlsx` | yes | commands of the program (export, import); they turn `cli` on and add nothing to the library |
+//! | `git-builtin` | yes | history with no git program: libgit2 compiled in does a save's commit, branches, Accept and Undo, starting no process and running no hook; \[experimental\] `Space::push`, `Space::pull`, `Space::share_address`, `Space::set_share_address`, with a token for one call. About 1 MB; on Linux it compiles OpenSSL in |
 //! | `choose-packs` | no | compile in only the packs named by a `pack-<name>` feature; for an application's own `Cargo.toml` |
 //! | `pack-<name>` | no | with `choose-packs`, keeps that pack in (`pack-personal`, `pack-stripe`, …) |
 //!

@@ -102,7 +102,10 @@ Three levels:
    sends wait for a person on a space that keeps private definitions.
 11. **The library does less than the program, on purpose.** The `lorefile`
    crate's Rust API (since 0.4.1) never runs an action, in any release, and
-   reads no credential but the sign-in of a server it starts (below). Since
+   reads no credential but the sign-in of a server it starts (below), and a
+   token an app passes to one `Space::push` or `Space::pull` (0.4.4, the
+   `git-builtin` feature), used for that call, held in memory, written
+   nowhere and never printed. Since
    0.4.2 it writes a space's YAML files in these three ways only, each
    through the page's save gate (the change compiled again on today's files,
    refused if the space would have an error, written, committed as one commit
@@ -123,6 +126,11 @@ Three levels:
    With edits off (the default) a server the library starts writes no YAML
    file: its page reads, and every change an agent sends waits for a person.
 
+   With `git-builtin`, `Space::pull` also writes the files the shared copy
+   brings in, as the page's Pull does: fast-forward only, never over a file
+   changed here or one the history ignores, and no gate, since each of those
+   changes was accepted where it was made.
+
    No other call writes a YAML file: `propose` and `learn_run` write one
    proposal under `.lorefile/`, and an `McpSession` only queues. Until 0.4.2
    this rule said the library never accepts a proposal and never writes a
@@ -130,7 +138,24 @@ Three levels:
    with its own review screen need not send its user to Lorefile's page. A
    write in a folder with no history of its own makes no commit, so it can't
    be reverted with git (the page's Take it back works while nothing has
-   changed the files since); the library never starts a history. Besides a
+   changed the files since); the library never starts a history.
+
+   **With `git-builtin` (0.4.4) the library starts no process for history.**
+   A save's commit, a proposal's branch, Accept, Undo, Take it back and
+   W161's three reads (the repository's top, its remote, what it carries of
+   `private/`) run in libgit2, compiled in, and run no hook (`pre-commit`,
+   `post-commit`, `reference-transaction`, `post-index-change`), filter
+   program, textconv or other program a folder's settings name. Push and Pull
+   use the git program, with everything said below for it, only when the
+   caller gave no token and a git program is on the computer; on macOS that
+   is decided by `xcode-select -p` or a git other than `/usr/bin/git` first
+   on `PATH`, never by running `/usr/bin/git`, which opens a dialog on a Mac
+   without the developer tools. Otherwise they use libgit2's own https or
+   folder transport, which starts no program, runs no hook (on this computer
+   or, for a folder address, in that repository), refuses an ssh address, an
+   `ext::` address, a folder inside the space and a far repository that says
+   it is a partial clone, and sends a token as a sign-in for that call only.
+   **Without the feature**, as before: besides a
    save's own `git` commands (the ones the page's save runs, and so the
    folder's git hooks and config: accept only in folders you trust), the one
    process it starts is `git`, read-only, as `lorefile validate` does
