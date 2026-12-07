@@ -1687,31 +1687,6 @@ fn export_rdf(_: &Ontology, _: &validate::Report, _: Option<&str>, _: Option<Pat
     bail!("this lorefile was built without RDF support (the `rdf` feature); use a full or slim release build, or `cargo build --features rdf`")
 }
 
-/// A path made absolute with every folder that exists resolved (symbolic links and all), so two
-/// spellings of one folder compare equal.
-fn resolved(p: &Path) -> PathBuf {
-    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf()) };
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let mut at = abs.clone();
-    loop {
-        if let Ok(c) = at.canonicalize() {
-            return tail.into_iter().rev().fold(c, |acc, part| acc.join(part));
-        }
-        match (at.file_name().map(|n| n.to_os_string()), at.parent().map(|x| x.to_path_buf())) {
-            (Some(name), Some(parent)) => {
-                tail.push(name);
-                at = parent;
-            }
-            _ => return abs,
-        }
-    }
-}
-
-/// A source of Markdown notes (#70).
-fn markdown_source(s: &crate::schema::SourceDef) -> bool {
-    crate::data::is_markdown(s)
-}
-
 /// `lorefile export --markdown --out <folder>`: one note per entity, action, word and website
 /// (#41, experimental). A note a person edited, or wrote, is never written over; nothing is deleted.
 fn export_markdown(ont: &Ontology, report: &validate::Report, out: Option<PathBuf>, as_json: bool, include_private: bool) -> Result<()> {
@@ -1720,17 +1695,13 @@ fn export_markdown(ont: &Ontology, report: &validate::Report, out: Option<PathBu
         bail!("{} is a file; --out takes a folder for the notes", out.display());
     }
     let root = ont.root.canonicalize().unwrap_or_else(|_| ont.root.clone());
-    let at = resolved(&out);
+    let at = markdown::resolved(&out);
     if at.starts_with(&root) {
         bail!("write the notes outside the space's folder ({}): a notes folder is yours, and Share pushes the space's", root.display());
     }
     // a folder of notes the space reads as rows (#70) is never written to: the export would write over them
-    for s in ont.sources.values().filter(|s| markdown_source(s)) {
-        let Some(p) = s.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) else { continue };
-        let folder = resolved(&ont.root.join(p));
-        if at.starts_with(&folder) || folder.starts_with(&at) {
-            bail!("{} is where source `{}` reads its notes from: that folder is a source of this space, and an export there would write over its rows. Write the notes somewhere else", folder.display(), s.connection);
-        }
+    if let Some(why) = markdown::source_folder(ont, &at) {
+        bail!("{}", why);
     }
     if !report.ok() {
         eprintln!("note: this space has {} compile errors; the export shows it as it is", report.errors().len());
@@ -1920,7 +1891,7 @@ fn import_markdown(folder: &Path, into: &Path, by: Option<&str>, reason: Option<
     // the view export would write: without --include-private, no private definition is in it
     let shown = private::for_export(&ont, include_private);
     let view = shown.as_ref().map(|(o, _)| o).unwrap_or(&ont);
-    let at = resolved(folder);
+    let at = markdown::resolved(folder);
     let scan = markdown::scan(&at).ok_or_else(|| anyhow::anyhow!("more than {} notes under {}; import one sub-folder at a time. Nothing was queued", ontology::grouped(markdown::MAX_NOTES), at.display()))?;
     let reading = markdown::read_notes(&ont, view, &scan);
     if reading.changes.len() > markdown::MAX_CHANGES {

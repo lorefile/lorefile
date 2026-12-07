@@ -1078,6 +1078,45 @@ fn is_md(name: &str) -> bool {
     name.len() > 3 && name[name.len() - 3..].eq_ignore_ascii_case(".md")
 }
 
+/// When `at` (a resolved folder) is a folder a markdown source of the space reads its notes from
+/// (#70), or is inside one or holds one, the sentence that refuses an export there: the export
+/// would write over the rows. The program's `export --markdown` and the library's
+/// `Space::export_markdown` both ask it, so they refuse the same folders in the same words.
+pub fn source_folder(ont: &Ontology, at: &Path) -> Option<String> {
+    for s in ont.sources.values().filter(|s| crate::data::is_markdown(s)) {
+        let Some(p) = s.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) else { continue };
+        let folder = resolved(&ont.root.join(p));
+        if at.starts_with(&folder) || folder.starts_with(at) {
+            return Some(format!(
+                "{} is where source `{}` reads its notes from: that folder is a source of this space, and an export there would write over its rows. Write the notes somewhere else",
+                folder.display(),
+                s.connection
+            ));
+        }
+    }
+    None
+}
+
+/// A path made absolute with every folder that exists resolved (symbolic links and all), so two
+/// spellings of one folder compare equal.
+pub fn resolved(p: &Path) -> PathBuf {
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf()) };
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = abs.clone();
+    loop {
+        if let Ok(c) = at.canonicalize() {
+            return tail.into_iter().rev().fold(c, |acc, part| acc.join(part));
+        }
+        match (at.file_name().map(|n| n.to_os_string()), at.parent().map(|x| x.to_path_buf())) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                at = parent;
+            }
+            _ => return abs,
+        }
+    }
+}
+
 /// Every `.md` file under `dir`, at any depth: folders whose name starts with `.` are skipped, and
 /// a symbolic link is never followed (one named `.md` is counted, never read). Past [`MAX_NOTES`]
 /// files it stops with `None`.
