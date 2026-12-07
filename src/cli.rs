@@ -671,12 +671,19 @@ fn parse_inputs(pairs: &[String]) -> Result<IndexMap<String, Json>> {
 }
 
 /// What `lorefile --version` prints after the program's name: the release and the file format it
-/// reads and writes (STABILITY.md).
+/// reads and writes (STABILITY.md), then how this build keeps history: `history: built-in` (no git
+/// program needed, #54) or `history: git program` (the slim build).
 fn version_line() -> &'static str {
+    let history = if history_builtin() { "built-in" } else { "git program" };
     // and the previews this copy has, when it has any (format freeze spec, 1d): `previews: approvals@1`
     let current: Vec<String> = preview::table().iter().filter(|p| p.state == preview::State::Current).map(|p| format!("{}@{}", p.name, p.revision)).collect();
     let previews = if current.is_empty() { String::new() } else { format!("; previews: {}", current.join(", ")) };
-    Box::leak(format!("{} (file format {}{})", env!("CARGO_PKG_VERSION"), schema::FORMAT, previews).into_boxed_str())
+    Box::leak(format!("{} (file format {}; history: {}{})", env!("CARGO_PKG_VERSION"), schema::FORMAT, history, previews).into_boxed_str())
+}
+
+/// Whether this build has the built-in git (`git-builtin`).
+fn history_builtin() -> bool {
+    cfg!(feature = "git-builtin")
 }
 
 /// `lorefile preview list|on|off`: what this copy has, and a person turning one on or off for a

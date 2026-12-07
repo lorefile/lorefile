@@ -5065,7 +5065,7 @@ function historyCard(g){
   if (g.builtin) return `<div class="card"><b>History</b><div class="muted">A ${O.space.downloaded ? 'downloaded' : 'shipped'} ${O.space.group === 'pack' ? 'pack' : 'example'} has no history of its own. Copy it into a space of your own and that space starts one.</div></div>`;
   const h = g.history || '';
   if (historyUnknown(h)) return `<div class="card need" id="vc"><b>History: unknown right now</b><div>${esc(UNKNOWN_WHY)}</div></div>`;
-  if (h === 'off (git not found)') return `<div class="card need" id="vc"><b>History is off</b><div>git was not found on this computer, so changes are saved as files but nothing records who changed what. Install git (most developer machines have it already) and restart the server; a new space then starts its history by itself.</div></div>`;
+  if (h === 'off (git not found)') return `<div class="card need" id="vc"><b>History is off</b><div>git was not found on this computer, so changes are saved as files but nothing records who changed what. Install git (most developer machines have it already) and restart the server, or use Lorefile's full build, which needs no git program; a new space then starts its history by itself.</div></div>`;
   if (h === 'off (no repository yet)') return `<div class="card need" id="vc"><b>History is off for this space</b><div>This space was made before history started by itself, or by hand. Start it and every change from now on is saved as a commit you can read and undo on the History page. It stays on this computer until you share it.</div><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('init')">Start history</button></div></div>`;
   if (g.nested) {
     const push = g.remote ? `<div class="row"><button class="small" ${ro()?'disabled':''} onclick="gitDo('push')">Push to ${esc(g.remote_label || g.remote)}</button><span class="hint">${g.ahead ? plural(g.ahead, 'commit') + ' not pushed yet' : 'nothing waiting to push'}</span></div>` : '';
@@ -5074,7 +5074,13 @@ function historyCard(g){
   const n = g.commits || 0;
   const state = `History on${g.engine === 'built in' ? ' (built in; no git program needed)' : ''} · ${plural(n, 'change')} · branch ${esc(g.branch)} · ${g.remote ? 'shared with <b>' + esc(g.remote_label || g.remote) + '</b>' : 'nothing shared yet'}`;
   const counts = !g.remote ? '' : !g.pushed ? `nothing pushed yet · ${plural(g.ahead || 0, 'change')} to send` : [g.ahead ? plural(g.ahead, 'change') + ' not pushed' : 'everything pushed', g.behind ? plural(g.behind, 'change') + ' on the shared copy not pulled yet' : ''].filter(Boolean).join(' · ');
-  const share = `<div class="label mt-1">${g.remote ? 'Shared with' : 'Share this space'}</div><div class="row"><input id="share-url" class="mono" placeholder="git@github.com:you/${esc(O.space.id)}.git" value="${esc(g.remote || '')}" class="grow-input" ${ro()?'disabled':''}><button class="${g.remote ? '' : 'primary '}small" ${ro()?'disabled':''} onclick="gitRemote()">${g.remote ? 'Change address' : 'Connect'}</button></div><div class="hint">GitHub, GitLab, Bitbucket, Gitea or a folder on a shared drive: any git address works. Create an empty repository there first. ${g.token ? 'There is no git program on this computer, so Push and Pull to an https address use a token you type below for that one press; Lorefile keeps none.' : 'Your own git login is used (your SSH key, or the password helper git already has); Lorefile keeps no token.'}</div>`;
+  // no git program here (the built-in does history): https and a token, never ssh (#54)
+  const noGit = g.engine === 'built in' && g.git_program === false;
+  const example = noGit ? `https://github.com/you/${O.space.id}.git` : `git@github.com:you/${O.space.id}.git`;
+  const shareHint = noGit
+    ? 'GitHub, GitLab, Gitea or a folder on a shared drive. Create an empty repository there first. There is no git program on this computer, so use the https address: Push and Pull ask for a token, a personal access token from your git host (on GitHub: Settings › Developer settings › Personal access tokens) that may write to this repository. It is used for that one press and kept nowhere. Bitbucket and ssh addresses need a git program.'
+    : 'GitHub, GitLab, Bitbucket, Gitea or a folder on a shared drive: any git address works. Create an empty repository there first. Your own git login is used (your SSH key, or the password helper git already has); Lorefile keeps no token.';
+  const share = `<div class="label mt-1">${g.remote ? 'Shared with' : 'Share this space'}</div><div class="row"><input id="share-url" class="mono" placeholder="${esc(example)}" value="${esc(g.remote || '')}" class="grow-input" ${ro()?'disabled':''}><button class="${g.remote ? '' : 'primary '}small" ${ro()?'disabled':''} onclick="gitRemote()">${g.remote ? 'Change address' : 'Connect'}</button></div><div class="hint">${shareHint}</div>`;
   // no git program here and an https address: a token for this one press, never kept (#54)
   const tokenRow = g.remote && g.token ? `<div class="row"><input id="push-token" type="password" autocomplete="off" class="grow-input" placeholder="Token for this push or pull" ${ro()?'disabled':''}><span class="hint">used once, never kept</span></div>` : '';
   const pushPull = g.remote ? `${tokenRow}<div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('push')">Push</button><button class="small" ${ro()?'disabled':''} onclick="gitDo('pull')">Pull</button><span class="hint">${counts}</span></div>` : '';
@@ -5093,7 +5099,7 @@ async function gitDo(what){
 }
 async function gitRemote(){
   const url = (($('share-url') || {}).value || '').trim();
-  if (!url) { toast({ error: 'Paste the address of an empty repository first, e.g. git@github.com:you/' + O.space.id + '.git' }); return; }
+  if (!url) { toast({ error: 'Paste the address of an empty repository first, e.g. ' + (($('share-url') || {}).placeholder || 'https://github.com/you/' + O.space.id + '.git') }); return; }
   const r = await post(B + '/api/git/remote', { url });
   toast(r.error ? { error: r.error } : { written: true, summary: r.summary });
   if (!r.error) render();
@@ -5163,7 +5169,7 @@ async function renderHistory(v){
   const h = L.history || '';
   let state = '';
   if (historyUnknown(h)) state = `<div class="card need"><b>History: unknown right now</b><div>${esc(UNKNOWN_WHY)}</div></div>`;
-  else if (h === 'off (git not found)') state = `<div class="card need"><b>History is off</b><div>git was not found on this computer. Install git and restart the server; everything else works without it.</div></div>`;
+  else if (h === 'off (git not found)') state = `<div class="card need"><b>History is off</b><div>git was not found on this computer. Install git and restart the server, or use Lorefile's full build, which needs no git program; everything else works without it.</div></div>`;
   else if (h === 'off (no repository yet)') state = `<div class="card need"><b>History is off for this space</b><div>Start it and every change from now on is saved here, with who made it and a way back.</div><div class="row"><button class="primary small" ${ro()?'disabled':''} onclick="gitDo('init')">Start history</button></div></div>`;
   else if (h.startsWith('off (inside')) state = `<div class="banner">This space lives inside another git repository, so its history is that repository's: changes made here stay uncommitted until someone commits them (Settings). Below are that repository's commits that touched this space.</div>`;
   else if (L.error) state = `<div class="banner">${esc(L.error)}</div>`;

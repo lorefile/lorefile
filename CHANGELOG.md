@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-History, drafts, proposals, Accept, Undo and Share no longer need a git program (#54). Lorefile carries libgit2, compiled in (the `git-builtin` feature, on by default: the release binaries, `cargo install lorefile` and the Docker image have it). On a Mac without the developer tools, nothing asks to install them any more: neither the built-in nor the check for a git program runs `/usr/bin/git`. The space's folder stays an ordinary git repository that any git tool reads. Push and Pull use the git program when there is one, with your own sign-in; without one, an https address takes a token for that one press, kept nowhere. The file format is still 5.
+History, drafts, proposals, Accept, Undo and Share no longer need a git program (#54). Lorefile carries libgit2, compiled in (the `git-builtin` feature, on by default: the release binaries, `cargo install lorefile` and the Docker image have it). On a Mac without the developer tools, nothing asks to install them any more: neither the built-in nor the check for a git program runs `/usr/bin/git`. The space's folder stays an ordinary git repository that any git tool reads. Push and Pull use the git program when there is one, with your own sign-in; without one, an https address takes a token for that one press, kept nowhere. For a person who has git nothing looks different: the same commits, authors, messages and History page. The file format is still 5.
 
 ### Upgrading from 0.4.3
 
@@ -10,7 +10,10 @@ History, drafts, proposals, Accept, Undo and Share no longer need a git program 
 - **Local history ignores the machine's git.** With the feature, every local history operation is the built-in, always, whatever git the computer has; a folder's `.git/config` (filters, fsmonitor, signing) plays no part. Commits carry the bytes Lorefile wrote: no crlf or ident filter on the way in, so a file round-trips unchanged on Windows.
 - **The check for a git program on macOS** no longer runs `/usr/bin/git`: a git counts as there when `xcode-select -p` succeeds, or a git other than `/usr/bin/git` (Homebrew's) is first on `PATH`. Elsewhere it is `git --version`, as before. This holds with or without the feature.
 - **The slim release** (`lorefile-slim`, `--no-default-features --features rdf`) has no built-in git and uses the git program as before. An app embedding the library turns it on with `features = ["git-builtin"]`.
-- **Push over ssh** needs the git program; with none, it is refused in one sentence. The Docker image keeps `git` for that.
+- **Push over ssh** needs the git program; with none, it is refused in one sentence, and Connect says so when the address is saved. The Docker image keeps `git` for that. So does lining up a space and its shared copy when both have changed: with no git program, Pull says that this step needs one (or a tool such as GitHub Desktop).
+- **A token works for GitHub, GitLab and Gitea.** It is sent as a sign-in with the user name `x-access-token`; Bitbucket wants another name, so with no git program Bitbucket needs one for now.
+- **`lorefile --version` says how the build keeps history**: `lorefile 0.4.4 (file format 5; history: built-in)`, or `history: git program` for the slim build. A script that reads the version takes the second word, as before.
+- **`cargo install lorefile` needs `perl` and `make`**: it compiles libgit2 and, on macOS and Linux, OpenSSL in.
 - **Size.** The built-in adds 1.13 MB to the program: `lorefile` built `--release --no-default-features --features cli` is 18,487,600 bytes on macOS arm64, and 19,676,192 with `git-builtin` (measured 2026-12-07). On Linux it also compiles OpenSSL in, which adds more there (not measured).
 
 ### Added
@@ -23,7 +26,11 @@ History, drafts, proposals, Accept, Undo and Share no longer need a git program 
 ### Changed
 
 - Every git question and write goes through one module, `src/history/`, with two backends: the git program (0.4.3's code, moved unchanged: the same commands, the same settings turned off, the 5 s limit and the 30 s back-off, the Push and Pull guard) and the built-in.
-- Which repository holds a space is asked once per folder and kept while no `.git` appears or disappears on its path: a propose, list, accept sequence asked `git rev-parse` 15 times, and now asks once.
+- Which repository holds a space is asked once per folder and kept while no `.git` appears or disappears on its path: a propose, list, accept sequence asked `git rev-parse` 15 times, and now asks once. "No repository" is not kept while a `.git` is on the path, so one failed answer never turns history off until a restart.
+- The built-in's Push and Pull go to the address Share shows and nowhere else: a `pushurl`, `insteadOf` or `pushInsteadOf` line in the folder's settings or the computer's is not read, a token is offered only to that address's host (never to one a redirect names), and a server that hasn't answered in 90 seconds stops the call, as the git program is stopped. **Change address** drops a `pushurl` the folder came with, on both backends.
+- `Space::pull`, `Space::push`, `Space::share_address` and `Space::set_share_address` act only on a space whose history is its own repository, as `Space::accept` commits there: a space kept among an app's files is refused, and the app's repository is left alone.
+- A save that writes a new file `.gitignore` ignores is refused in the git program's words by the built-in too, instead of a commit without that file.
+- With no git program, the Share card shows an https example, says what a token is and where to get one, and libgit2's own refusals read as the git program's do ("Pull first, then push", "There is no repository at that address"). The slim build's "History is off" card points at the full build, which needs no git program.
 
 ### Checks whose answer changes
 

@@ -2417,7 +2417,8 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
     let h = home(root, spaces_root);
     // nothing is known while git does not answer: no counts that would read as "0 changes"
     let unknown = || json!({ "history": HISTORY_UNKNOWN, "own": false, "nested": false, "repo": false, "commits": 0, "unknown": true });
-    let mut j = json!({ "history": h.word(), "own": matches!(h, Home::Own(_)), "nested": matches!(h, Home::Other(_)), "engine": if history::backend_name() == "builtin" { "built in" } else { "git" } });
+    // whether a git program is here: with the built-in and none, Share shows https and a token (#54)
+    let mut j = json!({ "history": h.word(), "own": matches!(h, Home::Own(_)), "nested": matches!(h, Home::Other(_)), "engine": if history::backend_name() == "builtin" { "built in" } else { "git" }, "git_program": history::shell::git_present() == Some(true) });
     let repo = match &h {
         Home::Own(r) | Home::Other(r) => r.clone(),
         Home::Unknown => return unknown(),
@@ -2445,7 +2446,7 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
         j["remote_label"] = json!(label);
         // Push and Pull take a token for that one press: an https address, the built-in, and no
         // git program of the person's own to sign in with (#54)
-        j["token"] = json!(history::TAKES_TOKEN && url.to_ascii_lowercase().starts_with("https://") && history::shell::git_present() != Some(true));
+        j["token"] = json!(history::TAKES_TOKEN && takes_token(url) && history::shell::git_present() != Some(true));
         let upstream = h.verify(&repo, "@{u}", How::Asked).unwrap_or(false);
         j["pushed"] = json!(upstream);
         if upstream {
@@ -2464,6 +2465,29 @@ pub fn git_info(root: &Path, spaces_root: &Path) -> Json {
         return unknown();
     }
     j
+}
+
+/// Whether Push and Pull may send a token to `url`: https, or plain http on this computer (a local
+/// Gitea), as the built-in transport allows.
+fn takes_token(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = lower.strip_prefix("http://") else { return false };
+    let host = rest.split('/').next().unwrap_or("").rsplit('@').next().unwrap_or("");
+    let host = if host.starts_with('[') { host.split_inclusive(']').next().unwrap_or(host) } else { host.split(':').next().unwrap_or(host) };
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+/// An ssh address (`ssh://…`, or `user@host:path` as git reads it): with no git program here, Push
+/// and Pull can't use one.
+fn is_ssh_address(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    match lower.split_once("://") {
+        Some((scheme, _)) => matches!(scheme, "ssh" | "git+ssh" | "ssh+git"),
+        None => !url.contains("::") && !history::shell::runs_here(url),
+    }
 }
 
 /// One line for an agent: "History: on, 14 changes, last: Described Order.basket (2 hours ago)."
@@ -2831,10 +2855,13 @@ pub(crate) fn own_repo(root: &Path, spaces_root: &Path) -> Result<PathBuf, Strin
         Home::Own(r) => Ok(r),
         Home::Other(r) => Err(format!("this space lives inside the repository at {}; share that repository with git there", r.display())),
         Home::Nowhere => Err("this space has no history yet: start it first (Settings, Start history)".into()),
-        Home::NoGit => Err("git was not found on this machine, so there is no history to share".into()),
+        Home::NoGit => Err(NO_GIT_TO_SHARE.into()),
         Home::Unknown => Err(git_silent_save()),
     }
 }
+
+/// With no git program and no built-in (the slim build), there is no history: what Share says.
+const NO_GIT_TO_SHARE: &str = "git was not found on this computer, so this space has no history to share: install git, or use Lorefile's full build, which needs no git program";
 
 /// Point `origin` at `url`, any address git accepts: SSH, HTTPS, or a folder
 /// holding a bare repository. Nothing is sent yet and nothing is stored but
@@ -2851,7 +2878,17 @@ pub fn git_set_remote(root: &Path, spaces_root: &Path, url: &str) -> Result<Stri
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     history::current().set_remote(&repo, url)?;
-    Ok(format!("Connected to {}. Push to send the history there.", remote_label(url).1))
+    Ok(connected_words(url, history::shell::git_present() == Some(true)))
+}
+
+/// What Connect answers. An ssh address with no git program here is said now, not at the first
+/// Push (#54, ontology review 5).
+fn connected_words(url: &str, git_program: bool) -> String {
+    let connected = format!("Connected to {}. Push to send the history there.", remote_label(url).1);
+    if history::TAKES_TOKEN && is_ssh_address(url) && !git_program {
+        return format!("{} There is no git program on this computer, though, and Push and Pull over ssh need one: use the https address, with a token, instead.", connected);
+    }
+    connected
 }
 
 /// Whether the space's history has a remote to push to (`origin`): what W161 asks. False with no
@@ -2932,16 +2969,23 @@ pub(crate) fn parse_carried(out: &str) -> Carried {
 /// What one Push or Pull is told (#54): a token for an https address, used for this call only,
 /// held in memory, written nowhere and never printed. Without the built-in (`git-builtin`) a token
 /// is refused: the git program uses the person's own sign-in.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Default, Clone, Copy)]
 pub struct NetAsk<'a> {
     pub token: Option<&'a str>,
+}
+
+/// It never prints the token.
+impl std::fmt::Debug for NetAsk<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetAsk").field("token", &self.token.map(|_| "(given)")).finish()
+    }
 }
 
 impl NetAsk<'_> {
     /// The token, when one was given and the build can use it; a sentence when it can't.
     fn token(&self) -> Result<Option<&str>, String> {
         match self.token.map(str::trim).filter(|t| !t.is_empty()) {
-            Some(_) if !history::TAKES_TOKEN => Err("this Lorefile was built without the built-in git, so it can't push with a token: Push and Pull use your own git sign-in".into()),
+            Some(_) if !history::TAKES_TOKEN => Err("this Lorefile was built without the built-in git, so it can't push or pull with a token: Push and Pull use your own git sign-in".into()),
             t => Ok(t),
         }
     }
@@ -2956,7 +3000,7 @@ pub fn git_push(root: &Path) -> Result<String, String> {
 /// `git_push` with what this one Push is told.
 pub fn git_push_with(root: &Path, ask: NetAsk) -> Result<String, String> {
     let token = ask.token()?;
-    let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| "not inside a git repository".to_string())?;
+    let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| if history::available() == Some(false) { NO_GIT_TO_SHARE.to_string() } else { "not inside a git repository".to_string() })?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let h = history::current();
@@ -3033,6 +3077,33 @@ mod tests {
         assert_eq!(format_text("name: shop\nformat: 3\n", 4), "name: shop\nformat: 4\n");
     }
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Ontology review 5, findings 1 and 10: with no git program, Connect says an ssh address won't
+    /// push, and a token goes to https or to plain http on this computer only.
+    #[test]
+    fn share_words_for_a_computer_with_no_git_program() {
+        let said = connected_words("git@github.com:sam/lore.git", false);
+        if history::TAKES_TOKEN {
+            assert!(said.contains("no git program on this computer") && said.contains("https address"), "{}", said);
+        }
+        assert!(!connected_words("git@github.com:sam/lore.git", true).contains("no git program"));
+        assert!(!connected_words("https://github.com/sam/lore.git", false).contains("no git program"));
+        assert!(!connected_words("/srv/shared/lore.git", false).contains("no git program"));
+        for ssh in ["git@github.com:sam/lore.git", "ssh://git@github.com/sam/lore.git", "git+ssh://h/x.git"] {
+            assert!(is_ssh_address(ssh), "{}", ssh);
+        }
+        for not in ["https://github.com/sam/lore.git", "/srv/lore.git", "file:///srv/lore.git", "ext::sh -c x"] {
+            assert!(!is_ssh_address(not), "{}", not);
+        }
+        for yes in ["https://github.com/x.git", "http://127.0.0.1:3000/x.git", "http://localhost/x.git", "http://[::1]:80/x.git", "http://[::1]/x.git"] {
+            assert!(takes_token(yes), "{}", yes);
+        }
+        for no in ["http://example.com/x.git", "http://127.0.0.1.example.com/x.git", "git@github.com:x.git", "/srv/x.git"] {
+            assert!(!takes_token(no), "{}", no);
+        }
+        // security review 5, note: a debug print of what a Push is told never shows the token
+        assert!(!format!("{:?}", NetAsk { token: Some("tok-debug-1") }).contains("tok-debug-1"));
+    }
 
     #[test]
     fn paths_outside_the_root_or_not_yaml_are_refused() {

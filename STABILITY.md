@@ -106,10 +106,11 @@ Three levels:
    token an app passes to one `Space::push` or `Space::pull` (0.4.4, the
    `git-builtin` feature), used for that call, held in memory, written
    nowhere and never printed. Since
-   0.4.2 it writes a space's YAML files in these three ways only, each
-   through the page's save gate (the change compiled again on today's files,
-   refused if the space would have an error, written, committed as one commit
-   when the space's folder has its own history, and recorded):
+   0.4.2 it writes a space's YAML files in these ways only. The first three
+   go through the page's save gate (the change compiled again on today's
+   files, refused if the space would have an error, written, committed as one
+   commit when the space's folder has its own history, and recorded); the
+   fourth, `Space::pull` (0.4.4), brings in changes accepted elsewhere:
    - `Space::accept` accepts a proposal for a named person, and is the page's
      Accept, the same code: refused also if the space has changed since the
      proposal was listed, and recorded with who accepted. None accepts
@@ -129,7 +130,11 @@ Three levels:
    With `git-builtin`, `Space::pull` also writes the files the shared copy
    brings in, as the page's Pull does: fast-forward only, never over a file
    changed here or one the history ignores, and no gate, since each of those
-   changes was accepted where it was made.
+   changes was accepted where it was made. Like `Space::push` and
+   `Space::set_share_address`, it acts only on a space whose history is its
+   own repository, as `Space::accept` commits there: a space kept among an
+   app's files is refused, so the app's own repository is never pulled,
+   pushed or re-pointed from here.
 
    No other call writes a YAML file: `propose` and `learn_run` write one
    proposal under `.lorefile/`, and an `McpSession` only queues. Until 0.4.2
@@ -144,7 +149,7 @@ Three levels:
    A save's commit, a proposal's branch, Accept, Undo, Take it back and
    W161's three reads (the repository's top, its remote, what it carries of
    `private/`) run in libgit2, compiled in, and run no hook (`pre-commit`,
-   `post-commit`, `reference-transaction`, `post-index-change`), filter
+   `commit-msg`, `post-commit`, `reference-transaction`, `post-index-change`), filter
    program, textconv or other program a folder's settings name. Push and Pull
    use the git program, with everything said below for it, only when the
    caller gave no token and a git program is on the computer; on macOS that
@@ -154,7 +159,10 @@ Three levels:
    folder transport, which starts no program, runs no hook (on this computer
    or, for a folder address, in that repository), refuses an ssh address, an
    `ext::` address, a folder inside the space and a far repository that says
-   it is a partial clone, and sends a token as a sign-in for that call only.
+   it is a partial clone, and sends a token as a sign-in for that call only:
+   to the address Share shows and nowhere else (no `pushurl`, `insteadOf` or
+   `pushInsteadOf` setting is read), never to a host a redirect names, and
+   it gives up on a server that hasn't answered in 90 seconds.
    **Without the feature**, as before: besides a
    save's own `git` commands (the ones the page's save runs, and so the
    folder's git hooks and config: accept only in folders you trust), the one
