@@ -117,7 +117,7 @@ fn where_is_says_markdown_readable_here_and_counts_the_note_it_skipped() {
     assert_eq!(w["row_count"], 2, "{}", w);
     assert_eq!(w["path"], "notes/Clients/*.md", "{}", w);
     assert_eq!(w["skipped"]["words"], "1 note skipped: no front matter", "{}", w);
-    assert_eq!(w["skipped"]["first"], json!(["README.md"]), "{}", w);
+    assert_eq!(w["skipped"]["first"], json!(["README.md: no front matter"]), "{}", w);
     assert!(w["hint"].as_str().unwrap().contains("1 note skipped: no front matter"), "{}", w);
     assert!(w["recipe"]["words"].as_str().unwrap().contains("instances(type=\"Client\")"), "{}", w);
     // instances says so too, beside the rows
@@ -126,31 +126,71 @@ fn where_is_says_markdown_readable_here_and_counts_the_note_it_skipped() {
     let mut a = Agent::start(&dir);
     let j: Json = serde_json::from_str(&a.tool("instances", json!({ "type": "Client" }))).unwrap();
     assert_eq!(j["skipped"], "1 note skipped: no front matter", "{}", j);
-    // validate: W167 names the note, and the space has no error
-    let w167 = coded(&dir, "W167");
-    assert_eq!(w167.len(), 1, "{:?}", w167);
-    assert!(w167[0].contains("README.md") && w167[0].contains("no front matter"), "{:?}", w167);
+    // validate: a README with no front matter is a person's own note, not a mistake: no W167
+    // (0.4.4 review), and the space has no error
+    assert!(coded(&dir, "W167").is_empty(), "{:?}", coded(&dir, "W167"));
     assert!(cli_json(&dir, &["validate"])["ok"] == true);
     // a source kind Lorefile knows: no W138
     assert!(coded(&dir, "W138").is_empty(), "{:?}", coded(&dir, "W138"));
 }
 
 #[test]
-fn bad_front_matter_and_a_duplicate_key_are_skipped_and_counted_and_w167_names_the_first_three() {
+fn bad_front_matter_and_a_duplicate_key_are_skipped_and_w167_pairs_each_note_with_its_reason() {
     let tmp = Tmp::new("skips");
     let dir = sam(&tmp, BINDING, FIELDS);
     tmp.put("sam/notes/Clients/Bad.md", "---\n- just\n- a list\n---\n");
+    tmp.put("sam/notes/Clients/Broken.md", "---\nclient: [unclosed\n---\n");
     tmp.put("sam/notes/Clients/Copy of Acme.md", "---\nclient: acme-shop\nstatus: paused\n---\n");
+    tmp.put("sam/notes/Clients/Empty.md", "---\n---\n");
     tmp.put("sam/notes/Clients/Scratch.md", "nothing here\n");
     let w = cli_json(&dir, &["where", "Client"]);
     assert_eq!(w["row_count"], 2, "{}", w);
-    assert_eq!(w["skipped"]["notes"], 4, "{}", w);
+    assert_eq!(w["skipped"]["notes"], 6, "{}", w);
     // the first note with a key wins, in file-name order: Acme Shop.md, then Copy of Acme.md is skipped
     assert_eq!(rows(&dir, "Client")[0]["status"], "active");
+    // broken YAML and YAML that isn't `key: value` lines are said apart, in a note keeper's words
     let words = w["skipped"]["words"].as_str().unwrap();
-    assert_eq!(words, "4 notes skipped: front matter not a map (1), duplicate key (1), no front matter (2)", "{}", w);
+    assert_eq!(words, "6 notes skipped: front matter that isn't `key: value` lines (2), front matter that can't be read (1), a key another note has (1), no front matter (2)", "{}", w);
+    assert_eq!(w["skipped"]["first"], json!(["Bad.md: front matter that isn't `key: value` lines", "Broken.md: front matter that can't be read", "Copy of Acme.md: a key another note has"]), "{}", w);
+    // W167: the mistakes only, each of the first three with its reason, and what to do
     let w167 = coded(&dir, "W167");
-    assert!(w167[0].contains("Bad.md, Copy of Acme.md, README.md") && w167[0].contains("and 1 more"), "{:?}", w167);
+    assert_eq!(w167.len(), 1, "{:?}", w167);
+    let m = &w167[0];
+    assert!(m.starts_with("type `Client`: 4 notes skipped: front matter that isn't `key: value` lines (2), front matter that can't be read (1), a key another note has (1) in notes/Clients/*.md, so none of them is a row (Bad.md: front matter that isn't `key: value` lines; Broken.md: front matter that can't be read; Copy of Acme.md: a key another note has; and 1 more)."), "{}", m);
+    assert!(m.contains("Fix each one's front matter") && m.contains("or move it out of the folder") && m.contains("a note with no front matter is never a row and needs nothing"), "{}", m);
+    assert!(!m.contains("README.md") && !m.contains("Scratch.md"), "{}", m);
+}
+
+#[test]
+fn a_note_with_front_matter_but_no_key_is_skipped_and_counted_not_a_row() {
+    let tmp = Tmp::new("nokey");
+    let dir = sam(&tmp, BINDING, FIELDS);
+    tmp.put("sam/notes/Clients/Template.md", "---\ntags: [template]\n---\n");
+    tmp.put("sam/notes/Clients/No Key.md", "---\nstatus: active\nrate: 60\n---\n");
+    let r = rows(&dir, "Client");
+    assert_eq!(r.len(), 2, "a template and a note with no `client` are not clients: {:?}", r);
+    assert!(r.iter().all(|x| x["client"].is_string()), "{:?}", r);
+    let w = cli_json(&dir, &["where", "Client"]);
+    assert_eq!(w["row_count"], 2, "{}", w);
+    assert_eq!(w["skipped"]["by"]["no `client`"], 2, "{}", w);
+    let w167 = coded(&dir, "W167");
+    assert!(w167.len() == 1 && w167[0].contains("No Key.md: no `client`") && w167[0].contains("Template.md: no `client`"), "{:?}", w167);
+}
+
+#[test]
+fn past_5000_notes_the_rest_are_counted_and_w167_says_so() {
+    let tmp = Tmp::new("many");
+    let dir = sam(&tmp, BINDING, FIELDS);
+    // the folder's names sort as: Acme Shop.md, Blue Cafe.md, README.md, then c0001.md …
+    for i in 1..=5_003 {
+        tmp.put(&format!("sam/notes/Clients/c{:04}.md", i), &format!("---\nclient: c{:04}\nstatus: active\n---\n", i));
+    }
+    let w = cli_json(&dir, &["where", "Client"]);
+    assert_eq!(w["row_count"], 4_999, "{}", w["skipped"]);
+    assert_eq!(w["skipped"]["by"]["past the first 5,000 notes"], 6, "{}", w["skipped"]);
+    assert_eq!(w["skipped"]["words"], "7 notes skipped: no front matter (1), past the first 5,000 notes (6)", "{}", w["skipped"]);
+    let w167 = coded(&dir, "W167");
+    assert!(w167.len() == 1 && w167[0].starts_with("type `Client`: 6 notes skipped: past the first 5,000 notes in notes/Clients/*.md") && w167[0].contains("A folder is read up to its first 5,000 notes"), "{:?}", w167);
 }
 
 #[test]
@@ -164,6 +204,22 @@ fn the_file_name_is_the_key_with_key_from_filename_as_written() {
     let mut a = Agent::start(&dir);
     let one: Json = serde_json::from_str(&a.tool("instances", json!({ "type": "Client", "key": "Blue Cafe" }))).unwrap();
     assert_eq!(one["status"], "paused", "{}", one);
+    // the setting the README teaches validates clean: its name holds "key", and it holds none (no
+    // W130), and `where_is` shows its value
+    let v = cli_json(&dir, &["validate"]);
+    assert!(v["ok"] == true && v["diagnostics"].as_array().unwrap().iter().all(|d| d["code"] != "W130" && d["code"] != "W167"), "{}", v);
+    assert_eq!(cli_json(&dir, &["where", "Client"])["config"]["key_from"], "filename");
+}
+
+#[test]
+fn a_key_from_other_than_filename_is_warned_about_naming_the_value_it_takes() {
+    let tmp = Tmp::new("keyfrom");
+    let dir = sam(&tmp, BINDING, FIELDS);
+    tmp.put("sam/sources/client_notes.yaml", &format!("{}key_from: file\n", SOURCE));
+    let w167 = coded(&dir, "W167");
+    assert_eq!(w167, vec!["source `client_notes`: `key_from` takes `filename`, and `file` is not read, so each note's key comes from its front matter. Write `key_from: filename` to key each note by its file name, or take the setting out".to_string()], "{:?}", w167);
+    // the notes' own `client:` keys them, as the warning says
+    assert_eq!(rows(&dir, "Client")[0]["client"], "acme-shop");
 }
 
 #[test]
@@ -174,17 +230,25 @@ fn a_bindings_table_narrows_the_sources_glob_for_that_entity() {
     assert_eq!(r.len(), 1, "{:?}", r);
     assert_eq!(r[0]["client"], "acme-shop");
     // README.md doesn't match `A*.md`: nothing is skipped
-    assert!(coded(&dir, "W167").is_empty());
-    // with no table, the source's glob reads them all
-    let tmp2 = Tmp::new("glob");
-    let dir2 = sam(&tmp2, "{ connection: client_notes, key: client }", FIELDS);
-    assert_eq!(rows(&dir2, "Client").len(), 2);
-    assert!(cli_json(&dir2, &["validate"])["diagnostics"].as_array().unwrap().iter().all(|d| d["code"] != "E012"), "a markdown binding may leave its table to the source's glob");
-    // `**` is refused in words, never read as one folder
+    assert!(cli_json(&dir, &["where", "Client"])["skipped"].is_null());
+    // `**` is refused in words, never read as one folder, and `validate` says so too
     let tmp3 = Tmp::new("deep");
     let dir3 = sam(&tmp3, "{ connection: client_notes, table: \"**/*.md\", key: client }", FIELDS);
     let (ok, _, err) = cli(&dir3, &["--json", "instances", "Client"]);
     assert!(!ok && err.contains("`**`"), "{}", err);
+    let w167 = coded(&dir3, "W167");
+    assert!(w167.len() == 1 && w167[0].contains("`**`, which this release does not read"), "{:?}", w167);
+}
+
+#[test]
+fn a_notes_binding_with_no_table_is_e012_as_on_0_4_3() {
+    // 0.4.3 gives E012 for a binding with no `table`, whatever the kind: 0.4.4 gives the same, so a
+    // space that is valid here is valid on the copy before (STABILITY rule 1)
+    let tmp = Tmp::new("notable");
+    let dir = sam(&tmp, "{ connection: client_notes, key: client }", FIELDS);
+    let e012 = coded(&dir, "E012");
+    assert_eq!(e012, vec!["type `Client` binds to `client_notes` but names no `table`".to_string()], "{:?}", e012);
+    assert!(cli_json(&dir, &["validate"])["ok"] == false);
 }
 
 #[test]
@@ -284,4 +348,43 @@ fn a_copy_that_doesnt_know_the_kind_keeps_the_source_with_w138() {
     assert!(ds.iter().all(|d| d["code"].as_str().unwrap().starts_with('W')), "{:?}", ds);
     assert!(ds.iter().any(|d| d["code"] == "W138"), "{:?}", ds);
     assert!(rows(&dir, "Client").is_empty(), "an unknown kind is declared only");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_named_with_a_wildcard_never_reads_past_the_fence() {
+    // 0.4.4 security review: a link whose name has `*`, `?` or `[` was taken for a pattern and
+    // read without following it. Now every name on disk is judged by where it really is.
+    use std::os::unix::fs::symlink;
+    let outside = Tmp::new("outside");
+    outside.put("secretnotes/secret.md", "---\nclient: OUTSIDE-SECRET\nstatus: leaked\n---\n");
+    outside.put("secretnotes/two.md", "---\nclient: OUTSIDE-2\nstatus: leaked\n---\n");
+    outside.put("csvdir/clients.csv", "client_id,name\nOUT-1,Outside Row\n");
+    let far = fs::canonicalize(&outside.0).unwrap();
+    let tmp = Tmp::new("fence");
+    let dir = sam(&tmp, BINDING, FIELDS);
+    let notes = dir.join("notes/Clients");
+    for (name, target) in [("plain-link.md", "secret.md"), ("wild[1].md", "secret.md"), ("what?.md", "two.md"), ("star*.md", "two.md")] {
+        symlink(far.join("secretnotes").join(target), notes.join(name)).unwrap();
+    }
+    // each note: only Sam's two are rows; the four links are counted, never read
+    let r = rows(&dir, "Client");
+    assert_eq!(r.len(), 2, "{:?}", r);
+    assert!(!serde_json::to_string(&r).unwrap().contains("OUTSIDE"), "{:?}", r);
+    let w = cli_json(&dir, &["where", "Client"]);
+    assert_eq!(w["skipped"]["by"]["a link to a file outside the space"], 4, "{}", w);
+    // a whole folder under a wildcard name: W132, and refused
+    symlink(far.join("secretnotes"), dir.join("notes/out[1]")).unwrap();
+    tmp.put("sam/sources/client_notes.yaml", &SOURCE.replace("path: notes/Clients", "path: \"notes/out[1]\""));
+    let (ok, out, err) = cli(&dir, &["--json", "instances", "Client"]);
+    assert!(!ok && err.contains("outside the space's folder") && !out.contains("OUTSIDE"), "{}{}", out, err);
+    assert_eq!(coded(&dir, "W132").len(), 1, "{:?}", coded(&dir, "W132"));
+    // a csv folder under a wildcard name, which 0.4.3 read: refused too
+    symlink(far.join("csvdir"), dir.join("da?a")).unwrap();
+    tmp.put("sam/sources/far_files.yaml", "connection: far_files\nkind: csv\npath: \"da?a\"\n");
+    tmp.put("sam/types/far.yaml", "entity: Far\ndescription: Rows kept by a link.\narea: Work\nsource: { connection: far_files, table: clients, key: client_id }\nproperties:\n  client_id: { type: string, key: true, description: The id. }\n  name: { type: string, description: The name. }\n");
+    let (ok, out, err) = cli(&dir, &["--json", "instances", "Far"]);
+    assert!(!out.contains("Outside Row"), "{}{}", out, err);
+    assert!(!ok || cli_json(&dir, &["instances", "Far"])["rows"].as_array().map_or(true, |r| r.is_empty()), "{}{}", out, err);
+    assert!(coded(&dir, "W132").iter().any(|m| m.contains("far_files")), "{:?}", coded(&dir, "W132"));
 }

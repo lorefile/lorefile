@@ -262,14 +262,29 @@ pub const MAX_NOTES: usize = 5_000;
 /// A note larger than this is never read.
 pub const MAX_NOTE_BYTES: u64 = 1024 * 1024;
 
-/// Why a markdown source passed a note over (`Skipped`).
+/// Why a markdown source passed a note over (`Skipped`), in a note keeper's words.
 pub const NO_FRONT_MATTER: &str = "no front matter";
-pub const NOT_A_MAP: &str = "front matter not a map";
-pub const DUPLICATE_KEY: &str = "duplicate key";
+pub const UNREADABLE_FRONT_MATTER: &str = "front matter that can't be read";
+pub const NOT_KEY_VALUE: &str = "front matter that isn't `key: value` lines";
+pub const DUPLICATE_KEY: &str = "a key another note has";
 pub const NOT_UTF8: &str = "not UTF-8";
 pub const TOO_LARGE: &str = "over 1 MB";
 pub const UNREADABLE: &str = "unreadable";
 pub const WRITTEN_BY_LOREFILE: &str = "written by Lorefile";
+pub const OUTSIDE_LINK: &str = "a link to a file outside the space";
+pub const PAST_MAX_NOTES: &str = "past the first 5,000 notes";
+
+/// Is a reason a note was passed over a mistake someone can fix (W167)? A note with no front
+/// matter is a person's own note (a README, a meeting note), and one Lorefile wrote is a
+/// definition: neither is a row, and neither is wrong, so they are counted and not warned about.
+pub fn is_mistake(why: &str) -> bool {
+    why != NO_FRONT_MATTER && why != WRITTEN_BY_LOREFILE
+}
+
+/// The reason for a note whose key is empty: "no `client`".
+pub fn no_key(keys: &[String]) -> String {
+    format!("no `{}`", keys.join("`, `"))
+}
 
 /// A note's front matter and body: the text between its first line, `---`, and the next `---`
 /// within `FRONT_MATTER_LINES` lines, and what follows. `None` when it has none. A byte-order mark
@@ -291,19 +306,37 @@ pub fn is_markdown(src: &SourceDef) -> bool {
     src.kind.trim().eq_ignore_ascii_case("markdown")
 }
 
+/// A markdown source's `key_from` that is not read (W167): it takes `filename`, and any other
+/// value is passed over, so each note's key comes from its front matter.
+pub fn key_from_problem(src: &SourceDef) -> Option<String> {
+    let v = yaml_text(src.config.get("key_from")?);
+    if v.trim().eq_ignore_ascii_case("filename") {
+        return None;
+    }
+    Some(format!(
+        "source `{}`: `key_from` takes `filename`, and `{}` is not read, so each note's key comes from its front matter. Write `key_from: filename` to key each note by its file name, or take the setting out",
+        src.connection,
+        v.trim()
+    ))
+}
+
 /// The notes passed over by a markdown source (#70): how many for each reason, in the order first
-/// met, and the first three file names.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+/// met, and each note by file name with its reason (those past `MAX_NOTES` are counted, not named).
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Skipped {
     pub by: IndexMap<String, usize>,
-    pub first: Vec<String>,
+    pub notes: Vec<(String, String)>,
 }
 
 impl Skipped {
     fn add(&mut self, why: &str, file: &str) {
         *self.by.entry(why.to_string()).or_default() += 1;
-        if self.first.len() < 3 {
-            self.first.push(file.to_string());
+        self.notes.push((file.to_string(), why.to_string()));
+    }
+
+    fn add_unnamed(&mut self, why: &str, n: usize) {
+        if n > 0 {
+            *self.by.entry(why.to_string()).or_default() += n;
         }
     }
 
@@ -311,15 +344,38 @@ impl Skipped {
         self.by.values().sum()
     }
 
+    /// Only the notes passed over for a mistake (`is_mistake`): what W167 says.
+    pub fn mistakes(&self) -> Skipped {
+        Skipped {
+            by: self.by.iter().filter(|(w, _)| is_mistake(w)).map(|(w, n)| (w.clone(), *n)).collect(),
+            notes: self.notes.iter().filter(|(_, w)| is_mistake(w)).cloned().collect(),
+        }
+    }
+
+    /// The first `n` notes, each with its reason: "Bad.md: front matter that can't be read".
+    pub fn first(&self, n: usize) -> Vec<String> {
+        self.notes.iter().take(n).map(|(f, w)| format!("{}: {}", f, w)).collect()
+    }
+
     /// "2 notes skipped: no front matter", or with several reasons "3 notes skipped: no front
-    /// matter (2), duplicate key (1)".
+    /// matter (2), a key another note has (1)".
     pub fn words(&self) -> String {
         let n = self.total();
         let notes = if n == 1 { "1 note skipped".to_string() } else { format!("{} notes skipped", grouped(n as u64)) };
         let why: Vec<String> = if self.by.len() == 1 { self.by.keys().cloned().collect() } else { self.by.iter().map(|(w, c)| format!("{} ({})", w, c)).collect() };
         format!("{}: {}", notes, why.join(", "))
     }
+
+    /// As `where_is` gives it: the count, the words, the count by reason and the first three
+    /// notes with their reasons.
+    pub fn json(&self) -> Json {
+        json!({ "notes": self.total(), "words": self.words(), "by": self.by, "first": self.first(3) })
+    }
 }
+
+/// The notes a markdown binding reads, by file name, each with its real path (none for a link to a
+/// file outside, which is counted, never read), and how many more there are past `MAX_NOTES`.
+type NoteFiles = (Vec<(String, Option<PathBuf>)>, usize);
 
 /// The glob a markdown binding reads: its `table` when it names one (for that entity alone, so two
 /// entities can read two sets of notes in one folder), else the source's `glob:`, else `*.md`.
@@ -398,12 +454,16 @@ fn read_note(path: &std::path::Path) -> std::result::Result<(serde_yaml::Mapping
     let bytes = std::fs::read(path).map_err(|_| UNREADABLE)?;
     let text = String::from_utf8(bytes).map_err(|_| NOT_UTF8)?;
     let (yaml, _) = front_matter(&text).ok_or(NO_FRONT_MATTER)?;
+    // `---` then `---` with nothing between: front matter with no `key: value` line
+    if yaml.lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')) {
+        return Err(NOT_KEY_VALUE);
+    }
     // brackets nested past what any parser is let read are refused before one reads them
     if crate::plainyaml::too_deep("", &yaml).is_some() {
-        return Err(NOT_A_MAP);
+        return Err(UNREADABLE_FRONT_MATTER);
     }
-    let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).map_err(|_| NOT_A_MAP)?;
-    let map = doc.as_mapping().cloned().ok_or(NOT_A_MAP)?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).map_err(|_| UNREADABLE_FRONT_MATTER)?;
+    let map = doc.as_mapping().cloned().ok_or(NOT_KEY_VALUE)?;
     // a note the notes view wrote is a definition, not a row
     if map.get(serde_yaml::Value::String("lorefile".into())).is_some_and(|v| v.is_mapping()) {
         return Err(WRITTEN_BY_LOREFILE);
@@ -882,6 +942,31 @@ impl<'a> DataLayer<'a> {
         })
     }
 
+    /// Does this entity's own csv file hold more than `n` rows? Counted without reading them into
+    /// rows, stopping at `n + 1`, so a task summary passes a large file over quickly (#69). Rows
+    /// already read are counted as read. Inline rows, notes (at most `MAX_NOTES`) and the kinds
+    /// DuckDB reads (at most 10,000) are never more than that here.
+    pub fn rows_over(&self, t: &TypeDef, n: usize) -> bool {
+        if let Some(rows) = self.cache.borrow().get(&t.name) {
+            return rows.len() > n;
+        }
+        let Some((src, b)) = self.binding_of(t) else { return false };
+        if !src.kind.eq_ignore_ascii_case("csv") || b.table.contains('*') {
+            return false;
+        }
+        let Ok(path) = self.readable_file(src, &b.table) else { return false };
+        let Ok(mut rdr) = csv::ReaderBuilder::new().flexible(true).from_path(&path) else { return false };
+        let mut rec = csv::ByteRecord::new();
+        let mut count = 0usize;
+        while rdr.read_byte_record(&mut rec).unwrap_or(false) {
+            count += 1;
+            if count > n {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Can rows of this type be read here (inline, csv, or a kind DuckDB reads)?
     pub fn is_local(&self, t: &TypeDef) -> bool {
         if let Some(base) = t.rows_of.as_ref().filter(|_| t.is_where_kind()).and_then(|b| self.ont.types.get(b)) {
@@ -1089,18 +1174,25 @@ impl<'a> DataLayer<'a> {
     /// name without `.md`, as written. The body is not read.
     ///
     /// The folder is fenced as a csv file is (inside the space or a `--data-dir`), and so is each
-    /// note, so a link inside the folder never reads past it. A note with no front matter, front
-    /// matter that is not a map, a key another note already has, or that is not UTF-8, is larger
-    /// than `MAX_NOTE_BYTES` or was written by Lorefile (a `lorefile:` map) is passed over and
-    /// counted, never an error: one stray file takes no row offline.
+    /// note, by where it really is, so a link inside the folder never reads past it, whatever its
+    /// name. A note with no front matter, front matter that can't be read or isn't `key: value`
+    /// lines, no key, a key another note already has, or that is not UTF-8, is larger than
+    /// `MAX_NOTE_BYTES`, was written by Lorefile (a `lorefile:` map), is a link to a file outside or
+    /// comes past the first `MAX_NOTES` is passed over and counted, never an error: one stray file
+    /// takes no row offline.
     fn markdown_rows(&self, src: &SourceDef, binding: &TypeSource, props: &IndexMap<String, Property>, keys: &[String]) -> Result<(Vec<Record>, Skipped)> {
-        let files = self.note_files(src, binding)?;
+        let mut skipped = Skipped::default();
+        let (files, past) = self.note_files(src, binding)?;
         let key_from_file = src.config.get("key_from").map(yaml_text).is_some_and(|k| k.trim().eq_ignore_ascii_case("filename"));
         let col_for: IndexMap<String, String> = props.keys().map(|p| (p.clone(), binding.columns.get(p).cloned().unwrap_or_else(|| p.clone()))).collect();
         let mut rows = Vec::new();
-        let mut skipped = Skipped::default();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (name, path) in files {
+            // a link to a file outside is counted where it falls, never read
+            let Some(path) = path else {
+                skipped.add(OUTSIDE_LINK, &name);
+                continue;
+            };
             let (map, raw) = match read_note(&path) {
                 Ok(m) => m,
                 Err(why) => {
@@ -1156,22 +1248,30 @@ impl<'a> DataLayer<'a> {
                     rec.insert(k, v);
                 }
             }
-            // one row per key: a second note with a key already read is passed over
+            // one row per key: a note with no key is not a row (a template, a daily note), and a
+            // second note with a key already read is passed over
             if !keys.is_empty() {
                 let key: Vec<String> = keys.iter().map(|k| rec.iter().find(|(f, _)| f.eq_ignore_ascii_case(k)).map(|(_, v)| match v { Json::String(s) => s.trim().to_lowercase(), Json::Null => String::new(), o => o.to_string() }).unwrap_or_default()).collect();
-                if key.iter().any(|k| !k.is_empty()) && !seen.insert(key.join("|")) {
+                if key.iter().all(|k| k.is_empty()) {
+                    skipped.add(&no_key(keys), &name);
+                    continue;
+                }
+                if !seen.insert(key.join("|")) {
                     skipped.add(DUPLICATE_KEY, &name);
                     continue;
                 }
             }
             rows.push(rec);
         }
+        skipped.add_unnamed(PAST_MAX_NOTES, past);
         Ok((rows, skipped))
     }
 
     /// The notes a markdown binding reads: (file name, real path), sorted by name, at most
-    /// `MAX_NOTES`. The folder and each note fenced; a folder that is not there, or outside, says so.
-    fn note_files(&self, src: &SourceDef, binding: &TypeSource) -> Result<Vec<(String, PathBuf)>> {
+    /// `MAX_NOTES`, and how many more there are. The folder and each note fenced by where it really
+    /// is; a folder that is not there, or outside, says so, and a note that is a link to a file
+    /// outside has no path (it is counted, never read).
+    fn note_files(&self, src: &SourceDef, binding: &TypeSource) -> Result<NoteFiles> {
         let (dir, pattern) = notes_at(src, binding).map_err(|e| anyhow!("{}", e))?;
         let folder = self.ont.root.join(&dir);
         let real = match crate::sources::fence(&self.ont.root, &folder) {
@@ -1189,16 +1289,19 @@ impl<'a> DataLayer<'a> {
             .filter(|n| glob_match(&pattern, n))
             .collect();
         names.sort();
+        let past = names.len().saturating_sub(MAX_NOTES);
         let mut out = Vec::new();
         for n in names.into_iter().take(MAX_NOTES) {
-            // each note fenced too: a link in the folder to a file outside is never read
-            if let Ok(f) = crate::sources::fence(&self.ont.root, &real.join(&n)) {
-                if f.path.is_file() {
-                    out.push((n, f.path));
-                }
+            // each note fenced too, by where it really is: a link in the folder to a file outside
+            // is never read, whatever its name
+            match crate::sources::fence(&self.ont.root, &real.join(&n)) {
+                Ok(f) if f.path.is_file() => out.push((n, Some(f.path))),
+                Ok(_) => {}
+                Err(crate::sources::Unfenced::Outside(_)) => out.push((n, None)),
+                Err(crate::sources::Unfenced::Missing) => {}
             }
         }
-        Ok(out)
+        Ok((out, past))
     }
 
     /// For an entity read from a markdown source, the notes passed over, in words ("2 notes
@@ -1682,13 +1785,17 @@ impl<'a> DataLayer<'a> {
                         j["path"] = json!(at);
                         j["readable_here"] = json!(true);
                         j["recipe"] = notes_recipe(&t.name);
+                        // its settings (`glob`, `key_from`), so an agent sees how each note's key is found
+                        if !s.config.is_empty() {
+                            j["config"] = json!(crate::sources::safe_config(s));
+                        }
                         match self.instances(&t.name) {
                             Ok(rows) => {
                                 j["row_count"] = json!(rows.len());
                                 let mut hint = format!("Notes in {}, one row each, read here: `instances` lists them. Lorefile never writes to them.", at);
                                 if let Some(sk) = self.skipped_notes(&t.name) {
                                     hint = format!("{} {}.", hint, sk.words());
-                                    j["skipped"] = json!({ "notes": sk.total(), "words": sk.words(), "by": sk.by, "first": sk.first });
+                                    j["skipped"] = sk.json();
                                 }
                                 j["hint"] = json!(hint);
                             }

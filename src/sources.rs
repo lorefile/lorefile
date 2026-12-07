@@ -62,20 +62,22 @@ pub fn env_name(key: &str, v: &Yaml) -> Option<String> {
 
 /// Why a setting could be a secret, if it could: its value looks like a password, a token or a key,
 /// or its name says it holds one (`password`, `token`, `dsn` …) and its value is not an environment
-/// variable's name.
+/// variable's name. A markdown source's `key_from` says where each note's key comes from (#70)
+/// and never holds a key, so its name alone says nothing (its value is still looked at).
 pub fn could_be_secret(key: &str, v: &Yaml) -> Option<&'static str> {
     if env_name(key, v).is_some() {
         return None;
     }
+    let by_name = || if key.eq_ignore_ascii_case("key_from") { None } else { crate::sheets::secret_column(key) };
     let Some(t) = text_of(v) else {
         // a list or a mapping: any part of it that could be one
         let inner = serde_json::to_string(v).unwrap_or_default();
-        return crate::sheets::secret_value(&inner).or_else(|| crate::sheets::secret_column(key));
+        return crate::sheets::secret_value(&inner).or_else(by_name);
     };
     if t.trim().is_empty() {
         return None;
     }
-    crate::sheets::secret_value(&t).or_else(|| crate::sheets::secret_column(key))
+    crate::sheets::secret_value(&t).or_else(by_name)
 }
 
 /// The settings by name: `[{key, env}]`, `env` the environment variable a value names. Never a value.
@@ -287,16 +289,28 @@ fn within(real: &std::path::Path, root: &std::path::Path) -> bool {
     real.starts_with(root) || data_dirs().iter().any(|d| real.starts_with(d))
 }
 
-/// Where a file a csv, parquet or duckdb source names really is, when it is inside the space's
-/// folder or a `--data-dir`: `..` and links are followed first, so neither leaves the folder. A
-/// glob (`orders_*.csv`) is judged by its folder and may not climb out with `..`. A file that is
-/// not there is judged by where it would be.
+/// Where a file a csv, parquet, duckdb or markdown source names really is, when it is inside the
+/// space's folder or a `--data-dir`: `..` and links are followed first, so neither leaves the
+/// folder. A glob (`orders_*.csv`) is judged by its folder and may not climb out with `..`. A file
+/// that is not there is judged by where it would be.
+///
+/// A name with `*`, `?` or `[` in it that is on disk as written (a file, a folder or a link called
+/// `star*.md` or `out[1]`) is a name, not a pattern: it is judged by where it really is, as any
+/// other name is, so a link can't pass the fence by its name (0.4.4 security review). Only the
+/// part of a path past what is on disk is a pattern.
 pub fn fence(root: &std::path::Path, p: &std::path::Path) -> Result<Fenced, Unfenced> {
     use std::path::{Component, PathBuf};
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let wild = |c: &Component| matches!(c, Component::Normal(n) if n.to_string_lossy().contains(['*', '?', '[']));
     let parts: Vec<Component> = p.components().collect();
-    if let Some(at) = parts.iter().position(wild) {
+    // the longest beginning of the path that is on disk as written (none when the whole of it is,
+    // which the plain branch below judges)
+    let on_disk = if std::fs::canonicalize(p).is_ok() {
+        parts.len()
+    } else {
+        (0..parts.len()).rev().find(|&k| k > 0 && std::fs::canonicalize(parts[..k].iter().collect::<PathBuf>()).is_ok()).unwrap_or(0)
+    };
+    if let Some(at) = parts.iter().skip(on_disk).position(wild).map(|i| i + on_disk) {
         // the folder before the first wildcard must be real; the pattern after it never climbs
         let dir: PathBuf = parts[..at].iter().collect();
         let pattern: PathBuf = parts[at..].iter().collect();
@@ -862,6 +876,17 @@ mod tests {
             std::os::unix::fs::symlink(&out, space.join("data/link")).unwrap();
             assert!(matches!(fence(&space, &space.join("data/link/b.csv")), Err(Unfenced::Outside(_))));
             assert!(matches!(fence(&space, &space.join("data/link/*.csv")), Err(Unfenced::Outside(_))));
+            // a link whose name has a wildcard in it is a name, not a pattern: followed and judged
+            // by where it really is (0.4.4 security review), a file or a folder
+            std::os::unix::fs::symlink(out.join("b.csv"), space.join("data/star*.csv")).unwrap();
+            std::os::unix::fs::symlink(&out, space.join("da?a")).unwrap();
+            std::os::unix::fs::symlink(&out, space.join("data/out[1]")).unwrap();
+            assert!(matches!(fence(&space, &space.join("data/star*.csv")), Err(Unfenced::Outside(_))));
+            assert!(matches!(fence(&space, &space.join("da?a/b.csv")), Err(Unfenced::Outside(_))));
+            assert!(matches!(fence(&space, &space.join("da?a")), Err(Unfenced::Outside(_))));
+            assert!(matches!(fence(&space, &space.join("data/out[1]/*.csv")), Err(Unfenced::Outside(_))));
+            // a pattern past what is on disk is still a pattern, judged by its folder
+            assert_eq!(fence(&space, &space.join("data/a*.csv")).unwrap().dir, real(&space.join("data")));
         }
         let _ = std::fs::remove_dir_all(&base);
     }
