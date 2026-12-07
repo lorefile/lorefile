@@ -13,7 +13,7 @@
 ### Upgrading from 0.4.3
 
 - A space whose files at the tip of `main` hold a `private: true` definition in a shared file, or whose history tracks a file under `private/`, can no longer Push from the page while the remote doesn't have that version yet, until it is moved, made shared or untracked, or a person presses Push anyway with their name. What the remote already holds unchanged doesn't stop a Push. git in a terminal is unchanged.
-- Push asks the remote what it has before it sends (one `git ls-remote` more per Push address), then a few read-only git questions (`rev-list`, `ls-tree`, `log`, `cat-file`), and compiles the files it sends; on a long first push of a big repository that look may take a while, and after 90 seconds it sends nothing (push with git in a terminal then).
+- Push asks the remote what it has before it sends (one `git ls-remote` more per Push address, so a password prompt from your own askpass program, with no credential helper keeping the login, comes twice per Push; Lorefile keeps no login to reuse), then a few read-only git questions (`rev-list`, `ls-tree`, `log`, `cat-file`), and compiles the files it sends; on a long first push of a big repository that look may take a while, and after 90 seconds it sends nothing (push with git in a terminal then).
 
 ## 0.4.3 (2026-12-06)
 
