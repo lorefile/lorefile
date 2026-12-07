@@ -943,7 +943,8 @@ fn without_tools_nothing_changes() {
 #[test]
 fn core_on_two_spaces_takes_space_and_sends_no_spaces_tool() {
     let dir = scratch_copy("ecommerce");
-    let (_, tools) = offered(&dir, &["--tools", "core"]);
+    // your space and the built-in examples: core offers the examples only with --examples (#57)
+    let (_, tools) = offered(&dir, &["--tools", "core", "--examples"]);
     assert_eq!(names_of(&tools), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
     for t in &tools {
         let space = &t["inputSchema"]["properties"]["space"];
