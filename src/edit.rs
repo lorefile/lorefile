@@ -3928,7 +3928,8 @@ pub struct CarriedFile {
     pub file: String,
     /// Only in a commit the push sends: the tip no longer holds it.
     pub earlier: bool,
-    /// The remote has it, in an older version: this push sends the new one.
+    /// The remote has it, in an older version: this push sends the new one. With `earlier`: git
+    /// still tracks the file, and a commit this push sends holds another version of it.
     pub changed: bool,
     /// Its space's `.gitignore` already keeps `private/` out: a commit took the file in anyway (a
     /// page edit before 0.4.4 did), so the fix is not that line.
@@ -4073,7 +4074,9 @@ fn file_line(f: &CarriedFile) -> String {
     if f.ignored && !f.earlier {
         return format!("{}git tracks {} even though .gitignore lists /private/: a commit took it in anyway (a page edit before 0.4.4 did). In {}, run `git rm -r --cached private` and commit; the commit that took it in still travels until it is rewritten (git rebase), or push anyway.", at, f.file, folder);
     }
-    if f.earlier {
+    if f.earlier && f.changed {
+        format!("{}A commit this push sends holds a version of {} that the remote doesn't have, even though the files here no longer do: take it out of those commits with git in a terminal, or push anyway.", at, f.file)
+    } else if f.earlier {
         format!("{}A commit this push sends adds {}, so the remote would get it even though git no longer tracks it: take it out of those commits with git in a terminal, or push anyway.", at, f.file)
     } else if f.changed {
         format!("{}git tracks {}, and it has changed since the remote last got it, so a push carries the new version: in {}, add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit.", at, f.file, folder)
@@ -4429,7 +4432,9 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
     for (oid, path) in changes {
         let Some((i, inner)) = inside(&path) else { continue };
         if crate::private::under_private(&inner) {
-            if !tracked[i].iter().any(|(p, _)| *p == inner) {
+            // every version a commit sends, also of a file still tracked at the tip: one committed
+            // by mistake and taken back travels too (the re-check's new problem 1)
+            if !tracked[i].iter().any(|(p, o)| *p == inner && *o == oid) {
                 earlier_files[i].entry(inner).or_default().push(oid);
             }
         } else if loader_reads(&inner) && crate::private::pushed(&inner) && yaml[i].get(&inner) != Some(&oid) && !older.iter().any(|(j, p, o)| *j == i && *p == inner && *o == oid) {
@@ -4535,8 +4540,10 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
             }
         }
         for (f, oids) in &earlier_files[i] {
-            if oids.iter().any(|o| !left(&full(space, f), o)) {
-                out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: true, changed: false, ignored });
+            // a file listed already at the tip is said once
+            let still = tracked[i].iter().any(|(p, _)| p == f);
+            if oids.iter().any(|o| !left(&full(space, f), o)) && !out.files.iter().any(|c| c.space == *space && c.file == *f) {
+                out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: true, changed: still, ignored });
             }
         }
     }
@@ -7097,11 +7104,27 @@ mod tests {
         let t = private_in_push(&o.dir).unwrap();
         assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: false, changed: true, ignored: true }]);
         assert_eq!(t.json()["carried"]["changed"], json!(["private/notes.yaml"]));
+        // a secret committed by mistake and taken back: the commit that holds it still travels (the
+        // re-check's new problem 1), though the remote has the file as the tip holds it
+        assert!(git_push(&o.dir, Some("Sam via page")).is_ok());
+        let kept = std::fs::read_to_string(o.dir.join("private/notes.yaml")).unwrap();
+        o.write("private/notes.yaml", &format!("{}# the diagnosis is SECRETWORD\n", kept));
+        sh(&o.dir, &["add", "-f", "private/notes.yaml"]);
+        o.commit("Oops");
+        o.write("private/notes.yaml", &kept);
+        sh(&o.dir, &["add", "-f", "private/notes.yaml"]);
+        o.commit("Take it back");
+        let e = git_push(&o.dir, None).unwrap_err();
+        let t = e.travel.clone().unwrap();
+        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: true, changed: true, ignored: true }]);
+        assert!(e.words.contains("A commit this push sends holds a version of private/notes.yaml that the remote doesn't have"), "{}", e.words);
+        assert!(!o.remote_paths().is_empty() && !Command::new("git").arg("--git-dir").arg(&o.bare).args(["log", "--all", "-p"]).output().map(|x| String::from_utf8_lossy(&x.stdout).contains("SECRETWORD")).unwrap(), "the secret never reached the remote");
+        sh(&o.dir, &["reset", "-q", "--hard", "origin/main"]);
         // W161's fix, then Push goes: the commit that stops tracking it sends nothing of it
         sh(&o.dir, &["rm", "-r", "-q", "--cached", "private"]);
         sh(&o.dir, &["commit", "-q", "-m", "Stop tracking private/"]);
-        let e = push(&o.dir).unwrap_err();
-        assert!(e.contains("A commit this push sends adds private/notes.yaml, so the remote would get it even though git no longer tracks it"), "the commit that added it still travels: {}", e);
+        // the remote has every version already, and the commit that stops tracking it sends none
+        assert!(push(&o.dir).unwrap().starts_with("Pushed to "));
     }
 
     /// A file under private/ added by a commit the push sends and removed by a later one: the
