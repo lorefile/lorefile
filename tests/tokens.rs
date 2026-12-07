@@ -286,7 +286,7 @@ fn a_proposal_names_its_token() {
     assert!(p[0].get("caller").is_none(), "no bound caller: {}", p[0]);
     // #68: a token made with --as is named with its caller, after the label; the address stays
     let restock = token_add(&dir, "restock", &["--level", "propose", "--as", "Restock bot"]);
-    let (err, texts) = tool(7803, &restock, "propose_patch", add_term("vendor"));
+    let (err, texts) = tool(7803, &restock, "propose_patch", add_term("parts-house"));
     assert!(!err, "{:?}", texts);
     let p = proposals_of(&dir);
     let bound = p.iter().find(|p| p["via"].as_str().unwrap().contains("\"restock\"")).expect("the restock token's proposal");
