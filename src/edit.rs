@@ -4350,7 +4350,8 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
             }
         }
     }
-    let mut log_args = vec!["log", "--no-walk=unsorted", "--stdin", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=d", "--raw", "--no-abbrev", "-z", "--format=", "--"];
+    // `--root`: the first commit's files too, whatever `log.showRoot` says (the 0.4.4 review's item 4)
+    let mut log_args = vec!["log", "--no-walk=unsorted", "--stdin", "--root", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=d", "--raw", "--no-abbrev", "-z", "--format=", "--"];
     log_args.extend(spaces.iter().map(|s| if s.is_empty() { "." } else { s.as_str() }));
     let mut earlier_files: Vec<std::collections::BTreeMap<String, Vec<String>>> = vec![Default::default(); spaces.len()];
     let mut older: Vec<(usize, String, String)> = Vec::new();
@@ -6948,6 +6949,35 @@ mod tests {
             assert!(e.contains(&file), "{:?}: {}", spelling, e);
             sh(&o.dir, &["reset", "-q", "--hard", "origin/main"]);
         }
+    }
+
+    /// The 0.4.4 review's item 4 (engineer 2): with `log.showRoot=false` in the folder's config, git
+    /// printed nothing for the first commit, so a first push missed what that commit added.
+    #[cfg(unix)]
+    #[test]
+    fn push_reads_the_first_commit_whatever_log_show_root_says() {
+        if !git_available() {
+            return;
+        }
+        let dir = starter("p60-root");
+        sh(&dir, &["init", "-q", "-b", "main"]);
+        let bin = scratch("p60-root-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let o = Origin::around(dir, bin);
+        o.write(".gitignore", "/private/\n");
+        o.write("types/doc.yaml", &THERAPIST.replace("Therapist", "Doctor"));
+        o.write("private/notes.yaml", "terms: []\n");
+        sh(&o.dir, &["add", "-A"]);
+        sh(&o.dir, &["add", "-f", "private/notes.yaml"]);
+        sh(&o.dir, &["commit", "-q", "-m", "The first commit"]);
+        sh(&o.dir, &["rm", "-q", "--cached", "private/notes.yaml"]);
+        std::fs::remove_file(o.dir.join("types/doc.yaml")).unwrap();
+        o.commit("Both gone");
+        sh(&o.dir, &["config", "log.showRoot", "false"]);
+        let t = git_push(&o.dir, None).unwrap_err().travel.unwrap();
+        assert_eq!(t.keyed.iter().map(|k| (k.name.as_str(), k.earlier)).collect::<Vec<_>>(), vec![("Doctor", true)]);
+        assert_eq!(t.files.iter().map(|f| (f.file.as_str(), f.earlier)).collect::<Vec<_>>(), vec![("private/notes.yaml", true)]);
+        assert_eq!(o.remote_paths(), "");
     }
 
     /// A file under private/ that git tracks travels with a push: refused, with W161's fix.
