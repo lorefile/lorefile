@@ -2191,7 +2191,7 @@ fn mark_silent(dir: &Path) {
 
 /// How a command run with a time limit ended without an answer.
 #[derive(Debug)]
-enum Unanswered {
+pub enum Unanswered {
     /// Still running at the limit: stopped, and reaped in the background.
     TimedOut,
     /// It could not be started, or waiting for it failed.
@@ -3834,8 +3834,542 @@ pub(crate) fn parse_carried(out: &str) -> Carried {
     c
 }
 
+// --- Push refuses to send private definitions (#60) ---
+//
+// W161 warns in `validate`, which is easy to miss; Push is the moment a definition leaves this
+// computer and stays in the remote's history. So Push first asks what it would send: the
+// `private: true` definitions in the files at the tip (what anyone who clones reads), those in an
+// older version of a file that a commit it sends still carries, and the files under a space's
+// `private/` folder in its commits. Any of them refuses the push, unless a person says "Push
+// anyway" with their name, which the activity log records with the counts only.
+
+/// How long Push's look at what it would send may take: as long as the push itself (`git_net`).
+const PUSH_CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The most items a refusal names one by one; the rest are counted (the Share card lists them all).
+const REFUSAL_LINES: usize = 12;
+
+/// A `private: true` definition a Push would send (#60).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keyed {
+    /// Its space's folder from the repository's top: `""` for a space at the top.
+    pub space: String,
+    /// It is in the space Push was pressed in.
+    pub here: bool,
+    /// How a message names it (`private::Item::words`): `Therapist`, `Order.internal_note`.
+    pub words: String,
+    /// Its kind as a person reads it: `entity`, `field`, `word`…
+    pub kind: &'static str,
+    /// Its name in the private set: `Order.internal_note`, `Clients / Billing`.
+    pub name: String,
+    /// The file it is written in, from its space's folder, with `/` between folders.
+    pub file: String,
+    /// Only in a commit the push sends: the files at the tip no longer show it (it moved to
+    /// `private/` or was removed since).
+    pub earlier: bool,
+}
+
+/// A file under a space's `private/` folder that a Push would send (#60).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedFile {
+    /// Its space's folder from the repository's top: `""` for a space at the top.
+    pub space: String,
+    /// It is in the space Push was pressed in.
+    pub here: bool,
+    /// From its space's folder: `private/notes.yaml`.
+    pub file: String,
+    /// Only in a commit the push sends: the tip no longer holds it.
+    pub earlier: bool,
+}
+
+/// What a Push would carry that is meant to stay on this computer (#60): what `private_in_push`
+/// finds. Empty when nothing private travels.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Travel {
+    /// The `private: true` definitions in files Share pushes.
+    pub keyed: Vec<Keyed>,
+    /// The files under `private/`.
+    pub files: Vec<CarriedFile>,
+}
+
+/// "1 file", "2 files".
+fn count_of(n: usize, one: &str) -> String {
+    if n == 1 {
+        format!("1 {}", one)
+    } else {
+        format!("{} {}s", n, one)
+    }
+}
+
+impl Travel {
+    /// Nothing private travels.
+    pub fn is_empty(&self) -> bool {
+        self.keyed.is_empty() && self.files.is_empty()
+    }
+
+    /// "1 private definition and 0 files under private/": what an activity line says of a Push
+    /// anyway, never a name (more than the owner read that log).
+    pub fn counts(&self) -> String {
+        format!("{} and {} under private/", count_of(self.keyed.len(), "private definition"), count_of(self.files.len(), "file"))
+    }
+
+    /// The refusal: the counts first, then one line per item with its fix in W161's words, then
+    /// how to push all the same. Names appear here only, which the owner reads.
+    pub fn words(&self) -> String {
+        let mut what = Vec::new();
+        if !self.keyed.is_empty() {
+            what.push(count_of(self.keyed.len(), "private definition"));
+        }
+        if !self.files.is_empty() {
+            what.push(format!("{} under private/", count_of(self.files.len(), "file")));
+        }
+        let mut lines = vec![format!("Push refused: {} would leave this computer. Nothing was sent.", what.join(" and "))];
+        let items: Vec<String> = self.keyed.iter().map(keyed_line).chain(self.files.iter().map(file_line)).collect();
+        let n = items.len();
+        lines.extend(items.into_iter().take(REFUSAL_LINES));
+        if n > REFUSAL_LINES {
+            lines.push(format!("…and {} more (Settings › Share lists them all).", n - REFUSAL_LINES));
+        }
+        lines.push("To send it all the same, Push anyway with your name: the activity log records who decided.".into());
+        lines.join("\n")
+    }
+
+    /// The items as the Share card draws them, in the shapes `private::share_json` gives: `travel`
+    /// (`words`, `kind`, `name`, `file`; `space` for a definition in another space of the same
+    /// repository, `earlier` for one only an older commit has) and `carried` (`tracked` and
+    /// `untracked` as Share lists them, `earlier` for a file only an older commit has, and
+    /// `elsewhere` for files of the other spaces in a folder of spaces).
+    pub fn json(&self) -> Json {
+        let travel: Vec<Json> = self
+            .keyed
+            .iter()
+            .map(|k| {
+                let mut j = json!({ "words": k.words, "kind": k.kind, "name": k.name, "file": k.file });
+                if !k.here {
+                    j["space"] = json!(k.space);
+                }
+                if k.earlier {
+                    j["earlier"] = json!(true);
+                }
+                j
+            })
+            .collect();
+        let here = |earlier: bool| self.files.iter().filter(|f| f.here && f.earlier == earlier).map(|f| f.file.clone()).collect::<Vec<_>>();
+        let elsewhere: Vec<Json> = self.files.iter().filter(|f| !f.here).map(|f| json!({ "space": f.space, "file": f.file, "earlier": f.earlier })).collect();
+        json!({ "travel": travel, "carried": { "tracked": here(false), "untracked": [], "earlier": here(true), "elsewhere": elsewhere } })
+    }
+}
+
+/// "In brand-two: " for an item of another space in the same repository; "" for this one's.
+fn elsewhere_words(space: &str, here: bool) -> String {
+    match (here, space.is_empty()) {
+        (true, _) => String::new(),
+        (false, true) => "In the repository's top folder: ".into(),
+        (false, false) => format!("In {}: ", space),
+    }
+}
+
+/// One refusal line for a definition: W161's sentence and its fix.
+fn keyed_line(k: &Keyed) -> String {
+    let at = elsewhere_words(&k.space, k.here);
+    if k.earlier {
+        format!("{}{} is private, and a commit this push sends has it in {}, so the remote would get it even though the files here no longer do: take it out of those commits with git in a terminal, or push anyway.", at, sentence(&k.words), k.file)
+    } else {
+        format!("{}{} is private and {} is pushed to the remote: move the file to private/, or set `private` off.", at, sentence(&k.words), k.file)
+    }
+}
+
+/// One refusal line for a file under `private/`: W161's fix for a tracked file.
+fn file_line(f: &CarriedFile) -> String {
+    let at = elsewhere_words(&f.space, f.here);
+    let folder = if f.here { "this space's folder".to_string() } else if f.space.is_empty() { "the repository's top folder".to_string() } else { format!("the folder {}", f.space) };
+    if f.earlier {
+        format!("{}A commit this push sends adds {}, so the remote would get it even though git no longer tracks it: take it out of those commits with git in a terminal, or push anyway.", at, f.file)
+    } else {
+        format!("{}git tracks {}, so a push carries it: in {}, add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit.", at, f.file, folder)
+    }
+}
+
+/// What a Push from `root` would send that is meant to stay on this computer (#60). Asked of
+/// `git_root(root)`, the repository Push sends; a folder of spaces (its repository's top is the
+/// space's parent) is asked as a whole, every space in it, and a space inside some other
+/// repository is asked against that repository's HEAD, as its push would send it:
+///
+/// - each definition that says `private: true` in a file Share pushes (`private::pushed`), in
+///   HEAD's tree compiled through the loader: W161's first list (`private::keyed_pushed`), on what
+///   the push sends rather than on the folder;
+/// - each such definition in an older version of a pushed file that a commit the push sends
+///   carries, when HEAD no longer shows it (moved to `private/` or removed since; one made shared
+///   since is not listed): the remote would get that commit too;
+/// - each file under a space's `private/` folder that HEAD's tree holds (git tracks it), or that a
+///   commit the push sends adds or changes, even if a later commit removed it.
+///
+/// The commits the push sends: those HEAD has and no `refs/remotes/origin/*` has (`@{u}..HEAD`
+/// when the branch tracks origin; every commit for a first push to an empty remote). Read-only:
+/// git runs with `QUIET` (no transport, no fsmonitor, no signature program), literal pathspecs and
+/// no replace objects; files are read as git holds them, through no filter. It takes no lock (Push
+/// holds the repository's). `Unanswered::TimedOut` after 90 seconds, `Unanswered::Failed` when git
+/// could not say; Push sends nothing it could not check.
+///
+/// `git_push` asks it; lane G's built-in Push (#54) and #66's sync call it (or `git_push`) before
+/// they send anything.
+pub fn private_in_push(root: &Path) -> Result<Travel, Unanswered> {
+    let repo = match git_root(root) {
+        Ok(Some(r)) => r,
+        Ok(None) => return Err(Unanswered::Failed("this space is not inside a git repository".into())),
+        Err(_) => return Err(Unanswered::TimedOut),
+    };
+    travel_in(&repo, root, std::time::Instant::now() + PUSH_CHECK_WAIT)
+}
+
+/// A read-only git question for Push's look (#60): `quiet_cmd`, literal pathspecs, no replace
+/// objects, `input` on stdin, and stopped at `until`.
+fn ask_until(repo: &Path, args: &[&str], input: Option<Vec<u8>>, until: std::time::Instant) -> Result<Vec<u8>, Unanswered> {
+    let left = until.saturating_duration_since(std::time::Instant::now());
+    if left.is_zero() {
+        return Err(Unanswered::TimedOut);
+    }
+    let mut cmd = quiet_cmd(repo);
+    cmd.arg("--literal-pathspecs").args(args).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
+    let out = run_limited_in(cmd, left, input)?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(Unanswered::Failed(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err }))
+    }
+}
+
+/// A path with `/` between folders, as git writes it.
+fn slashed(p: &Path) -> String {
+    p.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join("/")
+}
+
+/// A path git wrote (`types/people.yaml`) as the loader names the file: its overrides' key.
+fn loader_key(p: &str) -> String {
+    p.split('/').collect::<PathBuf>().to_string_lossy().to_string()
+}
+
+/// Whether the loader reads this file of a space (its path from the space's folder): YAML, and no
+/// folder or file named `data` or `target` or starting with a dot on the way (`loader::load_with`).
+fn loader_reads(inner: &str) -> bool {
+    let skipped = |name: &str| name == "data" || name.starts_with('.') || name == "target";
+    (inner.ends_with(".yaml") || inner.ends_with(".yml")) && !inner.split('/').any(skipped)
+}
+
+/// The YAML files the loader reads in `dir` (as `loader::load_with` walks it), by their key.
+fn disk_yaml(dir: &Path) -> Vec<String> {
+    let Ok(root) = dir.canonicalize() else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in walkdir::WalkDir::new(&root).sort_by_file_name().into_iter().filter_entry(|e| {
+        let name = e.file_name().to_string_lossy();
+        !(name == "data" || name.starts_with('.') || name == "target")
+    }) {
+        let Ok(entry) = entry else { continue };
+        let ext = entry.path().extension().and_then(|e| e.to_str()).unwrap_or("");
+        if entry.file_type().is_file() && (ext == "yaml" || ext == "yml") {
+            out.push(entry.path().strip_prefix(&root).unwrap_or(entry.path()).to_string_lossy().to_string());
+        }
+    }
+    out
+}
+
+/// `ls-tree -r -z` read back: each blob's id and path (submodules and links left out).
+fn parse_tree(out: &[u8]) -> Vec<(String, String)> {
+    let text = String::from_utf8_lossy(out);
+    let mut found = Vec::new();
+    for rec in text.split('\0').filter(|r| !r.is_empty()) {
+        let Some((meta, path)) = rec.split_once('\t') else { continue };
+        let parts: Vec<&str> = meta.split(' ').collect();
+        if let [mode, "blob", oid] = parts[..] {
+            if mode != "120000" {
+                found.push((oid.to_string(), path.to_string()));
+            }
+        }
+    }
+    found
+}
+
+/// `log --raw -z --format=` read back: each file a commit adds or changes, with its new id (a
+/// submodule left out). Records are `:<modes> <ids> <status>` then the path, at NUL.
+fn parse_raw(out: &[u8]) -> Vec<(String, String)> {
+    let text = String::from_utf8_lossy(out);
+    let mut found = Vec::new();
+    let mut parts = text.split('\0');
+    while let Some(meta) = parts.next() {
+        let Some(meta) = meta.trim_start_matches('\n').strip_prefix(':') else { continue };
+        let Some(path) = parts.next() else { break };
+        let f: Vec<&str> = meta.split(' ').collect();
+        if let [_, dst_mode, _, dst, _] = f[..] {
+            if dst_mode != "160000" && dst_mode != "120000" && dst.bytes().any(|b| b != b'0') {
+                found.push((dst.to_string(), path.to_string()));
+            }
+        }
+    }
+    found
+}
+
+/// Whether a file's text may set a `private` key to true (block or flow style, the key quoted or
+/// not, or a `{{param}}` the manifest fills): only such a file can hold a `private: true`
+/// definition. A cheap look before a compile.
+fn says_private(text: &str) -> bool {
+    static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let filled = text.contains("private") && text.contains("{{");
+    match RE.get_or_init(|| regex::Regex::new(r#"["']?\bprivate["']?\s*:\s*["']?(?:true|True|TRUE)\b"#).ok()).as_ref() {
+        Some(re) => filled || re.is_match(text),
+        None => text.contains("private"),
+    }
+}
+
+/// The texts of these blobs, read in one `cat-file --batch` (raw, through no filter).
+fn read_blobs(repo: &Path, ids: &[String], until: std::time::Instant) -> Result<std::collections::HashMap<String, String>, Unanswered> {
+    let mut texts = std::collections::HashMap::new();
+    if ids.is_empty() {
+        return Ok(texts);
+    }
+    let input: String = ids.iter().map(|i| format!("{}\n", i)).collect();
+    let out = ask_until(repo, &["cat-file", "--batch"], Some(input.into_bytes()), until)?;
+    let mut at = 0;
+    while at < out.len() {
+        let end = out[at..].iter().position(|b| *b == b'\n').map(|p| at + p).ok_or_else(|| Unanswered::Failed("git cat-file gave half an answer".into()))?;
+        let head = String::from_utf8_lossy(&out[at..end]).to_string();
+        at = end + 1;
+        let f: Vec<&str> = head.split(' ').collect();
+        let [oid, _, size] = f[..] else { return Err(Unanswered::Failed(format!("git could not read {}", head.trim()))) };
+        let size: usize = size.parse().map_err(|_| Unanswered::Failed(format!("git cat-file said {}", head)))?;
+        let body = out.get(at..at + size).ok_or_else(|| Unanswered::Failed("git cat-file gave half an answer".into()))?;
+        texts.insert(oid.to_string(), String::from_utf8_lossy(body).to_string());
+        at += size + 1;
+    }
+    Ok(texts)
+}
+
+/// The space at `dir` compiled with `ov` laid over its folder (a space no longer in the folder, from
+/// an empty folder of its own).
+fn compile_over(dir: &Path, ov: &Overrides) -> Result<Ontology, Unanswered> {
+    let load = |d: &Path| loader::load_with(d, ov).map(Ontology::from_raw).map_err(|e| Unanswered::Failed(format!("{:#}", e)));
+    if dir.is_dir() {
+        return load(dir);
+    }
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp = std::env::temp_dir().join(format!("lorefile-push-look-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    std::fs::create_dir_all(&tmp).map_err(|e| Unanswered::Failed(e.to_string()))?;
+    let r = load(&tmp);
+    let _ = std::fs::remove_dir_all(&tmp);
+    r
+}
+
+/// `private_in_push` for the space at `root` in `repo`, stopped at `until`.
+fn travel_in(repo: &Path, root: &Path, until: std::time::Instant) -> Result<Travel, Unanswered> {
+    let ask = |args: &[&str]| ask_until(repo, args, None, until);
+    // no commit yet: nothing to send (the push says so in its own words)
+    match ask(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
+        Ok(_) => {}
+        Err(Unanswered::Failed(_)) => return Ok(Travel::default()),
+        Err(e) => return Err(e),
+    }
+    let here = canon(root);
+    let rel = here.strip_prefix(repo).map(slashed).unwrap_or_default();
+    let folder = here.parent() == Some(repo);
+    let mut tree_args = vec!["ls-tree", "-r", "-z", "--full-tree", "HEAD"];
+    if !folder && !rel.is_empty() {
+        tree_args.extend(["--", rel.as_str()]);
+    }
+    let tree = parse_tree(&ask(&tree_args)?);
+    // the spaces this push carries: this one, and in a folder of spaces each folder at its top with
+    // a manifest at HEAD (`Registry::discover`'s rule)
+    let mut spaces: Vec<String> = vec![rel.clone()];
+    if folder {
+        for (_, path) in &tree {
+            if let Some((top, file)) = path.split_once('/') {
+                if matches!(file, "ontology.yaml" | "ontology.yml") && !top.starts_with('.') {
+                    spaces.push(top.to_string());
+                }
+            }
+        }
+    }
+    spaces.sort();
+    spaces.dedup();
+    let inside = |path: &str| -> Option<(usize, String)> {
+        spaces.iter().position(|s| s.is_empty() || path.starts_with(&format!("{}/", s))).map(|i| (i, if spaces[i].is_empty() { path.to_string() } else { path[spaces[i].len() + 1..].to_string() }))
+    };
+    // per space: its YAML at HEAD (path → blob) and its files under private/ at HEAD
+    let mut yaml: Vec<std::collections::BTreeMap<String, String>> = vec![Default::default(); spaces.len()];
+    let mut tracked: Vec<Vec<String>> = vec![Vec::new(); spaces.len()];
+    for (oid, path) in &tree {
+        let Some((i, inner)) = inside(path) else { continue };
+        if crate::private::under_private(&inner) {
+            tracked[i].push(inner);
+        } else if loader_reads(&inner) {
+            yaml[i].insert(inner, oid.clone());
+        }
+    }
+    // the commits the push sends: what each adds or changes in these spaces
+    let mut log_args = vec!["log", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=d", "--raw", "--no-abbrev", "-z", "--format=", "HEAD", "--not", "--remotes=origin", "--"];
+    log_args.extend(spaces.iter().map(|s| if s.is_empty() { "." } else { s.as_str() }));
+    let mut earlier_files: Vec<std::collections::BTreeSet<String>> = vec![Default::default(); spaces.len()];
+    let mut older: Vec<(usize, String, String)> = Vec::new();
+    for (oid, path) in parse_raw(&ask(&log_args)?) {
+        let Some((i, inner)) = inside(&path) else { continue };
+        if crate::private::under_private(&inner) {
+            if !tracked[i].contains(&inner) {
+                earlier_files[i].insert(inner);
+            }
+        } else if loader_reads(&inner) && crate::private::pushed(&inner) && yaml[i].get(&inner) != Some(&oid) && !older.iter().any(|(j, p, o)| *j == i && *p == inner && *o == oid) {
+            older.push((i, inner, oid));
+        }
+    }
+    let mut ids: Vec<String> = yaml.iter().flat_map(|m| m.values().cloned()).chain(older.iter().map(|(_, _, o)| o.clone())).collect();
+    ids.sort();
+    ids.dedup();
+    let texts = read_blobs(repo, &ids, until)?;
+    let text_of = |oid: &str| texts.get(oid).cloned().ok_or_else(|| Unanswered::Failed(format!("git could not read the file {}", oid)));
+    let mut out = Travel::default();
+    for (i, space) in spaces.iter().enumerate() {
+        let is_here = *space == rel;
+        let dir = if space.is_empty() { repo.to_path_buf() } else { repo.join(space) };
+        // the space as HEAD has it: every YAML file at HEAD, and none the folder has beside
+        let mut ov = Overrides::new();
+        for (p, oid) in &yaml[i] {
+            ov.insert(loader_key(p), Some(text_of(oid)?));
+        }
+        for f in disk_yaml(&dir) {
+            ov.entry(f).or_insert(None);
+        }
+        if std::time::Instant::now() >= until {
+            return Err(Unanswered::TimedOut);
+        }
+        let head = compile_over(&dir, &ov)?;
+        let head_set = crate::private::PrivateSet::of(&head);
+        for (item, e) in crate::private::keyed_pushed(&head_set) {
+            out.keyed.push(Keyed { space: space.clone(), here: is_here, words: item.words(), kind: item.kind.word(), name: item.name.clone(), file: e.file.replace('\\', "/"), earlier: false });
+        }
+        // the older versions a commit sends that say `private: true`, laid over HEAD's files in
+        // rounds: each round takes one version of each file, so a long history compiles the space
+        // as many times as one file has such versions, not once per version
+        let mut rounds: Vec<Vec<(&String, String)>> = Vec::new();
+        for (_, inner, oid) in older.iter().filter(|(j, _, _)| *j == i) {
+            let text = text_of(oid)?;
+            if !says_private(&text) {
+                continue;
+            }
+            match rounds.iter_mut().find(|r| !r.iter().any(|(p, _)| *p == inner)) {
+                Some(r) => r.push((inner, text)),
+                None => rounds.push(vec![(inner, text)]),
+            }
+        }
+        for round in rounds {
+            if std::time::Instant::now() >= until {
+                return Err(Unanswered::TimedOut);
+            }
+            let mut then = ov.clone();
+            for (inner, text) in &round {
+                then.insert(loader_key(inner), Some(text.clone()));
+            }
+            let was = compile_over(&dir, &then)?;
+            for (item, e) in crate::private::keyed_pushed(&crate::private::PrivateSet::of(&was)) {
+                let file = e.file.replace('\\', "/");
+                if !round.iter().any(|(p, _)| **p == file) {
+                    continue;
+                }
+                // shown at the tip (a person made it shared since), or listed already
+                if (!head_set.is_private(item.kind, &item.name) && crate::private::present(&head, item)) || out.keyed.iter().any(|k| k.space == *space && k.kind == item.kind.word() && k.name == item.name) {
+                    continue;
+                }
+                out.keyed.push(Keyed { space: space.clone(), here: is_here, words: item.words(), kind: item.kind.word(), name: item.name.clone(), file, earlier: true });
+            }
+        }
+        for f in &tracked[i] {
+            out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: false });
+        }
+        for f in &earlier_files[i] {
+            out.files.push(CarriedFile { space: space.clone(), here: is_here, file: f.clone(), earlier: true });
+        }
+    }
+    // this space's first
+    out.keyed.sort_by_key(|k| !k.here);
+    out.files.sort_by_key(|f| !f.here);
+    Ok(out)
+}
+
+/// The Share card's "Move to private/" (#60, format 5 spec B5's "moves whole files only"): the
+/// files a save writes to move `file` into the space's `private/` folder, its text at
+/// `private/<file>` and `file` removed, for `apply_files` (the save gate: compiled, refused if a
+/// shared file needs what moves, E041). Refused for a file already under `private/`, a base's file
+/// under `uses/`, the manifest, a file that isn't there, and when `private/<file>` is taken.
+pub fn plan_to_private(root: &Path, file: &str) -> Result<Vec<(String, Option<String>)>, String> {
+    let rel = file.trim().trim_start_matches("./").replace('\\', "/");
+    if rel.is_empty() {
+        return Err("say which file to move to private/".into());
+    }
+    if crate::private::under_private(&rel) {
+        return Err(format!("{} is in private/ already", rel));
+    }
+    if !crate::private::pushed(&rel) || matches!(rel.as_str(), "ontology.yaml" | "ontology.yml") {
+        return Err(format!("{} can't move to private/: only the space's own definition files do, never its manifest or a base's file", rel));
+    }
+    let text = std::fs::read_to_string(resolve_in_root(root, &rel)?).map_err(|_| format!("{} does not exist", rel))?;
+    let to = format!("{}{}", crate::private::FOLDER, rel);
+    if resolve_in_root(root, &to)?.exists() {
+        return Err(format!("{} is there already: move or merge the two by hand", to));
+    }
+    Ok(vec![(to, Some(text)), (rel, None)])
+}
+
+/// Why Push sent nothing: its words, and what it would have carried when that is why (#60).
+#[derive(Debug)]
+pub struct PushRefused {
+    /// The refusal in words, as every Push error: what the page and the command line show.
+    pub words: String,
+    /// The private definitions and files under `private/` it would have sent (`Travel::json` for
+    /// the Share card), when that is why.
+    pub travel: Option<Travel>,
+}
+
+impl From<String> for PushRefused {
+    fn from(words: String) -> PushRefused {
+        PushRefused { words, travel: None }
+    }
+}
+
+impl std::fmt::Display for PushRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.words)
+    }
+}
+
+/// Why Push could not finish its look at what it would send (#60): it sends nothing.
+fn could_not_check(u: Unanswered) -> String {
+    match u {
+        Unanswered::TimedOut => format!("Push could not check within {} whether it would send private definitions, so nothing was sent. If you are sure, push with git in a terminal.", secs_words(PUSH_CHECK_WAIT)),
+        Unanswered::Failed(e) => format!("Push could not check whether it would send private definitions ({}), so nothing was sent.", e.lines().next().unwrap_or("").trim()),
+    }
+}
+
 /// Push the current branch to `origin`, setting the upstream the first time.
-pub fn git_push(root: &Path) -> Result<String, String> {
+///
+/// Refused (#60) when it would send something meant to stay on this computer (`private_in_push`):
+/// the `PushRefused` names each item with its fix and carries them (`travel`). `anyway` is the name
+/// of the person who decides to push all the same ("Sam via page"): a person's or a team's name,
+/// never an agent's or a stand-in's. With it Push goes ahead and writes the space's one activity
+/// line for this push itself, with the counts only ("Pushed to … anyway, with 1 private definition
+/// and 0 files under private/"), since more than the owner read that log; without it the caller
+/// records the answer, as it does every git action's. A look that could not finish (90 seconds)
+/// refuses, name or not. The 0.4.3 refusals (the guard, a far repository's settings) come first,
+/// unchanged.
+///
+/// Callers: the page's `POST /api/git/push`, on `lorefile serve` and on a server the library
+/// starts. #54's `lorefile push` and #66's sync push through it (or ask `private_in_push` first).
+pub fn git_push(root: &Path, anyway: Option<&str>) -> Result<String, PushRefused> {
+    if let Some(name) = anyway {
+        let who = crate::trust::who_said(name);
+        if who == "a person" {
+            return Err("Push anyway records who decided: say your name; nothing was sent.".to_string().into());
+        }
+        if crate::run::person_ok(&who).is_err() {
+            return Err(format!("\"{}\" reads as an agent's name or a stand-in, and Push anyway records the person who decided: type your own name; nothing was sent.", who).into());
+        }
+    }
     let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| "not inside a git repository".to_string())?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -3852,8 +4386,17 @@ pub fn git_push(root: &Path) -> Result<String, String> {
         args.push(FAR_RECEIVE_PACK);
     }
     args.extend(["-u", "origin", "HEAD"]);
+    // #60: what it would send that is meant to stay here, asked last, so the refusals above come first
+    let travel = private_in_push(root).map_err(could_not_check)?;
+    if !travel.is_empty() && anyway.is_none() {
+        return Err(PushRefused { words: travel.words(), travel: Some(travel) });
+    }
     git_net(&repo, &guard, &args).map_err(|e| left_out_words(in_words(&e, &host), &guard))?;
-    Ok(format!("Pushed to {}", label))
+    let said = if travel.is_empty() { format!("Pushed to {}", label) } else { format!("Pushed to {} anyway, with {}", label, travel.counts()) };
+    if let Some(name) = anyway {
+        crate::proposals::log(root, name, &said, "");
+    }
+    Ok(said)
 }
 
 /// Bring in what the shared copy has and this one does not, fast-forward
@@ -5556,7 +6099,7 @@ mod tests {
             let during = ran(&self.mark);
             commit_line(&self.dir, "glossary.yaml", "# a word of our own\n", "A word of our own");
             let _ = ran(&self.mark);
-            let pushed = git_push(&self.dir);
+            let pushed = push(&self.dir);
             (pulled, pushed, during + &ran(&self.mark))
         }
     }
@@ -5708,7 +6251,7 @@ mod tests {
                 "promisor" => net.local("remote.evil.promisor", "true"),
                 _ => net.local("remote.evil.partialclonefilter", "blob:none"),
             }
-            let pushed = git_push(&net.dir);
+            let pushed = push(&net.dir);
             assert_eq!(ran(&net.mark), "", "{}: Push ran the folder's promisor upload-pack", shape);
             let pulled = git_pull(&net.dir, &net.dir);
             assert_eq!(ran(&net.mark), "", "{}: Pull ran the folder's promisor upload-pack", shape);
@@ -5744,7 +6287,7 @@ mod tests {
             sh(&inner, &["config", "core.alternateRefsCommand", &net.prog]);
             for url in [inner.to_string_lossy().to_string(), ".git/shared.git".to_string(), format!("file://{}", inner.display())] {
                 net.local("remote.origin.url", &url);
-                let (pulled, pushed) = (git_pull(&net.dir, &net.dir), git_push(&net.dir));
+                let (pulled, pushed) = (git_pull(&net.dir, &net.dir), push(&net.dir));
                 for e in [pulled.unwrap_err(), pushed.unwrap_err()] {
                     assert!(e.contains("is a folder inside this space's own folder"), "{}: {}", url, e);
                 }
@@ -5780,7 +6323,7 @@ mod tests {
             net.local("remote.origin.url", &work.to_string_lossy());
             sh(&net.dir, &["pull", "-q", "--ff-only", "origin", "main"]);
             commit_line(&net.dir, "glossary.yaml", "# ours\n", "Ours");
-            let pushed = git_push(&net.dir);
+            let pushed = push(&net.dir);
             assert_eq!(ran(&net.mark), "", "Push checked the files out through the far repository's filter");
             assert!(pushed.is_err(), "{:?}", pushed);
             assert!(!net.plain(&["push", "-q", "--receive-pack=git-receive-pack", "origin", "HEAD:main"]).is_empty(), "plain git push checks the files out through the far repository's filter");
@@ -5793,7 +6336,7 @@ mod tests {
             sh(&far, &["config", "remote.evil.url", &net.bin.join("evil.git").to_string_lossy()]);
             sh(&far, &["config", "remote.evil.partialclonefilter", "blob:none"]);
             sh(&far, &["config", "remote.evil.uploadpack", &net.prog]);
-            for e in [git_pull(&net.dir, &net.dir).unwrap_err(), git_push(&net.dir).unwrap_err()] {
+            for e in [git_pull(&net.dir, &net.dir).unwrap_err(), push(&net.dir).unwrap_err()] {
                 assert!(e.contains("the repository at that address says it is a partial clone (`remote.evil.partialclonefilter`)"), "{}", e);
             }
             assert_eq!(ran(&net.mark), "", "Push or Pull reached a far repository that says it is a partial clone");
@@ -5812,15 +6355,15 @@ mod tests {
         }
         let net = Net::new("net-left-out");
         net.local("remote.origin.url", "ssh://git@127.0.0.1:1/space.git");
-        for e in [git_pull(&net.dir, &net.dir).unwrap_err(), git_push(&net.dir).unwrap_err()] {
+        for e in [git_pull(&net.dir, &net.dir).unwrap_err(), push(&net.dir).unwrap_err()] {
             assert!(!e.contains("This space's own git settings name"), "{}", e);
         }
         net.local("core.sshCommand", &net.prog);
-        for e in [git_pull(&net.dir, &net.dir).unwrap_err(), git_push(&net.dir).unwrap_err()] {
+        for e in [git_pull(&net.dir, &net.dir).unwrap_err(), push(&net.dir).unwrap_err()] {
             assert!(e.ends_with("This space's own git settings name `core.sshcommand`, which Push and Pull don't use: if it is yours, put it in your global git config (see Share)."), "{}", e);
         }
         net.local("credential.helper", &net.prog);
-        for e in [git_pull(&net.dir, &net.dir).unwrap_err(), git_push(&net.dir).unwrap_err()] {
+        for e in [git_pull(&net.dir, &net.dir).unwrap_err(), push(&net.dir).unwrap_err()] {
             assert!(e.contains("name `core.sshcommand` and `credential.helper`, which Push and Pull don't use: if they are yours, put them in your global git config"), "{}", e);
         }
         assert_eq!(ran(&net.mark), "", "Push or Pull ran the space's own program");
@@ -5933,7 +6476,7 @@ mod tests {
         net.local("push.gpgSign", "true");
         commit_line(&net.dir, "glossary.yaml", "# ours\n", "Ours");
         let _ = std::fs::remove_file(&own_mark);
-        let pushed = git_push(&net.dir);
+        let pushed = push(&net.dir);
         assert_eq!(ran(&net.mark), "", "Push signed with the folder's program");
         assert!(pushed.unwrap().starts_with("Pushed to "));
         assert_eq!(std::fs::read_to_string(&own_mark).unwrap_or_default(), "", "Push signed though the person's own config doesn't say so");
@@ -6022,5 +6565,323 @@ mod tests {
         commit_line(&inner, "notes.yaml", "c: 3\n", "Still more notes");
         sh(&net.dir, &["commit", "-q", "-a", "-m", "Bump inner"]);
         assert!(!net.plain(&["push", "-q", "origin"]).is_empty(), "plain git push pushes the submodule first");
+    }
+
+    // --- Push refuses to send private definitions (#60) ---
+
+    /// Push with no name, its refusal as words: what the 0.4.3 tests read.
+    #[cfg(unix)]
+    fn push(dir: &Path) -> Result<String, String> {
+        git_push(dir, None).map_err(|e| e.words)
+    }
+
+    /// A private entity in a file Share pushes (the issue's example).
+    const THERAPIST: &str = "entities:\n  - entity: Therapist\n    description: Who Sam sees on Thursdays.\n    private: true\n    properties:\n      therapist_id: { type: string, key: true }\n";
+
+    /// A repository with an empty bare one as `origin`, git's global config left out as `Net`
+    /// does, and Sam as the name plain commits take: what Push's look is tested on (#60).
+    #[cfg(unix)]
+    struct Origin {
+        dir: PathBuf,
+        bin: PathBuf,
+        bare: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Origin {
+        /// The starter space with its own history.
+        fn new(tag: &str) -> Origin {
+            let (dir, bin) = sent(tag);
+            Origin::around(dir, bin)
+        }
+
+        /// `dir`, a repository already, with `bin` beside it for the bare one.
+        fn around(dir: PathBuf, bin: PathBuf) -> Origin {
+            use std::os::unix::fs::PermissionsExt;
+            let global = bin.join("global.gitconfig");
+            std::fs::write(&global, "").unwrap();
+            let git = bin.join("git");
+            std::fs::write(&git, format!("#!/bin/sh\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='{}'\nexec git \"$@\"\n", global.display())).unwrap();
+            std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+            FAKE_GIT.with(|g| *g.borrow_mut() = Some(git.to_string_lossy().to_string()));
+            let bare = bin.join("remote.git");
+            sh(&bin, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+            sh(&dir, &["remote", "add", "origin", &bare.to_string_lossy()]);
+            sh(&dir, &["config", "user.name", "Sam"]);
+            sh(&dir, &["config", "user.email", "sam@example.com"]);
+            Origin { dir, bin, bare }
+        }
+
+        fn write(&self, rel: &str, text: &str) {
+            let p = self.dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+
+        /// Everything in the folder git doesn't ignore, as one commit.
+        fn commit(&self, message: &str) {
+            sh(&self.dir, &["add", "-A"]);
+            sh(&self.dir, &["commit", "-q", "-m", message]);
+        }
+
+        /// Every path a commit on the remote has: "" when nothing was ever sent.
+        fn remote_paths(&self) -> String {
+            let out = Command::new("git").arg("--git-dir").arg(&self.bare).args(["log", "--all", "--name-only", "--format="]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Origin {
+        fn drop(&mut self) {
+            FAKE_GIT.with(|g| *g.borrow_mut() = None);
+            if !std::thread::panicking() {
+                let _ = std::fs::remove_dir_all(&self.dir);
+                let _ = std::fs::remove_dir_all(&self.bin);
+            }
+        }
+    }
+
+    /// The issue's example: `private: true` on Therapist in types/people.yaml, then Push. Refused
+    /// with the item and its fix, nothing sent; `private_in_push` says the same, and W161 is as it was.
+    #[cfg(unix)]
+    #[test]
+    fn push_refuses_a_private_definition_in_a_file_it_sends() {
+        if !git_available() {
+            return;
+        }
+        let o = Origin::new("p60-keyed");
+        o.write("types/people.yaml", THERAPIST);
+        o.commit("Add Therapist");
+        let e = git_push(&o.dir, None).unwrap_err();
+        let t = e.travel.clone().expect("the refusal carries the items");
+        assert_eq!(t.keyed, vec![Keyed { space: String::new(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false }]);
+        assert!(t.files.is_empty(), "{:?}", t.files);
+        assert!(e.words.starts_with("Push refused: 1 private definition would leave this computer. Nothing was sent.\n"), "{}", e.words);
+        assert!(e.words.contains("\nTherapist is private and types/people.yaml is pushed to the remote: move the file to private/, or set `private` off.\n"), "{}", e.words);
+        assert!(e.words.ends_with("Push anyway with your name: the activity log records who decided."), "{}", e.words);
+        assert_eq!(o.remote_paths(), "", "nothing was sent");
+        assert_eq!(private_in_push(&o.dir).unwrap(), t);
+        let j = t.json();
+        assert_eq!(j["travel"], json!([{ "words": "Therapist", "kind": "entity", "name": "Therapist", "file": "types/people.yaml" }]));
+        assert_eq!(j["carried"], json!({ "tracked": [], "untracked": [], "earlier": [], "elsewhere": [] }));
+        // validate's W161 for the same folder, unchanged
+        let w = validate::validate(&load(&o.dir));
+        assert!(w.diags.iter().any(|d| d.code == "W161" && d.message == "Therapist is private and types/people.yaml is pushed to the remote. Anyone who can read the repository can read it."), "{:?}", w.diags);
+    }
+
+    /// A file under private/ that git tracks travels with a push: refused, with W161's fix.
+    #[cfg(unix)]
+    #[test]
+    fn push_refuses_a_file_under_private_that_git_tracks() {
+        if !git_available() {
+            return;
+        }
+        let o = Origin::new("p60-tracked");
+        o.write("private/notes.yaml", "terms: []\n");
+        sh(&o.dir, &["add", "-f", "private/notes.yaml"]);
+        o.commit("Notes");
+        let e = git_push(&o.dir, None).unwrap_err();
+        let t = e.travel.clone().unwrap();
+        assert!(t.keyed.is_empty(), "{:?}", t.keyed);
+        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: false }]);
+        assert!(e.words.starts_with("Push refused: 1 file under private/ would leave this computer."), "{}", e.words);
+        assert!(e.words.contains("git tracks private/notes.yaml, so a push carries it: in this space's folder, add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit."), "{}", e.words);
+        assert_eq!(t.json()["carried"]["tracked"], json!(["private/notes.yaml"]));
+        assert_eq!(o.remote_paths(), "");
+        // W161's fix, then Push goes: the commit that stops tracking it sends nothing of it
+        sh(&o.dir, &["rm", "-r", "-q", "--cached", "private"]);
+        sh(&o.dir, &["commit", "-q", "-m", "Stop tracking private/"]);
+        let e = push(&o.dir).unwrap_err();
+        assert!(e.contains("A commit this push sends adds private/notes.yaml, so the remote would get it even though git no longer tracks it"), "the commit that added it still travels: {}", e);
+    }
+
+    /// A file under private/ added by a commit the push sends and removed by a later one: the
+    /// remote would still get the commit that added it.
+    #[cfg(unix)]
+    #[test]
+    fn push_refuses_a_file_under_private_an_unpushed_commit_added() {
+        if !git_available() {
+            return;
+        }
+        let o = Origin::new("p60-earlier");
+        assert!(push(&o.dir).unwrap().starts_with("Pushed to "), "the starter pushes");
+        o.write("private/x.yaml", "terms: []\n");
+        sh(&o.dir, &["add", "-f", "private/x.yaml"]);
+        o.commit("Add x");
+        sh(&o.dir, &["rm", "-q", "--cached", "private/x.yaml"]);
+        o.commit("Remove x");
+        let e = git_push(&o.dir, None).unwrap_err();
+        let t = e.travel.clone().unwrap();
+        assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/x.yaml".into(), earlier: true }]);
+        assert_eq!(t.json()["carried"]["earlier"], json!(["private/x.yaml"]));
+        assert!(!o.remote_paths().contains("private/"), "{}", o.remote_paths());
+    }
+
+    /// Moved to private/: Push goes once no commit it sends still has the definition in a pushed
+    /// file. While one does (it was committed there and never pushed), the refusal says so.
+    #[cfg(unix)]
+    #[test]
+    fn push_goes_once_the_definition_lives_in_private_and_no_commit_carries_it() {
+        if !git_available() {
+            return;
+        }
+        let o = Origin::new("p60-moved");
+        assert!(push(&o.dir).is_ok());
+        o.write("types/people.yaml", THERAPIST);
+        o.commit("Add Therapist");
+        assert!(push(&o.dir).is_err());
+        std::fs::create_dir_all(o.dir.join("private/types")).unwrap();
+        std::fs::rename(o.dir.join("types/people.yaml"), o.dir.join("private/types/people.yaml")).unwrap();
+        o.commit("Move Therapist to private/");
+        let e = git_push(&o.dir, None).unwrap_err();
+        let t = e.travel.clone().unwrap();
+        assert_eq!(t.keyed, vec![Keyed { space: String::new(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: true }]);
+        assert!(e.words.contains("Therapist is private, and a commit this push sends has it in types/people.yaml, so the remote would get it even though the files here no longer do"), "{}", e.words);
+        assert_eq!(t.json()["travel"][0]["earlier"], true);
+        // the two commits made one, without it: nothing private travels
+        sh(&o.dir, &["reset", "-q", "--soft", "origin/main"]);
+        o.write("glossary.yaml", &format!("{}# a note to share\n", std::fs::read_to_string(o.dir.join("glossary.yaml")).unwrap()));
+        o.commit("A note to share");
+        assert!(push(&o.dir).unwrap().starts_with("Pushed to "));
+        assert!(!o.remote_paths().contains("people.yaml"), "{}", o.remote_paths());
+    }
+
+    /// The only private definitions are under private/, which the history's .gitignore keeps out:
+    /// Push goes as before.
+    #[cfg(unix)]
+    #[test]
+    fn push_goes_when_private_definitions_stay_in_an_ignored_private_folder() {
+        if !git_available() {
+            return;
+        }
+        let o = Origin::new("p60-ignored");
+        o.write("private/people.yaml", THERAPIST);
+        assert_eq!(sh(&o.dir, &["status", "--porcelain"]), "", "private/ stays out of the history");
+        assert!(private_in_push(&o.dir).unwrap().is_empty());
+        assert!(push(&o.dir).unwrap().starts_with("Pushed to "));
+        assert!(!o.remote_paths().contains("private/"), "{}", o.remote_paths());
+    }
+
+    /// Made shared since (`private` off): the commit that had it private travels, and nothing is
+    /// refused, since the files at the tip show it anyway.
+    #[cfg(unix)]
+    #[test]
+    fn push_goes_once_the_definition_is_made_shared() {
+        if !git_available() {
+            return;
+        }
+        let o = Origin::new("p60-shared");
+        assert!(push(&o.dir).is_ok());
+        o.write("types/people.yaml", THERAPIST);
+        o.commit("Add Therapist");
+        assert!(push(&o.dir).is_err());
+        o.write("types/people.yaml", &THERAPIST.replace("    private: true\n", ""));
+        o.commit("Share Therapist");
+        assert!(push(&o.dir).unwrap().starts_with("Pushed to "));
+    }
+
+    /// Push anyway with a person's name sends it all and records one activity line with the counts
+    /// only; an agent's name or a stand-in sends nothing.
+    #[cfg(unix)]
+    #[test]
+    fn push_anyway_takes_a_persons_name_and_records_counts_only() {
+        if !git_available() {
+            return;
+        }
+        let o = Origin::new("p60-anyway");
+        o.write("types/people.yaml", THERAPIST);
+        o.commit("Add Therapist");
+        for (name, says) in [("Claude via page", "reads as an agent's name or a stand-in"), ("person via page", "say your name"), ("", "say your name")] {
+            let e = git_push(&o.dir, Some(name)).unwrap_err();
+            assert!(e.words.contains(says) && e.words.contains("nothing was sent"), "{}: {}", name, e.words);
+            assert!(e.travel.is_none());
+        }
+        assert_eq!(o.remote_paths(), "");
+        assert!(crate::proposals::activity(&o.dir, 5).is_empty(), "a refusal records nothing");
+        let said = git_push(&o.dir, Some("Sam via page")).unwrap();
+        assert!(said.starts_with("Pushed to ") && said.ends_with(" anyway, with 1 private definition and 0 files under private/"), "{}", said);
+        assert!(o.remote_paths().contains("types/people.yaml"), "it was sent");
+        let log = crate::proposals::activity(&o.dir, 5);
+        assert_eq!(log.len(), 1, "{:?}", log);
+        assert_eq!((log[0]["who"].as_str(), log[0]["text"].as_str()), (Some("Sam via page"), Some(said.as_str())));
+        assert!(!log[0].to_string().contains("Therapist") && !log[0].to_string().contains("people.yaml"), "names stay in the refusal: {}", log[0]);
+        // still private: true at the tip, which anyone who clones reads: the next Push asks again
+        assert!(push(&o.dir).unwrap_err().starts_with("Push refused: 1 private definition"));
+        assert_eq!(git_push(&o.dir, Some("Sam via page")).unwrap(), said);
+        assert_eq!(crate::proposals::activity(&o.dir, 5).len(), 2, "each Push anyway is recorded");
+    }
+
+    /// A folder of spaces is pushed as one repository: a private definition in another space
+    /// refuses Push from this one, and the refusal names that space.
+    #[cfg(unix)]
+    #[test]
+    fn push_from_a_folder_of_spaces_names_the_space_with_the_private_definition() {
+        if !git_available() {
+            return;
+        }
+        let top = scratch("p60-folder");
+        std::fs::create_dir_all(&top).unwrap();
+        std::fs::rename(starter("p60-folder-a"), top.join("brand-one")).unwrap();
+        std::fs::rename(starter("p60-folder-b"), top.join("brand-two")).unwrap();
+        std::fs::write(top.join("brand-two/types/people.yaml"), THERAPIST).unwrap();
+        sh(&top, &["init", "-q", "-b", "main"]);
+        let bin = scratch("p60-folder-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let o = Origin::around(top.clone(), bin);
+        o.commit("Two spaces");
+        let one = top.join("brand-one");
+        let e = git_push(&one, None).unwrap_err();
+        let t = e.travel.clone().unwrap();
+        assert_eq!(t.keyed, vec![Keyed { space: "brand-two".into(), here: false, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false }]);
+        assert!(e.words.contains("\nIn brand-two: Therapist is private and types/people.yaml is pushed to the remote"), "{}", e.words);
+        assert_eq!(t.json()["travel"][0]["space"], "brand-two");
+        assert!(private_in_push(&top.join("brand-two")).unwrap().keyed[0].here, "from that space it is its own");
+        assert_eq!(o.remote_paths(), "");
+    }
+
+    /// A space inside a bigger project's repository is looked at against that repository's HEAD,
+    /// as its push would send it; the project's own folders named private/ are not the space's.
+    #[cfg(unix)]
+    #[test]
+    fn push_looks_at_a_space_inside_another_repository_as_that_repository_holds_it() {
+        if !git_available() {
+            return;
+        }
+        let outer = scratch("p60-nested");
+        outer_repo(&outer);
+        std::fs::rename(starter("p60-nested-space"), outer.join("onto")).unwrap();
+        std::fs::write(outer.join("onto/types/people.yaml"), THERAPIST).unwrap();
+        std::fs::create_dir_all(outer.join("private")).unwrap();
+        std::fs::write(outer.join("private/app.yaml"), "a: 1\n").unwrap();
+        sh(&outer, &["add", "-A"]);
+        sh(&outer, &["commit", "-q", "-m", "The ontology and the app's own private/"]);
+        let t = private_in_push(&outer.join("onto")).unwrap();
+        assert_eq!(t.keyed, vec![Keyed { space: "onto".into(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false }]);
+        assert!(t.files.is_empty(), "the project's private/ is not the space's: {:?}", t.files);
+        assert!(t.json()["travel"][0].get("space").is_none(), "its own space's item names no space");
+        // not committed yet: what the folder has and HEAD doesn't is not sent
+        std::fs::write(outer.join("onto/types/people.yaml"), THERAPIST.replace("    private: true\n", "")).unwrap();
+        assert_eq!(private_in_push(&outer.join("onto")).unwrap().keyed.len(), 1, "HEAD still has it private");
+        let _ = std::fs::remove_dir_all(&outer);
+    }
+
+    #[test]
+    fn push_reads_gits_lists_back() {
+        let tree = b"100644 blob 1111111111111111111111111111111111111111\ttypes/a b.yaml\x00160000 commit 2222222222222222222222222222222222222222\tinner\x00120000 blob 3333333333333333333333333333333333333333\tlink.yaml\0";
+        assert_eq!(parse_tree(tree), vec![("1111111111111111111111111111111111111111".to_string(), "types/a b.yaml".to_string())]);
+        let raw = format!(":100644 100644 {a} {b} M\0types/p.yaml\0\n:000000 100644 {z} {c} A\0private/x.yaml\0:000000 160000 {z} {a} A\0inner\0", a = "a".repeat(40), b = "b".repeat(40), c = "c".repeat(40), z = "0".repeat(40));
+        assert_eq!(parse_raw(raw.as_bytes()), vec![("b".repeat(40), "types/p.yaml".to_string()), ("c".repeat(40), "private/x.yaml".to_string())]);
+        for yes in ["    private: true\n", "{ entity: X, private: true }", "\"private\": True", "private:   TRUE # hidden", "private: 'true'"] {
+            assert!(says_private(yes), "{:?}", yes);
+        }
+        for no in ["description: a private jet\n", "private: false", "private_note: true", "folder: private/"] {
+            assert!(!says_private(no), "{:?}", no);
+        }
+        assert!(loader_reads("types/p.yaml") && loader_reads("a.yml") && !loader_reads("data/x.yaml") && !loader_reads(".lorefile/x.yaml") && !loader_reads("types/notes.md"));
+        let t = Travel { keyed: vec![], files: (0..14).map(|i| CarriedFile { space: String::new(), here: true, file: format!("private/{}.yaml", i), earlier: false }).collect() };
+        let w = t.words();
+        assert!(w.starts_with("Push refused: 14 files under private/ would leave this computer.") && w.contains("…and 2 more (Settings › Share lists them all)."), "{}", w);
+        assert_eq!(t.counts(), "0 private definitions and 14 files under private/");
     }
 }

@@ -969,11 +969,21 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
             }
             Err(e) => Outcome { file: str_field(body, "type").to_string(), refused: Some(e), ..Default::default() },
         }
+    } else if moves_to_private(path, body) {
+        let file = str_field(body, "file");
+        match edit::plan_to_private(&st.dir, file) {
+            Ok(files) => {
+                let summary = format!("Moved {} to private/", files[1].0);
+                extra["summary"] = json!(summary);
+                edit::apply_files(&st.dir, edit, &st.report, &files, &Note { via: &by, summary: &summary, loaded: Some(&st.ont), ..Default::default() }, None)
+            }
+            Err(e) => Outcome { file: file.to_string(), refused: Some(e), ..Default::default() },
+        }
     } else {
         edit::apply(&st.dir, edit, &st.report, str_field(body, "file"), Change::Write(str_field(body, "content").to_string()), &Note { via: &by, reason: str_field(body, "reason"), loaded: Some(&st.ont), ..Default::default() }, None)
     };
     if outcome.written {
-        if path == "/api/patch" || path == "/api/people" {
+        if path == "/api/patch" || path == "/api/people" || moves_to_private(path, body) {
             proposals::log(&st.dir, &by, extra["summary"].as_str().unwrap_or("edited"), &outcome.file);
         } else if path == "/api/edit" || path == "/api/create" {
             proposals::log(&st.dir, &by, &format!("edited {}", outcome.file), &outcome.file);
@@ -1101,6 +1111,13 @@ fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc
 
 /// What a person's edit plans: the files it writes (`None` removes one), its sentence, and what it is about.
 type Planned = (Vec<(String, Option<String>)>, String, Option<(String, String)>);
+
+/// The Share card's "Move to private/" (#60): `POST /api/edit` with `{ "file": …, "to_private":
+/// true }`, a whole file moved into `private/` (`edit::plan_to_private`). It is saved on the folder,
+/// never on a person's draft: a draft is history, and a file under `private/` never enters it.
+fn moves_to_private(path: &str, body: &Json) -> bool {
+    path == "/api/edit" && body.get("to_private").and_then(|v| v.as_bool()).unwrap_or(false)
+}
 
 /// The edits a person makes from the page that land on their draft.
 fn is_edit(method: &Method, path: &str) -> bool {
@@ -2682,6 +2699,12 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         } else {
             // one change to the space's history at a time; readers go on meanwhile
             let mut writer = slot.write().ok();
+            // Push anyway (#60): `{ "anyway": true, "by": "Sam" }`, by a person's name (the body's
+            // `by` or the page's header; the gate above already refused an agent's or a stand-in's)
+            let anyway = what == "push" && body.get("anyway").and_then(|v| v.as_bool()).unwrap_or(false);
+            let decided_by = if anyway { usable_name(&body, &req) } else { None };
+            // what a refused Push would have carried, for the Share card's list
+            let mut carried: Option<Json> = None;
             let r = match what.as_str() {
                 "init" => match edit::init_space(&space.dir, &spaces_root, &usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string())).as_str() {
                     "on" => Ok("History is on: every change from now on is saved as a commit".to_string()),
@@ -2689,14 +2712,21 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     other => Err(format!("history is {}", other)),
                 },
                 "commit" => edit::git_commit_all(&space.dir, str_field(&body, "message")).map(|h| format!("Committed {}", h)),
-                "push" => edit::git_push(&space.dir),
+                "push" if anyway && decided_by.is_none() => Err(agent_name_refusal(&body).unwrap_or_else(|| SAY_WHO.to_string())),
+                "push" => edit::git_push(&space.dir, decided_by.as_deref()).map_err(|e| {
+                    carried = e.travel.as_ref().map(edit::Travel::json);
+                    e.words
+                }),
                 "remote" => edit::git_set_remote(&space.dir, &spaces_root, str_field(&body, "url")),
                 "pull" => edit::git_pull(&space.dir, &spaces_root),
                 _ => Err(format!("unknown git action `{}`", what)),
             };
             match r {
                 Ok(s) => {
-                    proposals::log(&space.dir, &usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string()), &s, "");
+                    // a Push anyway wrote its own activity line, with the counts only (#60)
+                    if decided_by.is_none() {
+                        proposals::log(&space.dir, &usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string()), &s, "");
+                    }
                     if what == "pull" {
                         // the files changed under us: read them again now rather than on the next request
                         if let Some(st) = writer.as_mut() {
@@ -2705,7 +2735,16 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     }
                     json_response_private(200, &json!({ "ok": true, "written": true, "summary": s }))
                 }
-                Err(e) => json_response_private(400, &json!({ "error": e })),
+                Err(e) => {
+                    let mut j = json!({ "error": e });
+                    match carried {
+                        // Push refused: the items, as the Share card lists them (#60)
+                        Some(items) => j["private"] = items,
+                        None if anyway && decided_by.is_none() => j["name_needed"] = json!(true),
+                        None => {}
+                    }
+                    json_response_private(400, &j)
+                }
             }
         };
         touched();
@@ -2798,7 +2837,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         } else {
             let cfg = space_edit();
             // a person's edit from the page, where the space's history is its own: on their draft
-            let drafted = if from_page(&req) && is_edit(&method, &path) && cfg.allow && cfg.commit && cfg.own && !space.builtin { usable_name(&body, &req) } else { None };
+            let drafted = if from_page(&req) && is_edit(&method, &path) && !moves_to_private(&path, &body) && cfg.allow && cfg.commit && cfg.own && !space.builtin { usable_name(&body, &req) } else { None };
             match (slot.write(), drafted) {
                 (Ok(w), Some(by)) => match crate::branch::Repo::of(&space.dir, &spaces_root) {
                     Ok(Some(repo)) => {
