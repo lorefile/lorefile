@@ -395,3 +395,44 @@ fn an_extension_only_adds_and_says_what_it_cannot_do() {
     let (_, w) = diagnostics(&me);
     assert!(w.iter().any(|w| w.starts_with("W147")), "{:?}", w);
 }
+
+/// The 0.4.4 security review, 1: an extension under `private/` (which never leaves this computer) of
+/// an entity that is shown is E044, and nothing of it is laid on: its rows are in no answer, export
+/// or edit, with or without private.
+#[test]
+fn an_extension_under_private_of_a_shown_entity_is_refused_and_its_rows_never_show() {
+    let tmp = Tmp::new("extend-private");
+    let me = built_on(&tmp, true);
+    fs::create_dir_all(me.join("private")).unwrap();
+    fs::write(me.join("private/project-extra.yaml"), "entity: Project\nextend: true\nproperties:\n  margin: { type: number, description: SECRETEXT our margin. }\ninstances:\n  - { project_id: SECRETROW, name: Hidden, status: active, margin: 5 }\n").unwrap();
+    let (errors, _) = diagnostics(&me);
+    assert!(errors.iter().any(|e| e.starts_with("E044 Project in private/project-extra.yaml extends pack personal's Project, which is shown") && e.contains("so a file under `private/` can't hold them")), "{:?}", errors);
+    let said = |args: &[&str]| -> String {
+        let out = bin().args(args).args(["--no-examples", "--dir"]).arg(&me).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    };
+    for args in [vec!["--json", "instances", "Project"], vec!["--json", "--include-private", "instances", "Project"], vec!["--json", "describe", "Project"], vec!["--json", "where", "Project"]] {
+        let out = said(&args);
+        assert!(!out.contains("SECRETROW") && !out.contains("SECRETEXT") && !out.contains("project-extra"), "{:?}: {}", args, out);
+    }
+    let r = mcp(&me, &[("instances", json!({ "type": "Project" }))]);
+    let (_, text) = reply(&r[0]);
+    assert!(!text.contains("SECRETROW"), "{}", text);
+    // the exports
+    let out_dir = tmp.0.join("exp");
+    let o = bin().args(["export", "--ossie", "--no-examples", "--dir"]).arg(&me).arg("--out").arg(&out_dir).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    for e in fs::read_dir(&out_dir).unwrap() {
+        let text = fs::read_to_string(e.unwrap().path()).unwrap_or_default();
+        assert!(!text.contains("SECRETROW") && !text.contains("SECRETEXT"), "{}", text);
+    }
+    let ttl = tmp.0.join("x.ttl");
+    let o = bin().args(["export", "--rdf", "--no-examples", "--dir"]).arg(&me).arg("--out").arg(&ttl).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = fs::read_to_string(&ttl).unwrap();
+    assert!(!text.contains("SECRETROW") && !text.contains("SECRETEXT"), "{}", text);
+    // an agent's set_row on the hidden row's key never writes the private file
+    let before = fs::read_to_string(me.join("private/project-extra.yaml")).unwrap();
+    let _ = mcp(&me, &[("propose_patch", json!({ "op": "set_row", "type": "Project", "key": "SECRETROW", "set": { "name": "x", "status": "active" }, "reason": "r" }))]);
+    assert_eq!(fs::read_to_string(me.join("private/project-extra.yaml")).unwrap(), before);
+}

@@ -722,6 +722,15 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>, o
     }
 }
 
+/// A file under a `private/` folder: this space's (`private/…`) or a base's (`uses/<base>/private/…`).
+fn in_private_folder(file: &str) -> bool {
+    let f = file.replace('\\', "/");
+    match f.strip_prefix("uses/") {
+        Some(rest) => rest.split_once('/').map(|(_, inside)| inside.starts_with("private/")).unwrap_or(false),
+        None => f.starts_with("private/"),
+    }
+}
+
 /// The keys an extension (`extend: true`) writes that only a copy of the entity may change: every
 /// key but `entity`, `extend`, `properties` and `instances`.
 pub fn extension_keys(t: &crate::schema::TypeDef) -> Vec<&'static str> {
@@ -898,11 +907,21 @@ fn merge(raw: &mut Raw, mut used: Raw, used_manifest: Option<Manifest>, label: &
             taken.insert(0, raw.types.remove(i));
         }
         let mut merged = x;
-        for (n, ext) in taken.iter().enumerate() {
-            if n == 0 {
-                extend_onto(&mut merged, ext, label, &mut raw.coded);
-            } else {
-                raw.coded.push(("E044", ext.file.clone(), format!("{} is extended in two files ({} and {}): keep the fields and rows it adds in one", merged.name, taken[0].file, ext.file)));
+        let mut laid: Option<String> = None;
+        for ext in &taken {
+            // what an extension adds is shown with the entity: a file under `private/` (which never
+            // leaves this computer) can't hold it for an entity that is shown, so it is refused and
+            // nothing of it is laid on (the 0.4.4 security review, 1)
+            if in_private_folder(&ext.file) && !(merged.private || in_private_folder(&merged.file)) {
+                raw.coded.push(("E044", ext.file.clone(), format!("{} in {} extends {}'s {}, which is shown: the fields and rows an extension adds are shown with the entity, so a file under `private/` can't hold them. Keep the extension in a shared file (a field there can say `private: true`), or copy the entity into `private/`", ext.name, ext.file, label, ext.name)));
+                continue;
+            }
+            match &laid {
+                None => {
+                    extend_onto(&mut merged, ext, label, &mut raw.coded);
+                    laid = Some(ext.file.clone());
+                }
+                Some(first) => raw.coded.push(("E044", ext.file.clone(), format!("{} is extended in two files ({} and {}): keep the fields and rows it adds in one", merged.name, first, ext.file))),
             }
         }
         raw.types.push(merged);
