@@ -795,3 +795,94 @@ fn mcp_still_has_no_accept() {
     assert!(!names.is_empty());
     assert!(!names.iter().any(|n| n.contains("accept") || n.contains("dismiss")), "an agent over MCP can't accept: {:?}", names);
 }
+
+// ---------------- the Markdown view (#59) ----------------
+
+/// Every file under a notes folder, by its path with `/`, with its bytes.
+fn notes_in(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    snapshot(dir).into_iter().map(|(p, b)| (p.to_string_lossy().replace('\\', "/"), b)).collect()
+}
+
+fn export_with_the_program(space: &Path, out: &Path, extra: &[&str]) -> Json {
+    let o = bin().arg("--json").args(["export", "--markdown", "--out"]).arg(out).args(["--no-examples", "--dir"]).arg(space).args(extra).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+/// #59: the library's export is `lorefile export --markdown`'s, byte for byte, with private
+/// definitions left out or shown alike, and `markdown_notes` is the same notes as data.
+#[test]
+fn the_librarys_markdown_export_is_the_programs_byte_for_byte() {
+    for (from, name) in [("examples/ecommerce", "shop"), ("tests/fixtures/private", "consultant")] {
+        let (s, dir) = Scratch::copy(&format!("md-same-{}", name), from, name);
+        let space = Space::load(&dir).unwrap();
+        for private in [false, true] {
+            let tag = if private { "private" } else { "public" };
+            let (by_program, by_library) = (s.0.join(format!("program-{}", tag)), s.0.join(format!("library-{}", tag)));
+            let said = export_with_the_program(&dir, &by_program, if private { &["--include-private"] } else { &[] });
+            let view = if private { space.include_private() } else { space.clone() };
+            let done = view.export_markdown(&by_library, &lorefile::MarkdownOptions::new()).unwrap();
+            let (a, b) = (notes_in(&by_program), notes_in(&by_library));
+            assert!(!a.is_empty());
+            assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>(), "{} {}: the same notes", name, tag);
+            for (path, bytes) in &a {
+                assert_eq!(bytes, &b[path], "{} {}: {} differs", name, tag, path);
+            }
+            let mut written: Vec<String> = done.written.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+            written.sort();
+            let mut theirs: Vec<String> = said["written"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+            theirs.sort();
+            assert_eq!(written, theirs, "{} {}", name, tag);
+            // the notes as data: the same texts
+            let notes = view.markdown_notes(&lorefile::MarkdownOptions::new()).unwrap();
+            assert_eq!(notes.len(), a.len(), "{} {}", name, tag);
+            for n in &notes {
+                assert_eq!(n.text.as_bytes(), &a[&n.path.to_string_lossy().replace('\\', "/")][..], "{} {}: {}", name, tag, n.path.display());
+            }
+        }
+    }
+}
+
+/// #59: the same edits in a notes folder, imported by the program (`--by Sam`) into one copy of a
+/// space and by the library (`Import::by("Sam")`) into another, queue the same proposal: the same
+/// files with the same texts, the same summary and the same sentence; only who it is from differs.
+#[test]
+fn the_librarys_markdown_import_queues_what_the_program_queues() {
+    let (a, program_dir) = Scratch::copy("md-import-program", "examples/ecommerce", "shop");
+    let (b, library_dir) = Scratch::copy("md-import-library", "examples/ecommerce", "shop");
+    let edits = |vault: &Path| {
+        let customer = vault.join("entities/Customer.md");
+        let text = fs::read_to_string(&customer).unwrap();
+        let first = text.split("\n\n").nth(2).unwrap().to_string();
+        fs::write(&customer, text.replacen(&first, &format!("{} Every one has an account.", first), 1)).unwrap();
+        let order = vault.join("entities/Order.md");
+        let text = fs::read_to_string(&order).unwrap();
+        assert!(text.contains("## Also called\n"), "{}", text);
+        // "basket" is already Order's word in this example, so the new word is "trolley"
+        fs::write(&order, text.replacen("## Also called\n", "## Also called\n\n- trolley", 1)).unwrap();
+    };
+    let (va, vb) = (a.0.join("vault"), b.0.join("vault"));
+    export_with_the_program(&program_dir, &va, &[]);
+    edits(&va);
+    let o = bin().args(["import", "--from-markdown"]).arg(&va).arg("--into").arg(&program_dir).args(["--by", "Sam"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let space = Space::load(&library_dir).unwrap();
+    space.export_markdown(&vb, &lorefile::MarkdownOptions::new()).unwrap();
+    edits(&vb);
+    let queued = space.import_markdown(&vb, &lorefile::Import::by("Sam")).unwrap();
+    let only = |dir: &Path| -> Json {
+        let ps: Vec<Json> = fs::read_dir(dir.join(".lorefile/proposals")).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).map(|e| serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap()).collect();
+        assert_eq!(ps.len(), 1);
+        ps[0].clone()
+    };
+    let (p, l) = (only(&program_dir), only(&library_dir));
+    assert_eq!(l["id"], json!(queued.id));
+    let files = |j: &Json| j["files"].as_array().unwrap().iter().map(|f| (f["file"].clone(), f["content"].clone(), f["before"].clone())).collect::<Vec<_>>();
+    assert!(!files(&p).is_empty());
+    assert_eq!(files(&p), files(&l), "the same files, with the same texts");
+    for k in ["kind", "summary", "reason", "name", "status", "branch"] {
+        assert_eq!(p[k], l[k], "{}", k);
+    }
+    assert_eq!((p["via"].as_str(), l["via"].as_str()), (Some("Sam via CLI"), Some("Sam via library")));
+    assert_eq!(queued.changes.len(), 2, "{:?}", queued.changes);
+}

@@ -127,8 +127,13 @@ Three levels:
    With edits off (the default) a server the library starts writes no YAML
    file: its page reads, and every change an agent sends waits for a person.
 
-   No other call writes a YAML file: `propose` and `learn_run` write one
-   proposal under `.lorefile/`, and an `McpSession` only queues. Until 0.4.2
+   No other call writes a YAML file: `propose`, `learn_run` and (since
+   0.4.4) `import_markdown` write one proposal under `.lorefile/`; on a
+   folder with its own history `import_markdown` also opens `imports/<id>`
+   and runs the folder's `reference-transaction` and `post-index-change`
+   hooks, as `lorefile import` does. `export_markdown` writes Markdown
+   files outside the space and never a YAML file. An `McpSession` only
+   queues. Until 0.4.2
    this rule said the library never accepts a proposal and never writes a
    space's YAML files; that changed on the owner's decision, so that an app
    with its own review screen need not send its user to Lorefile's page. A
@@ -304,7 +309,10 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              `Space::learn_run`, `Run`, `Learned`, `LearnedClaim`,
              `RefusedClaim`; `Space::proposals`, `Space::accept`,
              `Space::dismiss`, `Decider`, `Waiting`, `WaitingArea`,
-             `Accepted`; `Server`,
+             `Accepted`; `Space::export_markdown`,
+             `Space::markdown_notes`, `Space::import_markdown`,
+             `MarkdownOptions`, `Exported`, `MarkdownNote`, `Import`
+             (0.4.4); `Server`,
              `ServeOptions`, `McpSession` and `McpOptions` (0.4.2; each
              line of them in `stability/api.txt` ends `[experimental]`)
 

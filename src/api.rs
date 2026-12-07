@@ -4,7 +4,9 @@
 //! Each function wraps what the program does today. `check`, `summary`, `where_is`, `propose` and
 //! `learn_run` go through MCP's own tool path (`mcp::Server::call_tool`), so a private definition
 //! is held back by the same code that holds it back for MCP; `plan` and `validate` call the internals
-//! with the same guards; `accept` and `dismiss` call `decide`, the page's own Accept and Set aside.
+//! with the same guards; `accept` and `dismiss` call `decide`, the page's own Accept and Set aside;
+//! `export_markdown`, `markdown_notes` and `import_markdown` call what `lorefile export --markdown`
+//! and `import --from-markdown` call.
 //! The answers are the library's own types, filled from those answers, so the internal types can
 //! keep changing.
 
@@ -300,7 +302,7 @@ impl Space {
             if files.is_empty() && !s("file").is_empty() {
                 files.push(s("file"));
             }
-            return Ok(Queued { id: id.to_string(), summary: s("summary"), files, note: s("note"), path: self.loaded.dir.join(".lorefile").join("proposals").join(format!("{}.json", id)) });
+            return Ok(Queued { id: id.to_string(), summary: s("summary"), files, note: s("note"), path: self.loaded.dir.join(".lorefile").join("proposals").join(format!("{}.json", id)), changes: Vec::new(), not_read: Vec::new() });
         }
         if j.get("ok").and_then(|o| o.as_bool()) == Some(false) {
             return Err(Error::Invalid { diagnostics: diagnostics(&j["diagnostics"]) });
@@ -535,6 +537,251 @@ impl Space {
             return Ok(());
         }
         Err(Error::Refused { message: opt_text(&d.body, "error").map(|e| format!("{}.", e)).unwrap_or_else(|| format!("{} was not set aside.", p.id)) })
+    }
+
+    /// \[experimental\] Write this space as Markdown notes, one per entity, action, word and website,
+    /// with front matter and `[[links]]`, into a folder outside the space, as `lorefile export
+    /// --markdown --out <dir>` writes them, byte for byte. For a notes app such as Obsidian: the
+    /// person reads and edits there, and [`Space::import_markdown`] reads their edits back.
+    ///
+    /// The folder is read again for it, whatever this `Space` holds, as [`Space::proposals`] reads
+    /// it, so the notes are the files on disk now. A note is created where nothing is, written over
+    /// only when it is a generated note for the same definition that nobody edited (or whose edits
+    /// are in the space already), and otherwise kept as the person left it ([`Exported::kept`]): a
+    /// note the person edited is never written over, and a note of their own (no `lorefile:` front
+    /// matter) is never touched. Nothing is ever deleted. A note is written through a new temporary
+    /// file renamed into place, and never through a symbolic link. It writes Markdown files under
+    /// `dir` only: no YAML file, nothing in the space.
+    ///
+    /// Without [`Space::include_private`], a private definition gets no note (counted in
+    /// [`Exported::left_out`]), and a private name another note's text mentions reads `(private)`.
+    /// With it, every private definition is written, marked `private: true`: keep that folder out
+    /// of anything you share or sync.
+    ///
+    /// ```
+    /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-export-md-{}", std::process::id()));
+    /// # let _ = std::fs::remove_dir_all(&tmp);
+    /// # let shop = tmp.join("shop");
+    /// # std::fs::create_dir_all(shop.join("types")).unwrap();
+    /// # std::fs::write(shop.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+    /// # std::fs::write(shop.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+    /// use lorefile::{MarkdownOptions, Space};
+    /// let space = Space::load(&shop)?;
+    /// let vault = tmp.join("vault/Lore");
+    /// let done = space.export_markdown(&vault, &MarkdownOptions::new())?;
+    /// assert!(done.written.contains(&std::path::PathBuf::from("entities/Order.md")));
+    /// // again: nothing changed, nothing written
+    /// let again = space.export_markdown(&vault, &MarkdownOptions::new())?;
+    /// assert!(again.written.is_empty() && again.unchanged == done.written.len());
+    /// # std::fs::remove_dir_all(&tmp).unwrap();
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`], with the program's sentence: `dir` is a file, or a folder inside the
+    /// space's own folder (a notes folder is yours, and Share pushes the space's), or it holds more
+    /// than 5,000 `.md` files. [`Error::Io`] when the folder can't be made or the space can't be
+    /// read; [`Error::NewerFormat`] when the space now needs a newer Lorefile. A note that can't be
+    /// written is no error: it is in [`Exported::skipped`].
+    pub fn export_markdown(&self, dir: impl AsRef<std::path::Path>, options: &MarkdownOptions) -> Result<Exported, Error> {
+        let MarkdownOptions {} = options;
+        let out = dir.as_ref();
+        if out.is_file() {
+            return Err(Error::Refused { message: format!("{} is a file; the notes go in a folder", out.display()) });
+        }
+        let now = self.read_again()?;
+        let ont = &now.ont;
+        let root = ont.root.canonicalize().unwrap_or_else(|_| ont.root.clone());
+        let at = crate::markdown::resolved(out);
+        if at.starts_with(&root) {
+            return Err(Error::Refused { message: format!("write the notes outside the space's folder ({}): a notes folder is yours, and Share pushes the space's", root.display()) });
+        }
+        let shown = crate::private::for_export(ont, self.private);
+        let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
+        let scan = if at.exists() {
+            crate::markdown::scan(&at).ok_or_else(|| Error::Refused { message: format!("more than {} notes under {}; export into a folder of its own", crate::ontology::grouped(crate::markdown::MAX_NOTES), at.display()) })?
+        } else {
+            crate::markdown::Scan::default()
+        };
+        std::fs::create_dir_all(&at).map_err(|e| Error::Io { message: format!("making {}: {}", at.display(), e) })?;
+        let done = crate::markdown::export(view, &at, &scan);
+        let paths = |v: &[String]| v.iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+        Ok(Exported {
+            written: paths(&done.written),
+            unchanged: done.unchanged,
+            kept: paths(&done.kept),
+            left_out: left_out(ont, view),
+            not_in_export: paths(&done.not_in_export),
+            skipped: done.skipped.iter().map(|(f, why)| format!("{}: {}", f, why)).collect(),
+        })
+    }
+
+    /// \[experimental\] The notes [`Space::export_markdown`] would write into an empty folder, as
+    /// data: each note's path inside the folder and its text, in the order the export writes them.
+    /// Reads no notes folder and writes nothing; for an app or a plugin that writes the notes
+    /// itself (a notes app's own storage, a web page). The space's folder is read again for it, and
+    /// private definitions follow [`Space::include_private`], as for the export.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the space can't be read, [`Error::NewerFormat`] when it now needs a newer
+    /// Lorefile.
+    pub fn markdown_notes(&self, options: &MarkdownOptions) -> Result<Vec<MarkdownNote>, Error> {
+        let MarkdownOptions {} = options;
+        let now = self.read_again()?;
+        let ont = &now.ont;
+        let shown = crate::private::for_export(ont, self.private);
+        let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
+        let space = view.manifest.name.clone();
+        let ids = crate::markdown::ids(view);
+        let lay = crate::markdown::layout(&space, &ids, &crate::markdown::Scan::default());
+        Ok(ids.iter().map(|id| MarkdownNote { path: std::path::PathBuf::from(&lay.paths[id]), text: crate::markdown::render(view, id, &lay.names).text(&space, "") }).collect())
+    }
+
+    /// \[experimental\] Read what a person edited in a notes folder [`Space::export_markdown`] wrote,
+    /// and queue it as **one proposal** for a person to accept (on the page, or in your app with
+    /// [`Space::accept`], which takes it whole), as `lorefile import --from-markdown <dir> --into
+    /// <space> --by <name>` does, through the same code. Nothing is written to the space's YAML: one
+    /// proposal of kind `import` under `.lorefile/proposals/` and one activity line.
+    ///
+    /// A note reads back five edits: an entity's, a field's and a link's description, a new word
+    /// for an entity, and a new link. Every other edit is not read, and [`Queued::not_read`] says
+    /// which and why. The proposal is the person's own edits, not an agent's: it reads `Sam via
+    /// library (assistant)` and is graded as a person's, as `--by Sam` makes it `Sam via CLI`.
+    ///
+    /// **On a folder with its own history** (the space's folder is its own git repository) the
+    /// proposal waits on its own branch, `imports/<id>`, as `lorefile import` makes it: opening it
+    /// runs the folder's `reference-transaction` and `post-index-change` hooks, inside your app.
+    /// Import only into folders you trust. The space's folder is read again for it, whatever this
+    /// `Space` holds. Without [`Space::include_private`] the notes are read as the export without
+    /// it writes them: a private definition has no note, and an edited text that still shows
+    /// `(private)` where the space names a private definition is not read.
+    ///
+    /// ```
+    /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-import-md-{}", std::process::id()));
+    /// # let _ = std::fs::remove_dir_all(&tmp);
+    /// # let shop = tmp.join("shop");
+    /// # std::fs::create_dir_all(shop.join("types")).unwrap();
+    /// # std::fs::write(shop.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+    /// # std::fs::write(shop.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+    /// use lorefile::{Decider, Import, MarkdownOptions, Space};
+    /// let space = Space::load(&shop)?;
+    /// let vault = tmp.join("vault");
+    /// space.export_markdown(&vault, &MarkdownOptions::new())?;
+    /// // the person edits a note in their notes app
+    /// let note = vault.join("entities/Order.md");
+    /// let text = std::fs::read_to_string(&note).unwrap().replace("One checkout.", "One checkout, paid or not.");
+    /// std::fs::write(&note, text).unwrap();
+    /// let queued = space.import_markdown(&vault, &Import::by("Sam").app("assistant"))?;
+    /// assert_eq!(queued.changes, ["described Order"]);
+    /// // shown in the app's review screen, and accepted whole
+    /// let waiting = space.proposals()?.into_iter().find(|w| w.id == queued.id).unwrap();
+    /// space.accept(&waiting, &Decider::person("Sam").app("assistant"))?;
+    /// assert!(std::fs::read_to_string(shop.join("types/order.yaml")).unwrap().contains("paid or not"));
+    /// # std::fs::remove_dir_all(&tmp).unwrap();
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`], with the program's sentence, and nothing queued: `dir` is not a folder;
+    /// it holds more than 5,000 `.md` files; the notes carry more than 100 changes; a change would
+    /// write under `private/`; nothing to propose (the space already has everything the notes say,
+    /// or none of their edits could be read: each reason follows the sentence, one per line); a
+    /// name [`Import::by`] can't take; a space in an older format (W157); the space would have new
+    /// errors with the changes. The same changes already waiting are no error: the answer is that
+    /// proposal, and its [`Queued::note`] says nothing new was queued. [`Error::Io`] when the space
+    /// can't be read, [`Error::NewerFormat`] when it now needs a newer Lorefile.
+    pub fn import_markdown(&self, dir: impl AsRef<std::path::Path>, who: &Import) -> Result<Queued, Error> {
+        let folder = dir.as_ref();
+        let (by, _) = person_by(&who.by, who.app.as_deref(), "an import from notes names the person whose edits they are. Nothing was queued.")?;
+        if !folder.is_dir() {
+            return Err(Error::Refused { message: format!("{} is not a folder of notes", folder.display()) });
+        }
+        let now = self.read_again()?;
+        if let Some(message) = now.ont.older_refusal() {
+            return Err(Error::Refused { message });
+        }
+        let ont = &now.ont;
+        let include_private = self.private;
+        let scrub = |s: &str| if include_private { s.to_string() } else { now.scrub().generated(s) };
+        let shown = crate::private::for_export(ont, include_private);
+        let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
+        let at = crate::markdown::resolved(folder);
+        let scan = crate::markdown::scan(&at).ok_or_else(|| Error::Refused { message: format!("more than {} notes under {}; import one sub-folder at a time. Nothing was queued", crate::ontology::grouped(crate::markdown::MAX_NOTES), at.display()) })?;
+        let reading = crate::markdown::read_notes(ont, view, &scan);
+        if reading.changes.len() > crate::markdown::MAX_CHANGES {
+            return Err(Error::Refused { message: format!("these notes carry {} changes; one import takes at most {}. Import one sub-folder at a time. Nothing was queued", reading.changes.len(), crate::markdown::MAX_CHANGES) });
+        }
+        let planned = crate::markdown::plan_changes(ont, &reading.changes, include_private);
+        let mut not_read = reading.not_read.clone();
+        not_read.extend(planned.not_read.iter().cloned());
+        not_read.sort_by(|a, b| a.0.cmp(&b.0));
+        let not_read: Vec<String> = not_read.iter().map(|(f, why)| format!("{}: {}", f, why)).collect();
+        let files = planned.files;
+        if files.iter().any(|(f, _)| crate::private::under_private(f)) {
+            return Err(Error::Refused { message: "a change here would write under private/, which never enters a proposal. Nothing was queued".into() });
+        }
+        let changes: Vec<String> = planned.done.iter().map(|(_, s)| s.clone()).collect();
+        if files.is_empty() {
+            let said = if not_read.is_empty() { "Nothing to propose: the space already has everything these notes say." } else { "Nothing to propose: none of the edits in these notes could be read." };
+            let mut message = said.to_string();
+            for line in &not_read {
+                message.push_str(&format!("\n  not read: {}", line));
+            }
+            return Err(Error::Refused { message });
+        }
+        let path = |id: &str| self.loaded.dir.join(".lorefile").join("proposals").join(format!("{}.json", id));
+        // the same changes already waiting: nothing new
+        let mut mine: Vec<(String, String)> = files.clone();
+        mine.sort();
+        let waiting = crate::proposals::list(&ont.root).into_iter().find(|p| p.status == "pending" && p.kind == crate::bundle::IMPORT && {
+            let mut theirs: Vec<(String, String)> = p.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect();
+            theirs.sort();
+            theirs == mine
+        });
+        if let Some(w) = waiting {
+            return Ok(Queued { summary: w.summary.clone(), files: w.files.iter().map(|f| f.file.clone()).collect(), note: format!("Already waiting as {}, exactly as these notes say: nothing new was queued.", w.id), path: path(&w.id), id: w.id, changes, not_read });
+        }
+        let count = |op: &str| planned.done.iter().filter(|(o, _)| o == op || (op == "set_description" && o.starts_with("set_"))).count();
+        let parts: Vec<String> = [("set_description", "description", "descriptions"), ("add_term", "word", "words"), ("add_relationship", "link", "links")]
+            .iter()
+            .filter_map(|(op, one, many)| {
+                let n = count(op);
+                (n > 0).then(|| format!("{} {}", n, if n == 1 { one } else { many }))
+            })
+            .collect();
+        let summary = format!("Import from notes: {}", parts.join(" \u{b7} "));
+        let reason = match who.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => r.to_string(),
+            None => {
+                let first: Vec<&str> = changes.iter().take(5).map(|s| s.as_str()).collect();
+                let more = if changes.len() > 5 { format!(" and {} more", changes.len() - 5) } else { String::new() };
+                // the notes folder by its own name: its full path (a home folder) never goes into a proposal or the history
+                let name = at.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "notes".into());
+                format!("Imported from notes ({}): {}{}", name, first.join("; "), more)
+            }
+        };
+        // on its own branch only in a history the library can merge it back from (`accept`)
+        let branch = accept_edit(&now.dir).commit;
+        let q = crate::bundle::queue(ont, &now.report, &now.dir, &files, &reason, &by, &summary, crate::bundle::IMPORT, branch).map_err(|e| Error::Refused { message: scrub(&e) })?;
+        let p = &q.proposal;
+        let note = match &p.branch {
+            Some(b) => format!("Queued as one proposal, {} ({} files), on its own branch {}: main and the folder are untouched until a person accepts it; Accept merges it.", p.id, q.files, b),
+            None => format!("Queued as one proposal, {} ({} files). Nothing was written; a person accepts it.", p.id, q.files),
+        };
+        Ok(Queued { id: p.id.clone(), summary: q.summary.clone(), files: p.files.iter().map(|f| f.file.clone()).collect(), note, path: path(&p.id), changes, not_read })
+    }
+
+    /// The space's folder read again, as [`Space::proposals`] reads it: what the Markdown view writes
+    /// and reads is the files on disk now.
+    fn read_again(&self) -> Result<crate::spaces::Loaded, Error> {
+        let now = crate::spaces::Loaded::open(&self.loaded.dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        if let Some(message) = now.ont.newer_refusal() {
+            return Err(Error::NewerFormat { message });
+        }
+        Ok(now)
     }
 
     /// A decision's first steps, the page's: the space's decision lock, today's files, the
@@ -1230,6 +1477,16 @@ pub struct Queued {
     pub note: String,
     /// Where it is: `.lorefile/proposals/<id>.json` in the space.
     pub path: std::path::PathBuf,
+    /// For an import from notes (the experimental [`Space::import_markdown`]): each change it
+    /// carries, in words (`"described Project"`, `"added the word \"job\" for Project"`), worded as
+    /// the program words them. Empty for any other proposal, and then not serialized.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
+    /// For an import from notes: each edit in the notes that was not read, with why, as `lorefile
+    /// import --report` lists them (`"entities/Project.md: …"`). Empty for any other proposal, and
+    /// then not serialized.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_read: Vec<String>,
 }
 
 /// \[experimental\] One run of your app's own agent: a short step log and what the run taught,
@@ -1393,17 +1650,117 @@ impl Decider {
     /// The `by` words a decision records (`Sam via library (assistant)`) and the name its log line
     /// says, or the refusal for a name that is not a person's.
     fn by(&self) -> Result<(String, String), Error> {
-        let name = self.name.trim();
-        let channel = match self.app.as_ref().and_then(|a| crate::mcp::client_name(&json!({ "clientInfo": { "name": a } }))) {
-            Some(app) => format!("library ({})", app),
-            None => "library".to_string(),
-        };
-        let by = crate::trust::by_words(Some(name), &channel);
-        if crate::trust::who_said(&by) != name || crate::run::person_ok(name).is_err() {
-            return Err(Error::Refused { message: format!("\"{}\" reads as an agent's name or a stand-in, and a decision names the person who makes it. Nothing was changed.", name) });
-        }
-        let said = crate::edit::sentence(&crate::trust::who_said(&by));
-        Ok((by, said))
+        person_by(&self.name, self.app.as_deref(), "a decision names the person who makes it. Nothing was changed.")
+    }
+}
+
+/// The `by` words a person's decision or edits record (`Sam via library (assistant)`) and the name
+/// a log line says, or the refusal for a name that reads as an agent's or a stand-in (`then` ends
+/// it: what the name was for, and that nothing happened).
+fn person_by(name: &str, app: Option<&str>, then: &str) -> Result<(String, String), Error> {
+    let name = name.trim();
+    let channel = match app.and_then(|a| crate::mcp::client_name(&json!({ "clientInfo": { "name": a } }))) {
+        Some(app) => format!("library ({})", app),
+        None => "library".to_string(),
+    };
+    let by = crate::trust::by_words(Some(name), &channel);
+    if crate::trust::who_said(&by) != name || crate::run::person_ok(name).is_err() {
+        return Err(Error::Refused { message: format!("\"{}\" reads as an agent's name or a stand-in, and {}", name, then) });
+    }
+    let said = crate::edit::sentence(&crate::trust::who_said(&by));
+    Ok((by, said))
+}
+
+/// How many definitions with a note of their own (an entity, an action, a word, a website) the
+/// view leaves out: the private ones, for a caller who didn't ask to see them.
+fn left_out(ont: &crate::ontology::Ontology, view: &crate::ontology::Ontology) -> usize {
+    let shown: std::collections::HashSet<crate::markdown::Id> = crate::markdown::ids(view).into_iter().collect();
+    crate::markdown::ids(ont).into_iter().filter(|id| !shown.contains(id)).count()
+}
+
+/// \[experimental\] How [`Space::export_markdown`] and [`Space::markdown_notes`] write notes. There is
+/// nothing to choose yet: it is a type of its own so that a choice can come in a 0.4.x release
+/// without breaking a call. Whether private definitions are written is the space's own switch,
+/// [`Space::include_private`], as for every other answer.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct MarkdownOptions {}
+
+impl MarkdownOptions {
+    /// \[experimental\] The defaults.
+    pub fn new() -> MarkdownOptions {
+        MarkdownOptions {}
+    }
+}
+
+/// \[experimental\] What [`Space::export_markdown`] did. Every path is relative to the notes folder,
+/// with `/` between folders (`entities/Order.md`), so what your app logs never says where the
+/// folder is.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Exported {
+    /// \[experimental\] The notes written: new ones, and ones nobody edited that the space changed.
+    pub written: Vec<std::path::PathBuf>,
+    /// \[experimental\] How many notes were already as the space has them, and were not written
+    /// again.
+    pub unchanged: usize,
+    /// \[experimental\] The notes the person edited, left as they are: [`Space::import_markdown`]
+    /// reads their edits back; deleting one gives a fresh copy at the next export.
+    pub kept: Vec<std::path::PathBuf>,
+    /// \[experimental\] How many definitions got no note because they are private and this space
+    /// answers without [`Space::include_private`]: entities, actions (an action that takes a
+    /// private entity too), words and websites. 0 with it.
+    pub left_out: usize,
+    /// \[experimental\] Notes in the folder written for this space, for nothing this export writes
+    /// (removed, renamed, or private now). Never deleted: delete one yourself if it is no longer
+    /// wanted.
+    pub not_in_export: Vec<std::path::PathBuf>,
+    /// \[experimental\] A note that was not written, with why: `"entities/Order.md: a symbolic
+    /// link"`.
+    pub skipped: Vec<String>,
+}
+
+/// \[experimental\] One note, as [`Space::markdown_notes`] gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct MarkdownNote {
+    /// \[experimental\] Where the export puts it, relative to the notes folder: `entities/Order.md`.
+    pub path: std::path::PathBuf,
+    /// \[experimental\] The whole file: front matter, a blank line, the body, one newline at the
+    /// end.
+    pub text: String,
+}
+
+/// \[experimental\] Whose edits a notes import is, for [`Space::import_markdown`]: a person, by name,
+/// never an agent. The name is your app's word: Lorefile records it and can't see who edited the
+/// notes.
+#[derive(Debug, Clone)]
+pub struct Import {
+    by: String,
+    app: Option<String>,
+    reason: Option<String>,
+}
+
+impl Import {
+    /// \[experimental\] The person whose notes they are: `"Sam"`. A name that reads as an agent's
+    /// (`"Claude"`) or a stand-in (`"admin"`, `"the user"`) is refused when it is used, as
+    /// [`Decider::person`]'s is.
+    pub fn by(name: &str) -> Import {
+        Import { by: name.to_string(), app: None, reason: None }
+    }
+
+    /// \[experimental\] Your app's name, shown on the proposal: `Sam via library (assistant)`. At
+    /// most 40 letters, digits, spaces and `. - _ +`; another name is left out.
+    pub fn app(mut self, name: &str) -> Import {
+        self.app = Some(name.to_string());
+        self
+    }
+
+    /// \[experimental\] The proposal's sentence for whoever reviews it, in place of the one made from
+    /// what the notes change (`"Imported from notes (Lore): described Project"`).
+    pub fn reason(mut self, why: &str) -> Import {
+        self.reason = Some(why.to_string());
+        self
     }
 }
 

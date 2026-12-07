@@ -1426,3 +1426,234 @@ fn a_proposal_of_many_files_is_accepted() {
     assert_eq!(done.files.len(), 25);
     assert!(fs::read_to_string(dir.join("types/biny.yaml")).unwrap().contains("Shelf Y in the back room."));
 }
+
+// ---------------- the Markdown view without the program (#59) ----------------
+
+use lorefile::{Import, MarkdownOptions};
+
+/// Acme Shop as notes: Order and Customer in Sales, Shipment in Delivery, a word and an action;
+/// and where its notes go.
+fn notes_shop(tag: &str) -> (Scratch, std::path::PathBuf, std::path::PathBuf) {
+    let (s, dir) = two_area_shop(tag);
+    fs::write(dir.join("types/shipment.yaml"), "entity: Shipment\ndescription: One parcel on its way.\narea: Delivery\nproperties:\n  shipment_id: { type: string, key: true, description: The tracking number. }\n").unwrap();
+    fs::write(dir.join("glossary.yaml"), "terms:\n  - term: purchase\n    means: Order\n    description: What Support calls an order.\n").unwrap();
+    fs::create_dir_all(dir.join("actions")).unwrap();
+    fs::write(dir.join("actions/cancel_order.yaml"), "action: cancel_order\ndescription: Cancel an order before it ships.\ninputs:\n  order: Order\n").unwrap();
+    let vault = s.0.join("vault").join("Lore");
+    (s, dir, vault)
+}
+
+fn edit_note(path: &std::path::Path, from: &str, to: &str) {
+    let t = fs::read_to_string(path).unwrap();
+    assert!(t.contains(from), "{:?} not in {}:\n{}", from, path.display(), t);
+    fs::write(path, t.replacen(from, to, 1)).unwrap();
+}
+
+fn paths(v: &[std::path::PathBuf]) -> Vec<String> {
+    let mut out: Vec<String> = v.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+    out.sort();
+    out
+}
+
+fn refused<T: std::fmt::Debug>(r: Result<T, Error>) -> String {
+    match r {
+        Err(Error::Refused { message }) => message,
+        other => panic!("{:?}", other),
+    }
+}
+
+#[test]
+fn export_writes_notes_and_an_edit_comes_back_as_one_proposal_accepted_whole() {
+    let (_s, dir, vault) = notes_shop("md-roundtrip");
+    let space = Space::load(&dir).unwrap();
+    let before = git_free_files(&dir);
+    let done = space.export_markdown(&vault, &MarkdownOptions::new()).unwrap();
+    assert_eq!(paths(&done.written), ["actions/cancel_order (action).md", "entities/Customer.md", "entities/Order.md", "entities/Shipment.md", "shop (lorefile).md", "words/purchase (word).md"]);
+    assert!(done.written.iter().all(|p| p.is_relative()), "paths inside the notes folder: {:?}", done.written);
+    assert_eq!((done.unchanged, done.kept.len(), done.left_out, done.skipped.len()), (0, 0, 0, 0));
+    assert_eq!(git_free_files(&dir), before, "an export writes nothing in the space");
+    assert!(!dir.join(".lorefile").exists(), "nor under .lorefile/");
+    // the notes as data are the files the export wrote
+    let notes = space.markdown_notes(&MarkdownOptions::new()).unwrap();
+    assert_eq!(paths(&notes.iter().map(|n| n.path.clone()).collect::<Vec<_>>()), paths(&done.written));
+    for n in &notes {
+        assert_eq!(fs::read_to_string(vault.join(&n.path)).unwrap(), n.text, "{}", n.path.display());
+    }
+    // Sam edits one note in the notes app
+    edit_note(&vault.join("entities/Order.md"), "One checkout.", "One checkout, paid or not.");
+    let queued = space.import_markdown(&vault, &Import::by("Sam").app("assistant")).unwrap();
+    assert_eq!(queued.changes, ["described Order"]);
+    assert!(queued.not_read.is_empty(), "{:?}", queued.not_read);
+    assert_eq!(queued.files, ["types/order.yaml"]);
+    assert_eq!(queued.summary, "Import from notes: 1 description");
+    assert!(queued.path.is_file());
+    let r = record(&dir, &queued.id);
+    assert_eq!((text(&r, "kind"), text(&r, "via"), text(&r, "status")), ("import".to_string(), "Sam via library (assistant)".to_string(), "pending".to_string()), "{}", r);
+    assert_eq!(text(&r, "reason"), "Imported from notes (Lore): described Order", "the folder by its own name, never its path");
+    assert_eq!(git_free_files(&dir), before, "an import writes nothing in the space but its proposal");
+    // export again: the edited note is kept as Sam left it, the rest unchanged
+    let again = space.export_markdown(&vault, &MarkdownOptions::new()).unwrap();
+    assert!(again.written.is_empty(), "{:?}", again.written);
+    assert_eq!(paths(&again.kept), ["entities/Order.md"]);
+    assert_eq!(again.unchanged, done.written.len() - 1);
+    // the same import twice: the same proposal, nothing new
+    let twice = space.import_markdown(&vault, &Import::by("Sam")).unwrap();
+    assert_eq!(twice.id, queued.id);
+    assert!(twice.note.contains("nothing new was queued"), "{}", twice.note);
+    assert_eq!(json_proposals_in(&dir), 1);
+    // listed in the app, and accepted whole
+    let w = space.proposals().unwrap().remove(0);
+    assert_eq!(w.id, queued.id);
+    assert!(w.acceptable, "{:?}", w.blocked);
+    assert_eq!(w.changes, Some(1));
+    assert_eq!(w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.things)).collect::<Vec<_>>(), [("Sales".to_string(), 1)]);
+    space.accept(&w, &Decider::person("Sam").app("assistant")).unwrap();
+    assert!(fs::read_to_string(dir.join("types/order.yaml")).unwrap().contains("One checkout, paid or not."));
+    // the notes match the space now: the edited note is written again, and nothing is left to propose
+    let after = space.export_markdown(&vault, &MarkdownOptions::new()).unwrap();
+    assert!(after.kept.is_empty(), "{:?}", after.kept);
+    assert_eq!(refused(space.import_markdown(&vault, &Import::by("Sam"))), "Nothing to propose: the space already has everything these notes say.");
+}
+
+#[test]
+fn the_notes_leave_private_definitions_out_unless_asked() {
+    let (s, dir) = Scratch::copy("md-private", "tests/fixtures/private", "consultant");
+    let space = Space::load(&dir).unwrap();
+    let vault = s.0.join("vault");
+    let done = space.export_markdown(&vault, &MarkdownOptions::new()).unwrap();
+    assert!(done.left_out >= 3, "Patron, bill_quietly and the private word at least: {}", done.left_out);
+    let all: String = done.written.iter().map(|p| fs::read_to_string(vault.join(p)).unwrap()).collect();
+    assert!(leaks(&all).is_empty(), "{:?}", leaks(&all));
+    assert!(!all.contains("school run"), "a word under private/ gets no note");
+    assert!(!vault.join("entities/Patron.md").exists());
+    assert!(all.contains("(private)"), "a private name in another note's text reads (private)");
+    let notes = space.markdown_notes(&MarkdownOptions::new()).unwrap();
+    assert_eq!(notes.len(), done.written.len());
+    assert!(notes.iter().all(|n| leaks(&n.text).is_empty()));
+    // through include_private(): every one written, marked private
+    let vault2 = s.0.join("vault2");
+    let shown = space.include_private().export_markdown(&vault2, &MarkdownOptions::new()).unwrap();
+    assert_eq!(shown.left_out, 0);
+    assert_eq!(shown.written.len(), done.written.len() + done.left_out);
+    let patron = fs::read_to_string(vault2.join("entities/Patron.md")).unwrap();
+    assert!(patron.contains("\n  private: true\n"), "{}", patron);
+}
+
+#[test]
+fn the_markdown_view_refuses_what_the_program_refuses() {
+    let (s, dir, vault) = notes_shop("md-refuse");
+    let space = Space::load(&dir).unwrap();
+    // into the space's own folder, or onto a file
+    let inside = refused(space.export_markdown(dir.join("notes"), &MarkdownOptions::new()));
+    assert!(inside.starts_with("write the notes outside the space's folder (") && inside.ends_with("a notes folder is yours, and Share pushes the space's"), "{}", inside);
+    assert!(!dir.join("notes").exists());
+    fs::write(s.0.join("a-file.md"), "mine\n").unwrap();
+    assert!(refused(space.export_markdown(s.0.join("a-file.md"), &MarkdownOptions::new())).ends_with("is a file; the notes go in a folder"));
+    assert_eq!(fs::read_to_string(s.0.join("a-file.md")).unwrap(), "mine\n");
+    // not a folder of notes
+    let nowhere = s.0.join("nowhere");
+    assert_eq!(refused(space.import_markdown(&nowhere, &Import::by("Sam"))), format!("{} is not a folder of notes", nowhere.display()));
+    space.export_markdown(&vault, &MarkdownOptions::new()).unwrap();
+    // an import is a person's edits: never an agent's or a stand-in's
+    for name in ["Claude", "the user", "admin", "", "Sam via page"] {
+        let said = refused(space.import_markdown(&vault, &Import::by(name)));
+        assert!(said.contains("reads as an agent's name or a stand-in") && said.ends_with("Nothing was queued."), "{:?}: {}", name, said);
+    }
+    // unedited: nothing to propose
+    assert_eq!(refused(space.import_markdown(&vault, &Import::by("Sam"))), "Nothing to propose: the space already has everything these notes say.");
+    // an edit a note can't make: not read, and said why
+    edit_note(&vault.join("entities/Order.md"), "## Fields", "## Fields\n\n- **placed_at** (date): When it was placed.");
+    let said = refused(space.import_markdown(&vault, &Import::by("Sam")));
+    assert!(said.starts_with("Nothing to propose: none of the edits in these notes could be read.\n  not read: entities/Order.md: "), "{}", said);
+    // 101 changes: one import takes at most 100
+    let words: String = (0..101).map(|n| format!("\n- tag{}", n)).collect();
+    edit_note(&vault.join("entities/Customer.md"), "## Also called\n\n_None yet._", &format!("## Also called\n{}", words));
+    assert_eq!(refused(space.import_markdown(&vault, &Import::by("Sam"))), "these notes carry 101 changes; one import takes at most 100. Import one sub-folder at a time. Nothing was queued");
+    assert_eq!(json_proposals_in(&dir), 0, "nothing was queued");
+}
+
+#[test]
+fn a_stale_import_is_refused_with_the_stale_sentence() {
+    let (_s, dir, vault) = notes_shop("md-stale");
+    let space = Space::load(&dir).unwrap();
+    space.export_markdown(&vault, &MarkdownOptions::new()).unwrap();
+    edit_note(&vault.join("entities/Order.md"), "One checkout.", "One checkout, paid or not.");
+    space.import_markdown(&vault, &Import::by("Sam")).unwrap();
+    let w = space.proposals().unwrap().remove(0);
+    assert!(w.acceptable, "{:?}", w.blocked);
+    // someone edits the YAML after the listing
+    edit_note(&dir.join("types/order.yaml"), "One checkout.", "One basket, checked out.");
+    let before = decisions_and_yaml(&dir);
+    let said = refused(space.accept(&w, &Decider::person("Sam")));
+    assert!(said.starts_with("types/order.yaml changed since this was proposed"), "{}", said);
+    assert_eq!(decisions_and_yaml(&dir), before, "nothing written");
+    let again = space.proposals().unwrap().remove(0);
+    assert!(!again.acceptable && again.areas.is_none() && again.changes.is_none(), "{:?}", again);
+}
+
+#[test]
+fn an_import_that_touches_a_private_definition_is_accepted_only_through_include_private() {
+    let (s, dir) = Scratch::copy("md-import-private", "tests/fixtures/private", "consultant");
+    let space = Space::load(&dir).unwrap();
+    let owner = space.include_private();
+    let vault = s.0.join("vault");
+    owner.export_markdown(&vault, &MarkdownOptions::new()).unwrap();
+    edit_note(&vault.join("entities/Patron.md"), "Someone who pays for the work.", "Someone who pays for the work, vetted first.");
+    // read without private, the note is for nothing this view has: the same answer as a name nobody defined
+    let said = refused(space.import_markdown(&vault, &Import::by("Sam")));
+    assert!(said.starts_with("Nothing to propose: none of the edits in these notes could be read."), "{}", said);
+    let queued = owner.import_markdown(&vault, &Import::by("Sam")).unwrap();
+    assert_eq!(queued.changes, ["described Patron"]);
+    let listed = space.proposals().unwrap().remove(0);
+    assert!(!listed.acceptable && listed.areas.is_none(), "{:?}", listed);
+    let before = decisions_and_yaml(&dir);
+    assert!(refused(space.accept(&listed, &Decider::person("Sam"))).contains("touches a private definition"));
+    assert_eq!(decisions_and_yaml(&dir), before);
+    let shown = owner.proposals().unwrap().remove(0);
+    assert!(shown.acceptable && shown.changes == Some(1), "{:?}", shown);
+    owner.accept(&shown, &Decider::person("Sam")).unwrap();
+    assert!(fs::read_to_string(dir.join("types/patron.yaml")).unwrap().contains("vetted first"));
+}
+
+/// #58 with #59, on a folder with its own history: the import waits on `imports/<id>` (opening it
+/// runs the folder's `reference-transaction` hook, as `lorefile import` does), the listing names
+/// its two areas, and the accept merges it into `main` as one merge commit, closing the branch.
+#[cfg(unix)]
+#[test]
+fn an_import_waits_on_its_branch_and_the_accept_merges_it_with_the_folders_hooks() {
+    use std::os::unix::fs::PermissionsExt;
+    if !git_here() {
+        return;
+    }
+    let (s, dir, vault) = notes_shop("md-branch");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    fs::write(dir.join(".gitignore"), ".lorefile/\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "first"]);
+    let marker = s.0.join("hook-ran");
+    let hook = dir.join(".git/hooks/reference-transaction");
+    fs::write(&hook, format!("#!/bin/sh\ncat > /dev/null\necho \"$1\" >> '{}'\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let space = Space::load(&dir).unwrap();
+    space.export_markdown(&vault, &MarkdownOptions::new()).unwrap();
+    assert!(!marker.exists(), "an export runs no git");
+    edit_note(&vault.join("entities/Order.md"), "One checkout.", "One checkout, paid or not.");
+    edit_note(&vault.join("entities/Shipment.md"), "One parcel on its way.", "One parcel on its way to a customer.");
+    let queued = space.import_markdown(&vault, &Import::by("Sam")).unwrap();
+    let r = record(&dir, &queued.id);
+    assert_eq!(text(&r, "branch"), format!("imports/{}", queued.id), "{}", r);
+    assert!(marker.exists(), "opening the import's branch ran the folder's reference-transaction hook");
+    assert_eq!(git(&dir, &["rev-list", "--count", "main"]), "1", "main did not move");
+    let w = space.proposals().unwrap().remove(0);
+    let areas: Vec<(String, usize)> = w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.things)).collect();
+    assert_eq!(areas, [("Delivery".to_string(), 1), ("Sales".to_string(), 1)]);
+    assert_eq!(w.changes, Some(2));
+    fs::remove_file(&marker).unwrap();
+    let done = space.accept(&w, &Decider::person("Sam")).unwrap();
+    assert!(marker.exists(), "the merge ran the folder's hooks");
+    assert_eq!(git(&dir, &["rev-list", "--count", "--first-parent", "main"]), "2", "one commit on main");
+    assert_eq!(git(&dir, &["log", "-1", "--format=%P", "main"]).split_whitespace().count(), 2, "a merge commit");
+    assert_eq!(done.commit.as_deref(), Some(git(&dir, &["rev-parse", "--short", "main"]).as_str()));
+    assert_eq!(git(&dir, &["branch", "--list", &format!("imports/{}", queued.id)]), "", "the branch is closed");
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+}
