@@ -973,7 +973,8 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
         let file = str_field(body, "file");
         match edit::plan_to_private(&st.dir, file) {
             Ok(files) => {
-                let summary = format!("Moved {} to private/", files[1].0);
+                // the commit and the activity line name no private file: more than the owner read them
+                let summary = "Moved 1 file to private/".to_string();
                 extra["summary"] = json!(summary);
                 edit::apply_files(&st.dir, edit, &st.report, &files, &Note { via: &by, summary: &summary, loaded: Some(&st.ont), ..Default::default() }, None)
             }

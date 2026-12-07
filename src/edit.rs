@@ -4057,9 +4057,9 @@ fn keyed_line(k: &Keyed) -> String {
     if k.earlier {
         format!("{}{} is private, and a commit this push sends has it in {}, so the remote would get it even though the files here no longer do: take it out of those commits with git in a terminal, or push anyway.", at, sentence(&k.words), k.file)
     } else if k.changed {
-        format!("{}{} is private, and {} has changed since the remote last got it, so this push would send the new version: move the file to private/, or set `private` off.", at, sentence(&k.words), k.file)
+        format!("{}{} is private, and {} has changed since the remote last got it, so this push would send the new version: move the file to private/, or turn `private` off.", at, sentence(&k.words), k.file)
     } else {
-        format!("{}{} is private and {} is pushed to the remote: move the file to private/, or set `private` off.", at, sentence(&k.words), k.file)
+        format!("{}{} is private and {} is a file Push sends: move the file to private/, or turn `private` off.", at, sentence(&k.words), k.file)
     }
 }
 
@@ -4325,9 +4325,23 @@ fn compile_over(dir: &Path, ov: &Overrides) -> Result<Ontology, Unanswered> {
     if dir.is_dir() {
         return load(dir);
     }
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let tmp = std::env::temp_dir().join(format!("lorefile-push-look-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
-    std::fs::create_dir_all(&tmp).map_err(|e| Unanswered::Failed(e.to_string()))?;
+    // a name nobody can guess, and a folder made new (never one already there): on a shared temp
+    // folder another user can't lay files in it first (the 0.4.4 review's item 8)
+    use std::hash::BuildHasher as _;
+    let mut made = None;
+    for _ in 0..8 {
+        let n = std::collections::hash_map::RandomState::new().hash_one((std::process::id(), std::time::SystemTime::now()));
+        let p = std::env::temp_dir().join(format!("lorefile-push-look-{:016x}", n));
+        match std::fs::create_dir(&p) {
+            Ok(()) => {
+                made = Some(p);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(Unanswered::Failed(e.to_string())),
+        }
+    }
+    let tmp = made.ok_or_else(|| Unanswered::Failed("could not make an empty folder to read the space in".into()))?;
     let r = load(&tmp);
     let _ = std::fs::remove_dir_all(&tmp);
     r
@@ -4574,6 +4588,23 @@ impl std::fmt::Display for PushRefused {
     }
 }
 
+/// The name Push anyway records (the 0.4.4 review's item 8), as `who_said` reads it: a person's or a
+/// team's, never an agent's or a stand-in's (`run::person_ok`), under the rule a caller's name keeps
+/// (`approvals::caller_name_ok`), and not `page`, `agent` or a single letter, which record nobody.
+fn decider_ok(who: &str) -> Result<(), String> {
+    let w = who.trim();
+    if w == "a person" || w.is_empty() {
+        return Err("Push anyway records who decided: say your name; nothing was sent.".into());
+    }
+    if crate::run::person_ok(w).is_err() {
+        return Err(format!("\"{}\" reads as an agent's name or a stand-in, and Push anyway records the person who decided: type your own name; nothing was sent.", w));
+    }
+    if crate::approvals::caller_name_ok(w).is_err() || w.chars().filter(|c| c.is_alphanumeric()).count() < 2 || matches!(w.to_lowercase().as_str(), "page" | "agent") {
+        return Err(format!("\"{}\" records nobody: Push anyway needs the name of the person who decided (two letters or more, not \"page\" or \"agent\"); nothing was sent.", w));
+    }
+    Ok(())
+}
+
 /// Why Push could not finish its look at what it would send (#60): it sends nothing.
 fn could_not_check(u: Unanswered) -> String {
     match u {
@@ -4598,13 +4629,7 @@ fn could_not_check(u: Unanswered) -> String {
 /// starts. #54's `lorefile push` and #66's sync push through it (or ask `private_in_push` first).
 pub fn git_push(root: &Path, anyway: Option<&str>) -> Result<String, PushRefused> {
     if let Some(name) = anyway {
-        let who = crate::trust::who_said(name);
-        if who == "a person" {
-            return Err("Push anyway records who decided: say your name; nothing was sent.".to_string().into());
-        }
-        if crate::run::person_ok(&who).is_err() {
-            return Err(format!("\"{}\" reads as an agent's name or a stand-in, and Push anyway records the person who decided: type your own name; nothing was sent.", who).into());
-        }
+        decider_ok(&crate::trust::who_said(name))?;
     }
     let repo = git_root(root).map_err(|_| git_silent_save())?.ok_or_else(|| "not inside a git repository".to_string())?;
     let lock = repo_lock(&repo);
@@ -6902,7 +6927,8 @@ mod tests {
         assert_eq!(t.keyed, vec![Keyed { space: String::new(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false, changed: false }]);
         assert!(t.files.is_empty(), "{:?}", t.files);
         assert!(e.words.starts_with("Push refused: 1 private definition would leave this computer. Nothing was sent.\n"), "{}", e.words);
-        assert!(e.words.contains("\nTherapist is private and types/people.yaml is pushed to the remote: move the file to private/, or set `private` off.\n"), "{}", e.words);
+        assert!(e.words.contains("\nTherapist is private and types/people.yaml is a file Push sends: move the file to private/, or turn `private` off.\n"), "{}", e.words);
+        assert!(!e.words.contains("is pushed to the remote"), "nothing was sent, and the words say so: {}", e.words);
         assert!(e.words.ends_with("Push anyway with your name: the activity log records who decided."), "{}", e.words);
         assert_eq!(o.remote_paths(), "", "nothing was sent");
         assert_eq!(private_in_push(&o.dir).unwrap(), t);
@@ -7169,7 +7195,7 @@ mod tests {
         let o = Origin::new("p60-anyway");
         o.write("types/people.yaml", THERAPIST);
         o.commit("Add Therapist");
-        for (name, says) in [("Claude via page", "reads as an agent's name or a stand-in"), ("person via page", "say your name"), ("", "say your name")] {
+        for (name, says) in [("Claude via page", "reads as an agent's name or a stand-in"), ("person via page", "say your name"), ("", "say your name"), ("x via page", "records nobody"), ("page via page", "records nobody")] {
             let e = git_push(&o.dir, Some(name)).unwrap_err();
             assert!(e.words.contains(says) && e.words.contains("nothing was sent"), "{}: {}", name, e.words);
             assert!(e.travel.is_none());
@@ -7217,7 +7243,7 @@ mod tests {
         let e = git_push(&one, None).unwrap_err();
         let t = e.travel.clone().unwrap();
         assert_eq!(t.keyed, vec![Keyed { space: "brand-two".into(), here: false, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false, changed: false }]);
-        assert!(e.words.contains("\nIn brand-two: Therapist is private and types/people.yaml is pushed to the remote"), "{}", e.words);
+        assert!(e.words.contains("\nIn brand-two: Therapist is private and types/people.yaml is a file Push sends"), "{}", e.words);
         assert_eq!(t.json()["travel"][0]["space"], "brand-two");
         assert!(private_in_push(&top.join("brand-two")).unwrap().keyed[0].here, "from that space it is its own");
         assert_eq!(o.remote_paths(), "");

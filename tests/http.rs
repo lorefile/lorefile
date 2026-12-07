@@ -354,7 +354,7 @@ fn push_refuses_a_private_definition_and_push_anyway_records_who() {
     assert_eq!(status, 400, "{}", r);
     let e = r["error"].as_str().unwrap();
     assert!(e.starts_with("Push refused: 1 private definition would leave this computer. Nothing was sent."), "{}", e);
-    assert!(e.contains("Therapist is private and types/people.yaml is pushed to the remote: move the file to private/, or set `private` off."), "{}", e);
+    assert!(e.contains("Therapist is private and types/people.yaml is a file Push sends: move the file to private/, or turn `private` off."), "{}", e);
     assert_eq!(r["private"]["travel"], serde_json::json!([{ "words": "Therapist", "kind": "entity", "name": "Therapist", "file": "types/people.yaml" }]));
     assert_eq!(r["private"]["carried"], serde_json::json!({ "tracked": [], "untracked": [], "earlier": [], "changed": [], "ignored": false, "elsewhere": [] }));
     assert_eq!(sent(), "", "nothing reached the remote");
@@ -366,6 +366,9 @@ fn push_refuses_a_private_definition_and_push_anyway_records_who() {
     let (status, r) = post("/s/sam/api/git/push", serde_json::json!({ "anyway": true, "by": "Claude" }));
     assert_eq!(status, 400, "{}", r);
     assert!(r["error"].as_str().unwrap().contains("reads as an agent's name"), "{}", r);
+    let (status, r) = post("/s/sam/api/git/push", serde_json::json!({ "anyway": true, "by": "x" }));
+    assert_eq!(status, 400, "{}", r);
+    assert!(r["error"].as_str().unwrap().contains("records nobody"), "a one-letter name records nobody: {}", r);
     assert_eq!(sent(), "");
 
     // with a person's name: sent, and one line in the activity log with the counts only
@@ -388,7 +391,7 @@ fn push_refuses_a_private_definition_and_push_anyway_records_who() {
     assert_eq!((status, moved["written"].as_bool()), (200, Some(true)), "{}", moved);
     assert!(space.join("private/types/people.yaml").is_file() && !space.join("types/people.yaml").exists());
     assert_eq!(git(&space, &["status", "--porcelain"]), "", "the move is committed and private/ is ignored");
-    assert_eq!(git(&space, &["log", "-1", "--format=%an|%s"]), "Sam via page|Moved types/people.yaml to private/");
+    assert_eq!(git(&space, &["log", "-1", "--format=%an|%s"]), "Sam via page|Moved 1 file to private/", "the commit names no private file");
     assert!(!git(&space, &["for-each-ref", "--format=%(refname)"]).contains("draft"), "no draft was made");
     let (status, _, b) = http(srv.port, "POST", "/s/sam/api/edit", &wp, &serde_json::json!({ "file": "types/people.yaml", "to_private": true, "by": "Sam" }).to_string());
     assert_eq!(status, 400, "{}", b);
