@@ -367,10 +367,10 @@ pub fn outside_words(connection: &str, real: &std::path::Path) -> String {
     )
 }
 
-/// Is this kind read here (local files through Lorefile or DuckDB)?
+/// Is this kind read here (local files through Lorefile or DuckDB; a folder of Markdown notes, #70)?
 pub fn readable_kind(kind: &str) -> bool {
-    let k = kind.to_ascii_lowercase();
-    k == "csv" || (cfg!(feature = "duckdb") && matches!(k.as_str(), "parquet" | "duckdb"))
+    let k = kind.trim().to_ascii_lowercase();
+    k == "csv" || k == "markdown" || (cfg!(feature = "duckdb") && matches!(k.as_str(), "parquet" | "duckdb"))
 }
 
 /// Where its rows are, in the page's words: readable here, files a person gives an agent, or the
@@ -583,7 +583,13 @@ pub fn first_recipe(ont: &Ontology, s: &SourceDef) -> Option<Json> {
     let first = holds(ont, s).into_iter().find(|h| h["role"] == "rows")?;
     let t = first["entity"].as_str().and_then(|e| ont.types.get(e))?;
     let b = t.source.as_ref()?;
-    let mut rc = if readable_kind(&s.kind) { crate::data::read_here_recipe(&t.name, false) } else { crate::data::agent_recipe(ont, t, b) };
+    let mut rc = if crate::data::is_markdown(s) {
+        crate::data::notes_recipe(&t.name)
+    } else if readable_kind(&s.kind) {
+        crate::data::read_here_recipe(&t.name, false)
+    } else {
+        crate::data::agent_recipe(ont, t, b)
+    };
     rc["entity"] = json!(t.name);
     Some(rc)
 }
@@ -619,7 +625,7 @@ pub fn describe_more(ont: &Ontology, data: &crate::data::DataLayer, proposals: &
 /// The kinds of system Lorefile knows by name: those it reads here (csv, parquet, duckdb,
 /// postgres, s3 …), those agents query with their own access, and the other places rows are
 /// commonly kept. Another word is kept as written and warned about (W138): it is declared only.
-pub const KNOWN_KINDS: [&str; 59] = [
+pub const KNOWN_KINDS: [&str; 60] = [
     "csv", "parquet", "duckdb", "json", "jsonl", "postgres", "postgresql", "mysql", "mariadb", "sqlite", "s3", "gcs", "azure_blob", "iceberg", "delta",
     "snowflake", "bigquery", "redshift", "databricks", "sqlserver", "mssql", "oracle", "clickhouse", "trino", "presto", "athena", "synapse", "sql",
     "mongodb", "mongo", "firestore", "dynamodb", "elasticsearch", "bigtable", "kafka",
@@ -627,6 +633,8 @@ pub const KNOWN_KINDS: [&str; 59] = [
     "salesforce", "hubspot", "stripe", "shopify", "gmail", "email", "slack", "sftp", "manual", "crm",
     // a website a browser agent opens with its own tool (0.3.6, #10): `crate::site` reads its settings
     "website",
+    // a folder of Markdown notes, one row a note, read here (0.4.4, #70)
+    "markdown",
 ];
 
 /// A placeholder written where a real name is not known yet: `TODO`, `TBD`, `FIXME`, `XXX` or

@@ -1170,15 +1170,23 @@ pub fn main() -> Result<()> {
             // personal and restricted values masked, as everywhere rows are listed (format 4)
             data::mask_rows(ont, &name, &mut shown);
             let sample = data.sample_note(&name);
+            // notes a markdown source passed over (#70)
+            let skipped = data.skipped_note(&name);
             if cli.json {
                 let mut j = json!({ "type": name, "total": total, "rows": shown });
                 if let Some(n) = &sample {
                     j["from_sample"] = json!(n);
                 }
+                if let Some(s) = &skipped {
+                    j["skipped"] = json!(s);
+                }
                 print_json(&j)
             } else {
                 if let Some(n) = &sample {
                     eprintln!("{}", n);
+                }
+                if let Some(s) = &skipped {
+                    eprintln!("{}", s);
                 }
                 for r in &shown {
                     println!("{}", serde_json::to_string(r).unwrap_or_default());
@@ -1598,6 +1606,11 @@ fn resolved(p: &Path) -> PathBuf {
     }
 }
 
+/// A source of Markdown notes (#70).
+fn markdown_source(s: &crate::schema::SourceDef) -> bool {
+    crate::data::is_markdown(s)
+}
+
 /// `lorefile export --markdown --out <folder>`: one note per entity, action, word and website
 /// (#41, experimental). A note a person edited, or wrote, is never written over; nothing is deleted.
 fn export_markdown(ont: &Ontology, report: &validate::Report, out: Option<PathBuf>, as_json: bool, include_private: bool) -> Result<()> {
@@ -1609,6 +1622,14 @@ fn export_markdown(ont: &Ontology, report: &validate::Report, out: Option<PathBu
     let at = resolved(&out);
     if at.starts_with(&root) {
         bail!("write the notes outside the space's folder ({}): a notes folder is yours, and Share pushes the space's", root.display());
+    }
+    // a folder of notes the space reads as rows (#70) is never written to: the export would write over them
+    for s in ont.sources.values().filter(|s| markdown_source(s)) {
+        let Some(p) = s.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) else { continue };
+        let folder = resolved(&ont.root.join(p));
+        if at.starts_with(&folder) || folder.starts_with(&at) {
+            bail!("{} is where source `{}` reads its notes from: that folder is a source of this space, and an export there would write over its rows. Write the notes somewhere else", folder.display(), s.connection);
+        }
     }
     if !report.ok() {
         eprintln!("note: this space has {} compile errors; the export shows it as it is", report.errors().len());

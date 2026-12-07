@@ -2070,6 +2070,10 @@ impl<'a> Server<'a> {
                         if let Some(note) = self.data.sample_note(&n) {
                             j["from_sample"] = json!(note);
                         }
+                        // notes a markdown source passed over (#70)
+                        if let Some(s) = self.data.skipped_note(&n) {
+                            j["skipped"] = json!(s);
+                        }
                         // asked for a page: say where the next one is
                         if offset.is_some() {
                             j["offset"] = json!(from);

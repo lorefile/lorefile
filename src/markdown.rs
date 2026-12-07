@@ -4,8 +4,11 @@
 //! a person edited back as **one proposal** (specs/issue-41.md in the 0.4.2 build notes).
 //!
 //! A note is generated when its front matter has a `lorefile:` map (Lorefile's own keys: `kind`,
-//! `name`, `space`, `hash` …); any other `.md` file is the person's own, and Lorefile never reads
-//! it, writes over it or deletes it. Every other front-matter key is the person's too (`tags:`,
+//! `name`, `space`, `hash` …); any other `.md` file is the person's own, and the notes view never
+//! reads it, writes over it or deletes it. One exception reads, and only reads: a `kind: markdown`
+//! source (#70) names a folder of notes the space reads as rows, one row a note's front matter, in
+//! place (`data::DataLayer`). Lorefile never writes there, and export refuses a folder a source of
+//! the space reads. Every other front-matter key is the person's too (`tags:`,
 //! `aliases:`): kept as written when a note is written again, and never read. A generated note is
 //! found by its front matter, never by its file name, so a person may rename or move it. Export
 //! writes over a generated note only when nobody edited it (its body still hashes to its `hash`),
@@ -37,12 +40,9 @@ use std::path::{Path, PathBuf};
 /// The note format's version, printed in the index note. A change to the front matter, the file
 /// names or what import reads raises it.
 pub const NOTES_VERSION: u32 = 1;
-/// At most this many `.md` files are looked at under a notes folder.
-pub const MAX_NOTES: usize = 5_000;
-/// A note larger than this is the person's own and never read.
-pub const MAX_NOTE_BYTES: u64 = 1024 * 1024;
-/// The front matter's closing `---` is looked for in this many lines.
-const FRONT_MATTER_LINES: usize = 200;
+/// At most this many `.md` files are looked at under a notes folder; a note larger than
+/// `MAX_NOTE_BYTES` is the person's own and never read. The same limits as a markdown source's.
+pub use crate::data::{MAX_NOTES, MAX_NOTE_BYTES};
 /// The headings an entity note is split at, in the order export writes them.
 pub const ENTITY_HEADINGS: [&str; 7] = ["## Fields", "## Links", "## Linked from", "## Kind of", "## Also called", "## Rules", "## Actions"];
 /// Why import doesn't read an edit that keeps `(private)` (`keeps_private`), after what was edited.
@@ -779,15 +779,8 @@ fn foreign_keys(yaml: &str) -> String {
 /// between is a YAML mapping, and that mapping's `lorefile` is a map with a text `kind`. Anything
 /// else is the person's own.
 pub fn parse_note(text: &str) -> Option<(Front, String, String)> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n");
-    let mut lines = text.split('\n');
-    if lines.next().map(|l| l.trim_end()) != Some("---") {
-        return None;
-    }
-    let rest: Vec<&str> = text.split('\n').skip(1).collect();
-    let close = rest.iter().take(FRONT_MATTER_LINES).position(|l| l.trim_end() == "---")?;
-    let yaml = rest[..close].join("\n");
-    let body = rest[close + 1..].join("\n");
+    // the front matter as a markdown source reads it too (#70): one reader for both
+    let (yaml, body) = crate::data::front_matter(text)?;
     let doc: Yaml = serde_yaml::from_str(&yaml).ok()?;
     let ours = doc.as_mapping()?.get(Yaml::String("lorefile".into()))?.as_mapping()?;
     let get = |k: &str| ours.get(Yaml::String(k.into()));

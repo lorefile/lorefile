@@ -587,7 +587,8 @@ fn source_extra(ont: &Ontology, data: &crate::data::DataLayer, s: &crate::schema
         if let Ok(rows) = data.instances(&t.name) {
             pv["rows"] = json!(rows.len());
         }
-        if let Some(q) = crate::data::view_query(&t.name) {
+        // rows read from notes have no SQL view in this release (#70)
+        if let Some(q) = crate::data::view_query(&t.name).filter(|_| !crate::data::is_markdown(s)) {
             pv["sql"] = json!(q);
         }
         r["preview"] = pv;

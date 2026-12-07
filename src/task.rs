@@ -4,8 +4,8 @@
 //! one hop out from each hit, then filled tier by tier until the budget is spent.
 //!
 //! A task also reads the rows it names (#69, specs/2026-12-07-issue-69-task-summary-rows.md): the
-//! rows read here (inline and csv, and parquet or duckdb with the feature, as `instances` reads
-//! them) whose key, `name`, `title` or `id` holds one of its words. Rows are read
+//! rows read here (inline, csv and Markdown notes, and parquet or duckdb with the feature, as
+//! `instances` reads them) whose key, `name`, `title` or `id` holds one of its words. Rows are read
 //! through the data layer the caller was given and never written; each is read as the caller may
 //! read it (a private field's columns out, personal values masked) before it is matched or shown.
 //! No option adds file content: it is format 4 throughout.
@@ -1644,7 +1644,7 @@ fn named_by_definitions(sc: &Scope, words: &[String]) -> Vec<bool> {
 }
 
 /// The rows the task names: for each entity in scope whose rows are read here (as `instances`
-/// reads them: inline and csv, parquet and duckdb with the feature), each row whose
+/// reads them: inline, csv and Markdown notes, parquet and duckdb with the feature), each row whose
 /// key, `name`, `title` or `id` holds one of the task's words as a whole word, capitals ignored.
 /// A row is read as the caller may read it before anything else is done with it: the columns of a
 /// private field and a private link out (the public view's `hidden_columns`, the same keys
