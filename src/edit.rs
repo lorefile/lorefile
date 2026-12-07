@@ -3902,6 +3902,9 @@ pub struct Travel {
     pub keyed: Vec<Keyed>,
     /// The files under `private/`.
     pub files: Vec<CarriedFile>,
+    /// Pushed files that may say `private: true` and could not be read (bad YAML, an unknown key):
+    /// Push can't tell what in them is private, so it doesn't send them unasked.
+    pub unreadable: Vec<CarriedFile>,
 }
 
 /// "1 file", "2 files".
@@ -3916,13 +3919,17 @@ fn count_of(n: usize, one: &str) -> String {
 impl Travel {
     /// Nothing private travels.
     pub fn is_empty(&self) -> bool {
-        self.keyed.is_empty() && self.files.is_empty()
+        self.keyed.is_empty() && self.files.is_empty() && self.unreadable.is_empty()
     }
 
     /// "1 private definition and 0 files under private/": what an activity line says of a Push
     /// anyway, never a name (more than the owner read that log).
     pub fn counts(&self) -> String {
-        format!("{} and {} under private/", count_of(self.keyed.len(), "private definition"), count_of(self.files.len(), "file"))
+        if self.unreadable.is_empty() {
+            format!("{} and {} under private/", count_of(self.keyed.len(), "private definition"), count_of(self.files.len(), "file"))
+        } else {
+            format!("{}, {} under private/ and {} that could not be read", count_of(self.keyed.len(), "private definition"), count_of(self.files.len(), "file"), count_of(self.unreadable.len(), "file"))
+        }
     }
 
     /// The refusal: the counts first, then one line per item with its fix in W161's words, then
@@ -3935,8 +3942,11 @@ impl Travel {
         if !self.files.is_empty() {
             what.push(format!("{} under private/", count_of(self.files.len(), "file")));
         }
+        if !self.unreadable.is_empty() {
+            what.push(format!("{} that could not be read", count_of(self.unreadable.len(), "file")));
+        }
         let mut lines = vec![format!("Push refused: {} would leave this computer. Nothing was sent.", what.join(" and "))];
-        let items: Vec<String> = self.keyed.iter().map(keyed_line).chain(self.files.iter().map(file_line)).collect();
+        let items: Vec<String> = self.keyed.iter().map(keyed_line).chain(self.files.iter().map(file_line)).chain(self.unreadable.iter().map(unreadable_line)).collect();
         let n = items.len();
         lines.extend(items.into_iter().take(REFUSAL_LINES));
         if n > REFUSAL_LINES {
@@ -3972,7 +3982,21 @@ impl Travel {
         let here = |earlier: bool| self.files.iter().filter(|f| f.here && f.earlier == earlier).map(|f| f.file.clone()).collect::<Vec<_>>();
         let elsewhere: Vec<Json> = self.files.iter().filter(|f| !f.here).map(|f| json!({ "space": f.space, "file": f.file, "earlier": f.earlier })).collect();
         let changed: Vec<String> = self.files.iter().filter(|f| f.here && f.changed).map(|f| f.file.clone()).collect();
-        json!({ "travel": travel, "carried": { "tracked": here(false), "untracked": [], "earlier": here(true), "changed": changed, "elsewhere": elsewhere } })
+        let unreadable: Vec<Json> = self
+            .unreadable
+            .iter()
+            .map(|f| {
+                let mut j = json!({ "file": f.file });
+                if !f.here {
+                    j["space"] = json!(f.space);
+                }
+                if f.earlier {
+                    j["earlier"] = json!(true);
+                }
+                j
+            })
+            .collect();
+        json!({ "travel": travel, "carried": { "tracked": here(false), "untracked": [], "earlier": here(true), "changed": changed, "elsewhere": elsewhere }, "unreadable": unreadable })
     }
 }
 
@@ -4007,6 +4031,16 @@ fn file_line(f: &CarriedFile) -> String {
         format!("{}git tracks {}, and it has changed since the remote last got it, so a push carries the new version: in {}, add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit.", at, f.file, folder)
     } else {
         format!("{}git tracks {}, so a push carries it: in {}, add the line /private/ to .gitignore, run `git rm -r --cached private`, and commit.", at, f.file, folder)
+    }
+}
+
+/// One refusal line for a pushed file that may say `private: true` and could not be read.
+fn unreadable_line(f: &CarriedFile) -> String {
+    let at = elsewhere_words(&f.space, f.here);
+    if f.earlier {
+        format!("{}A commit this push sends has a version of {} that could not be read and may hold a `private: true` definition: take it out of those commits with git in a terminal, or push anyway.", at, f.file)
+    } else {
+        format!("{}{} could not be read, and it may hold a `private: true` definition, so Push can't tell what in it is private: fix it (`lorefile validate` names the error), move it to private/, or push anyway.", at, f.file)
     }
 }
 
@@ -4208,16 +4242,12 @@ fn parse_raw(out: &[u8]) -> Vec<(String, String)> {
     found
 }
 
-/// Whether a file's text may set a `private` key to true (block or flow style, the key quoted or
-/// not, or a `{{param}}` the manifest fills): only such a file can hold a `private: true`
-/// definition. A cheap look before a compile.
+/// Whether a file's text may hold a `private: true` definition: it has the letters `private`
+/// anywhere, or a backslash (a double-quoted key may spell them with escapes, `"pri\u0076ate"`).
+/// A cheap look before a compile, and nothing more: a value tagged `!!bool`, flow style, a quoted
+/// key and a `{{param}}` all still have the letters.
 fn says_private(text: &str) -> bool {
-    static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
-    let filled = text.contains("private") && text.contains("{{");
-    match RE.get_or_init(|| regex::Regex::new(r#"["']?\bprivate["']?\s*:\s*["']?(?:true|True|TRUE)\b"#).ok()).as_ref() {
-        Some(re) => filled || re.is_match(text),
-        None => text.contains("private"),
-    }
+    text.contains("private") || text.contains('\\')
 }
 
 /// The texts of these blobs, read in one `cat-file --batch` (raw, through no filter).
@@ -4370,6 +4400,14 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
         }
         let head = compile_over(&dir, &ov)?;
         let head_set = crate::private::PrivateSet::of(&head);
+        // a pushed file that may say `private: true` and could not be read hides what is private
+        // in it (the 0.4.4 review's item 3): it is listed, by name
+        let failed = |ont: &Ontology, key: &str| ont.failed_files.iter().any(|(f, _)| f.replace('\\', "/") == key);
+        for (p, oid) in &yaml[i] {
+            if crate::private::pushed(p) && failed(&head, p) && says_private(&text_of(oid)?) && !left(&full(space, p), oid) {
+                out.unreadable.push(CarriedFile { space: space.clone(), here: is_here, file: p.clone(), earlier: false, changed: older_there(&full(space, p), oid) });
+            }
+        }
         for (item, e) in crate::private::keyed_pushed(&head_set) {
             let file = e.file.replace('\\', "/");
             let oid = yaml[i].get(&file).cloned().unwrap_or_default();
@@ -4402,6 +4440,11 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
                 then.insert(loader_key(inner), Some(text.clone()));
             }
             let was = compile_over(&dir, &then)?;
+            for (inner, _) in &round {
+                if failed(&was, inner) && !out.unreadable.iter().any(|u| u.space == *space && u.file == **inner) {
+                    out.unreadable.push(CarriedFile { space: space.clone(), here: is_here, file: (*inner).clone(), earlier: true, changed: false });
+                }
+            }
             for (item, e) in crate::private::keyed_pushed(&crate::private::PrivateSet::of(&was)) {
                 let file = e.file.replace('\\', "/");
                 if !round.iter().any(|(p, _)| **p == file) {
@@ -4428,6 +4471,7 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
     // this space's first
     out.keyed.sort_by_key(|k| !k.here);
     out.files.sort_by_key(|f| !f.here);
+    out.unreadable.sort_by_key(|f| !f.here);
     Ok(out)
 }
 
@@ -6864,6 +6908,48 @@ mod tests {
         assert_eq!(paths_in(&h2), "");
     }
 
+    /// The 0.4.4 review's item 3 (engineer 1, security 4): a pushed file that may say `private: true`
+    /// and could not be read is refused by name, at the tip and in an older commit; and the quick
+    /// look before compiling an older version takes the spellings it used to miss.
+    #[cfg(unix)]
+    #[test]
+    fn push_refuses_a_file_it_could_not_read_that_may_hold_a_private_definition() {
+        if !git_available() {
+            return;
+        }
+        let o = Origin::new("p60-unread");
+        assert!(push(&o.dir).is_ok());
+        // a typo beside `private: true`: the compile drops the file, and its text would travel
+        o.write("types/people.yaml", &THERAPIST.replace("    private: true\n", "    private: true\n    nonsense: 1\n"));
+        o.commit("Therapist, with a typo");
+        let e = git_push(&o.dir, None).unwrap_err();
+        let t = e.travel.clone().unwrap();
+        assert!(t.keyed.is_empty(), "{:?}", t.keyed);
+        assert_eq!(t.unreadable, vec![CarriedFile { space: String::new(), here: true, file: "types/people.yaml".into(), earlier: false, changed: false }]);
+        assert!(e.words.starts_with("Push refused: 1 file that could not be read would leave this computer."), "{}", e.words);
+        assert!(e.words.contains("types/people.yaml could not be read, and it may hold a `private: true` definition"), "{}", e.words);
+        assert_eq!(t.json()["unreadable"], json!([{ "file": "types/people.yaml" }]));
+        // a file that could not be read and says nothing private is no business of Push's
+        o.write("types/people.yaml", "entities:\n  - entity: Clinic\n    nonsense: 1\n");
+        o.commit("A broken file with nothing private");
+        let e = push(&o.dir).unwrap_err();
+        assert!(e.contains("A commit this push sends has a version of types/people.yaml that could not be read"), "the older broken version still travels: {}", e);
+        sh(&o.dir, &["reset", "-q", "--soft", "origin/main"]);
+        o.commit("Only the broken file");
+        assert!(push(&o.dir).unwrap().starts_with("Pushed to "));
+        // spellings the quick look used to miss, in a commit a later one undoes
+        for (n, spelling) in [(1, "    private: !!bool true\n"), (2, "    \"pri\\u0076ate\": true\n")] {
+            let file = format!("types/doc{}.yaml", n);
+            o.write(&file, &THERAPIST.replace("Therapist", &format!("Doctor{}", n)).replace("    private: true\n", spelling));
+            o.commit("A private doctor");
+            std::fs::remove_file(o.dir.join(&file)).unwrap();
+            o.commit("No doctor after all");
+            let e = push(&o.dir).unwrap_err();
+            assert!(e.contains(&file), "{:?}: {}", spelling, e);
+            sh(&o.dir, &["reset", "-q", "--hard", "origin/main"]);
+        }
+    }
+
     /// A file under private/ that git tracks travels with a push: refused, with W161's fix.
     #[cfg(unix)]
     #[test]
@@ -7081,14 +7167,14 @@ mod tests {
         assert_eq!(parse_tree(tree), vec![("1111111111111111111111111111111111111111".to_string(), "types/a b.yaml".to_string())]);
         let raw = format!(":100644 100644 {a} {b} M\0types/p.yaml\0\n:000000 100644 {z} {c} A\0private/x.yaml\0:000000 160000 {z} {a} A\0inner\0", a = "a".repeat(40), b = "b".repeat(40), c = "c".repeat(40), z = "0".repeat(40));
         assert_eq!(parse_raw(raw.as_bytes()), vec![("b".repeat(40), "types/p.yaml".to_string()), ("c".repeat(40), "private/x.yaml".to_string())]);
-        for yes in ["    private: true\n", "{ entity: X, private: true }", "\"private\": True", "private:   TRUE # hidden", "private: 'true'"] {
+        for yes in ["    private: true\n", "{ entity: X, private: true }", "private: !!bool true", "\"pri\\u0076ate\": true", "description: a private jet"] {
             assert!(says_private(yes), "{:?}", yes);
         }
-        for no in ["description: a private jet\n", "private: false", "private_note: true", "folder: private/"] {
+        for no in ["entities: []\n", "description: a jet, kept apart"] {
             assert!(!says_private(no), "{:?}", no);
         }
         assert!(loader_reads("types/p.yaml") && loader_reads("a.yml") && !loader_reads("data/x.yaml") && !loader_reads(".lorefile/x.yaml") && !loader_reads("types/notes.md"));
-        let t = Travel { keyed: vec![], files: (0..14).map(|i| CarriedFile { space: String::new(), here: true, file: format!("private/{}.yaml", i), earlier: false }).collect() };
+        let t = Travel { keyed: vec![], files: (0..14).map(|i| CarriedFile { space: String::new(), here: true, file: format!("private/{}.yaml", i), earlier: false, changed: false }).collect(), unreadable: vec![] };
         let w = t.words();
         assert!(w.starts_with("Push refused: 14 files under private/ would leave this computer.") && w.contains("…and 2 more (Settings › Share lists them all)."), "{}", w);
         assert_eq!(t.counts(), "0 private definitions and 14 files under private/");
