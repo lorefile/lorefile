@@ -320,7 +320,8 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
                     let slug = snake(&name).replace('_', "-");
                     let folder = if from_private_folder { format!("private/{}", folder) } else { folder.to_string() };
                     let f = std::iter::once(format!("{}/{}.yaml", folder, slug)).chain((2..100).map(|n| format!("{}/{}-{}.yaml", folder, slug, n))).find(|f| !target.root.join(f).exists()).ok_or("no free file name")?;
-                    let t = serde_yaml::to_string(&Yaml::Mapping(item.clone())).map_err(|e| e.to_string())?;
+                    // a new file in the house style (#63)
+                    let t = crate::patch::write_yaml("", &Yaml::Mapping(item.clone()))?;
                     (f, format!("# Promoted from {} ({}).\n{}", from_id, file, t), format!("promote from {}: {} {}", from_id, the(kind), shown))
                 }
             }
@@ -433,7 +434,8 @@ pub fn remove_copy_files(ont: &Ontology, kind: &str, name: &str) -> Result<(File
     if items.is_empty() && doc.as_mapping().map(|m| m.len() == 1).unwrap_or(false) {
         return Ok((vec![(file, None)], summary));
     }
-    let out = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
+    // the list without the item, in the file's own style (#63)
+    let out = crate::patch::write_yaml(&text, &doc)?;
     Ok((vec![(file, Some(out))], summary))
 }
 

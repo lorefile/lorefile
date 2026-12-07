@@ -100,8 +100,13 @@ pub struct Proposal {
     /// that showed it, so the review screen puts each step beside its claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunRecord>,
-    /// A promote (#75): the space and file it came from, and the reviewers it waits for in this
-    /// space ("promote from sam", "for: Sales lead" on its card).
+    /// The caller a person bound to the connection that sent it (#68: `lorefile mcp --as`, a
+    /// token's `--as`, "Acts as"), read once off `via`'s tail: what its checks ran as. A proposal
+    /// made before 0.4.4 has none and shows as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    /// A promote (#75): the space and file it came from, and its suggested reviewers in this space
+    /// ("promote from sam", "suggested reviewer: Sales lead" on its card).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promote: Option<crate::promote::Origin>,
 }
@@ -342,6 +347,7 @@ pub fn store(root: &Path, file: &str, content: &str, reason: &str, via: &str, ou
         before,
         summary: summary.to_string(),
         files: Vec::new(),
+        caller: crate::mcp::split_via(via).1.map(String::from),
         ..Default::default()
     };
     let mut p = p;
@@ -369,6 +375,7 @@ pub fn store_check(root: &Path, claim: &CheckClaim, reason: &str, via: &str) -> 
         name: claim.name.clone(),
         summary: format!("reports a check: {} {} against {}: {}", claim.kind, claim.name, claim.against, claim.note),
         check: Some(claim.clone()),
+        caller: crate::mcp::split_via(via).1.map(String::from),
         ..Default::default()
     };
     write_new(root, &mut p)?;

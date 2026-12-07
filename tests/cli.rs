@@ -212,6 +212,42 @@ fn token_add_list_revoke() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #57: `--examples` puts the built-in examples back for `--tools core`; with `--no-examples` it is
+/// a command written wrong.
+#[test]
+fn examples_and_no_examples_together_exit_2() {
+    let o = bin().args(["mcp", "--tools", "core", "--examples", "--no-examples", "--dir"]).arg(root().join("examples/ecommerce")).output().unwrap();
+    assert_eq!(o.status.code(), Some(2), "{}", String::from_utf8_lossy(&o.stderr));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("--examples") && err.contains("--no-examples") && err.contains("cannot be used with"), "{}", err);
+}
+
+/// #56: a token the library makes is listed by `lorefile token list`, and one the program makes is
+/// listed by the library: one file, one lock.
+#[cfg(feature = "serve")]
+#[test]
+fn a_token_made_by_the_library_is_the_programs_and_the_other_way_round() {
+    let dir = std::env::temp_dir().join(format!("lorefile-cli-token-lib-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let t = lorefile::Tokens::open(&dir).unwrap();
+    t.add("from-app", &lorefile::TokenSpec::read().tools(lorefile::ToolSet::Core).acts_as("support-agent")).unwrap();
+    let out = bin().args(["token", "add", "from-cli", "--level", "propose", "--tools", "summary,validate", "--dir"]).arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let listed: serde_json::Value = serde_json::from_slice(&bin().args(["token", "list", "--json", "--dir"]).arg(&dir).output().unwrap().stdout).unwrap();
+    let names: Vec<&str> = listed["tokens"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["from-app", "from-cli"]);
+    assert_eq!((listed["tokens"][0]["tools"].as_str(), listed["tokens"][0]["acts_as"].as_str(), listed["tokens"][0]["level"].as_str()), (Some("core"), Some("support-agent"), Some("read")));
+    let rows = t.list().unwrap();
+    assert_eq!(rows[1].name, "from-cli");
+    assert_eq!((rows[1].level, rows[1].tools.clone()), (lorefile::TokenLevel::Propose, Some(lorefile::ToolSet::Only(vec!["summary".into(), "validate".into()]))));
+    // the library's revoke is the program's
+    t.revoke("from-cli").unwrap();
+    let table = String::from_utf8_lossy(&bin().args(["token", "list", "--dir"]).arg(&dir).output().unwrap().stdout).to_string();
+    assert!(table.contains("from-app") && !table.contains("from-cli"), "{}", table);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Review eng S3: `token add` and `revoke` read, change and write `tokens.json` under a lock, so
 /// eight adds and a revoke at once lose nothing: every token printed is stored, and the revoked
 /// one doesn't come back.

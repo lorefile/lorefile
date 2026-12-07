@@ -450,11 +450,11 @@ const LOGIN_HTML: &str = r##"<!doctype html>
 (() => { try {
   const me = document.getElementById('me'), kept = localStorage.getItem('lorefile-name') || '';
   if (kept && !me.value) me.value = kept;
-  const ok = (n) => n.length <= 60 && /^[\p{L}\p{N} .'_-]+$/u.test(n) && !/agent/i.test(n) && !n.toLowerCase().split(/\s+/).includes('via');
+  const ok = (n) => n.length <= 60 && /^[\p{L}\p{N} .'_-]+$/u.test(n) && !/agent/i.test(n) && !n.toLowerCase().split(/\s+/).some(w => w === 'via' || w === 'as');
   document.querySelector('form').addEventListener('submit', (ev) => {
     const v = me.value.trim(), err = document.getElementById('me-err');
     // a name is required: every change from the page says who made it
-    if (!v || !ok(v)) { ev.preventDefault(); err.hidden = false; err.textContent = v ? 'That name cannot be used: up to 60 letters, digits, spaces and . - \' _ (no "agent" or "via").' : 'Type your name: every change you make records it.'; me.focus(); return; }
+    if (!v || !ok(v)) { ev.preventDefault(); err.hidden = false; err.textContent = v ? 'That name cannot be used: up to 60 letters, digits, spaces and . - \' _ (no "agent", and not the words "via" or "as").' : 'Type your name: every change you make records it.'; me.focus(); return; }
     try { localStorage.setItem('lorefile-name', v); } catch (e) {}
   });
 } catch (e) {} })();
@@ -938,7 +938,9 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
                     extra["summary"] = json!(summary);
                     let empty = f.people.is_empty() && f.not_same.is_empty();
                     let exists = st.dir.join(crate::people::FILE).is_file();
-                    let text = if empty { None } else { Some(crate::people::render(&f)) };
+                    // written in the style of the people.yaml it replaces (#63)
+                    let was = std::fs::read_to_string(st.dir.join(crate::people::FILE)).unwrap_or_default();
+                    let text = if empty { None } else { Some(crate::people::render_over(&was, &f)) };
                     if empty && !exists {
                         Outcome { file: crate::people::FILE.into(), ok: true, ..Default::default() }
                     } else {
@@ -980,11 +982,22 @@ fn mutate(st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Pat
             }
             Err(e) => Outcome { file: str_field(body, "type").to_string(), refused: Some(e), ..Default::default() },
         }
+    } else if moves_to_private(path, body) {
+        let file = str_field(body, "file");
+        match edit::plan_to_private(&st.dir, file) {
+            Ok(files) => {
+                // the commit and the activity line name no private file: more than the owner read them
+                let summary = "Moved 1 file to private/".to_string();
+                extra["summary"] = json!(summary);
+                edit::apply_files(&st.dir, edit, &st.report, &files, &Note { via: &by, summary: &summary, loaded: Some(&st.ont), ..Default::default() }, None)
+            }
+            Err(e) => Outcome { file: file.to_string(), refused: Some(e), ..Default::default() },
+        }
     } else {
         edit::apply(&st.dir, edit, &st.report, str_field(body, "file"), Change::Write(str_field(body, "content").to_string()), &Note { via: &by, reason: str_field(body, "reason"), loaded: Some(&st.ont), ..Default::default() }, None)
     };
     if outcome.written {
-        if path == "/api/patch" || path == "/api/people" {
+        if path == "/api/patch" || path == "/api/people" || moves_to_private(path, body) {
             proposals::log(&st.dir, &by, extra["summary"].as_str().unwrap_or("edited"), &outcome.file);
         } else if path == "/api/edit" || path == "/api/create" {
             proposals::log(&st.dir, &by, &format!("edited {}", outcome.file), &outcome.file);
@@ -1113,6 +1126,13 @@ fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc
 /// What a person's edit plans: the files it writes (`None` removes one), its sentence, and what it is about.
 type Planned = (Vec<(String, Option<String>)>, String, Option<(String, String)>);
 
+/// The Share card's "Move to private/" (#60): `POST /api/edit` with `{ "file": …, "to_private":
+/// true }`, a whole file moved into `private/` (`edit::plan_to_private`). It is saved on the folder,
+/// never on a person's draft: a draft is history, and a file under `private/` never enters it.
+fn moves_to_private(path: &str, body: &Json) -> bool {
+    path == "/api/edit" && body.get("to_private").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
 /// The edits a person makes from the page that land on their draft.
 fn is_edit(method: &Method, path: &str) -> bool {
     (*method == Method::Post && matches!(path, "/api/edit" | "/api/create" | "/api/patch")) || (*method == Method::Delete && path == "/api/file")
@@ -1176,7 +1196,13 @@ fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &c
     }
     if out.written {
         let what = if summary.is_empty() { format!("{} {}", if *method == Method::Delete { "deleted" } else { "edited" }, out.file) } else { summary.clone() };
-        proposals::log(&view.dir, by, &format!("{} (in their draft, not published yet)", what), &out.file);
+        // a file under private/ is written to the folder, never to the draft (the 0.4.4 review's
+        // item 6), and the activity log, which more than the owner read, names no private file
+        if out.files.is_empty() && crate::private::under_private(&out.file) {
+            proposals::log(&view.dir, by, &format!("{} a file under private/ (on this computer only)", if *method == Method::Delete { "deleted" } else { "edited" }), "");
+        } else {
+            proposals::log(&view.dir, by, &format!("{} (in their draft, not published yet)", what), &out.file);
+        }
         forget_drafts(ctx, space_id);
         match crate::branch::draft(repo, &id) {
             Ok(Some(d)) => {
@@ -1907,12 +1933,12 @@ fn accept_loop(server: Arc<Server>, reg: Arc<Mutex<Registry>>, ctx: Arc<Ctx>, dr
 /// (#38, decisions 2 and 3). It prints nothing: the program's `run` says the start-up lines, and
 /// `lorefile::Server` is this in an app. A port that can't be bound is the error.
 #[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet) -> Result<Running> {
-    start_quiet(reg, host, port, edit, login, flags, tools, STOP_QUIET)
+pub fn start(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool) -> Result<Running> {
+    start_quiet(reg, host, port, edit, login, flags, tools, examples, STOP_QUIET)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn start_quiet(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, quiet: Duration) -> Result<Running> {
+fn start_quiet(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &Login, flags: &OAuthFlags, tools: crate::mcp::ToolSet, examples: bool, quiet: Duration) -> Result<Running> {
     let addr = format!("{}:{}", host, port);
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
     let bound = listener.local_addr().map_err(|e| anyhow::anyhow!("cannot bind {}: {}", addr, e))?;
@@ -1922,7 +1948,7 @@ fn start_quiet(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &L
     let fetched = reg.spaces.values().filter(|s| s.downloaded).count();
     let facts = Facts { mine, fetched, shipped: reg.spaces.len() - mine - fetched, single: reg.single, root: reg.root.clone(), named: 0 };
     // named agent tokens (#43): read now, and again whenever the file changes
-    let named = tokens::Tokens::open(&reg.root);
+    let named = tokens::Live::open(&reg.root);
     let facts = Facts { named: named.count(), ..facts };
     let oauth_off = oauth_off_reason(login, flags);
     let oauth_srv = match (&oauth_off, &login.token) {
@@ -1947,7 +1973,7 @@ fn start_quiet(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &L
         hosts.extend(allowed_host(host).ok());
     }
     let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &read_sign_out(&reg.root))));
-    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
+    let ctx = Arc::new(Ctx { edit, root: reg.root.clone(), root_s, single, token: login.token.clone(), agent: login.agent.clone(), page_key, hosts, cookie: format!("lorefile-{}", bound.port()), oauth: oauth_srv, oauth_off, tokens: named, tools, examples, ghosts: Mutex::new(HashMap::new()), drafts: Mutex::new(Drafts::default()), mcp_clients: Mutex::new(std::collections::VecDeque::new()), planes: Mutex::new(HashMap::new()) });
     let reg = Arc::new(Mutex::new(reg));
     let server = Arc::new(server);
     let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
@@ -1961,8 +1987,8 @@ fn start_quiet(reg: Registry, host: &str, port: u16, edit: EditConfig, login: &L
 /// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
 /// picked an example); `None` is the page's root, which lands on your first space.
 #[allow(clippy::too_many_arguments)] // the server's settings, each from its own flag
-pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet) -> Result<()> {
-    let running = start(reg, host, port, edit, &login, &flags, tools.clone())?;
+pub fn run(reg: Registry, host: &str, port: u16, edit: EditConfig, login: Login, flags: OAuthFlags, open: Option<String>, tools: crate::mcp::ToolSet, examples: bool) -> Result<()> {
+    let running = start(reg, host, port, edit, &login, &flags, tools.clone(), examples)?;
     let f = &running.facts;
     let (mine, fetched, shipped) = (f.mine, f.fetched, f.shipped);
     // the address to open from this machine: 0.0.0.0 listens everywhere, 127.0.0.1 reaches it
@@ -2094,9 +2120,11 @@ struct Ctx {
     /// Why it is off: a word for the page and the start-up line's words.
     oauth_off: Option<(&'static str, String)>,
     /// Named agent tokens (#43), from `.lorefile/tokens.json`: they open `/mcp` and nothing else.
-    tokens: tokens::Tokens,
+    tokens: tokens::Live,
     /// The tools every agent is offered (`--tools`, #40), unless a named token has its own.
     tools: crate::mcp::ToolSet,
+    /// `--examples` (#57): a `core` caller is offered the built-in examples too.
+    examples: bool,
     /// The home page's ghosts of waiting proposals, by space, proposal and the space's files,
     /// so a refresh does not compile them again.
     ghosts: Mutex<HashMap<String, Json>>,
@@ -2693,6 +2721,12 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         } else {
             // one change to the space's history at a time; readers go on meanwhile
             let mut writer = slot.write().ok();
+            // Push anyway (#60): `{ "anyway": true, "by": "Sam" }`, by a person's name (the body's
+            // `by` or the page's header; the gate above already refused an agent's or a stand-in's)
+            let anyway = what == "push" && body.get("anyway").and_then(|v| v.as_bool()).unwrap_or(false);
+            let decided_by = if anyway { usable_name(&body, &req) } else { None };
+            // what a refused Push would have carried, for the Share card's list
+            let mut carried: Option<Json> = None;
             let r = match what.as_str() {
                 "init" => match edit::init_space(&space.dir, &spaces_root, &usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string())).as_str() {
                     "on" => Ok("History is on: every change from now on is saved as a commit".to_string()),
@@ -2700,14 +2734,21 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     other => Err(format!("history is {}", other)),
                 },
                 "commit" => edit::git_commit_all(&space.dir, str_field(&body, "message")).map(|h| format!("Committed {}", h)),
-                "push" => edit::git_push(&space.dir),
+                "push" if anyway && decided_by.is_none() => Err(agent_name_refusal(&body).unwrap_or_else(|| SAY_WHO.to_string())),
+                "push" => edit::git_push(&space.dir, decided_by.as_deref()).map_err(|e| {
+                    carried = e.travel.as_deref().map(edit::Travel::json);
+                    e.words
+                }),
                 "remote" => edit::git_set_remote(&space.dir, &spaces_root, str_field(&body, "url")),
                 "pull" => edit::git_pull(&space.dir, &spaces_root),
                 _ => Err(format!("unknown git action `{}`", what)),
             };
             match r {
                 Ok(s) => {
-                    proposals::log(&space.dir, &usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string()), &s, "");
+                    // a Push anyway wrote its own activity line, with the counts only (#60)
+                    if decided_by.is_none() {
+                        proposals::log(&space.dir, &usable_name(&body, &req).unwrap_or_else(|| PAGE.to_string()), &s, "");
+                    }
                     if what == "pull" {
                         // the files changed under us: read them again now rather than on the next request
                         if let Some(st) = writer.as_mut() {
@@ -2716,7 +2757,16 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                     }
                     json_response_private(200, &json!({ "ok": true, "written": true, "summary": s }))
                 }
-                Err(e) => json_response_private(400, &json!({ "error": e })),
+                Err(e) => {
+                    let mut j = json!({ "error": e });
+                    match carried {
+                        // Push refused: the items, as the Share card lists them (#60)
+                        Some(items) => j["private"] = items,
+                        None if anyway && decided_by.is_none() => j["name_needed"] = json!(true),
+                        None => {}
+                    }
+                    json_response_private(400, &j)
+                }
             }
         };
         touched();
@@ -2847,7 +2897,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
         } else {
             let cfg = space_edit();
             // a person's edit from the page, where the space's history is its own: on their draft
-            let drafted = if from_page(&req) && is_edit(&method, &path) && cfg.allow && cfg.commit && cfg.own && !space.builtin { usable_name(&body, &req) } else { None };
+            let drafted = if from_page(&req) && is_edit(&method, &path) && !moves_to_private(&path, &body) && cfg.allow && cfg.commit && cfg.own && !space.builtin { usable_name(&body, &req) } else { None };
             match (slot.write(), drafted) {
                 (Ok(w), Some(by)) => match crate::branch::Repo::of(&space.dir, &spaces_root) {
                     Ok(Some(repo)) => {
@@ -3450,7 +3500,7 @@ fn mcp_http(req: &Request, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>
         Caller::Token(g) if g.tools.is_some() => (g.tools.clone().unwrap_or_default(), "this token was made with"),
         _ => (ctx.tools.clone(), "this server was started with"),
     };
-    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, may_private, embedded: false, changed: None };
+    let mut hub = Hub { reg, edit, only, can_propose, read_only, tools, tools_by, via, guest, link_base, client: known, connection, unnamed, may_private, show_examples: ctx.examples, embedded: false, changed: None };
     let initialize = msg.get("method").and_then(|m| m.as_str()) == Some("initialize");
     match hub.handle_body(&msg) {
         // a new session for an agent that said its name: proposals and history carry it
@@ -3501,7 +3551,7 @@ mod tests {
         let reg = crate::spaces::Registry::discover(&dir, false, false).unwrap();
         let (login, agent) = ("stop-test-login-token-0123456789abcdefghijk", "stop-test-agent-token-0123456789abcdefghijk");
         let auth = super::resolve_login_given(&dir, Some(login.into()), Some(agent.into())).unwrap();
-        let running = super::start_quiet(reg, "127.0.0.1", 0, Default::default(), &auth, &super::OAuthFlags { off: true, ..Default::default() }, Default::default(), Duration::from_millis(100)).unwrap();
+        let running = super::start_quiet(reg, "127.0.0.1", 0, Default::default(), &auth, &super::OAuthFlags { off: true, ..Default::default() }, Default::default(), false, Duration::from_millis(100)).unwrap();
         let addr = running.addr;
         // the headers, and a little of the body they promise (over 1 KB, so tiny_http hands the request
         // over before its body has come)

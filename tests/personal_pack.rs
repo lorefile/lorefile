@@ -431,11 +431,15 @@ fn an_extension_under_private_of_a_shown_entity_is_refused_and_its_rows_never_sh
         let text = fs::read_to_string(e.unwrap().path()).unwrap_or_default();
         assert!(!text.contains("SECRETROW") && !text.contains("SECRETEXT"), "{}", text);
     }
-    let ttl = tmp.0.join("x.ttl");
-    let o = bin().args(["export", "--rdf", "--no-examples", "--dir"]).arg(&me).arg("--out").arg(&ttl).output().unwrap();
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let text = fs::read_to_string(&ttl).unwrap();
-    assert!(!text.contains("SECRETROW") && !text.contains("SECRETEXT"), "{}", text);
+    // Turtle needs the `rdf` feature; the CSV-only program has no `export --rdf`
+    #[cfg(feature = "rdf")]
+    {
+        let ttl = tmp.0.join("x.ttl");
+        let o = bin().args(["export", "--rdf", "--no-examples", "--dir"]).arg(&me).arg("--out").arg(&ttl).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let text = fs::read_to_string(&ttl).unwrap();
+        assert!(!text.contains("SECRETROW") && !text.contains("SECRETEXT"), "{}", text);
+    }
     // an agent's set_row on the hidden row's key never writes the private file
     let before = fs::read_to_string(me.join("private/project-extra.yaml")).unwrap();
     let _ = mcp(&me, &[("propose_patch", json!({ "op": "set_row", "type": "Project", "key": "SECRETROW", "set": { "name": "x", "status": "active" }, "reason": "r" }))]);

@@ -1066,7 +1066,8 @@ pub fn new_space(folder: &Path, name: &str, from: &str, params: &[String]) -> Re
     let missing: Vec<String> = declared.iter().filter(|(k, d)| !filled.contains_key(*k) && d.get("default").is_none()).map(|(k, _)| k.clone()).collect();
     let manifest = Manifest { name: name.to_string(), version: "0.1.0".into(), format: Some(crate::schema::FORMAT), uses: vec![use_spec], params: filled, ..Default::default() };
     // the empty description and areas the manifest's defaults write say nothing: left out
-    let body: String = serde_yaml::to_string(&manifest).map_err(|e| e.to_string())?.lines().filter(|l| !matches!(l.trim(), "description: ''" | "description: \"\"" | "areas: []")).map(|l| format!("{}\n", l)).collect();
+    let value = serde_yaml::to_value(&manifest).map_err(|e| e.to_string())?;
+    let body: String = crate::patch::write_yaml("", &value)?.lines().filter(|l| !matches!(l.trim(), "description: ''" | "description: \"\"" | "areas: []")).map(|l| format!("{}\n", l)).collect();
     let text = format!("# Built on {} (`uses:`): its definitions load here, nothing is copied.\n{}", from, body);
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not make {}: {}", dir.display(), e))?;
     std::fs::write(dir.join("ontology.yaml"), &text).map_err(|e| format!("could not write {}: {}", dir.display(), e))?;

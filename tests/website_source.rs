@@ -194,6 +194,7 @@ fn a_page_or_a_note_an_agent_adds_always_waits_for_a_person() {
     assert!(j["queued"].as_str().is_some() || j["written"] == true, "{}", j);
 }
 
+#[cfg(feature = "rdf")]
 #[test]
 fn an_export_and_import_keeps_the_four_settings() {
     let d = shop("export");

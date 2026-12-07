@@ -706,7 +706,8 @@ pub fn text_with(rel: &str, text: &str, manifest: bool, opts: &Options) -> Resul
     if same {
         return Ok(Moved { text: out, changes, rewritten: false });
     }
-    let full = serde_yaml::to_string(&want).map_err(|e| format!("{}: {}", rel, e))?;
+    // written again in full, in the file's own indent and list style (#63)
+    let full = crate::patch::write_yaml(text, &want).map_err(|e| format!("{}: {}", rel, e))?;
     Ok(Moved { text: full, changes, rewritten: true })
 }
 

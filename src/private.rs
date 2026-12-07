@@ -1960,7 +1960,7 @@ pub fn decision_of_id(ont: &Ontology, id: &str) -> Option<String> {
 }
 
 /// Whether a definition is in the compiled space (any case for a word or an area).
-fn present(ont: &Ontology, item: &Item) -> bool {
+pub fn present(ont: &Ontology, item: &Item) -> bool {
     let n = item.name.as_str();
     match item.kind {
         Kind::Area => {
@@ -2578,6 +2578,15 @@ pub fn pushed_private(set: &PrivateSet, has_remote: bool) -> Vec<Diag> {
             pair: None,
         })
         .collect()
+}
+
+/// The definitions W161 names first (`pushed_private`) and the Share card lists (`share_json`): each
+/// that says `private: true` in a file Share pushes, a part (a field, a decision, a sub-area) whose
+/// definition is listed too left out. Push asks it of the files it sends (#60, `edit::private_in_push`).
+pub fn keyed_pushed(set: &PrivateSet) -> Vec<(&Item, &Entry)> {
+    let keyed: Vec<(&Item, &Entry)> = set.iter().filter(|(_, e)| e.why == Why::Key && pushed(&e.file)).collect();
+    let listed: HashSet<&Item> = keyed.iter().map(|(i, _)| *i).collect();
+    keyed.iter().filter(|(_, e)| !e.on.as_ref().is_some_and(|o| listed.contains(o))).copied().collect()
 }
 
 /// W161 for the files under `private/` that git carries (#34), said once for the space: a tracked
