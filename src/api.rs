@@ -4,7 +4,7 @@
 //! Each function wraps what the program does today. `check`, `summary`, `where_is`, `propose` and
 //! `learn_run` go through MCP's own tool path (`mcp::Server::call_tool`), so a private definition
 //! is held back by the same code that holds it back for MCP; `plan` and `validate` call the internals
-//! with the same guards; `accept` and `dismiss` call `decide`, the page's own Accept and Set aside;
+//! with the same guards; `accept` and `dismiss` call `decide`, the page's own Accept (and Accept all) and Set aside;
 //! `export_markdown`, `markdown_notes` and `import_markdown` call what `lorefile export --markdown`
 //! and `import --from-markdown` call.
 //! The answers are the library's own types, filled from those answers, so the internal types can
@@ -447,7 +447,7 @@ impl Space {
     /// branch, so the folder's git hooks run for the merge too. With no history, the files are
     /// written, no commit is made, and the record keeps what the page's "Take it back" needs. One
     /// record and one activity line either way. The page can also accept such a proposal area by
-    /// area; the library takes it whole, and [`Waiting::areas`] and [`Waiting::changes`] say how
+    /// area; the library takes it whole, and [`Waiting::areas`] and [`Waiting::definitions`] say how
     /// large it is before you show it. No size limit is added here: what was allowed to wait (a
     /// bundle of up to 500 files, an import of up to 100 changes) may be accepted.
     ///
@@ -828,11 +828,17 @@ impl Space {
             },
         };
         let files: Vec<PlannedFile> = prepared.iter().map(|(path, after)| planned_file(now, self.private, path, after)).collect();
+        // a file the accept refuses to write (outside the folder, hidden, Lorefile's own trust.yaml):
+        // said here, with the accept's reason, so an app sees it before the person presses Accept
+        if blocked.is_none() {
+            let people = p.kind == crate::bundle::IMPORT;
+            blocked = prepared.iter().find_map(|(path, text)| unwritable(&now.dir, path, text, people)).map(|why| if self.private { why } else { now.scrub().text(&why) });
+        }
         let by_shape = crate::review::big::large_by_shape(p);
         let mut detail = if by_shape { crate::review::big::slim(p) } else { crate::review::review(&now.ont, &now.report, p, ctx) };
         // an import or a bundle: the page's groups and total, from the page's own check, compiled here
         // once for this listing and never kept for the next one (the space may change in between)
-        let (mut areas, mut changes) = (None, None);
+        let (mut areas, mut definitions) = (None, None);
         if blocked.is_none() && p.check.is_none() && (p.kind == crate::bundle::IMPORT || p.kind == crate::bundle::BUNDLE) {
             let big = crate::review::big::fresh(&now.ont, &now.report, p);
             let can = &crate::review::big::summary(&big, p, ctx)["can"];
@@ -840,8 +846,8 @@ impl Space {
                 Some(why) => blocked = Some(why.clone()),
                 None => {
                     let name = |n: &str| if self.private { n.to_string() } else { now.scrub().text(n) };
-                    areas = Some(big.areas.iter().map(|g| WaitingArea { name: name(&g.name), things: g.things }).collect());
-                    changes = Some(big.changes.len());
+                    areas = Some(big.areas.iter().map(|g| WaitingArea { name: name(&g.name), definitions: g.things }).collect());
+                    definitions = Some(big.changes.len());
                     if can["accept"] == json!(false) {
                         blocked = can["why_not"].as_str().map(str::to_string);
                     }
@@ -873,7 +879,7 @@ impl Space {
         }
         let summary = detail["headline"].as_str().map(str::to_string).unwrap_or_else(|| p.summary.clone());
         let (summary, reason, detail) = if self.private { (summary, p.reason.clone(), detail) } else { (now.scrub().generated(&summary), now.scrub().text(&p.reason), now.scrub().json_generated(detail, &[])) };
-        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, areas, changes, seen, shown_private: self.private }
+        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, areas, definitions, seen, shown_private: self.private }
     }
 
     /// One tool of MCP's own path, answered for this library: a local caller (it may ask for
@@ -913,7 +919,7 @@ fn held_back(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> Wai
     // a file that holds or names a private definition goes unnamed too: its path may be one
     let files = p.parts().iter().map(|(f, t, _)| PlannedFile { path: if file_touches_private(now, f, t) { "(private)".into() } else { now.scrub().text(f) }, before: String::new(), after: String::new(), held_back: true }).collect();
     let detail = json!({ "id": p.id, "status": p.status, "held_back": true, "context": { "via": p.via, "at": p.created_at }, "can": { "accept": false, "dismiss": true, "why_not": why } });
-    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, areas: None, changes: None, seen: String::new(), shown_private: false }
+    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, areas: None, definitions: None, seen: String::new(), shown_private: false }
 }
 
 /// Whether a proposal holds or names a private definition: a file under `private/`, a file that
@@ -936,10 +942,30 @@ fn file_touches_private(now: &crate::spaces::Loaded, path: &str, after: &str) ->
 /// One file a change would write, as a caller sees it: without `private` (include_private), a
 /// file that holds a private definition, or names one anywhere (a comment, an input's type),
 /// shows no text; and a value W130 flags never shows, to anyone: Lorefile never shows a secret.
+/// Why the accept would refuse to write this file: the per-file checks of `edit::apply_files`
+/// (which `decide::accept` calls), in its order and its words, with the path first; `None` for a
+/// file it writes. `people`: an import may write people.yaml (its owners, as teams).
+fn unwritable(root: &std::path::Path, path: &str, text: &str, people: bool) -> Option<String> {
+    let why = match crate::edit::safe_rel_path(path) {
+        Err(why) => why,
+        Ok(rel) if crate::edit::is_trust_file(&rel) => crate::trust::REFUSED.to_string(),
+        Ok(rel) if crate::edit::is_people_file(&rel) && !people => crate::edit::PEOPLE_REFUSED.to_string(),
+        Ok(rel) => match crate::edit::resolve_in_root(root, &rel) {
+            Err(why) => why,
+            Ok(_) if text.trim().is_empty() => "content is empty; to remove a file use delete".to_string(),
+            Ok(_) => return None,
+        },
+    };
+    Some(format!("`{}`: {}", path, why))
+}
+
 fn planned_file(l: &crate::spaces::Loaded, private: bool, path: &str, after: &str) -> PlannedFile {
-    let before = std::fs::read_to_string(l.ont.root.join(path)).unwrap_or_default();
+    // a path outside the folder (`..`, absolute, hidden, a link that leads out) is never read, and
+    // shows no text: the accept refuses it too
+    let safe = crate::edit::safe_rel_path(path).is_ok_and(|rel| crate::edit::resolve_in_root(&l.ont.root, &rel).is_ok());
+    let before = if safe { std::fs::read_to_string(l.ont.root.join(path)).unwrap_or_default() } else { String::new() };
     let names_private = |t: &str| l.scrub().generated(t) != t;
-    let held = !private && (crate::private::under_private(path) || !crate::private::in_file(l.private_set(), path).is_empty() || names_private(&before) || names_private(after));
+    let held = !safe || (!private && (crate::private::under_private(path) || !crate::private::in_file(l.private_set(), path).is_empty() || names_private(&before) || names_private(after)));
     let secrets = crate::sources::secret_values(&before).zip(crate::sources::secret_values(after)).map(|(mut b, a)| {
         b.extend(a);
         b
@@ -1477,9 +1503,11 @@ pub struct Queued {
     pub note: String,
     /// Where it is: `.lorefile/proposals/<id>.json` in the space.
     pub path: std::path::PathBuf,
-    /// For an import from notes (the experimental [`Space::import_markdown`]): each change it
-    /// carries, in words (`"described Project"`, `"added the word \"job\" for Project"`), worded as
-    /// the program words them. Empty for any other proposal, and then not serialized.
+    /// For an import from notes (the experimental [`Space::import_markdown`]): each edit it
+    /// carries, one line per edit, worded as the program words them (`"described Project"`,
+    /// `"added the word \"job\" for Project"`). Three edited descriptions of one entity are three
+    /// lines here and one definition in [`Waiting::definitions`]. Empty for any other proposal, and
+    /// then not serialized.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
     /// For an import from notes: each edit in the notes that was not read, with why, as `lorefile
@@ -1796,9 +1824,11 @@ pub struct Waiting {
     /// proposal, one held back, or one that can't be made on today's files (stale). For showing
     /// how large it is: [`Space::accept`] takes it whole.
     pub areas: Option<Vec<WaitingArea>>,
-    /// \[experimental\] For an import or a bundle, how many changes its review counts (the page's
-    /// "Everything"); `None` as for [`Waiting::areas`].
-    pub changes: Option<usize>,
+    /// \[experimental\] For an import or a bundle, how many definitions it changes, as the page's
+    /// review counts them ("Everything"): an entity with three edited descriptions counts once, and
+    /// so does a new word. Not the number of edits (an import's [`Queued::changes`] lists those).
+    /// `None` as for [`Waiting::areas`].
+    pub definitions: Option<usize>,
     /// What the person was shown, as the page's fingerprint of it: the accept is refused when the
     /// space has since changed what the proposal writes. Never serialized: list again.
     #[serde(skip)]
@@ -1816,9 +1846,11 @@ pub struct WaitingArea {
     /// \[experimental\] The area's name, as the space's entities name it: `"Delivery"`, or a
     /// sub-area as `"Baggage / Screening"`; `"Other"` for entities in no area.
     pub name: String,
-    /// \[experimental\] How many of the proposal's changes fall in it. A change about more than one
-    /// area (a top area with its sub-areas) counts in each.
-    pub things: usize,
+    /// \[experimental\] How many of the definitions it changes ([`Waiting::definitions`]) fall in
+    /// this area. A definition in more than one area (a top area and one of its sub-areas) counts
+    /// in each, so the areas can add up to more than [`Waiting::definitions`]: show them side by
+    /// side, never summed.
+    pub definitions: usize,
 }
 
 /// \[experimental\] What [`Space::accept`] did.

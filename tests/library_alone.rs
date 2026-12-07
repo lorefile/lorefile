@@ -1301,9 +1301,10 @@ fn a_bundle_is_accepted_whole_without_history() {
     let w = &waiting[0];
     assert_eq!(w.id, id);
     assert!(w.acceptable && w.blocked.is_none(), "a bundle is accepted here now: {:?}", w.blocked);
-    let areas: Vec<(String, usize)> = w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.things)).collect();
+    let areas: Vec<(String, usize)> = w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.definitions)).collect();
     assert_eq!(areas.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Delivery", "Sales"], "most new entities first: {:?}", areas);
-    assert_eq!(w.changes, Some(areas.iter().map(|(_, n)| n).sum()), "{:?} {:?}", w.changes, areas);
+    // no sub-areas here, so the areas add up to the total (with sub-areas they may add up to more)
+    assert_eq!(w.definitions, Some(areas.iter().map(|(_, n)| n).sum()), "{:?} {:?}", w.definitions, areas);
     assert!(areas[0].1 > areas[1].1, "{:?}", areas);
     let before = git_free_files(&dir);
     let done = space.accept(w, &Decider::person("Sam").app("assistant")).unwrap();
@@ -1377,8 +1378,55 @@ fn a_stale_bundle_is_refused_with_the_stale_sentence_and_lists_no_areas() {
     assert!(said.starts_with("types/customer.yaml changed since this was proposed"), "{}", said);
     assert_eq!(decisions_and_yaml(&dir), before, "nothing written");
     let again = space.proposals().unwrap().remove(0);
-    assert!(!again.acceptable && again.areas.is_none() && again.changes.is_none(), "{:?}", again);
+    assert!(!again.acceptable && again.areas.is_none() && again.definitions.is_none(), "{:?}", again);
     assert_eq!(again.blocked.as_deref(), Some(said.as_str()), "the listing says the same sentence");
+}
+
+/// 0.4.4 review (sec 6): a bundle edited on disk to write where the accept never writes (outside
+/// the folder, Lorefile's own trust.yaml or people.yaml) is listed as not acceptable, with the
+/// accept's reason, before anyone presses Accept; the file outside the folder is never read to be
+/// shown; and the accept refuses it with the same reason and writes nothing.
+#[test]
+fn a_bundle_that_writes_where_the_accept_never_writes_is_listed_as_not_acceptable() {
+    let outside = "entity: Elsewhere\ndescription: A file next to the space, not in it.\n";
+    for (forged, why) in [
+        ("../escape.yaml", "file path may not contain `..`"),
+        ("trust.yaml", "trust.yaml is written by Lorefile"),
+        ("people.yaml", "people.yaml is written by Lorefile"),
+    ] {
+        let (s, dir) = two_area_shop("bundle-forged");
+        fs::write(s.0.join("escape.yaml"), outside).unwrap();
+        let id = bundle(&dir, &warehouse_files(), false);
+        let stored = dir.join(".lorefile/proposals").join(format!("{}.json", id));
+        let mut p: Json = serde_json::from_str(&fs::read_to_string(&stored).unwrap()).unwrap();
+        for f in p["files"].as_array_mut().unwrap() {
+            if f["file"] == "types/invoice.yaml" {
+                f["file"] = json!(forged);
+                // what that path holds today, so the proposal is not stale and only the path is wrong
+                f["before"] = json!(if forged.starts_with("..") { outside } else { "" });
+            }
+        }
+        if p["file"] == "types/invoice.yaml" {
+            p["file"] = json!(forged);
+        }
+        fs::write(&stored, serde_json::to_string_pretty(&p).unwrap()).unwrap();
+        let space = Space::load(&dir).unwrap();
+        let w = space.proposals().unwrap().remove(0);
+        let blocked = w.blocked.clone().unwrap_or_default();
+        assert!(!w.acceptable && blocked.starts_with(&format!("`{}`: ", forged)) && blocked.contains(why), "{}: {:?}", forged, w.blocked);
+        assert!(w.areas.is_none() && w.definitions.is_none(), "{:?}", w);
+        let shown = w.files.iter().find(|f| f.path == forged).unwrap_or_else(|| panic!("{:?}", w.files));
+        if forged.starts_with("..") {
+            assert!(shown.held_back && shown.before.is_empty(), "{:?}", shown);
+            assert!(!serde_json::to_string(&w.files).unwrap().contains("next to the space"), "never read to be shown");
+        }
+        let before = (git_free_files(&dir), fs::read_to_string(s.0.join("escape.yaml")).unwrap());
+        match space.accept(&w, &Decider::person("Sam")) {
+            Err(Error::Refused { message }) => assert!(message.contains(why), "{}: {}", forged, message),
+            other => panic!("{}: {:?}", forged, other.map(|a| a.summary)),
+        }
+        assert_eq!((git_free_files(&dir), fs::read_to_string(s.0.join("escape.yaml")).unwrap()), before, "nothing written");
+    }
 }
 
 #[test]
@@ -1388,7 +1436,7 @@ fn a_bundle_that_touches_a_private_definition_is_accepted_only_through_include_p
     bundle(&dir, &[("types/sponsor.yaml", sponsor)], true);
     let space = Space::load(&dir).unwrap();
     let w = space.proposals().unwrap().remove(0);
-    assert!(!w.acceptable && w.areas.is_none() && w.changes.is_none(), "{:?}", w);
+    assert!(!w.acceptable && w.areas.is_none() && w.definitions.is_none(), "{:?}", w);
     assert!(leaks(&serde_json::to_string(&w).unwrap()).is_empty());
     let before = decisions_and_yaml(&dir);
     match space.accept(&w, &Decider::person("Sam")) {
@@ -1421,7 +1469,7 @@ fn a_proposal_of_many_files_is_accepted() {
     let w = space.proposals().unwrap().remove(0);
     assert_eq!(w.files.len(), 25);
     assert!(w.acceptable && w.blocked.is_none(), "{:?}", w.blocked);
-    assert!(w.areas.is_none() && w.changes.is_none(), "a plain proposal has no areas: {:?}", w.areas);
+    assert!(w.areas.is_none() && w.definitions.is_none(), "a plain proposal has no areas: {:?}", w.areas);
     let done = space.accept(&w, &Decider::person("Sam")).unwrap();
     assert_eq!(done.files.len(), 25);
     assert!(fs::read_to_string(dir.join("types/biny.yaml")).unwrap().contains("Shelf Y in the back room."));
@@ -1505,8 +1553,8 @@ fn export_writes_notes_and_an_edit_comes_back_as_one_proposal_accepted_whole() {
     let w = space.proposals().unwrap().remove(0);
     assert_eq!(w.id, queued.id);
     assert!(w.acceptable, "{:?}", w.blocked);
-    assert_eq!(w.changes, Some(1));
-    assert_eq!(w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.things)).collect::<Vec<_>>(), [("Sales".to_string(), 1)]);
+    assert_eq!(w.definitions, Some(1));
+    assert_eq!(w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.definitions)).collect::<Vec<_>>(), [("Sales".to_string(), 1)]);
     space.accept(&w, &Decider::person("Sam").app("assistant")).unwrap();
     assert!(fs::read_to_string(dir.join("types/order.yaml")).unwrap().contains("One checkout, paid or not."));
     // the notes match the space now: the edited note is written again, and nothing is left to propose
@@ -1588,7 +1636,7 @@ fn a_stale_import_is_refused_with_the_stale_sentence() {
     assert!(said.starts_with("types/order.yaml changed since this was proposed"), "{}", said);
     assert_eq!(decisions_and_yaml(&dir), before, "nothing written");
     let again = space.proposals().unwrap().remove(0);
-    assert!(!again.acceptable && again.areas.is_none() && again.changes.is_none(), "{:?}", again);
+    assert!(!again.acceptable && again.areas.is_none() && again.definitions.is_none(), "{:?}", again);
 }
 
 #[test]
@@ -1610,7 +1658,7 @@ fn an_import_that_touches_a_private_definition_is_accepted_only_through_include_
     assert!(refused(space.accept(&listed, &Decider::person("Sam"))).contains("touches a private definition"));
     assert_eq!(decisions_and_yaml(&dir), before);
     let shown = owner.proposals().unwrap().remove(0);
-    assert!(shown.acceptable && shown.changes == Some(1), "{:?}", shown);
+    assert!(shown.acceptable && shown.definitions == Some(1), "{:?}", shown);
     owner.accept(&shown, &Decider::person("Sam")).unwrap();
     assert!(fs::read_to_string(dir.join("types/patron.yaml")).unwrap().contains("vetted first"));
 }
@@ -1645,9 +1693,9 @@ fn an_import_waits_on_its_branch_and_the_accept_merges_it_with_the_folders_hooks
     assert!(marker.exists(), "opening the import's branch ran the folder's reference-transaction hook");
     assert_eq!(git(&dir, &["rev-list", "--count", "main"]), "1", "main did not move");
     let w = space.proposals().unwrap().remove(0);
-    let areas: Vec<(String, usize)> = w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.things)).collect();
+    let areas: Vec<(String, usize)> = w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.definitions)).collect();
     assert_eq!(areas, [("Delivery".to_string(), 1), ("Sales".to_string(), 1)]);
-    assert_eq!(w.changes, Some(2));
+    assert_eq!(w.definitions, Some(2));
     fs::remove_file(&marker).unwrap();
     let done = space.accept(&w, &Decider::person("Sam")).unwrap();
     assert!(marker.exists(), "the merge ran the folder's hooks");

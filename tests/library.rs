@@ -730,7 +730,7 @@ fn the_library_and_the_page_accept_a_notes_import_alike() {
     // copy B: the library, as Sam
     let lib = Space::load(&lib_dir).unwrap();
     let w = lib.proposals().unwrap().remove(0);
-    assert!(w.acceptable && w.changes == Some(1), "{:?}", w);
+    assert!(w.acceptable && w.definitions == Some(1), "{:?}", w);
     let lib_id = w.id.clone();
     lib.accept(&w, &Decider::person("Sam")).unwrap();
     // copy A: the page's Accept all, as Sam

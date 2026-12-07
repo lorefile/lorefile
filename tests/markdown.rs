@@ -1139,8 +1139,8 @@ fn the_library_accepts_a_notes_import_whole() {
         let w = &waiting[0];
         assert!(w.acceptable && w.blocked.is_none(), "an import is accepted here now: {:?}", w.blocked);
         assert_eq!(w.via, "Sam via CLI");
-        assert_eq!(w.changes, Some(2), "{:?}", w.changes);
-        let areas: Vec<(String, usize)> = w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.things)).collect();
+        assert_eq!(w.definitions, Some(2), "{:?}", w.definitions);
+        let areas: Vec<(String, usize)> = w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.definitions)).collect();
         assert_eq!(areas, vec![("Delivery".to_string(), 2)]);
         let wanted = proposed(&pending(&space)[0]);
         let done = lib.accept(w, &lorefile::Decider::person("Sam").app("assistant")).unwrap();
