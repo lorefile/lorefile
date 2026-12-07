@@ -385,6 +385,6 @@ fn a_link_named_with_a_wildcard_never_reads_past_the_fence() {
     tmp.put("sam/types/far.yaml", "entity: Far\ndescription: Rows kept by a link.\narea: Work\nsource: { connection: far_files, table: clients, key: client_id }\nproperties:\n  client_id: { type: string, key: true, description: The id. }\n  name: { type: string, description: The name. }\n");
     let (ok, out, err) = cli(&dir, &["--json", "instances", "Far"]);
     assert!(!out.contains("Outside Row"), "{}{}", out, err);
-    assert!(!ok || cli_json(&dir, &["instances", "Far"])["rows"].as_array().map_or(true, |r| r.is_empty()), "{}{}", out, err);
+    assert!(!ok || cli_json(&dir, &["instances", "Far"])["rows"].as_array().is_none_or(|r| r.is_empty()), "{}{}", out, err);
     assert!(coded(&dir, "W132").iter().any(|m| m.contains("far_files")), "{:?}", coded(&dir, "W132"));
 }
