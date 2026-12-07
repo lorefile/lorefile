@@ -436,7 +436,7 @@ fn a_page_edit_under_private_never_enters_a_draft_or_main() {
     assert!(!git(&space, &["ls-tree", "-r", "--name-only", "main"]).contains("private/"), "main holds no file under private/");
     assert!(!git(&space, &["log", "--all", "--name-only", "--format="]).contains("private/"), "no commit anywhere holds one");
     assert!(fs::read_to_string(space.join("types/customer.yaml")).unwrap().contains("Someone who buys from us."), "the shared edit is published");
-    let (_, act) = http(srv.port, "GET", "/s/eve/api/activity", &[], "");
+    let (_, _, act) = http(srv.port, "GET", "/s/eve/api/activity", &[], "");
     assert!(!act.contains("private/types/people.yaml"), "the activity log names no private file: {}", act);
     // and Push has nothing private to refuse
     let shared = srv.dir.join("eve.git");
