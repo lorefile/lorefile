@@ -124,7 +124,7 @@ fn private_kind(kind: &str) -> crate::private::Kind {
 }
 
 /// Whether `on` (an entry's owner) is `owner` or a part of it, up the chain of owners.
-fn belongs(set: &crate::private::PrivateSet, mut on: Option<&crate::private::Item>, owner: &crate::private::Item) -> bool {
+fn belongs<'a>(set: &'a crate::private::PrivateSet, mut on: Option<&'a crate::private::Item>, owner: &crate::private::Item) -> bool {
     for _ in 0..8 {
         match on {
             Some(o) if o == owner => return true,
@@ -316,7 +316,7 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
         }
     }
     let summary = format!("{} ({})", summary, for_words(&for_, to.id));
-    let plan = crate::patch::BatchPlan { files: vec![(plan_file.clone(), text)], summaries: vec![summary.clone()], kinds: vec![(kind.to_string(), name.clone())], op_files: vec![plan_file] };
+    let plan = crate::patch::BatchPlan { files: vec![(plan_file.clone(), text)], summaries: vec![summary.clone()], kinds: vec![(kind.to_string(), name.clone())], op_files: vec![plan_file.clone()] };
     // one promote at a time into a space, as one Accept at a time
     let _lock = edit::SpaceLock::take(to.dir, edit::DECIDE_LOCK)?;
     // the same promote waiting already: one card, not two (the 0.4.4 review, notes)
