@@ -4412,7 +4412,9 @@ function privateShare(g){
   const p = g.private, tracked = p ? ((p.carried || {}).tracked || []) : [], untracked = p ? ((p.carried || {}).untracked || []) : [];
   if (!p || (!(p.stay || []).length && !(p.travel || []).length && !tracked.length && !untracked.length)) return '';
   const dis = ro() ? 'disabled' : '';
-  const stay = `<div>${plural(p.pushed_files || 0, 'file')} ${(p.pushed_files || 0) === 1 ? 'goes' : 'go'} with a push${(p.stay || []).length ? ` · ${plural(p.stay.length, 'file')} stay on this computer (<code>private/</code>)` : ''}</div>`;
+  const stay = `<div>${plural(p.pushed_files || 0, 'file')} ${(p.pushed_files || 0) === 1 ? 'goes' : 'go'} with a push${(p.stay || []).length ? ` · ${plural(p.stay.length, 'file')} ${p.stay.length === 1 ? 'stays' : 'stay'} on this computer (<code>private/</code>)` : ''}</div>`;
+  // a refused Push lists the same rows under Push: they show once
+  if (PUSH_REFUSED) return `<div class="label mt-1">Private definitions</div>${stay}<div class="hint">Push was refused: what it would send that is meant to stay here is listed under Push.</div>`;
   // #34 and #60: a file under private/ that git tracks is refused by Push unless the remote has it as it is
   const inGit = tracked.length ? `<div class="need-line"><b>${plural(tracked.length, 'file')} in <code>private/</code> ${tracked.length === 1 ? 'is' : 'are'} tracked by git. Push refuses to send ${tracked.length === 1 ? 'it' : 'them'} until you stop tracking ${tracked.length === 1 ? 'it' : 'them'} or push anyway, unless the remote already has ${tracked.length === 1 ? 'it' : 'them'} as ${tracked.length === 1 ? 'it is' : 'they are'}:</b>${tracked.map(f => `<div class="row"><span class="mono">${esc(f)}</span><button class="small" onclick="STOP_SHOWN=!STOP_SHOWN;render()">Stop tracking it</button></div>`).join('')}${STOP_SHOWN && !PUSH_REFUSED ? stopCmds(false, null, false, false) : ''}</div>` : '';
   const notIgnored = untracked.length ? `<div class="need-line"><b>${plural(untracked.length, 'file')} in <code>private/</code> ${untracked.length === 1 ? 'is' : 'are'} not ignored by git, so the next commit would take ${untracked.length === 1 ? 'it' : 'them'} in:</b>${untracked.map(f => `<div class="row"><span class="mono">${esc(f)}</span></div>`).join('')}<div class="hint">Add <code>/private/</code> to <code>.gitignore</code> in this space's folder.</div></div>` : '';
@@ -5134,7 +5136,7 @@ function pushRefusedHtml(){
 // not pushed yet (the remote doesn't have it as it is), so the move alone doesn't clear the refusal:
 // the confirm says so, and the row then shows how to rewrite those commits
 async function moveToPrivate(file, i){
-  if (!confirm(`Move ${file} to private/? From then on it stays out of commits, hidden from agents and exports unless they ask. A commit you have not pushed yet still has its text, so Push stays refused until that commit is rewritten (the card shows how), or you push anyway. If a shared file needs something in it, the move is refused and says what.`)) return;
+  if (!confirm(`Move ${file} to private/? From then on it stays out of commits, hidden from agents and exports unless they ask. If a commit you have not pushed yet still has its text, Push stays refused until that commit is rewritten (the card shows how), or you push anyway. If a shared file needs something in it, the move is refused and says what.`)) return;
   const r = await post(B + '/api/edit', { file, to_private: true });
   if (r.written && PUSH_REFUSED) for (const t of (PUSH_REFUSED.p.travel || [])) if (t.file === file && t.space === undefined) t.earlier = true;
   if (r.written && PUSH_REFUSED) PUSH_REFUSED.p.unreadable = (PUSH_REFUSED.p.unreadable || []).map(u => u.file === file && u.space === undefined ? Object.assign({}, u, { earlier: true }) : u);

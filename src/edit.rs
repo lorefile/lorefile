@@ -4410,16 +4410,15 @@ fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Inst
     // the whole tree at HEAD: a push sends every folder of the repository
     let tree = parse_tree(&ask(&["ls-tree", "-r", "-z", "--full-tree", "HEAD"])?);
     // the spaces it carries: every folder at HEAD that holds a manifest, at any depth (the 0.4.4
-    // review's item 5), the outermost of them (a manifest inside a space is that space's file), not
-    // under a folder the loader skips; and this one, whatever HEAD holds of it
-    let skipped = |dir: &str| dir.split('/').any(|c| c.starts_with('.') || c == "target" || c == "data");
+    // review's item 5), under any folder name (`data`, `target`, a dot: the loader skips those only
+    // inside a space), the outermost of them (a manifest inside a space is that space's file); and
+    // this one, whatever HEAD holds of it
     let mut found: Vec<String> = tree
         .iter()
         .filter_map(|(_, p)| {
             let (dir, file) = p.rsplit_once('/').unwrap_or(("", p.as_str()));
             matches!(file, "ontology.yaml" | "ontology.yml").then(|| dir.to_string())
         })
-        .filter(|d| !skipped(d))
         .collect();
     found.sort();
     found.dedup();
@@ -7400,6 +7399,10 @@ mod tests {
         std::fs::write(top.join("work/b/types/people.yaml"), THERAPIST).unwrap();
         std::fs::create_dir_all(top.join("work/b/private")).unwrap();
         std::fs::write(top.join("work/b/private/n.yaml"), "terms: []\n").unwrap();
+        // and one under a folder the loader skips inside a space (the re-check's note 4)
+        std::fs::create_dir_all(top.join("work/data")).unwrap();
+        std::fs::rename(starter("p60-deep-c"), top.join("work/data/c")).unwrap();
+        std::fs::write(top.join("work/data/c/types/people.yaml"), THERAPIST.replace("Therapist", "Dentist")).unwrap();
         sh(&top, &["init", "-q", "-b", "main"]);
         let bin = scratch("p60-deep-bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -7407,7 +7410,7 @@ mod tests {
         o.commit("Two spaces, two folders down");
         let e = git_push(&top.join("work/a"), None).unwrap_err();
         let t = e.travel.clone().unwrap();
-        assert_eq!(t.keyed.iter().map(|k| (k.space.as_str(), k.name.as_str(), k.here)).collect::<Vec<_>>(), vec![("work/b", "Therapist", false)]);
+        assert_eq!(t.keyed.iter().map(|k| (k.space.as_str(), k.name.as_str(), k.here)).collect::<Vec<_>>(), vec![("work/b", "Therapist", false), ("work/data/c", "Dentist", false)]);
         assert_eq!(t.files.iter().map(|f| (f.space.as_str(), f.file.as_str())).collect::<Vec<_>>(), vec![("work/b", "private/n.yaml")]);
         assert!(e.words.contains("\nIn work/b: Therapist is private"), "{}", e.words);
         assert_eq!(o.remote_paths(), "");
