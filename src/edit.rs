@@ -4154,7 +4154,9 @@ pub fn private_in_push(root: &Path) -> Result<Travel, Unanswered> {
     let has = remote_has(&repo, &guard, &urls, until)?;
     // what Push can't tell, it doesn't guess: nothing is listed, so the card shows no commands
     if let Some(why) = has.iter().find_map(|h| h.unreachable.clone()) {
-        return Ok(Travel { stop: Some(format!("{} Push couldn't reach the remote to check what it has, so nothing was sent.", why)), ..Travel::default() });
+        // the settings Push left out last, as on every failed Push (`left_out_words`)
+        let said = format!("{} Push couldn't reach the remote to check what it has, so nothing was sent.", why);
+        return Ok(Travel { stop: Some(left_out_words(said, &guard)), ..Travel::default() });
     }
     if has.iter().any(|h| h.ahead) {
         return Ok(Travel { stop: Some("The shared copy has changes this space does not have yet. Pull first, then push.".into()), ..Travel::default() });
@@ -4210,7 +4212,7 @@ fn remote_has(repo: &Path, guard: &NetGuard, urls: &[String], until: std::time::
         let said = match git_net(repo, guard, &args) {
             Ok(s) => s,
             Err(e) => {
-                out.push(RemoteHas { url: url.clone(), unreachable: Some(left_out_words(in_words(&e, &remote_label(url).0), guard)), ..Default::default() });
+                out.push(RemoteHas { url: url.clone(), unreachable: Some(in_words(&e, &remote_label(url).0)), ..Default::default() });
                 continue;
             }
         };
