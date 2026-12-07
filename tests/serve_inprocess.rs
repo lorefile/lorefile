@@ -629,7 +629,7 @@ fn a_direct_token_on_a_server_with_edits_off_still_cannot_write() {
     let before: Vec<(PathBuf, String)> = yaml_of(&space.0);
     let server = Server::start(&space.0, &options()).unwrap();
     let editor = Tokens::open(&space.0).unwrap().add("editor", &TokenSpec::direct()).unwrap();
-    let r = mcp(server.addr(), &editor, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "add_term", "term": "vendor", "means": "Supplier", "reason": "people say vendor" } } }));
+    let r = mcp(server.addr(), &editor, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "add_term", "term": "parts-house", "means": "Supplier", "reason": "people say parts-house" } } }));
     assert_eq!(r.status, 200, "{}", r.body);
     assert_ne!(r.json()["result"]["isError"], true, "{}", r.body);
     server.stop().unwrap();
