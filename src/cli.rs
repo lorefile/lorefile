@@ -25,6 +25,11 @@ pub(crate) struct Cli {
     /// Leave out the examples and packs that ship inside the binary.
     #[arg(long, global = true)]
     no_examples: bool,
+    /// [experimental] Offer the built-in examples to agents on `--tools core` too (`mcp`,
+    /// `serve`). Without it a core agent is offered your own spaces only; the other sets always
+    /// list the examples.
+    #[arg(long, global = true, conflicts_with = "no_examples")]
+    examples: bool,
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
     json: bool,
@@ -231,6 +236,11 @@ enum Cmd {
         #[command(subcommand)]
         op: Option<PreviewCmd>,
     },
+    /// Propose a change in another space for a person there to accept: `propose promote`.
+    Propose {
+        #[command(subcommand)]
+        op: ProposeCmd,
+    },
     /// Write a small starter ontology into a folder.
     Init { path: Option<PathBuf> },
     /// Move a space to the file format this Lorefile writes (format 5), as one commit. Until then
@@ -425,6 +435,42 @@ enum TokenCmd {
 }
 
 #[derive(Subcommand)]
+enum ProposeCmd {
+    /// Move one definition of this space, or one decided fact of it, up into a space it builds on
+    /// (`uses:`). Queued in that space's inbox for a person there; nothing is written in either
+    /// space until they accept it (#75).
+    #[command(group(clap::ArgGroup::new("what").required(true).args(["entity", "term", "metric", "action", "guardrail", "function"])))]
+    Promote {
+        #[arg(long)]
+        entity: Option<String>,
+        /// A glossary word.
+        #[arg(long)]
+        term: Option<String>,
+        #[arg(long)]
+        metric: Option<String>,
+        #[arg(long)]
+        action: Option<String>,
+        /// A guardrail, by its id.
+        #[arg(long)]
+        guardrail: Option<String>,
+        #[arg(long)]
+        function: Option<String>,
+        /// One decided fact of the definition, by its `id`, instead of the whole definition.
+        #[arg(long)]
+        decision: Option<String>,
+        /// The space it goes up into: a folder beside this one that this space uses.
+        #[arg(long)]
+        to: String,
+        /// Why, for the people who review it there.
+        #[arg(long)]
+        reason: Option<String>,
+        /// Your name, shown on the proposal.
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum PreviewCmd {
     /// Every preview this Lorefile has, and which ones this space turns on (the default).
     List,
@@ -552,6 +598,12 @@ pub(crate) fn print_report(ont: &Ontology, report: &validate::Report, all: bool)
         status, st.types, st.relationships, st.constraints, st.actions, st.sources,
         report.errors().len(), report.warnings().len()
     );
+    // each used entity this space adds to (`extend: true`, #71): what is the base's and what is here
+    for t in ont.types.values() {
+        if let Some(w) = ont.extension_words(t) {
+            eprintln!("  {}", w);
+        }
+    }
 }
 
 /// A code said more often than this shows its first `SHOWN` lines and one line for the rest.
@@ -665,6 +717,43 @@ fn version_line() -> &'static str {
 
 /// `lorefile preview list|on|off`: what this copy has, and a person turning one on or off for a
 /// space, through the save gate like any edit (Lorefile never turns one on by itself).
+/// `lorefile propose promote` (#75): the target found as `compose` finds `uses: {space}`, a folder
+/// beside this space, and the promote queued in its inbox.
+fn propose_cmd(ont: &Ontology, dir: &Path, op: &ProposeCmd, include_private: bool, as_json: bool) -> Result<()> {
+    let ProposeCmd::Promote { entity, term, metric, action, guardrail, function, decision, to, reason, by } = op;
+    let (kind, name) = [("entity", entity), ("term", term), ("metric", metric), ("action", action), ("guardrail", guardrail), ("function", function)]
+        .into_iter()
+        .find_map(|(k, v)| v.as_deref().map(|n| (k, n)))
+        .unwrap_or_else(|| written_wrong("name what to promote: --entity, --term, --metric, --action, --guardrail or --function"));
+    let to = to.trim();
+    let from_id = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let shipped = to.starts_with('@') || to.starts_with("pack:");
+    let target_dir = if shipped {
+        dir.to_path_buf()
+    } else {
+        if to.is_empty() || to.contains("..") || Path::new(to).is_absolute() {
+            bail!("--to names a space beside this one by its folder name, as `uses: {{space: …}}` does");
+        }
+        let d = dir.parent().map(|p| p.join(to)).filter(|d| d.join("ontology.yaml").is_file() || d.join("ontology.yml").is_file());
+        match d {
+            Some(d) => d,
+            None => bail!("there is no space `{}` beside {} (promote reaches a space this one builds on, a folder in the same folder)", to, from_id),
+        }
+    };
+    let via = trust::by_words(by.as_deref(), "CLI");
+    let ask = promote::Ask { kind, name, decision: decision.as_deref(), reason: reason.as_deref().unwrap_or(""), via: &via, include_private };
+    let target = promote::Target { id: to, dir: &target_dir, shipped };
+    let spaces_root = target_dir.parent().unwrap_or(&target_dir).to_path_buf();
+    let p = promote::promote(ont, &from_id, &target, &spaces_root, &ask).map_err(|e| anyhow::anyhow!("{} (nothing was queued)", e))?;
+    let j = promote::answer(&p, to);
+    if as_json {
+        print_json(&j);
+    } else {
+        println!("{}", j["words"].as_str().unwrap_or(""));
+    }
+    Ok(())
+}
+
 fn preview_cmd(ont: &Ontology, report: &validate::Report, dir: &Path, spaces_root: &Path, builtin: bool, op: &PreviewCmd, as_json: bool) -> Result<()> {
     let running = env!("CARGO_PKG_VERSION");
     let on_words = |on: &[preview::Named]| if on.is_empty() { "nothing".to_string() } else { preview::render(on).join(", ") };
@@ -924,7 +1013,7 @@ pub fn main() -> Result<()> {
         Cmd::Mcp { allow_edit, commit_edits, no_commit_edits, no_history, acts_as, tools } => {
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default());
+            return mcp::run_stdio(reg, edit, cli.space, acts_as, tools.unwrap_or_default(), cli.examples);
         }
         Cmd::Serve { port, host, allow_edit, commit_edits, no_commit_edits, no_history, token, agent_token, no_auth, no_oauth, public_url, oauth_redirect, allow_host, tools, .. } => {
             let public_url = public_url.or_else(|| std::env::var("LOREFILE_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()));
@@ -937,7 +1026,7 @@ pub fn main() -> Result<()> {
             login.hosts = allow_host.iter().map(|h| serve::allowed_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
             let edit = edit_config(allow_edit, commit_edits, no_commit_edits);
             start_histories(&reg, edit, no_history);
-            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default());
+            return serve::run(reg, &host, port, edit, login, flags, None, tools.unwrap_or_default(), cli.examples);
         }
         _ => {}
     }
@@ -1000,6 +1089,10 @@ pub fn main() -> Result<()> {
         let root = reg.root.clone();
         let loaded = reg.get(&space_id)?;
         return preview_cmd(&loaded.ont, &loaded.report, &loaded.dir, &root, builtin, op.as_ref().unwrap_or(&PreviewCmd::List), cli.json);
+    }
+    if let Cmd::Propose { op } = &cli.cmd {
+        let loaded = reg.get(&space_id)?;
+        return propose_cmd(&loaded.ont, &loaded.dir, op, cli.include_private, cli.json);
     }
     if let Cmd::Trust { op } = &cli.cmd {
         let builtin = reg.info(&space_id).map(|s| s.builtin).unwrap_or(false);
@@ -1172,6 +1265,8 @@ pub fn main() -> Result<()> {
             let sample = data.sample_note(&name);
             // notes a markdown source passed over (#70)
             let skipped = data.skipped_note(&name);
+            // an entity this space extends says where each row comes from, beside the rows (#71)
+            let from = data::row_from(ont, &data, &name, 0, shown.len());
             if cli.json {
                 let mut j = json!({ "type": name, "total": total, "rows": shown });
                 if let Some(n) = &sample {
@@ -1180,6 +1275,9 @@ pub fn main() -> Result<()> {
                 if let Some(s) = &skipped {
                     j["skipped"] = json!(s);
                 }
+                if let Some(f) = &from {
+                    j["row_from"] = json!(f);
+                }
                 print_json(&j)
             } else {
                 if let Some(n) = &sample {
@@ -1187,6 +1285,9 @@ pub fn main() -> Result<()> {
                 }
                 if let Some(s) = &skipped {
                     eprintln!("{}", s);
+                }
+                if let Some(f) = &from {
+                    eprintln!("{}", data::row_from_words(f));
                 }
                 for r in &shown {
                     println!("{}", serde_json::to_string(r).unwrap_or_default());
@@ -1313,7 +1414,7 @@ pub fn main() -> Result<()> {
         Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
         Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Migrate { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -2053,7 +2154,7 @@ fn token_day(at: Option<&str>, today_too: bool) -> String {
 fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
     match op {
         TokenCmd::Add { name, level, acts_as, private, tools } => {
-            let token = tokens::add(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref()).map_err(|e| anyhow::anyhow!(e))?;
+            let token = tokens::add(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref()).map_err(|e| anyhow::anyhow!(e.to_string()))?;
             if json_out {
                 print_json(&json!({ "name": name, "token": token, "level": level.word(), "private": private, "acts_as": acts_as, "tools": tools.as_ref().map(|t| t.flag()) }));
                 return Ok(());
@@ -2078,21 +2179,16 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
                 println!("No named tokens. Make one: lorefile token add <name> --level read");
                 return Ok(());
             }
-            let level_words = |w: &str| match w {
-                "propose" => tokens::Level::Propose.words(),
-                "direct" => tokens::Level::Direct.words(),
-                _ => tokens::Level::Read.words(),
-            };
             let mut rows = vec![["Name".to_string(), "Level".into(), "Private".into(), "Acts as".into(), "Tools".into(), "Made".into(), "Last used".into()]];
             for t in &list {
                 rows.push([
-                    t["name"].as_str().unwrap_or("").to_string(),
-                    level_words(t["level"].as_str().unwrap_or("")).to_string(),
-                    if t["private"].as_bool().unwrap_or(false) { "on" } else { "off" }.to_string(),
-                    t["acts_as"].as_str().unwrap_or("-").to_string(),
-                    t["tools"].as_str().unwrap_or("-").to_string(),
-                    token_day(t["created"].as_str(), false),
-                    token_day(t["last_used"].as_str(), true),
+                    t.name.clone(),
+                    t.level.words().to_string(),
+                    if t.private { "on" } else { "off" }.to_string(),
+                    t.acts_as.clone().unwrap_or_else(|| "-".into()),
+                    t.tools.clone().unwrap_or_else(|| "-".into()),
+                    token_day(Some(&t.created), false),
+                    token_day(t.last_used.as_deref(), true),
                 ]);
             }
             let widths: Vec<usize> = (0..7).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
@@ -2102,7 +2198,7 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
             }
         }
         TokenCmd::Revoke { name } => {
-            tokens::revoke(dir, name).map_err(|e| anyhow::anyhow!(e))?;
+            tokens::revoke(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
             if json_out {
                 print_json(&json!({ "revoked": name }));
             } else {
@@ -2217,7 +2313,7 @@ fn first_run() -> Result<()> {
     eprintln!("Next time: lorefile serve --dir spaces --allow-edit");
     let reg = Registry::discover(&root, true, true)?;
     let login = serve::resolve_login(&reg.root, None, None, false)?;
-    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All)
+    serve::run(reg, "127.0.0.1", first_run_port(), edit_config(true, false, false), login, serve::OAuthFlags::default(), Some(open), mcp::ToolSet::All, false)
 }
 
 /// `lorefile examples`: list, add, remove.

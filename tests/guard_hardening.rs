@@ -133,6 +133,44 @@ fn a_crlf_file_keeps_crlf_on_every_save_that_writes_it_again() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_file_keeps_whether_its_last_line_ends_in_a_newline() {
+    // the release review of #63: 28 of 29 ops that changed a file added a last newline it never had
+    let dir = scratch("last-newline");
+    crlf_space(&dir, 5);
+    for rel in ["ontology.yaml", "sources/shop.yaml", "types/order.yaml", "actions/refund.yaml"] {
+        let t = fs::read_to_string(dir.join(rel)).unwrap().replace("\r\n", "\n");
+        // every file LF; the refund action keeps its last newline, the others end without one
+        fs::write(dir.join(rel), if rel == "actions/refund.yaml" { t } else { t.trim_end_matches('\n').to_string() }).unwrap();
+    }
+    write(&dir, &[("glossary.yaml", "terms:\n  - term: purchase\n    means: Order")]);
+    let read = |rel: &str| fs::read_to_string(dir.join(rel)).unwrap();
+    let ops = [
+        json!({ "op": "set_type_description", "type": "Order", "text": "An order placed.", "reason": "r" }),
+        json!({ "op": "set_property_description", "type": "Order", "property": "total", "text": "What the customer paid.", "reason": "r" }),
+        json!({ "op": "add_term", "term": "checkout", "means": "Order", "reason": "r" }),
+    ];
+    for op in ops {
+        let r = mcp(&dir, &[("propose_patch", op)]);
+        assert!(!r[0].1, "{:?}", r);
+    }
+    let order = read("types/order.yaml");
+    assert!(order.contains("An order placed.") && order.contains("What the customer paid.") && !order.ends_with('\n'), "{:?}", order);
+    let glossary = read("glossary.yaml");
+    assert!(glossary.contains("term: checkout") && glossary.ends_with("means: Order"), "{:?}", glossary);
+    // a whole file sent without its last newline keeps the one the file had
+    let r = mcp(&dir, &[("propose_change", json!({ "file": "actions/refund.yaml", "content": "action: refund_order\ndescription: Refund it.\ninputs: { order: Order }", "reason": "r" }))]);
+    assert!(!r[0].1, "{:?}", r);
+    assert!(read("actions/refund.yaml").ends_with("Refund it.\ninputs: { order: Order }\n"), "{:?}", read("actions/refund.yaml"));
+    // and CRLF with no last line end keeps both
+    fs::write(dir.join("types/order.yaml"), order.replace('\n', "\r\n")).unwrap();
+    let r = mcp(&dir, &[("propose_patch", json!({ "op": "set_type_description", "type": "Order", "text": "One checkout.", "reason": "r" }))]);
+    assert!(!r[0].1, "{:?}", r);
+    let order = read("types/order.yaml");
+    assert!(order.contains("One checkout.\r\n") && !order.replace("\r\n", "").contains('\n') && !order.ends_with('\n'), "{:?}", order);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 // ---------------- a refused field read through a pattern, or a kind's or parent's view ----------------
 
 /// A check's results by rule id.
@@ -143,6 +181,7 @@ fn check(dir: &Path, action: &str, input: &str) -> (String, Vec<(String, bool, S
     (j["verdict"].as_str().unwrap().to_string(), results)
 }
 
+#[cfg(feature = "duckdb")]
 fn rules(dir: &Path, items: &[(&str, &str)]) {
     let mut text = String::from("constraints:\n");
     for (id, sql) in items {
@@ -153,6 +192,7 @@ fn rules(dir: &Path, items: &[(&str, &str)]) {
 
 /// Payouts are their kinds' rows (`rows: kinds`); the kind BankPayout's binding divides `amount`
 /// by `by`. A Claim's guardrails read the parent's view, Payout.
+#[cfg(feature = "duckdb")]
 fn parent_space(dir: &Path, by: &str) {
     write(
         dir,
@@ -182,6 +222,7 @@ fn parent_space(dir: &Path, by: &str) {
 
 /// Payments with the binding that divides `amount` by `by`, and CardPayment, the `where` kind
 /// that shows the card ones. A Claim's guardrails read the kind's view.
+#[cfg(feature = "duckdb")]
 fn kind_space(dir: &Path, by: &str) {
     write(
         dir,
@@ -207,6 +248,8 @@ fn kind_space(dir: &Path, by: &str) {
     );
 }
 
+// a rule's `sql:` runs in DuckDB, which also reads which columns it picks (tests/README.md)
+#[cfg(feature = "duckdb")]
 #[test]
 fn a_sql_reading_a_refused_field_through_a_pattern_or_a_parents_view_answers_unknown() {
     let dir = scratch("parent");
@@ -232,6 +275,8 @@ fn a_sql_reading_a_refused_field_through_a_pattern_or_a_parents_view_answers_unk
     let _ = fs::remove_dir_all(&dir);
 }
 
+// a rule's `sql:` runs in DuckDB, which also reads which columns it picks (tests/README.md)
+#[cfg(feature = "duckdb")]
 #[test]
 fn a_sql_reading_a_refused_field_through_a_kinds_view_answers_unknown() {
     let dir = scratch("kind");

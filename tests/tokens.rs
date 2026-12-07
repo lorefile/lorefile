@@ -283,6 +283,16 @@ fn a_proposal_names_its_token() {
     let p = proposals_of(&dir);
     let via = p[0]["via"].as_str().unwrap();
     assert!(regex::Regex::new(r#"^agent via MCP \(token "nightly", made \d{1,2} [A-Z][a-z]{2}\)$"#).unwrap().is_match(via), "{}", via);
+    assert!(p[0].get("caller").is_none(), "no bound caller: {}", p[0]);
+    // #68: a token made with --as is named with its caller, after the label; the address stays
+    let restock = token_add(&dir, "restock", &["--level", "propose", "--as", "Restock bot"]);
+    let (err, texts) = tool(7803, &restock, "propose_patch", add_term("parts-house"));
+    assert!(!err, "{:?}", texts);
+    let p = proposals_of(&dir);
+    let bound = p.iter().find(|p| p["via"].as_str().unwrap().contains("\"restock\"")).expect("the restock token's proposal");
+    let via = bound["via"].as_str().unwrap();
+    assert!(regex::Regex::new(r#"^agent via MCP \(token "restock", made \d{1,2} [A-Z][a-z]{2}\) as Restock bot$"#).unwrap().is_match(via), "{}", via);
+    assert_eq!(bound["caller"], "Restock bot");
 }
 
 #[test]
