@@ -4640,7 +4640,7 @@ pub struct PushRefused {
     pub words: String,
     /// The private definitions and files under `private/` it would have sent (`Travel::json` for
     /// the Share card), when that is why.
-    pub travel: Option<Travel>,
+    pub travel: Option<Box<Travel>>,
 }
 
 impl From<String> for PushRefused {
@@ -4722,7 +4722,7 @@ pub fn git_push(root: &Path, anyway: Option<&str>) -> Result<String, PushRefused
         return Err(why.clone().into());
     }
     if !travel.is_empty() && anyway.is_none() {
-        return Err(PushRefused { words: travel.words(), travel: Some(travel) });
+        return Err(PushRefused { words: travel.words(), travel: Some(Box::new(travel)) });
     }
     git_net(&repo, &guard, &args).map_err(|e| left_out_words(in_words(&e, &host), &guard))?;
     let said = if travel.is_empty() { format!("Pushed to {}", label) } else { format!("Pushed to {} anyway, with {}", label, travel.counts()) };
@@ -6995,7 +6995,7 @@ mod tests {
         o.write("types/people.yaml", THERAPIST);
         o.commit("Add Therapist");
         let e = git_push(&o.dir, None).unwrap_err();
-        let t = e.travel.clone().expect("the refusal carries the items");
+        let t = *e.travel.clone().expect("the refusal carries the items");
         assert_eq!(t.keyed, vec![Keyed { space: String::new(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false, changed: false }]);
         assert!(t.files.is_empty(), "{:?}", t.files);
         assert!(e.words.starts_with("Push refused: 1 private definition would leave this computer. Nothing was sent.\n"), "{}", e.words);
@@ -7074,7 +7074,7 @@ mod tests {
         o.write("types/people.yaml", &THERAPIST.replace("    private: true\n", "    private: true\n    nonsense: 1\n"));
         o.commit("Therapist, with a typo");
         let e = git_push(&o.dir, None).unwrap_err();
-        let t = e.travel.clone().unwrap();
+        let t = *e.travel.clone().unwrap();
         assert!(t.keyed.is_empty(), "{:?}", t.keyed);
         assert_eq!(t.unreadable, vec![CarriedFile { space: String::new(), here: true, file: "types/people.yaml".into(), earlier: false, changed: false, ignored: false }]);
         assert!(e.words.starts_with("Push refused: 1 file that could not be read would leave this computer."), "{}", e.words);
@@ -7124,7 +7124,7 @@ mod tests {
         std::fs::remove_file(o.dir.join("types/doc.yaml")).unwrap();
         o.commit("Both gone");
         sh(&o.dir, &["config", "log.showRoot", "false"]);
-        let t = git_push(&o.dir, None).unwrap_err().travel.unwrap();
+        let t = *git_push(&o.dir, None).unwrap_err().travel.unwrap();
         assert_eq!(t.keyed.iter().map(|k| (k.name.as_str(), k.earlier)).collect::<Vec<_>>(), vec![("Doctor", true)]);
         assert_eq!(t.files.iter().map(|f| (f.file.as_str(), f.earlier)).collect::<Vec<_>>(), vec![("private/notes.yaml", true)]);
         assert_eq!(o.remote_paths(), "");
@@ -7166,7 +7166,7 @@ mod tests {
         // are for it alone
         sh(&o.bin, &["init", "-q", "--bare", "-b", "main", "empty.git"]);
         git_set_remote(&o.dir, &o.dir, &o.bin.join("empty.git").to_string_lossy()).unwrap();
-        let t = git_push(&o.dir, None).unwrap_err().travel.unwrap();
+        let t = *git_push(&o.dir, None).unwrap_err().travel.unwrap();
         assert!(t.remote_empty && t.base.is_none(), "{:?}", t);
         assert_eq!(t.json()["remote_empty"], true);
         // a remote with history: the commands fold onto its copy, never start again
@@ -7174,7 +7174,7 @@ mod tests {
         sh(&o.dir, &["pull", "-q", "--no-rebase", "origin", "main"]);
         o.write("types/people.yaml", &THERAPIST.replace("Thursdays", "Fridays"));
         o.commit("Fridays");
-        let t = git_push(&o.dir, None).unwrap_err().travel.unwrap();
+        let t = *git_push(&o.dir, None).unwrap_err().travel.unwrap();
         assert!(!t.remote_empty && t.base.is_some(), "{:?}", t);
     }
 
@@ -7190,7 +7190,7 @@ mod tests {
         sh(&o.dir, &["add", "-f", "private/notes.yaml"]);
         o.commit("Notes");
         let e = git_push(&o.dir, None).unwrap_err();
-        let t = e.travel.clone().unwrap();
+        let t = *e.travel.clone().unwrap();
         assert!(t.keyed.is_empty(), "{:?}", t.keyed);
         assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: false, changed: false, ignored: true }]);
         assert!(e.words.starts_with("Push refused: 1 file under private/ would leave this computer."), "{}", e.words);
@@ -7221,7 +7221,7 @@ mod tests {
         sh(&o.dir, &["add", "-f", "private/notes.yaml"]);
         o.commit("Take it back");
         let e = git_push(&o.dir, None).unwrap_err();
-        let t = e.travel.clone().unwrap();
+        let t = *e.travel.clone().unwrap();
         assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/notes.yaml".into(), earlier: true, changed: true, ignored: true }]);
         assert!(e.words.contains("A commit this push sends holds a version of private/notes.yaml that the remote doesn't have"), "{}", e.words);
         assert!(!o.remote_paths().is_empty() && !Command::new("git").arg("--git-dir").arg(&o.bare).args(["log", "--all", "-p"]).output().map(|x| String::from_utf8_lossy(&x.stdout).contains("SECRETWORD")).unwrap(), "the secret never reached the remote");
@@ -7249,7 +7249,7 @@ mod tests {
         sh(&o.dir, &["rm", "-q", "--cached", "private/x.yaml"]);
         o.commit("Remove x");
         let e = git_push(&o.dir, None).unwrap_err();
-        let t = e.travel.clone().unwrap();
+        let t = *e.travel.clone().unwrap();
         assert_eq!(t.files, vec![CarriedFile { space: String::new(), here: true, file: "private/x.yaml".into(), earlier: true, changed: false, ignored: true }]);
         assert_eq!(t.json()["carried"]["earlier"], json!(["private/x.yaml"]));
         assert!(!o.remote_paths().contains("private/"), "{}", o.remote_paths());
@@ -7272,7 +7272,7 @@ mod tests {
         std::fs::rename(o.dir.join("types/people.yaml"), o.dir.join("private/types/people.yaml")).unwrap();
         o.commit("Move Therapist to private/");
         let e = git_push(&o.dir, None).unwrap_err();
-        let t = e.travel.clone().unwrap();
+        let t = *e.travel.clone().unwrap();
         assert_eq!(t.keyed, vec![Keyed { space: String::new(), here: true, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: true, changed: false }]);
         assert!(e.words.contains("Therapist is private, and a commit this push sends has it in types/people.yaml, so the remote would get it even though the files here no longer do"), "{}", e.words);
         assert_eq!(t.json()["travel"][0]["earlier"], true);
@@ -7377,7 +7377,7 @@ mod tests {
         o.commit("Two spaces");
         let one = top.join("brand-one");
         let e = git_push(&one, None).unwrap_err();
-        let t = e.travel.clone().unwrap();
+        let t = *e.travel.clone().unwrap();
         assert_eq!(t.keyed, vec![Keyed { space: "brand-two".into(), here: false, words: "Therapist".into(), kind: "entity", name: "Therapist".into(), file: "types/people.yaml".into(), earlier: false, changed: false }]);
         assert!(e.words.contains("\nIn brand-two: Therapist is private and types/people.yaml is a file Push sends"), "{}", e.words);
         assert_eq!(t.json()["travel"][0]["space"], "brand-two");
@@ -7411,7 +7411,7 @@ mod tests {
         let o = Origin::around(top.clone(), bin);
         o.commit("Two spaces, two folders down");
         let e = git_push(&top.join("work/a"), None).unwrap_err();
-        let t = e.travel.clone().unwrap();
+        let t = *e.travel.clone().unwrap();
         assert_eq!(t.keyed.iter().map(|k| (k.space.as_str(), k.name.as_str(), k.here)).collect::<Vec<_>>(), vec![("work/b", "Therapist", false), ("work/data/c", "Dentist", false)]);
         assert_eq!(t.files.iter().map(|f| (f.space.as_str(), f.file.as_str())).collect::<Vec<_>>(), vec![("work/b", "private/n.yaml")]);
         assert!(e.words.contains("\nIn work/b: Therapist is private"), "{}", e.words);

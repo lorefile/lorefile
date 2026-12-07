@@ -2721,7 +2721,7 @@ fn handle(mut req: Request, reg: &Mutex<Registry>, ctx: &Ctx) {
                 "commit" => edit::git_commit_all(&space.dir, str_field(&body, "message")).map(|h| format!("Committed {}", h)),
                 "push" if anyway && decided_by.is_none() => Err(agent_name_refusal(&body).unwrap_or_else(|| SAY_WHO.to_string())),
                 "push" => edit::git_push(&space.dir, decided_by.as_deref()).map_err(|e| {
-                    carried = e.travel.as_ref().map(edit::Travel::json);
+                    carried = e.travel.as_deref().map(edit::Travel::json);
                     e.words
                 }),
                 "remote" => edit::git_set_remote(&space.dir, &spaces_root, str_field(&body, "url")),
