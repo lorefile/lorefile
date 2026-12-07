@@ -119,7 +119,7 @@ propose_change reason                                            text
 propose_patch                                                    stable, may change the space (a person accepts)
 propose_patch decided                                            map | list of map
 propose_patch include_private                                    true or false
-propose_patch op                                                 one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_type_description, set_property_description, add_relationship, set_relationship_description, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_approvals, set_callers, set_retired, set_preview, set_extra, set_private, set_review_by
+propose_patch op                                                 one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_type_description, set_property_description, add_relationship, set_relationship_description, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_approvals, set_callers, set_retired, set_preview, set_extra, set_private, promote, set_review_by
 propose_patch op add_action                                      an op
 propose_patch op add_action.action                               a value, required
 propose_patch op add_action.approvals                            a value
@@ -279,6 +279,12 @@ propose_patch op move_to_area.area                               a value, requir
 propose_patch op move_to_area.type                               a value, required
 propose_patch op order_areas                                     an op
 propose_patch op order_areas.order                               a value, required
+propose_patch op promote                                         [experimental] an op
+propose_patch op promote.decision                                [experimental] a value
+propose_patch op promote.include_private                         [experimental] a value
+propose_patch op promote.kind                                    [experimental] a value, required
+propose_patch op promote.name                                    [experimental] a value, required
+propose_patch op promote.to                                      [experimental] a value, required
 propose_patch op record_check                                    an op
 propose_patch op record_check.against                            a value, required
 propose_patch op record_check.kind                               a value

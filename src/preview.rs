@@ -8,12 +8,12 @@
 //! the preview is refused too (E037). That check reads the YAML before it is parsed, from the one
 //! table below, so no preview can forget its own gate.
 //!
-//! No preview shipped in 0.4.0. The first is `review-by@1` (#77): a review date on a definition or a
-//! decision. Test builds hold it too, beside `test-flag@1` (one key on an action) and a few more, all
-//! named `test-…`, for the replaced, withdrawn and stable states.
+//! No preview shipped in 0.4.0 to 0.4.3; 0.4.4 ships three: `extend@1` (#71), `review-by@1` (#77)
+//! and `origin-policy@1` (#76). Test builds also hold `test-flag@1` (one key on an action) and a
+//! few more, all named `test-…`, for the replaced, withdrawn and stable states.
 
-// Every shipped preview is current, so the replaced, withdrawn and stable paths (and what lists
-// them) are reached only by the tests below.
+// Every shipped preview is current, so outside test builds the replaced, withdrawn and stable paths
+// (and what lists them) are reached only by the tests below.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::validate::{Diag, Level, Subject};
@@ -105,6 +105,17 @@ const REVIEW_KEYS: &[(&str, &str)] = &[
     ("decision", "review_by"),
 ];
 
+/// `extend@1` (#71, 0.4.4): `extend: true` on an entity adds fields and rows to the entity of the
+/// same name that a used pack or space defines, instead of replacing it.
+pub const EXTEND: Preview = Preview {
+    name: "extend",
+    revision: 1,
+    about: "Add fields and rows to an entity from a used pack or space (`extend: true` on an entity), without copying it.",
+    keys: &[("entity", "extend")],
+    since: "0.4.4",
+    state: State::Current,
+};
+
 /// `review-by@1` (#77): when a person should look at a definition or a decided fact again.
 const REVIEW_BY: Preview = Preview { name: "review-by", revision: 1, about: "A review date, `review_by:`, on a definition or a decision: validate, summary, describe and check say when one is past.", keys: REVIEW_KEYS, since: "0.4.4", state: State::Current };
 
@@ -114,13 +125,14 @@ const ORIGIN_POLICY: Preview = Preview { name: "origin-policy", revision: 1, abo
 
 /// The previews this Lorefile ships.
 #[cfg(not(test))]
-const TABLE: &[Preview] = &[REVIEW_BY, ORIGIN_POLICY];
+const TABLE: &[Preview] = &[EXTEND, REVIEW_BY, ORIGIN_POLICY];
 
 /// Test builds: the shipped previews, then the test-only ones. `test-flag@1` is the test-only
 /// preview phase 1 names; the others give the replaced, withdrawn and stable states something to
 /// stand on.
 #[cfg(test)]
 const TABLE: &[Preview] = &[
+    EXTEND,
     REVIEW_BY,
     ORIGIN_POLICY,
     Preview { name: "test-flag", revision: 1, about: "A flag on an action, for tests.", keys: &[("action", "test_flag")], since: "0.4", state: State::Current },

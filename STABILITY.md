@@ -55,8 +55,9 @@ Three levels:
    `preview:` (`lorefile preview on <name>`; only a person does). A preview
    may change shape, or be withdrawn, in any 0.4.x release. A copy that can't
    read the shape a space uses refuses the space; it never guesses. Shipped
-   packs never use one. 0.4.0 shipped none; the first are `review-by@1` and
-   `origin-policy@1`, and `stability/previews.txt` lists them.
+   packs never use one. 0.4.0 to 0.4.3 shipped none; 0.4.4 ships `extend@1`
+   (#71), `review-by@1` (#77) and `origin-policy@1` (#76);
+   `stability/previews.txt` lists them.
 5. **`extra:` is never read by a check.** Lorefile keeps it, shows it and
    exports it. Nothing under it changes a verdict, a mask, a grade or what a
    check runs.
@@ -103,16 +104,22 @@ Three levels:
    sends wait for a person on a space that keeps private definitions.
 11. **The library does less than the program, on purpose.** The `lorefile`
    crate's Rust API (since 0.4.1) never runs an action, in any release, and
-   reads no credential but the sign-in of a server it starts (below). Since
+   reads no credential but the sign-in of a server it starts (below);
+   `Tokens` reads and writes that same file, `.lorefile/tokens.json`, for a
+   server an app will start, and nothing else. Since
    0.4.2 it writes a space's YAML files in these three ways only, each
    through the page's save gate (the change compiled again on today's files,
    refused if the space would have an error, written, committed as one commit
    when the space's folder has its own history, and recorded):
    - `Space::accept` accepts a proposal for a named person, and is the page's
-     Accept, the same code: refused also if the space has changed since the
-     proposal was listed, and recorded with who accepted. None accepts
-     without a person's name. `Space::dismiss` sets a proposal aside the same
-     way.
+     Accept and its Accept all, the same code: refused also if the space has
+     changed since the proposal was listed, and recorded with who accepted.
+     Since 0.4.4 it takes an import (from notes or sheets) and a bundle
+     whole, as Accept all does: one record, and on a folder with its own
+     history one merge of the proposal's `imports/<id>` branch into `main`,
+     which runs the folder's hooks as any commit does; the page alone
+     accepts one area at a time. None accepts without a person's name.
+     `Space::dismiss` sets a proposal aside the same way.
    - The page of a server the library starts (`lorefile::Server`, the
      `serve` feature: the program's server in the app's process), with
      `ServeOptions::allow_edit(true)`: it accepts and edits under the
@@ -124,8 +131,13 @@ Three levels:
    With edits off (the default) a server the library starts writes no YAML
    file: its page reads, and every change an agent sends waits for a person.
 
-   No other call writes a YAML file: `propose` and `learn_run` write one
-   proposal under `.lorefile/`, and an `McpSession` only queues. Until 0.4.2
+   No other call writes a YAML file: `propose`, `learn_run` and (since
+   0.4.4) `import_markdown` write one proposal under `.lorefile/`; on a
+   folder with its own history `import_markdown` also opens `imports/<id>`
+   and runs the folder's `reference-transaction` and `post-index-change`
+   hooks, as `lorefile import` does. `export_markdown` writes Markdown
+   files outside the space and never a YAML file. An `McpSession` only
+   queues. Until 0.4.2
    this rule said the library never accepts a proposal and never writes a
    space's YAML files; that changed on the owner's decision, so that an app
    with its own review screen need not send its user to Lorefile's page. A
@@ -150,7 +162,10 @@ Three levels:
    Pull. Three things run the folder's own git settings on purpose, in the
    program as in such a server: a commit runs the folder's hooks; a
    proposal that waits on its own branch (an agent's, or an import's)
-   runs its `reference-transaction` and `post-index-change` hooks; and
+   runs its `reference-transaction` and `post-index-change` hooks (a
+   promote, from 0.4.4, waits on a branch of the base it goes into, so it
+   runs that base's two hooks, though the command named the space it came
+   from); and
    Push and Pull run the folder's `pre-push`, `post-merge` and
    `reference-transaction` hooks, and on a Push to an address that is a
    folder, that repository's `pre-receive`, `update` and `post-receive`
@@ -167,6 +182,17 @@ Three levels:
    repository's `git-receive-pack` or `git-upload-pack` with its own
    program settings off (`core.alternateRefsCommand`, `core.fsmonitor`,
    the automatic gc, and `receive.denyCurrentBranch` at git's default).
+   Since 0.4.4 Push also refuses to send a private definition (#60): a
+   `private: true` definition in a file it sends, a file under a space's
+   `private/` folder in the commits it sends, or a file it sends that may
+   hold one and could not be read, when the remote doesn't have it yet,
+   unless a person pushes anyway and gives their name, which the space's
+   activity log records with the counts only. To know, it asks each push
+   address what it has (`git ls-remote`, through the same guarded
+   transport and settings as the push), then asks git read-only questions
+   with the same settings turned off and no transport (`rev-list`,
+   `ls-tree`, `log`, `cat-file`) and compiles the files it would send; a
+   look that can't finish in 90 seconds sends nothing. Pull is unchanged.
    Read the hooks of a
    folder someone sent you before you serve it with edits on or press
    Push or Pull.
@@ -210,6 +236,8 @@ MCP tools
   `core` ones with shorter descriptions; it never changes what a tool does
   or answers. `serve --tools` is the default, not a limit: a named token
   made with its own `--tools` gets that set instead, wider or narrower.
+  Since 0.4.4 a `core` caller is offered the person's own spaces only;
+  `--examples` (experimental) offers it the built-in examples too.
 
   validate arguments   space, action, inputs, kinds, metrics, caller,
                        include_private (below)
@@ -288,7 +316,7 @@ Within stable tools
 CLI          query, tables, instances, neighbors, path, trust, examples,
              preview, token, the flag `mcp --as`, and the flag `--tools`
              on `mcp`, `serve` and `token add`, and what the sets `core`
-             and `stable` hold
+             and `stable` hold; the global flag `--examples` (0.4.4)
 CLI flags    export --markdown, import --from-markdown, and the notes they
              write and read (front matter, file names, what import
              understands)
@@ -300,9 +328,16 @@ Rust library the fields inside `WhereIs::detail`; an op `Change::ops`
              takes that `stability/mcp.txt` marks experimental;
              `Space::learn_run`, `Run`, `Learned`, `LearnedClaim`,
              `RefusedClaim`; `Space::proposals`, `Space::accept`,
-             `Space::dismiss`, `Decider`, `Waiting`, `Accepted`; `Server`,
+             `Space::dismiss`, `Decider`, `Waiting`, `WaitingArea`,
+             `Accepted`; `Space::export_markdown`,
+             `Space::markdown_notes`, `Space::import_markdown`,
+             `MarkdownOptions`, `Exported`, `MarkdownNote`, `Import`
+             (0.4.4); `Server`,
              `ServeOptions`, `McpSession` and `McpOptions` (0.4.2; each
-             line of them in `stability/api.txt` ends `[experimental]`)
+             line of them in `stability/api.txt` ends `[experimental]`);
+             `ToolSet`, `ServeOptions::tools`, `McpOptions::tools` and
+             `McpOptions::acts_as`; `Tokens`, `TokenSpec`, `TokenLevel` and
+             `TokenRow`; `Waiting::caller` (0.4.4)
 
 ## Internal
 

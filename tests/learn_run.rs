@@ -433,3 +433,39 @@ fn a_learned_set_approval_accepted_on_the_page_changes_one_line_and_adds_its_dec
         assert!(after.contains(kept), "{} was lost:\n{}", kept, after);
     }
 }
+
+#[test]
+fn a_learned_note_on_an_indented_list_adds_its_line_and_moves_no_other() {
+    // #63: accepting a run's "add a note" used to write `sources/social.yaml` again with its
+    // `notes:` flush left, so the diff showed the whole list as changed and hid the new line
+    let d = scratch("note-indent");
+    let social = "connection: social\nkind: website\ndescription: The brand's page.\nurl: https://social.example\nnotes:\n  - The account switcher is the avatar, top right.\n";
+    for (rel, text) in [("ontology.yaml", "name: brand\nversion: 0.1.0\nformat: 5\ndescription: A brand's pages.\n"), ("sources/social.yaml", social)] {
+        let p = d.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    let mut a = Agent::start_with(&d, &["--allow-edit"]);
+    let call = json!({
+        "run_name": "posting run", "run_at": "2026-11-28",
+        "steps": [{ "n": 22, "action": "observe", "result": "New posts start in Drafts" }],
+        "claims": [{ "op": "add_site_note", "connection": "social", "note": "New posts start in Drafts.", "evidence_step": 22 }],
+        // a site note changes what agents may do, so the user said yes to it in the chat
+        "answers": { "by": "Sam", "confirmed": [1] }
+    });
+    let j = json_of(&a.tool("learn_run", call));
+    let id = j["queued"].as_str().unwrap_or_else(|| panic!("{}", j)).to_string();
+    drop(a);
+    let _srv = serve(&d, 7663);
+    let (status, rv) = http(7663, "GET", &format!("/api/proposals/{}/review", id), "");
+    assert_eq!(status, 200, "{}", rv);
+    let (status, ok) = http(7663, "POST", "/api/proposals/accept", &json!({ "id": id, "by": "Sam", "seen": rv["fingerprint"] }).to_string());
+    assert_eq!(status, 200, "{}", ok);
+    let after = fs::read_to_string(d.join("sources/social.yaml")).unwrap();
+    let (removed, added) = changed_lines(social, &after);
+    assert!(removed.is_empty(), "nothing moves: {:?}\n{}", removed, after);
+    assert_eq!(added.first().map(|s| s.as_str()), Some("  - New posts start in Drafts."), "{}", after);
+    // the run's decision follows, its list in under `decided:` as the file writes lists
+    assert_eq!(added.get(1).map(|s| s.as_str()), Some("decided:"), "{}", after);
+    assert!(added[2..].iter().all(|l| l.starts_with("  - ") || l.starts_with("    ")), "{:?}", added);
+}

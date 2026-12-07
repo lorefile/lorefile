@@ -276,9 +276,35 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
     for o in &ont.overrides {
         let on: (&'static str, &str) = match o.kind { "metric" => ("metric", &o.name), "guardrail" => ("guardrail", &o.name), "action" => ("action", &o.name), "function" => ("function", &o.name), "source" => ("source", &o.name), _ => ("entity", &o.name) };
         let base = o.from.split(' ').next().unwrap_or("base");
-        match ont.manifest.overrides.iter().find(|n| n.kind.eq_ignore_ascii_case(o.kind) && n.name == o.name) {
+        // a word is recorded as `term=means`; it is said by its term
+        let shown = if o.kind == "word" { o.name.split('=').next().unwrap_or(&o.name) } else { o.name.as_str() };
+        let recorded = ont.manifest.overrides.iter().find(|n| n.kind.eq_ignore_ascii_case(o.kind) && n.name == o.name);
+        // W168 (#75): this space's copy says what the base's says, word for word, so it only stops a
+        // later change to the base's from reaching it (after a promote, say). A copy recorded in
+        // `overrides:` is kept on purpose (to pin it), and stays as silent as in 0.4.3 (the 0.4.4
+        // review, ontology 3)
+        if o.same && recorded.is_none() {
+            r.warn_on("W168", &o.file, on, format!("{} {} is the same as {}'s; remove this copy, and the {}'s is read here (a later change to it then reaches this space)", o.kind, shown, o.from, base));
+            continue;
+        }
+        // two bases define it (#75): the first listed in `uses:` wins, which is the order, not an override of this space's
+        let winner = ont.layer_of(&o.file).unwrap_or_else(|| "an earlier base".into());
+        if o.between_bases && recorded.is_none() {
+            // the listed base that brought each: a base brings its own bases with it (the 0.4.4 review, ontology 2)
+            let (wl, fl) = (ont.listed_base(&winner), ont.listed_base(&o.from));
+            let used = match ont.through_words(&winner) {
+                Some(t) => format!("{}'s ({})", winner, t),
+                None => format!("{}'s", winner),
+            };
+            let because = if wl != winner { format!("{} is listed before {} in `uses:`, and a base brings its own bases with it", wl, fl) } else { format!("{} is listed before {} in `uses:`", wl, fl) };
+            r.warn_on("W147", &o.file, on, format!("{} {} is in two bases: {} is used and {}'s is shadowed, because {}. If that is meant, record it in ontology.yaml, `overrides: [{{ kind: {}, name: {}, base: {} }}]`, and `validate` will say when {}'s changes; to use {}'s, list {} first or write the definition here", o.kind, shown, used, o.from, because, o.kind, o.name, o.base, o.from, o.from, fl));
+            continue;
+        }
+        match recorded {
             None => r.warn_on("W147", &o.file, on, format!("{} {} overrides the one from {}: this space's is the one that counts, and a change to the {}'s won't reach it. If that is meant, record it in ontology.yaml, `overrides: [{{ kind: {}, name: {}, base: {} }}]`, and `validate` will say when the {}'s changes", o.kind, o.name, o.from, base, o.kind, o.name, o.base, base)),
             Some(n) if n.base.trim() == o.base => {}
+            // two bases, one shadowing the other: this space wrote nothing (the 0.4.4 review, ontology 6)
+            Some(n) if o.between_bases => r.warn_on("W151", "ontology.yaml", on, format!("{} {} from {} (shadowed by {}'s) changed since this space recorded it (it recorded base {}, it is now {}): read what changed in {}'s, then record `base: {}`", o.kind, shown, o.from, winner, n.base.trim(), o.base, o.from, o.base)),
             Some(n) => r.warn_on("W151", "ontology.yaml", on, format!("{} {} from {} changed since this space overrode it (it recorded base {}, it is now {}): read what changed in the {}'s, then bring this space's up to date and record `base: {}`", o.kind, o.name, o.from, n.base.trim(), o.base, base, o.base)),
         }
     }
@@ -1774,6 +1800,14 @@ fn param_checks(ont: &Ontology, r: &mut Report) {
 /// readable) is said once, as W143 too.
 pub fn rows_report(ont: &Ontology, data: &crate::data::DataLayer) -> Vec<Diag> {
     let mut r = Report::default();
+    // E044: a row an extension adds whose key the base already has through its binding (#71): left
+    // out of every answer, said here, where the bound rows are read
+    for t in ont.types.values().filter(|t| !t.row_from.is_empty()) {
+        for (key, file) in data.row_clashes(&t.name) {
+            let base = ont.layer_of(&t.file).unwrap_or_else(|| "its base".into());
+            r.err_on("E044", &file, ("entity", &t.name), format!("{}'s row `{}` in {} is left out: {}'s {} already has a row with that key, read through its binding; an extension adds rows, so a change to one of {}'s needs a copy of the entity (an override)", t.name, key, file, base, t.name, base));
+        }
+    }
     let masked: Vec<String> = ont.types.values().flat_map(|t| t.masked_fields()).collect();
     let shown = |k: &str, v: &serde_json::Value| -> String {
         if !v.is_null() && masked.iter().any(|f| f.eq_ignore_ascii_case(k)) { crate::data::MASKED.to_string() } else { crate::ontology::yaml_words_json(v) }

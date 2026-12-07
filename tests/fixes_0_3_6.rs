@@ -399,10 +399,13 @@ fn m1_no_secret_of_a_website_source_reaches_an_answer_the_page_or_an_export() {
     }
     // the exports
     let work = scratch("m1-export");
-    let ttl = work.join("space.ttl");
-    assert!(Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["export", "--rdf", "--no-examples", "--dir"]).arg(&d).arg("--out").arg(&ttl).status().unwrap().success());
-    let t = fs::read_to_string(&ttl).unwrap();
-    assert!(leaks(&t).is_empty(), "Turtle shows {:?}", leaks(&t));
+    // Turtle needs the `rdf` feature (tests/README.md)
+    if cfg!(feature = "rdf") {
+        let ttl = work.join("space.ttl");
+        assert!(Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["export", "--rdf", "--no-examples", "--dir"]).arg(&d).arg("--out").arg(&ttl).status().unwrap().success());
+        let t = fs::read_to_string(&ttl).unwrap();
+        assert!(leaks(&t).is_empty(), "Turtle shows {:?}", leaks(&t));
+    }
     let ossie = work.join("ossie");
     assert!(Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["export", "--ossie", "--no-examples", "--dir"]).arg(&d).arg("--out").arg(&ossie).status().unwrap().success());
     for e in fs::read_dir(&ossie).unwrap() {

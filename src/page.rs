@@ -326,6 +326,20 @@ fn param<'a>(p: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
 /// page it is on. `detail=1` on entities adds
 /// what one entity's page needs besides `describe`.
 /// `marks`: what only the plane knows, for the Layers' `light=` and `changed=1`.
+/// The kind as overrides name it and the file of one listed definition, for its "from" chip (#75).
+fn layer_file(ont: &Ontology, k: Listed, name: &str) -> Option<(&'static str, String)> {
+    Some(match k {
+        Listed::Entity => ("entity", ont.types.get(name)?.file.clone()),
+        Listed::Word => ("word", ont.glossary.iter().find(|g| g.term.eq_ignore_ascii_case(name))?.file.clone()),
+        Listed::Metric => ("metric", ont.metrics.get(name)?.file.clone()),
+        Listed::Action => ("action", ont.action(name)?.file.clone()),
+        Listed::Guardrail => ("guardrail", ont.constraint(name)?.file.clone()),
+        Listed::Function => ("function", ont.functions.get(name)?.file.clone()),
+        Listed::Source => ("source", ont.sources.get(name)?.file.clone()),
+        _ => return None,
+    })
+}
+
 pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> Result<Json, String> {
     let ont = &st.ont;
     let word = param(p, "kind").ok_or_else(|| format!("say which kind: kind={}, file, diagnostic or graded", Listed::WORDS))?.to_ascii_lowercase();
@@ -451,6 +465,14 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
                     let bare = name.split_once('=').map(|(w, _)| w).unwrap_or(name);
                     if let Some(w) = crate::private::of_listed(k).and_then(|pk| crate::private::tag_words(st.private_set(), pk, bare)) {
                         r["private"] = json!(w);
+                    }
+                    // where it comes from, in a space built on others (#75): the "from" chip
+                    if let Some((kind, file)) = layer_file(ont, k, bare) {
+                        if let Some(Json::Object(l)) = ont.layer_json(kind, bare, &file) {
+                            for (key, v) in l {
+                                r[key.as_str()] = v;
+                            }
+                        }
                     }
                     Some(r)
                 })

@@ -1462,3 +1462,30 @@ fn deny_reads_no_acts_as() {
     assert_eq!(param(&r.header("Location").unwrap(), "error").as_deref(), Some("access_denied"));
     assert!(connections(port).is_empty());
 }
+
+/// #68: a connection a person allowed with "Acts as" is named with that caller in what it
+/// proposes: `agent via MCP (connection "ChatGPT", approved 7 Dec) as support-agent`. Port 7467.
+#[test]
+fn a_connections_acts_as_is_in_its_proposals_author() {
+    let folder = Folder::new(7467);
+    let port = 7467;
+    let _srv = start(&folder.0, port, &["--no-examples"], &[]);
+    // Allow with "suggest changes" ticked and "Acts as" set
+    let client = register(port, OTTER, "ChatGPT");
+    let (page, id) = authorize(port, OTTER, &client, RESOURCE, "lorefile:read lorefile:propose");
+    assert_eq!(page.status, 200, "{}", page.body);
+    let r = decide(port, OTTER, &id, "decision=allow&propose=on&acts_as=support-agent");
+    assert_eq!(r.status, 302, "{}", r.body);
+    let code = param(&r.header("Location").unwrap(), "code").unwrap();
+    let t = exchange(port, OTTER, &client, &code, RESOURCE);
+    assert_eq!(t.status, 200, "{}", t.body);
+    let access = t.json()["access_token"].as_str().unwrap().to_string();
+    let propose = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"propose_patch","arguments":{"op":"add_term","term":"seller","means":"Supplier","reason":"Finance says seller."}}});
+    let r = mcp(port, OTTER, "/mcp", &access, &propose).json();
+    assert_ne!(r["result"]["isError"], true, "{}", r);
+    let proposals: Vec<PathBuf> = fs::read_dir(folder.0.join(".lorefile/proposals")).unwrap().map(|e| e.unwrap().path()).collect();
+    let p: Json = serde_json::from_str(&fs::read_to_string(&proposals[0]).unwrap()).unwrap();
+    let via = p["via"].as_str().unwrap();
+    assert!(via.starts_with("agent via MCP (connection \"ChatGPT\", approved ") && via.ends_with(") as support-agent"), "{}", via);
+    assert_eq!(p["caller"], "support-agent");
+}

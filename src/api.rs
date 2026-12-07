@@ -4,7 +4,9 @@
 //! Each function wraps what the program does today. `check`, `summary`, `where_is`, `propose` and
 //! `learn_run` go through MCP's own tool path (`mcp::Server::call_tool`), so a private definition
 //! is held back by the same code that holds it back for MCP; `plan` and `validate` call the internals
-//! with the same guards; `accept` and `dismiss` call `decide`, the page's own Accept and Set aside.
+//! with the same guards; `accept` and `dismiss` call `decide`, the page's own Accept (and Accept all) and Set aside;
+//! `export_markdown`, `markdown_notes` and `import_markdown` call what `lorefile export --markdown`
+//! and `import --from-markdown` call.
 //! The answers are the library's own types, filled from those answers, so the internal types can
 //! keep changing.
 
@@ -300,7 +302,7 @@ impl Space {
             if files.is_empty() && !s("file").is_empty() {
                 files.push(s("file"));
             }
-            return Ok(Queued { id: id.to_string(), summary: s("summary"), files, note: s("note"), path: self.loaded.dir.join(".lorefile").join("proposals").join(format!("{}.json", id)) });
+            return Ok(Queued { id: id.to_string(), summary: s("summary"), files, note: s("note"), path: self.loaded.dir.join(".lorefile").join("proposals").join(format!("{}.json", id)), changes: Vec::new(), not_read: Vec::new() });
         }
         if j.get("ok").and_then(|o| o.as_bool()) == Some(false) {
             return Err(Error::Invalid { diagnostics: diagnostics(&j["diagnostics"]) });
@@ -437,9 +439,17 @@ impl Space {
     /// private definition is accepted only from a listing made through
     /// [`Space::include_private`]: listed without it, it showed no text.
     ///
-    /// An import (`lorefile import --from-markdown`, `--from-sheets`), a bundle and a large proposal
-    /// are accepted on the page, area by area: `accept` refuses them, and [`Waiting::blocked`] says
-    /// which it is.
+    /// **An import or a bundle is accepted whole**, as the page's "Accept all" takes it, through the
+    /// same code: an import from notes ([`Space::import_markdown`], `lorefile import
+    /// --from-markdown`) or from sheets, a bundle (MCP `propose_bundle`), or a proposal of many
+    /// files. On a folder with its own history, an import or a bundle waits on its own branch
+    /// (`imports/<id>`): the accept merges it into `main` as one merge commit and closes the
+    /// branch, so the folder's git hooks run for the merge too. With no history, the files are
+    /// written, no commit is made, and the record keeps what the page's "Take it back" needs. One
+    /// record and one activity line either way. The page can also accept such a proposal area by
+    /// area; the library takes it whole, and [`Waiting::areas`] and [`Waiting::definitions`] say how
+    /// large it is before you show it. No size limit is added here: what was allowed to wait (a
+    /// bundle of up to 500 files, an import of up to 100 changes) may be accepted.
     ///
     /// ```
     /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-accept-{}", std::process::id()));
@@ -465,8 +475,8 @@ impl Space {
     /// [`Error::Refused`], with the sentence the page says, and nothing written: a name that reads
     /// as an agent's or a stand-in; a proposal that is gone, already decided, or changed since it
     /// was listed; one that touches a private definition, without [`Space::include_private`]; one
-    /// the page accepts by group, or that waits on a branch of a history this folder doesn't own
-    /// (accept those on the page); a space in an older format (W157). [`Error::Invalid`] when the
+    /// that waits on a branch of a history this folder doesn't own (accept it on the page); a space
+    /// in an older format (W157). [`Error::Invalid`] when the
     /// space would have an error with it. [`Error::NewerFormat`] when the space now needs a newer
     /// Lorefile.
     pub fn accept(&self, waiting: &Waiting, decider: &Decider) -> Result<Accepted, Error> {
@@ -482,9 +492,6 @@ impl Space {
             if !waiting.shown_private {
                 return Err(Error::Refused { message: format!("{} touches a private definition and was listed without private definitions, so the person was not shown it. List it again through include_private(), show it, and accept that.", p.id) });
             }
-        }
-        if large(&now, &p) {
-            return Err(Error::Refused { message: accepted_on_the_page(&p) });
         }
         let edit = accept_edit(dir);
         if let (Some(b), false) = (&p.branch, edit.commit && edit.own) {
@@ -536,6 +543,251 @@ impl Space {
         Err(Error::Refused { message: opt_text(&d.body, "error").map(|e| format!("{}.", e)).unwrap_or_else(|| format!("{} was not set aside.", p.id)) })
     }
 
+    /// \[experimental\] Write this space as Markdown notes, one per entity, action, word and website,
+    /// with front matter and `[[links]]`, into a folder outside the space, as `lorefile export
+    /// --markdown --out <dir>` writes them, byte for byte. For a notes app such as Obsidian: the
+    /// person reads and edits there, and [`Space::import_markdown`] reads their edits back.
+    ///
+    /// The folder is read again for it, whatever this `Space` holds, as [`Space::proposals`] reads
+    /// it, so the notes are the files on disk now. A note is created where nothing is, written over
+    /// only when it is a generated note for the same definition that nobody edited (or whose edits
+    /// are in the space already), and otherwise kept as the person left it ([`Exported::kept`]): a
+    /// note the person edited is never written over, and a note of their own (no `lorefile:` front
+    /// matter) is never touched. Nothing is ever deleted. A note is written through a new temporary
+    /// file renamed into place, and never through a symbolic link. It writes Markdown files under
+    /// `dir` only: no YAML file, nothing in the space.
+    ///
+    /// Without [`Space::include_private`], a private definition gets no note (counted in
+    /// [`Exported::left_out`]), and a private name another note's text mentions reads `(private)`.
+    /// With it, every private definition is written, marked `private: true`: keep that folder out
+    /// of anything you share or sync.
+    ///
+    /// ```
+    /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-export-md-{}", std::process::id()));
+    /// # let _ = std::fs::remove_dir_all(&tmp);
+    /// # let shop = tmp.join("shop");
+    /// # std::fs::create_dir_all(shop.join("types")).unwrap();
+    /// # std::fs::write(shop.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+    /// # std::fs::write(shop.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+    /// use lorefile::{MarkdownOptions, Space};
+    /// let space = Space::load(&shop)?;
+    /// let vault = tmp.join("vault/Lore");
+    /// let done = space.export_markdown(&vault, &MarkdownOptions::new())?;
+    /// assert!(done.written.contains(&std::path::PathBuf::from("entities/Order.md")));
+    /// // again: nothing changed, nothing written
+    /// let again = space.export_markdown(&vault, &MarkdownOptions::new())?;
+    /// assert!(again.written.is_empty() && again.unchanged == done.written.len());
+    /// # std::fs::remove_dir_all(&tmp).unwrap();
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`], with the program's sentence: `dir` is a file, or a folder inside the
+    /// space's own folder (a notes folder is yours, and Share pushes the space's), or it holds more
+    /// than 5,000 `.md` files. [`Error::Io`] when the folder can't be made or the space can't be
+    /// read; [`Error::NewerFormat`] when the space now needs a newer Lorefile. A note that can't be
+    /// written is no error: it is in [`Exported::skipped`].
+    pub fn export_markdown(&self, dir: impl AsRef<std::path::Path>, options: &MarkdownOptions) -> Result<Exported, Error> {
+        let MarkdownOptions {} = options;
+        let out = dir.as_ref();
+        if out.is_file() {
+            return Err(Error::Refused { message: format!("{} is a file; the notes go in a folder", out.display()) });
+        }
+        let now = self.read_again()?;
+        let ont = &now.ont;
+        let root = ont.root.canonicalize().unwrap_or_else(|_| ont.root.clone());
+        let at = crate::markdown::resolved(out);
+        if at.starts_with(&root) {
+            return Err(Error::Refused { message: format!("write the notes outside the space's folder ({}): a notes folder is yours, and Share pushes the space's", root.display()) });
+        }
+        let shown = crate::private::for_export(ont, self.private);
+        let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
+        let scan = if at.exists() {
+            crate::markdown::scan(&at).ok_or_else(|| Error::Refused { message: format!("more than {} notes under {}; export into a folder of its own", crate::ontology::grouped(crate::markdown::MAX_NOTES), at.display()) })?
+        } else {
+            crate::markdown::Scan::default()
+        };
+        std::fs::create_dir_all(&at).map_err(|e| Error::Io { message: format!("making {}: {}", at.display(), e) })?;
+        let done = crate::markdown::export(view, &at, &scan);
+        let paths = |v: &[String]| v.iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+        Ok(Exported {
+            written: paths(&done.written),
+            unchanged: done.unchanged,
+            kept: paths(&done.kept),
+            left_out: left_out(ont, view),
+            not_in_export: paths(&done.not_in_export),
+            skipped: done.skipped.iter().map(|(f, why)| format!("{}: {}", f, why)).collect(),
+        })
+    }
+
+    /// \[experimental\] The notes [`Space::export_markdown`] would write into an empty folder, as
+    /// data: each note's path inside the folder and its text, in the order the export writes them.
+    /// Reads no notes folder and writes nothing; for an app or a plugin that writes the notes
+    /// itself (a notes app's own storage, a web page). The space's folder is read again for it, and
+    /// private definitions follow [`Space::include_private`], as for the export.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the space can't be read, [`Error::NewerFormat`] when it now needs a newer
+    /// Lorefile.
+    pub fn markdown_notes(&self, options: &MarkdownOptions) -> Result<Vec<MarkdownNote>, Error> {
+        let MarkdownOptions {} = options;
+        let now = self.read_again()?;
+        let ont = &now.ont;
+        let shown = crate::private::for_export(ont, self.private);
+        let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
+        let space = view.manifest.name.clone();
+        let ids = crate::markdown::ids(view);
+        let lay = crate::markdown::layout(&space, &ids, &crate::markdown::Scan::default());
+        Ok(ids.iter().map(|id| MarkdownNote { path: std::path::PathBuf::from(&lay.paths[id]), text: crate::markdown::render(view, id, &lay.names).text(&space, "") }).collect())
+    }
+
+    /// \[experimental\] Read what a person edited in a notes folder [`Space::export_markdown`] wrote,
+    /// and queue it as **one proposal** for a person to accept (on the page, or in your app with
+    /// [`Space::accept`], which takes it whole), as `lorefile import --from-markdown <dir> --into
+    /// <space> --by <name>` does, through the same code. Nothing is written to the space's YAML: one
+    /// proposal of kind `import` under `.lorefile/proposals/` and one activity line.
+    ///
+    /// A note reads back five edits: an entity's, a field's and a link's description, a new word
+    /// for an entity, and a new link. Every other edit is not read, and [`Queued::not_read`] says
+    /// which and why. The proposal is the person's own edits, not an agent's: it reads `Sam via
+    /// library (assistant)` and is graded as a person's, as `--by Sam` makes it `Sam via CLI`.
+    ///
+    /// **On a folder with its own history** (the space's folder is its own git repository) the
+    /// proposal waits on its own branch, `imports/<id>`, as `lorefile import` makes it: opening it
+    /// runs the folder's `reference-transaction` and `post-index-change` hooks, inside your app.
+    /// Import only into folders you trust. The space's folder is read again for it, whatever this
+    /// `Space` holds. Without [`Space::include_private`] the notes are read as the export without
+    /// it writes them: a private definition has no note, and an edited text that still shows
+    /// `(private)` where the space names a private definition is not read.
+    ///
+    /// ```
+    /// # let tmp = std::env::temp_dir().join(format!("lorefile-doc-import-md-{}", std::process::id()));
+    /// # let _ = std::fs::remove_dir_all(&tmp);
+    /// # let shop = tmp.join("shop");
+    /// # std::fs::create_dir_all(shop.join("types")).unwrap();
+    /// # std::fs::write(shop.join("ontology.yaml"), "name: shop\nformat: 5\n").unwrap();
+    /// # std::fs::write(shop.join("types/order.yaml"), "entity: Order\ndescription: One checkout.\nproperties:\n  order_id: { type: string, key: true, description: The order number. }\n").unwrap();
+    /// use lorefile::{Decider, Import, MarkdownOptions, Space};
+    /// let space = Space::load(&shop)?;
+    /// let vault = tmp.join("vault");
+    /// space.export_markdown(&vault, &MarkdownOptions::new())?;
+    /// // the person edits a note in their notes app
+    /// let note = vault.join("entities/Order.md");
+    /// let text = std::fs::read_to_string(&note).unwrap().replace("One checkout.", "One checkout, paid or not.");
+    /// std::fs::write(&note, text).unwrap();
+    /// let queued = space.import_markdown(&vault, &Import::by("Sam").app("assistant"))?;
+    /// assert_eq!(queued.changes, ["described Order"]);
+    /// // shown in the app's review screen, and accepted whole
+    /// let waiting = space.proposals()?.into_iter().find(|w| w.id == queued.id).unwrap();
+    /// space.accept(&waiting, &Decider::person("Sam").app("assistant"))?;
+    /// assert!(std::fs::read_to_string(shop.join("types/order.yaml")).unwrap().contains("paid or not"));
+    /// # std::fs::remove_dir_all(&tmp).unwrap();
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`], with the program's sentence, and nothing queued: `dir` is not a folder;
+    /// it holds more than 5,000 `.md` files; the notes carry more than 100 changes; a change would
+    /// write under `private/`; nothing to propose (the space already has everything the notes say,
+    /// or none of their edits could be read: each reason follows the sentence, one per line); a
+    /// name [`Import::by`] can't take; a space in an older format (W157); the space would have new
+    /// errors with the changes. The same changes already waiting are no error: the answer is that
+    /// proposal, and its [`Queued::note`] says nothing new was queued. [`Error::Io`] when the space
+    /// can't be read, [`Error::NewerFormat`] when it now needs a newer Lorefile.
+    pub fn import_markdown(&self, dir: impl AsRef<std::path::Path>, who: &Import) -> Result<Queued, Error> {
+        let folder = dir.as_ref();
+        let (by, _) = person_by(&who.by, who.app.as_deref(), "an import from notes names the person whose edits they are. Nothing was queued.")?;
+        if !folder.is_dir() {
+            return Err(Error::Refused { message: format!("{} is not a folder of notes", folder.display()) });
+        }
+        let now = self.read_again()?;
+        if let Some(message) = now.ont.older_refusal() {
+            return Err(Error::Refused { message });
+        }
+        let ont = &now.ont;
+        let include_private = self.private;
+        let scrub = |s: &str| if include_private { s.to_string() } else { now.scrub().generated(s) };
+        let shown = crate::private::for_export(ont, include_private);
+        let view = shown.as_ref().map(|(o, _)| o).unwrap_or(ont);
+        let at = crate::markdown::resolved(folder);
+        let scan = crate::markdown::scan(&at).ok_or_else(|| Error::Refused { message: format!("more than {} notes under {}; import one sub-folder at a time. Nothing was queued", crate::ontology::grouped(crate::markdown::MAX_NOTES), at.display()) })?;
+        let reading = crate::markdown::read_notes(ont, view, &scan);
+        if reading.changes.len() > crate::markdown::MAX_CHANGES {
+            return Err(Error::Refused { message: format!("these notes carry {} changes; one import takes at most {}. Import one sub-folder at a time. Nothing was queued", reading.changes.len(), crate::markdown::MAX_CHANGES) });
+        }
+        let planned = crate::markdown::plan_changes(ont, &reading.changes, include_private);
+        let mut not_read = reading.not_read.clone();
+        not_read.extend(planned.not_read.iter().cloned());
+        not_read.sort_by(|a, b| a.0.cmp(&b.0));
+        let not_read: Vec<String> = not_read.iter().map(|(f, why)| format!("{}: {}", f, why)).collect();
+        let files = planned.files;
+        if files.iter().any(|(f, _)| crate::private::under_private(f)) {
+            return Err(Error::Refused { message: "a change here would write under private/, which never enters a proposal. Nothing was queued".into() });
+        }
+        let changes: Vec<String> = planned.done.iter().map(|(_, s)| s.clone()).collect();
+        if files.is_empty() {
+            let said = if not_read.is_empty() { "Nothing to propose: the space already has everything these notes say." } else { "Nothing to propose: none of the edits in these notes could be read." };
+            let mut message = said.to_string();
+            for line in &not_read {
+                message.push_str(&format!("\n  not read: {}", line));
+            }
+            return Err(Error::Refused { message });
+        }
+        let path = |id: &str| self.loaded.dir.join(".lorefile").join("proposals").join(format!("{}.json", id));
+        // the same changes already waiting: nothing new
+        let mut mine: Vec<(String, String)> = files.clone();
+        mine.sort();
+        let waiting = crate::proposals::list(&ont.root).into_iter().find(|p| p.status == "pending" && p.kind == crate::bundle::IMPORT && {
+            let mut theirs: Vec<(String, String)> = p.files.iter().map(|f| (f.file.clone(), f.content.clone())).collect();
+            theirs.sort();
+            theirs == mine
+        });
+        if let Some(w) = waiting {
+            return Ok(Queued { summary: w.summary.clone(), files: w.files.iter().map(|f| f.file.clone()).collect(), note: format!("Already waiting as {}, exactly as these notes say: nothing new was queued.", w.id), path: path(&w.id), id: w.id, changes, not_read });
+        }
+        let count = |op: &str| planned.done.iter().filter(|(o, _)| o == op || (op == "set_description" && o.starts_with("set_"))).count();
+        let parts: Vec<String> = [("set_description", "description", "descriptions"), ("add_term", "word", "words"), ("add_relationship", "link", "links")]
+            .iter()
+            .filter_map(|(op, one, many)| {
+                let n = count(op);
+                (n > 0).then(|| format!("{} {}", n, if n == 1 { one } else { many }))
+            })
+            .collect();
+        let summary = format!("Import from notes: {}", parts.join(" \u{b7} "));
+        let reason = match who.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => r.to_string(),
+            None => {
+                let first: Vec<&str> = changes.iter().take(5).map(|s| s.as_str()).collect();
+                let more = if changes.len() > 5 { format!(" and {} more", changes.len() - 5) } else { String::new() };
+                // the notes folder by its own name: its full path (a home folder) never goes into a proposal or the history
+                let name = at.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "notes".into());
+                format!("Imported from notes ({}): {}{}", name, first.join("; "), more)
+            }
+        };
+        // on its own branch only in a history the library can merge it back from (`accept`)
+        let branch = accept_edit(&now.dir).commit;
+        let q = crate::bundle::queue(ont, &now.report, &now.dir, &files, &reason, &by, &summary, crate::bundle::IMPORT, branch).map_err(|e| Error::Refused { message: scrub(&e) })?;
+        let p = &q.proposal;
+        let note = match &p.branch {
+            Some(b) => format!("Queued as one proposal, {} ({} files), on its own branch {}: main and the folder are untouched until a person accepts it; Accept merges it.", p.id, q.files, b),
+            None => format!("Queued as one proposal, {} ({} files). Nothing was written; a person accepts it.", p.id, q.files),
+        };
+        Ok(Queued { id: p.id.clone(), summary: q.summary.clone(), files: p.files.iter().map(|f| f.file.clone()).collect(), note, path: path(&p.id), changes, not_read })
+    }
+
+    /// The space's folder read again, as [`Space::proposals`] reads it: what the Markdown view writes
+    /// and reads is the files on disk now.
+    fn read_again(&self) -> Result<crate::spaces::Loaded, Error> {
+        let now = crate::spaces::Loaded::open(&self.loaded.dir, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        if let Some(message) = now.ont.newer_refusal() {
+            return Err(Error::NewerFormat { message });
+        }
+        Ok(now)
+    }
+
     /// A decision's first steps, the page's: the space's decision lock, today's files, the
     /// proposal read again.
     fn decision(&self, id: &str) -> Result<(crate::edit::SpaceLock, crate::spaces::Loaded, crate::proposals::Proposal), Error> {
@@ -580,10 +832,31 @@ impl Space {
             },
         };
         let files: Vec<PlannedFile> = prepared.iter().map(|(path, after)| planned_file(now, self.private, path, after)).collect();
+        // a file the accept refuses to write (outside the folder, hidden, Lorefile's own trust.yaml):
+        // said here, with the accept's reason, so an app sees it before the person presses Accept
+        if blocked.is_none() {
+            let people = p.kind == crate::bundle::IMPORT;
+            blocked = prepared.iter().find_map(|(path, text)| unwritable(&now.dir, path, text, people)).map(|why| if self.private { why } else { now.scrub().text(&why) });
+        }
         let by_shape = crate::review::big::large_by_shape(p);
         let mut detail = if by_shape { crate::review::big::slim(p) } else { crate::review::review(&now.ont, &now.report, p, ctx) };
-        if by_shape || detail["changes"].as_array().is_some_and(|c| c.len() >= crate::review::big::LARGE_CHANGES) {
-            blocked = blocked.or(Some(accepted_on_the_page(p)));
+        // an import or a bundle: the page's groups and total, from the page's own check, compiled here
+        // once for this listing and never kept for the next one (the space may change in between)
+        let (mut areas, mut definitions) = (None, None);
+        if blocked.is_none() && p.check.is_none() && (p.kind == crate::bundle::IMPORT || p.kind == crate::bundle::BUNDLE) {
+            let big = crate::review::big::fresh(&now.ont, &now.report, p);
+            let can = &crate::review::big::summary(&big, p, ctx)["can"];
+            match &big.stale {
+                Some(why) => blocked = Some(why.clone()),
+                None => {
+                    let name = |n: &str| if self.private { n.to_string() } else { now.scrub().text(n) };
+                    areas = Some(big.areas.iter().map(|g| WaitingArea { name: name(&g.name), definitions: g.things }).collect());
+                    definitions = Some(big.changes.len());
+                    if can["accept"] == json!(false) {
+                        blocked = can["why_not"].as_str().map(str::to_string);
+                    }
+                }
+            }
         }
         if detail["can"]["accept"] == json!(false) {
             if let Some(why) = detail["can"]["why_not"].as_str() {
@@ -610,7 +883,7 @@ impl Space {
         }
         let summary = detail["headline"].as_str().map(str::to_string).unwrap_or_else(|| p.summary.clone());
         let (summary, reason, detail) = if self.private { (summary, p.reason.clone(), detail) } else { (now.scrub().generated(&summary), now.scrub().text(&p.reason), now.scrub().json_generated(detail, &[])) };
-        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, seen, shown_private: self.private }
+        Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), caller: p.caller.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, areas, definitions, seen, shown_private: self.private }
     }
 
     /// One tool of MCP's own path, answered for this library: a local caller (it may ask for
@@ -650,7 +923,7 @@ fn held_back(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> Wai
     // a file that holds or names a private definition goes unnamed too: its path may be one
     let files = p.parts().iter().map(|(f, t, _)| PlannedFile { path: if file_touches_private(now, f, t) { "(private)".into() } else { now.scrub().text(f) }, before: String::new(), after: String::new(), held_back: true }).collect();
     let detail = json!({ "id": p.id, "status": p.status, "held_back": true, "context": { "via": p.via, "at": p.created_at }, "can": { "accept": false, "dismiss": true, "why_not": why } });
-    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, seen: String::new(), shown_private: false }
+    Waiting { id: p.id.clone(), summary: "A change that touches a private definition (held back)".into(), reason: String::new(), via: p.via.clone(), caller: p.caller.clone(), created_at: p.created_at.clone(), files, acceptable: false, blocked: Some(why), detail, areas: None, definitions: None, seen: String::new(), shown_private: false }
 }
 
 /// Whether a proposal holds or names a private definition: a file under `private/`, a file that
@@ -670,39 +943,33 @@ fn file_touches_private(now: &crate::spaces::Loaded, path: &str, after: &str) ->
     crate::private::under_private(path) || !crate::private::in_file(now.private_set(), path).is_empty() || names(path) || names(&before) || names(after)
 }
 
-/// A proposal the page accepts by group: large by its shape, or with 50 changes or more.
-/// Why `accept` leaves a proposal to the page: an import (from notes or sheets) and a bundle are
-/// accepted there area by area, and so is a proposal large enough to be reviewed that way.
-fn accepted_on_the_page(p: &crate::proposals::Proposal) -> String {
-    let what = if p.kind == crate::bundle::IMPORT {
-        "an import"
-    } else if p.kind == crate::bundle::BUNDLE {
-        "a bundle"
-    } else {
-        "a large proposal"
-    };
-    format!("{} is {}, which the page accepts area by area. Accept it on the page (lorefile serve, Agents › To review).", p.id, what)
-}
-
-fn large(now: &crate::spaces::Loaded, p: &crate::proposals::Proposal) -> bool {
-    if crate::review::big::large_by_shape(p) {
-        return true;
-    }
-    let files = match crate::review::prepare(&now.ont, p) {
-        crate::review::Prepared::Fresh { files, .. } | crate::review::Prepared::Replayed { files, .. } => files,
-        crate::review::Prepared::Stale { .. } => return false,
-    };
-    let ov: Vec<(String, Option<String>)> = files.into_iter().map(|(f, t)| (f, Some(t))).collect();
-    crate::review::overlay(&now.dir, &ov).is_some_and(|(after, _)| crate::review::compare(&now.ont, &after).len() >= crate::review::big::LARGE_CHANGES)
-}
-
 /// One file a change would write, as a caller sees it: without `private` (include_private), a
 /// file that holds a private definition, or names one anywhere (a comment, an input's type),
 /// shows no text; and a value W130 flags never shows, to anyone: Lorefile never shows a secret.
+/// Why the accept would refuse to write this file: the per-file checks of `edit::apply_files`
+/// (which `decide::accept` calls), in its order and its words, with the path first; `None` for a
+/// file it writes. `people`: an import may write people.yaml (its owners, as teams).
+fn unwritable(root: &std::path::Path, path: &str, text: &str, people: bool) -> Option<String> {
+    let why = match crate::edit::safe_rel_path(path) {
+        Err(why) => why,
+        Ok(rel) if crate::edit::is_trust_file(&rel) => crate::trust::REFUSED.to_string(),
+        Ok(rel) if crate::edit::is_people_file(&rel) && !people => crate::edit::PEOPLE_REFUSED.to_string(),
+        Ok(rel) => match crate::edit::resolve_in_root(root, &rel) {
+            Err(why) => why,
+            Ok(_) if text.trim().is_empty() => "content is empty; to remove a file use delete".to_string(),
+            Ok(_) => return None,
+        },
+    };
+    Some(format!("`{}`: {}", path, why))
+}
+
 fn planned_file(l: &crate::spaces::Loaded, private: bool, path: &str, after: &str) -> PlannedFile {
-    let before = std::fs::read_to_string(l.ont.root.join(path)).unwrap_or_default();
+    // a path outside the folder (`..`, absolute, hidden, a link that leads out) is never read, and
+    // shows no text: the accept refuses it too
+    let safe = crate::edit::safe_rel_path(path).is_ok_and(|rel| crate::edit::resolve_in_root(&l.ont.root, &rel).is_ok());
+    let before = if safe { std::fs::read_to_string(l.ont.root.join(path)).unwrap_or_default() } else { String::new() };
     let names_private = |t: &str| l.scrub().generated(t) != t;
-    let held = !private && (crate::private::under_private(path) || !crate::private::in_file(l.private_set(), path).is_empty() || names_private(&before) || names_private(after));
+    let held = !safe || (!private && (crate::private::under_private(path) || !crate::private::in_file(l.private_set(), path).is_empty() || names_private(&before) || names_private(after)));
     let secrets = crate::sources::secret_values(&before).zip(crate::sources::secret_values(after)).map(|(mut b, a)| {
         b.extend(a);
         b
@@ -1240,6 +1507,18 @@ pub struct Queued {
     pub note: String,
     /// Where it is: `.lorefile/proposals/<id>.json` in the space.
     pub path: std::path::PathBuf,
+    /// For an import from notes (the experimental [`Space::import_markdown`]): each edit it
+    /// carries, one line per edit, worded as the program words them (`"described Project"`,
+    /// `"added the word \"job\" for Project"`). Three edited descriptions of one entity are three
+    /// lines here and one definition in [`Waiting::definitions`]. Empty for any other proposal, and
+    /// then not serialized.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
+    /// For an import from notes: each edit in the notes that was not read, with why, as `lorefile
+    /// import --report` lists them (`"entities/Project.md: …"`). Empty for any other proposal, and
+    /// then not serialized.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_read: Vec<String>,
 }
 
 /// \[experimental\] One run of your app's own agent: a short step log and what the run taught,
@@ -1403,17 +1682,117 @@ impl Decider {
     /// The `by` words a decision records (`Sam via library (assistant)`) and the name its log line
     /// says, or the refusal for a name that is not a person's.
     fn by(&self) -> Result<(String, String), Error> {
-        let name = self.name.trim();
-        let channel = match self.app.as_ref().and_then(|a| crate::mcp::client_name(&json!({ "clientInfo": { "name": a } }))) {
-            Some(app) => format!("library ({})", app),
-            None => "library".to_string(),
-        };
-        let by = crate::trust::by_words(Some(name), &channel);
-        if crate::trust::who_said(&by) != name || crate::run::person_ok(name).is_err() {
-            return Err(Error::Refused { message: format!("\"{}\" reads as an agent's name or a stand-in, and a decision names the person who makes it. Nothing was changed.", name) });
-        }
-        let said = crate::edit::sentence(&crate::trust::who_said(&by));
-        Ok((by, said))
+        person_by(&self.name, self.app.as_deref(), "a decision names the person who makes it. Nothing was changed.")
+    }
+}
+
+/// The `by` words a person's decision or edits record (`Sam via library (assistant)`) and the name
+/// a log line says, or the refusal for a name that reads as an agent's or a stand-in (`then` ends
+/// it: what the name was for, and that nothing happened).
+fn person_by(name: &str, app: Option<&str>, then: &str) -> Result<(String, String), Error> {
+    let name = name.trim();
+    let channel = match app.and_then(|a| crate::mcp::client_name(&json!({ "clientInfo": { "name": a } }))) {
+        Some(app) => format!("library ({})", app),
+        None => "library".to_string(),
+    };
+    let by = crate::trust::by_words(Some(name), &channel);
+    if crate::trust::who_said(&by) != name || crate::run::person_ok(name).is_err() {
+        return Err(Error::Refused { message: format!("\"{}\" reads as an agent's name or a stand-in, and {}", name, then) });
+    }
+    let said = crate::edit::sentence(&crate::trust::who_said(&by));
+    Ok((by, said))
+}
+
+/// How many definitions with a note of their own (an entity, an action, a word, a website) the
+/// view leaves out: the private ones, for a caller who didn't ask to see them.
+fn left_out(ont: &crate::ontology::Ontology, view: &crate::ontology::Ontology) -> usize {
+    let shown: std::collections::HashSet<crate::markdown::Id> = crate::markdown::ids(view).into_iter().collect();
+    crate::markdown::ids(ont).into_iter().filter(|id| !shown.contains(id)).count()
+}
+
+/// \[experimental\] How [`Space::export_markdown`] and [`Space::markdown_notes`] write notes. There is
+/// nothing to choose yet: it is a type of its own so that a choice can come in a 0.4.x release
+/// without breaking a call. Whether private definitions are written is the space's own switch,
+/// [`Space::include_private`], as for every other answer.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct MarkdownOptions {}
+
+impl MarkdownOptions {
+    /// \[experimental\] The defaults.
+    pub fn new() -> MarkdownOptions {
+        MarkdownOptions {}
+    }
+}
+
+/// \[experimental\] What [`Space::export_markdown`] did. Every path is relative to the notes folder,
+/// with `/` between folders (`entities/Order.md`), so what your app logs never says where the
+/// folder is.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Exported {
+    /// \[experimental\] The notes written: new ones, and ones nobody edited that the space changed.
+    pub written: Vec<std::path::PathBuf>,
+    /// \[experimental\] How many notes were already as the space has them, and were not written
+    /// again.
+    pub unchanged: usize,
+    /// \[experimental\] The notes the person edited, left as they are: [`Space::import_markdown`]
+    /// reads their edits back; deleting one gives a fresh copy at the next export.
+    pub kept: Vec<std::path::PathBuf>,
+    /// \[experimental\] How many definitions got no note because they are private and this space
+    /// answers without [`Space::include_private`]: entities, actions (an action that takes a
+    /// private entity too), words and websites. 0 with it.
+    pub left_out: usize,
+    /// \[experimental\] Notes in the folder written for this space, for nothing this export writes
+    /// (removed, renamed, or private now). Never deleted: delete one yourself if it is no longer
+    /// wanted.
+    pub not_in_export: Vec<std::path::PathBuf>,
+    /// \[experimental\] A note that was not written, with why: `"entities/Order.md: a symbolic
+    /// link"`.
+    pub skipped: Vec<String>,
+}
+
+/// \[experimental\] One note, as [`Space::markdown_notes`] gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct MarkdownNote {
+    /// \[experimental\] Where the export puts it, relative to the notes folder: `entities/Order.md`.
+    pub path: std::path::PathBuf,
+    /// \[experimental\] The whole file: front matter, a blank line, the body, one newline at the
+    /// end.
+    pub text: String,
+}
+
+/// \[experimental\] Whose edits a notes import is, for [`Space::import_markdown`]: a person, by name,
+/// never an agent. The name is your app's word: Lorefile records it and can't see who edited the
+/// notes.
+#[derive(Debug, Clone)]
+pub struct Import {
+    by: String,
+    app: Option<String>,
+    reason: Option<String>,
+}
+
+impl Import {
+    /// \[experimental\] The person whose notes they are: `"Sam"`. A name that reads as an agent's
+    /// (`"Claude"`) or a stand-in (`"admin"`, `"the user"`) is refused when it is used, as
+    /// [`Decider::person`]'s is.
+    pub fn by(name: &str) -> Import {
+        Import { by: name.to_string(), app: None, reason: None }
+    }
+
+    /// \[experimental\] Your app's name, shown on the proposal: `Sam via library (assistant)`. At
+    /// most 40 letters, digits, spaces and `. - _ +`; another name is left out.
+    pub fn app(mut self, name: &str) -> Import {
+        self.app = Some(name.to_string());
+        self
+    }
+
+    /// \[experimental\] The proposal's sentence for whoever reviews it, in place of the one made from
+    /// what the notes change (`"Imported from notes (Lore): described Project"`).
+    pub fn reason(mut self, why: &str) -> Import {
+        self.reason = Some(why.to_string());
+        self
     }
 }
 
@@ -1429,8 +1808,13 @@ pub struct Waiting {
     pub summary: String,
     /// \[experimental\] The proposer's sentence; empty when the proposal is held back.
     pub reason: String,
-    /// \[experimental\] Who proposed it: `"agent via library (shop-assistant)"`.
+    /// \[experimental\] Who proposed it: `"agent via library (shop-assistant)"`, or with the caller
+    /// a person bound to the connection, `"agent via MCP (Claude Code) as Assistant"`.
     pub via: String,
+    /// \[experimental\] The caller a person bound to the connection that proposed it, which its
+    /// checks ran as ([`McpOptions::acts_as`], `lorefile mcp --as`, a named token's `--as`, "Acts
+    /// as"); `None` when none was bound, and for a proposal made before 0.4.4.
+    pub caller: Option<String>,
     /// \[experimental\] When it was proposed.
     pub created_at: String,
     /// \[experimental\] What an accept would write today, each file before and after; text held
@@ -1444,6 +1828,16 @@ pub struct Waiting {
     /// touches a private definition, listed without [`Space::include_private`], only who proposed
     /// it and when. Its fields may change in any 0.4.x release.
     pub detail: serde_json::Value,
+    /// \[experimental\] For an import or a bundle, the areas it touches, as the page groups its
+    /// review ("By area"), in the page's order: most new entities first. `None` for any other
+    /// proposal, one held back, or one that can't be made on today's files (stale). For showing
+    /// how large it is: [`Space::accept`] takes it whole.
+    pub areas: Option<Vec<WaitingArea>>,
+    /// \[experimental\] For an import or a bundle, how many definitions it changes, as the page's
+    /// review counts them ("Everything"): an entity with three edited descriptions counts once, and
+    /// so does a new word. Not the number of edits (an import's [`Queued::changes`] lists those).
+    /// `None` as for [`Waiting::areas`].
+    pub definitions: Option<usize>,
     /// What the person was shown, as the page's fingerprint of it: the accept is refused when the
     /// space has since changed what the proposal writes. Never serialized: list again.
     #[serde(skip)]
@@ -1452,6 +1846,20 @@ pub struct Waiting {
     /// listed without it, showed no text, and no accept takes it.
     #[serde(skip)]
     shown_private: bool,
+}
+
+/// \[experimental\] One area an import or a bundle touches, as the page groups its review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct WaitingArea {
+    /// \[experimental\] The area's name, as the space's entities name it: `"Delivery"`, or a
+    /// sub-area as `"Baggage / Screening"`; `"Other"` for entities in no area.
+    pub name: String,
+    /// \[experimental\] How many of the definitions it changes ([`Waiting::definitions`]) fall in
+    /// this area. A definition in more than one area (a top area and one of its sub-areas) counts
+    /// in each, so the areas can add up to more than [`Waiting::definitions`]: show them side by
+    /// side, never summed.
+    pub definitions: usize,
 }
 
 /// \[experimental\] What [`Space::accept`] did.
@@ -1638,10 +2046,115 @@ impl Error {
 // needs none.
 // ---------------------------------------------------------------------------------------------
 
+/// \[experimental\] Which tools an MCP caller is offered (#55): every one (the default), the
+/// stable ones, the five `core` ones with short descriptions for a small local model, or the ones
+/// named. A set changes what a caller is offered and may call, never what a tool does or answers;
+/// a tool left out is refused by name when called. Needs no feature.
+///
+/// It takes and serializes to the words `lorefile mcp --tools` takes, so an app's settings can keep
+/// one string: `"all"`, `"stable"`, `"core"`, or tool names with commas between them
+/// (`"summary,validate"`).
+///
+/// ```
+/// use lorefile::ToolSet;
+/// assert_eq!(ToolSet::parse("core")?, ToolSet::Core);
+/// assert_eq!(ToolSet::Core.names(), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
+/// assert_eq!(ToolSet::parse("summary, validate")?.names(), ["summary", "validate"]);
+/// assert_eq!(serde_json::to_string(&ToolSet::parse("summary,validate")?).unwrap(), "\"summary,validate\"");
+/// # Ok::<(), lorefile::Error>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(into = "String")]
+#[non_exhaustive]
+pub enum ToolSet {
+    /// Every tool, as 0.4.1 offers them (the default).
+    #[default]
+    All,
+    /// The stable tools (`stability/mcp.txt`).
+    Stable,
+    /// The five core tools, `summary`, `where_is`, `constraints_for`, `validate` and
+    /// `propose_patch`, with short descriptions; with the built-in examples left out of `space`.
+    Core,
+    /// These tools by name, in this order.
+    Only(Vec<String>),
+}
+
+impl ToolSet {
+    /// \[experimental\] The same words `lorefile mcp --tools` takes: `all`, `stable`, `core`, or
+    /// tool names with commas between them (spaces around a name are dropped, a name given twice
+    /// counts once).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] with `--tools`'s sentence, which names the tools and the sets: for an
+    /// empty set, a name that is no tool, and `all`, `stable` or `core` inside a list.
+    pub fn parse(text: &str) -> Result<ToolSet, Error> {
+        Ok(ToolSet::from_internal(crate::mcp::ToolSet::parse(text).map_err(tools_refusal)?))
+    }
+
+    /// \[experimental\] The names this set may offer, in `tools/list`'s order (a list keeps its own
+    /// order). `spaces` is offered only where several spaces are served, and a caller that may
+    /// only read is offered no propose tool.
+    pub fn names(&self) -> Vec<String> {
+        match self.internal() {
+            Ok(set) => set.names(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// The program's own set, or why it is not one (a list naming no tool, or one that isn't).
+    fn internal(&self) -> Result<crate::mcp::ToolSet, Error> {
+        match self {
+            ToolSet::All => Ok(crate::mcp::ToolSet::All),
+            ToolSet::Stable => Ok(crate::mcp::ToolSet::Stable),
+            ToolSet::Core => Ok(crate::mcp::ToolSet::Core),
+            // a list made by hand is read as `--tools` reads it, so it holds tools only
+            ToolSet::Only(names) => crate::mcp::ToolSet::parse(&names.join(",")).map_err(tools_refusal),
+        }
+    }
+
+    fn from_internal(set: crate::mcp::ToolSet) -> ToolSet {
+        match set {
+            crate::mcp::ToolSet::All => ToolSet::All,
+            crate::mcp::ToolSet::Stable => ToolSet::Stable,
+            crate::mcp::ToolSet::Core => ToolSet::Core,
+            crate::mcp::ToolSet::Only(names) => ToolSet::Only(names),
+        }
+    }
+}
+
+/// As `--tools` writes it: `core`, or `summary,validate`.
+impl From<ToolSet> for String {
+    fn from(set: ToolSet) -> String {
+        match set {
+            ToolSet::All => "all".into(),
+            ToolSet::Stable => "stable".into(),
+            ToolSet::Core => "core".into(),
+            ToolSet::Only(names) => names.join(","),
+        }
+    }
+}
+
+/// A caller's name a person binds (`McpOptions::acts_as`, `TokenSpec::acts_as`), checked as `--as`
+/// checks it, refused in its words about `acts_as`.
+fn bound_caller(name: &str) -> Result<String, Error> {
+    match crate::approvals::acts_as_flag(name) {
+        Ok(Some(n)) => Ok(n),
+        Ok(None) => Err(Error::Refused { message: "acts_as needs a name, like support-agent".into() }),
+        Err(message) => Err(Error::Refused { message: message.replace("--as", "acts_as") }),
+    }
+}
+
+/// `--tools`'s refusal for a library: the same sentence, about `tools` rather than the flag.
+fn tools_refusal(message: String) -> Error {
+    Error::Refused { message: message.replacen("--tools", "tools", 1) }
+}
+
 /// \[experimental\] How [`Server::start`] runs the server: needs the `serve` feature.
 ///
 /// The defaults: `127.0.0.1`, a port the system picks, edits off (the page shows and can't
-/// accept), OAuth off, and the tokens kept in `.lorefile/auth.toml` (made on the first start).
+/// accept), OAuth off, every tool offered, and the tokens kept in `.lorefile/auth.toml` (made on
+/// the first start).
 #[cfg(feature = "serve")]
 #[derive(Clone, Default)]
 pub struct ServeOptions {
@@ -1653,6 +2166,7 @@ pub struct ServeOptions {
     redirects: Vec<String>,
     login_token: Option<String>,
     agent_token: Option<String>,
+    tools: ToolSet,
 }
 
 /// It never prints a token.
@@ -1669,6 +2183,7 @@ impl std::fmt::Debug for ServeOptions {
             .field("redirects", &self.redirects)
             .field("login_token", &given(&self.login_token))
             .field("agent_token", &given(&self.agent_token))
+            .field("tools", &String::from(self.tools.clone()))
             .finish()
     }
 }
@@ -1732,6 +2247,230 @@ impl ServeOptions {
         self.agent_token = Some(token.to_string());
         self
     }
+
+    /// \[experimental\] The tools agents are offered (default [`ToolSet::All`]), as `lorefile serve
+    /// --tools`. A named token made with a set of its own keeps its own set; a token that may only
+    /// read is offered no propose tool, whatever the set.
+    pub fn tools(mut self, set: ToolSet) -> ServeOptions {
+        self.tools = set;
+        self
+    }
+}
+
+/// \[experimental\] What a named agent token may do (#56). Needs the `serve` feature. It serializes
+/// as `lorefile token add --level` takes it: `"read"`, `"propose"`, `"direct"`.
+#[cfg(feature = "serve")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum TokenLevel {
+    /// It reads and checks, and is offered no propose tool.
+    Read,
+    /// What it suggests always waits for a person.
+    Propose,
+    /// What it suggests is written straight in, marked unverified, on a server started with
+    /// [`ServeOptions::allow_edit`]; on any other server it waits for a person, as `propose`.
+    Direct,
+}
+
+/// \[experimental\] What a new token may do, for [`Tokens::add`] (#56): the same choices as
+/// `lorefile token add`'s flags. Needs the `serve` feature.
+///
+/// ```
+/// use lorefile::{TokenSpec, ToolSet};
+/// let spec = TokenSpec::read().tools(ToolSet::Core);
+/// let nightly = TokenSpec::propose().acts_as("words-bot").private(true);
+/// # let _ = (spec, nightly);
+/// ```
+#[cfg(feature = "serve")]
+#[derive(Debug, Clone)]
+pub struct TokenSpec {
+    level: TokenLevel,
+    private: bool,
+    acts_as: Option<String>,
+    tools: Option<ToolSet>,
+}
+
+#[cfg(feature = "serve")]
+impl TokenSpec {
+    /// \[experimental\] A token that reads and checks (`--level read`), acting as no caller, without
+    /// private definitions, offered the server's tools.
+    pub fn read() -> TokenSpec {
+        TokenSpec { level: TokenLevel::Read, private: false, acts_as: None, tools: None }
+    }
+
+    /// \[experimental\] A token whose suggestions wait for a person (`--level propose`).
+    pub fn propose() -> TokenSpec {
+        TokenSpec { level: TokenLevel::Propose, ..TokenSpec::read() }
+    }
+
+    /// \[experimental\] A token whose clean suggestions are written straight in, marked unverified,
+    /// on a server started with [`ServeOptions::allow_edit`] (`--level direct`); on any other server
+    /// they wait for a person.
+    pub fn direct() -> TokenSpec {
+        TokenSpec { level: TokenLevel::Direct, ..TokenSpec::read() }
+    }
+
+    /// \[experimental\] Whether it may pass `include_private: true` (`--private`; default no).
+    pub fn private(mut self, yes: bool) -> TokenSpec {
+        self.private = yes;
+        self
+    }
+
+    /// \[experimental\] The caller its checks carry (`--as`), `known_by: connection`. Without it the
+    /// token acts as no caller. [`Tokens::add`] refuses a name `--as` refuses.
+    pub fn acts_as(mut self, name: &str) -> TokenSpec {
+        self.acts_as = Some(name.to_string());
+        self
+    }
+
+    /// \[experimental\] The tools it is offered (`--tools`), wider or narrower than the server's;
+    /// without it, the server's set ([`ServeOptions::tools`]).
+    pub fn tools(mut self, set: ToolSet) -> TokenSpec {
+        self.tools = Some(set);
+        self
+    }
+}
+
+/// \[experimental\] One named token as [`Tokens::list`] gives it (#56): never the token, never its
+/// hash. Needs the `serve` feature.
+#[cfg(feature = "serve")]
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct TokenRow {
+    /// Its name: 1 to 40 of `a-z`, `0-9`, `-`, `_` and `.`.
+    pub name: String,
+    /// What it may do.
+    pub level: TokenLevel,
+    /// Whether it may pass `include_private: true`.
+    pub private: bool,
+    /// The caller its checks carry, if a person bound one.
+    pub acts_as: Option<String>,
+    /// Its own tools, if it was made with a set; `None` when it takes the server's, and also for
+    /// a set this Lorefile no longer reads (that token is turned off until it is made again).
+    pub tools: Option<ToolSet>,
+    /// When it was made, RFC 3339.
+    pub created: String,
+    /// When a server last took it, RFC 3339; `None` if never.
+    pub last_used: Option<String>,
+}
+
+/// \[experimental\] The named agent tokens of a folder (#56): what `lorefile token add`, `list` and
+/// `revoke` do, for an app that starts a [`Server`] and has its own screen for connections. Needs
+/// the `serve` feature.
+///
+/// One token per tool that doesn't sign in with OAuth (LM Studio, Open WebUI, a nightly script).
+/// A token is returned once by [`Tokens::add`] and never kept in clear: the folder's
+/// `.lorefile/tokens.json` keeps its SHA-256 only. Every change takes the same lock as `lorefile
+/// token`, and a [`Server`] already running on the folder takes a token added or revoked here
+/// from its next request.
+///
+/// ```no_run
+/// use lorefile::{Tokens, TokenSpec, ToolSet};
+/// let t = Tokens::open("me/")?;
+/// let secret = t.add("lm-studio", &TokenSpec::read().tools(ToolSet::Core))?; // show it once
+/// for row in t.list()? {
+///     println!("{} {:?} {:?}", row.name, row.level, row.last_used);
+/// }
+/// t.revoke("lm-studio")?;
+/// # let _ = secret;
+/// # Ok::<(), lorefile::Error>(())
+/// ```
+#[cfg(feature = "serve")]
+pub struct Tokens {
+    root: std::path::PathBuf,
+}
+
+/// It shows the folder only.
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tokens").field("dir", &self.root).finish()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Tokens {
+    /// \[experimental\] The tokens of `dir`, the folder a [`Server`] starts on: a space folder, or a
+    /// folder of spaces. Reads and makes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for a folder that isn't there (it is not made).
+    pub fn open(dir: impl AsRef<std::path::Path>) -> Result<Tokens, Error> {
+        let dir = dir.as_ref();
+        if !dir.is_dir() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        Ok(Tokens { root: dir.to_path_buf() })
+    }
+
+    /// \[experimental\] Make a token: the token itself, to show the person once (it starts `lft_`).
+    /// Lorefile keeps only its hash. Makes `.lorefile/` when it isn't there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`], with `lorefile token add`'s sentence, for a name that isn't 1 to 40 of
+    /// `a-z`, `0-9`, `-`, `_` and `.` starting with a letter or a digit, a name in use, a 101st
+    /// token, an `acts_as` name `--as` refuses, or a [`ToolSet::Only`] naming no tool or one that
+    /// isn't; [`Error::Io`] when `tokens.json` can't be locked, read or saved.
+    pub fn add(&self, name: &str, spec: &TokenSpec) -> Result<String, Error> {
+        let acts_as = spec.acts_as.as_deref().map(bound_caller).transpose()?;
+        let tools = spec.tools.as_ref().map(|t| t.internal()).transpose()?;
+        crate::tokens::add(&self.root, name, token_level(spec.level), spec.private, acts_as.as_deref(), tools.as_ref()).map_err(token_error)
+    }
+
+    /// \[experimental\] Every token, in the order they were made. Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when `tokens.json` can't be read (a server then takes no named token).
+    pub fn list(&self) -> Result<Vec<TokenRow>, Error> {
+        let rows = crate::tokens::list(&self.root).map_err(|message| Error::Io { message })?;
+        Ok(rows
+            .into_iter()
+            .map(|r| TokenRow {
+                name: r.name,
+                level: match r.level {
+                    crate::tokens::Level::Read => TokenLevel::Read,
+                    crate::tokens::Level::Propose => TokenLevel::Propose,
+                    crate::tokens::Level::Direct => TokenLevel::Direct,
+                },
+                private: r.private,
+                acts_as: r.acts_as,
+                tools: r.tools.and_then(|t| crate::mcp::ToolSet::parse(&t).ok()).map(ToolSet::from_internal),
+                created: r.created,
+                last_used: r.last_used,
+            })
+            .collect())
+    }
+
+    /// \[experimental\] Take a token out: a running server refuses it from its next request.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name no token has; [`Error::Io`] when `tokens.json` can't be locked,
+    /// read or saved.
+    pub fn revoke(&self, name: &str) -> Result<(), Error> {
+        crate::tokens::revoke(&self.root, name).map_err(token_error)
+    }
+}
+
+#[cfg(feature = "serve")]
+fn token_level(level: TokenLevel) -> crate::tokens::Level {
+    match level {
+        TokenLevel::Read => crate::tokens::Level::Read,
+        TokenLevel::Propose => crate::tokens::Level::Propose,
+        TokenLevel::Direct => crate::tokens::Level::Direct,
+    }
+}
+
+#[cfg(feature = "serve")]
+fn token_error(f: crate::tokens::Fail) -> Error {
+    match f {
+        crate::tokens::Fail::Refused(message) => Error::Refused { message },
+        crate::tokens::Fail::Io(message) => Error::Io { message },
+    }
 }
 
 /// \[experimental\] A running server: the one `lorefile serve` runs, in this process, on threads of
@@ -1766,14 +2505,16 @@ impl Server {
     /// with the program's sentence, for a token the program refuses (characters it can't hold, an
     /// agent token under 16 characters, the two tokens the same), a `public_url` or return address
     /// it refuses, a login token under 16 characters on an address other than this machine's
-    /// (`0.0.0.0`, a network address), OAuth with a login token under 32 characters, or a space
-    /// in `dir` that uses a pack this build left out (the `choose-packs` feature), with the
-    /// sentence [`Space::load`] gives; [`Error::Io`] when the port can't be bound.
+    /// (`0.0.0.0`, a network address), OAuth with a login token under 32 characters, a
+    /// [`ToolSet::Only`] that names no tool or one that isn't, or a space in `dir` that uses a
+    /// pack this build left out (the `choose-packs` feature), with the sentence [`Space::load`]
+    /// gives; [`Error::Io`] when the port can't be bound.
     pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
         let dir = dir.as_ref();
         if !dir.is_dir() {
             return Err(Error::NotFound { dir: dir.to_path_buf() });
         }
+        let tools = options.tools.internal()?;
         let refused = |message: String| Error::Refused { message };
         let public_url = options.public_url.as_deref().map(crate::oauth::pin).transpose().map_err(refused)?;
         let redirects = options.redirects.iter().map(|u| crate::oauth::extra_redirect(u)).collect::<Result<Vec<_>, _>>().map_err(refused)?;
@@ -1799,7 +2540,7 @@ impl Server {
         }
         let edit = crate::edit::EditConfig { allow: options.allow_edit, commit: false, policy: crate::edit::CommitPolicy::Auto, git_silent: false, own: false };
         let flags = crate::serve::OAuthFlags { off: !options.oauth, public_url, redirects };
-        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, crate::mcp::ToolSet::All).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        let running = crate::serve::start(reg, host, options.port, edit, &login, &flags, tools, false).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         Ok(Server { running })
     }
 
@@ -1853,6 +2594,8 @@ impl Server {
 pub struct McpOptions {
     allow_private: bool,
     read_only: bool,
+    tools: ToolSet,
+    acts_as: Option<String>,
 }
 
 impl McpOptions {
@@ -1873,6 +2616,23 @@ impl McpOptions {
         self.read_only = true;
         self
     }
+
+    /// \[experimental\] The tools the client is offered (default [`ToolSet::All`]), as `lorefile mcp
+    /// --tools`: a tool left out is refused by name when called. [`McpOptions::read_only`] still
+    /// leaves out the propose tools.
+    pub fn tools(mut self, set: ToolSet) -> McpOptions {
+        self.tools = set;
+        self
+    }
+
+    /// \[experimental\] The caller every check of this session carries, as `lorefile mcp --as`: an
+    /// action's `may_be_called_by` is answered for this name, `known_by: connection`, and a
+    /// `caller` the client passes is ignored with a note. Set it from your app's settings, never
+    /// from what the client says. [`McpSession::open`] refuses a name `--as` refuses.
+    pub fn acts_as(mut self, name: &str) -> McpOptions {
+        self.acts_as = Some(name.to_string());
+        self
+    }
 }
 
 /// \[experimental\] One MCP client's conversation with one space, answered in your process: the
@@ -1890,6 +2650,10 @@ pub struct McpSession {
     reg: std::sync::Mutex<crate::spaces::Registry>,
     only: String,
     options: McpOptions,
+    /// The tools offered, read from the options at `open`.
+    tools: crate::mcp::ToolSet,
+    /// The caller every check carries ([`McpOptions::acts_as`]), checked at `open`.
+    connection: Option<String>,
     /// The client's name from `initialize`, and so the author of what it suggests.
     client: Option<String>,
     via: String,
@@ -1911,9 +2675,15 @@ impl McpSession {
     ///
     /// What [`Space::load`] refuses: [`Error::NotFound`] when the folder holds no `ontology.yaml`
     /// (nothing is made), [`Error::NewerFormat`], [`Error::Io`], and [`Error::Refused`] for a
-    /// space that uses a pack this build left out (the `choose-packs` feature).
+    /// space that uses a pack this build left out (the `choose-packs` feature). Also
+    /// [`Error::Refused`], with the program's sentence, for an [`McpOptions::acts_as`] name `lorefile
+    /// mcp --as` refuses (empty, `nobody`, an address, over 60 characters, or other characters
+    /// than letters, digits, spaces and `. - ' _ & /`) and a [`ToolSet::Only`] that names no tool
+    /// or one that isn't.
     pub fn open(dir: impl AsRef<std::path::Path>, options: &McpOptions) -> Result<McpSession, Error> {
         let dir = dir.as_ref();
+        let tools = options.tools.internal()?;
+        let connection = options.acts_as.as_deref().map(bound_caller).transpose()?;
         if !dir.join("ontology.yaml").is_file() && !dir.join("ontology.yml").is_file() {
             return Err(Error::NotFound { dir: dir.to_path_buf() });
         }
@@ -1924,10 +2694,11 @@ impl McpSession {
         if let Some(e) = refusal_of(&loaded) {
             return Err(e);
         }
-        Ok(McpSession { reg: std::sync::Mutex::new(reg), only, options: options.clone(), client: None, via: crate::mcp::VIA.to_string(), changed: Some(false) })
+        Ok(McpSession { reg: std::sync::Mutex::new(reg), only, options: options.clone(), tools, connection, client: None, via: crate::mcp::VIA.to_string(), changed: Some(false) })
     }
 
-    /// A hub on this session's space: edits off, this space only, not a guest, no link, inside an app.
+    /// A hub on this session's space: edits off, this space only, not a guest, no link, inside an
+    /// app, with the options' tools and caller.
     fn hub(&self) -> crate::mcp::Hub<'_> {
         crate::mcp::Hub {
             reg: &self.reg,
@@ -1935,15 +2706,18 @@ impl McpSession {
             only: Some(self.only.clone()),
             can_propose: !self.options.read_only,
             read_only: crate::mcp::EMBEDDED_READ_ONLY,
-            tools: crate::mcp::ToolSet::All,
-            tools_by: "",
+            tools: self.tools.clone(),
+            tools_by: "this session was opened with",
             via: self.via.clone(),
             guest: false,
             link_base: None,
             client: self.client.clone(),
-            connection: None,
+            // a bound caller is `connection` only: `unnamed` would refuse every `caller` outright
+            connection: self.connection.clone(),
             unnamed: None,
             may_private: self.options.allow_private,
+            // the library loads no built-in example
+            show_examples: false,
             embedded: true,
             changed: self.changed,
         }

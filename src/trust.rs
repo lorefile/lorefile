@@ -441,6 +441,12 @@ pub fn things(ont: &Ontology, k: Kind) -> IndexMap<String, Json> {
                 let mut v = without(serde_json::to_value(t).unwrap_or(Json::Null), &["file", "extra", "source", "relationships", "area"]);
                 let fields: Map<String, Json> = t.local_properties().map(|(n, p)| (n.clone(), without(serde_json::to_value(p.normalize()).unwrap_or(Json::Null), &["extra"]))).collect();
                 v["properties"] = Json::Object(fields);
+                // a used entity this space extends (#71): the rows the extension adds are data, so a
+                // grade given to the entity holds while only they change
+                if !t.row_from.is_empty() {
+                    let base_rows: Vec<Json> = t.instances.iter().zip(&t.row_from).filter(|(_, f)| f.starts_with("uses/")).map(|(r, _)| serde_json::to_value(r).unwrap_or(Json::Null)).collect();
+                    v["instances"] = Json::Array(base_rows);
+                }
                 out.insert(t.name.clone(), v);
             }
         }
@@ -1064,7 +1070,8 @@ pub fn by_words(name: Option<&str>, channel: &str) -> String {
         && n.chars().count() <= 60
         && n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '\'' | '_'))
         && !n.to_lowercase().contains("agent")
-        && !n.to_lowercase().split_whitespace().any(|w| w == "via");
+        // nor "as", so no person's name reads as an agent's bound caller (#68)
+        && !n.to_lowercase().split_whitespace().any(|w| w == "via" || w == "as");
     if ok {
         format!("{} via {}", n, channel)
     } else {
@@ -2008,6 +2015,11 @@ mod tests {
         assert_eq!(Kind::parse("word"), Some(Kind::Term));
         assert_eq!(by_words(Some("Priya"), "page"), "Priya via page");
         assert_eq!(by_words(Some("an agent"), "page"), "person via page", "a typed name never makes it an agent");
+        assert_eq!(by_words(Some("Sam as Bob"), "page"), "person via page", "no person's name reads as a bound caller (#68)");
+        assert_eq!(by_words(Some("Thomas Asante"), "page"), "Thomas Asante via page", "only the word as");
+        for via in ["agent via MCP as Assistant", "agent via MCP (Claude Code) as Restock bot", "agent via MCP (token \"nightly\", made 5 Dec) as Restock bot", "agent via MCP (connection \"ChatGPT\", approved 27 Nov) as support-agent"] {
+            assert_eq!(Who::of(via), Who::Agent, "{}", via);
+        }
         assert_eq!(by_words(None, "CLI"), "person via CLI");
         // an import keeps the name it is given, an agent's included, and is worded as that import
         assert_eq!(import_by_words(Some("assets drafting agent")), ("assets drafting agent via CLI".to_string(), true));

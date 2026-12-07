@@ -1,7 +1,8 @@
-//! Previews on the real binary (format freeze spec F2; format 5 spec, build step 6). A space that
-//! turns on one this copy lacks is refused in one sentence (E036), and an import that names one is
-//! refused. The first shipped preview, `review-by@1` (#77), is listed, turned on and off, gated
-//! (E037) and named by `--version`. The gate, W153 and W154 also run on the test-only preview in
+//! Previews on the real binary (format freeze spec F2; format 5 spec, build step 6). This copy ships
+//! three: `extend@1` (#71), `review-by@1` (#77) and `origin-policy@1` (#76). A space that turns on
+//! one it lacks is refused in one sentence (E036), an import that names one is refused, `lorefile
+//! preview` lists what it has, each is turned on and off, its keys without it are E037, and
+//! `--version` names them. The gate, W153 and W154 also run on the test-only previews in
 //! `src/preview.rs`. Every space here is made up.
 // it runs the `lorefile` program, which the `cli` feature builds
 #![cfg(feature = "cli")]
@@ -75,11 +76,11 @@ fn a_space_that_turns_on_a_preview_this_copy_lacks_gets_e036_and_nothing_else() 
 }
 
 #[test]
-fn preview_list_names_review_by_and_on_writes_it_and_an_unknown_one_is_refused() {
+fn preview_list_names_the_shipped_previews_and_on_writes_one_and_an_unknown_one_is_refused() {
     let sp = Space::new("cli", &[("ontology.yaml", "name: shop\nformat: 5\n"), ORDER]);
     let (ok, said) = run(&sp.0, &["preview"]);
-    assert!(ok && said.contains("review-by@1") && said.contains("since 0.4.4") && said.contains("This space turns on: nothing"), "{}", said);
-    assert!(!said.contains("test-flag"), "a test-only preview is never in a real binary: {}", said);
+    assert!(ok && said.contains("extend@1") && said.contains("review-by@1") && said.contains("origin-policy@1") && said.contains("since 0.4.4") && said.contains("This space turns on: nothing"), "{}", said);
+    assert!(!said.contains("test-"), "a test-only preview is never in a real binary: {}", said);
     let (ok, said) = run(&sp.0, &["preview", "on", "approvals"]);
     assert!(!ok && said.contains("has no preview `approvals`"), "{}", said);
     assert_eq!(sp.read("ontology.yaml"), "name: shop\nformat: 5\n", "nothing written");
@@ -94,7 +95,8 @@ fn preview_list_names_review_by_and_on_writes_it_and_an_unknown_one_is_refused()
     assert_eq!(sp.read("ontology.yaml"), "name: shop\nformat: 5\n");
     // --version names the previews this copy has
     let out = bin().arg("--version").output().unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("; previews: review-by@1"), "{}", String::from_utf8_lossy(&out.stdout));
+    let v = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(v.contains("; previews: ") && v.contains("extend@1") && v.contains("review-by@1") && v.contains("origin-policy@1"), "{}", v);
 }
 
 #[test]
@@ -114,7 +116,7 @@ fn origin_and_policy_without_the_preview_are_e037_and_with_it_validate() {
     let sp = Space::new("op-on", &[("ontology.yaml", &format!("name: shop\nformat: 5\npreview: [origin-policy]\n{}", policy)), ORDER, decided]);
     let ds = diags(&sp.0);
     assert!(ds.iter().all(|d| d["level"] != "error"), "{:?}", ds);
-    // the list names both shipped previews
+    // the list names the shipped previews
     let (ok, said) = run(&sp.0, &["preview"]);
     assert!(ok && said.contains("review-by@1") && said.contains("origin-policy@1") && said.contains("This space turns on: origin-policy@1"), "{}", said);
     // an unknown origin word is refused as any unknown word is
@@ -138,6 +140,22 @@ fn review_by_without_the_preview_is_e037_and_with_it_validates() {
     // a source keeps any other key as a setting: `review_by:` there is one, with or without the preview
     let sp = Space::new("rb-source", &[("ontology.yaml", "name: shop\nformat: 5\n"), ORDER, ("sources/shop.yaml", "connection: shop\nkind: csv\npath: data\nreview_by: 2026-01-01\n")]);
     assert!(diags(&sp.0).iter().all(|d| d["level"] != "error"), "{:?}", diags(&sp.0));
+}
+
+#[test]
+fn extend_without_the_preview_is_e037_and_with_it_is_read() {
+    let base = ("base/ontology.yaml", "name: base\nformat: 5\n");
+    let base_order = ("base/types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n");
+    let rows = ("shop/types/rows.yaml", "entity: Order\nextend: true\ninstances:\n  - { order_id: A-1 }\n");
+    let sp = Space::new("extend", &[base, base_order, ("shop/ontology.yaml", "name: shop\nformat: 5\nuses:\n  - { space: base }\n"), rows]);
+    let errors: Vec<String> = diags(&sp.0.join("shop")).iter().filter(|d| d["level"] == "error").map(|d| format!("{} {}", d["code"].as_str().unwrap(), d["message"].as_str().unwrap())).collect();
+    assert_eq!(errors, vec!["E037 `extend:` on entity Order is a preview. Turn it on with `lorefile preview on extend`, or take the key out.".to_string()], "{:?}", errors);
+    let (ok, said) = run(&sp.0.join("shop"), &["preview", "on", "extend"]);
+    assert!(ok, "{}", said);
+    assert!(sp.read("shop/ontology.yaml").contains("preview: [extend@1]"), "{}", sp.read("shop/ontology.yaml"));
+    let ds = diags(&sp.0.join("shop"));
+    let codes: Vec<&str> = ds.iter().map(|d| d["code"].as_str().unwrap()).collect();
+    assert_eq!(codes, vec!["W153"], "{:?}", ds);
 }
 
 #[test]

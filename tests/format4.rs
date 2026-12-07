@@ -326,10 +326,13 @@ fn item1_list_and_sql_find_decisions_and_the_open_conflict() {
     // the skip and the waiver are decisions too
     let by = text(&r[3]);
     assert!(by.contains("skip refund_order skips OR-002") && by.contains("metric revenue"), "{}", by);
-    let q = cli(&sp.0, &["query", "select on_kind, on_name, status, decided_by, source_kind from decisions order by on_name, decided_at"]);
-    let rows = q["rows"].as_array().unwrap_or_else(|| panic!("{}", q));
-    assert!(rows.len() >= 5, "{}", q);
-    assert!(rows.iter().any(|r| r.to_string().contains("conflict")), "{}", q);
+    // the SQL `decisions` table: `query` needs the `duckdb` feature (tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let q = cli(&sp.0, &["query", "select on_kind, on_name, status, decided_by, source_kind from decisions order by on_name, decided_at"]);
+        let rows = q["rows"].as_array().unwrap_or_else(|| panic!("{}", q));
+        assert!(rows.len() >= 5, "{}", q);
+        assert!(rows.iter().any(|r| r.to_string().contains("conflict")), "{}", q);
+    }
 }
 
 #[test]
@@ -623,6 +626,7 @@ fn item2_validate_checks_rows_and_the_time_zone() {
     assert!(w.iter().any(|m| m.contains("BAD-2") && m.contains("`client`")), "{:?}", w);
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn item2_a_guardrails_sql_runs_on_rows_read_here() {
     let sp = services();
@@ -1095,11 +1099,13 @@ fn item7_a_binding_keeps_only_its_rows_and_converts_columns() {
     assert_eq!(one["amount"], json!(49.0), "{}", one);
     assert_eq!(one["period_end"], "2026-01-01", "{}", one);
     assert_eq!(one["plan"], "team", "{}", one);
-    // the SQL door reads the same rows
-    let q = cli(&sp.0, &["query", "select subscription_id, amount, plan from Subscription order by subscription_id"]);
-    assert_eq!(q["rows"].as_array().map(|r| r.len()), Some(2), "{}", q);
-    assert_eq!(q["rows"][0]["amount"], json!(49.0), "{}", q);
-    assert_eq!(q["rows"][0]["plan"], "team", "{}", q);
+    // the SQL door reads the same rows (`query` needs the `duckdb` feature, tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let q = cli(&sp.0, &["query", "select subscription_id, amount, plan from Subscription order by subscription_id"]);
+        assert_eq!(q["rows"].as_array().map(|r| r.len()), Some(2), "{}", q);
+        assert_eq!(q["rows"][0]["amount"], json!(49.0), "{}", q);
+        assert_eq!(q["rows"][0]["plan"], "team", "{}", q);
+    }
     // a check reads converted values; a row the filter leaves out is not found
     let (v, rs, _) = check(&sp.0, "renew_plan", &["subscription=sub_1"]);
     assert_eq!(v, "pass", "{:?}", rs);
@@ -1155,8 +1161,11 @@ fn item7_a_parents_rows_are_its_kinds_each_found_by_its_own_key() {
     assert!(errors(&ds).is_empty() && coded(&ds, "W149").is_empty(), "{:?}", ds);
     let rows = cli(&sp.0, &["instances", "Invoice"]);
     assert_eq!(rows["rows"].as_array().map(|r| r.len()), Some(3), "{}", rows);
-    let q = cli(&sp.0, &["query", "select amount from Invoice order by amount"]);
-    assert_eq!(q["rows"].as_array().map(|r| r.len()), Some(3), "{}", q);
+    // `query` needs the `duckdb` feature (tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let q = cli(&sp.0, &["query", "select amount from Invoice order by amount"]);
+        assert_eq!(q["rows"].as_array().map(|r| r.len()), Some(3), "{}", q);
+    }
     let w = cli(&sp.0, &["where", "Invoice"]);
     assert_eq!(w["rows_of_kinds"].as_array().map(|r| r.len()), Some(2), "{}", w);
     assert!(w["hint"].as_str().unwrap().contains("ProviderInvoice in files.provider_invoices (key invoice_id)"), "{}", w);
@@ -1318,13 +1327,18 @@ fn item2_the_spaces_time_zone_survives_ossie_and_turtle() {
     let dir = sp.0.to_str().unwrap().to_string();
     let (exp, ttl) = (sp.0.join("out-ossie"), sp.0.join("out.ttl"));
     run(&["export", "--ossie", "--no-examples", "--dir", &dir, "--out", exp.to_str().unwrap()]);
-    run(&["export", "--rdf", "--no-examples", "--dir", &dir, "--out", ttl.to_str().unwrap()]);
     let stem = fs::read_dir(&exp).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(".semantic_model.yaml")).unwrap().to_string_lossy().trim_end_matches(".semantic_model.yaml").to_string();
     let (a, b) = (std::env::temp_dir().join(format!("lorefile-f4-tz-a-{}", std::process::id())), std::env::temp_dir().join(format!("lorefile-f4-tz-b-{}", std::process::id())));
     let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
     run(&["import", "--from-ossie", &format!("{}.semantic_model.yaml", stem), "--ontology", &format!("{}.ontology.yaml", stem), "--mapping", &format!("{}.mapping.yaml", stem), "--into", a.to_str().unwrap()]);
-    run(&["import", "--from-rdf", ttl.to_str().unwrap(), "--into", b.to_str().unwrap()]);
-    for d in [&a, &b] {
+    let mut back = vec![&a];
+    // Turtle needs the `rdf` feature (tests/README.md)
+    if cfg!(feature = "rdf") {
+        run(&["export", "--rdf", "--no-examples", "--dir", &dir, "--out", ttl.to_str().unwrap()]);
+        run(&["import", "--from-rdf", ttl.to_str().unwrap(), "--into", b.to_str().unwrap()]);
+        back.push(&b);
+    }
+    for d in back {
         let m = fs::read_to_string(d.join("ontology.yaml")).unwrap();
         assert!(m.contains("time_zone: America/New_York") && m.contains("format: 5"), "{}", m);
     }
@@ -1394,10 +1408,13 @@ fn item10_personal_values_are_masked_where_rows_are_listed_and_read_by_checks() 
     let rows = rows["rows"].as_array().cloned().unwrap();
     assert_eq!(rows.iter().find(|r| r["contact_id"] == "c1").unwrap()["email"], "•••", "{:?}", rows);
     assert!(rows.iter().find(|r| r["contact_id"] == "c2").unwrap()["email"].is_null(), "{:?}", rows);
-    let q = cli(&sp.0, &["query", "select contact_id, email from Contact order by contact_id"]);
-    assert_eq!(q["rows"][0]["email"], "•••", "{}", q);
-    assert!(q["rows"][1]["email"].is_null(), "{}", q);
-    assert!(!q.to_string().contains("ana@example.com"), "{}", q);
+    // `query` needs the `duckdb` feature (tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let q = cli(&sp.0, &["query", "select contact_id, email from Contact order by contact_id"]);
+        assert_eq!(q["rows"][0]["email"], "•••", "{}", q);
+        assert!(q["rows"][1]["email"].is_null(), "{}", q);
+        assert!(!q.to_string().contains("ana@example.com"), "{}", q);
+    }
     let r = mcp(&sp.0, false, &[("instances", json!({"type": "Contact"})), ("instances", json!({"type": "Contact", "key": "c1"}))]);
     assert!(!text(&r[0]).contains("ana@example.com") && text(&r[0]).contains("•••"), "{}", text(&r[0]));
     assert!(!text(&r[1]).contains("ana@example.com"), "{}", text(&r[1]));
@@ -1407,11 +1424,16 @@ fn item10_personal_values_are_masked_where_rows_are_listed_and_read_by_checks() 
     assert!(w.iter().any(|m| m.contains("AccountOwner") && m.contains("`email`")), "{:?}", w);
     let out = sp.0.join("exp");
     let ttl = sp.0.join("s.ttl");
-    for args in [vec!["export", "--ossie", "--no-examples", "--dir", sp.0.to_str().unwrap(), "--out", out.to_str().unwrap()], vec!["export", "--rdf", "--no-examples", "--dir", sp.0.to_str().unwrap(), "--out", ttl.to_str().unwrap()]] {
+    let mut exports = vec![vec!["export", "--ossie", "--no-examples", "--dir", sp.0.to_str().unwrap(), "--out", out.to_str().unwrap()]];
+    // Turtle needs the `rdf` feature (tests/README.md)
+    if cfg!(feature = "rdf") {
+        exports.push(vec!["export", "--rdf", "--no-examples", "--dir", sp.0.to_str().unwrap(), "--out", ttl.to_str().unwrap()]);
+    }
+    for args in exports {
         let o = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(&args).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     }
-    let mut all = fs::read_to_string(&ttl).unwrap();
+    let mut all = if cfg!(feature = "rdf") { fs::read_to_string(&ttl).unwrap() } else { String::new() };
     for e in fs::read_dir(&out).unwrap() {
         all.push_str(&fs::read_to_string(e.unwrap().path()).unwrap());
     }
@@ -1605,4 +1627,67 @@ fn freeze_n2_a_sql_template_marks_format_4_and_plain_sql_does_not() {
 #[test]
 fn freeze_n2_cel_s_own_spellings_and_a_field_named_rows_stay_format_3() {
     stays_format_3("Order", &["[total].exists(x, x >= 0.0)", r#"duration("168h") > duration("0s")"#, "self.rows >= 0"]);
+}
+
+/// #75: two bases that define one name. The first listed in `uses:` wins (today's order, kept: a
+/// reversal would be a verdict change), and W147 names both bases instead of calling it this space's
+/// override; `describe` says where the winner comes from.
+#[test]
+fn item3_two_bases_define_one_name_and_the_first_listed_wins() {
+    let sp = Space::new(
+        "two-bases",
+        &[
+            ("acme-org/ontology.yaml", "name: acme-org\nversion: 0.1.0\nformat: 5\n"),
+            ("acme-org/types/lead.yaml", "entity: Lead\ndescription: Anyone who wrote to us.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n"),
+            ("acme-sales/ontology.yaml", "name: acme-sales\nversion: 0.1.0\nformat: 5\n"),
+            ("acme-sales/types/lead.yaml", "entity: Lead\ndescription: Someone sales spoke to.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n"),
+            ("sam/ontology.yaml", "name: sam\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: acme-sales }\n  - { space: acme-org }\n"),
+        ],
+    );
+    let sam = sp.0.join("sam");
+    let ds = diags(&sam);
+    let w = coded(&ds, "W147");
+    assert_eq!(w.len(), 1, "{:?}", ds);
+    assert!(w[0].starts_with("entity Lead is in two bases: space acme-sales's is used and space acme-org's is shadowed, because space acme-sales is listed before space acme-org in `uses:`."), "{:?}", w);
+    assert!(!w[0].contains("this space's is the one that counts") && !w[0].contains("nearest"), "{:?}", w);
+    let d = cli(&sam, &["describe", "Lead"]);
+    assert_eq!(d["description"], "Someone sales spoke to.", "{}", d);
+    assert_eq!(d["comes_from"], "space acme-sales (shadows space acme-org)", "{}", d);
+    // recorded with an old fingerprint: W151 says the shadowed one changed, never "this space overrode it"
+    let fp = w[0].rsplit("base: ").next().and_then(|r| r.split(' ').next()).unwrap().to_string();
+    assert!(!fp.is_empty());
+    sp.write("sam/ontology.yaml", "name: sam\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: acme-sales }\n  - { space: acme-org }\noverrides:\n  - { kind: entity, name: Lead, base: 000000000000 }\n");
+    let w151 = coded(&diags(&sam), "W151");
+    assert!(w151.iter().any(|m| m.starts_with("entity Lead from space acme-org (shadowed by space acme-sales's) changed since this space recorded it (it recorded base 000000000000")), "{:?}", w151);
+    // listed the other way round, the other base wins: the order is the rule
+    sp.write("sam/ontology.yaml", "name: sam\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: acme-org }\n  - { space: acme-sales }\n");
+    assert_eq!(cli(&sam, &["describe", "Lead"])["description"], "Anyone who wrote to us.");
+    // this space's own copy is still an override, said as before
+    sp.write("sam/types/lead.yaml", "entity: Lead\ndescription: Mine.\nproperties:\n  lead_id: { type: string, key: true, description: The id. }\n");
+    let w = coded(&diags(&sam), "W147");
+    assert!(w.iter().any(|m| m.starts_with("entity Lead overrides the one from space acme-org: this space's is the one that counts")), "{:?}", w);
+}
+
+/// The 0.4.4 review, ontology 2: a base brings its own bases with it, so everything under the first
+/// listed base wins over the second, however deep; the words name the listed base that brought it.
+#[test]
+fn item3_a_base_reached_through_another_wins_and_the_words_name_the_path() {
+    let lead = |d: &str| format!("entity: Lead\ndescription: {}\nproperties:\n  lead_id: {{ type: string, key: true, description: The id. }}\n", d);
+    let sp = Space::new(
+        "deep-bases",
+        &[
+            ("deep/ontology.yaml", "name: deep\nversion: 0.1.0\nformat: 5\n"),
+            ("deep/types/lead.yaml", &lead("Deep's lead.")),
+            ("mid/ontology.yaml", "name: mid\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: deep }\n"),
+            ("acme-org/ontology.yaml", "name: acme-org\nversion: 0.1.0\nformat: 5\n"),
+            ("acme-org/types/lead.yaml", &lead("The org's lead.")),
+            ("top/ontology.yaml", "name: top\nversion: 0.1.0\nformat: 5\nuses:\n  - { space: mid }\n  - { space: acme-org }\n"),
+        ],
+    );
+    let top = sp.0.join("top");
+    let w = coded(&diags(&top), "W147");
+    assert!(w.iter().any(|m| m.starts_with("entity Lead is in two bases: space deep's (through space mid) is used and space acme-org's is shadowed, because space mid is listed before space acme-org in `uses:`, and a base brings its own bases with it.")), "{:?}", w);
+    let d = cli(&top, &["describe", "Lead"]);
+    assert_eq!(d["description"], "Deep's lead.", "{}", d);
+    assert_eq!(d["comes_from"], "space deep (through space mid; shadows space acme-org)", "{}", d);
 }

@@ -78,6 +78,11 @@ pub struct Raw {
     pub current: bool,
     /// What `uses:` loaded (format 4): "pack shopify", "space client-base".
     pub used: Vec<String>,
+    /// Every base loaded beneath this space, at any depth: what `uses:` brought, and their bases.
+    pub reached: Vec<String>,
+    /// For each base loaded (by label), the base this space's `uses:` lists that brought it (itself
+    /// for one listed directly): "space deep" → "space mid" (#75, the 0.4.4 review, ontology 2).
+    pub through: indexmap::IndexMap<String, String>,
     /// The used definitions this space writes again, and so overrides (W147).
     pub overrides: Vec<crate::compose::Override>,
     /// The params the used bases declare: name → `{description, values, default}` or a value.

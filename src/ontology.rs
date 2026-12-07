@@ -262,6 +262,8 @@ pub struct Ontology {
     pub failed_files: Vec<(String, Vec<String>)>,
     /// What `uses:` loaded (format 4): "pack shopify", "space client-base".
     pub used: Vec<String>,
+    /// For each base loaded, the base this space's `uses:` lists that brought it (`Raw::through`).
+    pub through: IndexMap<String, String>,
     /// The used definitions this space writes again, and so overrides (W147).
     pub overrides: Vec<crate::compose::Override>,
     /// The params the used bases declare, and this space's own (`params:`).
@@ -336,6 +338,22 @@ pub fn a_an(name: &str) -> String {
 }
 
 /// `PurchaseOrder` → `purchase_order`. Used for CEL variable names.
+/// The base a file of a space built on others comes from: `uses/<label>/…`, the label written with
+/// `-` for its space (`compose::apply_at`). A label `used` lists is matched first (the longest), so
+/// a folder name with `-` or `/` in it reads back as written; any other `uses/` file reads its
+/// first part (a base's own base). `None` for a file of the space itself.
+pub fn layer_of(used: &[String], file: &str) -> Option<String> {
+    let rest = file.strip_prefix("uses/")?;
+    if let Some(l) = used.iter().filter(|l| rest.starts_with(&format!("{}/", l.replace(' ', "-")))).max_by_key(|l| l.len()) {
+        return Some(l.clone());
+    }
+    let first = rest.split('/').next().unwrap_or(rest);
+    Some(match first.split_once('-') {
+        Some((kind, name)) if kind == "pack" || kind == "space" => format!("{} {}", kind, name),
+        _ => first.to_string(),
+    })
+}
+
 pub fn snake(name: &str) -> String {
     let mut out = String::new();
     let chars: Vec<char> = name.chars().collect();
@@ -570,6 +588,7 @@ impl Ontology {
             failed_files: raw.failed,
             logic_files: raw.logic_files,
             used: raw.used,
+            through: raw.through,
             overrides: raw.overrides,
             declared_params: raw.declared_params,
             applied: raw.applied,
@@ -763,6 +782,7 @@ impl Ontology {
             preview_diags: self.preview_diags.clone(),
             failed_files: self.failed_files.clone(),
             used: self.used.clone(),
+            through: self.through.clone(),
             overrides: self.overrides.clone(),
             declared_params: self.declared_params.clone(),
             applied: self.applied.clone(),
@@ -1622,6 +1642,31 @@ impl Ontology {
         }
     }
 
+    // ---------- layers (`uses:`, #75) ----------
+
+    /// The base a definition comes from, by the file `compose` gave it (`uses/pack-personal/…`):
+    /// `pack personal`, `space acme-sales`. `None` for this space's own files.
+    pub fn layer_of(&self, file: &str) -> Option<String> {
+        layer_of(&self.used, file)
+    }
+
+    /// The base this space's `uses:` lists that brought `label` (itself when listed directly).
+    pub fn listed_base(&self, label: &str) -> String {
+        self.through.get(label).cloned().unwrap_or_else(|| label.to_string())
+    }
+
+    /// "through space mid" when `label` was brought by another base `uses:` lists; `None` when it is
+    /// listed itself (#75: a base brings its own bases with it, the 0.4.4 review, ontology 2).
+    pub fn through_words(&self, label: &str) -> Option<String> {
+        self.through.get(label).filter(|d| d.as_str() != label).map(|d| format!("through {}", d))
+    }
+
+    /// Where a definition (or a row, or a field) comes from, in words: its base's label, or `this
+    /// space` for one of the space's own files.
+    pub fn origin_words(&self, file: &str) -> String {
+        self.layer_of(file).unwrap_or_else(|| "this space".to_string())
+    }
+
     // ---------- name resolution ----------
 
     /// Find a type by exact name, case-insensitive name, or glossary term.
@@ -2264,6 +2309,7 @@ impl Ontology {
         // each decision's facts in words: who reported it, where it was confirmed, when accepted (#67)
         crate::decisions::with_words(&mut j);
         self.with_review(&mut j);
+        self.with_layer(&mut j);
         self.retired_first(name, &mut j);
         Some(j)
     }
@@ -2305,6 +2351,117 @@ impl Ontology {
                 }
             }
         }
+    }
+
+    /// Where a definition comes from (#75), in a space built on others: `comes_from` with the base's
+    /// label or "this space", and "(overrides …)" when this space's replaces a base's. On an entity
+    /// a used pack or space defines and this space extends (#71): `added_in` on each field the
+    /// extension adds, and `extension` and `extension_words` with the file and what it adds.
+    fn with_layer(&self, j: &mut Json) {
+        let Some(file) = j.get("file").and_then(|f| f.as_str()).map(str::to_string) else { return };
+        if self.used.is_empty() && !file.starts_with("uses/") {
+            return;
+        }
+        let kind = match j["kind"].as_str() {
+            Some("type") => "entity",
+            Some("relationship") => "link",
+            Some("constraint") | Some("guardrail") => "guardrail",
+            Some("term") | Some("word") => "word",
+            Some("field_set") => "field set",
+            Some(k) => k,
+            None => "",
+        }
+        .to_string();
+        let name = j["name"].as_str().or_else(|| j["id"].as_str()).or_else(|| j["connection"].as_str()).or_else(|| j["term"].as_str()).unwrap_or("").to_string();
+        if let Some(Json::Object(l)) = self.layer_json(&kind, &name, &file) {
+            for (k, v) in l {
+                if k != "overrides" || j.get("overrides").is_none() {
+                    j[k.as_str()] = v;
+                }
+            }
+        }
+        if kind != "entity" {
+            return;
+        }
+        let Some(t) = self.types.get(&name) else { return };
+        if t.added.is_empty() && t.row_from.is_empty() {
+            return;
+        }
+        if let Some(items) = j.get_mut("properties").and_then(|x| x.as_array_mut()) {
+            for it in items.iter_mut() {
+                if let Some(f) = it["name"].as_str().and_then(|n| t.added.get(n)) {
+                    // this space's file as it is; another layer's in words with its own file
+                    let words = match self.layer_of(f) {
+                        Some(l) => format!("{} ({})", l, f.splitn(3, '/').nth(2).unwrap_or(f)),
+                        None => f.clone(),
+                    };
+                    it["added_in"] = json!(words);
+                }
+            }
+        }
+        if let Some(w) = self.extension_words(t) {
+            j["extension"] = json!(t.extension);
+            j["extension_words"] = json!(w);
+        }
+    }
+
+    /// Where one definition comes from (#75), for `describe` and the page: `comes_from` (its base's
+    /// label, or "this space", with "(overrides …)" when this space's replaces a base's),
+    /// `overrides`, `same_as` when this space's copy says what the base's says (W168), and
+    /// `promote_to`, the spaces it may be promoted into (the spaces `uses:` names, without a prefix),
+    /// for this space's own. `None` in a space built on nothing. `kind` as overrides name it:
+    /// entity, link, guardrail, action, source, word, metric, function, field set.
+    pub fn layer_json(&self, kind: &str, name: &str, file: &str) -> Option<Json> {
+        if self.used.is_empty() && !file.starts_with("uses/") {
+            return None;
+        }
+        let layer = self.layer_of(file);
+        let lower = name.to_lowercase();
+        let o = self.overrides.iter().find(|o| o.kind == kind && (o.name == name || (kind == "word" && o.name.split('=').next() == Some(lower.as_str()))));
+        let mut notes: Vec<String> = layer.as_deref().and_then(|l| self.through_words(l)).into_iter().collect();
+        let mut j = json!({});
+        if let Some(o) = o {
+            if o.between_bases {
+                notes.push(format!("shadows {}", o.from));
+                j["shadows"] = json!(o.from);
+            } else {
+                notes.push(format!("overrides {}", o.from));
+                j["overrides"] = json!(o.from);
+            }
+            // the same, and not kept on purpose in `overrides:` (W168): the page offers Remove my copy
+            if o.same && !self.manifest.overrides.iter().any(|n| n.kind.eq_ignore_ascii_case(o.kind) && n.name == o.name) {
+                j["same_as"] = json!(o.from);
+            }
+        }
+        let base = layer.clone().unwrap_or_else(|| "this space".to_string());
+        let words = if notes.is_empty() { base } else { format!("{} ({})", base, notes.join("; ")) };
+        j["comes_from"] = json!(words);
+        if layer.is_none() && matches!(kind, "entity" | "word" | "metric" | "action" | "guardrail" | "function") {
+            let to: Vec<String> = self.manifest.uses.iter().filter(|u| u.prefix.as_deref().map(|p| p.trim().is_empty()).unwrap_or(true)).filter_map(|u| u.space.as_deref().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect();
+            if !to.is_empty() {
+                j["promote_to"] = json!(to);
+            }
+        }
+        Some(j)
+    }
+
+    /// An extended entity (#71) in one line, as `validate` ends with it: "Project: 5 fields from
+    /// pack personal, 1 added here · 2 rows here". `None` for one this space doesn't extend.
+    pub fn extension_words(&self, t: &TypeDef) -> Option<String> {
+        let here = |f: &String| self.layer_of(f).is_none();
+        if !t.extension.as_ref().map(here).unwrap_or(false) {
+            return None;
+        }
+        let added = t.added.values().filter(|f| here(f)).count();
+        let rows = t.row_from.iter().filter(|f| here(f)).count();
+        let plural = |n: usize, one: &str| format!("{} {}{}", n, one, if n == 1 { "" } else { "s" });
+        // what another layer between added (two layers extending one entity), each said apart
+        let mut between: IndexMap<String, usize> = IndexMap::new();
+        for f in t.added.values().filter(|f| !here(f)) {
+            *between.entry(self.layer_of(f).unwrap_or_default()).or_default() += 1;
+        }
+        let others: String = between.iter().map(|(l, n)| format!(", {} added in {}", n, l)).collect();
+        Some(format!("{}: {} from {}{}, {} added here · {} here", t.name, plural(t.properties.len() - t.added.len(), "field"), self.origin_words(&t.file), others, added, plural(rows, "row")))
     }
 
     /// `extra:` in a `describe` answer (format 5): what a definition says that no check reads,
@@ -2772,13 +2929,22 @@ impl Ontology {
     pub fn describe_markdown(&self, name: &str) -> Option<String> {
         let md = self.describe_markdown_as_written(name)?;
         // past its review date (preview `review-by@1`, #77): said right under the title
-        let md = match self.describe(name).and_then(|j| j["past_review"].as_str().map(str::to_string)) {
+        let mut md = match self.describe(name).and_then(|j| j["past_review"].as_str().map(str::to_string)) {
             Some(s) => match md.split_once('\n') {
                 Some((title, rest)) => format!("{}\n{}\n{}", title, s, rest),
                 None => format!("{}\n{}\n", md, s),
             },
             None => md,
         };
+        // where it comes from, in a space built on others (#75), and what this space adds (#71)
+        if let Some(j) = self.describe(name) {
+            if let Some(w) = j["comes_from"].as_str() {
+                md.push_str(&format!("\nComes from: {}\n", w));
+            }
+            if let Some(w) = j["extension_words"].as_str() {
+                md.push_str(&format!("Added here ({}): {}\n", j["extension"].as_str().unwrap_or(""), w));
+            }
+        }
         // a retired definition says so first, then the old definition, for reading old reports
         Some(match self.retired_of(name) {
             Some(r) => format!("{}\n(the old definition follows, for reading old reports)\n\n{}", crate::retired::describe_lines(r.retired).join("\n"), md),
@@ -2881,6 +3047,9 @@ impl Ontology {
                     if let Some(v) = p["values"].as_array() { t.push_str(&format!(" {}", serde_json::to_string(v).unwrap_or_default())); }
                     if let Some(f) = p["from"].as_str() { t.push_str(&format!(" (from {})", f)); }
                     if let Some(f) = p["field_set"].as_str() { t.push_str(&format!(" (from the field set {})", f)); }
+                    if let Some(a) = p["added_in"].as_str() {
+                        if a.starts_with("pack ") || a.starts_with("space ") { t.push_str(&format!(" (added in {})", a.split(" (").next().unwrap_or(a))); } else { t.push_str(" (added here)"); }
+                    }
                     md.push_str(&format!("| {} | {} | {} |\n", p["name"].as_str().unwrap_or(""), t, p["description"].as_str().unwrap_or("")));
                 }
                 md.push_str("\n## Relationships\n\n");

@@ -35,6 +35,7 @@ impl Space {
         fs::read_to_string(self.0.join(rel)).unwrap()
     }
     /// The space's folder as DuckDB sees it (links resolved), for a path a query names.
+    #[cfg(feature = "duckdb")]
     fn real(&self) -> PathBuf {
         fs::canonicalize(&self.0).unwrap()
     }
@@ -75,6 +76,7 @@ fn is_error(reply: &Json) -> bool {
     reply["result"]["isError"].as_bool().unwrap_or(false)
 }
 
+#[cfg(feature = "duckdb")]
 fn coded(ds: &[Json], code: &str) -> Vec<String> {
     ds.iter().filter(|d| d["code"] == code).map(|d| d["message"].as_str().unwrap_or("").to_string()).collect()
 }
@@ -89,12 +91,15 @@ fn diags(dir: &Path, rows: bool) -> Vec<Json> {
 }
 
 /// One rule's outcome in a check: (passed, error).
+#[cfg(feature = "duckdb")]
 fn verdict_of(j: &Json, id: &str) -> (bool, Option<String>) {
     let r = j["results"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no {} in {}", id, j));
     (r["passed"].as_bool().unwrap(), r["error"].as_str().map(|s| s.to_string()))
 }
 
-/// A CRM whose contacts' emails are personal: two share one, read from a csv.
+/// A CRM whose contacts' emails are personal: two share one, read from a csv. Only the tests of
+/// the SQL door use it, which need the `duckdb` feature.
+#[cfg(feature = "duckdb")]
 fn crm(extra_constraints: &str) -> Space {
     Space::new(
         "crm",
@@ -114,6 +119,7 @@ fn crm(extra_constraints: &str) -> Space {
 /// The fence keeps the data folders readable for the views, so the door itself must refuse a
 /// statement that names a file by path, a file-reading table function, an attached source or the
 /// raw schema, in every spelling tried here; the views, masked, keep answering.
+#[cfg(feature = "duckdb")]
 #[test]
 fn security_b2_the_door_refuses_a_file_read_by_path_an_attached_source_and_the_raw_schema() {
     let sp = crm("");
@@ -201,15 +207,20 @@ fn security_b2_the_door_masks_inline_rows_too() {
         ],
     );
     assert!(errors(&diags(&sp.0, false)).is_empty(), "{:?}", diags(&sp.0, false));
-    let q = cli(&sp.0, &["query", "select owner_id, email, region from AccountOwner order by owner_id"]);
-    assert_eq!(q["rows"][0]["email"], "•••", "{}", q);
-    assert!(q["rows"][1]["email"].is_null(), "null stays null: {}", q);
-    assert_eq!(q["rows"][0]["region"], "EMEA", "{}", q);
-    assert!(!q.to_string().contains("lee@example.com"), "{}", q);
+    // the door: `query` needs the `duckdb` feature (tests/README.md)
+    if cfg!(feature = "duckdb") {
+        let q = cli(&sp.0, &["query", "select owner_id, email, region from AccountOwner order by owner_id"]);
+        assert_eq!(q["rows"][0]["email"], "•••", "{}", q);
+        assert!(q["rows"][1]["email"].is_null(), "null stays null: {}", q);
+        assert_eq!(q["rows"][0]["region"], "EMEA", "{}", q);
+        assert!(!q.to_string().contains("lee@example.com"), "{}", q);
+    }
     let j = cli(&sp.0, &["check", "assign_owner", "account_owner=o1"]);
     assert_eq!(j["verdict"], "pass", "the check reads the value itself: {}", j);
-    let r = mcp(&sp.0, false, &[("query", json!({ "sql": "select email from lorefile_raw.\"AccountOwner\"" }))]);
-    assert!(is_error(&r[0]) && !text(&r[0]).contains("lee@example.com"), "{}", text(&r[0]));
+    if cfg!(feature = "duckdb") {
+        let r = mcp(&sp.0, false, &[("query", json!({ "sql": "select email from lorefile_raw.\"AccountOwner\"" }))]);
+        assert!(is_error(&r[0]) && !text(&r[0]).contains("lee@example.com"), "{}", text(&r[0]));
+    }
 }
 
 // ---------------- engineering B2: a guardrail's sql reads the value itself ----------------
@@ -217,6 +228,7 @@ fn security_b2_the_door_masks_inline_rows_too() {
 /// Two contacts share an email marked personal. A guardrail whose `sql:` compares emails must
 /// block, as it does when the field is not personal: Lorefile's own SQL reads the rows unmasked,
 /// while what the door and `validate --rows` show stays masked.
+#[cfg(feature = "duckdb")]
 #[test]
 fn engineering_b2_a_guardrails_sql_about_a_personal_field_reads_the_value_itself() {
     let sp = crm(concat!(

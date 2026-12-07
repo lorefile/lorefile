@@ -453,7 +453,8 @@ fn merge_partial(base: Option<&str>, theirs: &str, takes: &dyn Fn(&str, &str) ->
             }
         }
     }
-    serde_yaml::to_string(&Yaml::Mapping(out)).map_err(|e| e.to_string())
+    // in the style of main's file (the proposal's for a new one): its indent and lists kept (#63)
+    crate::patch::write_yaml(base.filter(|b| !b.trim().is_empty()).unwrap_or(theirs), &Yaml::Mapping(out))
 }
 
 // ---------------------------------------------------------------------------
@@ -504,6 +505,13 @@ pub fn get(ont: &Ontology, report: &Report, version: &str, p: &Proposal) -> Arc<
         c.kept.remove(0);
     }
     b
+}
+
+/// The proposal compiled and checked against `ont`, as [`get`] does, and not kept: for the library's
+/// listing, which compiles each import or bundle once per call and never reads an answer worked
+/// out for files read before (#58).
+pub fn fresh(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
+    compute(ont, report, p)
 }
 
 /// What Accept writes, and the space compiled and checked with it.
