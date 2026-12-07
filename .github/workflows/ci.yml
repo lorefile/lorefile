@@ -122,9 +122,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: the history tests under the git program (the shell backend)
-        run: LOREFILE_HISTORY=shell cargo test --locked --no-fail-fast --features test-history $HISTORY_TESTS
+        run: |
+          # tests/library.rs runs the demo program, which a run of chosen targets doesn't build
+          cargo build --locked --features test-history --example check_refund
+          LOREFILE_HISTORY=shell cargo test --locked --no-fail-fast --features test-history $HISTORY_TESTS
       - name: build the history tests, before git goes
-        run: cargo test --locked --features test-history --no-run $HISTORY_TESTS
+        run: |
+          cargo test --locked --features test-history --no-run $HISTORY_TESTS
+          # tests/library.rs runs the demo program, which a run of chosen targets doesn't build
+          cargo build --locked --features test-history --example check_refund
       - name: take git away
         run: |
           mkdir -p "$RUNNER_TEMP/empty"

@@ -4,7 +4,7 @@
 //! (`LOREFILE_HISTORY=shell`) the same steps run, and the hooks a commit runs are the git program's.
 #![cfg(all(feature = "cli", feature = "git-builtin"))]
 
-use lorefile::{Change, Decider, Note, PushOptions, Space};
+use lorefile::{Decider, PushOptions, Space};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,6 +48,20 @@ fn started(s: &Scratch, name: &str) -> PathBuf {
     dir
 }
 
+/// An agent named `assistant` proposes `op` over `lorefile mcp` (stdio); the tool's answer.
+fn agent_proposes(dir: &Path, op: serde_json::Value) -> String {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["mcp", "--no-examples", "--dir"]).arg(dir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"assistant","version":"1"}}})).unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_patch","arguments":op}})).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let last = String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or("").to_string();
+    serde_json::from_str::<serde_json::Value>(&last).ok().and_then(|j| j["result"]["content"][0]["text"].as_str().map(String::from)).unwrap_or(last)
+}
+
 /// A marker every hook of the folder would write, were it run.
 fn plant_hooks(dir: &Path, mark: &Path) {
     let hooks = dir.join(".git/hooks");
@@ -75,20 +89,22 @@ fn history_proposals_accept_undo_and_push_work_with_no_git_program() {
     let dir = started(&s, "lore");
     let mark = s.0.join("hooks-ran");
     plant_hooks(&dir, &mark);
-    let space = Space::load(&dir).unwrap();
-    let op = json!({ "op": "add_term", "term": "patron", "means": "Customer", "description": "What Sam calls a customer." });
-    space.propose(&Change::ops([op]), &Note::new("Sam says patron").from_agent("assistant")).unwrap();
-    // the proposal waits on its own branch, beside main
+    // an agent's proposal over MCP waits on its own branch, beside main
+    let said = agent_proposes(&dir, json!({ "op": "add_term", "term": "patron", "means": "Customer", "description": "What Sam calls a customer.", "reason": "Sam says patron." }));
+    assert!(said.contains("on its own branch proposals/"), "{}", said);
     let r = git2::Repository::open(&dir).unwrap();
     let branches: Vec<String> = r.references().unwrap().flatten().filter_map(|x| x.name().ok().map(String::from)).filter(|n| n.starts_with("refs/heads/proposals/")).collect();
     assert_eq!(branches.len(), 1, "{:?}", branches);
+    let space = Space::load(&dir).unwrap();
     let waiting = space.proposals().unwrap().remove(0);
     let accepted = space.accept(&waiting, &Decider::person("Sam")).unwrap();
     assert!(accepted.commit.is_some(), "{:?}", accepted);
     assert!(head_subject(&dir).starts_with("Accept"), "{}", head_subject(&dir));
     let merge = r.head().unwrap().peel_to_commit().unwrap();
     assert_eq!(merge.parent_count(), 2, "Accept merges the proposal's branch");
-    assert_eq!(merge.author().name().ok(), Some("assistant"), "the agent wrote it");
+    assert!(merge.author().name().unwrap_or("").contains("Sam"), "the merge is the person's who accepted: {:?}", merge.author().name());
+    let proposed = r.find_commit(merge.parent_id(1).unwrap()).unwrap();
+    assert!(proposed.author().name().unwrap_or("").contains("assistant"), "the branch is the agent's: {:?}", proposed.author().name());
 
     // Share to a bare repository in a folder: in this process, no git-receive-pack
     let shared = s.0.join("shared.git");
