@@ -87,6 +87,9 @@ pub struct Note<'a> {
     pub reason: &'a str,
     /// The person who accepted an agent's proposal: the committer, while the agent stays the author.
     pub accepted_by: Option<&'a str>,
+    /// Who approved it under the space's policy (preview `origin-policy@1`, #76): "Approved by Sam
+    /// and Priya (…)", kept as the `note:` of each grade this save makes accepted.
+    pub approved: Option<&'a str>,
     /// Leave `trust.yaml` as the files have it instead of stamping grades: Undo,
     /// where the file goes back with the facts it graded.
     pub keep_grades: bool,
@@ -1306,7 +1309,17 @@ fn stamp_over(root: &Path, note: &Note, after: &Ontology, trust_text: impl FnOnc
         }
     };
     let (who, by) = note.grader();
-    let entries = if note.rename { trust::restamp_keep(before, after) } else { trust::restamp(before, after, who, by) };
+    let mut entries = if note.rename { trust::restamp_keep(before, after) } else { trust::restamp(before, after, who, by) };
+    // every approver's name, beside the person whose Accept wrote it (0.4.4 review, S5)
+    if let Some(w) = note.approved {
+        for e in entries.iter_mut() {
+            if let trust::Entry::Set(_, _, r) = e {
+                if r.grade == Grade::Accepted {
+                    r.note = Some(w.to_string());
+                }
+            }
+        }
+    }
     if entries.is_empty() {
         return Ok(None);
     }
@@ -1459,6 +1472,12 @@ pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     let dates = |o: &Ontology| -> Vec<(String, String, String)> { crate::review_dates::all(o).into_iter().map(|d| (d.kind.to_string(), d.name, d.date)).collect() };
     if dates(before) != dates(after) {
         out.push("it changes a review date (only a person says a definition was looked at again)".into());
+    }
+    // the space's policy says which changes need more than one click (preview `origin-policy@1`,
+    // #76): an agent that could take an entry out could then make the change it guarded, so any
+    // change to `policy:` (an entry added, changed, removed or reordered) is a person's
+    if before.manifest.policy != after.manifest.policy {
+        out.push("it changes the space's policy (only a person changes which changes need more than one click)".into());
     }
     // `checked_with:` silences W156: an agent must not say a person has seen a change (format 5, M3)
     if before.manifest.checked_with != after.manifest.checked_with {
@@ -4810,6 +4829,34 @@ mod tests {
         // a new action with approvals, and a description, follow the server's mode
         assert!(held("actions/void.yaml", "action: void_order\ndescription: Void.\ninputs: { order: Order }\nmay_be_called_by: [support-agent]\napprovals: [{ by: Owner }]\n".into()).is_empty());
         assert!(held("actions/refund.yaml", refund.replace("Money back.", "Give money back.")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.4.4 review, blocker 1: a change to the space's policy (preview `origin-policy@1`) waits for
+    /// a person on every route: an entry removed, weakened, added, or the whole policy taken out.
+    #[test]
+    fn a_change_to_the_policy_is_held_for_a_person() {
+        let dir = scratch("policy");
+        let manifest = "name: shop\nformat: 5\npreview: [origin-policy]\npolicy:\n  - when: { entity: Order, fields: [total] }\n    approvers: 2\n";
+        for (rel, text) in [("ontology.yaml", manifest), ("types/order.yaml", "entity: Order\ndescription: An order.\nproperties: { order_id: { type: string, key: true, description: id }, total: { type: number, description: What it cost. } }\n")] {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+        }
+        let ont = load(&dir);
+        let held = |text: String| person_only_from(&dir, &ont, &[("ontology.yaml".to_string(), text)]);
+        let said = vec!["it changes the space's policy (only a person changes which changes need more than one click)".to_string()];
+        let base = "name: shop\nformat: 5\npreview: [origin-policy]\n";
+        for text in [
+            base.to_string(),
+            format!("{}policy:\n  - when: {{ entity: Order, fields: [order_id] }}\n    approvers: 2\n", base),
+            format!("{}  - when: {{ origin: web }}\n    deny: true\n", manifest),
+            manifest.replace("approvers: 2", "approvers: 3"),
+        ] {
+            assert_eq!(held(text.clone()), said, "{}", text);
+        }
+        // the same policy, another key changed: not held for this
+        assert!(held(manifest.replace("name: shop", "name: shop\ndescription: A shop.")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

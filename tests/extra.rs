@@ -220,7 +220,8 @@ fn set_extra_writes_and_takes_out_a_key_and_a_decisions_extra_is_our_words() {
 
 #[test]
 fn lorefiles_own_decision_facts_are_refused_to_an_agent_by_name_and_w155_stays_quiet() {
-    // #67: `accepted_on`, `confirmed_in` and `reported_by` under a decision's `extra:` are Lorefile's
+    // #67: `accepted_on`, `confirmed_in` and `reported_by` under a decision's `extra:` are Lorefile's,
+    // and (0.4.4 review) `confirmed_by` and `approved_by`
     let sp = shop("owned");
     let r = mcp(
         &sp.0,
@@ -229,30 +230,33 @@ fn lorefiles_own_decision_facts_are_refused_to_an_agent_by_name_and_w155_stays_q
             ("propose_patch", json!({ "op": "add_decision", "kind": "metric", "name": "revenue", "decided": { "by": "Finance", "at": "2026-12-01", "statement": "Refunds come off revenue.", "extra": { "confirmed_in": "page" } } })),
             ("propose_patch", json!({ "ops": [{ "op": "set_type_description", "type": "Order", "text": "One order, paid.", "decided": [{ "by": "Finance", "at": "2026-12-01", "statement": "Orders are paid ones.", "extra": { "reported_by": "person" } }] }] })),
             ("propose_change", json!({ "file": "logic/metrics.yaml", "content": METRICS.replace("source: { kind: meeting, ref: fin-weekly } }]", "source: { kind: meeting, ref: fin-weekly }, extra: { confirmed_in: page } }]") })),
+            // who said yes and who approved it (0.4.4 review, S2 and S5): Lorefile's too
+            ("propose_patch", json!({ "op": "set_extra", "kind": "decision", "name": "D-1", "key": "confirmed_by", "value": "Sam" })),
+            ("propose_patch", json!({ "op": "add_decision", "kind": "metric", "name": "revenue", "decided": { "by": "Finance", "at": "2026-12-01", "statement": "Refunds come off revenue.", "extra": { "approved_by": ["Sam", "Priya"] } } })),
             // a key of the agent's own on a decision, and one of these names on another kind, are fine
             ("propose_patch", json!({ "op": "set_extra", "kind": "decision", "name": "D-1", "key": "minutes", "value": "fin-weekly" })),
             ("propose_patch", json!({ "op": "set_extra", "kind": "entity", "name": "Order", "key": "reported_by", "value": "ops" })),
         ],
     );
-    for (i, key) in [(0, "accepted_on"), (1, "confirmed_in"), (2, "reported_by"), (3, "confirmed_in")] {
+    for (i, key) in [(0, "accepted_on"), (1, "confirmed_in"), (2, "reported_by"), (3, "confirmed_in"), (4, "confirmed_by"), (5, "approved_by")] {
         assert_eq!(r[i]["result"]["isError"], true, "{}: {}", key, text(&r[i]));
         assert!(text(&r[i]).contains(&format!("`extra.{}` on a decision is Lorefile's own", key)), "{}: {}", key, text(&r[i]));
     }
     assert!(!sp.read("logic/metrics.yaml").contains("accepted_on") && !sp.read("logic/metrics.yaml").contains("confirmed_in"), "{}", sp.read("logic/metrics.yaml"));
-    for x in &r[4..] {
+    for x in &r[6..] {
         assert!(!x["result"]["isError"].as_bool().unwrap_or(false), "{}", text(x));
     }
     // written by hand (or by Lorefile): no W155, no error, and describe and list say them in words
-    let decided = "    decided: [{ id: D-1, by: Finance, at: 2026-11-20, statement: Revenue counts paid orders., status: decided, source: { kind: run, ref: \"month end#4\" }, extra: { accepted_on: 2026-11-21, confirmed_in: chat, reported_by: agent } }]\n";
+    let decided = "    decided: [{ id: D-1, by: Finance, at: 2026-11-20, statement: Revenue counts paid orders., status: decided, source: { kind: run, ref: \"month end#4\" }, extra: { accepted_on: 2026-11-21, approved_by: [Sam, Priya], confirmed_by: Sam, confirmed_in: chat, reported_by: agent } }]\n";
     let metrics = METRICS.lines().filter(|l| !l.trim_start().starts_with("decided:")).map(|l| format!("{}\n", l)).collect::<String>() + decided;
     let sp = Space::new("owned-quiet", &[("ontology.yaml", MANIFEST), ("sources/wh.yaml", SOURCE), ("types/order.yaml", ORDER), ("logic/metrics.yaml", &metrics)]);
     let ds = diags(&sp.0);
     assert!(errors(&ds).is_empty() && coded(&ds, "W155").is_empty(), "{:?}", ds);
     let rev = cli(&sp.0, &["describe", "revenue"]);
     assert_eq!(rev["decided"][0]["statement"], "Revenue counts paid orders.", "{}", rev);
-    assert_eq!(rev["decided"][0]["words"], "Reported by an agent · confirmed in the chat · run 20 Nov. Accepted by Finance, 21 Nov.", "{}", rev);
+    assert_eq!(rev["decided"][0]["words"], "Reported by an agent · confirmed in the chat by Sam, the agent says · run 20 Nov. Accepted by Finance, 21 Nov · approved by Sam and Priya.", "{}", rev);
     let r = mcp(&sp.0, &[("list", json!({ "kind": "decision" }))]);
-    assert!(text(&r[0]).contains("- decided · metric revenue · Finance, 2026-11-20 (run month end#4 · reported by an agent · confirmed in the chat · accepted 2026-11-21): Revenue counts paid orders."), "{}", text(&r[0]));
+    assert!(text(&r[0]).contains("- decided · metric revenue · Finance, 2026-11-20 (run month end#4 · reported by an agent · confirmed in the chat by Sam, the agent says · accepted 2026-11-21 · approved by Sam and Priya): Revenue counts paid orders."), "{}", text(&r[0]));
 }
 
 #[test]

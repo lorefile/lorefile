@@ -182,6 +182,7 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
     // change stays pending with the reason; one that needs N approvers records each different
     // person's Accept until the Nth, which writes. A policy never accepts anything by itself
     let mut policy_need: Option<usize> = None;
+    let mut policy_says = String::new();
     if crate::policy::guards(&now.ont) {
         let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
         if let Some((after, _)) = review::overlay(&now.dir, &ov) {
@@ -190,11 +191,12 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
                 return answer(409, json!({ "error": judged.denied.join(" "), "policy": crate::policy::card(&judged, &p.approvals) }));
             }
             if let Some((need, says)) = &judged.approvers {
-                if crate::trust::who_said(by) == "a person" {
+                if crate::trust::who_said(by) == "a person" || crate::policy::person_key(name).is_empty() {
                     return answer(400, json!({ "error": format!("Type your name first: {} Each one is a different person, by name.", says) }));
                 }
                 let have: Vec<&str> = p.approvals.iter().map(|a| a.by.as_str()).collect();
-                if have.iter().any(|h| h.trim().eq_ignore_ascii_case(name.trim())) {
+                // one person, however the name is typed: "Sam" and "Sam." are one (0.4.4 review, security 3)
+                if have.iter().any(|h| crate::policy::one_person(h, name)) {
                     return answer(409, json!({ "error": format!("{} has already approved this. {} {} of {} so far: {}. It waits for another person.", name, says, have.len(), need, have.join(", ")), "policy": crate::policy::card(&judged, &p.approvals) }));
                 }
                 if have.len() + 1 < *need {
@@ -214,9 +216,22 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
                     };
                 }
                 policy_need = Some(*need);
+                policy_says = says.clone();
             }
         }
     }
+    // the Nth approver: every name goes into what this Accept writes, beside the person whose click
+    // writes it: each decision the change adds (`extra.approved_by`), each grade's `note:` in
+    // trust.yaml, the commit and the activity (0.4.4 review, S5)
+    let approved_by: Vec<String> = match policy_need {
+        Some(_) => p.approvals.iter().map(|a| a.by.trim().to_string()).chain([name.trim().to_string()]).collect(),
+        None => vec![],
+    };
+    let files = match (&p.replay, approved_by.is_empty(), replanned, ask.fixes.is_empty()) {
+        (Some(proposals::Replay::Ops { ops }), false, false, true) => crate::policy::stamp_approvers(&now.ont, ops, &files, &approved_by).unwrap_or(files),
+        _ => files,
+    };
+    let approved_words = (!approved_by.is_empty()).then(|| format!("Approved by {} ({})", crate::policy::and_list(&approved_by), policy_says.trim_end_matches('.')));
     // 5. the save gate: one change, the agent as author and the person as committer
     let changes = {
         let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
@@ -226,6 +241,9 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
     let mut message_body = p.reason.clone();
     if !fix_words.is_empty() {
         message_body = format!("{}{}Fixes by {}: {}.", message_body, if message_body.is_empty() { "" } else { "\n\n" }, name, fix_words.join("; "));
+    }
+    if let Some(w) = &approved_words {
+        message_body = format!("{}{}{}.", message_body, if message_body.is_empty() { "" } else { "\n\n" }, w);
     }
     let via = if p.via.trim().is_empty() { "agent" } else { p.via.as_str() };
     let trust_before = std::fs::read_to_string(now.dir.join(crate::trust::FILE)).ok();
@@ -245,10 +263,10 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
     // `lorefile import` makes the owners teams in people.yaml, Lorefile's own file; an agent's bundle never carries it
     let owners_as_teams = p.kind == crate::bundle::IMPORT;
     let note = match (&branch_tip, &p.branch) {
-        (Some(tip), Some(b)) => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), merge: Some((b.as_str(), tip.as_str())), people: owners_as_teams, ..Default::default() },
+        (Some(tip), Some(b)) => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), approved: approved_words.as_deref(), merge: Some((b.as_str(), tip.as_str())), people: owners_as_teams, ..Default::default() },
         // a run's claims, planned again and signed by the person: their own "Accept", as a merge reads (re-check, R1)
-        _ if replanned => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), people: owners_as_teams, ..Default::default() },
-        _ => Note { via, summary: &headline, reason: &message_body, accepted_by: Some(by), people: owners_as_teams, ..Default::default() },
+        _ if replanned => Note { via: by, summary: &accept_line, reason: &message_body, accepted_by: Some(by), approved: approved_words.as_deref(), people: owners_as_teams, ..Default::default() },
+        _ => Note { via, summary: &headline, reason: &message_body, accepted_by: Some(by), approved: approved_words.as_deref(), people: owners_as_teams, ..Default::default() },
     };
     let label = if files.len() == 1 && !p.kind.is_empty() && p.kind != "batch" { Some((p.kind.as_str(), p.name.as_str())) } else { None };
     let out = edit::apply_many(&now.dir, edit, &now.report, &files, &note, label);
@@ -301,7 +319,13 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
         }
         // 7. the log, in words
         let fixes = if fix_words.is_empty() { String::new() } else { format!(" ({})", fix_words.join("; ")) };
-        proposals::log(&now.dir, by, &format!("{} accepted {}{}", name, review::object_words(p, &changes), fixes), &out.file);
+        // under a policy that asked approvers: "(2 of 2, with Sam)"
+        let others: Vec<String> = approved_by.iter().filter(|a| !crate::policy::one_person(a, name)).cloned().collect();
+        let with = match policy_need {
+            Some(need) => format!(" ({} of {}, with {})", approved_by.len(), need, crate::policy::and_list(&others)),
+            None => String::new(),
+        };
+        proposals::log(&now.dir, by, &format!("{} accepted {}{}{}", name, review::object_words(p, &changes), fixes, with), &out.file);
         j["summary"] = json!(format!("Accepted: {}", review::object_words(p, &changes)));
         j["git"] = Json::Null;
         j["stats"] = Json::Null;

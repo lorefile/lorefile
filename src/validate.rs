@@ -256,9 +256,9 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
     if crate::review_dates::is_on(ont) {
         r.diags.extend(crate::review_dates::w166(ont));
     }
-    // W167: a policy entry that can't do what it says (preview `origin-policy@1`, #76)
+    // W169: a policy entry that can't do what it says (preview `origin-policy@1`, #76)
     if crate::policy::is_on(ont) {
-        r.diags.extend(crate::policy::w167(ont));
+        r.diags.extend(crate::policy::w169(ont));
     }
     // W157: an older format, read as it would be in format 5 and never saved to until migrated
     if let Some(sentence) = ont.older_refusal() {

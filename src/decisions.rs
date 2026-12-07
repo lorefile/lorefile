@@ -63,10 +63,36 @@ impl Row {
 }
 
 /// The keys under a decision's `extra:` that Lorefile writes itself (#67): the day a person accepted
-/// it, where the person confirmed it (`chat`, `page` or `none`) and who typed its words (`agent` or
-/// `person`). Display facts no check reads (rule 5). An agent may not write them (`agent_problem`);
-/// a person may edit them on the page like any `extra`.
-pub const OWNED_EXTRA: [&str; 3] = ["accepted_on", "confirmed_in", "reported_by"];
+/// it, who approved it under the space's policy (#76, a list of names), who said yes in the chat (as
+/// the agent tells it), where the person confirmed it (`chat`, `page` or `none`) and who typed its
+/// words (`agent` or `person`). Display facts no check reads (rule 5). An agent may not write them
+/// (`agent_problem`); a person may edit them on the page like any `extra`.
+pub const OWNED_EXTRA: [&str; 5] = ["accepted_on", "approved_by", "confirmed_by", "confirmed_in", "reported_by"];
+
+/// "confirmed in the chat by Sam, the agent says": where a person confirmed it, with who said yes
+/// when the run named them, hedged when an agent reported the yes.
+fn confirmed_words(d: &Decision) -> Option<String> {
+    let w = owned(&d.extra, "confirmed_in")?;
+    let by = owned(&d.extra, "confirmed_by");
+    let agent = owned(&d.extra, "reported_by").as_deref() == Some("agent");
+    Some(match (w.as_str(), by) {
+        ("chat", Some(who)) if agent => format!("confirmed in the chat by {}, the agent says", who),
+        ("chat", Some(who)) => format!("confirmed in the chat by {}", who),
+        ("chat", None) => "confirmed in the chat".to_string(),
+        ("page", _) => "confirmed on the page".to_string(),
+        ("none", _) => "not confirmed".to_string(),
+        (other, _) => format!("confirmed in {}", other),
+    })
+}
+
+/// "approved by Sam and Priya": the people whose Accepts a policy asked for (#76).
+fn approved_words(d: &Decision) -> Option<String> {
+    let names: Vec<String> = match d.extra.get("approved_by")? {
+        Yaml::Sequence(list) => list.iter().map(crate::ontology::yaml_words).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+        other => vec![crate::ontology::yaml_words(other).trim().to_string()].into_iter().filter(|s| !s.is_empty()).collect(),
+    };
+    (!names.is_empty()).then(|| format!("approved by {}", crate::policy::and_list(&names)))
+}
 
 /// One of the decision's Lorefile-owned facts, as text: `None` when absent or empty.
 fn owned(d: &indexmap::IndexMap<String, Yaml>, key: &str) -> Option<String> {
@@ -83,12 +109,7 @@ pub fn facts_words(d: &Decision) -> (Option<String>, Option<String>) {
         "person" => "Reported by a person".to_string(),
         other => format!("Reported by {}", other),
     });
-    let confirmed = owned(&d.extra, "confirmed_in").map(|w| match w.as_str() {
-        "chat" => "confirmed in the chat".to_string(),
-        "page" => "confirmed on the page".to_string(),
-        "none" => "not confirmed".to_string(),
-        other => format!("confirmed in {}", other),
-    });
+    let confirmed = confirmed_words(d);
     // the run's day, when the decision points at a run: `at` is the day it was decided
     let run_day = (d.sources().iter().any(|s| s.kind.trim().eq_ignore_ascii_case(crate::run::RUN_KIND)) && !d.at.trim().is_empty() && (reported.is_some() || confirmed.is_some())).then(|| format!("run {}", crate::trust::short_date(d.at.trim())));
     let mut first: Vec<String> = reported.into_iter().chain(confirmed).chain(run_day).collect();
@@ -99,10 +120,17 @@ pub fn facts_words(d: &Decision) -> (Option<String>, Option<String>) {
         }
     }
     let first = if first.is_empty() { None } else { Some(first.join(" · ")) };
-    let second = owned(&d.extra, "accepted_on").map(|on| {
+    let accepted = owned(&d.extra, "accepted_on").map(|on| {
         let who = d.by.trim();
         if who.is_empty() { format!("Accepted {}", crate::trust::short_date(&on)) } else { format!("Accepted by {}, {}", who, crate::trust::short_date(&on)) }
     });
+    // who approved it under the space's policy (#76): "Accepted by Priya, 7 Dec · approved by Sam and Priya"
+    let second = match (accepted, approved_words(d)) {
+        (None, None) => None,
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(format!("A{}", &b[1..])),
+        (Some(a), Some(b)) => Some(format!("{} · {}", a, b)),
+    };
     (first, second)
 }
 
@@ -142,16 +170,14 @@ fn list_facts(d: &Decision) -> Option<String> {
             other => format!("reported by {}", other),
         });
     }
-    if let Some(w) = owned(&d.extra, "confirmed_in") {
-        parts.push(match w.as_str() {
-            "chat" => "confirmed in the chat".into(),
-            "page" => "confirmed on the page".into(),
-            "none" => "not confirmed".into(),
-            other => format!("confirmed in {}", other),
-        });
+    if let Some(w) = confirmed_words(d) {
+        parts.push(w);
     }
     if let Some(on) = owned(&d.extra, "accepted_on") {
         parts.push(format!("accepted {}", on));
+    }
+    if let Some(w) = approved_words(d) {
+        parts.push(w);
     }
     if let Some(o) = d.origin {
         parts.push(format!("origin {}", o.word()));
@@ -223,7 +249,7 @@ fn origin_refusal(word: &str) -> String {
 }
 
 fn owned_refusal(key: &str) -> String {
-    format!("`extra.{}` on a decision is Lorefile's own: it says who reported a decision, where a person confirmed it and when they accepted it, so an agent can't write it. Leave it out; Lorefile writes it", key)
+    format!("`extra.{}` on a decision is Lorefile's own: it says who reported a decision, who said yes and where, when a person accepted it and who approved it, so an agent can't write it. Leave it out; Lorefile writes it", key)
 }
 
 /// Every decision mapping in a YAML file, wherever its `decided:` sits (never inside `extra:`).
@@ -259,7 +285,8 @@ fn owned_key(d: &serde_yaml::Mapping) -> Option<String> {
 }
 
 /// Why an agent's whole new text of a file may not be queued (#67): a decision with a Lorefile-owned
-/// fact that the file did not already hold, exactly as written. An agent's rewrite may keep the
+/// fact that the file did not already hold, exactly as written, or (#76) an origin an agent can't
+/// write: `person`, `system`, or `run` on a fact from a web address. An agent's rewrite may keep the
 /// decisions a file has, facts and all; it may not add or change one. `None` when nothing is.
 pub fn agent_file_problem(before: &str, after: &str) -> Option<String> {
     let after_v: Yaml = serde_yaml::from_str(after).ok()?;
@@ -278,6 +305,14 @@ pub fn agent_file_problem(before: &str, after: &str) -> Option<String> {
         }
         if let Some(o) = person_origin(&d) {
             return Some(origin_refusal(&o));
+        }
+        // a whole file is not rewritten, so an origin that says less than its sources is refused:
+        // `origin: run` on a fact from a web page (0.4.4 review, B1)
+        if let Ok(j) = serde_json::to_value(Yaml::Mapping(d.clone())) {
+            let written = j.get("origin").and_then(|o| o.as_str()).and_then(crate::schema::Origin::parse);
+            if written.is_some_and(|w| w != crate::policy::agent_origin(&j)) {
+                return Some(format!("`origin: {}` on a decision whose source is a web address: Lorefile works out an agent's origin from its sources, and this one is `web`. Leave `origin` out, or write `web`", written.map(|w| w.word()).unwrap_or("")));
+            }
         }
     }
     None

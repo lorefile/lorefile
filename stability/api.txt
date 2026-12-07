@@ -92,7 +92,7 @@ impl std::fmt::Debug for Server cfg(feature = "serve")
 impl std::fmt::Debug for Space
 impl std::fmt::Display for Error
 struct Accepted [non_exhaustive] Clone, Debug, Serialize   [experimental]
-struct Accepted.approvals: Option<Approvals>   [experimental]
+struct Accepted.approvers: Option<Approvers>   [experimental]
 struct Accepted.by: String   [experimental]
 struct Accepted.commit: Option<String>   [experimental]
 struct Accepted.commit_error: Option<String>   [experimental]
@@ -106,9 +106,9 @@ struct Approval.by: Vec<String>
 struct Approval.entry: Option<usize>
 struct Approval.of: usize
 struct Approval.when: Option<String>
-struct Approvals [non_exhaustive] Clone, Copy, Debug, Eq, PartialEq, Serialize   [experimental]
-struct Approvals.have: usize   [experimental]
-struct Approvals.need: usize   [experimental]
+struct Approvers [non_exhaustive] Clone, Copy, Debug, Eq, PartialEq, Serialize   [experimental]
+struct Approvers.have: usize   [experimental]
+struct Approvers.need: usize   [experimental]
 struct Caller [non_exhaustive] Clone, Debug, Serialize
 struct Caller.allowed: bool
 struct Caller.known_by: String

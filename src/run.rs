@@ -654,8 +654,9 @@ fn lacks_rationale(op: &Json) -> bool {
 /// cited step (a list when more than one), the statement, which is the claim's own words if they
 /// pass the rules every statement follows and check 4, else "An agent saw this at step 14 of its
 /// run <run_name>, for Sam.", and nothing more (#67); and in `extra:` the facts beside it, in their
-/// own keys: `reported_by: agent`, and `confirmed_in: chat` for a claim that needed a yes and is
-/// in `answers.confirmed` (else `none`).
+/// own keys: `reported_by: agent`, and `confirmed_in: chat` with `confirmed_by: <by>` (who said yes,
+/// as the agent tells it) for a claim that needed a yes and is in `answers.confirmed` (else
+/// `confirmed_in: none`).
 pub fn decision_for(input: &RunInput, claim: &Claim, by: &str) -> Json {
     let mut d = Map::new();
     if !by.trim().is_empty() {
@@ -680,7 +681,9 @@ pub fn decision_for(input: &RunInput, claim: &Claim, by: &str) -> Json {
     };
     d.insert("statement".into(), json!(statement));
     // who typed the words and where the person said yes: facts beside the statement, never in it
-    d.insert("extra".into(), json!({ "confirmed_in": if said_yes(input, claim, by) { "chat" } else { "none" }, "reported_by": "agent" }));
+    // and who said yes, as the agent tells it, so it stays when another person accepts (0.4.4 review, S2)
+    let extra = if said_yes(input, claim, by) { json!({ "confirmed_by": by, "confirmed_in": "chat", "reported_by": "agent" }) } else { json!({ "confirmed_in": "none", "reported_by": "agent" }) };
+    d.insert("extra".into(), extra);
     Json::Object(d)
 }
 
@@ -1388,7 +1391,8 @@ mod tests {
             assert_eq!(d["at"], json!("2026-11-30"));
             // whose word it is: the agent saw it; that Sam said yes (to the claim that needed it) is a fact beside it (#67)
             assert_eq!(d["statement"], json!(format!("An agent saw this at step {} of its run weekly newsletter, 5 Dec, for Sam.", step)));
-            assert_eq!(d["extra"], json!({ "confirmed_in": if step == 14 { "chat" } else { "none" }, "reported_by": "agent" }));
+            let said = if step == 14 { json!({ "confirmed_by": "Sam", "confirmed_in": "chat", "reported_by": "agent" }) } else { json!({ "confirmed_in": "none", "reported_by": "agent" }) };
+            assert_eq!(d["extra"], said);
             // the decision passes every rule but the unknown kind, which is kept as written (W139)
             let dec: crate::schema::Decision = serde_json::from_value(d.clone()).unwrap();
             let hard: Vec<String> = crate::decisions::problems(&dec).into_iter().filter(|p| !p.contains("kept as written")).collect();
@@ -1537,7 +1541,8 @@ mod tests {
         let (_, planned, _) = run(&ont, &args);
         // the claim's words exactly as written (#67), and the facts beside them
         assert_eq!(planned[0].op["decided"]["statement"], json!("Big lists wait for the manager"));
-        assert_eq!(planned[0].op["decided"]["extra"], json!({ "confirmed_in": "chat", "reported_by": "agent" }));
+        // who said yes too, so it stays when another person accepts (0.4.4 review, S2)
+        assert_eq!(planned[0].op["decided"]["extra"], json!({ "confirmed_by": "Sam", "confirmed_in": "chat", "reported_by": "agent" }));
         assert_eq!(planned[0].op["decided"]["at"], json!("2026-11-30"));
         // a statement of 270 characters fits now that nothing is appended to it
         let long = format!("{}.", "Big lists wait for the manager every week".repeat(6).chars().take(270).collect::<String>());

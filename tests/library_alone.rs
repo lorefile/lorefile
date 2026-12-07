@@ -26,11 +26,11 @@ fn accepted_says_1_of_2_under_a_two_approver_policy_and_a_denied_one_is_refused_
     space.propose(&Change::ops([json!({ "op": "set_type_description", "type": "Supplier", "text": "Someone Acme buys parts from." })]), &Note::new("clearer").from_agent("restock")).unwrap();
     let w = space.proposals().unwrap();
     let first = space.accept(&w[0], &Decider::person("Sam")).unwrap();
-    let a = first.approvals.unwrap();
+    let a = first.approvers.unwrap();
     assert!(!first.written && first.commit.is_none() && (a.have, a.need) == (1, 2), "{:?}", first);
     let w = space.proposals().unwrap();
     let second = space.accept(&w[0], &Decider::person("Priya")).unwrap();
-    assert!(second.written && second.approvals.is_some_and(|a| (a.have, a.need) == (2, 2)), "{:?}", second);
+    assert!(second.written && second.approvers.is_some_and(|a| (a.have, a.need) == (2, 2)), "{:?}", second);
     assert!(fs::read_to_string(dir.join("types/supplier.yaml")).unwrap().contains("parts"));
     // one an entry denies: refused in its words, and it waits
     space.propose(&Change::ops([json!({ "op": "set_type_description", "type": "Order", "text": "One purchase from a supplier." })]), &Note::new("clearer").from_agent("restock")).unwrap();

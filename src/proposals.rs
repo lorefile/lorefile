@@ -470,7 +470,7 @@ pub fn set_learned(root: &Path, id: &str, learned: &Learned) -> Result<Proposal,
 /// already on it. The caller holds the space's decision lock.
 pub fn add_approval(root: &Path, id: &str, by: &str) -> Result<Proposal, String> {
     let mut p = get(root, id).ok_or_else(|| format!("no proposal {}", id))?;
-    if !p.approvals.iter().any(|a| a.by.trim().eq_ignore_ascii_case(by.trim())) {
+    if !p.approvals.iter().any(|a| crate::policy::one_person(&a.by, by)) {
         p.approvals.push(PolicyApproval { by: by.trim().to_string(), at: now() });
     }
     write(root, &p)?;

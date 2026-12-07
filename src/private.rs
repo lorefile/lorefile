@@ -2063,7 +2063,25 @@ pub fn for_export(ont: &Ontology, include_private: bool) -> Option<(Ontology, Ve
     if !leaning.is_empty() {
         notes.push(format!("Left out with them, since each takes a private entity: {}.", leaning.iter().map(|a| format!("action {}", a)).collect::<Vec<_>>().join(", ")));
     }
+    // a policy entry (preview origin-policy, #76) names what it guards: one that names a private
+    // definition leaves with it, counted only (0.4.4 review, security 2)
+    let before = view.manifest.policy.len();
+    view.manifest.policy.retain(|r| !policy_names_private(ont, &set, r));
+    let gone = before - view.manifest.policy.len();
+    if gone > 0 {
+        notes.push(format!("Left out with them, since each names a private definition: {} policy entr{}.", gone, if gone == 1 { "y" } else { "ies" }));
+    }
     Some((view, notes))
+}
+
+/// A policy entry names a private definition: its `entity`, one of its `fields`, or its `name`.
+fn policy_names_private(ont: &Ontology, set: &PrivateSet, r: &crate::schema::PolicyRule) -> bool {
+    let w = &r.when;
+    let entity = w.entity.as_deref().map(str::trim).filter(|e| !e.is_empty());
+    let entity_name = entity.map(|e| ont.type_(e).map(|t| t.name.clone()).unwrap_or_else(|| e.to_string()));
+    entity.is_some_and(|e| entity_private(ont, set, e))
+        || entity_name.as_deref().is_some_and(|e| w.fields.iter().any(|f| set.is_private(Kind::Field, &format!("{}.{}", e, f.trim()))))
+        || w.name.as_deref().is_some_and(|n| names_private(ont, set, n).is_some())
 }
 
 /// The whole space with every private definition marked `private: true` (what an export with

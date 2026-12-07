@@ -2,11 +2,13 @@
 //! click (preview `origin-policy@1`, #76).
 //!
 //! A decision may say its `origin`: `person` (a person's own edit), `run` (an agent reported it),
-//! `web` (it came from a web page) or `system` (Lorefile wrote it). Lorefile fills it from who
-//! proposed the change, never from the proposal's text: an agent's decision is `web` when it points
-//! at a web page (`source.kind: url`) and `run` otherwise, and an agent can't write `person` or
-//! `system` (refused by name at queue time, `decisions::agent_problem`). A person's decision from
-//! the page is `person`, and a person may set any value there.
+//! `web` (it came from a web page) or `system` (Lorefile wrote it). Lorefile works it out from who
+//! proposed the change and the sources it cites, never from the word an agent wrote: an agent's
+//! decision is `web` when a source is a web address (`kind: url`, or a `document` with an http(s)
+//! link) or the agent said `web`, and `run` otherwise. An agent can't write `person` or `system`
+//! (refused by name at queue time, `decisions::agent_problem`). So `web` and `run` are what the agent
+//! reported: a rule that must hold against every agent names the thing (`entity`, `fields`, `name`),
+//! not the origin. A person's decision from the page is `person`, and a person may set any value there.
 //!
 //! `policy:` in `ontology.yaml` says which changes an Accept may not land (`deny: true`) or that need
 //! more than one person (`approvers: 2`), each entry matched by `when: { origin, kind, name, entity,
@@ -27,7 +29,7 @@ use std::collections::BTreeSet;
 /// The preview's name, as `preview:` holds it.
 pub const PREVIEW: &str = "origin-policy";
 
-/// How many entries `policy:` may hold; the rest are not read (W167).
+/// How many entries `policy:` may hold; the rest are not read (W169).
 pub const MAX_RULES: usize = 20;
 
 /// The space turns the preview on (any revision).
@@ -35,26 +37,39 @@ pub fn is_on(ont: &Ontology) -> bool {
     ont.previews_on.iter().any(|n| n.name == PREVIEW)
 }
 
-/// The origin a decision has, as a policy reads it: the one written, else what its proposer makes
-/// it. `agent`: an agent proposed it (`web` when a source is a web page, `run` otherwise); a person's
-/// own edit is `person`.
-pub fn origin_of(d: &Json, agent: bool) -> Origin {
-    if let Some(o) = d.get("origin").and_then(|o| o.as_str()).and_then(Origin::parse) {
-        return o;
-    }
-    if !agent {
-        return Origin::Person;
-    }
-    if web_source(d) {
+/// The origin Lorefile works out for an agent's decision, from its sources alone: `web` when one of
+/// them is a web address (`web_source`) or the agent itself said `web`, `run` otherwise. Any other
+/// word the agent wrote is never read: an agent that writes `origin: run` on a fact from a web page
+/// still has a web origin (0.4.4 review, B1).
+pub fn agent_origin(d: &Json) -> Origin {
+    let said_web = d.get("origin").and_then(|o| o.as_str()).and_then(Origin::parse) == Some(Origin::Web);
+    if said_web || web_source(d) {
         Origin::Web
     } else {
         Origin::Run
     }
 }
 
-/// One of a decision's sources is a web page: `kind: url`.
-fn web_source(d: &Json) -> bool {
-    let one = |s: &Json| s.get("kind").and_then(|k| k.as_str()).is_some_and(|k| k.trim().eq_ignore_ascii_case("url"));
+/// The origin a decision has, as a policy reads it. `agent`: an agent proposed it, so it is what
+/// Lorefile works out (`agent_origin`). A person's: the one written, else `person`.
+pub fn origin_of(d: &Json, agent: bool) -> Origin {
+    if agent {
+        return agent_origin(d);
+    }
+    d.get("origin").and_then(|o| o.as_str()).and_then(Origin::parse).unwrap_or(Origin::Person)
+}
+
+/// One of a decision's sources is a web address: `kind: url`, or a `document` whose link (or `ref`)
+/// starts with `http://` or `https://`. Mail, chat and the other kinds are not, whatever their link.
+pub fn web_source(d: &Json) -> bool {
+    let web_link = |s: &Json| ["link", "ref"].iter().any(|k| s.get(*k).and_then(|l| l.as_str()).is_some_and(|l| {
+        let l = l.trim().to_ascii_lowercase();
+        l.starts_with("http://") || l.starts_with("https://")
+    }));
+    let one = |s: &Json| {
+        let kind = s.get("kind").and_then(|k| k.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+        kind == "url" || (kind == "document" && web_link(s))
+    };
     match d.get("source") {
         Some(Json::Array(a)) => a.iter().any(one),
         Some(s @ Json::Object(_)) => one(s),
@@ -62,18 +77,16 @@ fn web_source(d: &Json) -> bool {
     }
 }
 
-/// An agent's ops with each decision's `origin` filled (`web` or `run`, as `origin_of` says), in a
-/// space that turns the preview on. What the agent wrote is replaced, except `web`: an agent may say
-/// a fact came from the web, never that a person made it (that is refused before this).
+/// An agent's ops with each decision's `origin` set to what Lorefile works out (`agent_origin`), in a
+/// space that turns the preview on. What the agent wrote is replaced (`person` and `system` are
+/// refused before this, by name).
 pub fn fill_agent_origins(ont: &Ontology, ops: &mut [Json]) {
     if !is_on(ont) {
         return;
     }
     for op in ops.iter_mut() {
         let fill = |d: &mut serde_json::Map<String, Json>| {
-            let written = d.get("origin").and_then(|o| o.as_str()).and_then(Origin::parse);
-            let o = if written == Some(Origin::Web) { Origin::Web } else { origin_of(&Json::Object(d.clone()), true) };
-            let o = if o == Origin::Person || o == Origin::System { if web_source(&Json::Object(d.clone())) { Origin::Web } else { Origin::Run } } else { o };
+            let o = agent_origin(&Json::Object(d.clone()));
             d.insert("origin".into(), Json::String(o.word().into()));
         };
         match op.get_mut("decided") {
@@ -98,7 +111,11 @@ pub struct Touched {
 }
 
 /// Every definition that differs between the two spaces (added, changed or removed), each field of
-/// an entity on its own. A review date is no change (the trust fingerprint leaves it out).
+/// an entity on its own. A field is touched when its definition changes, when an inline row's value
+/// for it is added, changed or removed, and when where its rows are read changes (the binding's
+/// connection, table or column for it): so a policy on `Supplier.bank_account` guards the account
+/// itself, not only its description (0.4.4 review, D-2). A review date is no change (the trust
+/// fingerprint leaves it out). Rows read from files and warehouses are data Lorefile never writes.
 pub fn touched(before: &Ontology, after: &Ontology) -> Vec<Touched> {
     let mut out = Vec::new();
     for k in Kind::ALL {
@@ -115,13 +132,24 @@ pub fn touched(before: &Ontology, after: &Ontology) -> Vec<Touched> {
                     let fields = |v: Option<&Json>| -> serde_json::Map<String, Json> { v.and_then(|v| v.get("properties")).and_then(|p| p.as_object()).cloned().unwrap_or_default() };
                     let (fa, fb) = (fields(a), fields(b));
                     let fnames: BTreeSet<&String> = fa.keys().chain(fb.keys()).collect();
-                    for f in fnames {
-                        if fa.get(f).map(trust::fingerprint) != fb.get(f).map(trust::fingerprint) {
-                            out.push(Touched { kind: "field", name: format!("{}.{}", n, f), entity: Some(n.clone()), field: Some(f.clone()) });
+                    let key = before.types.get(n).or_else(|| after.types.get(n)).and_then(|t| t.key_property());
+                    let (ra, rb) = (row_values(a, key.as_deref()), row_values(b, key.as_deref()));
+                    let row_fields: BTreeSet<&String> = ra.keys().chain(rb.keys()).collect();
+                    let changed: BTreeSet<&String> = fnames.into_iter().filter(|f| fa.get(*f).map(trust::fingerprint) != fb.get(*f).map(trust::fingerprint)).chain(row_fields.into_iter().filter(|f| ra.get(*f) != rb.get(*f))).collect();
+                    for f in changed {
+                        out.push(field_touched(n, f));
+                    }
+                }
+                Kind::Binding => {
+                    out.push(Touched { kind: "entity", name: n.clone(), entity: Some(n.clone()), field: None });
+                    // each field whose rows are now read from another connection, table or column
+                    let fields: BTreeSet<String> = [before, after].iter().filter_map(|o| o.types.get(n)).flat_map(|t| t.properties.keys().cloned()).chain([a, b].into_iter().flatten().filter_map(|v| v.pointer("/source/columns").and_then(|c| c.as_object())).flat_map(|c| c.keys().cloned())).collect();
+                    for f in &fields {
+                        if read_from(a, f) != read_from(b, f) {
+                            out.push(field_touched(n, f));
                         }
                     }
                 }
-                Kind::Binding => out.push(Touched { kind: "entity", name: n.clone(), entity: Some(n.clone()), field: None }),
                 Kind::Link => out.push(Touched { kind: "link", name: n.clone(), entity: n.split('.').next().map(str::to_string), field: None }),
                 Kind::Metric => out.push(Touched { kind: "metric", name: n.clone(), entity: None, field: None }),
                 Kind::Term => out.push(Touched { kind: "word", name: n.clone(), entity: None, field: None }),
@@ -133,6 +161,35 @@ pub fn touched(before: &Ontology, after: &Ontology) -> Vec<Touched> {
         }
     }
     out
+}
+
+fn field_touched(entity: &str, field: &str) -> Touched {
+    Touched { kind: "field", name: format!("{}.{}", entity, field), entity: Some(entity.to_string()), field: Some(field.to_string()) }
+}
+
+/// An entity's inline rows (`instances:`), field by field: each field's value in each row, the rows
+/// named by their key (by position when the entity has none), so moving a row is no change.
+fn row_values(v: Option<&Json>, key: Option<&str>) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, Json>> {
+    let mut out: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Json>> = Default::default();
+    let rows = v.and_then(|v| v.get("instances")).and_then(|r| r.as_array()).cloned().unwrap_or_default();
+    for (i, row) in rows.iter().enumerate() {
+        let Some(m) = row.as_object() else { continue };
+        let id = key.and_then(|k| m.get(k)).map(|k| k.to_string()).unwrap_or_else(|| format!("#{}", i));
+        for (f, x) in m {
+            if f != "decided" {
+                out.entry(f.clone()).or_default().insert(id.clone(), x.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Where a binding reads one field's rows: its connection, table and column (the field's own name
+/// when `columns:` doesn't say). `None` with no binding.
+fn read_from(v: Option<&Json>, field: &str) -> Option<(Json, Json, String)> {
+    let s = v?.get("source").filter(|s| !s.is_null())?;
+    let col = s.get("columns").and_then(|c| c.get(field)).and_then(|c| c.as_str()).unwrap_or(field).to_string();
+    Some((s.get("connection").cloned().unwrap_or(Json::Null), s.get("table").cloned().unwrap_or(Json::Null), col))
 }
 
 /// Every decision written anywhere in a definition's value, as JSON (its fields', links' and
@@ -205,19 +262,45 @@ fn same(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
+/// A `kind:` as a policy matches it: `type` is `entity`, `rule` and `constraint` are `guardrail`,
+/// `term` is `word`.
+fn kind_word(k: &str) -> String {
+    let k = k.trim().to_ascii_lowercase();
+    match k.as_str() {
+        "type" => "entity".to_string(),
+        "rule" | "constraint" => "guardrail".to_string(),
+        "term" => "word".to_string(),
+        _ => k,
+    }
+}
+
+/// Every definition a policy entry can name, as `touched` names it: (`entity`, `Supplier`),
+/// (`field`, `Supplier.bank_account`), (`guardrail`, `OR-001`) …
+fn named(ont: &Ontology) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for k in Kind::ALL {
+        let word = match k {
+            Kind::Entity | Kind::Binding => "entity",
+            Kind::Link => "link",
+            Kind::Metric => "metric",
+            Kind::Term => "word",
+            Kind::Guardrail => "guardrail",
+            Kind::Action => "action",
+            Kind::Function => "function",
+            Kind::Source => "source",
+        };
+        out.extend(trust::things(ont, k).into_keys().map(|n| (word, n)));
+    }
+    for t in ont.types.values() {
+        out.extend(t.properties.keys().map(|f| ("field", format!("{}.{}", t.name, f))));
+    }
+    out
+}
+
 /// One entry's `when` against one touched thing (the origin aside): every part given matches.
 fn matches_thing(r: &PolicyRule, t: &Touched) -> bool {
     let w = &r.when;
-    let kind_ok = w.kind.as_deref().is_none_or(|k| {
-        let k = k.trim().to_ascii_lowercase();
-        let k = match k.as_str() {
-            "type" => "entity".to_string(),
-            "rule" | "constraint" => "guardrail".to_string(),
-            "term" => "word".to_string(),
-            other => other.to_string(),
-        };
-        k == t.kind
-    });
+    let kind_ok = w.kind.as_deref().is_none_or(|k| kind_word(k) == t.kind);
     let name_ok = w.name.as_deref().is_none_or(|n| same(n, &t.name));
     let entity_ok = w.entity.as_deref().is_none_or(|e| t.entity.as_deref().is_some_and(|x| same(x, e)));
     let fields_ok = w.fields.is_empty() || t.field.as_deref().is_some_and(|f| w.fields.iter().any(|x| same(x, f)));
@@ -320,6 +403,58 @@ pub fn held_words(j: &Judged) -> Option<String> {
     Some(format!("the space's policy says so ({})", parts.join("; ")))
 }
 
+/// A typed name as approvers are counted: letters and digits only, any case. "Sam", "sam " and
+/// "Sam." are one person; "Sam" and "Sam Jones" are two names, and Lorefile can't tell more than
+/// the names (the page has one sign-in for everyone).
+pub fn person_key(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Two typed names are one person, as approvers are counted (`person_key`).
+pub fn one_person(a: &str, b: &str) -> bool {
+    person_key(a) == person_key(b)
+}
+
+/// "Sam", "Sam and Priya", "Sam, Priya and Ann".
+pub fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {}", rest.join(", "), last),
+    }
+}
+
+/// The files an agent's ops write with each decision they add saying who approved it
+/// (`extra.approved_by`, Lorefile's own), for the Accept that lands a change a policy asked
+/// approvers for. `None` when the ops no longer plan to exactly `files` (the space changed, or the
+/// save raised the manifest) or add no decision: then the files are written as they are, and the
+/// names stay in `trust.yaml`, the commit and the activity.
+pub fn stamp_approvers(ont: &Ontology, ops: &[Json], files: &[(String, String)], names: &[String]) -> Option<Vec<(String, String)>> {
+    let same = crate::patch::plan_many(ont, ops).ok()?;
+    if same.files.as_slice() != files {
+        return None;
+    }
+    let mut stamped = ops.to_vec();
+    let mut any = false;
+    for op in stamped.iter_mut() {
+        let list: Vec<&mut serde_json::Map<String, Json>> = match op.get_mut("decided") {
+            Some(Json::Object(d)) => vec![d],
+            Some(Json::Array(a)) => a.iter_mut().filter_map(|d| d.as_object_mut()).collect(),
+            _ => vec![],
+        };
+        for d in list {
+            if let Some(x) = d.entry("extra").or_insert_with(|| serde_json::json!({})).as_object_mut() {
+                x.insert("approved_by".into(), serde_json::json!(names));
+                any = true;
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    crate::patch::plan_many(ont, &stamped).ok().map(|p| p.files)
+}
+
 /// The review card's `policy`: the sentence, how many approvers it needs and who has approved.
 pub fn card(j: &Judged, approvals: &[crate::proposals::PolicyApproval]) -> Json {
     let by: Vec<&str> = approvals.iter().map(|a| a.by.as_str()).collect();
@@ -330,13 +465,14 @@ pub fn card(j: &Judged, approvals: &[crate::proposals::PolicyApproval]) -> Json 
     serde_json::json!({ "words": words.join(" "), "denied": j.denied, "need": j.approvers.as_ref().map(|(n, _)| *n), "have": by.len(), "by": by })
 }
 
-/// W167: each `policy:` entry that can't do what it says: past the 20th (not read), neither `deny`
+/// W169: each `policy:` entry that can't do what it says: past the 20th (not read), neither `deny`
 /// nor `approvers`, both, `approvers` under 2, `fields` without `entity`, a `kind` Lorefile doesn't
-/// match, and one that matches every change.
-pub fn w167(ont: &Ontology) -> Vec<Diag> {
+/// match, one that matches every change, and an `entity`, field or `name` the space doesn't have.
+pub fn w169(ont: &Ontology) -> Vec<Diag> {
     let mut out = Vec::new();
-    let say = |m: String| Diag { level: Level::Warning, code: "W167", message: m, file: "ontology.yaml".into(), subject: None, pair: None };
+    let say = |m: String| Diag { level: Level::Warning, code: "W169", message: m, file: "ontology.yaml".into(), subject: None, pair: None };
     const KINDS: [&str; 13] = ["entity", "type", "field", "link", "guardrail", "rule", "constraint", "action", "metric", "function", "source", "word", "term"];
+    let mut known: Option<Vec<(&'static str, String)>> = None;
     for (i, r) in ont.manifest.policy.iter().enumerate() {
         let n = i + 1;
         if i >= MAX_RULES {
@@ -359,6 +495,29 @@ pub fn w167(ont: &Ontology) -> Vec<Diag> {
         if w.origin.is_none() && w.kind.is_none() && w.name.is_none() && w.entity.is_none() && w.fields.is_empty() {
             out.push(say(format!("policy entry {} has an empty `when`, so it matches every change an agent proposes.", n)));
         }
+        // a name the space doesn't have: a typo would guard nothing and say nothing (0.4.4 review, S4)
+        let entity = w.entity.as_deref().map(str::trim).filter(|e| !e.is_empty());
+        match entity.map(|e| (e, ont.types.values().find(|t| same(&t.name, e)))) {
+            Some((e, None)) => out.push(say(format!("policy entry {} names the entity `{}`, which this space doesn't have, so it matches nothing yet. Check the spelling.", n, e))),
+            Some((_, Some(t))) => {
+                for f in w.fields.iter().map(|f| f.trim()).filter(|f| !t.properties.keys().any(|p| same(p, f))) {
+                    out.push(say(format!("policy entry {} names the field `{}` of {}, which {} doesn't have, so it guards nothing yet. Check the spelling.", n, f, t.name, t.name)));
+                }
+            }
+            None => {}
+        }
+        if let Some(name) = w.name.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+            let kind = w.kind.as_deref().map(kind_word);
+            let all = known.get_or_insert_with(|| named(ont));
+            // an unknown `kind` is said above
+            if kind.as_deref().is_none_or(|k| KINDS.contains(&k)) && !all.iter().any(|(k, x)| kind.as_deref().is_none_or(|want| want == *k) && same(x, name)) {
+                let what = match kind.as_deref() {
+                    Some(k) if KINDS.contains(&k) => format!("no {} here", k),
+                    _ => "no definition here".to_string(),
+                };
+                out.push(say(format!("policy entry {} names `{}`, which is {}, so it matches nothing yet. Check the spelling.", n, name, what)));
+            }
+        }
     }
     out
 }
@@ -374,7 +533,15 @@ mod tests {
         assert_eq!(origin_of(&json!({ "by": "Sam", "source": { "kind": "url", "link": "https://supplier.example" } }), true), Origin::Web);
         assert_eq!(origin_of(&json!({ "by": "Sam", "source": [{ "kind": "gmail" }, { "kind": "URL" }] }), true), Origin::Web);
         assert_eq!(origin_of(&json!({ "by": "Sam" }), false), Origin::Person);
-        assert_eq!(origin_of(&json!({ "by": "Sam", "origin": "system" }), true), Origin::System);
+        // an agent's own word is not read, `web` aside (0.4.4 review, B1)
+        assert_eq!(origin_of(&json!({ "by": "Sam", "origin": "system" }), true), Origin::Run);
+        assert_eq!(origin_of(&json!({ "by": "Sam", "origin": "run", "source": { "kind": "url", "link": "https://supplier.example" } }), true), Origin::Web);
+        assert_eq!(origin_of(&json!({ "by": "Sam", "origin": "web" }), true), Origin::Web);
+        assert_eq!(origin_of(&json!({ "by": "Sam", "origin": "web" }), false), Origin::Web);
+        // a document with a web link is a web page; mail with one is not
+        assert_eq!(origin_of(&json!({ "by": "Sam", "source": { "kind": "document", "link": "HTTPS://supplier.example/bank" } }), true), Origin::Web);
+        assert_eq!(origin_of(&json!({ "by": "Sam", "source": { "kind": "document", "ref": "Supplier contract.pdf" } }), true), Origin::Run);
+        assert_eq!(origin_of(&json!({ "by": "Sam", "source": { "kind": "gmail", "link": "https://mail.google.com/x" } }), true), Origin::Run);
     }
 
     #[test]

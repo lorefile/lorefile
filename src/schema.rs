@@ -68,7 +68,7 @@ pub struct Manifest {
     #[cfg_attr(test, schemars(with = "indexmap::IndexMap<String, crate::surface::shape::Extra>"))]
     pub extra: IndexMap<String, Yaml>,
     /// Which changes an Accept may not land, or that need more than one person (preview
-    /// `origin-policy@1`, #76): at most 20 entries are read (W167). A policy never accepts
+    /// `origin-policy@1`, #76): at most 20 entries are read (W169). A policy never accepts
     /// anything by itself and never changes a check's verdict.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policy: Vec<PolicyRule>,

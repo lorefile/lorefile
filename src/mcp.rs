@@ -780,7 +780,15 @@ impl<'a> Server<'a> {
 
     /// What happened to a proposed change, in a sentence: written, queued (and why), or refused.
     pub fn outcome_note(out: &Outcome, edit: EditConfig, queued: Option<&Proposal>) -> String {
-        if let (Some(p), Some(held)) = (queued, &out.held) {
+        // a change the space's policy denies can't be accepted: say what will work (0.4.4 review, S3)
+        let denied = queued.and_then(|p| p.policy.as_ref()).is_some_and(|n| !n.denied.is_empty());
+        if let (Some(p), true) = (queued, denied) {
+            let why = out.held.clone().unwrap_or_else(|| {
+                let said: Vec<&str> = p.policy.as_ref().map(|n| n.denied.iter().map(|d| d.split(". A person can").next().unwrap_or(d)).collect()).unwrap_or_default();
+                format!("the space's policy says so ({})", said.join("; "))
+            });
+            format!("{}: queued as {}. Nothing was written, and Accept can't land it while the space's policy denies it; a person can make it their own decision by editing it on the page", why.trim_end_matches('.'), p.id)
+        } else if let (Some(p), Some(held)) = (queued, &out.held) {
             format!("{}: queued as {}. Nothing was written; a person can accept it in the web page (Agents › To review), and on Accept its grade becomes accepted", held, p.id)
         } else if let Some(p) = queued {
             if out.ok && p.branch.is_some() {

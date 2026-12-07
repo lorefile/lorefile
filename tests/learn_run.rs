@@ -171,7 +171,8 @@ fn with_answers_one_proposal_waits_with_each_claim_pointing_at_its_step() {
     assert_eq!(run["by"], "Sam", "{}", rv);
     assert_eq!(run["claims"][0]["steps"][0]["result"], "Refused: lists over 500 need approval", "{}", rv);
     assert_eq!(run["claims"][0]["yes"], "The agent says Sam said yes to this in the chat.", "{}", rv);
-    let (status, ok) = http(7661, "POST", "/api/proposals/accept", &json!({ "id": id, "by": "Sam", "seen": rv["fingerprint"] }).to_string());
+    // Priya accepts Sam's run: who said yes in the chat stays Sam (0.4.4 review, S2)
+    let (status, ok) = http(7661, "POST", "/api/proposals/accept", &json!({ "id": id, "by": "Priya", "seen": rv["fingerprint"] }).to_string());
     assert_eq!(status, 200, "{}", ok);
     let all = yaml_text(&d);
     assert!(all.contains("kind: run") && all.contains("weekly newsletter, 5 Dec#14") && all.contains("weekly newsletter, 5 Dec#22"), "{}", all);
@@ -184,13 +185,15 @@ fn with_answers_one_proposal_waits_with_each_claim_pointing_at_its_step() {
     for (file, confirmed) in [("constraints", "chat"), ("types/draft.yaml", "none")] {
         let text: String = walk(&d).into_iter().filter(|p| p.to_string_lossy().contains(file)).map(|p| fs::read_to_string(p).unwrap()).collect();
         assert!(text.contains(&format!("confirmed_in: {}", confirmed)) && text.contains("reported_by: agent"), "{}: {}", file, text);
+        assert_eq!(text.contains("confirmed_by: Sam"), confirmed == "chat", "{}: {}", file, text);
+        assert!(text.contains("by: Priya"), "{}: {}", file, text);
         assert!(text.contains(&format!("accepted_on: {}", today)) || text.contains(&format!("accepted_on: '{}'", today)), "{}: {}", file, text);
         assert!(text.contains("at: 2026-11-28") || text.contains("at: '2026-11-28'"), "{}: {}", file, text);
     }
     // describe and list say the facts in words
     let (_, draft) = http(7661, "GET", "/api/describe?name=Draft", "");
     let words = draft["decided"][0]["words"].as_str().unwrap_or("");
-    assert_eq!(words, format!("Reported by an agent · not confirmed · run 28 Nov. Accepted by Sam, {}.", chrono::Utc::now().format("%-d %b")), "{}", draft);
+    assert_eq!(words, format!("Reported by an agent · not confirmed · run 28 Nov. Accepted by Priya, {}.", chrono::Utc::now().format("%-d %b")), "{}", draft);
     // `run` is a known decision source kind in format 5: no W139 (0.3.6, on format 4, said it was
     // kept as written and expected)
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["--json", "validate", "--no-examples", "--dir"]).arg(&d).output().unwrap();

@@ -284,6 +284,29 @@ fn no_resource_holds_a_private_definition() {
     }
 }
 
+/// A policy entry names what it guards (preview `origin-policy@1`, #76): one that names a private
+/// entity, field or word leaves an export without `--include-private`, counted only (0.4.4 review,
+/// security 2); one that names only shown definitions stays.
+#[test]
+fn an_export_leaves_out_a_policy_entry_that_names_a_private_definition() {
+    let (s, dir) = Scratch::fixture("export-policy");
+    let manifest = fs::read_to_string(dir.join("ontology.yaml")).unwrap();
+    let policy = "preview: [origin-policy]\npolicy:\n  - when: { entity: Patron, fields: [vetted] }\n    approvers: 2\n  - when: { kind: word, name: school run }\n    deny: true\n  - when: { entity: Engagement, fields: [hourly_secret] }\n    approvers: 2\n  - when: { entity: Engagement }\n    approvers: 3\n";
+    fs::write(dir.join("ontology.yaml"), format!("{}{}", manifest, policy)).unwrap();
+    let plain = s.0.join("plain.ossie.json");
+    let o = run(&dir, &["export", "--ossie", "--out", plain.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", out_text(&o));
+    let text = fs::read_to_string(&plain).unwrap();
+    assert!(leaks(&text).is_empty() && !text.contains("vetted"), "the Ossie export shows {:?}", leaks(&text));
+    assert!(text.contains("approvers") && text.contains("Engagement"), "the shown entry stays: {}", text);
+    assert!(out_text(&o).contains("Left out with them, since each names a private definition: 3 policy entries."), "{}", out_text(&o));
+    // with --include-private, every entry goes, as the space has it
+    let marked = s.0.join("marked.ossie.json");
+    assert!(run(&dir, &["export", "--ossie", "--include-private", "--out", marked.to_str().unwrap()]).status.success());
+    let text = fs::read_to_string(&marked).unwrap();
+    assert!(text.contains("vetted") && text.contains("school run") && text.contains("hourly_secret"), "{}", text);
+}
+
 #[test]
 fn exports_leave_private_out_with_a_count_and_include_private_writes_them_marked_to_come_back_private() {
     let (s, dir) = Scratch::fixture("export");
