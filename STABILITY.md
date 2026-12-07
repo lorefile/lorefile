@@ -166,6 +166,14 @@ Three levels:
    repository's `git-receive-pack` or `git-upload-pack` with its own
    program settings off (`core.alternateRefsCommand`, `core.fsmonitor`,
    the automatic gc, and `receive.denyCurrentBranch` at git's default).
+   Since 0.4.4 Push also refuses to send a private definition (#60): a
+   `private: true` definition in a file it sends, or a file under a
+   space's `private/` folder in the commits it sends, unless a person's
+   name says to push anyway, which the space's activity log records with
+   the counts only. To know, it asks git read-only questions with the same
+   settings turned off and no transport (`ls-tree`, `log`, `cat-file`) and
+   compiles the files it would send; a look that can't finish in 90
+   seconds sends nothing. Pull is unchanged.
    Read the hooks of a
    folder someone sent you before you serve it with edits on or press
    Push or Pull.

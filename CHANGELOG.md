@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Push refuses to send a private definition** (#60). W161 warned in `validate`; Push went on and the definition stayed in the remote's history. Now Push first looks at what it would send: a `private: true` definition in a file Share pushes, in the files at the tip; one that an older commit it sends still carries in such a file, when the tip no longer shows it; and a file under a space's `private/` folder that the tip holds or a commit it sends adds (a folder of spaces is looked at as a whole). If there is any, nothing is sent: the refusal names each with its fix, and Settings › Share lists them under Push with **Move to private/** (the whole file, through the save gate, saved on `main` and never on a draft), **Make it shared** (`set_private` off, on your draft) and **Stop tracking it** (shows the git commands, never runs them). **Push anyway…** asks who decided; the activity log records the name with the counts only. `POST /api/git/push` takes `{ "anyway": true, "by": "Sam" }`, and its refusal carries the items as `private: { travel, carried }`, the shapes the Share card already reads. A server the library starts refuses the same way. Pull, W161 and every verdict are unchanged; the format stays 5.
+
+### Upgrading from 0.4.3
+
+- A space whose files at the tip of `main` hold a `private: true` definition in a shared file, or whose history tracks a file under `private/`, can no longer Push from the page until it is moved, made shared or untracked, or a person presses Push anyway with their name. git in a terminal is unchanged.
+- Push needs a few read-only git questions more (`ls-tree`, `log`, `cat-file`) and compiles the files it sends; on a long first push of a big repository that look may take a while, and after 90 seconds it sends nothing (push with git in a terminal then).
+
 ## 0.4.3 (2026-12-06)
 
 Push and Pull on the Share card no longer start a program that a space's own git settings name: a folder someone sent you carries its own `.git/config`, which could name an ssh program, a password helper, an askpass, a proxy, a signature checker, a filter, an fsmonitor, an alternate-refs command or the pack programs for an address that is a folder, and 0.4.2 ran it when you pressed Push or Pull (#52). Without `--include-private`, an export (`--ossie`, `--rdf`, `--markdown`, and the page's Export) and the CLI's reads now write a private name that a shown description mentions as `(private)`, as MCP and the library already did (#51). The file format is still 5.
