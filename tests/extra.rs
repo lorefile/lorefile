@@ -232,16 +232,18 @@ fn ossie_and_turtle_round_trips_bring_extra_back() {
     let out = bin().arg("import").arg("--from-ossie").arg(pick(".semantic_model.yaml")).arg("--ontology").arg(pick(".ontology.yaml")).arg("--mapping").arg(pick(".mapping.yaml")).arg("--into").arg(&imp).arg("--no-examples").output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(want(&imp), before);
-    // Turtle
-    let ttl = sp.0.join("shop.ttl");
-    let out = bin().args(["export", "--rdf", "--no-examples", "--dir"]).arg(&sp.0).arg("--out").arg(&ttl).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let imp = sp.0.join("from-ttl");
-    let out = bin().arg("import").arg("--from-rdf").arg(&ttl).arg("--into").arg(&imp).arg("--no-examples").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(want(&imp), before);
-    let amount = cli(&imp, &["describe", "Order"])["properties"].as_array().unwrap().iter().find(|p| p["name"] == "amount").cloned().unwrap();
-    assert_eq!(amount["extra"], json!({ "erp_field": "NETWR" }));
+    // Turtle, which needs the `rdf` feature (tests/README.md)
+    if cfg!(feature = "rdf") {
+        let ttl = sp.0.join("shop.ttl");
+        let out = bin().args(["export", "--rdf", "--no-examples", "--dir"]).arg(&sp.0).arg("--out").arg(&ttl).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let imp = sp.0.join("from-ttl");
+        let out = bin().arg("import").arg("--from-rdf").arg(&ttl).arg("--into").arg(&imp).arg("--no-examples").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(want(&imp), before);
+        let amount = cli(&imp, &["describe", "Order"])["properties"].as_array().unwrap().iter().find(|p| p["name"] == "amount").cloned().unwrap();
+        assert_eq!(amount["extra"], json!({ "erp_field": "NETWR" }));
+    }
 }
 
 #[test]
