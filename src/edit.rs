@@ -3760,8 +3760,16 @@ pub fn git_set_remote(root: &Path, spaces_root: &Path, url: &str) -> Result<Stri
     let repo = own_repo(root, spaces_root)?;
     let lock = repo_lock(&repo);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if git(&repo, &["remote", "get-url", "origin"]).is_ok() {
+    if let Ok(was) = git(&repo, &["remote", "get-url", "origin"]) {
         git(&repo, &["remote", "set-url", "origin", url])?;
+        // what this repository remembers of the old address no longer describes the remote: Push's
+        // look (#60) asks the remote itself, and the Share card's counts start again from nothing
+        if was.trim() != url {
+            let refs = git(&repo, &["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"]).unwrap_or_default();
+            for r in refs.lines().map(str::trim).filter(|r| !r.is_empty()) {
+                git(&repo, &["update-ref", "-d", r])?;
+            }
+        }
     } else {
         git(&repo, &["remote", "add", "origin", url])?;
     }
@@ -4004,22 +4012,101 @@ fn file_line(f: &CarriedFile) -> String {
 /// - each file under a space's `private/` folder that HEAD's tree holds (git tracks it), or that a
 ///   commit the push sends adds or changes, even if a later commit removed it.
 ///
-/// The commits the push sends: those HEAD has and no `refs/remotes/origin/*` has (`@{u}..HEAD`
-/// when the branch tracks origin; every commit for a first push to an empty remote). Read-only:
-/// git runs with `QUIET` (no transport, no fsmonitor, no signature program), literal pathspecs and
-/// no replace objects; files are read as git holds them, through no filter. It takes no lock (Push
-/// holds the repository's). `Unanswered::TimedOut` after 90 seconds, `Unanswered::Failed` when git
-/// could not say; Push sends nothing it could not check.
+/// The commits the push sends: those HEAD has that some push address lacks, asked of each address
+/// itself (`remote_has`: `git ls-remote` through Push's guarded transport), never of what this
+/// repository remembers of it (`refs/remotes/origin/*` go stale when the address changes, the
+/// remote is made again, or `remote.origin.pushurl` points elsewhere). An address that can't be
+/// asked counts as empty, so every commit is looked at. The local questions are read-only: git runs
+/// with `QUIET` (no transport, no fsmonitor, no signature program), literal pathspecs and no replace
+/// objects; files are read as git holds them, through no filter. It takes no lock (Push holds the
+/// repository's). `Unanswered::TimedOut` after 90 seconds, `Unanswered::Failed` when git could not
+/// say; Push sends nothing it could not check.
 ///
-/// `git_push` asks it; lane G's built-in Push (#54) and #66's sync call it (or `git_push`) before
-/// they send anything.
+/// `git_push` asks the same (with the repository locked across the look and the push): call
+/// `git_push(root, anyway)`, the one door, rather than this and a push of your own. Lane G's
+/// built-in git (#54) answers its five questions: what each address has, the commits it lacks, the
+/// tree at HEAD, what those commits add or change, and the blobs' texts.
 pub fn private_in_push(root: &Path) -> Result<Travel, Unanswered> {
     let repo = match git_root(root) {
         Ok(Some(r)) => r,
         Ok(None) => return Err(Unanswered::Failed("this space is not inside a git repository".into())),
         Err(_) => return Err(Unanswered::TimedOut),
     };
-    travel_in(&repo, root, std::time::Instant::now() + PUSH_CHECK_WAIT)
+    let guard = net_guard(&repo).map_err(Unanswered::Failed)?;
+    // no address yet: as an empty remote, every commit is looked at
+    let urls = push_urls(&repo).unwrap_or_default();
+    let until = std::time::Instant::now() + PUSH_CHECK_WAIT;
+    let has = remote_has(&repo, &guard, &urls, until)?;
+    travel_in(&repo, root, &has, until)
+}
+
+/// The addresses a push to `origin` sends to (`remote.origin.pushurl`s, else its url).
+fn push_urls(repo: &Path) -> Result<Vec<String>, String> {
+    let url = git(repo, &["remote", "get-url", "origin"]).map_err(|_| "nothing to push to yet: paste an address under Share first".to_string())?;
+    let urls = git(repo, &["remote", "get-url", "--push", "--all", "origin"]).unwrap_or(url);
+    Ok(urls.lines().map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).collect())
+}
+
+/// What one address a push sends to already has (#60).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteHas {
+    /// The address.
+    pub url: String,
+    /// The commits its refs name that this repository holds too: what the push need not send.
+    pub tips: Vec<String>,
+    /// The commit its `refs/heads/<branch>` (the branch Push updates) names, when this repository
+    /// holds it: the files anyone who clones it reads.
+    pub branch_tip: Option<String>,
+}
+
+/// Ask each address what it has (#60): `git ls-remote <url>` through Push's own guarded transport
+/// (`git_net` with `guard`; for a folder address git's own upload-pack, `FAR_UPLOAD_PACK`). Only
+/// the commits this repository holds count; an address that can't be asked (unreachable, no
+/// login, not there yet, or one that starts with a dash) counts as empty.
+fn remote_has(repo: &Path, guard: &NetGuard, urls: &[String], until: std::time::Instant) -> Result<Vec<RemoteHas>, Unanswered> {
+    let branch = ask_until(repo, &["symbolic-ref", "--short", "-q", "HEAD"], None, until).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default();
+    let mut out = Vec::new();
+    for url in urls {
+        let mut said = String::new();
+        if !url.starts_with('-') {
+            let mut args = vec!["ls-remote"];
+            if runs_here(url) {
+                args.push(FAR_UPLOAD_PACK);
+            }
+            args.push(url.as_str());
+            said = git_net(repo, guard, &args).unwrap_or_default();
+        }
+        let mut named: Vec<(String, String)> = Vec::new();
+        for line in said.lines() {
+            if let Some((oid, name)) = line.split_once('\t') {
+                if oid.len() >= 40 && oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    named.push((oid.to_string(), name.trim().to_string()));
+                }
+            }
+        }
+        // which of them this repository holds, as commits (a tag peeled to its commit)
+        let mut ids: Vec<&str> = named.iter().map(|(o, _)| o.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        let mut held: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        if !ids.is_empty() {
+            let input: String = ids.iter().map(|i| format!("{}^{{commit}}\n", i)).collect();
+            let answer = ask_until(repo, &["cat-file", "--batch-check"], Some(input.into_bytes()), until)?;
+            for (asked, line) in ids.iter().zip(String::from_utf8_lossy(&answer).lines()) {
+                let f: Vec<&str> = line.split(' ').collect();
+                if let [oid, "commit", _] = f[..] {
+                    held.insert(asked.to_string(), oid.to_string());
+                }
+            }
+        }
+        let mut tips: Vec<String> = held.values().cloned().collect();
+        tips.sort();
+        tips.dedup();
+        let want = format!("refs/heads/{}", branch);
+        let branch_tip = if branch.is_empty() { None } else { named.iter().find(|(_, n)| *n == want).and_then(|(o, _)| held.get(o).cloned()) };
+        out.push(RemoteHas { url: url.clone(), tips, branch_tip });
+    }
+    Ok(out)
 }
 
 /// A read-only git question for Push's look (#60): `quiet_cmd`, literal pathspecs, no replace
@@ -4160,7 +4247,7 @@ fn compile_over(dir: &Path, ov: &Overrides) -> Result<Ontology, Unanswered> {
 }
 
 /// `private_in_push` for the space at `root` in `repo`, stopped at `until`.
-fn travel_in(repo: &Path, root: &Path, until: std::time::Instant) -> Result<Travel, Unanswered> {
+fn travel_in(repo: &Path, root: &Path, has: &[RemoteHas], until: std::time::Instant) -> Result<Travel, Unanswered> {
     let ask = |args: &[&str]| ask_until(repo, args, None, until);
     // no commit yet: nothing to send (the push says so in its own words)
     match ask(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
@@ -4204,12 +4291,29 @@ fn travel_in(repo: &Path, root: &Path, until: std::time::Instant) -> Result<Trav
             yaml[i].insert(inner, oid.clone());
         }
     }
-    // the commits the push sends: what each adds or changes in these spaces
-    let mut log_args = vec!["log", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=d", "--raw", "--no-abbrev", "-z", "--format=", "HEAD", "--not", "--remotes=origin", "--"];
+    // the commits the push sends: those HEAD has that some address lacks (every commit when an
+    // address has nothing this repository holds), then what each adds or changes in these spaces
+    let empty = [RemoteHas::default()];
+    let mut sent: Vec<String> = Vec::new();
+    for h in if has.is_empty() { &empty[..] } else { has } {
+        let mut input = String::from("HEAD\n--not\n");
+        for t in &h.tips {
+            input.push_str(t);
+            input.push('\n');
+        }
+        let lacks = ask_until(repo, &["rev-list", "--stdin"], Some(input.into_bytes()), until)?;
+        for c in String::from_utf8_lossy(&lacks).lines().map(str::trim).filter(|c| !c.is_empty()) {
+            if !sent.iter().any(|x| x == c) {
+                sent.push(c.to_string());
+            }
+        }
+    }
+    let mut log_args = vec!["log", "--no-walk=unsorted", "--stdin", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=d", "--raw", "--no-abbrev", "-z", "--format=", "--"];
     log_args.extend(spaces.iter().map(|s| if s.is_empty() { "." } else { s.as_str() }));
     let mut earlier_files: Vec<std::collections::BTreeSet<String>> = vec![Default::default(); spaces.len()];
     let mut older: Vec<(usize, String, String)> = Vec::new();
-    for (oid, path) in parse_raw(&ask(&log_args)?) {
+    let changes = if sent.is_empty() { Vec::new() } else { parse_raw(&ask_until(repo, &log_args, Some(sent.join("\n").into_bytes()), until)?) };
+    for (oid, path) in changes {
         let Some((i, inner)) = inside(&path) else { continue };
         if crate::private::under_private(&inner) {
             if !tracked[i].contains(&inner) {
@@ -4378,16 +4482,18 @@ pub fn git_push(root: &Path, anyway: Option<&str>) -> Result<String, PushRefused
     let guard = net_guard(&repo)?;
     // submodules have configs of their own, which the guard doesn't read: Push leaves them alone
     let mut args = vec!["push", "-q", "--no-recurse-submodules"];
-    let urls = git(&repo, &["remote", "get-url", "--push", "--all", "origin"]).unwrap_or_else(|_| url.clone());
-    for u in urls.lines() {
-        far_check(&repo, u.trim())?;
+    let urls = push_urls(&repo)?;
+    for u in &urls {
+        far_check(&repo, u)?;
     }
-    if urls.lines().any(|u| runs_here(u.trim())) {
+    if urls.iter().any(|u| runs_here(u)) {
         args.push(FAR_RECEIVE_PACK);
     }
     args.extend(["-u", "origin", "HEAD"]);
-    // #60: what it would send that is meant to stay here, asked last, so the refusals above come first
-    let travel = private_in_push(root).map_err(could_not_check)?;
+    // #60: what it would send that is meant to stay here, measured against what each address
+    // really has, asked last, so the refusals above come first
+    let until = std::time::Instant::now() + PUSH_CHECK_WAIT;
+    let travel = remote_has(&repo, &guard, &urls, until).and_then(|has| travel_in(&repo, root, &has, until)).map_err(could_not_check)?;
     if !travel.is_empty() && anyway.is_none() {
         return Err(PushRefused { words: travel.words(), travel: Some(travel) });
     }
@@ -6626,9 +6732,15 @@ mod tests {
 
         /// Every path a commit on the remote has: "" when nothing was ever sent.
         fn remote_paths(&self) -> String {
-            let out = Command::new("git").arg("--git-dir").arg(&self.bare).args(["log", "--all", "--name-only", "--format="]).output().unwrap();
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
+            paths_in(&self.bare)
         }
+    }
+
+    /// Every path a commit in the bare repository `bare` has: "" when it has none.
+    #[cfg(unix)]
+    fn paths_in(bare: &Path) -> String {
+        let out = Command::new("git").arg("--git-dir").arg(bare).args(["log", "--all", "--name-only", "--format="]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
     #[cfg(unix)]
@@ -6668,6 +6780,53 @@ mod tests {
         // validate's W161 for the same folder, unchanged
         let w = validate::validate(&load(&o.dir));
         assert!(w.diags.iter().any(|d| d.code == "W161" && d.message == "Therapist is private and types/people.yaml is pushed to the remote. Anyone who can read the repository can read it."), "{:?}", w.diags);
+    }
+
+    /// The 0.4.4 review's blocker (security 1, engineer 3): Push measures what it sends against what
+    /// each address really has, never against this repository's memory of it. A new address on the
+    /// Share card, the same address made again, and a push address beside the fetch address each
+    /// sent the older commit holding Therapist's description, with a plain "Pushed to".
+    #[cfg(unix)]
+    #[test]
+    fn push_asks_each_address_what_it_has_not_what_this_repository_remembers() {
+        if !git_available() {
+            return;
+        }
+        let o = Origin::new("p60-remote");
+        o.write("types/people.yaml", THERAPIST);
+        o.commit("Add Therapist");
+        assert!(git_push(&o.dir, Some("Sam via page")).is_ok());
+        std::fs::create_dir_all(o.dir.join("private/types")).unwrap();
+        std::fs::rename(o.dir.join("types/people.yaml"), o.dir.join("private/types/people.yaml")).unwrap();
+        o.commit("Move Therapist to private/");
+        // the remote holds the commit that has it: this push sends nothing private
+        assert!(push(&o.dir).unwrap().starts_with("Pushed to "));
+        let refused = |why: &str| {
+            let e = push(&o.dir).unwrap_err();
+            assert!(e.contains("a commit this push sends has it in types/people.yaml"), "{}: {}", why, e);
+        };
+        // 1. a new address on the Share card: the old address's refs go, and the remote is asked
+        sh(&o.bin, &["init", "-q", "--bare", "-b", "main", "b.git"]);
+        let b = o.bin.join("b.git");
+        git_set_remote(&o.dir, &o.dir, &b.to_string_lossy()).unwrap();
+        assert_eq!(sh(&o.dir, &["for-each-ref", "refs/remotes/origin/"]), "", "the old address's refs are gone");
+        refused("a new address");
+        assert_eq!(paths_in(&b), "", "nothing was sent");
+        // 2. the same address made again: this repository still remembers the old one
+        git_set_remote(&o.dir, &o.dir, &o.bare.to_string_lossy()).unwrap();
+        sh(&o.dir, &["fetch", "-q", "origin"]);
+        std::fs::remove_dir_all(&o.bare).unwrap();
+        sh(&o.bin, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        assert_ne!(sh(&o.dir, &["for-each-ref", "refs/remotes/origin/"]), "", "the stale memory is there");
+        refused("the remote made again");
+        assert_eq!(o.remote_paths(), "");
+        // 3. a push address beside the fetch address: the push goes there, so that one is asked
+        assert!(git_push(&o.dir, Some("Sam via page")).is_ok());
+        sh(&o.bin, &["init", "-q", "--bare", "-b", "main", "h2.git"]);
+        let h2 = o.bin.join("h2.git");
+        sh(&o.dir, &["config", "remote.origin.pushurl", &h2.to_string_lossy()]);
+        refused("a separate push address");
+        assert_eq!(paths_in(&h2), "");
     }
 
     /// A file under private/ that git tracks travels with a push: refused, with W161's fix.
