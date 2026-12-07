@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Upgrading
+
+- Over HTTP, `initialize` now gives every caller an `Mcp-Session-Id`: a named token and an OAuth connection too, and the agent token without a `clientInfo.name`. Before, only the agent token with a name got one (#61).
+- A request that sends an `Mcp-Session-Id` the server doesn't know (after a restart, an ended session, past the 10,000 kept), or another caller's, now gets 404, as MCP says; the client sends `initialize` again without the id. Before, an unknown id was ignored. A session is bound to who opened it (the agent token, a named token's name, an OAuth connection), never to the bearer, so an OAuth refresh keeps it. `initialize` itself never looks at an id it carries.
+- `DELETE /mcp` with another caller's or an unknown session id gets 404; without an id it still answers 204.
+
+### Sentences agents read that changed
+
+- Over HTTP, in a session, the first tool answer after the space's files changed outside it carries the note stdio adds since 0.4.2, word for word, as a second `content` item: "Note: this space's files changed on disk since your last call (they were edited outside this session). …" (#61). It names no file, as over stdio: a file's name can be a private definition's (the issue's open question, answered no). A request without a session id gets the files as they are and no note, as before.
+- `GET /mcp` without `Accept: text/event-stream` still answers 405, now saying where the stream is: "GET /mcp opens a session's notification stream: send Accept: text/event-stream with the Mcp-Session-Id that initialize gave. POST JSON-RPC messages to /mcp". Its `Allow` header is `GET, POST, DELETE`.
+- `initialize` over HTTP says `"resources": { "subscribe": false, "listChanged": true }`. `tools.listChanged` stays `false`: a named token's tools can't change in place (a token is added and revoked, never edited), so there is no `tools/list_changed` to send; a revoked token's stream closes and its next request is refused. Over stdio and in `lorefile::McpSession` both stay `false`.
+
+### Added
+
+- **A notification stream over HTTP** (#61): `GET /mcp` with `Accept: text/event-stream` and the session's `Mcp-Session-Id` sends `notifications/resources/list_changed` once each time the files of a space it covers changed (`/s/<id>/mcp`: that space; `/mcp`: your spaces), and a `:` keep-alive comment every 15 seconds. Nothing watches the files and no thread polls: the change is noticed by the next request for that space (any agent's, or the page's), which wakes the stream, and the stream also looks every 15 seconds. At most 32 streams per server: the 33rd gets 503 and "this server holds 32 notification streams; close one, or ask without a stream: every answer carries a note when files changed". A stream closes when the client goes away, on `DELETE /mcp`, when its token is revoked (on the page, or by `lorefile token revoke` from another process) or its connection disconnected, when the server stops, and after 24 hours. `POST /mcp` still answers plain JSON. A `lorefile::Server` an app starts serves the same.
+- Sessions are kept in memory only: per session, whose it is, its client's name, what it last read of each space and a pending note. Nothing new is written to disk.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds. The file format is still 5.
+
 ## 0.4.3 (2026-12-06)
 
 Push and Pull on the Share card no longer start a program that a space's own git settings name: a folder someone sent you carries its own `.git/config`, which could name an ssh program, a password helper, an askpass, a proxy, a signature checker, a filter, an fsmonitor, an alternate-refs command or the pack programs for an address that is a folder, and 0.4.2 ran it when you pressed Push or Pull (#52). Without `--include-private`, an export (`--ossie`, `--rdf`, `--markdown`, and the page's Export) and the CLI's reads now write a private name that a shown description mentions as `(private)`, as MCP and the library already did (#51). The file format is still 5.
