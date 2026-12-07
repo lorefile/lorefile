@@ -233,11 +233,14 @@ pub fn accept(now: &Loaded, edit: EditConfig, spaces_root: &Path, p: &proposals:
     };
     let approved_words = (!approved_by.is_empty()).then(|| format!("Approved by {} ({})", crate::policy::and_list(&approved_by), policy_says.trim_end_matches('.')));
     // 5. the save gate: one change, the agent as author and the person as committer
-    let changes = {
+    // the commit's subject: a change to the policy says so (re-check of 0.4.4 lane D, 3)
+    let (changes, headline) = {
         let ov: Vec<(String, Option<String>)> = files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
-        review::overlay(&now.dir, &ov).map(|(a, _)| review::compare(&now.ont, &a)).unwrap_or_default()
+        let after = review::overlay(&now.dir, &ov).map(|(a, _)| a);
+        let changes = after.as_ref().map(|a| review::compare(&now.ont, a)).unwrap_or_default();
+        let headline = after.as_ref().and_then(|a| review::policy_headline(p, &now.ont, a, &changes)).unwrap_or_else(|| review::headline(p, &changes));
+        (changes, headline)
     };
-    let headline = review::headline(p, &changes);
     let mut message_body = p.reason.clone();
     if !fix_words.is_empty() {
         message_body = format!("{}{}Fixes by {}: {}.", message_body, if message_body.is_empty() { "" } else { "\n\n" }, name, fix_words.join("; "));

@@ -831,7 +831,14 @@ impl<'a> Server<'a> {
                 Some((k, n)) => (k.to_string(), n.to_string()),
                 None => edit::describe_content(file, content),
             };
-            if kind.is_empty() || kind == "file" { String::new() } else { format!("changed the {} {}", kind, name) }
+            if kind.is_empty() || kind == "file" {
+                String::new()
+            } else if kind == "manifest" && crate::policy::changed_in_manifest(ont, content) {
+                // its line in the list says what one Accept of it changes most (re-check of lane D, 3)
+                "changed the space's policy".to_string()
+            } else {
+                format!("changed the {} {}", kind, name)
+            }
         } else {
             String::new()
         };

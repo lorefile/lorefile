@@ -297,6 +297,25 @@ fn named(ont: &Ontology) -> Vec<(&'static str, String)> {
     out
 }
 
+/// The definitions an entry's `kind` and `name` match, found as the policy finds them (case set
+/// aside): `pt-007` names (`guardrail`, `PT-007`), `engagement.HOURLY_SECRET` names (`field`,
+/// `Engagement.hourly_secret`). An export asks each one whether it is private (re-check of 0.4.4
+/// lane D, 1).
+pub fn named_by(ont: &Ontology, kind: Option<&str>, name: &str) -> Vec<(&'static str, String)> {
+    let want = kind.map(kind_word);
+    named(ont).into_iter().filter(|(k, n)| want.as_deref().is_none_or(|w| w == *k) && same(n, name)).collect()
+}
+
+/// Whether this text of `ontology.yaml` says another `policy:` than the space has: the line an
+/// agent's change is listed by then says it changes the policy, not "the manifest".
+pub fn changed_in_manifest(ont: &Ontology, content: &str) -> bool {
+    let Ok(v) = serde_yaml::from_str::<serde_yaml::Value>(content) else {
+        return false;
+    };
+    let rules: Vec<PolicyRule> = v.get("policy").cloned().map(|p| serde_yaml::from_value(p).unwrap_or_default()).unwrap_or_default();
+    rules != ont.manifest.policy
+}
+
 /// One entry's `when` against one touched thing (the origin aside): every part given matches.
 fn matches_thing(r: &PolicyRule, t: &Touched) -> bool {
     let w = &r.when;

@@ -969,6 +969,43 @@ fn how_words(via: &str) -> String {
 }
 
 /// Who wants what, from the comparison.
+/// A change to the space's policy itself (preview `origin-policy@1`), as the review card's note
+/// says it: one Accept changes what every later Accept needs (0.4.4 review, blocker 1). `None`
+/// when `policy:` is the same. The single-file card and a bundle's card both say it.
+pub fn policy_note(before: &Ontology, after: &Ontology) -> Option<String> {
+    let (b, a) = (&before.manifest.policy, &after.manifest.policy);
+    if b == a {
+        return None;
+    }
+    Some(match (b.len(), a.len()) {
+        (_, 0) => "This takes the space's policy out: no change will need more than one person, or be kept from Accept.".to_string(),
+        (0, n) => format!("This adds a policy to the space ({} entr{}): which changes need more than one person, or may not land by Accept.", n, if n == 1 { "y" } else { "ies" }),
+        _ => "This changes the space's policy: which changes need more than one person, or may not land by Accept.".to_string(),
+    })
+}
+
+/// The headline of a proposal that changes the space's policy, for its card, a bundle's card and
+/// the commit Accept makes: what it does to the policy comes first, since that is what one Accept
+/// changes most ("An agent wants to remove an entry from the space's policy"). `None` when
+/// `policy:` is the same (re-check of 0.4.4 lane D, 2 and 3).
+pub fn policy_headline(p: &Proposal, before: &Ontology, after: &Ontology, changes: &[Json]) -> Option<String> {
+    let (b, a) = (before.manifest.policy.len(), after.manifest.policy.len());
+    if before.manifest.policy == after.manifest.policy {
+        return None;
+    }
+    let who = agent_name(&p.via);
+    let wants = if who == "An agent" { "An agent wants".to_string() } else { format!("{} wants", who) };
+    let entries = |n: usize| if n == 1 { "an entry".to_string() } else { format!("{} entries", n) };
+    let what = match (b, a) {
+        (_, 0) => "to take out the space's policy".to_string(),
+        (0, _) => "to add a policy to the space".to_string(),
+        (b, a) if a < b => format!("to remove {} from the space's policy", entries(b - a)),
+        (b, a) if a > b => format!("to add {} to the space's policy", entries(a - b)),
+        _ => "to change the space's policy".to_string(),
+    };
+    Some(if changes.is_empty() { format!("{} {}", wants, what) } else { format!("{} {}, with {}", wants, what, plural(changes.len(), "other change")) })
+}
+
 pub fn headline(p: &Proposal, changes: &[Json]) -> String {
     let who = agent_name(&p.via);
     let suggests = if who == "An agent" { "An agent suggests".to_string() } else { format!("{} suggests", who) };
@@ -1520,6 +1557,8 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     let mut seen_files: Vec<(String, String)> = Vec::new();
     let summaries: HashMap<String, String>;
     let after_pair: Option<(Ontology, Report)>;
+    // a change to the policy is headlined as one (re-check of 0.4.4 lane D, 3)
+    let policy_head: Option<String>;
     if p.status == "pending" {
         let prepared = prepare(ont, p);
         match &prepared {
@@ -1544,10 +1583,12 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
                 match overlay(&ont.root, &ov) {
                     Some((a, r)) => {
                         changes = compare(ont, &a);
+                        policy_head = policy_headline(p, ont, &a, &changes);
                         after_pair = Some((a, r));
                     }
                     None => {
                         changes = vec![];
+                        policy_head = None;
                         after_pair = None;
                         can_accept = false;
                         why_not = why_not.or(Some("The proposed files do not load; set it aside and ask the agent again.".into()));
@@ -1578,6 +1619,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
             Prepared::Stale { why, .. } => {
                 let pair = own_texts(ont, p);
                 changes = pair.as_ref().map(|(b, a)| compare(b, a)).unwrap_or_default();
+                policy_head = pair.as_ref().and_then(|(b, a)| policy_headline(p, b, a, &changes));
                 after_files = vec![];
                 summaries = HashMap::new();
                 after_pair = None;
@@ -1595,6 +1637,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     } else {
         let pair = own_texts(ont, p);
         changes = pair.as_ref().map(|(b, a)| compare(b, a)).unwrap_or_default();
+        policy_head = pair.as_ref().and_then(|(b, a)| policy_headline(p, b, a, &changes));
         after_files = p.parts().into_iter().map(|(f, t, _)| (f, t)).collect();
         summaries = if p.files.is_empty() { [(p.file.clone(), p.summary.clone())].into_iter().collect() } else { p.files.iter().map(|f| (f.file.clone(), f.summary.clone())).collect() };
         after_pair = None;
@@ -1606,7 +1649,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
             notes.push(json!({ "kind": "left_out", "text": format!("The changes below are the whole proposal as the agent sent it. Claim{} {} {} not written: see each claim above, and History for what was.", if not.len() == 1 { "" } else { "s" }, not.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "), if not.len() == 1 { "was" } else { "were" }) }));
         }
     }
-    j["headline"] = json!(headline(p, &changes));
+    j["headline"] = json!(policy_head.unwrap_or_else(|| headline(p, &changes)));
     j["counts"] = counts(&changes);
     j["map"] = json!(changes.iter().any(|c| (c["kind"] == "entity" && c["structural"] == true) || c["kind"] == "link"));
 
@@ -1776,12 +1819,7 @@ pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, 
     // a change to the policy itself says so: one Accept changes what every later Accept needs
     // (0.4.4 review, blocker 1)
     if p.status == "pending" {
-        if let Some((a, _)) = after_pair.as_ref().filter(|(a, _)| a.manifest.policy != ont.manifest.policy) {
-            let words = match (ont.manifest.policy.len(), a.manifest.policy.len()) {
-                (_, 0) => "This takes the space's policy out: no change will need more than one person, or be kept from Accept.".to_string(),
-                (0, n) => format!("This adds a policy to the space ({} entr{}): which changes need more than one person, or may not land by Accept.", n, if n == 1 { "y" } else { "ies" }),
-                _ => "This changes the space's policy: which changes need more than one person, or may not land by Accept.".to_string(),
-            };
+        if let Some(words) = after_pair.as_ref().and_then(|(a, _)| policy_note(ont, a)) {
             notes.push(json!({ "kind": "policy", "text": words }));
         }
     }
@@ -1878,7 +1916,7 @@ pub fn graph(ont: &Ontology, p: &Proposal) -> Json {
     for r in before.relationships.iter().filter(|r| !after.relationships.iter().any(|a| a.qualified() == r.qualified())) {
         edges.push(json!({ "name": r.name, "from": r.from, "to": r.to, "status": "removed" }));
     }
-    json!({ "id": p.id, "headline": headline(p, &changes), "nodes": nodes, "edges": edges })
+    json!({ "id": p.id, "headline": policy_headline(p, before, &after, &changes).unwrap_or_else(|| headline(p, &changes)), "nodes": nodes, "edges": edges })
 }
 
 /// "ChatGPT's promo_sales.csv file: Promo sale and Promo sale revenue": what a decision was about, for the activity log.

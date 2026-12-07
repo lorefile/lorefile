@@ -307,6 +307,36 @@ fn an_export_leaves_out_a_policy_entry_that_names_a_private_definition() {
     assert!(text.contains("vetted") && text.contains("school run") && text.contains("hourly_secret"), "{}", text);
 }
 
+/// A policy matches names in any case, so `Hourly_Secret` guards the private `hourly_secret`; an
+/// export finds each name the way the policy does and leaves the entry out (re-check of 0.4.4
+/// lane D, 1). A shown guardrail named in another case stays.
+#[test]
+fn an_export_leaves_out_a_policy_entry_that_names_a_private_definition_in_another_case() {
+    let (s, dir) = Scratch::fixture("export-policy-case");
+    let manifest = fs::read_to_string(dir.join("ontology.yaml")).unwrap();
+    let entries = [
+        "{ entity: Engagement, fields: [Hourly_Secret] }",
+        "{ kind: field, name: engagement.HOURLY_SECRET }",
+        "{ kind: action, name: Bill_Quietly }",
+        "{ kind: metric, name: Margin_Secret }",
+        "{ kind: function, name: Secret_Quote }",
+        "{ kind: guardrail, name: pt-007 }",
+        "{ kind: link, name: engagement.For_Payer }",
+        "{ kind: guardrail, name: en-001 }",
+    ];
+    let policy: String = entries.iter().map(|w| format!("  - when: {}\n    approvers: 2\n", w)).collect();
+    fs::write(dir.join("ontology.yaml"), format!("{}preview: [origin-policy]\npolicy:\n{}", manifest, policy)).unwrap();
+    let plain = s.0.join("plain.ossie.json");
+    let o = run(&dir, &["export", "--ossie", "--out", plain.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", out_text(&o));
+    let lower = fs::read_to_string(&plain).unwrap().to_lowercase();
+    for n in ["hourly_secret", "bill_quietly", "margin_secret", "secret_quote", "pt-007", "for_payer"] {
+        assert!(!lower.contains(n), "the Ossie export shows {} in another case: {}", n, lower);
+    }
+    assert!(lower.contains("en-001") && lower.contains("approvers"), "the entry naming a shown guardrail stays: {}", lower);
+    assert!(out_text(&o).contains("Left out with them, since each names a private definition: 7 policy entries."), "{}", out_text(&o));
+}
+
 #[test]
 fn exports_leave_private_out_with_a_count_and_include_private_writes_them_marked_to_come_back_private() {
     let (s, dir) = Scratch::fixture("export");

@@ -120,6 +120,11 @@ pub struct Big {
     pub areas: Vec<Group>,
     pub kinds: Vec<Group>,
     pub headline: String,
+    /// What the space's policy says of it while it waits (preview `origin-policy@1`): shown on the
+    /// card as the single-file card shows it; a denied one can't be accepted (re-check of lane D, 2).
+    pub policy: Option<crate::policy::Judged>,
+    /// It changes the space's policy itself: the card's note says so.
+    pub policy_note: Option<String>,
     items: Vec<FileItems>,
     defined: HashMap<(String, String), (usize, usize)>,
 }
@@ -520,6 +525,8 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         areas: vec![],
         kinds: vec![],
         headline: String::new(),
+        policy: None,
+        policy_note: None,
         items: vec![],
         defined: HashMap::new(),
     };
@@ -586,7 +593,15 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         }
         c["area"] = json!(g);
     }
-    big.headline = headline(p, &changes);
+    // a bundle that changes the policy is headlined as one, and says so in a note, as the
+    // single-file card does; what the policy asks of it is on the card (re-check of lane D, 2)
+    big.headline = super::policy_headline(p, m, a, &changes).unwrap_or_else(|| headline(p, &changes));
+    if fresh.is_some() {
+        big.policy_note = super::policy_note(m, a);
+        if crate::policy::guards(ont) {
+            big.policy = Some(crate::policy::judge(ont, a, crate::policy::agent_proposed(p))).filter(|j| !j.is_empty());
+        }
+    }
     if let Some((files, a_ont, a_rep)) = &fresh {
         big.fingerprint = fingerprint(files);
         let (qs, errors, other) = questions(report, a_ont, a_rep, p);
@@ -1042,6 +1057,12 @@ pub fn summary(b: &Big, p: &Proposal, ctx: &Ctx) -> Json {
     if !p.ok && p.status == "pending" {
         why_not = why_not.or(Some("This was stored with errors, so it can't be accepted. Set it aside and ask the agent again.".into()));
     }
+    if let Some(denied) = b.policy.as_ref().filter(|j| !j.denied.is_empty()) {
+        why_not = why_not.or(Some(denied.denied.join(" ")));
+    }
+    if let Some(w) = &b.policy_note {
+        notes.push(json!({ "kind": "policy", "text": w }));
+    }
     let can_accept = editable && why_not.is_none() && !b.files.is_empty();
     let group_json = |g: &Group| json!({ "key": g.key, "name": g.name, "entities": g.entities, "things": g.things, "needs": g.needs, "take": g.take });
     let who = from_words(&p.via);
@@ -1069,6 +1090,9 @@ pub fn summary(b: &Big, p: &Proposal, ctx: &Ctx) -> Json {
         "can": { "accept": can_accept, "groups": can_accept && !b.items.is_empty() && !b.replayed, "dismiss": editable, "reopen": ctx.editable && p.status == "set_aside", "why_not": why_not },
         "cards_per_page": CARDS,
     });
+    if let Some(judged) = &b.policy {
+        j["policy"] = crate::policy::card(judged, &p.approvals);
+    }
     if p.status == "pending" && !b.files.is_empty() {
         j["fingerprint"] = json!(b.fingerprint);
     }
@@ -1248,6 +1272,46 @@ mod tests {
         let takes = |_: &str, name: &str| name == "old" || name == "new";
         let t = merge_partial(Some(base), theirs, &takes).unwrap();
         assert!(t.contains("new") && t.contains("keep") && !t.contains("term: old"), "{}", t);
+    }
+
+    /// Re-check of 0.4.4 lane D, 2: a bundle is carded as a single file is. One that takes a policy
+    /// entry out is headlined as a policy change and says so in a note; one the policy denies can't
+    /// be accepted and tells the agent so; one that needs two approvers shows it.
+    #[test]
+    fn a_bundle_says_what_it_does_to_the_policy_and_what_the_policy_asks_of_it() {
+        let dir = std::env::temp_dir().join(format!("lorefile-big-policy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        let head = "name: acme\nformat: 5\npreview: [origin-policy]\npolicy:\n  - when: { origin: web }\n    deny: true\n";
+        std::fs::write(dir.join("ontology.yaml"), format!("{}  - when: {{ entity: Supplier, fields: [bank_account] }}\n    approvers: 2\n", head)).unwrap();
+        let supplier = "entity: Supplier\ndescription: Someone Acme buys from.\nproperties:\n  supplier_id: { type: string, key: true, description: The id. }\n  bank_account: { type: string, description: Where Acme pays them. }\n";
+        std::fs::write(dir.join("types/supplier.yaml"), supplier).unwrap();
+        let (ont, report) = super::super::overlay(&dir, &[]).unwrap();
+        let ctx = Ctx { editable: true, history_on: false, space: "acme", all: &[] };
+        let bundle = |files: &[(&str, &str)]| {
+            let files: Vec<(String, String)> = files.iter().map(|(f, t)| (f.to_string(), t.to_string())).collect();
+            crate::bundle::queue(&ont, &report, &dir, &files, "", "agent via MCP", "", crate::bundle::BUNDLE, false).unwrap()
+        };
+        // takes the approvers entry out, with one new word
+        let q = bundle(&[("ontology.yaml", head), ("glossary.yaml", "terms:\n  - term: cart\n    means: Supplier\n")]);
+        let s = summary(&compute(&ont, &report, &q.proposal), &q.proposal, &ctx);
+        assert_eq!(s["headline"], "An agent wants to remove an entry from the space's policy, with 1 other change", "{}", s);
+        assert!(s["notes"].to_string().contains("This changes the space's policy: which changes need more than one person, or may not land by Accept."), "{}", s["notes"]);
+        // a fact from a web page: denied, can't be accepted, and the agent is told so
+        let q = bundle(&[("glossary.yaml", "terms:\n  - term: cart\n    means: Supplier\n    decided:\n      - { by: Sam, at: 2026-12-07, source: { kind: url, link: \"https://supplier.example/words\" }, statement: A cart is a supplier. }\n")]);
+        let s = summary(&compute(&ont, &report, &q.proposal), &q.proposal, &ctx);
+        assert_eq!(s["can"]["accept"], false, "{}", s);
+        assert!(s["can"]["why_not"].as_str().unwrap_or("").contains("Policy 1: a change from a web origin may not land in this space by Accept"), "{}", s["can"]);
+        assert!(s["policy"]["words"].as_str().unwrap_or("").contains("Policy 1"), "{}", s["policy"]);
+        let note = crate::bundle::answer(&q, None)["note"].as_str().unwrap_or("").to_string();
+        assert!(note.contains("Policy 1: a change from a web origin may not land in this space by Accept") && note.contains("Accept can't land it while the space's policy denies it; a person can make it their own decision by editing it on the page"), "{}", note);
+        assert!(!note.contains("A person accepts it"), "{}", note);
+        // a guarded field: two approvers, shown on the card and in the answer
+        let q = bundle(&[("types/supplier.yaml", &supplier.replace("Where Acme pays them.", "Where Acme pays them per their bank page."))]);
+        let s = summary(&compute(&ont, &report, &q.proposal), &q.proposal, &ctx);
+        assert_eq!((s["can"]["accept"].clone(), s["policy"]["need"].clone()), (serde_json::json!(true), serde_json::json!(2)), "{}", s);
+        assert!(crate::bundle::answer(&q, None)["note"].as_str().unwrap_or("").ends_with("Policy 2: a change to Supplier.bank_account needs 2 approvers"), "{}", crate::bundle::answer(&q, None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

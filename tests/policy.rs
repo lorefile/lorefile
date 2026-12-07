@@ -253,6 +253,18 @@ fn a_change_to_the_policy_always_waits_for_a_person() {
     let waiting = Space::load(d.path()).unwrap().proposals().unwrap();
     assert_eq!(waiting.len(), 1);
     assert!(waiting[0].detail["notes"].to_string().contains("This takes the space's policy out: no change will need more than one person"), "{}", waiting[0].detail["notes"]);
+    // its headline and its line in the list say it takes the policy out, never "changes nothing in
+    // meaning" (re-check of lane D, 3); the commit an Accept makes takes the same headline
+    assert_eq!(waiting[0].detail["headline"], "An agent wants to take out the space's policy", "{}", waiting[0].detail);
+    assert_eq!(waiting[0].summary, "An agent wants to take out the space's policy");
+    let record = fs::read_to_string(d.path().join(".lorefile/proposals").join(format!("{}.json", waiting[0].id))).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&record).unwrap()["summary"], "changed the space's policy", "{}", record);
+    // one entry of two taken out: said as that
+    let d = acme("one-of-two", &format!("{}  - when: {{ origin: web }}\n    deny: true\n", TWO));
+    let r = mcp(d.path(), false, &[("propose_change", json!({ "file": "ontology.yaml", "content": format!("name: acme\nformat: 5\npreview: [origin-policy]\n{}", NO_WEB) }))]);
+    assert!(written(&r[0].0) == Some(false), "{}", r[0].0);
+    let waiting = Space::load(d.path()).unwrap().proposals().unwrap();
+    assert_eq!(waiting[0].detail["headline"], "An agent wants to remove an entry from the space's policy", "{}", waiting[0].detail);
 }
 
 /// Blocker 2 of the 0.4.4 review: Lorefile works out an agent's origin from its sources, never from
@@ -386,4 +398,11 @@ fn the_agent_is_told_a_denied_change_can_not_be_accepted() {
         assert!(t.contains("Policy 1: a change from a web origin may not land in this space by Accept") && t.contains("Accept can't land it while the space's policy denies it; a person can make it their own decision by editing it on the page"), "edit {}: {}", edit, t);
         assert!(!t.contains("a person can accept it"), "edit {}: {}", edit, t);
     }
+    // a bundle too (re-check of lane D, 2): never "A person accepts it … Accept merges it"
+    let d = acme("denied-bundle", NO_WEB);
+    let words = "terms:\n  - term: cart\n    means: Supplier\n    decided:\n      - { by: Sam, at: 2026-12-07, source: { kind: url, link: \"https://supplier.example/words\" }, statement: A cart is a supplier. }\n";
+    let r = mcp(d.path(), true, &[("propose_bundle", json!({ "files": [{ "path": "glossary.yaml", "content": words }], "reason": "words from the supplier's site" }))]);
+    let t = &r[0].0;
+    assert!(!r[0].1 && t.contains("Policy 1: a change from a web origin may not land in this space by Accept") && t.contains("Accept can't land it while the space's policy denies it; a person can make it their own decision by editing it on the page"), "{}", t);
+    assert!(!t.contains("A person accepts it"), "{}", t);
 }

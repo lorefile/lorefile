@@ -2079,9 +2079,31 @@ fn policy_names_private(ont: &Ontology, set: &PrivateSet, r: &crate::schema::Pol
     let w = &r.when;
     let entity = w.entity.as_deref().map(str::trim).filter(|e| !e.is_empty());
     let entity_name = entity.map(|e| ont.type_(e).map(|t| t.name.clone()).unwrap_or_else(|| e.to_string()));
+    // each definition the entry names, found as the policy matches it (any case), then asked
+    // whether it is private: `Hourly_Secret` is the private `hourly_secret` (re-check of lane D, 1)
+    let as_private = |word: &str| match word {
+        "entity" => Kind::Entity,
+        "field" => Kind::Field,
+        "link" => Kind::Link,
+        "metric" => Kind::Metric,
+        "word" => Kind::Word,
+        "guardrail" => Kind::Guardrail,
+        "action" => Kind::Action,
+        "function" => Kind::Function,
+        _ => Kind::Source,
+    };
+    let private_def = |kind: Option<&str>, name: &str| crate::policy::named_by(ont, kind, name).iter().any(|(k, n)| set.is_private(as_private(k), n));
+    let field_private = |f: &str| match entity_name.as_deref() {
+        Some(e) => {
+            let full = format!("{}.{}", e, f.trim());
+            set.is_private(Kind::Field, &full) || private_def(Some("field"), &full)
+        }
+        // `fields` with no `entity` matches that field on any entity (W169 says so)
+        None => ont.types.values().any(|t| t.properties.keys().any(|k| k.eq_ignore_ascii_case(f.trim()) && set.is_private(Kind::Field, &format!("{}.{}", t.name, k)))),
+    };
     entity.is_some_and(|e| entity_private(ont, set, e))
-        || entity_name.as_deref().is_some_and(|e| w.fields.iter().any(|f| set.is_private(Kind::Field, &format!("{}.{}", e, f.trim()))))
-        || w.name.as_deref().is_some_and(|n| names_private(ont, set, n).is_some())
+        || w.fields.iter().any(|f| field_private(f))
+        || w.name.as_deref().is_some_and(|n| names_private(ont, set, n).is_some() || private_def(w.kind.as_deref(), n))
 }
 
 /// The whole space with every private definition marked `private: true` (what an export with
