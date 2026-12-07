@@ -750,6 +750,65 @@ fn the_library_and_the_page_accept_alike() {
     }
 }
 
+/// #58: a notes import (`lorefile import --from-markdown`), accepted whole by the library on one
+/// copy of a space and by the page's "Accept all" on another, writes the same files and makes the
+/// same merge of `imports/<id>` on `main`.
+#[test]
+fn the_library_and_the_page_accept_a_notes_import_alike() {
+    let (a, page_dir) = newsletter("import-alike-page");
+    let (_b, lib_dir) = newsletter("import-alike-lib");
+    for dir in [&page_dir, &lib_dir] {
+        git(dir, &["init", "-q", "-b", "main"]);
+        fs::write(dir.join(".gitignore"), ".lorefile/\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "first"]);
+    }
+    let notes = a.0.join("vault");
+    let o = bin().args(["export", "--markdown", "--out"]).arg(&notes).args(["--no-examples", "--dir"]).arg(&lib_dir).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let note = notes.join("entities/Draft.md");
+    let text = fs::read_to_string(&note).unwrap();
+    fs::write(&note, text.replacen("A newsletter being written.", "A newsletter being written, sent on Fridays.", 1)).unwrap();
+    for dir in [&page_dir, &lib_dir] {
+        let o = bin().args(["import", "--from-markdown"]).arg(&notes).arg("--into").arg(dir).args(["--by", "Sam"]).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    // copy B: the library, as Sam
+    let lib = Space::load(&lib_dir).unwrap();
+    let w = lib.proposals().unwrap().remove(0);
+    assert!(w.acceptable && w.definitions == Some(1), "{:?}", w);
+    let lib_id = w.id.clone();
+    lib.accept(&w, &Decider::person("Sam")).unwrap();
+    // copy A: the page's Accept all, as Sam
+    let page_id = fs::read_dir(page_dir.join(".lorefile/proposals")).unwrap().filter_map(|e| e.ok()).find(|e| e.path().extension().is_some_and(|x| x == "json")).map(|e| e.path().file_stem().unwrap().to_string_lossy().to_string()).unwrap();
+    let port = 7987;
+    let srv = serve_with_history(&page_dir, port);
+    let cookie = sign_in(port);
+    let (status, _, review) = http(port, "GET", &format!("/api/proposals/{}/review", page_id), &[("Cookie", &cookie)], "");
+    assert_eq!(status, 200, "{}", review);
+    let rv: Json = serde_json::from_str(&review).unwrap();
+    assert_eq!(rv["large"], json!(true), "the page reviews an import summary first: {}", rv);
+    let (status, _, r) = http(port, "POST", "/api/proposals/accept", &[("Cookie", &cookie), ("Content-Type", "application/json"), ("X-Lorefile", "write")], &json!({ "id": page_id, "by": "Sam", "seen": rv["fingerprint"] }).to_string());
+    assert_eq!(status, 200, "{}", r);
+    drop(srv);
+    // the same files, byte for byte (who accepted aside)
+    let (page_files, lib_files) = (yaml_files(&page_dir), yaml_files(&lib_dir));
+    assert_eq!(page_files.keys().collect::<Vec<_>>(), lib_files.keys().collect::<Vec<_>>());
+    for (path, text) in &page_files {
+        assert_eq!(&text.replace("Sam via page", "Sam via library"), &lib_files[path], "{} differs between the page's Accept all and the library's accept", path.display());
+    }
+    assert!(lib_files[Path::new("types/draft.yaml")].contains("sent on Fridays"));
+    // the same history: one merge of the import's branch on main, the branch closed
+    for (dir, id) in [(&page_dir, &page_id), (&lib_dir, &lib_id)] {
+        assert_eq!(git(dir, &["rev-list", "--count", "--first-parent", "main"]), "2", "one commit on main");
+        assert_eq!(git(dir, &["log", "-1", "--format=%P", "main"]).split_whitespace().count(), 2, "a merge");
+        assert_eq!(git(dir, &["branch", "--list", &format!("imports/{}", id)]), "", "the branch is closed");
+    }
+    let message = |dir: &Path, f: &str| git(dir, &["log", "-1", &format!("--format={}", f), "main"]);
+    assert_eq!(message(&page_dir, "%B%x00%an").replace("Sam via page", "Sam via library").replace(&page_id, &lib_id), message(&lib_dir, "%B%x00%an"));
+    assert_eq!((message(&page_dir, "%cn"), message(&lib_dir, "%cn")), ("Sam via page".to_string(), "Sam via library".to_string()));
+}
+
 #[test]
 fn the_page_shows_and_can_take_back_what_the_library_accepted() {
     let (_s, dir) = newsletter("take-back");
@@ -781,4 +840,95 @@ fn mcp_still_has_no_accept() {
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(!names.is_empty());
     assert!(!names.iter().any(|n| n.contains("accept") || n.contains("dismiss")), "an agent over MCP can't accept: {:?}", names);
+}
+
+// ---------------- the Markdown view (#59) ----------------
+
+/// Every file under a notes folder, by its path with `/`, with its bytes.
+fn notes_in(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    snapshot(dir).into_iter().map(|(p, b)| (p.to_string_lossy().replace('\\', "/"), b)).collect()
+}
+
+fn export_with_the_program(space: &Path, out: &Path, extra: &[&str]) -> Json {
+    let o = bin().arg("--json").args(["export", "--markdown", "--out"]).arg(out).args(["--no-examples", "--dir"]).arg(space).args(extra).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+/// #59: the library's export is `lorefile export --markdown`'s, byte for byte, with private
+/// definitions left out or shown alike, and `markdown_notes` is the same notes as data.
+#[test]
+fn the_librarys_markdown_export_is_the_programs_byte_for_byte() {
+    for (from, name) in [("examples/ecommerce", "shop"), ("tests/fixtures/private", "consultant")] {
+        let (s, dir) = Scratch::copy(&format!("md-same-{}", name), from, name);
+        let space = Space::load(&dir).unwrap();
+        for private in [false, true] {
+            let tag = if private { "private" } else { "public" };
+            let (by_program, by_library) = (s.0.join(format!("program-{}", tag)), s.0.join(format!("library-{}", tag)));
+            let said = export_with_the_program(&dir, &by_program, if private { &["--include-private"] } else { &[] });
+            let view = if private { space.include_private() } else { space.clone() };
+            let done = view.export_markdown(&by_library, &lorefile::MarkdownOptions::new()).unwrap();
+            let (a, b) = (notes_in(&by_program), notes_in(&by_library));
+            assert!(!a.is_empty());
+            assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>(), "{} {}: the same notes", name, tag);
+            for (path, bytes) in &a {
+                assert_eq!(bytes, &b[path], "{} {}: {} differs", name, tag, path);
+            }
+            let mut written: Vec<String> = done.written.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+            written.sort();
+            let mut theirs: Vec<String> = said["written"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+            theirs.sort();
+            assert_eq!(written, theirs, "{} {}", name, tag);
+            // the notes as data: the same texts
+            let notes = view.markdown_notes(&lorefile::MarkdownOptions::new()).unwrap();
+            assert_eq!(notes.len(), a.len(), "{} {}", name, tag);
+            for n in &notes {
+                assert_eq!(n.text.as_bytes(), &a[&n.path.to_string_lossy().replace('\\', "/")][..], "{} {}: {}", name, tag, n.path.display());
+            }
+        }
+    }
+}
+
+/// #59: the same edits in a notes folder, imported by the program (`--by Sam`) into one copy of a
+/// space and by the library (`Import::by("Sam")`) into another, queue the same proposal: the same
+/// files with the same texts, the same summary and the same sentence; only who it is from differs.
+#[test]
+fn the_librarys_markdown_import_queues_what_the_program_queues() {
+    let (a, program_dir) = Scratch::copy("md-import-program", "examples/ecommerce", "shop");
+    let (b, library_dir) = Scratch::copy("md-import-library", "examples/ecommerce", "shop");
+    let edits = |vault: &Path| {
+        let customer = vault.join("entities/Customer.md");
+        let text = fs::read_to_string(&customer).unwrap();
+        let first = text.split("\n\n").nth(2).unwrap().to_string();
+        fs::write(&customer, text.replacen(&first, &format!("{} Every one has an account.", first), 1)).unwrap();
+        let order = vault.join("entities/Order.md");
+        let text = fs::read_to_string(&order).unwrap();
+        assert!(text.contains("## Also called\n"), "{}", text);
+        // "basket" is already Order's word in this example, so the new word is "trolley"
+        fs::write(&order, text.replacen("## Also called\n", "## Also called\n\n- trolley", 1)).unwrap();
+    };
+    let (va, vb) = (a.0.join("vault"), b.0.join("vault"));
+    export_with_the_program(&program_dir, &va, &[]);
+    edits(&va);
+    let o = bin().args(["import", "--from-markdown"]).arg(&va).arg("--into").arg(&program_dir).args(["--by", "Sam"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let space = Space::load(&library_dir).unwrap();
+    space.export_markdown(&vb, &lorefile::MarkdownOptions::new()).unwrap();
+    edits(&vb);
+    let queued = space.import_markdown(&vb, &lorefile::Import::by("Sam")).unwrap();
+    let only = |dir: &Path| -> Json {
+        let ps: Vec<Json> = fs::read_dir(dir.join(".lorefile/proposals")).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).map(|e| serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap()).collect();
+        assert_eq!(ps.len(), 1);
+        ps[0].clone()
+    };
+    let (p, l) = (only(&program_dir), only(&library_dir));
+    assert_eq!(l["id"], json!(queued.id));
+    let files = |j: &Json| j["files"].as_array().unwrap().iter().map(|f| (f["file"].clone(), f["content"].clone(), f["before"].clone())).collect::<Vec<_>>();
+    assert!(!files(&p).is_empty());
+    assert_eq!(files(&p), files(&l), "the same files, with the same texts");
+    for k in ["kind", "summary", "reason", "name", "status", "branch"] {
+        assert_eq!(p[k], l[k], "{}", k);
+    }
+    assert_eq!((p["via"].as_str(), l["via"].as_str()), (Some("Sam via CLI"), Some("Sam via library")));
+    assert_eq!(queued.changes.len(), 2, "{:?}", queued.changes);
 }

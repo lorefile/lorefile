@@ -1110,24 +1110,72 @@ fn the_description_stops_at_an_underline_or_a_rule_and_a_dash_line_survives() {
     assert_eq!(j["changes"].as_array().unwrap().len(), 0, "an unedited note proposes nothing: {}", j);
 }
 
-/// The re-check (R2): the library leaves a notes import to the page and calls it an import, not "a
-/// large proposal", however few lines it holds.
+/// #58: the library accepts a notes import whole, as the page's "Accept all" does: on a folder with
+/// its own history, one merge commit on `main` from `imports/<id>`, the branch closed, one record;
+/// without one, the files written, no commit, and what Take it back needs kept.
 #[test]
-fn the_library_calls_a_notes_import_an_import() {
-    let s = Scratch::new("lib-import");
-    let (space, out) = sam_and_notes(&s, &[]);
-    edit(&out.join("entities/Account.md"), "Where invoices go.\n", "Where every invoice goes.\n");
-    let (ok, _, err) = import(&space, &out, &[]);
-    assert!(ok, "{}", err);
-    let lib = lorefile::Space::load(&space).unwrap();
-    let waiting = lib.proposals().unwrap();
-    assert_eq!(waiting.len(), 1);
-    let w = &waiting[0];
-    let blocked = w.blocked.clone().unwrap_or_default();
-    assert!(!w.acceptable && blocked.contains("is an import, which the page accepts") && !blocked.contains("large"), "{:?}", w.blocked);
-    match lib.accept(w, &lorefile::Decider::person("Sam")) {
-        Err(lorefile::Error::Refused { message }) => assert_eq!(message, blocked),
-        other => panic!("{:?}", other.map(|a| a.summary)),
+fn the_library_accepts_a_notes_import_whole() {
+    for with_history in [true, false] {
+        if with_history && !has_git() {
+            continue;
+        }
+        let s = Scratch::new(if with_history { "lib-import-git" } else { "lib-import" });
+        let (space, out) = (s.join("sam-consulting"), s.join("vault"));
+        sam(&space);
+        if with_history {
+            history(&space);
+        }
+        assert!(export(&space, &out, &[]).0);
+        let note = out.join("entities/Project.md");
+        edit(&note, "A piece of work with a start and an end.", "A piece of paid work, with a start and an end.");
+        edit(&note, "- [[gig (word)|gig]]", "- [[gig (word)|gig]]\n- job");
+        let (ok, _, err) = import(&space, &out, &["--by", "Sam"]);
+        assert!(ok, "{}", err);
+        let first_parent = |space: &Path| git(space, &["rev-list", "--count", "--first-parent", "main"]).parse::<usize>().unwrap_or(0);
+        let before = if with_history { first_parent(&space) } else { 0 };
+        let lib = lorefile::Space::load(&space).unwrap();
+        let waiting = lib.proposals().unwrap();
+        assert_eq!(waiting.len(), 1);
+        let w = &waiting[0];
+        assert!(w.acceptable && w.blocked.is_none(), "an import is accepted here now: {:?}", w.blocked);
+        assert_eq!(w.via, "Sam via CLI");
+        assert_eq!(w.definitions, Some(2), "{:?}", w.definitions);
+        let areas: Vec<(String, usize)> = w.areas.clone().unwrap().into_iter().map(|a| (a.name, a.definitions)).collect();
+        assert_eq!(areas, vec![("Delivery".to_string(), 2)]);
+        let wanted = proposed(&pending(&space)[0]);
+        let done = lib.accept(w, &lorefile::Decider::person("Sam").app("assistant")).unwrap();
+        assert_eq!(done.by, "Sam via library (assistant)");
+        let mut written = done.files.clone();
+        written.sort();
+        assert_eq!(written, ["glossary.yaml", "types/project.yaml"]);
+        for (f, text) in &wanted {
+            assert_eq!(&fs::read_to_string(space.join(f)).unwrap(), text, "{} is what the import proposed", f);
+        }
+        let record = &proposals(&space)[0];
+        assert_eq!((record["status"].as_str(), record["accepted_by"].as_str()), (Some("accepted"), Some("Sam via library (assistant)")), "{}", record);
+        let activity = fs::read_to_string(space.join(".lorefile/activity.jsonl")).unwrap();
+        assert_eq!(activity.lines().filter(|l| l.contains("Sam accepted")).count(), 1, "one activity line: {}", activity);
+        if with_history {
+            let id = w.id.as_str();
+            assert_eq!(first_parent(&space), before + 1, "one commit on main");
+            assert_eq!(git(&space, &["log", "-1", "--format=%P", "main"]).split_whitespace().count(), 2, "a merge commit");
+            assert_eq!(done.commit.as_deref(), Some(git(&space, &["rev-parse", "--short", "main"]).as_str()));
+            assert_eq!(git(&space, &["branch", "--list", &format!("imports/{}", id)]), "", "the import's branch is closed");
+            assert_eq!(git(&space, &["status", "--porcelain"]), "", "the working tree is clean");
+            assert_eq!(git(&space, &["log", "-1", "--format=%cn", "main"]), "Sam via library (assistant)");
+        } else {
+            assert_eq!(done.commit, None);
+            assert!(record["snapshot"].is_object(), "the record keeps what Take it back needs: {}", record);
+        }
+        // nothing waits, the notes now match the space (the export keeps no note as edited), and the
+        // next import has nothing to say, as after the page's Accept
+        assert!(lib.proposals().unwrap().is_empty());
+        let (ok, _, err) = export(&space, &out, &[]);
+        assert!(ok, "{}", err);
+        assert!(!err.contains("kept"), "the edited note matches the space now: {}", err);
+        assert!(fs::read_to_string(&note).unwrap().contains("A piece of paid work, with a start and an end."));
+        let (_, _, err) = import(&space, &out, &[]);
+        assert!(err.contains("Nothing to propose"), "{}", err);
     }
 }
 
