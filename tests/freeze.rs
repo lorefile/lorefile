@@ -15,6 +15,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Which history backend the library runs in this test build (#54). These tests make the git
+/// program hang on purpose; the built-in (`git-builtin`) starts no program, so they are the git
+/// program's, and CI's `history` job runs them with `LOREFILE_HISTORY=shell`.
+fn shell_history() -> bool {
+    let shell = cfg!(feature = "test-history") && std::env::var("LOREFILE_HISTORY").is_ok_and(|v| v.trim() == "shell");
+    !cfg!(feature = "git-builtin") || shell
+}
+
 fn copy_dir(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();
     for e in fs::read_dir(src).unwrap() {
@@ -154,6 +162,9 @@ fn add_term(term: &str) -> Json {
 /// after the back-off (4 s here, 30 s in use), everything is back by itself.
 #[test]
 fn a_git_that_does_not_answer_freezes_nothing_and_history_reads_unknown() {
+    if !shell_history() {
+        return;
+    }
     let Some(real) = real_git() else { return };
     let dir = scratch("silent");
     // a project repository holding the folder of spaces: `brand` has its own repository,
@@ -234,6 +245,9 @@ fn a_git_that_does_not_answer_freezes_nothing_and_history_reads_unknown() {
 /// With `--no-commit-edits` a save needs no git, so it goes through while git is silent.
 #[test]
 fn with_no_commit_edits_saves_go_through_while_git_does_not_answer() {
+    if !shell_history() {
+        return;
+    }
     let Some(real) = real_git() else { return };
     let dir = scratch("nocommit");
     let space = dir.join("brand");
@@ -252,6 +266,9 @@ fn with_no_commit_edits_saves_go_through_while_git_does_not_answer() {
 /// for the first, one writer per space, and lands after it. Every reader then sees both.
 #[test]
 fn a_request_held_for_five_seconds_holds_up_nobody_but_the_next_writer() {
+    if !shell_history() {
+        return;
+    }
     let Some(real) = real_git() else { return };
     let dir = scratch("held");
     let space = dir.join("brand");
@@ -309,6 +326,9 @@ fn a_request_held_for_five_seconds_holds_up_nobody_but_the_next_writer() {
 /// for the whole of it, so every space waited for the new one's first commit.
 #[test]
 fn creating_a_space_holds_up_no_other_space() {
+    if !shell_history() {
+        return;
+    }
     let Some(real) = real_git() else { return };
     let dir = scratch("create");
     let root = dir.join("spaces");

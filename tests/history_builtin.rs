@@ -76,8 +76,8 @@ fn history_proposals_accept_undo_and_push_work_with_no_git_program() {
     let mark = s.0.join("hooks-ran");
     plant_hooks(&dir, &mark);
     let space = Space::load(&dir).unwrap();
-    let op = json!({ "op": "add_term", "term": "client", "means": "Customer", "description": "What Sam calls a customer." });
-    space.propose(&Change::ops([op]), &Note::new("Sam says client").from_agent("assistant")).unwrap();
+    let op = json!({ "op": "add_term", "term": "patron", "means": "Customer", "description": "What Sam calls a customer." });
+    space.propose(&Change::ops([op]), &Note::new("Sam says patron").from_agent("assistant")).unwrap();
     // the proposal waits on its own branch, beside main
     let r = git2::Repository::open(&dir).unwrap();
     let branches: Vec<String> = r.references().unwrap().flatten().filter_map(|x| x.name().ok().map(String::from)).filter(|n| n.starts_with("refs/heads/proposals/")).collect();

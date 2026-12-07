@@ -41,7 +41,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # DuckDB is compiled from source the first time (several minutes); the cache keeps later runs short.
       - run: cargo build --locked
-      - run: cargo test --locked
+      # --no-fail-fast: one failing test file doesn't hide the others' results
+      - run: cargo test --locked --no-fail-fast
       - name: the CSV-only build still compiles
         run: cargo build --locked --no-default-features --features cli
       # The library alone (`lorefile = { version = "0.4", default-features = false }`): it compiles
@@ -113,7 +114,7 @@ jobs:
   history:
     runs-on: ubuntu-latest
     env:
-      HISTORY_TESTS: --lib --test branches --test accept_area --test areas_review --test private --test markdown --test library --test library_alone --test history_builtin
+      HISTORY_TESTS: --lib --test branches --test accept_area --test areas_review --test private --test markdown --test library --test library_alone --test history_builtin --test freeze
     steps:
       - name: make room on the disk
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
@@ -121,7 +122,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: the history tests under the git program (the shell backend)
-        run: LOREFILE_HISTORY=shell cargo test --locked --features test-history $HISTORY_TESTS
+        run: LOREFILE_HISTORY=shell cargo test --locked --no-fail-fast --features test-history $HISTORY_TESTS
       - name: build the history tests, before git goes
         run: cargo test --locked --features test-history --no-run $HISTORY_TESTS
       - name: take git away
@@ -136,7 +137,7 @@ jobs:
           if git --version; then echo "::error::git still answers"; exit 1; fi
           rm -f "$RUNNER_TEMP/git-ran"
       - name: the history tests under the built-in, with no git program
-        run: LOREFILE_HISTORY=builtin cargo test --locked --offline --features test-history $HISTORY_TESTS
+        run: LOREFILE_HISTORY=builtin cargo test --locked --offline --no-fail-fast --features test-history $HISTORY_TESTS
       - name: git was never run but to ask whether it is there
         run: |
           if [ -f "$RUNNER_TEMP/git-ran" ] && grep -v -- '^git --version$' "$RUNNER_TEMP/git-ran"; then

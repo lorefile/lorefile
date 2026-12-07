@@ -3954,6 +3954,10 @@ mod tests {
         quick.arg("answered");
         let o = run_limited(quick, std::time::Duration::from_secs(5)).unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), "answered\n");
+        // a git that stops answering needs a git: with none, history is simply off
+        if !git_available() {
+            return;
+        }
 
         let dir = starter("silent");
         mark_silent(&dir);
@@ -3964,10 +3968,8 @@ mod tests {
         assert_eq!(git_root(&dir), Err(GIT_SILENT.to_string()));
         assert_eq!(owns_history(&dir, &dir), None);
         assert!(t.elapsed() < std::time::Duration::from_millis(500));
-        if git_available() {
-            assert_eq!(home(&dir, &dir), Home::Unknown);
-            assert_eq!(home(&dir, &dir).word(), HISTORY_UNKNOWN);
-        }
+        assert_eq!(home(&dir, &dir), Home::Unknown);
+        assert_eq!(home(&dir, &dir).word(), HISTORY_UNKNOWN);
         assert!(git_status(&dir).is_none());
         assert_eq!(git_info(&dir, &dir)["history"], HISTORY_UNKNOWN);
         assert!(history_line(&dir, &dir).starts_with("History: unknown right now"), "{}", history_line(&dir, &dir));

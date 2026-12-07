@@ -239,13 +239,18 @@ pub(crate) fn net(token: Option<&str>) -> &'static dyn History {
     if shell::faked() {
         return &Shell;
     }
+    // a token is the built-in's to use: the git program never gets one
+    #[cfg(feature = "git-builtin")]
+    if token.is_some() {
+        return &builtin::Builtin;
+    }
     #[cfg(any(test, feature = "test-history"))]
     if let Some(b) = chosen() {
         return b.backend();
     }
     #[cfg(feature = "git-builtin")]
     {
-        if token.is_none() && shell::git_present() == Some(true) {
+        if shell::git_present() == Some(true) {
             return &Shell;
         }
         &builtin::Builtin
