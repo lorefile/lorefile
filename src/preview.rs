@@ -8,12 +8,12 @@
 //! the preview is refused too (E037). That check reads the YAML before it is parsed, from the one
 //! table below, so no preview can forget its own gate.
 //!
-//! No preview ships in 0.4.0: outside test builds the table is empty. Test builds hold `test-flag@1`
-//! (one key on an action) and a few more, all named `test-…`, for the replaced, withdrawn and stable
-//! states.
+//! No preview shipped in 0.4.0 to 0.4.3; `extend@1` (#71) is the first. Test builds also hold
+//! `test-flag@1` (one key on an action) and a few more, all named `test-…`, for the replaced,
+//! withdrawn and stable states.
 
-// No preview ships in 0.4.0, so outside test builds the table is empty and its replaced, withdrawn
-// and stable paths (and what lists them) are reached only by the tests below.
+// Every shipped preview is current, so outside test builds the replaced, withdrawn and stable paths
+// (and what lists them) are reached only by the tests below.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::validate::{Diag, Level, Subject};
@@ -86,14 +86,26 @@ pub struct Preview {
     pub state: State,
 }
 
-/// No preview ships in 0.4.0.
+/// `extend@1` (#71, 0.4.4): `extend: true` on an entity adds fields and rows to the entity of the
+/// same name that a used pack or space defines, instead of replacing it.
+pub const EXTEND: Preview = Preview {
+    name: "extend",
+    revision: 1,
+    about: "Add fields and rows to an entity from a used pack or space (`extend: true` on an entity), without copying it.",
+    keys: &[("entity", "extend")],
+    since: "0.4.4",
+    state: State::Current,
+};
+
+/// The previews this release ships.
 #[cfg(not(test))]
-const TABLE: &[Preview] = &[];
+const TABLE: &[Preview] = &[EXTEND];
 
 /// Test builds only. `test-flag@1` is the test-only preview phase 1 names; the others give the
 /// replaced, withdrawn and stable states something to stand on.
 #[cfg(test)]
 const TABLE: &[Preview] = &[
+    EXTEND,
     Preview { name: "test-flag", revision: 1, about: "A flag on an action, for tests.", keys: &[("action", "test_flag")], since: "0.4", state: State::Current },
     Preview { name: "test-shape", revision: 1, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4", state: State::Replaced { name: "test-shape", revision: 2 } },
     Preview { name: "test-shape", revision: 2, about: "A shape on an entity, for tests.", keys: &[("entity", "test_shape")], since: "0.4.1", state: State::Current },

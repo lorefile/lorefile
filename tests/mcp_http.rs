@@ -626,3 +626,34 @@ fn two_sessions_each_get_their_own_note_after_one_edit() {
     assert_eq!(summary_in(srv.port, Some(&one)).len(), 1, "said once per session");
     assert_eq!(summary_in(srv.port, Some(&two)).len(), 1);
 }
+
+/// #57: on a server that offers every tool, a named token made with `--tools core` is offered the
+/// person's own spaces only in `space`; the owner on the same server gets every space. Port 7466.
+#[test]
+fn a_core_token_on_an_all_server_is_offered_your_own_spaces_only() {
+    let top = std::env::temp_dir().join(format!("lorefile-mcp-http-core-own-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&top);
+    for name in ["alpha", "beta"] {
+        fs::create_dir_all(top.join(name)).unwrap();
+        fs::write(top.join(name).join("ontology.yaml"), format!("name: {}\nformat: 5\n", name)).unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["token", "add", "small", "--level", "read", "--tools", "core", "--json", "--dir"]).arg(&top).output().unwrap();
+    let token = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["token"].as_str().unwrap().to_string();
+    let srv = start(top, 7466, &[]);
+    let list = |bearer: &str| -> serde_json::Value {
+        let h = client_headers(&format!("Bearer {}", bearer));
+        let hs: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (status, _, body) = http(srv.port, "POST", "/mcp", &hs, &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string());
+        assert_eq!(status, 200, "{}", body);
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["result"]["tools"].clone()
+    };
+    let small = list(&token);
+    assert_eq!(small.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["summary", "where_is", "constraints_for", "validate"]);
+    for t in small.as_array().unwrap() {
+        assert_eq!(t["inputSchema"]["properties"]["space"]["enum"], serde_json::json!(["alpha", "beta"]), "{}", t);
+    }
+    let owner = list(AGENT);
+    assert_eq!(owner[0]["name"], "spaces");
+    let ids = owner[1]["inputSchema"]["properties"]["space"]["enum"].as_array().unwrap();
+    assert!(ids.len() > 5 && ids.iter().any(|i| i == "@ecommerce"), "{:?}", ids);
+}

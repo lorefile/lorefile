@@ -121,6 +121,18 @@ fn without_not_here(mut d: Json) -> Json {
         o.remove("not_here");
         o.remove("not_here_words");
     }
+    without_layers(d)
+}
+
+/// Where a definition comes from (#75: `comes_from`, and the base it shadows, the space it may be
+/// promoted to, a copy the same as its base's) is the other thing a flat copy can't say: it has no
+/// bases, so its own definitions say nothing and its `uses/` files name the base by their path.
+fn without_layers(mut d: Json) -> Json {
+    if let Some(o) = d.as_object_mut() {
+        for k in ["comes_from", "shadows", "same_as", "promote_to"] {
+            o.remove(k);
+        }
+    }
     d
 }
 
@@ -144,7 +156,11 @@ fn round_trip(space: &Path) {
     let counts = |c: &Json| { let mut c = c.clone(); if composed(space) { if let Some(o) = c.as_object_mut() { o.remove("files"); } } c };
     assert_eq!(counts(&a["stats"]), counts(&b["stats"]), "{}: the counts changed", name);
             for (n, d) in a["entities"].as_object().unwrap() {
-                assert_eq!(d, &b["entities"][n], "{}: entity {} changed", name, n);
+                if composed(space) {
+                    assert_eq!(without_layers(d.clone()), without_layers(b["entities"][n].clone()), "{}: entity {} changed", name, n);
+                } else {
+                    assert_eq!(d, &b["entities"][n], "{}: entity {} changed", name, n);
+                }
             }
             for (n, d) in a["metrics"].as_object().unwrap() {
                 if composed(space) {

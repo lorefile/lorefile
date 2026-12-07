@@ -373,6 +373,20 @@ fn recipe_of(m: &MetricDef) -> Json {
     json!({ "source": m.source, "variants": m.variants, "sql": m.sql })
 }
 
+/// Each decided fact `after` has that `before` hasn't, as a line of the change ("decided d1, by Sam
+/// on 2026-12-01: Budget must be confirmed in writing"), so a person sees the facts a change
+/// brings, not only in the files (the 0.4.4 review, ontology 4).
+fn decided_diffs(before: &[crate::schema::Decision], after: &[crate::schema::Decision]) -> Vec<Json> {
+    after.iter().filter(|d| !before.contains(d)).map(|d| json!({ "what": "decided", "before": "", "after": decided_line(d) })).collect()
+}
+
+/// One decided fact in words.
+fn decided_line(d: &crate::schema::Decision) -> String {
+    let id = d.id.as_deref().map(|i| format!("{}, ", i)).unwrap_or_default();
+    let at = if d.at.trim().is_empty() { String::new() } else { format!(" on {}", d.at.trim()) };
+    format!("{}by {}{}: {}", id, d.by.trim(), at, d.statement.trim())
+}
+
 /// Before → after when they differ.
 fn diff_text(what: &str, a: &str, b: &str) -> Option<Json> {
     (a.trim() != b.trim()).then(|| json!({ "what": what, "before": a, "after": b }))
@@ -556,6 +570,7 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
                 diffs.extend(diff_text("grain", &b.grain.words(), &m.grain.words()));
                 diffs.extend(diff_text("caveats", &b.caveats, &m.caveats));
                 diffs.extend(diff_text("basis", b.basis.map(|x| x.word()).unwrap_or(""), m.basis.map(|x| x.word()).unwrap_or("")));
+                diffs.extend(decided_diffs(&b.decided, &m.decided));
                 let words_only = !recipe_changed;
                 out.push(json!({ "kind": "metric", "op": "change", "name": m.name, "label": label(&m.name), "diffs": diffs, "recipe_changed": recipe_changed, "sentence": if words_only { Json::from("described differently") } else { Json::Null } }));
             }
@@ -591,6 +606,7 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
                 diffs.extend(diff_text("why", &b.rationale, &c.rationale));
                 diffs.extend(diff_text("description", &b.description, &c.description));
                 diffs.extend(diff_text("owner", &b.owner, &c.owner));
+                diffs.extend(decided_diffs(&b.decided, &c.decided));
                 if !diffs.is_empty() {
                     out.push(json!({ "kind": "rule", "op": "change", "name": c.id, "label": if c.name.is_empty() { c.id.clone() } else { c.name.clone() }, "applies_to": c.applies_to, "diffs": diffs }));
                 }
@@ -613,7 +629,11 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
     let (gb, ga) = (gl(before), gl(after));
     for (k, g) in &ga {
         match gb.get(k) {
-            None => out.push(json!({ "kind": "word", "op": "add", "name": g.term, "label": g.term, "means": g.means, "sentence": format!("people say \"{}\" for {}", g.term, label(&g.means)), "description": g.description })),
+            None => {
+                let facts: Vec<String> = g.decided.iter().map(decided_line).collect();
+                let tail = if facts.is_empty() { String::new() } else { format!("; decided {}", facts.join("; ")) };
+                out.push(json!({ "kind": "word", "op": "add", "name": g.term, "label": g.term, "means": g.means, "sentence": format!("people say \"{}\" for {}{}", g.term, label(&g.means), tail), "description": g.description, "decided": facts }))
+            }
             Some(b) if same(b, g) => {}
             Some(b) => {
                 let mut diffs = Vec::new();
@@ -621,6 +641,7 @@ pub fn compare(before: &Ontology, after: &Ontology) -> Vec<Json> {
                     diffs.push(json!({ "what": "what it means", "before": label(&b.means), "after": label(&g.means) }));
                 }
                 diffs.extend(diff_text("description", &b.description, &g.description));
+                diffs.extend(decided_diffs(&b.decided, &g.decided));
                 if !diffs.is_empty() {
                     out.push(json!({ "kind": "word", "op": "change", "name": g.term, "label": g.term, "diffs": diffs }));
                 }
@@ -808,6 +829,7 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
     }
     diffs.extend(diff_text("area", before.domain_of(&b.name).as_deref().unwrap_or("Other"), after.domain_of(&t.name).as_deref().unwrap_or("Other")));
     diffs.extend(diff_text("owner", &b.owner, &t.owner));
+    diffs.extend(decided_diffs(&b.decided, &t.decided));
     // a kind: "is now a kind of Sale", "now picks Sale's rows where kind is promo"
     let mut kind_said: Vec<String> = Vec::new();
     if b.parent != t.parent {
@@ -940,6 +962,8 @@ pub fn agent_name(via: &str) -> String {
 /// (shop-assistant)` → "shop-assistant", and a named token's `agent via MCP (token "nightly",
 /// made 5 Dec)` → "nightly" (#43). For History, where agents are told apart.
 pub fn agent_label(via: &str) -> String {
+    // the caller a person bound (" as Assistant", #68) is not who the agent is
+    let via = crate::mcp::split_via(via).0;
     // only that exact start: a library caller's name is never read as a token's
     if let Some(rest) = via.strip_prefix(&format!("{} (token \"", crate::mcp::VIA)) {
         if let Some(name) = rest.split('"').next().filter(|n| !n.trim().is_empty()) {
@@ -970,6 +994,12 @@ fn how_words(via: &str) -> String {
 
 /// Who wants what, from the comparison.
 pub fn headline(p: &Proposal, changes: &[Json]) -> String {
+    // a promote (#75) says where it came from and who it waits for: "Promote from sam: the word
+    // "qualified lead", in place of acme-sales's own (for: Sales lead)"
+    if p.promote.is_some() && !p.summary.trim().is_empty() {
+        let mut c = p.summary.trim().chars();
+        return c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    }
     let who = agent_name(&p.via);
     let suggests = if who == "An agent" { "An agent suggests".to_string() } else { format!("{} suggests", who) };
     let wants = if who == "An agent" { "An agent wants".to_string() } else { format!("{} wants", who) };
@@ -1492,12 +1522,23 @@ pub fn review(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx) -> Json 
 /// counts, questions and files are what Accept would write (polish after the 0.3.6 review); what
 /// the person saw (`fingerprint`) stays the whole proposal's, as Accept checks it.
 pub fn review_leaving(ont: &Ontology, report: &Report, p: &Proposal, ctx: &Ctx, leave_out: &[usize], signer: Option<&str>) -> Json {
-    let who = agent_name(&p.via);
+    // a promote may be a person's own ("Sam says: …"), not an agent's (the 0.4.4 review, ontology 4)
+    let who = match &p.promote {
+        Some(_) => {
+            let w = big::from_words(&p.via);
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or(w)
+        }
+        None => agent_name(&p.via),
+    };
     let mut j = json!({
         "id": p.id, "status": p.status, "space": ctx.space,
-        "context": { "agent": who, "how": how_words(&p.via), "via": p.via, "at": p.created_at, "file_name": p.learned.as_ref().map(|l| l.file_name.clone()), "says": p.reason },
+        "context": { "agent": who, "how": match &p.promote { Some(o) => format!("promoted from the space {} by {}", o.space, big::from_words(&p.via)), None => how_words(&p.via) }, "via": p.via, "caller": p.caller, "at": p.created_at, "file_name": p.learned.as_ref().map(|l| l.file_name.clone()), "says": p.reason },
         "decided": { "accepted_by": p.accepted_by.as_deref().map(Proposal::who), "decided_by": p.decided_by.as_deref().map(Proposal::who), "why": p.why, "taken_back_by": p.taken_back_by.as_deref().map(Proposal::who), "replaced_by": p.replaced_by, "at": p.resolved_at, "fixes": p.fixes, "state": p.state_words() },
     });
+    if let Some(o) = &p.promote {
+        j["context"]["promote"] = json!(o);
+    }
     if let Some(c) = &p.check {
         j["headline"] = json!(format!("{} reports a check of {} {} against {}", who, c.kind, c.name, c.against));
         j["changes"] = json!([]);
@@ -1802,10 +1843,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 108] = [
+const CODES: [&str; 110] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
-    "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165",
+    "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W168",
 ];
 
 /// Is this one of the codes the validator gives?
@@ -1857,6 +1898,11 @@ pub fn graph(ont: &Ontology, p: &Proposal) -> Json {
 
 /// "ChatGPT's promo_sales.csv file: Promo sale and Promo sale revenue": what a decision was about, for the activity log.
 pub fn object_words(p: &Proposal, changes: &[Json]) -> String {
+    // a promote is said as one, by whoever made it: "Sam's promote from sam" (the 0.4.4 review, engineer 6)
+    if let Some(o) = &p.promote {
+        let who = big::from_words(&p.via);
+        return format!("{}'s promote from {}: {}", who, o.space, o.name);
+    }
     let agent = agent_name(&p.via);
     let poss = if agent == "An agent" { "an agent's".to_string() } else { format!("{}'s", agent) };
     let thing = match (&p.learned, &p.check) {
@@ -2089,6 +2135,11 @@ mod tests {
         assert_eq!(agent_label("agent via library (token nightly)"), "token nightly");
         assert_eq!(agent_label("agent via MCP (token nightly)"), "token nightly");
         assert_eq!(agent_label("agent via MCP (token \"\", made 5 Dec)"), "An agent");
+        // a bound caller's tail (#68) changes no agent's name
+        assert_eq!(agent_label("agent via MCP (token \"nightly\", made 5 Dec) as Restock bot"), "nightly");
+        assert_eq!(agent_label("agent via MCP (connection \"ChatGPT\", approved 27 Nov) as support-agent"), "ChatGPT");
+        assert_eq!(agent_label("agent via MCP (Claude Code) as Assistant"), "Claude Code");
+        assert_eq!(agent_label("agent via MCP as Assistant"), agent_label("agent via MCP"));
     }
 
     /// A space in a temp folder, loaded; `more` lays texts over it (`None` deletes).

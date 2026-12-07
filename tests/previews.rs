@@ -1,7 +1,8 @@
-//! Previews on the real binary (format freeze spec F2; format 5 spec, build step 6). No preview
-//! ships in 1.0, so this copy has none: a space that turns one on is refused in one sentence
-//! (E036), an import that names one is refused, and `lorefile preview` says there are none. The
-//! gate, W153 and W154 run on the test-only preview in `src/preview.rs`. Every space here is made up.
+//! Previews on the real binary (format freeze spec F2; format 5 spec, build step 6). This copy ships
+//! one, `extend@1` (#71): a space that turns on one it lacks is refused in one sentence (E036), an
+//! import that names one is refused, `lorefile preview` lists what it has, and `extend:` without the
+//! preview is E037. The gate, W153 and W154 also run on the test-only previews in `src/preview.rs`.
+//! Every space here is made up.
 // it runs the `lorefile` program, which the `cli` feature builds
 #![cfg(feature = "cli")]
 
@@ -74,18 +75,35 @@ fn a_space_that_turns_on_a_preview_this_copy_lacks_gets_e036_and_nothing_else() 
 }
 
 #[test]
-fn preview_list_says_there_are_none_and_on_is_refused() {
+fn preview_list_names_extend_and_an_unknown_one_is_refused() {
     let sp = Space::new("cli", &[("ontology.yaml", "name: shop\nformat: 5\n"), ORDER]);
     let (ok, said) = run(&sp.0, &["preview"]);
-    assert!(ok && said.contains("has no previews") && said.contains("This space turns on: nothing"), "{}", said);
+    assert!(ok && said.contains("extend@1") && said.contains("This space turns on: nothing"), "{}", said);
+    assert!(!said.contains("test-"), "{}", said);
     let (ok, said) = run(&sp.0, &["preview", "on", "approvals"]);
     assert!(!ok && said.contains("has no preview `approvals`"), "{}", said);
     assert_eq!(sp.read("ontology.yaml"), "name: shop\nformat: 5\n", "nothing written");
     let (ok, said) = run(&sp.0, &["preview", "off", "approvals"]);
     assert!(!ok && said.contains("is not on in this space"), "{}", said);
-    // --version names no preview while none ships
+    // --version names the previews this copy has
     let out = bin().arg("--version").output().unwrap();
-    assert!(!String::from_utf8_lossy(&out.stdout).contains("previews:"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("previews: extend@1"), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+#[test]
+fn extend_without_the_preview_is_e037_and_with_it_is_read() {
+    let base = ("base/ontology.yaml", "name: base\nformat: 5\n");
+    let base_order = ("base/types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true }\n");
+    let rows = ("shop/types/rows.yaml", "entity: Order\nextend: true\ninstances:\n  - { order_id: A-1 }\n");
+    let sp = Space::new("extend", &[base, base_order, ("shop/ontology.yaml", "name: shop\nformat: 5\nuses:\n  - { space: base }\n"), rows]);
+    let errors: Vec<String> = diags(&sp.0.join("shop")).iter().filter(|d| d["level"] == "error").map(|d| format!("{} {}", d["code"].as_str().unwrap(), d["message"].as_str().unwrap())).collect();
+    assert_eq!(errors, vec!["E037 `extend:` on entity Order is a preview. Turn it on with `lorefile preview on extend`, or take the key out.".to_string()], "{:?}", errors);
+    let (ok, said) = run(&sp.0.join("shop"), &["preview", "on", "extend"]);
+    assert!(ok, "{}", said);
+    assert!(sp.read("shop/ontology.yaml").contains("preview: [extend@1]"), "{}", sp.read("shop/ontology.yaml"));
+    let ds = diags(&sp.0.join("shop"));
+    let codes: Vec<&str> = ds.iter().map(|d| d["code"].as_str().unwrap()).collect();
+    assert_eq!(codes, vec!["W153"], "{:?}", ds);
 }
 
 #[test]

@@ -91,7 +91,9 @@ fn coded(dir: &Path, code: &str) -> Vec<String> {
 
 #[test]
 fn moving_a_part_away_from_a_suspended_supplier_is_not_blocked() {
-    for ex in ["examples/supply-chain", "examples/supply-chain-parquet"] {
+    // the parquet twin's rows need the `duckdb` feature (tests/README.md)
+    let examples: &[&str] = if cfg!(feature = "duckdb") { &["examples/supply-chain", "examples/supply-chain-parquet"] } else { &["examples/supply-chain"] };
+    for &ex in examples {
         let d = example(ex);
         // FST-901 comes from V-10501 (Theta Fasteners, suspended) and V-10701: moving it off is the point
         let (v, failed, j) = check(&d, "switch_supplier", &["part=FST-901", "from=V-10501", "to=V-10701"]);
